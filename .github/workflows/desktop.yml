@@ -2,6 +2,7 @@ name: Desktop
 
 # Runs the macOS desktop shell, interface, sidecar, and key store checks on PRs into main, tags, and manual runs.
 # Windows, Linux, and Intel Mac checks run on version tags or by hand with -f hosted=true; installers run on tags or -f bundle=true.
+# Version tags (v*) also verify manifest versions, sign & notarize macOS installers (via the `release` environment), and publish a Draft GitHub Release.
 on:
   pull_request:
     branches: [main]
@@ -15,7 +16,7 @@ on:
         type: boolean
         default: false
       bundle:
-        description: Also build installers on every platform
+        description: Also build installers on every platform (requires main or a v* tag for the release environment)
         type: boolean
         default: false
 
@@ -30,6 +31,20 @@ env:
   NODE_VERSION: 26
 
 jobs:
+  version-check:
+    if: startsWith(github.ref, 'refs/tags/v')
+    name: Verify release version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: node scripts/check-release-version.mjs "${GITHUB_REF_NAME}"
+
   mac:
     name: Mac (shell, interface, and key store)
     runs-on: macos-latest
@@ -126,16 +141,17 @@ jobs:
     # Installers are large and need a native runner each, so build them on request and for tags.
     if: inputs.bundle || startsWith(github.ref, 'refs/tags/v')
     name: Bundle ${{ matrix.name }}
+    environment: release
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS Apple silicon, os: macos-latest, bundles: 'app,dmg' }
-          - { name: macOS Intel, os: macos-15-intel, bundles: 'app,dmg' }
-          - { name: Windows x64, os: windows-latest, bundles: nsis }
-          - { name: Linux x64, os: ubuntu-22.04, bundles: 'deb,rpm,appimage' }
+          - { name: macOS Apple silicon, slug: macos-arm64, os: macos-latest, bundles: 'app,dmg' }
+          - { name: macOS Intel, slug: macos-x64, os: macos-15-intel, bundles: 'app,dmg' }
+          - { name: Windows x64, slug: windows-x64, os: windows-latest, bundles: nsis }
+          - { name: Linux x64, slug: linux-x64, os: ubuntu-22.04, bundles: 'deb,rpm,appimage' }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -148,12 +164,82 @@ jobs:
       - name: Install Linux webview libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Configure macOS Developer ID signing and notarization
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_B64: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD}" ]; then
+            echo "No macOS signing certificate configured; building ad-hoc unsigned installer."
+            exit 0
+          fi
+          CERT_PATH="${RUNNER_TEMP}/dev-id.p12"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/signing.keychain-db"
+          KEYCHAIN_PASS=$(openssl rand -hex 24)
+          echo "::add-mask::${KEYCHAIN_PASS}"
+          printf '%s' "${APPLE_CERTIFICATE}" | base64 --decode > "${CERT_PATH}"
+          chmod 600 "${CERT_PATH}"
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" -P "${APPLE_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          rm -f "${CERT_PATH}"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+          security default-keychain -d user -s "${KEYCHAIN_PATH}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}" >/dev/null
+          HASH=$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk '/Developer ID Application:/ { print $2; exit }')
+          if [ -z "${HASH}" ]; then
+            echo "No Developer ID Application certificate found in imported keychain." >&2
+            exit 1
+          fi
+          echo "APPLE_SIGNING_IDENTITY=${HASH}" >> "${GITHUB_ENV}"
+          echo "APPLE_SIGNING_TIMESTAMP=1" >> "${GITHUB_ENV}"
+          if [ -n "${APPLE_API_KEY_B64}" ] && [ -n "${APPLE_API_KEY_ID}" ] && [ -n "${APPLE_API_ISSUER}" ]; then
+            KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
+            printf '%s' "${APPLE_API_KEY_B64}" | base64 --decode > "${KEY_PATH}"
+            chmod 600 "${KEY_PATH}"
+            echo "APPLE_API_KEY_PATH=${KEY_PATH}" >> "${GITHUB_ENV}"
+            echo "APPLE_API_KEY=${APPLE_API_KEY_ID}" >> "${GITHUB_ENV}"
+            echo "APPLE_API_ISSUER=${APPLE_API_ISSUER}" >> "${GITHUB_ENV}"
+          fi
       - run: npm ci
       - run: npm run sidecar
       - run: npx tauri build --bundles ${{ matrix.bundles }}
+      - name: Sign, notarize, staple, and verify macOS DMG
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="src-tauri/target/release/bundle/macos/fn internet.app"
+          codesign --verify --deep --strict "${APP}"
+          for dmg in src-tauri/target/release/bundle/dmg/*.dmg; do
+            codesign --force --sign "${APPLE_SIGNING_IDENTITY}" --timestamp "${dmg}"
+            if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+              xcrun notarytool submit "${dmg}" \
+                --key "${APPLE_API_KEY_PATH}" \
+                --key-id "${APPLE_API_KEY}" \
+                --issuer "${APPLE_API_ISSUER}" \
+                --wait
+              xcrun stapler staple "${dmg}"
+              xcrun stapler validate "${dmg}"
+              spctl -a -vvv -t open --context context:primary-stamp "${dmg}"
+            fi
+          done
+      - name: Clean up temporary macOS signing files
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          security delete-keychain "${RUNNER_TEMP}/signing.keychain-db" 2>/dev/null || true
+          rm -f "${RUNNER_TEMP}/dev-id.p12" "${RUNNER_TEMP}/AuthKey.p8"
       - uses: actions/upload-artifact@v7
         with:
-          name: fn-internet-${{ matrix.os }}
+          name: fn-internet-${{ matrix.slug }}
           if-no-files-found: error
           path: |
             src-tauri/target/release/bundle/dmg/*.dmg
@@ -161,3 +247,52 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/rpm/*.rpm
             src-tauri/target/release/bundle/appimage/*.AppImage
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish Draft GitHub Release
+    needs: [version-check, mac, shell, key-store, bundle]
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: fn-internet-*
+          path: downloaded-artifacts
+      - name: Prepare normalized release assets and SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find downloaded-artifacts -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) | while IFS= read -r file; do
+            base=$(basename "${file}")
+            clean=$(printf '%s' "${base}" | tr ' ' '-')
+            cp "${file}" "release-assets/${clean}"
+          done
+          cp THIRD_PARTY_NOTICES.md release-assets/THIRD_PARTY_NOTICES.md
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets
+          cat release-assets/SHA256SUMS.txt
+      - name: Create or update Draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" \
+              --draft \
+              --verify-tag \
+              --generate-notes \
+              --title "fn internet ${TAG}" \
+              release-assets/*
+          fi
