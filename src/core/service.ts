@@ -1,0 +1,3642 @@
+import { collectionCounts, collectionQuery, collectionRun } from './collection-log.js';
+import { canonicalUrl, selectEditionItems } from './edition.js';
+export { canonicalUrl };
+import type { CollectionReason, CollectionRun, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import type { PodcastDigestWindow } from './podcast-digest.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, renameSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { z } from 'zod';
+import { createBackup, listBackups } from './backups.js';
+import { DeviceAccess } from './devices.js';
+import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, searchTerms, Store } from './store.js';
+import { afterField, readItemPosition } from './item-position.js';
+import { ImageCache, KeptImages } from './images.js';
+import type { QueueChange } from './podcast-types.js';
+import { PodcastLibrary, AudioMissing, PodcastError } from './podcasts.js';
+import { Threads } from './threads.js';
+import { Inbox } from './inbox.js';
+import { researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
+import { imageUrl } from '../connectors/images.js';
+import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
+import { pageContents } from './pages.js';
+import { fetchApiJson, fetchKeyedJson, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, type ApiFetcher, type KeyedFetcher, type ProviderWriter } from '../connectors/api-http.js';
+import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
+import { mastodonOwner } from './channel-mastodon.js';
+import { postDetails, postImage, postWords, type PostImageSlot } from './posts.js';
+import { blueskyProfile, blueskyFollows, blueskyPackUri, blueskyStarterPack, blueskyStarterPackSearch, type BlueskyStarterPack, type PublicBlueskyIdentity } from '../connectors/bluesky-graph.js';
+import { blueskyActor, blueskyActorFromInput } from '../connectors/bluesky.js';
+import { ChannelAccess } from './channels.js';
+import { fetchXHome } from '../connectors/x-home.js';
+import { DAY_MS, DEFAULT_KEEP, keepCutoff, keepsLess, MAX_KEEP_DAYS, withinKeep, type Keep } from './retention.js';
+import { atSlot, DEFAULT_REFRESH_HOURS, clockLabel, HOME_TIMES_MAX, homeDay, homeSlot, nextClock, homeTimesRefusal, isDue, nextRun, parseClock, SCHEDULE_SECTIONS, type HomeTime, type ScheduleSection } from './schedule.js';
+import { budgetDay, POST_COST_MICROS, POSTS_PER_CHECK, rankXItems, X_COOLDOWN_MS, xFeedSettings, xFollowCheck, type XFeedSettings } from './x-feed.js';
+import { CATALOG, CATALOG_SECTIONS } from './catalog.js';
+import { directoryAddInput, DirectorySearch, DirectorySearchError, ONLINE_DIRECTORIES, onlineDirectories, podcastReader, type DirectoryKind, type DirectorySearchInput, type DirectoryTopInput } from './directory-search.js';
+import { lookUpYoutubeChannel, youtubeChannelFeed, youtubeChannelFromFeed, type YoutubeAuth } from '../connectors/youtube-search.js';
+import { exportFeedSubscriptions } from './opml.js';
+import { MAX_YOUTUBE_IMPORT_BATCH, YOUTUBE_CHANNEL_ID } from './youtube-csv.js';
+import { checkFoundFeed, checkSubscriptionFeed } from './connections.js';
+import { incomingItem } from './items.js';
+import { CredentialDamaged, CredentialStore, CredentialsUnavailable, credentialId, type CredentialForget, type ForgetAgreement } from './credentials.js';
+import { showCredits } from './podcast-discovery.js';
+import { planConnection } from './connections.js';
+import { KEY_PROVIDERS } from './providers.js';
+import { checkKey, KeyCheckError, type KeyCheckResult } from './key-check.js';
+import { BRAVE_GAP_MS, readWebPage, RequestPacer, searchNatively, searchWeb, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
+import { createRssConnector } from '../connectors/rss.js';
+import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
+import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
+import { HOME_STARTERS } from './home-starters.js';
+import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
+import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention, type Site, type SiteList, type SiteReader, type SiteState, type SiteStop, type SiteView } from './types.js';
+import { chromeEngine, SITE_WORDS, SiteBrowser, SiteError, type SiteEngine, type SiteFailure } from './site-browser.js';
+import { allowedAddress, notPublicName, REFUSED_SITE_MESSAGE, refusedSite, siteScope, trimSlashes } from './site-recipes.js';
+import { FIRST_COLLECTION } from './store.js';
+
+export { HomeChoiceError, HomeRefused } from './home.js';
+const HOME_PAGE = HOME_FIRST_DESIGN;
+const HOME_DESIGNS_MAX = 12;
+const HOME_SCHEDULE = 'home.schedule';
+const HOME_SCHEDULE_BEFORE = 'home.schedule.before';
+// A design picked from Home's bar, shown until the schedule's next time, or for good with no schedule.
+const HOME_CHOICE = 'home.choice';
+const storedHomeTimes = z.array(z.strictObject({ at: z.number().int().min(0).max(1439), design: z.string().min(1).max(64) })).max(HOME_TIMES_MAX);
+const storedHomeChoice = z.strictObject({ design: z.string().min(1).max(64), until: z.string().nullable() });
+const designId = z.string().trim().min(1).max(64);
+const designName = z.string().trim().min(1).max(40).refine(name => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name), 'A name is plain text on one line.');
+const HOME_VERSIONS_KEPT = 50;
+/** What a written page is called when nobody named it. */
+const WRITTEN_LABELS: ReadonlySet<string> = new Set(['Written by the agent', 'Written by hand']);
+/** A written page's own name, which says the theme it began as, so a page made from it began as the same one. */
+const WRITTEN_NAME = /^(?:The agent's|Your) (.+)$/;
+// Long enough to choose from a search and subscribe, and no longer.
+const FOUND_SHOWS_KEPT_MS = 60 * 60_000;
+const MAX_FOUND_SHOWS = 200;
+const HOME_REFUSALS = {
+  'hidden-source': 'This page hid where an item came from, so it isn\'t being shown.',
+  'build-failed': 'This page could not be drawn.',
+  froze: 'This page froze the window, so it isn\'t being shown.',
+} as const;
+const HOME_FILLS_KEPT_DAYS = 14;
+// Past Today's selection, a page that keeps going takes a few more from each source than Today does, so a library with
+// few sources still has something to scroll to.
+const HOME_MORE_PER_SOURCE = 6;
+const SOCIAL_CONNECTORS: ReadonlySet<string> = new Set(['x', 'bluesky', 'mastodon']);
+/** X's settings carry its favorites, and they have always held at most this many. */
+const MOST_FAVORITES = 500;
+const NETWORK_LABELS = { x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon' } as const;
+/** How long a change that ran with no card can be taken back, and how many are kept. They live in memory, so a restart forgets them. */
+const UNDO_MS = 60 * 60_000;
+const MOST_UNDOS = 20;
+const X_WORD_LISTS = { hidden: { key: 'mutedWords', most: 30, label: 'hidden words' }, topics: { key: 'interests', most: 20, label: 'topics' } } as const;
+export type XWordList = keyof typeof X_WORD_LISTS;
+const personPosition = (person: { name: string; id: string }) => Buffer.from(JSON.stringify([person.name.toLowerCase(), person.id]), 'utf8').toString('base64url');
+function readPersonPosition(text: string): { name: string; id: string } | null {
+  if (text.length > 600 || !/^[A-Za-z0-9_-]+$/.test(text)) return null;
+  try {
+    const parsed = z.tuple([z.string().max(200), z.string().min(1).max(200)]).safeParse(JSON.parse(Buffer.from(text, 'base64url').toString('utf8')));
+    return parsed.success ? { name: parsed.data[0], id: parsed.data[1] } : null;
+  } catch { return null; }
+}
+
+const pagination = z.object({
+  limit: z.number().int().min(1).max(100).default(20),
+  offset: z.number().int().min(0).max(1_000_000).default(0),
+}).strict();
+const noteInput = z.object({ id: z.string().min(1).max(200).optional(), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(12_000) }).strict();
+/** Single-line folder label; whitespace or empty clears the folder to null. */
+const folderName = z.string().transform(value => value.replace(/\s+/g, ' ').trim())
+  .refine(value => value.length <= 60, 'Folder name must be 60 characters or fewer.')
+  .transform(value => value || null);
+const folderInput = z.union([folderName, z.null()]).optional();
+const sourceChange = z.object({
+  enabled: z.boolean().optional(), weight: z.number().min(0).max(10).optional(),
+  name: z.string().trim().min(1).max(200).optional(),
+  folder: folderInput,
+}).strict().refine(v => Object.values(v).some(x => x !== undefined), 'Provide at least one field to update.');
+/** `at` is when the person made the change, on the device they made it on. A later change already made wins. */
+const itemChange = z.object({ read: z.boolean().optional(), saved: z.boolean().optional(), at: z.iso.datetime({ offset: true }).optional() })
+  .strict().refine(v => v.read !== undefined || v.saved !== undefined, 'Provide read or saved.');
+const CHANGES_CURSOR = /^c1\.([0-9a-f-]{36})\.(\d{1,15})$/;
+const changesInput = z.object({ since: z.string().max(80).optional(), limit: z.number().int().min(1).max(500).default(200) }).strict();
+export class ChangesError extends Error {}
+/** A day's selection that can't be picked again, because it isn't a day that's kept. */
+export class EditionError extends Error {}
+
+/** How long a device's `Idempotency-Key` holds its first answer. */
+export const REQUEST_KEY_HOURS = 24;
+/** The most of an answer kept for a key. A bigger one isn't kept, so the same request runs again. */
+export const REQUEST_KEY_MOST_BYTES = 256 * 1024;
+const REQUEST_KEY = /^[\x21-\x7e]{1,255}$/;
+export class RequestKeyError extends Error {}
+/** The same JSON whatever order its keys came in, so a client that writes them differently on a retry still matches. */
+const settled = (value: unknown): unknown => Array.isArray(value) ? value.map(settled)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, entry]) => [key, settled(entry)]))
+  : value;
+function collectionFailure(error: unknown, fallback: CollectionReason = 'failed'): CollectionReason {
+  if (error instanceof z.ZodError) return 'invalid_response';
+  if (error instanceof CredentialsUnavailable) return 'credentials_locked';
+  if (error instanceof ProviderBusyError) return 'rate_limited';
+  if (!(error instanceof Error)) return fallback;
+  if (error.name === 'TimeoutError' || ['Feed request timed out.', 'Provider request timed out.', 'That feed took too long to read.'].includes(error.message)) return 'timeout';
+  // Only the transport's fixed HTTP message is recognized. A publisher's own words never enter the event.
+  const status = error instanceof ProviderRefusedError && error.status ? error.status
+    : Number(/^(?:Feed|Provider) returned HTTP (\d{3})\.$/.exec(error.message)?.[1]);
+  if (status === 429) return 'rate_limited';
+  if (status === 401 || status === 403) return 'access_denied';
+  if (status === 404 || status === 410) return 'not_found';
+  if (error instanceof ProviderUnavailableError || (status >= 500 && status < 600)) return 'service_unavailable';
+  return fallback;
+}
+
+/** One bad post can't cost the others. It loses what can't be shown, and goes only if the basics are bad too. */
+function usableItem(row: unknown): z.output<typeof incomingItem> | null {
+  const whole = incomingItem.safeParse(row);
+  if (whole.success) return whole.data;
+  if (!row || typeof row !== 'object' || !('post' in row)) return null;
+  const { post: _post, ...plain } = row as Record<string, unknown>;
+  const parsed = incomingItem.safeParse(plain);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Kinds whose sources are all read from one service, so several that worked last time failing in a row means that service
+ * is down or refusing, and asking it about the rest would only add to the pile. Websites and podcasts each have their own.
+ */
+const ONE_SERVICE: ReadonlySet<string> = new Set(['youtube', 'bluesky', 'mastodon']);
+export const DOWN_AFTER = 3;
+/**
+ * How many sources a refresh reads at once, by lane, and the lanes run side by side. Websites, podcasts, and YouTube's
+ * feeds share one, because every feed is parsed in turn by one reader that lets only four wait (`MOST_WAITING` in
+ * `src/connectors/feed-reader.ts`), and four in flight can never overflow it. Bluesky is one public service with a
+ * generous limit. Mastodon is the person's own server, which limits each account, so it gets two. A site a person signs
+ * in to gets one: one section at a time, in the one browser, which opens one page at a time.
+ */
+export const AT_ONCE: Readonly<Record<string, number>> = { feeds: 4, bluesky: 4, mastodon: 2, site: 1 };
+const LANES: Readonly<Record<string, string>> = { rss: 'feeds', podcast: 'feeds', youtube: 'feeds' };
+const laneOf = (connectorId: string) => LANES[connectorId] ?? connectorId;
+/** How many finished sources a running refresh's progress keeps, newest first, so following one stays a small read. */
+export const RECENT_STEPS = 200;
+
+/** Coverage of the collection work, independent of a caller's existing ok/exit-code convention. */
+/** The app's Chrome profile, in the library's folder. No backup holds it, and nothing reads it but Chrome. */
+export const SITE_PROFILE = 'chrome-profile';
+export const MOST_SITES = 50;
+export const MOST_SITE_SECTIONS = 20;
+/** What a person is told before a site is added, and has to say they've read. The app refuses no site over its terms. */
+export const SITE_TERMS_NOTICE = 'You\'re responsible for following this site\'s terms. Read them before you add it, and check what they allow for saving articles and for AI. fn internet never gets around a paywall, a sign-in, or a challenge.';
+/** What a person is told before Chrome first runs with the app's profile, because macOS may show a dialog then. */
+export const SITE_KEYCHAIN_NOTICE = 'The first time, macOS may ask to let Google Chrome use your Keychain. That is Chrome keeping this profile\'s cookies encrypted, as it does for you. fn internet never sees them.';
+/** A site was added without saying its terms were read. Its message is the notice, so whoever asked sees it. */
+export class SiteTermsUnread extends AccountError {
+  constructor() { super(`${SITE_TERMS_NOTICE} Say you\'ve read this to add the site.`); }
+}
+/** The app's browser is in use, or a site is already being collected. */
+export class SiteBusy extends Error {}
+
+const siteInput = z.strictObject({
+  address: z.string().trim().min(1).max(2_048), name: z.string().trim().min(1).max(200).optional(),
+  signInAddress: z.string().trim().min(1).max(2_048).optional(), termsRead: z.boolean().optional(),
+});
+const siteSectionInput = z.strictObject({ address: z.string().trim().min(1).max(2_048), name: z.string().trim().min(1).max(200).optional() });
+
+/** A site's address as a person typed it: a public name over HTTPS, on the usual port. A bare name means https. */
+function siteAddress(value: string): URL {
+  let url: URL;
+  try { url = parseFeedUrl(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`); }
+  catch { throw new AccountError('Use the site\'s public HTTPS address, such as https://www.example.com.'); }
+  // A site is a public name. An address made of numbers is a machine, and a name only a home or office network knows,
+  // or one that stands for whatever number is written in it, is usually something on a private network.
+  if (url.port || notPublicName(url.hostname)) throw new AccountError('Use the site\'s public HTTPS address, such as https://www.example.com.');
+  if (refusedSite(url.hostname)) throw new AccountError(REFUSED_SITE_MESSAGE);
+  return url;
+}
+const SITE_NOT_PUBLIC = 'This site\'s address doesn\'t lead to a public site, so the browser wasn\'t opened.';
+
+/** What a site run's failure is called in the collection log. */
+function siteReason(code: SiteFailure): CollectionReason {
+  if (code === 'challenge' || code === 'sign_in_needed' || code === 'teaser' || code === 'sent_elsewhere' || code === 'no_browser' || code === 'browser_busy' || code === 'timeout') return code;
+  return 'failed';
+}
+/** The ways a site ends a run that say its sign-in needs another look. A challenge is the other one, and says nothing of it. */
+const SITE_STOPS = ['challenge', 'sign_in_needed', 'teaser', 'sent_elsewhere'] as const;
+
+/** What one site run has learned about the site, for its state once the run ends. */
+interface SiteRunFacts { reader(source: Source): SiteReader; stopped?: SiteStop }
+
+export function syncOutcome(items: readonly SyncResult[], failedCheck = false): 'idle' | 'complete' | 'partial' | 'failed' {
+  const attempted = items.filter(item => item.sourceId !== 'x-home' || item.status !== 'skipped');
+  if (!attempted.length && !failedCheck) return 'idle';
+  if (attempted.every(item => item.status === 'error')) return 'failed';
+  return failedCheck || attempted.some(item => item.status !== 'ok') ? 'partial' : 'complete';
+}
+
+/** Whoever has waited longest goes first, so a service that cuts a pass short can't keep leaving out the same sources. */
+const oldestFirst = (sources: Source[]) => {
+  const attempted = (source: Source) => Date.parse(source.lastAttemptAt ?? source.lastSyncedAt ?? source.createdAt);
+  return [...sources].sort((a, b) => attempted(a) - attempted(b));
+};
+
+/**
+ * Where the library lives. One still in the folder the app used when it was called Little Internet is moved to this one,
+ * whole, in a single rename, the first time anything looks for it. If that can't be done, it's used where it is.
+ */
+function libraryFolder(parent: string, name: string, formerName: string): string {
+  const current = join(parent, name);
+  const former = join(parent, formerName);
+  if (existsSync(current) || !existsSync(former)) return current;
+  try { renameSync(former, current); return current; }
+  catch { return former; }
+}
+
+export function defaultDataDir(): string {
+  const chosen = process.env.FN_INTERNET_DATA_DIR;
+  if (chosen) return resolve(chosen);
+  if (process.platform === 'darwin') return libraryFolder(join(homedir(), 'Library', 'Application Support'), 'fn internet', 'Little Internet');
+  if (process.platform === 'win32') return libraryFolder(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'fn internet', 'Little Internet');
+  const xdg = process.env.XDG_DATA_HOME;
+  return libraryFolder(xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.local', 'share'), 'fn-internet', 'little-internet');
+}
+
+/**
+ * The page a stored version shows. A theme is the app's own page, so a version that is one shows the theme as it ships now,
+ * whenever it was chosen. Otherwise an update to a theme would only reach someone who chose it again, and going back to
+ * an earlier version would bring the old theme with it. A page a person or the agent wrote is always its stored text.
+ */
+function shownSource(version: { source: string; author: string; label: string | null }): string {
+  return version.author === 'starter' ? HOME_STARTERS.find(entry => entry.name === version.label)?.source ?? version.source : version.source;
+}
+
+function localDate(at = Date.now()): string {
+  const now = new Date(at);
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+/** The same time of day, the next day here. */
+function dayAfter(at: number): number {
+  const next = new Date(at);
+  next.setDate(next.getDate() + 1);
+  return next.getTime();
+}
+
+/** A site's host, without www, from an address written with or without its scheme, or null. */
+function siteOf(address: string): string | null {
+  try {
+    const url = new URL(/^https?:\/\//i.test(address.trim()) ? address.trim() : `https://${address.trim()}`);
+    return /^https?:$/.test(url.protocol) && url.hostname.includes('.') ? url.hostname.toLowerCase().replace(/^www\./, '') : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An address compared without its scheme, www, or a trailing slash, or null. */
+function sameAddress(address: string): string | null {
+  const site = siteOf(address);
+  if (!site) return null;
+  const url = new URL(/^https?:\/\//i.test(address.trim()) ? address.trim() : `https://${address.trim()}`);
+  return `${site}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+}
+
+/** A show's name compared without case, spacing, or punctuation. */
+function nameKey(name: string): string {
+  return name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+/** The application boundary used by the HTTP, CLI, and MCP adapters. */
+const SCHEDULE_DEFAULT = 'schedule.default';
+const SCHEDULE_SECTION = 'schedule.section.';
+const scheduleSection = z.enum(SCHEDULE_SECTIONS);
+const RETENTION_DEFAULT = 'retention.default';
+const RETENTION_SECTION = 'retention.section.';
+const RETENTION_BACKED_UP = 'retention.backedUp';
+const RETENTION_SWEPT_ON = 'retention.sweptOn';
+const RETENTION_LAST = 'retention.lastSweep';
+// Compacting rewrites the whole file, so it waits until that gives back a good share of it.
+const COMPACT_MIN_BYTES = 1_048_576;
+const COMPACT_MIN_SHARE = 0.25;
+// A long gap since the last clean up may mean the clock is wrong, and what goes doesn't come back by itself.
+const BACKUP_AFTER_GAP_MS = 30 * DAY_MS;
+const keepRule = z.union([z.literal('all'), z.number().int().min(1).max(MAX_KEEP_DAYS)]);
+const retentionChange = z.discriminatedUnion('scope', [
+  z.strictObject({ scope: z.literal('default'), keep: keepRule }),
+  z.strictObject({ scope: z.literal('section'), section: scheduleSection, keep: keepRule.nullable() }),
+  z.strictObject({ scope: z.literal('source'), sourceId: z.string().min(1), keep: keepRule.nullable() }),
+]);
+type RetentionChange = z.infer<typeof retentionChange>;
+const lastSweep = z.object({ at: z.string(), removed: z.number(), failed: z.boolean().optional() });
+const inOrder = (hours: number[]) => [...new Set(hours)].sort((a, b) => a - b);
+const scheduleHours = z.array(z.number().int().min(0).max(23)).max(24).transform(inOrder);
+// The default can't be "only when asked", because the switch for that is whether the schedule runs at all.
+const defaultHours = z.array(z.number().int().min(0).max(23)).min(1).max(24).transform(inOrder);
+
+export class InternetService {
+  /** Keyed by kind and the company's ID, because a podcast and a channel could share one. */
+  private readonly foundShows = new Map<string, { feedUrl: string; name: string; at: number }>();
+  /** Starter packs the agent's search found, by address, with when, so it reads only a pack a search found. */
+  private readonly foundPacks = new Map<string, number>();
+  /** Pages a web search found, by an ID of their own, so the agent can add one without ever choosing an address. */
+  private readonly foundPages = new Map<string, { url: string; title: string; at: number }>();
+  /** Brave's free plan takes one query a second, so its searches go one at a time. */
+  private readonly bravePacer = new RequestPacer(BRAVE_GAP_MS);
+  /** Keys being checked now, so a second click waits for the first. */
+  private readonly keyChecks = new Set<string>();
+  private readonly store: Store;
+  private readonly dataPath: string;
+  private readonly credentials: CredentialStore;
+  private readonly accounts: AccountManager;
+  private readonly images: ImageCache;
+  /** People's pictures, kept on disk so every client gets them without asking the provider again. */
+  private readonly faces: KeptImages;
+  private readonly undoable = new Map<string, { text: string; until: number; restore: (here: boolean) => void }>();
+  /** The refresh being followed, while it runs, and the last one followed to its end. See refreshProgress. */
+  private progress: RefreshProgress | null = null;
+  private lastProgress: RefreshProgress | null = null;
+  private readonly providerApi: ApiFetcher;
+  private readonly directory: DirectorySearch;
+  /** Replaced by a stand-in wherever nothing may really go out, as in tests and the demo. */
+  providerWrite: ProviderWriter = postProviderJson;
+  pageFetcher: PageFetcher = fetchPage;
+  feedFetcher: FeedFetcher = fetchFeed;
+  /** Brave, Firecrawl, and Perplexity, each with the person's own key. */
+  keyedFetcher: KeyedFetcher = fetchKeyedJson;
+  /** What moves the app's browser for sites a person signs in to. A stand-in in tests and the demo, which open nothing. */
+  siteEngine: SiteEngine = chromeEngine;
+  /** The wait between a site's pages and each page's deadline, which tests replace so nothing really waits. */
+  siteTiming: { wait?: (ms: number) => Promise<void>; deadlineMs?: number } = {};
+  /** Looks a site's name up and refuses one that leads anywhere but the public internet. Tests replace it, so they look nothing up. */
+  siteResolver: (host: string, signal: AbortSignal) => Promise<unknown> = resolvePublic;
+  private siteBrowserMade: { engine: SiteEngine; browser: SiteBrowser } | null = null;
+  /** The site being collected, so a second click doesn't start a second run. */
+  private siteCollecting: string | null = null;
+  private readonly now: () => number;
+  private readonly connectors = new Map<string, Connector>();
+  /** The person's own accounts, for the agent. */
+  readonly channels: ChannelAccess;
+  readonly podcasts: PodcastLibrary;
+  /** Conversations around posts, read only when asked and kept in memory. */
+  private readonly threads: Threads;
+  /** Mentions of the person's Mastodon account, read only when someone on this computer asks. */
+  private readonly mentions: Inbox;
+
+  constructor(dataDir = defaultDataDir(), connectors: Connector[] = [], accountOptions: AccountManagerOptions = {}, imageFetcher: ImageFetcher = fetchImage) {
+    for (const connector of connectors) {
+      if (this.connectors.has(connector.id)) throw new Error(`Duplicate connector: ${connector.id}`);
+      for (const entry of connector.credentials ?? []) credentialId(entry.id);
+      this.connectors.set(connector.id, connector);
+    }
+    this.now = accountOptions.now ?? Date.now;
+    this.dataPath = resolve(dataDir);
+    this.credentials = new CredentialStore(resolve(dataDir), accountOptions.keyStore ? { keyStore: accountOptions.keyStore } : {});
+    this.accounts = new AccountManager(resolve(dataDir), { ...accountOptions, credentials: this.credentials });
+    this.store = new Store(resolve(dataDir));
+    this.podcasts = new PodcastLibrary(this.store, this.dataPath, this.now, () => this.todayIds(), () => this.elevenLabsApiKey());
+    this.images = new ImageCache(imageFetcher);
+    this.faces = new KeptImages(join(this.dataPath, 'images', 'people'), this.images);
+    this.providerApi = accountOptions.apiFetcher ?? fetchApiJson;
+    this.directory = new DirectorySearch({ fetcher: this.providerApi, now: this.now, auth: async connectorId => connectorId === 'youtube' ? this.youtubeAuth() : undefined });
+    this.channels = new ChannelAccess({
+      store: this.store, credentials: this.credentials, accounts: this.accounts, api: this.providerApi, now: this.now,
+      // Read each time, because tests and the demo replace it.
+      write: (url, body, options) => this.providerWrite(url, body, options),
+    }, localDate);
+    this.mentions = new Inbox({
+      store: this.store, api: this.providerApi, now: this.now,
+      account: () => this.channels.mastodonAccount() ?? null,
+      // A locked store throws, and a refresh says so, rather than reading as not configured.
+      token: () => {
+        if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
+        return this.credentials.get('mastodon.accessToken');
+      },
+      held: ids => this.store.itemsHeld('mastodon', ids),
+    });
+    this.threads = new Threads({
+      item: id => this.store.itemGet(id),
+      connector: id => this.connectors.get(id),
+      target: item => this.threadTarget(item),
+      // Bluesky's conversations are public and need nothing. Mastodon's go through the person's own server, with the
+      // token that was checked against it, as collection does.
+      access: async connectorId => {
+        if (connectorId === 'bluesky') return {};
+        const account = connectorId === 'mastodon' && !this.credentials.locked() ? this.channels.mastodonAccount() : null;
+        const accessToken = account ? this.credentials.get('mastodon.accessToken') : undefined;
+        return account && accessToken ? { instance: account.instance, accessToken } : null;
+      },
+      held: (connectorId, ids) => this.store.itemsHeld(connectorId, ids),
+      removed: (connectorId, ids) => this.store.itemsRemoved(connectorId, ids),
+      now: this.now,
+    });
+  }
+
+  close(): void { void this.sitesStop(); this.podcasts.close(); this.store.close(); }
+
+  status(): LibraryStatus { return { ...this.store.status(), collecting: this.collecting() }; }
+
+  /** Which sections are bringing in new items: something there is on, and whatever it needs is connected. */
+  private collecting(): string[] {
+    const on = new Set(this.collectable().map(source => source.connectorId));
+    const identity = this.accounts.accountIdentity('x');
+    // Everyone on X is one shared timeline once that's set up, and it can be stopped without pausing anyone.
+    if (this.store.xFeedConfigured() ? !identity || !this.store.xFeedState(identity.id).settings.enabled : !identity && !this.keySaved('x.bearerToken')) on.delete('x');
+    return SCHEDULE_SECTIONS.filter(section => on.has(section));
+  }
+
+  async itemImage(id: string) {
+    const item = this.store.itemGet(id);
+    return item.imageUrl ? this.images.get(item.imageUrl) : undefined;
+  }
+
+  /** One of a post's images, by name. A client can't choose the address. */
+  async itemPostImage(id: string, slot: PostImageSlot) {
+    const { post } = this.store.itemGet(id);
+    const address = post ? postImage(post, slot) : undefined;
+    return address ? this.images.get(address) : undefined;
+  }
+
+  /**
+   * Everyone on X, Bluesky, and Mastodon, by name, across networks. `after` continues from a position the last page
+   * returned, so changing a favorite or a pause while paging skips no one.
+   */
+  people(input: unknown = {}): PeoplePage {
+    const query = z.object({
+      network: z.enum(['x', 'bluesky', 'mastodon']).optional(),
+      collecting: z.boolean().optional(), favorite: z.boolean().optional(),
+      query: z.string().trim().min(1).max(200).optional(),
+      limit: z.number().int().min(1).max(100).default(50),
+      after: z.string().min(1).max(600).transform((text, context) => {
+        const position = readPersonPosition(text);
+        if (!position) context.addIssue({ code: 'custom', message: "That after value isn't one a list of people returned. Start again without it." });
+        return position ?? z.NEVER;
+      }).optional(),
+    }).strict().parse(input);
+    const { total, rows } = this.store.people({ connectorIds: query.network ? [query.network] : [...SOCIAL_CONNECTORS], collecting: query.collecting, favorite: query.favorite, words: query.query, after: query.after, limit: query.limit + 1 });
+    const items = rows.slice(0, query.limit) as Person[];
+    const last = items.at(-1);
+    return { items, total, limit: query.limit, nextAfter: rows.length > query.limit && last ? personPosition(last) : null };
+  }
+
+  /** Makes someone a favorite, or not. It changes ranking here and nothing at the provider, and costs nothing. */
+  personFavorite(id: string, favorite: boolean): Person {
+    const { favorite: wanted } = z.object({ favorite: z.boolean() }).strict().parse({ favorite });
+    const source = this.store.sourceGet(z.string().min(1).max(200).parse(id));
+    if (!SOCIAL_CONNECTORS.has(source.connectorId)) throw new AccountError('Only people on X, Bluesky, and Mastodon can be favorites.');
+    if (wanted && !this.store.favoriteIds(source.connectorId).includes(source.id) && this.store.favoriteIds(source.connectorId).length >= MOST_FAVORITES) throw new AccountError(`You can have up to ${MOST_FAVORITES} favorites on each network.`);
+    this.store.sourceFavorite(source.id, wanted);
+    return this.store.people({ connectorIds: [source.connectorId], id: source.id, limit: 1 }).rows[0] as Person;
+  }
+
+  /**
+   * What to write so it can only mean this person: their handle, and their whole name. The same handle or name can belong to
+   * someone on another network, and often does, because people keep one name everywhere. Then it only counts with the network
+   * after it, as in "@avery on Bluesky".
+   */
+  private personKeys(person: Person): { handle: string | null; name: string } {
+    const shared = (words: string) => (this.store.people({ connectorIds: [...SOCIAL_CONNECTORS], words, limit: 100 }).rows as Person[])
+      .some(other => other.id !== person.id && [other.handle, other.name].some(theirs => theirs?.toLowerCase() === words.toLowerCase()));
+    const on = ` on ${NETWORK_LABELS[person.network]}`;
+    return { handle: person.handle ? `@${person.handle}${shared(person.handle) ? on : ''}` : null, name: `${person.name}${shared(person.name) ? on : ''}` };
+  }
+
+  /** Every way of writing this person that names them and no one else. The agent's tools ask this before changing anyone with no card. */
+  personNamings(id: string): string[] {
+    const { handle, name } = this.personKeys(this.person(id));
+    return handle ? [handle, name] : [name];
+  }
+
+  /**
+   * People to offer while someone types @ in a message to the agent, across all three networks at once. A handle that starts
+   * with what they typed comes first, then a name that does, then a word in a name, then anything that holds it, with favorites
+   * ahead within each. Reads only the library.
+   */
+  peopleMentions(input: unknown = {}): { items: PersonMention[] } {
+    const { query, limit } = z.object({ query: z.string().trim().max(100).default(''), limit: z.number().int().min(1).max(10).default(6) }).strict().parse(input);
+    const words = query.replace(/^@/, '').toLowerCase();
+    const all = [...SOCIAL_CONNECTORS];
+    const found = (words
+      ? this.store.people({ connectorIds: all, words, limit: 200 }).rows
+      : [...this.store.people({ connectorIds: all, favorite: true, limit }).rows, ...this.store.people({ connectorIds: all, limit }).rows]) as Person[];
+    const rank = (person: Person) => {
+      const handle = person.handle?.toLowerCase() ?? '', name = person.name.toLowerCase();
+      return !words ? 0 : handle.startsWith(words) ? 0 : name.startsWith(words) ? 1 : name.split(/[^\p{L}\p{N}]+/u).some(word => word.startsWith(words)) ? 2 : 3;
+    };
+    const seen = new Set<string>();
+    return { items: found.filter(person => !seen.has(person.id) && seen.add(person.id))
+      .sort((a, b) => rank(a) - rank(b) || Number(b.favorite) - Number(a.favorite) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .slice(0, limit)
+      .map(person => {
+        const { handle, name } = this.personKeys(person);
+        return { id: person.id, network: person.network, name: person.name, handle: person.handle, avatar: person.avatar, favorite: person.favorite, mention: handle ?? name };
+      }) };
+  }
+
+  /**
+   * Makes several people favorites, or quiets them, all or none. Quieting pauses them here: their posts leave the lists, nothing
+   * stored is removed, and nothing changes on the network. Resuming someone on X is left to the source's own change, which
+   * states what X charges.
+   */
+  peopleSet(input: unknown): { people: Pick<Person, 'id' | 'name' | 'network' | 'handle'>[]; favorite?: boolean; quiet?: boolean; undo: string } {
+    const { ids, favorite, quiet } = z.object({
+      ids: z.array(z.string().min(1).max(200)).min(1).max(MOST_PEOPLE_AT_ONCE), favorite: z.boolean().optional(), quiet: z.boolean().optional(),
+    }).strict().refine(value => value.favorite !== undefined || value.quiet !== undefined, 'Provide favorite or quiet.').parse(input);
+    const before = [...new Set(ids)].map(id => {
+      const source = this.store.sourceGet(id);
+      if (!SOCIAL_CONNECTORS.has(source.connectorId)) throw new AccountError('Only people on X, Bluesky, and Mastodon can be favorites or quieted this way.');
+      return this.store.people({ connectorIds: [source.connectorId], id: source.id, limit: 1 }).rows[0] as Person;
+    });
+    if (quiet === false && this.xResumeCosts() && before.some(person => person.network === 'x' && !person.collecting)) throw new AccountError('Resuming someone on X can cost money, so resume them one at a time, where the cost is stated.');
+    if (favorite) {
+      for (const network of new Set(before.map(person => person.network))) {
+        const adding = before.filter(person => person.network === network && !person.favorite).length;
+        if (this.store.favoriteIds(network).length + adding > MOST_FAVORITES) throw new AccountError(`You can have up to ${MOST_FAVORITES} favorites on each network.`);
+      }
+    }
+    const restore = (people: readonly Person[]) => {
+      for (const person of people) {
+        this.store.sourceFavorite(person.id, person.favorite);
+        if (this.store.sourceGet(person.id).enabled !== person.collecting) this.store.sourceUpdate(person.id, { enabled: person.collecting });
+      }
+    };
+    const done: Person[] = [];
+    try {
+      for (const person of before) {
+        done.push(person);
+        if (favorite !== undefined) this.store.sourceFavorite(person.id, favorite);
+        if (quiet !== undefined && person.collecting === quiet) this.store.sourceUpdate(person.id, { enabled: !quiet });
+      }
+    } catch (error) { restore(done); throw error; }
+    const names = before.map(person => person.name).join(', ');
+    return {
+      people: before.map(({ id, name, network, handle }) => ({ id, name, network, handle })),
+      ...(favorite !== undefined ? { favorite } : {}), ...(quiet !== undefined ? { quiet } : {}),
+      undo: this.undoKeep(`Changed ${names}.`, here => {
+        // Putting someone on X back can bring its weekly follow check back, which only this computer may do.
+        if (!here && before.some(person => person.network === 'x' && person.collecting && this.sourceStartsXFollowCheck('x'))) throw new AccountError('That can only be taken back on the computer running fn internet.');
+        restore(before);
+      }),
+    };
+  }
+
+  /** Adds or takes away X's hidden words or topics, leaving the rest of the list as it is. Local, free, and nothing is removed. */
+  xWords(input: unknown): { list: XWordList; added: string[]; removed: string[]; total: number; undo: string } {
+    const term = z.string().trim().min(1).max(60);
+    const { list, add, remove } = z.object({ list: z.enum(['hidden', 'topics']), add: z.array(term).max(10).default([]), remove: z.array(term).max(10).default([]) })
+      .strict().refine(value => value.add.length + value.remove.length > 0, 'Provide a word to add or remove.').parse(input);
+    const { key, most, label } = X_WORD_LISTS[list];
+    const current = this.xFeed().settings;
+    const had = current[key];
+    const going = new Set(remove.map(word => word.toLowerCase()));
+    const kept = had.filter(word => !going.has(word.toLowerCase()));
+    const known = new Set(kept.map(word => word.toLowerCase()));
+    const added = [...new Map(add.map(word => [word.toLowerCase(), word])).values()].filter(word => !known.has(word.toLowerCase()));
+    if (kept.length + added.length > most) throw new AccountError(`X keeps up to ${most} ${label}. Take some away first.`);
+    this.xFeedConfigure({ ...current, [key]: [...kept, ...added] });
+    return {
+      list, added, removed: had.filter(word => going.has(word.toLowerCase())), total: kept.length + added.length,
+      undo: this.undoKeep(`Changed X's ${label}.`, () => { this.xFeedConfigure({ ...this.xFeed().settings, [key]: had }); }),
+    };
+  }
+
+  podcastQueueChange(change: QueueChange, token?: string) {
+    const { before, queue, download } = this.podcasts.changeUpNext(change, token);
+    if (download) void this.podcasts.start().catch(() => {});
+    const changed = before.length !== queue.items.length || before.some((id, index) => id !== queue.items[index]?.id);
+    return { total: queue.items.length, ...(changed ? { undo: this.undoKeep('Updated Up Next.', here => {
+      if (!here) throw new AccountError('Up Next can only be changed on this computer.');
+      this.podcasts.undoUpNext(before, queue, change.id);
+    }) } : {}) };
+  }
+
+  /** Keeps how to take back a change that ran with no card, and returns what names it. */
+  private undoKeep(text: string, restore: (here: boolean) => void): string {
+    const now = this.now();
+    for (const [id, entry] of this.undoable) if (entry.until <= now) this.undoable.delete(id);
+    while (this.undoable.size >= MOST_UNDOS) this.undoable.delete(this.undoable.keys().next().value!);
+    const id = randomUUID();
+    this.undoable.set(id, { text, until: now + UNDO_MS, restore });
+    return id;
+  }
+
+  /** Takes back one change that ran with no card. Once, within the hour, and only what that change set. */
+  undo(id: string, { here = true }: { here?: boolean } = {}): { undone: string } {
+    const entry = this.undoable.get(z.string().uuid().parse(id));
+    if (!entry || entry.until <= this.now()) { this.undoable.delete(id); throw new AccountError('That change can no longer be taken back here. Change it where it is set.'); }
+    entry.restore(here);
+    this.undoable.delete(id);
+    return { undone: entry.text };
+  }
+
+  /** One person, for the top of their posts: their picture, handle, and page on the network. */
+  person(id: string): Person {
+    const source = this.store.sourceGet(z.string().min(1).max(200).parse(id));
+    if (!SOCIAL_CONNECTORS.has(source.connectorId)) throw new Error('Source not found. Only people on X, Bluesky, and Mastodon have a profile here.');
+    return this.store.people({ connectorIds: [source.connectorId], id: source.id, limit: 1 }).rows[0] as Person;
+  }
+
+  /** Mentions of the connected Mastodon account. Only this computer reaches these, with its token. */
+  inbox(query: unknown = {}): InboxPage { return this.mentions.list(query); }
+  /** Reads new mentions from the person's own server. Only a person on this computer asks for this. */
+  inboxRefresh(): Promise<InboxRefresh> { return this.mentions.refresh(); }
+  inboxUpdate(id: string, change: unknown): InboxEvent { return this.mentions.update(id, change); }
+  async inboxImage(id: string, slot: PostImageSlot) {
+    const address = this.mentions.picture(id, slot);
+    return address ? this.images.get(address) : undefined;
+  }
+
+  /** Which post a conversation is read around. A Mastodon post needs its number on the server it came through. */
+  private threadTarget(item: Item): { ref?: string } | { refusal: string } {
+    if (item.connectorId !== 'mastodon') return {};
+    const ref = this.store.itemProviderRef(item.id);
+    if (!ref) return { refusal: 'This post was collected before conversations could be read. Posts collected from now on have them.' };
+    const account = this.channels.mastodonAccount();
+    if (!account) return { refusal: 'Connect Mastodon on its page in Connections to read its conversations.' };
+    let instance: unknown;
+    try { instance = this.store.sourceGet(item.sourceId).config.instance; } catch { return { refusal: 'This post came from a source that was removed.' }; }
+    // Its number only means something on the server it came through, and the token only goes to the server it was checked against.
+    return instance === account.instance ? { ref } : { refusal: 'This post came through another Mastodon server.' };
+  }
+
+  /** The conversation around a post, as far as it's been read. Never makes a request. */
+  threadRead(id: string): ThreadView {
+    return this.threads.read(z.string().min(1).max(200).parse(id));
+  }
+
+  /** Reads the conversation around a post from its provider, within the app's limits. Nothing is written to the library. */
+  threadLoad(id: string): Promise<ThreadView> {
+    return this.threads.load(z.string().min(1).max(200).parse(id));
+  }
+
+  /** Has a conversation read again every 15 minutes for two hours. The server's schedule does the reading. */
+  threadWatch(id: string): Promise<ThreadView> {
+    return this.threads.watch(z.string().min(1).max(200).parse(id));
+  }
+
+  threadUnwatch(id: string): ThreadView {
+    return this.threads.unwatch(z.string().min(1).max(200).parse(id));
+  }
+
+  /** Reads each watched conversation that's due, one at a time. Only the server's schedule calls this. */
+  async threadWatchTick(): Promise<number> {
+    const due = this.threads.due();
+    for (const itemId of due) await this.threads.check(itemId);
+    return due.length;
+  }
+
+  /** One of a conversation post's pictures, by its ref and slot. A client can't choose the address. */
+  async threadPostImage(ref: string, slot: PostImageSlot) {
+    const post = this.threads.picture(z.string().regex(/^[A-Za-z0-9_-]{16}$/).parse(ref));
+    const address = post ? postImage(post, slot) : undefined;
+    return address ? this.images.get(address) : undefined;
+  }
+
+  async sourceAvatar(id: string) {
+    const address = this.store.sourceAvatar(id);
+    return address ? this.faces.get(id, address) : undefined;
+  }
+
+  credentialStatus(): { items: CredentialStatus[]; keys: KeysStatus } { return { ...this.credentials.statuses(), keys: this.credentials.keysStatus() }; }
+  /** Something is showing that keys are locked, so look again, never sooner than the last refusal allows. */
+  credentialsLookAgain(): void { this.credentials.lookAgain(); }
+  /** Gives the system store this long to hand over the key. Anything that needs the key works once it does. */
+  credentialsReady(waitMs: number): Promise<void> { return this.credentials.ready(waitMs); }
+  get credentialsWaiting(): boolean { return this.credentials.waiting; }
+  /** Call before anything that saves a key, because it can make this library's key, and that can't happen mid-request without blocking. */
+  prepareCredentials(waitMs?: number, options?: { thisComputer?: boolean }): Promise<void> { return this.credentials.prepare(waitMs, options); }
+  credentialMode() { return this.credentials.mode(); }
+  /** Moves plain key files into encrypted ones. Only a person on this computer starts this. */
+  credentialMigrate(waitMs?: number) { return this.credentials.migrate(waitMs); }
+  /** Finishes a move a person began, if something stopped it. */
+  credentialResumeMigration(waitMs?: number) { return this.credentials.resumeMigration(waitMs); }
+  /** What's on disk: encrypted, plain, or both. It opens nothing. */
+  credentialStorage() { return this.credentials.storage(); }
+  /** For going back to an older version. Only a person on this computer, with everything else stopped. */
+  credentialDecryptToFiles(waitMs?: number) { return this.credentials.decryptToFiles(waitMs); }
+  credentialRotateKey(waitMs?: number) { return this.credentials.rotateKey(waitMs); }
+  /** For a library whose key is gone. What it held has to be saved or signed in to again. */
+  async credentialForget(agreed?: ForgetAgreement, waitMs?: number) {
+    const result = await this.credentials.forget(agreed, waitMs);
+    this.afterForgetting(result);
+    return result;
+  }
+  /** A token that has gone can't be checked against anything, so its record of which server it belongs to goes too. */
+  afterForgetting(result: CredentialForget): void {
+    if (result.forgotten.includes('mastodon.accessToken') || result.plainRemoved.includes('mastodon.accessToken')) this.channels.forgetMastodon();
+  }
+  /** A person's explicit choice, offered only on this computer. */
+  async credentialUsePrivateFiles(): Promise<{ items: CredentialStatus[] }> {
+    await this.credentials.choosePrivateFiles();
+    return this.credentials.statuses();
+  }
+
+  /** The same choice from the app's window, once saving here has failed because there's no store. */
+  async credentialUsePrivateFilesAfterFailure(): Promise<{ items: CredentialStatus[]; keys: KeysStatus }> {
+    await this.credentials.usePrivateFilesAfterFailure();
+    return this.credentialStatus();
+  }
+
+  /** Key-based providers with whether a key is saved, never the key. A saved key hasn't been tried. One that can't be read says so, so it can still be removed. */
+  providerStatus() {
+    return { items: KEY_PROVIDERS.map(provider => {
+      try {
+        const { configured, updatedAt } = this.credentials.status(provider.credentialId);
+        return { ...provider, configured, ...(updatedAt ? { updatedAt } : {}) };
+      } catch { return { ...provider, configured: false, unreadable: true }; }
+    }) };
+  }
+
+  /** The saved Anthropic API key, passed only to the user's local Claude Code CLI process. */
+  claudeApiKey(): string | undefined {
+    return this.credentials.get('anthropic.apiKey');
+  }
+
+  /** The saved ElevenLabs API key, used only when the user explicitly requests ElevenLabs podcast transcription. */
+  private elevenLabsApiKey(): string | undefined {
+    if (this.credentials.locked()) return undefined;
+    return this.credentials.get('elevenlabs.apiKey');
+  }
+
+  /** Asks the company whether the saved key works, with a read that costs nothing. Only a person on this computer asks. */
+  async providerKeyTest(id: string): Promise<KeyCheckResult> {
+    const provider = KEY_PROVIDERS.find(entry => entry.id === id);
+    if (!provider) throw new Error('Unknown provider.');
+    if (this.keyChecks.has(provider.id)) throw new KeyCheckError(`${provider.name}'s key is already being checked.`, 'busy');
+    // A locked store throws here, so a key that can't be read now is never reported as missing.
+    const apiKey = this.credentials.get(provider.credentialId);
+    if (!apiKey) throw new KeyCheckError(`No ${provider.name} key is saved.`, 'not_set_up');
+    this.keyChecks.add(provider.id);
+    try {
+      return await checkKey(provider, apiKey, this.keyedFetcher, () => new Date(this.now()), provider.id === 'brave' ? () => this.bravePacer.turn() : undefined);
+    } finally { this.keyChecks.delete(provider.id); }
+  }
+
+  xFeed(query: { mode?: 'ranked' | 'latest'; limit?: number; offset?: number; query?: string; unread?: boolean } = {}) {
+    const parsed = z.object({ mode: z.enum(['ranked','latest']).default('ranked'), limit: z.number().int().min(1).max(100).default(20), offset: z.number().int().min(0).max(1000000).default(0), query: z.string().max(200).optional(), unread: z.boolean().optional() }).strict().parse(query);
+    const account = this.accountStatus().items.find(item=>item.provider==='x')!;
+    const accountId = account.account?.id ?? '';
+    const state = this.store.xFeedState(accountId);
+    const people = this.store.xSources(accountId).map(({id,name,enabled,weight,config,avatarUrl})=>({id,name,enabled,weight,username:String(config.username),...(avatarUrl?{avatarUrl}:{})}));
+    const candidates = this.store.xCandidates(accountId).filter(({item})=>(!parsed.unread || !item.read) && (!parsed.query || `${item.title} ${item.summary ?? ''} ${item.author ?? ''} ${item.post ? postWords(item.post) : ''}`.toLowerCase().includes(parsed.query.toLowerCase())));
+    const ranked = rankXItems(candidates,state.settings,this.store.xSavedSources(),this.now(),parsed.mode==='latest');
+    const items = ranked.slice(parsed.offset,parsed.offset+parsed.limit);
+    return { items, total: ranked.length, limit: parsed.limit, offset: parsed.offset, nextOffset: parsed.offset+items.length<ranked.length ? parsed.offset+items.length : null,
+      account, people, settings: state.settings, budget: this.store.xBudget(accountId,this.now()), spent: this.xSpent(accountId), lastCheckedAt:state.lastCheckedAt, lastAttemptAt:state.lastAttemptAt, lastError:state.lastError, mode:parsed.mode };
+  }
+
+  xFeedConfigure(input: XFeedSettings & { activateFollows?: boolean }) {
+    const {activateFollows,...settings} = xFeedSettings.extend({activateFollows:z.boolean().default(false)}).parse(input);
+    const identity = this.accounts.accountIdentity('x');
+    if (!identity) throw new AccountError('Connect your X account before starting collection.');
+    // Reconciliation can make a prior favorite absent; retain that preference for a future refollow.
+    const ids = new Set([...this.store.xSources(identity.id).map(source=>source.id), ...this.store.xFeedState(identity.id).settings.favorites]);
+    if (settings.favorites.some(id=>!ids.has(id))) throw new AccountError('Choose favorites from the connected account’s follows.');
+    settings.favorites = [...new Set(settings.favorites)];
+    settings.interests = [...new Map(settings.interests.map(term=>[term.toLowerCase(),term])).values()];
+    settings.mutedWords = [...new Map(settings.mutedWords.map(term=>[term.toLowerCase(),term])).values()];
+    this.accounts.assertIdentity('x',identity);
+    this.store.xConfigure(identity.id,settings,activateFollows);
+    return this.xFeed();
+  }
+
+  xFeedRefresh(options: { force?: boolean; limit?: number } = {}, by: RefreshStartedBy = 'app') {
+    return this.collectX(options, collectionRun(by, 'x', this.now()), []);
+  }
+
+  private async collectX(options: { force?: boolean; limit?: number }, run: CollectionRun, chosen: Source[]) {
+    const {force,limit} = z.object({force:z.boolean().default(false),limit:z.number().int().min(5).max(50).default(50)}).strict().parse(options);
+    const identity = this.accounts.accountIdentity('x');
+    const people = identity ? this.store.xSources(identity.id).filter(source => source.enabled) : [];
+    const unavailable = this.credentials.locked() ? 'credentials_locked' : 'not_connected';
+    const covered = new Set(people.map(source => source.id));
+    const shared = { id: '', connectorId: 'x' };
+    const targets = [shared, ...people];
+    this.store.atomically(() => {
+      const outside = chosen.filter(source => !covered.has(source.id));
+      this.store.collection.plan(run, [...targets, ...outside]);
+      for (const source of outside) this.store.collection.finish(run.id, source.id, !identity ? unavailable : source.enabled ? 'outside_shared_feed' : 'paused', this.now());
+    });
+    const finish = (reason: CollectionReason) => {
+      for (const target of targets) this.store.collection.finish(run.id, target.id, reason, this.now());
+    };
+    if (!identity) {
+      this.store.atomically(() => finish(unavailable));
+      return {status:'skipped' as const,reason:'not_connected',fetched:0,inserted:0};
+    }
+    const token = randomUUID();
+    const reserved = this.store.reserveXPosts(identity.id,token,this.now(),force,limit);
+    if (reserved.reason) {
+      const reason = reserved.reason;
+      this.store.atomically(() => finish(reason));
+      return {status:'skipped' as const,reason:reserved.reason,fetched:0,inserted:0,budget:this.store.xBudget(identity.id,this.now())};
+    }
+    this.store.atomically(() => {
+      for (const target of targets) this.store.collection.started(run.id, target.id);
+    });
+    let access: string | undefined;
+    try {
+      access = await this.accounts.accessToken('x');
+      if (!access) throw new AccountError('X no longer has a saved sign-in. Reconnect X in Connections.');
+    } catch (error) {
+      // Nothing went to X, so it charged nothing, and the allowance goes back.
+      const message = `X collection didn't start: ${this.accountProblem(error) ?? 'signing in to X failed.'} Nothing was sent to X, so nothing was charged.`;
+      this.store.atomically(() => {
+        this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*POST_COST_MICROS);
+        this.store.xFeedError(identity.id,token,message);
+        finish(error instanceof CredentialsUnavailable ? 'credentials_locked' : error instanceof AccountError ? 'credentials_required' : 'failed');
+      });
+      return {status:'error' as const,error:message,fetched:0,inserted:0,budget:this.store.xBudget(identity.id,this.now())};
+    }
+    try {
+      this.accounts.assertIdentity('x',identity);
+      const batch = await fetchXHome(identity.id,access,reserved.limit,reserved.cursor,this.providerApi);
+      const keep = this.sectionKeep('x').effectiveKeep;
+      // A post X would charge for again has to be stored or skipped here, so the cursor still moves past it.
+      const filtered = new Map<string, { excluded: number; outsideRetention: number }>();
+      const posts = batch.items.flatMap(post => {
+        const item = usableItem(post.item);
+        if (item && withinKeep(keep, item.publishedAt, this.now())) return [{ authorId: post.authorId, item }];
+        const counts = filtered.get(post.authorId) ?? { excluded: 0, outsideRetention: 0 };
+        if (item) counts.outsideRetention++; else counts.excluded++;
+        filtered.set(post.authorId, counts);
+        return [];
+      });
+      this.accounts.assertIdentity('x',identity);
+      const inserted = this.store.commitXPosts(identity.id,token,this.now(),reserved.days,reserved.limit,batch.returned,batch.newestId,posts, { run, people, filtered });
+      return {status:'ok' as const,fetched:batch.returned,inserted,hasMore:batch.hasMore,budget:this.store.xBudget(identity.id,this.now())};
+    } catch (error) {
+      const code = error instanceof Error ? /HTTP (\d{3})/.exec(error.message)?.[1] : undefined;
+      const why = code === '402' ? ' X says the developer account has no credit left.' : code === '401' || code === '403' ? ' X refused the sign-in or the app\'s access.' : code === '429' ? ' X asked the app to slow down.' : '';
+      const message = `X collection could not finish${code ? ` (provider HTTP ${code})` : ''}.${why} Check your account access and X credit balance. The reserved allowance is retained to prevent uncertain requests from exceeding the local limit.`;
+      this.store.atomically(() => {
+        this.store.xFeedError(identity.id,token,message);
+        finish(collectionFailure(error));
+      });
+      return {status:'error' as const,error:message,fetched:0,inserted:0,budget:this.store.xBudget(identity.id,this.now())};
+    }
+  }
+
+  /**
+   * What went wrong signing in or reading keys, in the app's own fixed words, which never hold a provider's text or a
+   * secret. Anything else is undefined, and the caller says it in general terms.
+   */
+  private accountProblem(error: unknown): string | undefined {
+    if (!(error instanceof AccountError || error instanceof CredentialsUnavailable || error instanceof CredentialDamaged)) return undefined;
+    const text = this.credentials.redact(error.message).trim().slice(0, 300);
+    return text ? (/[.!?]$/.test(text) ? text : `${text}.`) : undefined;
+  }
+
+  blueskyStatus() {
+    const account=this.store.blueskyIdentity();
+    return {provider:'bluesky' as const,mode:'public' as const,connected:Boolean(account),...(account?{account}:{}),
+      ...this.store.blueskyCounts(account?.id??''),reconciliation:this.store.reconciliationStatus('bluesky',account?.id,24)};
+  }
+
+  /**
+   * Bluesky starter packs whose name or description holds the words, from Bluesky's public server with no sign-in. The
+   * words are the person's. What comes back is strangers' words. Each pack found is kept for an hour, so the agent can
+   * read only a pack a search found.
+   */
+  async blueskyStarterPacks(query: string): Promise<{ packs: BlueskyStarterPack[] }> {
+    const words = z.string().trim().min(2).max(100).parse(query);
+    const packs = await blueskyStarterPackSearch(words, AbortSignal.timeout(15_000), this.providerApi);
+    const now = Date.now();
+    for (const [uri, at] of this.foundPacks) if (now - at > FOUND_SHOWS_KEPT_MS) this.foundPacks.delete(uri);
+    for (const found of packs) { this.foundPacks.delete(found.uri); this.foundPacks.set(found.uri, now); }
+    while (this.foundPacks.size > MAX_FOUND_SHOWS) this.foundPacks.delete(this.foundPacks.keys().next().value!);
+    return { packs };
+  }
+
+  /** Whether a search found this pack in the last hour. */
+  foundPack(uri: string): boolean { const at = this.foundPacks.get(uri); return at !== undefined && Date.now() - at <= FOUND_SHOWS_KEPT_MS; }
+
+  /**
+   * A starter pack and its people, with whether each is already followed here, so a person can add them one by one or
+   * all at once. Adding goes through Connections' planning, the same as typing each handle.
+   */
+  async blueskyStarterPack(uri: string): Promise<{ pack: BlueskyStarterPack; people: (PublicBlueskyIdentity & { added: boolean })[] }> {
+    const { pack, people } = await blueskyStarterPack(blueskyPackUri.parse(uri), AbortSignal.timeout(20_000), this.providerApi);
+    const followed = new Set(this.store.allSources().filter(source => source.connectorId === 'bluesky').flatMap(source => {
+      const actor = (source.config as { actor?: unknown }).actor;
+      return typeof actor === 'string' ? [actor.toLowerCase()] : [];
+    }));
+    return { pack, people: people.map(person => ({ ...person, added: followed.has(person.id.toLowerCase()) || followed.has(person.username.toLowerCase()) })) };
+  }
+
+  async blueskyConnect(actor:string){
+    const parsed=blueskyActor.safeParse(blueskyActorFromInput(actor));
+    if(!parsed.success)throw new AccountError('Use a Bluesky handle, such as name.bsky.social.');
+    try{
+      const identity=await blueskyProfile(parsed.data,AbortSignal.timeout(15000),this.providerApi);
+      this.store.blueskyConnect(identity,new Date(this.now()));
+      return this.blueskyStatus();
+    }catch{throw new AccountError('Could not resolve this public Bluesky profile. Check the handle and try again.');}
+  }
+
+  async blueskyReconcile(options:{force?:boolean}={}):Promise<AccountReconcileResult>{
+    const {force}=z.object({force:z.boolean().default(false)}).strict().parse(options);
+    const provider='bluesky',identity=this.store.blueskyIdentity(),token=randomUUID();
+    const empty={provider,added:0,existing:0,removed:0,restored:0,total:0,checkedAt:null,nextCheckAt:null} as const;
+    if(!identity)return {...empty,status:'skipped',reason:'not_connected'};
+    const timing=()=>{const status=this.blueskyStatus().reconciliation;return {checkedAt:status.lastCheckedAt,nextCheckAt:status.nextCheckAt};};
+    try{
+      const acquired=this.store.acquireReconciliation(provider,identity.id,token,new Date(this.now()),force);
+      if(acquired!=='acquired')return {...empty,...timing(),status:'skipped',reason:acquired};
+      const connector=this.connectors.get('bluesky');if(!connector)throw new Error('Bluesky connector is unavailable.');
+      const signal=AbortSignal.timeout(120000),deadline=this.now()+120000;
+      const assertCurrent=()=>{signal.throwIfAborted();if(this.now()>=deadline||this.store.blueskyIdentity()?.id!==identity.id)throw new Error('Bluesky connection changed or timed out.');};
+      const profile=await blueskyProfile(identity.id,signal,this.providerApi);assertCurrent();
+      const proposals:AccountSourceProposal[]=[],seen=new Set<string>(),cursors=new Set<string>();
+      let cursor:string|undefined,complete=false;
+      for(let index=0;index<100;index++){
+        assertCurrent();const page=await blueskyFollows(identity.id,cursor,signal,this.providerApi);assertCurrent();
+        for(const person of page.people){
+          if(seen.has(person.id))throw new Error('Repeated follow identity.');
+          seen.add(person.id);proposals.push({remoteId:person.id,connectorId:'bluesky',name:person.name,config:connector.configSchema.parse({actor:person.id}),weight:1,...(person.avatarUrl?{avatarUrl:person.avatarUrl}:{})});
+        }
+        if(proposals.length>5000)throw new Error('Bluesky follow list exceeds its size limit.');
+        if(!page.nextCursor){complete=true;break;}
+        if(cursors.has(page.nextCursor))throw new Error('Bluesky pagination did not advance.');
+        cursors.add(page.nextCursor);cursor=page.nextCursor;
+      }
+      if(!complete)throw new Error('Incomplete Bluesky follow list.');
+      assertCurrent();
+      const counts=this.store.commitReconciliation(proposals,provider,identity.id,token,new Date(this.now()),24,false);
+      this.store.blueskyUpdateProfile(profile);
+      return {...empty,...counts,total:proposals.length,...timing(),status:'ok'};
+    }catch{
+      const error='Could not check public Bluesky follows. Existing sources were preserved. Try again later.';
+      this.store.reconciliationError(provider,identity.id,token,new Date(this.now()),error);
+      return {...empty,...timing(),status:'error',error};
+    }
+  }
+
+  async blueskyRefresh(by: RefreshStartedBy = 'app'){
+    const account=await this.blueskyReconcile();
+    const results:SyncResult[]=[];
+    const run = collectionRun(by, 'bluesky', this.now());
+    const sources = this.store.enabledSources().filter(source => source.connectorId === 'bluesky');
+    this.store.atomically(() => this.store.collection.plan(run, sources));
+    for (const source of sources) results.push(...await this.collect([source], false, run, null, true));
+    const errors=results.filter(result=>result.status==='error');
+    return {ok:account.status!=='error'&&!errors.length,account,sources:results.length,fetched:results.reduce((sum,result)=>sum+result.fetched,0),inserted:results.reduce((sum,result)=>sum+result.inserted,0),failedSources:errors.length,errors:errors.slice(0,10).map(({sourceId,error})=>({sourceId,error}))};
+  }
+
+  mastodonStatus() {
+    const account=this.channels.mastodonAccount(),owner=account?mastodonOwner(account):undefined;
+    return {provider:'mastodon' as const,connected:this.mastodonConnected(),...(account?{account:{id:owner!,username:account.username,name:account.username}}:{}),
+      ...this.store.followCounts('mastodon',owner??''),reconciliation:this.store.reconciliationStatus('mastodon',owner,24)};
+  }
+
+  /** A key that can't even be looked at can't be used, and that's no reason to stop anything else, or to fail saying what's going on. */
+  private keySaved(id:string):boolean{
+    try{return this.credentials.status(id).configured;}
+    catch{return false;}
+  }
+
+  private mastodonConnected(){
+    return Boolean(this.channels.mastodonAccount())&&this.keySaved('mastodon.accessToken');
+  }
+
+  /** Reads who the connected account follows, through its own server. This reads the account and never changes it. */
+  async mastodonReconcile(options:{force?:boolean}={}):Promise<AccountReconcileResult>{
+    const {force}=z.object({force:z.boolean().default(false)}).strict().parse(options);
+    const provider='mastodon',account=this.channels.mastodonAccount(),token=randomUUID();
+    const empty={provider,added:0,existing:0,removed:0,restored:0,total:0,checkedAt:null,nextCheckAt:null} as const;
+    if(this.credentials.locked())return {...empty,status:'skipped',reason:'locked'};
+    let secret:string|undefined;
+    try{secret=this.credentials.get('mastodon.accessToken');}
+    catch(error){return {...empty,status:'error',error:error instanceof CredentialDamaged||error instanceof CredentialsUnavailable?error.message:'Could not read the saved Mastodon token. Existing sources were preserved.'};}
+    if(!account||!secret)return {...empty,status:'skipped',reason:'not_connected'};
+    const owner=mastodonOwner(account);
+    const timing=()=>{const status=this.mastodonStatus().reconciliation;return {checkedAt:status.lastCheckedAt,nextCheckAt:status.nextCheckAt};};
+    try{
+      const acquired=this.store.acquireReconciliation(provider,owner,token,new Date(this.now()),force);
+      if(acquired!=='acquired')return {...empty,...timing(),status:'skipped',reason:acquired};
+      const connector=this.connectors.get('mastodon');if(!connector)throw new Error('Mastodon connector is unavailable.');
+      const signal=AbortSignal.timeout(120000),deadline=this.now()+120000;
+      const assertCurrent=()=>{
+        signal.throwIfAborted();
+        const current=this.channels.mastodonAccount();
+        if(this.now()>=deadline||!current||mastodonOwner(current)!==owner)throw new Error('Mastodon connection changed or timed out.');
+      };
+      const me=await mastodonMe(account.instance,secret,signal,this.providerApi);assertCurrent();
+      if(me.id!==account.id)throw new Error('That token belongs to a different account.');
+      const proposals:AccountSourceProposal[]=[],seen=new Set<string>(),pages=new Set<string>();
+      let maxId:string|undefined,complete=false;
+      for(let index=0;index<100;index++){
+        assertCurrent();const page=await mastodonFollows(account.instance,secret,account.id,maxId,signal,this.providerApi);assertCurrent();
+        for(const person of page.people){
+          if(seen.has(person.id))throw new Error('Repeated follow identity.');
+          seen.add(person.id);proposals.push({remoteId:person.id,connectorId:provider,name:person.name,config:connector.configSchema.parse({instance:account.instance,accountId:person.id}),weight:1,...(person.avatarUrl?{avatarUrl:person.avatarUrl}:{})});
+        }
+        if(proposals.length>5000)throw new Error('Mastodon follow list exceeds its size limit.');
+        if(!page.nextMaxId){complete=true;break;}
+        if(pages.has(page.nextMaxId))throw new Error('Mastodon pagination did not advance.');
+        pages.add(page.nextMaxId);maxId=page.nextMaxId;
+      }
+      if(!complete)throw new Error('Incomplete Mastodon follow list.');
+      // A server can leave some of the list out while still counting it, and everyone left out would be paused. Its count can drift a little.
+      const counted=me.following_count??0;
+      if((!proposals.length&&counted)||counted-proposals.length>Math.max(5,counted*0.1))throw new Error('Mastodon left out part of the follow list.');
+      assertCurrent();
+      const counts=this.store.commitReconciliation(proposals,provider,owner,token,new Date(this.now()),24,false);
+      return {...empty,...counts,total:proposals.length,...timing(),status:'ok'};
+    }catch{
+      const error='Could not check who you follow on Mastodon. Existing sources were preserved. Try again later.';
+      this.store.reconciliationError(provider,owner,token,new Date(this.now()),error);
+      return {...empty,...timing(),status:'error',error};
+    }
+  }
+
+  async mastodonRefresh(by: RefreshStartedBy = 'app'){
+    // A first check that failed backs off, which shouldn't stop a person trying to start again.
+    const account=await this.mastodonReconcile({force:!this.mastodonStatus().reconciliation.lastCheckedAt});
+    const results=await this.collect(oldestFirst(this.collectable().filter(source=>source.connectorId==='mastodon')),false,collectionRun(by,'mastodon',this.now()));
+    const errors=results.filter(result=>result.status==='error');
+    return {ok:account.status!=='error'&&!errors.length,account,sources:results.length,fetched:results.reduce((sum,result)=>sum+result.fetched,0),inserted:results.reduce((sum,result)=>sum+result.inserted,0),failedSources:errors.length,errors:errors.slice(0,10).map(({sourceId,error})=>({sourceId,error}))};
+  }
+
+  credentialSet(id: string, secret: string): CredentialStatus {
+    const status = this.credentials.set(id, secret);
+    if (id === 'mastodon.accessToken') this.channels.forgetMastodon();
+    return status;
+  }
+  credentialRemove(id: string): CredentialStatus { return this.credentials.remove(id); }
+
+  private reconciliationInterval(provider: AccountProvider): number { return provider === 'youtube' ? 24 : 168; }
+
+  accountStatus(): { items: AccountStatus[] } {
+    return { items: this.accounts.statuses().items.map(account => {
+      const reconciliation = this.store.reconciliationStatus(account.provider, account.account?.id, this.reconciliationInterval(account.provider));
+      if (account.provider !== 'x') return { ...account, reconciliation };
+      return { ...account, reconciliation, followCheck: { ...this.xFollowCheckCost(account.account?.id), stopped: this.xFollowCheckStop(account.account?.id ?? '') } };
+    }) };
+  }
+
+  /** What checking X follows costs now, and the most it may read, from who the account is known to follow. */
+  xFollowCheckCost(accountId: string | undefined = this.accounts.accountIdentity('x')?.id) {
+    const managed = this.store.reconciliationStatus('x', accountId, this.reconciliationInterval('x')).managedSources;
+    return xFollowCheck(Math.max(this.accounts.followingCount('x') ?? 0, managed) || null);
+  }
+
+  /**
+   * Whether resuming someone on X can start paid collection. With the shared timeline set up, it can't: everyone arrives in
+   * one request whoever is paused, so a pause there only hides.
+   */
+  xResumeCosts(): boolean {
+    return !this.store.xFeedConfigured();
+  }
+
+  /** Whether someone newly followed on X is included when a check finds them, which they are while X is collecting. */
+  xNewFollowsIncluded(): boolean {
+    const identity = this.accounts.accountIdentity('x');
+    return identity !== undefined && identity !== null && this.store.xCollecting(identity.id);
+  }
+
+  /** Why the schedule leaves X's follows alone, if it does. Each check is billed per person, so turning X off has to stop this too. */
+  private xFollowCheckStop(accountId: string): XFollowCheckStop | null {
+    const collecting = this.store.xFeedConfigured() ? this.store.xFeedState(accountId).settings.enabled : this.store.enabledSources().some(source => source.connectorId === 'x');
+    if (!collecting) return 'x_collection_off';
+    return this.sectionSchedule('x').effectiveHours.length ? null : 'x_schedule_off';
+  }
+
+  accountConfigure(provider: AccountProvider, client: { clientId: string; clientSecret: string }) {
+    this.accounts.configure(provider, client);
+    return this.accountStatus().items.find(account => account.provider === provider)!;
+  }
+
+  accountUsesBuiltIn(provider: AccountProvider) { return this.accounts.usesBuiltIn(provider); }
+
+  accountUseBuiltIn(provider: AccountProvider) {
+    this.accounts.useBuiltIn(provider);
+    return this.accountStatus().items.find(account => account.provider === provider)!;
+  }
+
+  accountAuthorize(provider: AccountProvider, redirectUri: string, access: 'read' | 'full' = 'read') { return this.accounts.start(provider, redirectUri, access); }
+
+  async accountCallback(provider: AccountProvider, input: { state: string; code?: string; error?: string }, redirectUri: string) {
+    await this.accounts.callback(provider, input, redirectUri);
+    // Errors from before this sign-in no longer say anything true about the account.
+    const identity = this.accounts.accountIdentity(provider);
+    if (identity) this.store.accountErrorsClear(provider, identity.id);
+    return this.accountStatus().items.find(account => account.provider === provider)!;
+  }
+
+  private accountProposals(page: FollowPage): AccountSourceProposal[] {
+    return page.items.map(input => {
+      const connector = this.connectors.get(input.connectorId);
+      if (!connector) throw new Error('Account connector unavailable.');
+      return { ...input, name: z.string().trim().min(1).max(200).parse(input.name), config: connector.configSchema.parse(input.config), weight: 1 };
+    });
+  }
+
+  async accountImport(provider: AccountProvider, options: { cursor?: string } = {}) {
+    this.credentials.requireUnlocked();
+    const identity = this.accounts.accountIdentity(provider);
+    if (!identity) throw new Error('Authorize this account in Connections before importing follows.');
+    const page = await this.accounts.listFollowing(provider, { ...options, expectedAccount: identity });
+    const proposals = this.accountProposals(page);
+    this.accounts.assertIdentity(provider, identity);
+    const counts = this.store.sourceImport(proposals, provider, identity.id);
+    return { ...counts, total: proposals.length, nextCursor: page.nextCursor, paused: provider === 'x' ? counts.added : 0 };
+  }
+
+  async accountReconcile(value: AccountProvider, options: { force?: boolean; adoptExisting?: boolean } = {}): Promise<AccountReconcileResult> {
+    const provider = z.enum(['x', 'youtube']).parse(value);
+    const { force, adoptExisting } = z.object({ force: z.boolean().default(false), adoptExisting: z.boolean().default(false) }).strict().parse(options);
+    const interval = this.reconciliationInterval(provider);
+    const empty = { provider, added: 0, existing: 0, removed: 0, restored: 0, total: 0, checkedAt: null, nextCheckAt: null };
+    let accountId: string | undefined;
+    const token = randomUUID();
+    const state = () => this.store.reconciliationStatus(provider, accountId, interval);
+    const timing = () => { const current = state(); return { checkedAt: current.lastCheckedAt, nextCheckAt: current.nextCheckAt }; };
+    try {
+      const identity = this.accounts.accountIdentity(provider);
+      if (!identity) return { ...empty, status: 'skipped', reason: this.credentials.locked() ? 'locked' : 'not_connected' };
+      accountId = identity.id;
+      // Only a forced check gets past this, and only a person's click, command, or card asks for one.
+      const stopped = provider === 'x' && !force ? this.xFollowCheckStop(accountId) : null;
+      if (stopped) return { ...empty, ...timing(), status: 'skipped', reason: stopped };
+      const acquired = this.store.acquireReconciliation(provider, accountId, token, new Date(this.now()), force);
+      if (acquired !== 'acquired') return { ...empty, ...timing(), status: 'skipped', reason: acquired };
+      const deadline = this.now() + 120_000;
+      const signal = AbortSignal.timeout(120_000);
+      const assertTime = () => { signal.throwIfAborted(); if (this.now() >= deadline) throw new Error('Account follow check timed out.'); };
+      const proposals: AccountSourceProposal[] = [];
+      const cursors = new Set<string>();
+      const identities = new Set<string>();
+      let cursor: string | undefined, reportedTotal: number | undefined, complete = false;
+      // X bills for each person a check returns, so it stops well before the hard limit when the list is far longer than expected.
+      const limit = provider === 'x' ? this.xFollowCheckCost(accountId).mostPeople : 5000;
+      const tooMany = () => provider === 'x' && limit < 5000
+        ? new AccountError(`You follow more than ${limit.toLocaleString('en-US')} people on X now, which is more than this check was allowed to read. Reconnect X, so the app learns how many there are, then check again`)
+        : new Error('Account list exceeds its bounded size.');
+      for (let index = 0; index < 100; index++) {
+        assertTime();
+        const page = await this.accounts.listFollowing(provider, { cursor, signal, expectedAccount: identity });
+        assertTime();
+        if (page.reportedTotal !== undefined) {
+          if (reportedTotal !== undefined && reportedTotal !== page.reportedTotal) throw new Error('Provider count changed during pagination.');
+          reportedTotal = page.reportedTotal;
+          if (reportedTotal > limit) throw tooMany();
+        }
+        const inputs = this.accountProposals(page);
+        for (const input of inputs) {
+          if (identities.has(input.remoteId)) throw new Error('Duplicate account identity across pages.');
+          identities.add(input.remoteId);
+          proposals.push(input);
+        }
+        if (proposals.length > limit) throw tooMany();
+        if (!page.nextCursor) { complete = true; break; }
+        if (cursors.has(page.nextCursor)) throw new Error('Provider pagination did not advance.');
+        cursors.add(page.nextCursor); cursor = page.nextCursor;
+      }
+      if (!complete || (reportedTotal !== undefined && reportedTotal !== proposals.length)) throw new Error('Provider did not return a complete account list.');
+      assertTime();
+      // No await between this last identity check and the atomic source commit.
+      this.accounts.assertIdentity(provider, identity);
+      const counts = this.store.commitReconciliation(proposals, provider, accountId, token, new Date(this.now()), interval, adoptExisting);
+      return { ...empty, ...counts, total: proposals.length, ...timing(), status: 'ok' };
+    } catch (cause) {
+      // Say why, in the app's own words: a sign-in that's gone, or the provider's status, never its text.
+      const code = cause instanceof Error ? /HTTP (\d{3})/.exec(cause.message)?.[1] : undefined;
+      const said = code ? `${provider === 'x' ? 'X' : 'YouTube'} answered with HTTP ${code}${provider === 'x' && code === '402' ? ', which means the developer account has no credit left' : ''}.` : '';
+      // A read that failed is said by its status. Anything else of the app's own, such as a sign-in that's gone, is said as it is.
+      const why = said || (cause instanceof AccountError && cause.reason === 'read_failed' ? '' : this.accountProblem(cause) ?? '');
+      const error = `Could not check ${provider === 'x' ? 'X follows' : 'YouTube subscriptions'}.${why ? ` ${why}` : ''} Existing sources were preserved. Check account access and try again later.`;
+      if (accountId) this.store.reconciliationError(provider, accountId, token, new Date(this.now()), error);
+      return { ...empty, ...timing(), status: 'error', error };
+    }
+  }
+
+  async accountReconcileDue(): Promise<AccountReconcileResult[]> {
+    const results: AccountReconcileResult[] = [];
+    // Collection still runs after a failed check, whatever went wrong and whichever account it was.
+    const check = async (provider: AccountReconcileResult['provider'], run: () => Promise<void>) => {
+      try { await run(); }
+      catch {
+        results.push({ provider, status: 'error', added: 0, existing: 0, removed: 0, restored: 0, total: 0, checkedAt: null, nextCheckAt: null,
+          error: 'Could not check this account. Existing sources were preserved.' });
+      }
+    };
+    for (const provider of ['x', 'youtube'] as const) await check(provider, async () => { results.push(await this.accountReconcile(provider)); });
+    await check('bluesky', async () => { if (this.blueskyStatus().connected) results.push(await this.blueskyReconcile()); });
+    // Connecting Mastodon is also how the agent gets to use it, so collecting waits for a person to check their follows once.
+    await check('mastodon', async () => {
+      const mastodon = this.mastodonStatus();
+      if (mastodon.connected && mastodon.reconciliation.lastCheckedAt) results.push(await this.mastodonReconcile());
+    });
+    return results;
+  }
+
+  async connectionPlan(input: ConnectionPlanInput) {
+    const usedSecrets = new Set<string>();
+    try {
+      return await planConnection(input, { accountToken: async (provider: AccountProvider) => {
+        const secret = await this.accounts.accessToken(provider);
+        if (secret) usedSecrets.add(secret);
+        return secret;
+      }, credential: (id: string) => {
+        const secret = this.credentials.get(id);
+        if (secret) usedSecrets.add(secret);
+        return secret;
+      }, fetcher: this.feedFetcher });
+    } catch (error) {
+      // These carry their own fixed message, and the person needs to know the plan can't work yet rather than that it failed.
+      if (error instanceof CredentialsUnavailable || error instanceof CredentialDamaged) throw error;
+      throw new Error(this.credentials.redact(error instanceof Error ? error.message : 'Could not plan this connection.', usedSecrets).slice(0, 500));
+    }
+  }
+
+  connectorList(): { id: string; name: string; description: string; configSchema: Record<string, unknown>; credentials: (CredentialDefinition & { configured: boolean })[] }[] {
+    return [...this.connectors.values()].map(c => ({
+      id: c.id, name: c.name, description: c.description,
+      configSchema: z.toJSONSchema(c.configSchema, { io: 'input' }),
+      credentials: (c.credentials ?? []).map(entry => ({ ...entry, configured: this.credentials.status(entry.id).configured })),
+    }));
+  }
+
+  exportSubscriptions(kind: 'all' | SubscriptionKind) {
+    return exportFeedSubscriptions(this.store, this.dataDirectory, kind);
+  }
+
+  async importSubscription(input: string, label?: string, folder?: string | null): Promise<FeedImportResult> {
+    let address: string;
+    try {
+      const url = new URL(input);
+      if (url.protocol === 'http:') url.protocol = 'https:';
+      address = parseFeedUrl(url.href).href;
+    } catch { return { status: 'skipped', message: 'A public HTTPS feed address is required.' }; }
+    const known = this.store.knownSubscription(address);
+    if (known) return known;
+    const checked = await checkSubscriptionFeed(address, this.feedFetcher);
+    if (checked.status === 'refused') return { status: 'skipped', message: checked.message };
+    if (youtubeChannelFromFeed(address) || youtubeChannelFromFeed(checked.url)) {
+      return { status: 'skipped', message: 'Add this channel through YouTube in Connections.' };
+    }
+    const connector = this.connectors.get(checked.connectorId);
+    if (!connector || !connector.configSchema.safeParse({ url: checked.url }).success) return { status: 'skipped', message: 'This feed is unavailable for this connector.' };
+    const name = (label?.trim() || checked.name).slice(0, 200);
+    const cleanedFolder = typeof folder === 'string' ? folder.replace(/\s+/g, ' ').trim().slice(0, 60) || null : null;
+    return this.store.importSubscription(address, checked.url, checked.connectorId, name, cleanedFolder);
+  }
+
+  /** Adds a batch of YouTube channels (from a Google Takeout subscriptions.csv), skipping any already in the library. */
+  importYouTubeChannels(input: unknown): YouTubeChannelImportResult {
+    const { channels } = z.strictObject({
+      channels: z.array(z.strictObject({
+        channelId: z.string().trim().regex(YOUTUBE_CHANNEL_ID, 'Use the 24-character YouTube channel ID beginning with UC.'),
+        name: z.string().trim().min(1).max(200),
+      })).min(1).max(MAX_YOUTUBE_IMPORT_BATCH),
+    }).parse(input);
+    if (!this.connectors.has('youtube')) throw new Error('The YouTube connector is not available here.');
+    const existingByChannel = new Map<string, Source>();
+    for (const source of this.store.sourceList(10_000, 0, ['youtube']).items) {
+      const id = typeof source.config.channelId === 'string' ? source.config.channelId : null;
+      if (id && !existingByChannel.has(id)) existingByChannel.set(id, source);
+    }
+    const items: YouTubeChannelImportItem[] = [];
+    let added = 0;
+    let existing = 0;
+    for (const entry of channels) {
+      const known = existingByChannel.get(entry.channelId);
+      if (known) {
+        existing += 1;
+        items.push({ channelId: entry.channelId, name: known.name, status: 'existing', sourceId: known.id });
+        continue;
+      }
+      const created = this.sourceAdd({ connectorId: 'youtube', name: entry.name, config: { channelId: entry.channelId } });
+      existingByChannel.set(entry.channelId, created);
+      added += 1;
+      items.push({ channelId: entry.channelId, name: created.name, status: 'added', sourceId: created.id });
+    }
+    return { added, existing, items };
+  }
+
+  sourceAdd(input: { connectorId: string; name: string; config: Record<string, unknown>; weight?: number; folder?: string | null }): Source {
+    const parsed = z.object({
+      connectorId: z.string().min(1).max(100), name: z.string().trim().min(1).max(200),
+      config: z.record(z.string(), z.unknown()), weight: z.number().min(0).max(10).default(1),
+      folder: folderInput,
+    }).strict().parse(input);
+    const connector = this.connectors.get(parsed.connectorId);
+    if (!connector) throw new Error('Unknown connector. List connectors to see supported types.');
+    if (parsed.connectorId === 'mastodon') throw new AccountError('Mastodon people come from who your account follows. Follow them there, then check follows.');
+    // A site's sections are added on its own page, on this computer, to a site a person already added there.
+    if (parsed.connectorId === 'site') throw new AccountError('A site you sign in to is added on this computer, under Sites.');
+    return this.store.sourceAdd({ ...parsed, config: connector.configSchema.parse(parsed.config) });
+  }
+
+  /** `query` keeps sources whose name has every one of its words, and `connectorId` keeps one kind, within `connectorIds`. */
+  sourceList({ connectorIds, query, connectorId, ...paging }: { limit?: number; offset?: number; connectorIds?: readonly string[]; query?: string; connectorId?: string } = {}): Page<Source> {
+    const { limit, offset } = pagination.parse(paging);
+    const kinds = connectorId === undefined ? connectorIds : (connectorIds ?? [connectorId]).filter(id => id === connectorId);
+    const words = (query ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
+    return this.store.sourceList(limit, offset, kinds, words);
+  }
+
+  /**
+   * Sources as any client may see them. Settings and cursor stay out, because a feed's address can carry a private token:
+   * `where` is the site's host, a channel's ID, or a person's handle, and nothing else of the address.
+   */
+  sourceViews(sources: readonly Source[]): SourceView[] {
+    const facts = this.store.sourceFacts(sources.map(source => source.id));
+    return sources.map(({ config, cursor: _cursor, ...source }) => {
+      const fact = facts.get(source.id) ?? { items: 0, unread: 0, saved: 0, favorite: false, managedBy: null, following: null };
+      const text = (key: string) => typeof config[key] === 'string' ? config[key] as string : undefined;
+      let where: string | null;
+      if (source.connectorId === 'x') where = text('username') ? `@${text('username')}` : null;
+      else if (SOCIAL_CONNECTORS.has(source.connectorId)) {
+        const person = this.store.people({ connectorIds: [source.connectorId], id: source.id, limit: 1 }).rows[0] as Person | undefined;
+        where = person?.handle ? `@${person.handle}` : null;
+      }
+      else if (source.connectorId === 'youtube') where = text('channelId') ?? text('playlistId') ?? null;
+      else where = [text('url'), text('feedUrl'), text('feed')].map(address => address ? siteOf(address) : null).find(Boolean) ?? null;
+      return { ...source, where, favorite: fact.favorite, managedBy: fact.managedBy as SourceView['managedBy'], following: fact.following, items: fact.items, unread: fact.unread, saved: fact.saved };
+    });
+  }
+
+  sourceView(source: Source): SourceView {
+    return this.sourceViews([source])[0]!;
+  }
+
+  sourceRead(id: string): Source {
+    return this.store.sourceGet(id);
+  }
+
+  sourceUpdate(id: string, change: { enabled?: boolean; weight?: number; name?: string; folder?: string | null }): Source {
+    return this.store.sourceUpdate(id, sourceChange.parse(change));
+  }
+
+  /** The directory of suggested feeds, marked with what this library already follows. */
+  catalog() {
+    const existing = new Set<string>();
+    for (let offset: number | null = 0; offset !== null;) {
+      const page: Page<Source> = this.store.sourceList(100, offset);
+      for (const source of page.items) existing.add(`${source.connectorId} ${JSON.stringify(source.config)}`);
+      offset = page.nextOffset;
+    }
+    const entries = CATALOG.filter(entry => this.connectors.has(entry.connectorId)).map(({ iconUrl, config, ...entry }) => {
+      const parsed = this.connectors.get(entry.connectorId)!.configSchema.parse(config);
+      return { ...entry, config: parsed, hasIcon: Boolean(iconUrl), added: existing.has(`${entry.connectorId} ${JSON.stringify(parsed)}`) };
+    });
+    return { sections: CATALOG_SECTIONS.map(section => ({ ...section, items: entries.filter(entry => entry.section === section.id) })).filter(section => section.items.length), online: onlineDirectories(this.directoryUsable) };
+  }
+
+  /** Which online directories this library can search, which is what an add button under an answer can look in. */
+  directoryKinds(): DirectoryKind[] {
+    return onlineDirectories(this.directoryUsable).map(directory => directory.kind);
+  }
+
+  /** Every feed this library follows, by address. A website's feed and a podcast's are the same feed, and their items would be stored twice. */
+  private feedSources(): Map<string, string> {
+    const feeds = new Map<string, string>();
+    for (let offset: number | null = 0; offset !== null;) {
+      const page: Page<Source> = this.store.sourceList(100, offset);
+      for (const source of page.items) {
+        // A channel is known by YouTube's feed for it, which is the address a channel search offers.
+        if (source.connectorId === 'youtube' && typeof source.config.channelId === 'string') feeds.set(youtubeChannelFeed(source.config.channelId), source.id);
+        if (!['rss', 'podcast'].includes(source.connectorId) || typeof source.config.url !== 'string') continue;
+        try { feeds.set(new URL(source.config.url).href, source.id); } catch { /* A stored address that doesn't parse matches nothing. */ }
+      }
+      offset = page.nextOffset;
+    }
+    return feeds;
+  }
+
+  /** Whether a directory's results could be added here, and, for YouTube, whether the person has a way in to search it. */
+  private readonly directoryUsable = (connectorId: string): boolean => this.connectors.has(connectorId)
+    && (connectorId !== 'youtube' || this.keySaved('youtube.apiKey') || this.accounts.statuses().items.some(account => account.provider === 'youtube' && account.connected));
+
+  /**
+   * The person's own way into YouTube's search: their connected account, as a refresh uses first, or their key.
+   * Locked keys say so, rather than reading as none.
+   */
+  private async youtubeAuth(): Promise<YoutubeAuth | undefined> {
+    if (this.credentials.locked()) throw new DirectorySearchError(400, 'Saved keys are locked. Unlock them, then search again.');
+    try {
+      const token = await this.accounts.accessToken('youtube');
+      if (token) return { bearerToken: token, oauthProvider: 'youtube' };
+    } catch { /* An expired sign-in still leaves the key. */ }
+    let apiKey: string | undefined;
+    try { apiKey = this.keySaved('youtube.apiKey') ? this.credentials.get('youtube.apiKey') : undefined; } catch { apiKey = undefined; }
+    return apiKey ? { apiKey } : undefined;
+  }
+
+  /** Sends these words to the company the result names. It adds nothing and fetches no feed. */
+  async directorySearch(input: DirectorySearchInput) {
+    const { provider, kind, noun, connectorId, feeds, fallbackCountry } = await this.directory.search(input, this.directoryUsable);
+    return { provider, kind, noun, items: this.foundFeeds(connectorId, feeds), ...(fallbackCountry ? { fallbackCountry } : {}) };
+  }
+
+  /**
+   * The agent's podcast search. Shows go back with Apple's ID and no address, and the address is kept here for an hour, so
+   * subscribing can only ever take a show a search found.
+   */
+  async podcastSearch(query: string): Promise<{ provider: string; shows: { id: string; name: string; author?: string; genre?: string; episodes?: number; canSubscribe: boolean; sourceId?: string }[]; fallbackCountry?: string }> {
+    const { provider, items, fallbackCountry } = await this.agentSearch('podcast', query);
+    const shows = items.map(item => ({ id: item.id, name: item.name, ...(item.author ? { author: item.author } : {}), ...(item.genre ? { genre: item.genre } : {}), ...(item.episodes !== undefined ? { episodes: item.episodes } : {}), canSubscribe: Boolean(item.feedUrl), ...(item.sourceId ? { sourceId: item.sourceId } : {}) }));
+    return { provider, shows, ...(fallbackCountry ? { fallbackCountry } : {}) };
+  }
+
+  /** The agent's YouTube channel search, the same way: YouTube's channel IDs go back, and the channel's feed stays here. */
+  async youtubeSearch(query: string): Promise<{ provider: string; channels: { id: string; name: string; description?: string; canSubscribe: boolean; sourceId?: string }[] }> {
+    const { provider, items } = await this.agentSearch('youtube', query);
+    const channels = items.map(item => ({ id: item.id, name: item.name, ...(item.description ? { description: item.description } : {}), canSubscribe: Boolean(item.feedUrl), ...(item.sourceId ? { sourceId: item.sourceId } : {}) }));
+    return { provider, channels };
+  }
+
+  /** Up to ten results, each remembered for an hour by what it can be added from. */
+  private async agentSearch(kind: DirectoryKind, query: string) {
+    const found = await this.directorySearch({ query, kind });
+    const items = this.rememberFound(kind, found.items.slice(0, 10));
+    return { provider: found.provider, items, ...(found.fallbackCountry ? { fallbackCountry: found.fallbackCountry } : {}) };
+  }
+
+  /** Shows the agent's search or a chart found, kept for an hour so podcast_subscribe can take one by its ID or name. */
+  private rememberFound<T extends { id: string; name: string; feedUrl: string | null }>(kind: DirectoryKind, items: T[]): T[] {
+    const now = Date.now();
+    for (const [key, show] of this.foundShows) if (now - show.at > FOUND_SHOWS_KEPT_MS) this.foundShows.delete(key);
+    for (const item of items) {
+      if (!item.feedUrl) continue;
+      const key = `${kind} ${item.id}`;
+      this.foundShows.delete(key);
+      this.foundShows.set(key, { feedUrl: item.feedUrl, name: item.name, at: now });
+      while (this.foundShows.size > MAX_FOUND_SHOWS) this.foundShows.delete(this.foundShows.keys().next().value!);
+    }
+    return items;
+  }
+
+  /**
+   * Apple's top shows in a genre, for the agent, the way its podcast search gives them: IDs and names go back, and each
+   * feed's address stays here. Charts keep their own limit, so they can't use up searching.
+   */
+  async podcastTop(genre: string): Promise<{ provider: string; genre: string; shows: { id: string; name: string; author?: string; canSubscribe: boolean; sourceId?: string }[]; fallbackCountry?: string }> {
+    const chart = await this.directoryTop({ kind: 'podcast', genre, limit: 10 });
+    const items = this.rememberFound('podcast', chart.items.slice(0, 10));
+    const shows = items.map(item => ({ id: item.id, name: item.name, ...(item.author ? { author: item.author } : {}), canSubscribe: Boolean(item.feedUrl), ...(item.sourceId ? { sourceId: item.sourceId } : {}) }));
+    return { provider: chart.provider, genre, shows, ...(chart.fallbackCountry ? { fallbackCountry: chart.fallbackCountry } : {}) };
+  }
+
+  /** A show or channel the agent's search found in the last hour, or null. */
+  foundShow(id: string, kind: DirectoryKind = 'podcast'): { feedUrl: string; name: string } | null {
+    const show = this.foundShows.get(`${kind} ${id}`);
+    return show && Date.now() - show.at <= FOUND_SHOWS_KEPT_MS ? { feedUrl: show.feedUrl, name: show.name } : null;
+  }
+
+  /**
+   * The ID of the show a podcast search found in the last hour with this name, ignoring case, spacing, and punctuation,
+   * or null. A later message in a chat no longer has the earlier search's IDs, and this lets it still take only a show
+   * a search found. The newest match wins.
+   */
+  foundShowNamed(name: string, kind: DirectoryKind = 'podcast'): string | null {
+    const wanted = nameKey(name);
+    if (!wanted) return null;
+    let match: string | null = null;
+    for (const [key, show] of this.foundShows) {
+      if (key.startsWith(`${kind} `) && Date.now() - show.at <= FOUND_SHOWS_KEPT_MS && nameKey(show.name) === wanted) match = key.slice(kind.length + 1);
+    }
+    return match;
+  }
+
+  /** Whether a search or chart in the last hour found the show or channel with this ID under this name. */
+  foundShowIs(id: string, name: string, kind: DirectoryKind = 'podcast'): boolean {
+    const show = this.foundShow(id, kind);
+    return show !== null && nameKey(show.name) === nameKey(name);
+  }
+
+  /**
+   * The ID of the only show or channel a search or chart found in the last hour with this name, or null when none or
+   * several did, because then a name alone can't say which.
+   */
+  foundShowOnly(name: string, kind: DirectoryKind = 'podcast'): string | null {
+    const wanted = nameKey(name);
+    const ids = new Set<string>();
+    for (const [key, show] of this.foundShows) {
+      if (key.startsWith(`${kind} `) && Date.now() - show.at <= FOUND_SHOWS_KEPT_MS && nameKey(show.name) === wanted) ids.add(key.slice(kind.length + 1));
+    }
+    return wanted && ids.size === 1 ? [...ids][0]! : null;
+  }
+
+  /** Subscribes to a show a podcast search found, through the same check a person's click goes through. */
+  async podcastSubscribe(id: string): Promise<{ sourceId: string; name: string; alreadySubscribed: boolean; episodesCollected?: number }> {
+    const { collected, ...added } = await this.subscribeFound('podcast', id, 'Search for the show again, and use an ID from its results.');
+    return { ...added, ...(collected !== null ? { episodesCollected: collected } : {}) };
+  }
+
+  /** Follows a channel a YouTube search found, through the same check a person's click goes through. */
+  async youtubeSubscribe(id: string): Promise<{ sourceId: string; name: string; alreadySubscribed: boolean; videosCollected?: number }> {
+    const { collected, ...added } = await this.subscribeFound('youtube', id, 'Search for the channel again, and use an ID from its results.');
+    return { ...added, ...(collected !== null ? { videosCollected: collected } : {}) };
+  }
+
+  private async subscribeFound(kind: DirectoryKind, id: string, missing: string) {
+    const show = this.foundShow(id, kind);
+    if (!show) throw new DirectorySearchError(400, missing);
+    const added = await this.directoryAdd({ kind, feedUrl: show.feedUrl });
+    if (added.status === 'refused') throw new DirectorySearchError(400, added.message);
+    // Collected now, so the person sees what is newest at once. Neither costs anything to collect.
+    let collected: number | null = null;
+    if (!added.existing) {
+      const [result] = await this.sync(added.source.id, 'agent').catch(() => [] as SyncResult[]);
+      collected = result?.status === 'ok' ? result.inserted : null;
+    }
+    return { sourceId: added.source.id, name: added.source.name, alreadySubscribed: added.existing, collected };
+  }
+
+  /** Asks the company the result names for its top shows. It adds nothing and fetches no feed. */
+  async directoryTop(input: DirectoryTopInput) {
+    const { provider, kind, noun, genre, connectorId, feeds, fallbackCountry } = await this.directory.top(input, this.directoryUsable);
+    return { provider, kind, noun, genre, items: this.foundFeeds(connectorId, feeds), ...(fallbackCountry ? { fallbackCountry } : {}) };
+  }
+
+  private foundFeeds(connectorId: string, feeds: FoundFeed[]): FeedSearchResult[] {
+    const { configSchema } = this.connectors.get(connectorId)!;
+    const existing = this.feedSources();
+    return feeds.map(feed => {
+      const usable = feed.feedUrl !== null && (connectorId === 'youtube' ? youtubeChannelFromFeed(feed.feedUrl) !== null : configSchema.safeParse({ url: feed.feedUrl }).success);
+      const sourceId = usable ? existing.get(new URL(feed.feedUrl!).href) : undefined;
+      return { ...feed, feedUrl: usable ? feed.feedUrl : null, connectorId, added: sourceId !== undefined, ...(sourceId ? { sourceId } : {}) };
+    });
+  }
+
+  /** A publisher suggests a feed. Only a person's click resolves it, as a podcast, against the same public-feed transport. */
+  async addRelatedPodcast(id: string, input: unknown) {
+    const { recommendationId } = z.strictObject({ recommendationId: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input);
+    const offered = () => this.podcasts.recommendation(id, recommendationId);
+    const entry = offered();
+    if (!entry) throw new PodcastError('This show no longer recommends that feed.');
+    const result = (source: Source, existing: boolean) => ({ sourceId: source.id, name: source.name, existing });
+    if (entry.sourceId) return result(this.store.sourceGet(entry.sourceId), true);
+    const url = entry.url;
+    const checked = await checkSubscriptionFeed(url, this.feedFetcher);
+    if (checked.status === 'refused') throw new PodcastError(checked.message);
+    if (checked.connectorId !== 'podcast' || youtubeChannelFromFeed(checked.url)) throw new PodcastError('This feed does not identify a podcast.');
+    return this.store.atomically(() => {
+      if (!offered()) throw new PodcastError('This show no longer recommends that feed.');
+      const feeds = this.feedSources();
+      const found = feeds.get(url) ?? feeds.get(checked.url);
+      const source = found ? this.store.sourceGet(found) : this.sourceAdd({ connectorId: 'podcast', name: checked.name, config: { url: checked.url } });
+      if (source.connectorId !== 'podcast') throw new PodcastError('That feed is already in Websites.');
+      if (url !== checked.url) this.store.podcasts.rememberFeedAlias(source.id, url);
+      return result(source, Boolean(found));
+    });
+  }
+
+  /** Adds a feed a directory named, only as that directory's connector, and only once it has read as a feed. */
+  async directoryAdd(input: unknown) {
+    const { kind, feedUrl } = directoryAddInput.parse(input);
+    const { connectorId } = ONLINE_DIRECTORIES[kind];
+    if (!this.connectors.has(connectorId)) throw new DirectorySearchError(400, 'This kind of source is not available here.');
+    if (kind === 'youtube') return this.youtubeChannelAdd(feedUrl);
+    let address: string;
+    try { address = new URL(feedUrl).href; } catch { return { status: 'refused' as const, message: 'That is not a public HTTPS address.' }; }
+    const known = this.feedSources().get(address);
+    if (known) return { status: 'added' as const, existing: true, source: this.store.sourceGet(known) };
+    const checked = await checkFoundFeed(address, podcastReader, this.feedFetcher);
+    if (checked.status === 'refused') return checked;
+    const moved = this.feedSources().get(new URL(checked.url).href);
+    if (moved) return { status: 'added' as const, existing: true, source: this.store.sourceGet(moved) };
+    // Keeps the address the directory gave, which is how the next search recognizes it, and a refresh follows any redirect.
+    return { status: 'added' as const, existing: false, source: this.sourceAdd({ connectorId, name: checked.name, config: { url: address } }) };
+  }
+
+  /**
+   * Adds a channel a YouTube search offered, by YouTube's own feed address for it, and only as a YouTube channel.
+   * Only the channel ID is read from the address, and YouTube is asked for the channel first, so a made-up one adds nothing.
+   */
+  private async youtubeChannelAdd(feedUrl: string) {
+    const channelId = youtubeChannelFromFeed(feedUrl);
+    if (!channelId) return { status: 'refused' as const, message: 'That is not a YouTube channel.' };
+    const known = this.feedSources().get(youtubeChannelFeed(channelId));
+    if (known) return { status: 'added' as const, existing: true, source: this.store.sourceGet(known) };
+    const auth = await this.youtubeAuth();
+    if (!auth) return { status: 'refused' as const, message: ONLINE_DIRECTORIES.youtube.signIn! };
+    let name: string | null;
+    try { name = await lookUpYoutubeChannel({ channelId, auth, signal: AbortSignal.timeout(15_000), fetcher: this.providerApi }); }
+    catch { return { status: 'refused' as const, message: 'YouTube didn\'t answer. Try again.' }; }
+    if (!name) return { status: 'refused' as const, message: 'YouTube has no public channel with that ID.' };
+    return { status: 'added' as const, existing: false, source: this.sourceAdd({ connectorId: 'youtube', name, config: { channelId } }) };
+  }
+
+  catalogEntry(id: string) {
+    return this.catalog().sections.flatMap(section => section.items).find(entry => entry.id === id) ?? null;
+  }
+
+  /** Finds directory entries without showing their addresses. */
+  catalogSearch(query: { query?: string; section?: string; limit?: number; offset?: number } = {}): Page<{ id: string; section: string; connectorId: string; name: string; description: string; added: boolean }> {
+    const { limit, offset } = pagination.parse({ limit: query.limit, offset: query.offset });
+    // Every word, in any order, so "accidental podcast" finds "Accidental Tech Podcast".
+    const terms = (query.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = this.catalog().sections.flatMap(section => section.items)
+      .filter(entry => (!query.section || entry.section === query.section) && terms.every(term => `${entry.name} ${entry.description}`.toLowerCase().includes(term)))
+      .map(({ id, section, connectorId, name, description, added }) => ({ id, section, connectorId, name, description, added }));
+    const items = matches.slice(offset, offset + limit);
+    return { items, total: matches.length, limit, offset, nextOffset: offset + items.length < matches.length ? offset + items.length : null };
+  }
+
+  /** Adds a directory entry using only the directory's own address. */
+  catalogAdd(id: string): Source {
+    const entry = this.catalogEntry(id);
+    if (!entry) throw new Error('That directory entry does not exist.');
+    return this.sourceAdd({ connectorId: entry.connectorId, name: entry.name, config: entry.config });
+  }
+
+  /** Only the directory's own fixed artwork addresses can be fetched here. */
+  async catalogIcon(id: string) {
+    const url = CATALOG.find(entry => entry.id === id)?.iconUrl;
+    return url ? this.images.get(url) : null;
+  }
+
+  /** The scheduled sequence: check due account lists, then collect whatever is due. */
+  async refresh() {
+    const startedAt = this.now();
+    const collection = collectionRun('schedule', 'due', startedAt);
+    const accounts = await this.accountReconcileDue();
+    const due = this.dueSources(this.now());
+    const progress = this.watchRefresh('due', 'schedule', startedAt, due.sources, due.xFeed);
+    let items: SyncResult[];
+    try { items = await this.collect(due.sources, due.xFeed, collection, progress); }
+    finally { this.endProgress(progress); }
+    const run = this.refreshLog({ id: collection.id, scope: 'due', by: 'schedule', startedAt, sources: due.sources, items, accounts });
+    this.todayAfterRefresh('due', items);
+    const retention = await this.retentionSweepDue();
+    await this.podcasts.scheduled();
+    return { outcome: syncOutcome(items, accounts.some(account => account.status === 'error')), ok: accounts.every(account => account.status !== 'error') && items.every(item => item.status !== 'error'), accounts, items, ...(run ? { run: run.id } : {}), ...(retention ? { retention } : {}) };
+  }
+
+  /** Refreshes now, whatever the schedule says. */
+  async sync(sourceId?: string, by: RefreshStartedBy = 'app'): Promise<SyncResult[]> {
+    return (await this.collectNow({ sourceId }, by)).items;
+  }
+
+  /** Collects one section now, whatever its schedule says. X isn't one, because it's a shared paid request with its own button. */
+  async syncSection(input: unknown, by: RefreshStartedBy = 'app'): Promise<SyncResult[]> {
+    return (await this.collectNow({ section: input }, by)).items;
+  }
+
+  /**
+   * A source, a section, or everything, now. A section or everything goes in the refresh log, which `run` describes. One
+   * source doesn't, because its own page already says how its last refresh went.
+   */
+  async collectNow(input: { sourceId?: string; section?: unknown }, by: RefreshStartedBy): Promise<{ items: SyncResult[]; run: RefreshRunDetail | null }> {
+    const startedAt = this.now();
+    if (input.sourceId !== undefined) {
+      const source = this.store.sourceGet(input.sourceId);
+      // A site is collected only by `siteCollect`, which a person on this computer starts. Nothing else reaches its browser.
+      if (source.connectorId === 'site') throw new AccountError(SITE_WORDS.not_here);
+      return { items: await this.collect([source], source.connectorId === 'x', collectionRun(by, 'source', startedAt)), run: null };
+    }
+    let scope: RefreshScope = 'all';
+    let sources: Source[];
+    if (input.section !== undefined) {
+      const section = scheduleSection.parse(input.section);
+      if (section === 'x') throw new AccountError('X costs money to collect, so use its own page.');
+      scope = section;
+      sources = oldestFirst(this.collectable().filter(source => source.connectorId === section));
+    } else sources = oldestFirst(this.collectable());
+    const collection = collectionRun(by, scope, startedAt);
+    const progress = this.watchRefresh(scope, by, startedAt, sources, scope === 'all');
+    let items: SyncResult[];
+    try { items = await this.collect(sources, scope === 'all', collection, progress); }
+    finally { this.endProgress(progress); }
+    const run = this.refreshLog({ id: collection.id, scope, by, startedAt, sources, items });
+    // Before this returns, so whoever reloads when the refresh ends sees the day's new selection.
+    this.todayAfterRefresh(scope, items);
+    return { items, run };
+  }
+
+  /** The guard around the app's browser, made again if a test or the demo put a stand-in engine in place. */
+  private get siteBrowser(): SiteBrowser {
+    if (this.siteBrowserMade?.engine !== this.siteEngine) {
+      this.siteBrowserMade = { engine: this.siteEngine, browser: new SiteBrowser(this.siteEngine, { profile: join(this.dataPath, SITE_PROFILE), ...this.siteTiming }) };
+    }
+    return this.siteBrowserMade.browser;
+  }
+
+  /** Closes the app's browser if it's open, as when the server stops. */
+  async sitesStop(): Promise<void> {
+    await this.siteBrowserMade?.browser.stop().catch(() => undefined);
+  }
+
+  private siteGet(id: string): Site {
+    const site = this.store.sites.find(z.string().min(1).max(200).parse(id));
+    if (!site) throw new Error('Site not found.');
+    return site;
+  }
+
+  private siteView(site: Site): SiteView {
+    const sections = this.store.siteSections(site.host);
+    const facts = this.store.sourceFacts(sections.map(section => section.id));
+    return { ...site, sections: sections.map(section => ({ id: section.id, name: section.name, address: String(section.config.url), enabled: section.enabled, lastSyncedAt: section.lastSyncedAt, lastError: section.lastError, items: facts.get(section.id)?.items ?? 0 })) };
+  }
+
+  /**
+   * The sites a person signs in to, with their sections and what the last collection learned. Only this computer reads
+   * this. `firstRunNotice` is what to say before Chrome first runs with the app's profile, while that hasn't happened.
+   */
+  siteList(): SiteList & { firstRunNotice: string | null } {
+    const browser = this.siteBrowser;
+    const busy = browser.busy();
+    return {
+      browser: { installed: browser.installed() },
+      firstRunNotice: process.platform === 'darwin' && !browser.started() ? SITE_KEYCHAIN_NOTICE : null,
+      signingIn: busy?.kind === 'signing_in' ? busy.site : null,
+      collecting: this.siteCollecting,
+      items: this.store.sites.list().map(site => this.siteView(site)),
+    };
+  }
+
+  /**
+   * Adds a site a person reads with their own sign-in. Only a person does this, by hand, on this computer, after being
+   * told that the site's terms are theirs to follow. Nothing is opened or fetched: it's signed in to and collected later.
+   */
+  siteAdd(input: unknown): SiteView {
+    const { address, name, signInAddress, termsRead } = siteInput.parse(input);
+    const url = siteAddress(address);
+    const host = url.hostname.toLowerCase();
+    // The sign-in can live on another of the publisher's hosts. It's only ever opened in the window that is the person's.
+    const signIn = signInAddress === undefined ? new URL(`https://${host}/`) : siteAddress(signInAddress);
+    if (termsRead !== true) throw new SiteTermsUnread();
+    const existing = this.store.sites.byHost(host);
+    if (existing) return this.siteView(existing);
+    if (this.store.sites.list().length >= MOST_SITES) throw new AccountError(`A library holds at most ${MOST_SITES} sites.`);
+    return this.siteView(this.store.sites.add({ host, name: name ?? host, signInUrl: signIn.href, recipe: 'general', now: new Date(this.now()).toISOString() }));
+  }
+
+  /** Adds a section page of a site, such as its sports page. It becomes a source of that site, and is collected with it. */
+  siteSectionAdd(id: string, input: unknown): SiteView {
+    const site = this.siteGet(id);
+    const { address, name } = siteSectionInput.parse(input);
+    const connector = this.connectors.get('site');
+    if (!connector) throw new Error('Unknown connector. List connectors to see supported types.');
+    const url = allowedAddress(siteScope(site.host), /^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : `https://${address}`);
+    if (!url || url.search) throw new AccountError(`A section is a page on ${site.host}, without a query, and never an account or sign-in page.`);
+    if (this.store.siteSections(site.host).length >= MOST_SITE_SECTIONS) throw new AccountError(`A site holds at most ${MOST_SITE_SECTIONS} sections.`);
+    const path = trimSlashes(url.pathname);
+    // The name is the person's, or made from what they typed. Nothing a page says goes into it.
+    this.store.sourceAdd({ connectorId: 'site', name: name ?? (path ? `${site.name}: ${decodeURIComponent(path).slice(1, 150)}` : site.name).slice(0, 200), config: connector.configSchema.parse({ url: url.href }), weight: 1 });
+    return this.siteView(site);
+  }
+
+  /**
+   * A stored site is checked again before the browser goes anywhere for it: its own address and its sign-in's, by the
+   * same rules as when it was added, and then by looking the names up, which has to lead to the public internet.
+   * Spelling alone can't tell a name that stands for a machine on a private network.
+   */
+  private async siteCheck(site: Site): Promise<void> {
+    const hosts = new Set([siteAddress(`https://${site.host}/`).hostname, siteAddress(site.signInUrl).hostname]);
+    const signal = AbortSignal.timeout(10_000);
+    try { for (const host of hosts) await this.siteResolver(host, signal); }
+    catch { throw new AccountError(SITE_NOT_PUBLIC); }
+  }
+
+  /**
+   * Opens the app's browser at a site's sign-in, in a window that is the person's. The app does nothing in it, and
+   * `closed` settles when they close it. Afterward the site is unchecked, because only a collection can tell.
+   */
+  async siteSignIn(id: string): Promise<{ site: SiteView; closed: Promise<void> }> {
+    const site = this.siteGet(id);
+    if (this.siteCollecting) throw new SiteBusy(SITE_WORDS.browser_busy);
+    await this.siteCheck(site);
+    let opened;
+    try { opened = await this.siteBrowser.signIn(site.id, site.signInUrl); }
+    catch (error) { throw error instanceof SiteError && error.code === 'browser_busy' ? new SiteBusy(error.message) : error; }
+    const closed = opened.closed.then(() => {
+      // The library may have closed in the meantime, as when the app quit with the window open.
+      try { this.store.sites.setState(site.id, 'unchecked', new Date(this.now()).toISOString()); } catch { /* Nothing to record it in. */ }
+    });
+    return { site: this.siteView(site), closed };
+  }
+
+  /**
+   * Collects one site now: each of its sections in turn, in the app's browser, which is held to that site and closed
+   * when this ends. Only a person starts this, on this computer. Nothing here runs on a schedule, and no tool reaches it.
+   * It goes in the refresh log and the collection log, in fixed codes and the app's own words, with nothing a page said.
+   */
+  async siteCollect(id: string, by: RefreshStartedBy = 'app'): Promise<{ site: SiteView; outcome: ReturnType<typeof syncOutcome>; items: SyncResult[]; run: RefreshRunDetail | null }> {
+    const site = this.siteGet(id);
+    if (this.siteCollecting) throw new SiteBusy(SITE_WORDS.browser_busy);
+    const sections = this.store.siteSections(site.host).filter(section => section.enabled);
+    if (!sections.length) throw new AccountError('Add a section of this site first, such as its front page.');
+    // Claimed before anything waits, so a second click can't start a second run while the first is still checking.
+    this.siteCollecting = site.id;
+    try { await this.siteCheck(site); } catch (error) { this.siteCollecting = null; throw error; }
+    const startedAt = this.now();
+    const collection = collectionRun(by, 'site', startedAt);
+    let items: SyncResult[];
+    const facts: SiteRunFacts = { reader: () => { throw new SiteError('closed'); } };
+    try {
+      let run;
+      try { run = await this.siteBrowser.run(site.id, siteScope(site.host), new URL(site.signInUrl).hostname); }
+      catch (error) {
+        if (!(error instanceof SiteError)) throw error;
+        if (error.code === 'browser_busy') throw new SiteBusy(error.message);
+        // The browser never opened, so nothing was read and nothing about the site changed. It's still written down.
+        this.store.atomically(() => {
+          this.store.collection.plan(collection, sections);
+          for (const section of sections) this.store.collection.finish(collection.id, section.id, siteReason(error.code), this.now());
+        });
+        items = sections.map(section => ({ sourceId: section.id, sourceName: section.name, status: 'error' as const, fetched: 0, inserted: 0, error: error.message }));
+        return { site: this.siteView(site), outcome: syncOutcome(items), items, run: this.refreshLog({ id: collection.id, scope: 'site', by, startedAt, sources: sections, items }) };
+      }
+      const browser = run;
+      facts.reader = source => ({
+        host: site.host, recipe: site.recipe, limit: FIRST_COLLECTION.site!, first: source.lastSyncedAt === null,
+        read: address => browser.read(address), seen: externalId => this.store.sites.seen(externalId),
+      });
+      const progress = this.watchRefresh('site', by, startedAt, sections, false);
+      try { items = await this.collect(sections, false, collection, progress, false, facts); }
+      finally {
+        this.endProgress(progress);
+        await browser.close();
+      }
+    } finally {
+      this.siteCollecting = null;
+    }
+    const now = new Date(this.now()).toISOString();
+    // A run that finished has nothing to say against the sign-in any more. It doesn't say the sign-in works: a paid
+    // page can come back as a long opening as easily as whole, so nothing here calls a site signed in.
+    const state: SiteState | null = facts.stopped === 'challenge' ? 'challenge' : facts.stopped ? 'needs_sign_in'
+      : site.state !== 'unchecked' && items.some(item => item.status === 'ok') ? 'unchecked' : null;
+    if (state) this.store.sites.setState(site.id, state, now); else this.store.sites.checked(site.id, now);
+    const run = this.refreshLog({ id: collection.id, scope: 'site', by, startedAt, sources: sections, items });
+    return { site: this.siteView(this.siteGet(site.id)), outcome: syncOutcome(items), items, run };
+  }
+
+  /**
+   * Asks the refresh this server is running to stop. The source being fetched finishes, so nothing is left half written, and
+   * everyone after it waits: they stay due, and go first next time. Returns whether there was one to stop.
+   */
+  refreshStop(): { stopping: boolean } {
+    if (!this.progress || this.progress.finishedAt) return { stopping: false };
+    this.progress.stopping = true;
+    return { stopping: true };
+  }
+
+  /** The refresh this server is running, source by source, or null. A copy, so a reader can't change it. */
+  refreshProgress(): RefreshProgress | null {
+    return this.progress ? structuredClone(this.progress) : null;
+  }
+
+  /** The last refresh this server followed to its end, so its list of sources can still be read once it's over. */
+  lastRefreshProgress(): RefreshProgress | null {
+    return this.lastProgress ? structuredClone(this.lastProgress) : null;
+  }
+
+  private endProgress(progress: RefreshProgress | null): void {
+    if (!progress || this.progress !== progress) return;
+    progress.current = null;
+    progress.finishedAt = new Date(this.now()).toISOString();
+    this.lastProgress = progress;
+    this.progress = null;
+  }
+
+  /**
+   * Starts following a refresh of a section or everything. Only one is followed at a time, so one that starts while another
+   * runs, such as the agent's, isn't. X's shared request counts as one, and comes off again if it doesn't run.
+   */
+  private watchRefresh(scope: RefreshScope, by: RefreshStartedBy, startedAt: number, sources: readonly Source[], includeXFeed: boolean): RefreshProgress | null {
+    if (this.progress) return null;
+    const shared = includeXFeed && this.store.xFeedConfigured();
+    const sections: RefreshProgress['sections'] = {};
+    const count = (section: string) => { (sections[section] ??= { total: 0, done: 0 }).total += 1; };
+    if (shared) count('x');
+    for (const source of sources) if (!(shared && source.connectorId === 'x')) count(source.connectorId);
+    const total = Object.values(sections).reduce((sum, part) => sum + part.total, 0);
+    this.progress = { startedAt: new Date(startedAt).toISOString(), finishedAt: null, startedBy: by, scope, total, done: 0, inserted: 0, failed: 0, sections, current: null, recent: [] };
+    return this.progress;
+  }
+
+  /** Refreshes, newest first, for looking back at what happened. */
+  refreshRuns(query: { limit?: number; offset?: number; startedBy?: string; after?: string } = {}): PositionedPage<RefreshRun> {
+    const { startedBy, after: text, ...paging } = query;
+    const { limit, offset } = pagination.parse(paging);
+    const after = z.object({ after: afterField }).parse({ after: text }).after;
+    return this.store.refreshRuns(limit, offset, startedBy === undefined ? undefined : z.enum(['schedule', 'app', 'device', 'agent', 'cli']).parse(startedBy), after);
+  }
+
+  collectionLog(input: unknown = {}, readable?: readonly string[]) {
+    return this.store.collection.read(collectionQuery.parse(input), this.now(), readable);
+  }
+
+  collectionHistory(input: unknown) {
+    const page = this.collectionLog(input);
+    const names = this.store.collection.names(page.items);
+    return { ...page, items: page.items.map(event => ({ ...event, sourceName: event.sourceId ? names[event.sourceId] ?? null : null })) };
+  }
+
+  refreshRun(id: string): RefreshRunDetail | null {
+    return this.store.refreshRun(z.string().min(1).max(200).parse(id));
+  }
+
+  /**
+   * Keeps what a refresh did, if it did anything. A source left for next time counts by section rather than by name, so a
+   * service being down can't fill the log, and X's shared request waiting for its own hours isn't a source waiting at all.
+   */
+  private refreshLog(run: { id: string; scope: RefreshScope; by: RefreshStartedBy; startedAt: number; sources: readonly Source[]; items: readonly SyncResult[]; accounts?: readonly AccountReconcileResult[] }): RefreshRunDetail | null {
+    const sections = new Map(run.sources.map(source => [source.id, source.connectorId]));
+    const failures: RefreshFailure[] = [];
+    const waited: Record<string, number> = {};
+    let ok = 0;
+    let inserted = 0;
+    for (const account of run.accounts ?? []) {
+      if (account.status === 'error') failures.push({ kind: 'follows', sourceId: null, name: account.provider, section: account.provider, error: account.error ?? 'The check failed.' });
+    }
+    for (const item of run.items) {
+      const section = item.sourceId === 'x-home' ? 'x' : sections.get(item.sourceId) ?? 'rss';
+      inserted += item.inserted;
+      if (item.status === 'ok') ok++;
+      else if (item.status === 'error') failures.push({ kind: 'source', sourceId: item.sourceId === 'x-home' ? null : item.sourceId, name: item.sourceName, section, error: item.error ?? 'The refresh failed.' });
+      else if (item.sourceId !== 'x-home') waited[section] = (waited[section] ?? 0) + 1;
+    }
+    if (!ok && !failures.length && !Object.keys(waited).length) return null;
+    const record: RefreshRun = {
+      id: run.id, startedAt: new Date(run.startedAt).toISOString(), finishedAt: new Date(this.now()).toISOString(), startedBy: run.by, scope: run.scope,
+      ok, failed: failures.length, inserted, waited,
+    };
+    this.store.refreshRecord(record, failures);
+    // What was removed stays in the change sequence as long as a device can go unused, and lets go with the log.
+    this.store.changesTrim(new Date(this.now() - CHANGES_GONE_DAYS * 86_400_000).toISOString());
+    return this.store.refreshRun(record.id);
+  }
+
+  /** While the store is locked these wait for it, rather than each recording the same failure. A YouTube channel has public RSS to fall back on. */
+  private needsKey(source: Source): boolean {
+    if (source.connectorId === 'mastodon' || source.connectorId === 'x') return true;
+    if (source.connectorId === 'youtube') return !source.config.channelId;
+    return (this.connectors.get(source.connectorId)?.credentials ?? []).some(entry => entry.required);
+  }
+
+  /** With no Mastodon account connected, its people wait, rather than each recording the same failure. */
+  private collectable(): Source[] {
+    const mastodon = this.mastodonConnected();
+    // A site's sections aren't on any schedule yet, and a refresh of everything leaves them out: only `siteCollect` reads them.
+    return this.store.enabledSources().filter(source => source.connectorId !== 'site' && (mastodon || source.connectorId !== 'mastodon'));
+  }
+
+  private dueSources(now: number): { sources: Source[]; xFeed: boolean } {
+    const shared = this.store.xFeedConfigured();
+    const due = this.collectable().filter(source => !(shared && source.connectorId === 'x') && this.sourceDue(source, now));
+    return { sources: oldestFirst(due), xFeed: this.xFeedDue(now, true) };
+  }
+
+  private sourceDue(source: Source, now: number): boolean {
+    const since = Date.parse(source.lastAttemptAt ?? source.lastSyncedAt ?? source.createdAt);
+    return isDue(this.effectiveSchedule(source).hours, since, now);
+  }
+
+  /**
+   * One shared request for everyone on X. Nothing has tried it yet if it was only just turned on. Then only a run at
+   * one of X's own slots starts it, so a launch, a catch-up, or another section's hour spends nothing.
+   */
+  private xFeedDue(now: number, mayStart: boolean): boolean {
+    if (!this.store.xFeedConfigured()) return false;
+    const identity = this.accounts.accountIdentity('x');
+    if (!identity) return false;
+    const { settings, lastAttemptAt } = this.store.xFeedState(identity.id);
+    if (!settings.enabled) return false;
+    const hours = this.sectionSchedule('x').effectiveHours;
+    if (lastAttemptAt === null) return mayStart && atSlot(hours, now);
+    return isDue(hours, Date.parse(lastAttemptAt), now);
+  }
+
+  private scheduleDefault(): number[] {
+    const stored = defaultHours.safeParse(this.store.settingGet(SCHEDULE_DEFAULT));
+    return stored.success ? stored.data : [...DEFAULT_REFRESH_HOURS];
+  }
+
+  private sectionSchedule(section: ScheduleSection) {
+    const stored = scheduleHours.safeParse(this.store.settingGet(`${SCHEDULE_SECTION}${section}`));
+    return { hours: stored.success ? stored.data : null, effectiveHours: stored.success ? stored.data : this.scheduleDefault(), from: stored.success ? 'section' as const : 'default' as const };
+  }
+
+  private effectiveSchedule(source: Source) {
+    if (source.schedule !== null) return { hours: source.schedule, from: 'source' as const };
+    const section = scheduleSection.safeParse(source.connectorId);
+    if (!section.success) return { hours: this.scheduleDefault(), from: 'default' as const };
+    const { effectiveHours, from } = this.sectionSchedule(section.data);
+    return { hours: effectiveHours, from };
+  }
+
+  /** A library that has never chosen takes the hours the app or job already runs at, so an upgrade changes nothing. */
+  scheduleSeed(hours: readonly number[]): void {
+    if (this.store.settingGet(SCHEDULE_DEFAULT) === undefined) this.store.settingSet(SCHEDULE_DEFAULT, defaultHours.parse(hours));
+  }
+
+  scheduleStatus() {
+    const now = this.now();
+    const standard = this.scheduleDefault();
+    const nextAt = (hours: readonly number[]) => { const next = nextRun(hours, now); return next === null ? null : new Date(next).toISOString(); };
+    return {
+      default: { hours: standard, nextAt: nextAt(standard) },
+      sections: SCHEDULE_SECTIONS.map(section => {
+        const schedule = this.sectionSchedule(section);
+        const paidChecks = section === 'x' && this.xExposure().mode === 'feed' ? schedule.effectiveHours.length : 0;
+        return { id: section, ...schedule, nextAt: nextAt(schedule.effectiveHours), ...(paidChecks ? { xMostPerDayMicros: paidChecks * POSTS_PER_CHECK * POST_COST_MICROS, postsPerCheck: POSTS_PER_CHECK } : {}) };
+      }),
+    };
+  }
+
+  sourceScheduleRead(id: string) {
+    const source = this.store.sourceGet(id);
+    const { hours, from } = this.effectiveSchedule(source);
+    const next = nextRun(hours, this.now());
+    const section = scheduleSection.safeParse(source.connectorId);
+    const inheritedHours = section.success ? this.sectionSchedule(section.data).effectiveHours : this.scheduleDefault();
+    return { sourceId: source.id, section: source.connectorId, hours: source.schedule, effectiveHours: hours, inheritedHours, from, shared: this.sharedSchedule(source), nextAt: next === null ? null : new Date(next).toISOString() };
+  }
+
+  /** Everyone on X is one shared request, so a person there follows X's schedule. */
+  private sharedSchedule(source: Source): boolean {
+    return source.connectorId === 'x' && this.store.xFeedConfigured();
+  }
+
+  scheduleSetDefault(input: unknown) {
+    this.store.settingSet(SCHEDULE_DEFAULT, defaultHours.parse(input));
+    return this.scheduleStatus();
+  }
+
+  scheduleSetSection(section: unknown, input: unknown) {
+    const id = scheduleSection.parse(section);
+    const hours = scheduleHours.nullable().parse(input);
+    if (hours === null) this.store.settingRemove(`${SCHEDULE_SECTION}${id}`);
+    else this.store.settingSet(`${SCHEDULE_SECTION}${id}`, hours);
+    return this.scheduleStatus();
+  }
+
+  sourceScheduleSet(id: string, input: unknown) {
+    const hours = scheduleHours.nullable().parse(input);
+    const source = this.store.sourceGet(id);
+    if (this.sharedSchedule(source)) throw new AccountError('Everyone on X is one shared request, so set this on X\'s page.');
+    // Hours here would say something that isn't so: nothing collects a site on a schedule yet.
+    if (source.connectorId === 'site') throw new AccountError('A site you sign in to isn\'t collected on a schedule yet. Collect it from its own page.');
+    this.store.sourceScheduleSet(id, hours);
+    return this.sourceScheduleRead(id);
+  }
+
+  /**
+   * The most X posts a day a change would have the schedule read, and the most it reads now. Zero when nothing is collected from X.
+   * `allowance` says whether the daily allowance limits them, which it does for the shared feed and not for sources read one by one.
+   */
+  scheduleXPosts(change: { scope: 'default' | 'section' | 'source'; section?: string | undefined; sourceId?: string | undefined; hours: number[] | null }) {
+    const { mode } = this.xExposure();
+    if (mode === 'none') return { before: 0, after: 0, allowance: false };
+    const checks = (hours: readonly number[]) => new Set(hours).size;
+    const current = this.sectionSchedule('x').effectiveHours;
+    const next = this.xHoursAfter(change);
+    if (mode === 'feed') return { before: checks(current) * POSTS_PER_CHECK, after: checks(next) * POSTS_PER_CHECK, allowance: true };
+    let before = 0;
+    let after = 0;
+    for (const source of this.store.enabledSources()) {
+      if (source.connectorId !== 'x') continue;
+      const posts = Number(source.config.limit) || 10;
+      before += posts * checks(source.schedule ?? current);
+      after += posts * checks((change.scope === 'source' && change.sourceId === source.id ? change.hours : source.schedule) ?? next);
+    }
+    return { before, after, allowance: false };
+  }
+
+  /** X's hours once a change has been made. */
+  private xHoursAfter(change: { scope: 'default' | 'section' | 'source'; section?: string | undefined; hours: number[] | null }): readonly number[] {
+    const { effectiveHours, from } = this.sectionSchedule('x');
+    if (change.scope === 'section' && change.section === 'x') return change.hours ?? this.scheduleDefault();
+    return change.scope === 'default' && from === 'default' ? change.hours ?? [] : effectiveHours;
+  }
+
+  /** Whether turning X collection on would bring its weekly follow check back. That's outside the allowance, so it stays on this computer. */
+  xCollectingStartsFollowCheck(): boolean {
+    const accountId = this.accounts.accountIdentity('x')?.id;
+    return accountId !== undefined && this.xFollowCheckStop(accountId) === 'x_collection_off';
+  }
+
+  /** The same for adding or resuming someone. With no shared feed, the first person collected is what turns X on. */
+  sourceStartsXFollowCheck(connectorId: string): boolean {
+    return connectorId === 'x' && !this.store.xFeedConfigured() && this.xCollectingStartsFollowCheck();
+  }
+
+  /** Whether a change gives X hours again while it's collecting, which brings its weekly follow check back. */
+  scheduleStartsXFollowCheck(change: { scope: 'default' | 'section' | 'source'; section?: string | undefined; hours: number[] | null }): boolean {
+    const accountId = this.accounts.accountIdentity('x')?.id;
+    return accountId !== undefined && this.xFollowCheckStop(accountId) === 'x_schedule_off' && this.xHoursAfter(change).length > 0;
+  }
+
+  /** Every hour something could be due, so the scheduler knows when to look. */
+  scheduleHours(): number[] {
+    // Always the default too, because account list checks run alongside whatever is due.
+    const hours = new Set<number>([...this.scheduleDefault(), ...this.sectionSchedule('x').effectiveHours, ...this.podcasts.hours()]);
+    for (const source of this.store.enabledSources()) for (const hour of this.effectiveSchedule(source).hours) hours.add(hour);
+    return [...hours].sort((a, b) => a - b);
+  }
+
+  scheduleAnyDue(): boolean {
+    const now = this.now();
+    const shared = this.store.xFeedConfigured();
+    return this.podcasts.anyDue() || this.xFeedDue(now, false) || this.collectable().some(source => !(shared && source.connectorId === 'x') && this.sourceDue(source, now));
+  }
+
+  /**
+   * Everything the schedule does by itself apart from automations, read from where each one is set. It runs nothing and changes nothing.
+   * A follow check and the daily clean up only happen inside a refresh, so each one's next time is the first refresh at or after it's due.
+   * Home's designs come last: they follow the clock whenever Home is read, so they don't wait for a refresh.
+   */
+  scheduleOverview(): ScheduledJob[] {
+    const now = this.now();
+    const iso = (at: number | null) => at === null ? null : new Date(at).toISOString();
+    const sorted = (hours: readonly number[]) => [...new Set(hours)].sort((a, b) => a - b);
+    const refreshHours = this.scheduleHours();
+    const withRefresh = (dueAt: number) => iso(nextRun(refreshHours, Math.max(now, dueAt - 1)));
+    const byName = (a: Source, b: Source) => a.name.localeCompare(b.name);
+    const items: ScheduledJob[] = [];
+
+    const standard = sorted(this.scheduleDefault());
+    items.push({ kind: 'refresh', hours: standard, nextAt: iso(nextRun(standard, now)) });
+    const collected = this.collectable();
+    const shared = this.store.xFeedConfigured();
+    for (const section of SCHEDULE_SECTIONS) {
+      const active = section === 'x' ? this.xExposure().mode !== 'none' : collected.some(source => source.connectorId === section);
+      if (!active) continue;
+      const { effectiveHours, from } = this.sectionSchedule(section);
+      const hours = sorted(effectiveHours);
+      items.push({ kind: 'section', section, hours, from, nextAt: iso(nextRun(hours, now)) });
+    }
+    for (const source of [...collected].sort(byName)) {
+      if (source.schedule === null || (shared && source.connectorId === 'x')) continue;
+      const hours = sorted(source.schedule);
+      items.push({ kind: 'source', sourceId: source.id, name: source.name, section: source.connectorId, hours, nextAt: iso(nextRun(hours, now)) });
+    }
+    for (const source of this.store.enabledSources().filter(source => source.connectorId === 'podcast').sort(byName)) {
+      const hours = sorted(this.podcasts.settings(source.id).hours);
+      if (hours.length) items.push({ kind: 'downloads', sourceId: source.id, name: source.name, hours, nextAt: iso(nextRun(hours, now)) });
+    }
+
+    // A record that can't be read right now is left out, rather than stopping the rest.
+    const known = <T>(read: () => T | undefined): T | undefined => { try { return read(); } catch { return undefined; } };
+    const follows = (provider: AccountSourceProvider, accountId: string, everyHours: number, stopped: XFollowCheckStop | null) => {
+      const status = this.store.reconciliationStatus(provider, accountId, everyHours);
+      const dueAt = status.nextCheckAt ? Date.parse(status.nextCheckAt) : now;
+      items.push({ kind: 'follows', provider, everyHours, lastAt: status.lastCheckedAt, nextAt: stopped ? null : withRefresh(dueAt), stopped });
+    };
+    const x = known(() => this.accounts.accountIdentity('x'));
+    if (x) follows('x', x.id, this.reconciliationInterval('x'), this.xFollowCheckStop(x.id));
+    const youtube = known(() => this.accounts.accountIdentity('youtube'));
+    if (youtube) follows('youtube', youtube.id, this.reconciliationInterval('youtube'), null);
+    const bluesky = known(() => this.store.blueskyIdentity());
+    if (bluesky) follows('bluesky', bluesky.id, 24, null);
+    // As in accountReconcileDue, Mastodon's follows are only checked by the schedule once a person has checked them.
+    const mastodon = known(() => this.mastodonStatus());
+    if (mastodon?.connected && mastodon.account && mastodon.reconciliation.lastCheckedAt) follows('mastodon', mastodon.account.id, 24, null);
+
+    if (this.store.allSources().some(source => this.keepFor(source).keep !== 'all')) {
+      const tomorrow = new Date(now);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      tomorrow.setHours(0, 0, 0, 0);
+      const swept = this.store.settingGet(RETENTION_SWEPT_ON) === localDate(now);
+      items.push({ kind: 'cleanup', lastAt: this.lastSweep()?.at ?? null, nextAt: withRefresh(swept ? tomorrow.getTime() : now) });
+    }
+
+    const times = this.homeTimes();
+    if (times.length) {
+      const names = new Map(this.store.homeDesigns().map(design => [design.id, design.name]));
+      const slot = homeSlot(times, now);
+      const bySchedule = this.homeInForce().because === 'schedule';
+      times.forEach((time, index) => items.push({
+        kind: 'home', at: clockLabel(time.at), design: time.design, name: names.get(time.design) ?? '',
+        showing: bySchedule && slot?.index === index, nextAt: new Date(nextClock(time.at, now)).toISOString(),
+      }));
+    }
+    return items;
+  }
+
+  private keepDefault(): Keep {
+    const stored = keepRule.safeParse(this.store.settingGet(RETENTION_DEFAULT));
+    return stored.success ? stored.data : DEFAULT_KEEP;
+  }
+
+  private sectionKeep(section: ScheduleSection) {
+    const stored = keepRule.safeParse(this.store.settingGet(`${RETENTION_SECTION}${section}`));
+    return { keep: stored.success ? stored.data : null, effectiveKeep: stored.success ? stored.data : this.keepDefault(), from: stored.success ? 'section' as const : 'default' as const };
+  }
+
+  /** What a source keeps under the stored rules, or as if one change had been made to them. */
+  private keepFor(source: Source, change?: RetentionChange): { keep: Keep; from: 'source' | 'section' | 'default' } {
+    const own = change?.scope === 'source' && change.sourceId === source.id ? change.keep : source.retention;
+    if (own !== null) return { keep: own, from: 'source' };
+    const section = scheduleSection.safeParse(source.connectorId);
+    if (section.success) {
+      const chosen = change?.scope === 'section' && change.section === section.data ? change.keep : this.sectionKeep(section.data).keep;
+      if (chosen !== null) return { keep: chosen, from: 'section' };
+    }
+    return { keep: change?.scope === 'default' ? change.keep : this.keepDefault(), from: 'default' };
+  }
+
+  /** Everyone on X is one feed, so a person there follows what X keeps. */
+  private sharedKeep(source: Source): boolean {
+    return source.connectorId === 'x';
+  }
+
+  /** Today's selection stays stable, whatever a rule says, and a client in another time zone can store today under its own date. */
+  private todayIds(): string[] {
+    const today = Date.now();
+    return this.store.selectedIdsBetween(localDate(today - DAY_MS), localDate(today + DAY_MS));
+  }
+
+  /** The limit a saved item falls under once it's unsaved, which lets it be removed for good. Null if it would stay. */
+  savedItemLimit(id: string): number | null {
+    const item = this.store.itemGet(id);
+    if (!item.saved) return null;
+    // Nothing removes what a removed source left behind, because no limit applies to it any more.
+    if (this.store.sourceRemoved(item.sourceId)) return null;
+    const { keep } = this.keepFor(this.store.sourceGet(item.sourceId));
+    return keep === 'all' ? null : keep;
+  }
+
+  private lastSweep() {
+    const stored = lastSweep.safeParse(this.store.settingGet(RETENTION_LAST));
+    return stored.success ? stored.data : null;
+  }
+
+  retentionStatus() {
+    const backups = this.backupList().items.filter(file => file.kind === 'library');
+    const { items, saved } = this.store.itemTotals();
+    return {
+      default: { keep: this.keepDefault() },
+      sections: SCHEDULE_SECTIONS.map(section => ({ id: section, ...this.sectionKeep(section), stored: this.store.itemTotals({ connectorId: section }) })),
+      storage: { ...this.store.libraryBytes(), items, saved, backups: backups.length, backupBytes: backups.reduce((total, file) => total + file.bytes, 0) },
+      lastSweep: this.lastSweep(),
+    };
+  }
+
+  sourceRetentionRead(id: string) {
+    const source = this.store.sourceGet(id);
+    const section = scheduleSection.safeParse(source.connectorId);
+    const { keep, from } = this.keepFor(source);
+    return { sourceId: source.id, section: source.connectorId, keep: source.retention, effectiveKeep: keep, inheritedKeep: section.success ? this.sectionKeep(section.data).effectiveKeep : this.keepDefault(), from, shared: this.sharedKeep(source), stored: this.store.itemTotals({ sourceId: source.id }) };
+  }
+
+  /** What a change would remove from this library. Changes nothing. */
+  retentionPreview(input: unknown) {
+    const change = retentionChange.parse(input);
+    const now = this.now();
+    let before: Keep;
+    let after: Keep;
+    let own: Keep | null;
+    if (change.scope === 'default') { before = this.keepDefault(); after = change.keep; own = before; }
+    else if (change.scope === 'section') { ({ keep: own, effectiveKeep: before } = this.sectionKeep(change.section)); after = change.keep ?? this.keepDefault(); }
+    else {
+      const source = this.store.sourceGet(change.sourceId);
+      if (this.sharedKeep(source)) throw new AccountError('Everyone on X is one feed, so set this on X\'s page.');
+      own = source.retention;
+      before = this.keepFor(source).keep;
+      after = this.keepFor(source, change).keep;
+    }
+    // A number of its own stays in force whatever changes above it, so it counts as keeping less, even if it's longer than what it follows today.
+    const less = keepsLess(before, after) || (own === null && typeof change.keep === 'number');
+    let removes = 0;
+    let paidPosts = false;
+    if (less) {
+      const today = this.todayIds();
+      for (const source of this.store.allSources()) {
+        const was = this.keepFor(source).keep;
+        const will = this.keepFor(source, change).keep;
+        if (will === 'all' || will === was) continue;
+        const count = this.store.itemsRemovable(source.id, keepCutoff(will, now), new Date(now).toISOString(), today);
+        removes += count;
+        if (count && source.connectorId === 'x') paidPosts = true;
+      }
+    }
+    return { before, after, keepsLess: less, removes, backupFirst: removes > 0 && this.retentionBackupDue(), paidPosts };
+  }
+
+  /** Makes a change, and removes what it says should go. Removing more than the caller agreed to is refused, so a count can't go stale on someone. */
+  async retentionSet(input: unknown, agreedRemovals = 0) {
+    const change = retentionChange.parse(input);
+    const agreed = () => {
+      const preview = this.retentionPreview(change);
+      if (preview.removes > agreedRemovals) throw new AccountError(`That would remove ${preview.removes.toLocaleString('en-US')} stored ${preview.removes === 1 ? 'item' : 'items'}, so nothing changed. Check what it would remove, then agree to that number.`);
+      return preview;
+    };
+    // Before the rule changes, so a failed backup leaves everything as it was.
+    if (agreed().removes > 0) await this.retentionBackup();
+    // The backup takes a moment, and more can arrive or age while it runs.
+    const preview = agreed();
+    const removed = this.store.atomically(() => {
+      const count = preview.keepsLess ? this.removeItems(this.store.allSources().filter(source => this.keepFor(source).keep !== this.keepFor(source, change).keep), change) : 0;
+      if (change.scope === 'default') this.store.settingSet(RETENTION_DEFAULT, change.keep);
+      else if (change.scope === 'source') this.store.sourceRetentionSet(change.sourceId, change.keep);
+      else if (change.keep === null) this.store.settingRemove(`${RETENTION_SECTION}${change.section}`);
+      else this.store.settingSet(`${RETENTION_SECTION}${change.section}`, change.keep);
+      return count;
+    });
+    if (preview.keepsLess) this.finishRemoval(removed);
+    return { ...(change.scope === 'source' ? this.sourceRetentionRead(change.sourceId) : this.retentionStatus()), removed };
+  }
+
+  /** What removing a source would do. Changes nothing. */
+  sourceRemovalPreview(id: string) {
+    const source = this.store.sourceGet(id);
+    const { items, saved } = this.store.itemTotals({ sourceId: source.id });
+    const removes = items - saved;
+    return { sourceId: source.id, removes, saved, backupFirst: removes > 0 && this.retentionBackupDue(), paidPosts: removes > 0 && source.connectorId === 'x', managedBy: this.store.sourceManagedBy(source.id) };
+  }
+
+  /** Takes a source out of the library, with what it collected except what was saved. Removing more than was agreed to is refused. */
+  async sourceRemove(id: string, agreedRemovals = 0) {
+    const agreed = () => {
+      const preview = this.sourceRemovalPreview(id);
+      if (preview.removes > agreedRemovals) throw new AccountError(`That would remove ${preview.removes.toLocaleString('en-US')} stored ${preview.removes === 1 ? 'item' : 'items'}, so nothing changed. Check what it would remove, then agree to that number.`);
+      return preview;
+    };
+    if (agreed().removes > 0) await this.retentionBackup();
+    // The backup takes a moment, and more can arrive while it runs.
+    const { saved } = agreed();
+    const removed = this.store.sourceRemove(id, new Date(this.now()).toISOString());
+    this.compactIfWorthwhile(removed);
+    this.podcasts.cleanFiles();
+    try { this.faces.forget(id); } catch { /* Only a cached picture, which is never served for a removed source. */ }
+    return { removed, saved };
+  }
+
+  /** Takes one item out of the library, and remembers it, so a refresh can't bring it back. */
+  async itemRemove(id: string) {
+    const item = this.store.itemGet(id);
+    await this.retentionBackup();
+    this.store.itemRemove(item, new Date(this.now()).toISOString());
+    this.podcasts.cleanFiles();
+    return { removed: 1 };
+  }
+
+  /** What the rules as they stand would remove right now. */
+  retentionSweepPreview() {
+    const now = this.now();
+    const today = this.todayIds();
+    const sources = this.store.allSources().flatMap(source => {
+      const { keep } = this.keepFor(source);
+      const removes = keep === 'all' ? 0 : this.store.itemsRemovable(source.id, keepCutoff(keep, now), new Date(now).toISOString(), today);
+      return removes ? [{ sourceId: source.id, removes }] : [];
+    });
+    return { removes: sources.reduce((total, source) => total + source.removes, 0), sources };
+  }
+
+  /** Applies the rules as they stand. It all happens or none of it does. */
+  async retentionSweep() {
+    if (this.retentionSweepPreview().removes > 0) await this.retentionBackup();
+    const result = this.finishRemoval(this.store.atomically(() => this.removeItems(this.store.allSources())));
+    this.store.settingSet(RETENTION_SWEPT_ON, localDate(this.now()));
+    return result;
+  }
+
+  /** Once a day, as part of a scheduled refresh. A failure removes nothing, and tries again next time. */
+  private async retentionSweepDue() {
+    if (this.store.settingGet(RETENTION_SWEPT_ON) === localDate(this.now())) return null;
+    try {
+      return await this.retentionSweep();
+    } catch {
+      // If the library itself is the problem, this fails too, and the refresh still reports what it collected.
+      try { this.store.settingSet(RETENTION_LAST, { at: new Date(this.now()).toISOString(), removed: 0, failed: true }); } catch { /* See above. */ }
+      return { removed: 0, compacted: false, failed: true };
+    }
+  }
+
+  /** Before the first removal, and before one after a long gap. */
+  private retentionBackupDue(): boolean {
+    const last = this.lastSweep();
+    return this.store.settingGet(RETENTION_BACKED_UP) === undefined || (last !== null && this.now() - Date.parse(last.at) > BACKUP_AFTER_GAP_MS);
+  }
+
+  private async retentionBackup(): Promise<void> {
+    if (!this.retentionBackupDue()) return;
+    const { name } = await this.backupCreate();
+    this.store.settingSet(RETENTION_BACKED_UP, name);
+  }
+
+  private removeItems(sources: Source[], change?: RetentionChange): number {
+    const at = this.now();
+    const now = new Date(at).toISOString();
+    const today = this.todayIds();
+    let removed = 0;
+    for (const source of sources) {
+      const { keep } = this.keepFor(source, change);
+      if (keep !== 'all') removed += this.store.itemsRemove(source.id, keepCutoff(keep, at), now, today);
+    }
+    return removed;
+  }
+
+  private compactIfWorthwhile(removed: number): boolean {
+    const { fileBytes, freeBytes } = this.store.libraryBytes();
+    return removed > 0 && freeBytes >= COMPACT_MIN_BYTES && freeBytes >= fileBytes * COMPACT_MIN_SHARE && this.store.compact();
+  }
+
+  private finishRemoval(removed: number) {
+    this.podcasts.cleanFiles();
+    const compacted = this.compactIfWorthwhile(removed);
+    this.store.settingSet(RETENTION_LAST, { at: new Date(this.now()).toISOString(), removed });
+    return { removed, compacted };
+  }
+
+  private async collect(chosen: Source[], includeXFeed: boolean, run: CollectionRun, progress: RefreshProgress | null = null, alreadyPlanned = false, site?: SiteRunFacts): Promise<SyncResult[]> {
+    let sources = chosen;
+    const sharedX = this.store.xFeedConfigured() && includeXFeed;
+    if (!alreadyPlanned) this.store.atomically(() => this.store.collection.plan(run, sharedX ? chosen.filter(source => source.connectorId !== 'x') : chosen));
+    const results: SyncResult[] = [];
+    // Several can be fetching at once. The progress names the one started last that's still going.
+    const active: { name: string; section: string }[] = [];
+    const starting = (name: string, section: string) => {
+      const entry = { name, section };
+      active.push(entry);
+      if (progress) progress.current = entry;
+      return entry;
+    };
+    const done = (result: SyncResult, section: string, entry?: { name: string; section: string }) => {
+      results.push(result);
+      if (entry) active.splice(active.indexOf(entry), 1);
+      if (!progress) return;
+      progress.current = active.at(-1) ?? null;
+      progress.done += 1;
+      progress.inserted += result.inserted;
+      if (result.status === 'error') progress.failed += 1;
+      const part = progress.sections[section];
+      if (part) part.done += 1;
+      progress.recent.unshift({ sourceId: result.sourceId === 'x-home' ? null : result.sourceId, name: result.sourceName, section, status: result.status === 'skipped' ? 'waited' : result.status, inserted: result.inserted, ...(result.error ? { error: result.error } : {}) });
+      if (progress.recent.length > RECENT_STEPS) progress.recent.length = RECENT_STEPS;
+    };
+    if (sharedX) {
+      const fetching = starting('X following feed', 'x');
+      const collected = await this.collectX({}, run, chosen.filter(source => source.connectorId === 'x'));
+      active.splice(active.indexOf(fetching), 1);
+      const result: SyncResult = {sourceId:'x-home',sourceName:'X following feed',status:collected.status==='ok'?'ok':collected.status==='error'?'error':'skipped',fetched:collected.fetched,inserted:collected.inserted,...('error' in collected ? {error:collected.error} : {})};
+      // X's shared request not running, because it's off or not due, isn't part of this refresh, so it comes off the count.
+      if (result.status === 'skipped') {
+        results.push(result);
+        if (progress) {
+          progress.current = null; progress.total -= progress.sections.x?.total ?? 0; delete progress.sections.x;
+          // X is on and was left out anyway, which looks like nothing happened unless the list says why.
+          const reason = 'reason' in collected ? collected.reason : undefined;
+          if (reason === 'cooldown' || reason === 'budget_exhausted' || reason === 'busy') {
+            const tried = reason === 'cooldown' ? this.xFeed().lastAttemptAt : null;
+            progress.recent.unshift({ sourceId: null, name: 'X following feed', section: 'x', status: 'waited', inserted: 0, waiting: { reason, ...(tried ? { until: new Date(Date.parse(tried) + X_COOLDOWN_MS).toISOString() } : {}) } });
+          }
+        }
+      } else done(result, 'x');
+      sources = sources.filter(source=>source.connectorId!=='x');
+    }
+    const slowedDown = new Map<string, CollectionReason>();
+    // By kind, how many sources that worked last time have failed in a row. One that was already failing says nothing about the service.
+    const failing = new Map<string, number>();
+    this.credentials.unlockSoon();
+    const followed = new Map<string, ReadonlySet<string> | undefined>();
+    const followingFor = (connectorId: string) => {
+      if (!followed.has(connectorId)) {
+        const mastodon = connectorId === 'mastodon' ? this.channels.mastodonAccount() : null;
+        const owner = mastodon ? mastodonOwner(mastodon) : connectorId === 'bluesky' ? this.store.blueskyIdentity()?.id : undefined;
+        const self = mastodon ? mastodon.id : owner;
+        followed.set(connectorId, owner && self ? new Set([self, ...this.store.followingIds(connectorId as AccountSourceProvider, owner)]) : undefined);
+      }
+      return followed.get(connectorId);
+    };
+    // A few at once in each lane, and no more, so no service or publisher is asked harder than one source at a time would,
+    // only sooner. Within a lane they start in order, so whoever waited longest still goes first.
+    const one = async (source: Source) => {
+      const result: SyncResult = { sourceId: source.id, sourceName: source.name, status: 'skipped', fetched: 0, inserted: 0 };
+      const section = source.connectorId;
+      const wait = (reason: CollectionReason) => {
+        this.store.collection.finish(run.id, source.id, reason, this.now());
+        done(result, section);
+      };
+      // A person stopped this refresh. Anyone left stays due, and goes first next time.
+      if (progress?.stopping) return wait('stopped');
+      // The service is down or asked to slow down. Anyone left stays due, and goes first next time. One already being
+      // asked when that was learned finishes as it would have.
+      const held = slowedDown.get(source.connectorId);
+      if (held) return wait(held);
+      const locked = this.credentials.locked();
+      if (locked && this.needsKey(source)) return wait('credentials_locked');
+      const token = randomUUID();
+      const usedSecrets = new Set<string>();
+      if (!this.store.acquireSync(source.id, token, new Date(this.now()), (this.connectors.get(source.connectorId)?.syncDeadlineMs ?? 0) + 60_000)) {
+        return wait(this.store.sourceRemoved(source.id) || !this.store.sourceGet(source.id).enabled ? 'paused' : 'busy');
+      }
+      this.store.collection.started(run.id, source.id);
+      const fetching = starting(source.name, section);
+      let failureReason: CollectionReason = 'failed';
+      try {
+        // Another process may have refreshed this source while we awaited an earlier one.
+        const currentSource = this.store.sourceGet(source.id);
+        const connector = this.connectors.get(currentSource.connectorId);
+        if (!connector) throw new Error('Connector unavailable. Install the matching application version or disable this source.');
+        const accessToken = locked ? undefined : ['x', 'youtube'].includes(connector.id) ? await this.accounts.accessToken(connector.id as AccountProvider) : connector.id === 'mastodon' ? this.credentials.get('mastodon.accessToken') : undefined;
+        if (accessToken) usedSecrets.add(accessToken);
+        const permitted = new Set((connector.credentials ?? []).map(entry => entry.id));
+        const credential = (id: string) => {
+          if (locked || !permitted.has(id as CredentialDefinition['id'])) return undefined;
+          const secret = this.credentials.get(id);
+          if (secret) usedSecrets.add(secret);
+          return secret;
+        };
+        for (const entry of connector.credentials ?? []) {
+          if (entry.required && !accessToken && !credential(entry.id)) {
+            failureReason = 'credentials_required';
+            throw new Error(`Set up ${entry.label} in Connections.`);
+          }
+        }
+        const signal = AbortSignal.timeout(connector.syncDeadlineMs ?? 30_000);
+        const batch = await connector.sync(currentSource, {
+          signal,
+          credential,
+          accessToken,
+          instance: connector.id === 'mastodon' ? this.channels.mastodonAccount()?.instance : undefined,
+          following: followingFor(connector.id),
+          ...(site && connector.id === 'site' ? { site: site.reader(currentSource) } : {}),
+        });
+        // A site's run stops itself at its deadline and returns what it had read, which is kept.
+        if (connector.id !== 'site') signal.throwIfAborted();
+        const passed = batch.passed === undefined ? undefined : z.array(z.string().min(1).max(2_048)).max(MOST_BATCH).parse(batch.passed);
+        const stopped = batch.stopped === undefined ? undefined : z.enum(SITE_STOPS).parse(batch.stopped);
+        const noText = batch.noText === undefined ? 0 : z.number().int().min(0).max(MOST_BATCH).parse(batch.noText);
+        if (batch.slowedDown) slowedDown.set(source.connectorId, 'rate_limit_wait');
+        const keep = this.keepFor(currentSource).keep;
+        const rows = z.array(z.unknown()).max(MOST_BATCH).parse(batch.items);
+        // A feed's batch stands or falls together, so its cursor can't move past something it couldn't store. Social posts have no such cursor, and they come back.
+        const usable = rows.flatMap(row => {
+          if (!row || typeof row !== 'object' || !('post' in row)) return [incomingItem.parse(row)];
+          const item = usableItem(row);
+          return item ? [item] : [];
+        });
+        // Nothing usable from something that sent posts is the connector's problem, and shouldn't pass for an empty feed.
+        if (rows.length && !usable.length) incomingItem.parse(rows[0]);
+        const items = usable.map(item => ({
+          ...item, publishedAt: item.publishedAt ? new Date(item.publishedAt).toISOString() : undefined,
+        }));
+        const kept = items.filter(item => withinKeep(keep, item.publishedAt, this.now()));
+        const cursor = batch.cursor === undefined ? undefined : z.record(z.string(), z.unknown()).parse(batch.cursor);
+        const artwork = batch.imageUrl === undefined ? undefined : imageUrl(batch.imageUrl);
+        if (batch.imageUrl !== undefined && !artwork) throw new Error('Connector returned an invalid image URL.');
+        // A picture that doesn't pass is left out, since a person's posts are still worth keeping without it.
+        const avatar = batch.avatarUrl === undefined ? undefined : imageUrl(batch.avatarUrl);
+        const found = batch.examined === undefined ? rows.length : z.number().int().min(rows.length).max(MOST_BATCH).parse(batch.examined);
+        // Articles were found and none had text the recipe could read. That is the recipe failing, and the section says so.
+        const recipeFailed = !usable.length && noText > 0 && !stopped;
+        const counts = collectionCounts(found);
+        counts.excluded = found - usable.length;
+        counts.outsideRetention = items.length - kept.length;
+        const inserted = this.store.commitSync(currentSource, token, { items: kept, cursor, notModified: batch.notModified, incomplete: batch.incomplete, slowedDown: batch.slowedDown, imageUrl: artwork, ...(avatar ? { avatarUrl: avatar } : {}),
+          ...(passed ? { passed } : {}), ...(stopped ? { stopped } : {}), ...(recipeFailed ? { failed: true } : {}),
+          // A site's article is a page that was opened to read it. One too old to keep is remembered, or every run
+          // would open it again and use up the pages that run is allowed.
+          ...(connector.id === 'site' && kept.length < items.length ? { remembered: items.filter(item => !kept.includes(item)).map(item => item.externalId) } : {}),
+          ...(source.connectorId === 'podcast' && batch.podcastDiscovery !== undefined ? { podcastDiscovery: showCredits.parse(batch.podcastDiscovery) } : {}) }, run, counts, this.now(),
+          ids => this.podcasts.queueFromRefresh(source.id, ids, currentSource.lastSyncedAt));
+        if (recipeFailed) {
+          this.store.sourceStopped(source.id, SITE_WORDS.no_text);
+          done({ ...result, status: 'error', error: SITE_WORDS.no_text, fetched: 0, inserted }, section, fetching);
+          return;
+        }
+        if (stopped) {
+          // What it read before the site stopped it is kept. The site's other sections aren't opened, and it says why.
+          if (site) site.stopped = stopped;
+          slowedDown.set(source.connectorId, stopped);
+          this.store.sourceStopped(source.id, SITE_WORDS[stopped]);
+          done({ ...result, status: 'error', error: SITE_WORDS[stopped], fetched: items.length, inserted }, section, fetching);
+          return;
+        }
+        failing.delete(source.connectorId);
+        done({ ...result, status: 'ok', fetched: items.length, inserted }, section, fetching);
+      } catch (error) {
+        if (error instanceof ProviderBusyError) slowedDown.set(source.connectorId, 'rate_limit_wait');
+        if (error instanceof SiteError) {
+          failureReason = siteReason(error.code);
+          if (site && (error.code === 'challenge' || error.code === 'sign_in_needed' || error.code === 'teaser' || error.code === 'sent_elsewhere')) site.stopped = error.code;
+          // A site that stopped the run, or a browser that's gone, is the same for every other section, so they wait.
+          if (failureReason !== 'failed' || error.code === 'closed') slowedDown.set(source.connectorId, failureReason);
+        }
+        failureReason = collectionFailure(error, failureReason);
+        if (ONE_SERVICE.has(source.connectorId) && source.lastError === null) {
+          const inARow = (failing.get(source.connectorId) ?? 0) + 1;
+          failing.set(source.connectorId, inARow);
+          // The rest stay due, and go first next time.
+          if (inARow >= DOWN_AFTER && !slowedDown.has(source.connectorId)) slowedDown.set(source.connectorId, 'service_wait');
+        }
+        const message = this.credentials.redact(error instanceof ProviderBusyError ? 'This service asked to slow down, so the rest waits for the next refresh.' : error instanceof z.ZodError ? 'Connector returned invalid content; existing items were preserved.'
+          : error instanceof Error ? error.message : 'Sync failed. Retry this source.', usedSecrets).slice(0, 500);
+        this.store.atomically(() => {
+          this.store.syncError(source.id, token, message);
+          this.store.collection.finish(run.id, source.id, failureReason, this.now());
+        });
+        done({ ...result, status: 'error', error: message }, section, fetching);
+      }
+    };
+    const lanes = new Map<string, Source[]>();
+    for (const source of sources) {
+      const lane = laneOf(source.connectorId);
+      if (!lanes.has(lane)) lanes.set(lane, []);
+      lanes.get(lane)!.push(source);
+    }
+    // Something that isn't a source's own failure, such as the library refusing a write, stops every lane from starting
+    // another, and is thrown once the ones on their way have finished, so nothing is still writing after this returns.
+    let broken: { error: unknown } | null = null;
+    await Promise.all([...lanes].flatMap(([lane, queue]) => Array.from({ length: Math.min(AT_ONCE[lane] ?? 1, queue.length) }, async () => {
+      for (let next = queue.shift(); next && !broken; next = queue.shift()) {
+        try { await one(next); } catch (error) { broken ??= { error }; }
+      }
+    })));
+    if (chosen.some(source => source.connectorId === 'podcast')) this.store.podcasts.finishReleases(run.id);
+    if (broken) throw (broken as { error: unknown }).error;
+    // Results come back in the order the sources were given, whatever order they finished in. X's shared feed is first.
+    const order = new Map(sources.map((source, index) => [source.id, index]));
+    return results.sort((a, b) => (order.get(a.sourceId) ?? -1) - (order.get(b.sourceId) ?? -1));
+  }
+
+  itemList(query: ItemQuery = {}, digest?: PodcastDigestWindow, options?: { summariesOnly?: boolean }): ItemPage {
+    const { after, ...parsed } = pagination.extend({
+      sourceId: z.string().min(1).optional(), unread: z.boolean().optional(), saved: z.boolean().optional(),
+      connectorId: z.string().min(1).max(100).optional(),
+      connectorIds: z.array(z.string().min(1).max(100)).max(20).optional(),
+      query: z.string().trim().min(1).max(200).optional(),
+      after: z.string().min(1).max(400).transform((text, context) => {
+        const position = readItemPosition(text);
+        if (!position) context.addIssue({ code: 'custom', message: 'That after value isn\'t one a list of items returned. Start again without it.' });
+        return position ?? z.NEVER;
+      }).optional(),
+    }).strict().parse(query);
+    const summariesOnly = options?.summariesOnly ? { summariesOnly: true } : {};
+    return this.store.itemList(after ? { ...parsed, ...summariesOnly, after } : { ...parsed, ...summariesOnly }, digest);
+  }
+
+  /** A digest can open or cite only an episode its own list would return, even if the show was just removed. */
+  digestIncludes(digest: PodcastDigestWindow, id: string): boolean {
+    return this.store.digestIncludes(digest, id);
+  }
+
+  /** Chats and proposals for the agent, which is the only caller. */
+  agentStore(): Store {
+    return this.store;
+  }
+
+  get dataDirectory(): string {
+    return this.dataPath;
+  }
+
+  enabledSourceCount(): number {
+    return this.store.enabledSources().length;
+  }
+
+  /** Off until a person turns it on, and no tool can. */
+  sendingStatus() {
+    return this.channels.status();
+  }
+
+  sendingSet(input: unknown) {
+    return this.channels.set(input);
+  }
+
+  sendingConnectMastodon(input: unknown) {
+    const { instance } = z.object({ instance: z.string().max(253) }).strict().parse(input);
+    return this.channels.connectMastodon(instance);
+  }
+
+  /** What the allowance counted over the last week and month, which includes a failed request's kept reservation. It's the app's own count, not X's bill. */
+  private xSpent(accountId: string): { last7DaysMicros: number; last30DaysMicros: number } {
+    const since = (days: number) => this.store.xSpentSince(accountId, budgetDay(this.now() - (days - 1) * DAY_MS));
+    return { last7DaysMicros: since(7), last30DaysMicros: since(30) };
+  }
+
+  /** X's state with no posts or people in it, for reading where those are not shared. */
+  xAllowance() {
+    const account = this.accountStatus().items.find(item => item.provider === 'x')!;
+    const accountId = account.account?.id ?? '';
+    const state = this.store.xFeedState(accountId);
+    const people = this.store.xSources(accountId);
+    const { favorites, ...settings } = state.settings;
+    return { connected: account.connected, settings, favorites: favorites.length, budget: this.store.xBudget(accountId, this.now()),
+      spent: this.xSpent(accountId),
+      people: people.length, peopleCollected: people.filter(person => person.enabled).length, lastCheckedAt: state.lastCheckedAt, lastAttemptAt: state.lastAttemptAt, lastError: state.lastError };
+  }
+
+  /** What a refresh of these sources could read from X, which charges per post. */
+  xExposure(sourceId?: string): { mode: 'none' | 'feed' | 'per_source'; posts: number } {
+    const sources = sourceId ? [this.store.sourceGet(sourceId)] : this.store.enabledSources();
+    if (this.store.xFeedConfigured() && (!sourceId || sources[0]?.connectorId === 'x')) {
+      return this.xAllowance().settings.enabled ? { mode: 'feed', posts: POSTS_PER_CHECK } : { mode: 'none', posts: 0 };
+    }
+    const paid = sources.filter(source => source.connectorId === 'x');
+    return paid.length ? { mode: 'per_source', posts: paid.reduce((sum, source) => sum + (Number(source.config.limit) || 10), 0) } : { mode: 'none', posts: 0 };
+  }
+
+  noteList(query: unknown = {}): PositionedPage<Note> {
+    const { query: text, limit, offset, after } = z.object({ query: z.string().trim().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(50), offset: z.number().int().min(0).max(1_000_000).default(0), after: afterField })
+      .strict().refine(value => !(value.after && value.query !== undefined), { message: 'Search results page by offset only.', path: ['after'] }).parse(query);
+    const terms = text === undefined ? null : searchTerms(text);
+    return terms?.length === 0 ? { items: [], total: 0, limit, offset, nextOffset: null, nextAfter: null } : this.store.noteList({ terms, limit, offset, ...(after ? { after } : {}) });
+  }
+
+  searchPodcastTranscripts(input: unknown) { return searchPodcastTranscripts(this.store, input); }
+
+  /** Searches items, transcripts, notes, and chats at once, and returns ranked passages. Only the library on this computer. */
+  libraryResearch(input: unknown, options: ResearchOptions = {}): LibraryResearch {
+    return researchLibrary(this.store, researchInput.parse(input), options);
+  }
+
+  noteRead(id: string): Note {
+    const note = this.store.noteFind(id);
+    if (!note) throw new Error('Note not found.');
+    return note;
+  }
+
+  noteSave(input: unknown, createdBy: Note['createdBy']): Note {
+    const { id, title, body } = noteInput.parse(input);
+    const now = new Date(this.now()).toISOString();
+    if (id === undefined) return this.store.noteAdd({ id: randomUUID(), title, body, createdBy, createdAt: now, updatedAt: now });
+    if (!this.store.noteChange(id, { title, body, createdBy, now })) throw new Error('Note not found.');
+    return this.noteRead(id);
+  }
+
+  noteDelete(id: string): void {
+    if (!this.store.noteRemove(id)) throw new Error('Note not found.');
+  }
+
+  /** A consistent, private copy of the whole library, chats included. Only the CLI may choose where it goes. */
+  backupCreate(out?: string): Promise<LibraryBackup> {
+    return createBackup(this.store, this.dataPath, new Date(), out);
+  }
+
+  backupList(): { items: BackupFile[] } {
+    return { items: listBackups(this.dataPath) };
+  }
+
+  /** Lets local programs reach the agent's API. It is replaced at each server start and never returned. */
+  /** The owner's other devices, which may use chats over the API. */
+  devices(): DeviceAccess {
+    return new DeviceAccess(this.credentials, this.now);
+  }
+
+  publishAgentToken(token: string): void {
+    this.credentials.setAgentToken(token);
+  }
+
+  /** A link feeds put here, which nothing in a chat can have chosen or written data into. */
+  itemUrlKnown(url: string): boolean {
+    return this.store.itemUrlKnown(url);
+  }
+
+  /** The text anyone would get from a public page. It is strangers' words, and goes no further than the caller. */
+  async pageRead(address: string): Promise<{ url: string } & ReturnType<typeof pageContents>> {
+    const url = parsePageUrl(address);
+    url.hash = '';
+    try {
+      const page = await this.pageFetcher(url.href, AbortSignal.timeout(20_000));
+      return { url: page.url, ...pageContents(page.body, page.contentType) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      throw new Error(/^(?:Feed|Page) /.test(message) ? message.replace(/^Feed/, 'Page') : 'That page could not be reached.');
+    }
+  }
+
+  /**
+   * Saves any public web address directly to Saved without adding it as a source. If the URL is already in the library,
+   * marks that existing item saved instead of duplicating it. When the page can be fetched, stores its extracted plain
+   * text in item_texts (origin = 'saved'); if fetching fails, still keeps the link so Save to Read Later stays reliable.
+   */
+  async itemSaveUrl(input: { url: string; title?: string }): Promise<{ item: Item; existing: boolean; fetched: boolean }> {
+    const parsedInput = z.object({
+      url: z.string().trim().min(1).max(2048),
+      title: z.string().trim().min(1).max(300).optional(),
+    }).strict().parse(input);
+    const raw = parsedInput.url.includes('://') ? parsedInput.url : `https://${parsedInput.url}`;
+    const parsed = parsePageUrl(raw);
+    parsed.hash = '';
+    const canonical = canonicalUrl(parsed.href);
+    const at = this.changedAt();
+
+    const already = this.store.itemFindByUrl([parsed.href, canonical]);
+    if (already) {
+      const item = already.saved ? already : this.store.itemUpdate(already.id, { saved: true }, at);
+      return { item, existing: true, fetched: false };
+    }
+
+    let finalUrl = parsed.href;
+    let extracted: ReturnType<typeof pageContents> | null = null;
+    let fetched = false;
+    try {
+      const page = await this.pageFetcher(parsed.href, AbortSignal.timeout(20_000));
+      finalUrl = page.url;
+      extracted = pageContents(page.body, page.contentType);
+      fetched = true;
+    } catch {
+      // Save the link even when the publisher blocks non-browser requests or times out.
+    }
+
+    const finalCanonical = canonicalUrl(finalUrl);
+    if (finalCanonical !== canonical) {
+      const redirected = this.store.itemFindByUrl([finalUrl, finalCanonical]);
+      if (redirected) {
+        const item = redirected.saved ? redirected : this.store.itemUpdate(redirected.id, { saved: true }, at);
+        return { item, existing: true, fetched };
+      }
+    }
+
+    const host = new URL(finalUrl).hostname.replace(/^www\./, '');
+    const title = (extracted?.title || parsedInput.title || host).slice(0, 300);
+    const text = extracted?.text?.trim() || '';
+    const summary = text ? text.replace(/\s+/g, ' ').slice(0, 1000) : undefined;
+    const item = this.store.itemSaveUrl({
+      url: finalUrl,
+      externalId: finalCanonical,
+      title,
+      ...(summary ? { summary } : {}),
+      author: host,
+      ...(text ? { text: { text, truncated: Boolean(extracted?.truncated), whole: !extracted?.truncated && text.length >= 200 } } : {}),
+    }, at);
+    return { item, existing: false, fetched };
+  }
+
+  /** Read each time, because tests and the demo replace the fetcher. A key is only ever asked for by its own company's ID. */
+  private get webHost(): WebSearchHost {
+    return { fetcher: this.keyedFetcher, key: id => this.credentials.get(id), pace: async provider => { if (provider === 'brave') await this.bravePacer.turn(); } };
+  }
+
+  /**
+   * Words the person wrote, to the company they named, with their own key. The results are strangers' words. Each gets an
+   * ID, and its address is kept here for an hour, so the agent can add one by its ID and never by an address of its choosing.
+   */
+  async webSearch(provider: WebSearchProvider, query: string, native?: NativeSearcher) {
+    // Native is the chat's own CLI, searching in a session that holds only these words.
+    const found = provider === 'native' ? await searchNatively(native, query) : await searchWeb(this.webHost, provider, query);
+    const now = Date.now();
+    for (const [id, page] of this.foundPages) if (now - page.at > FOUND_SHOWS_KEPT_MS) this.foundPages.delete(id);
+    const results = found.results.map(result => {
+      const id = `web-${randomUUID().slice(0, 8)}`;
+      this.foundPages.set(id, { url: result.url, title: result.title, at: now });
+      while (this.foundPages.size > MAX_FOUND_SHOWS) this.foundPages.delete(this.foundPages.keys().next().value!);
+      return { id, ...result };
+    });
+    return { ...found, results };
+  }
+
+  /** A page a web search found in the last hour, or null. */
+  foundPage(id: string): { url: string; title: string } | null {
+    const page = this.foundPages.get(id);
+    return page && Date.now() - page.at <= FOUND_SHOWS_KEPT_MS ? { url: page.url, title: page.title } : null;
+  }
+
+  /**
+   * The ID of a page a web search found in the last hour on the same site as this address, or null: the same address if
+   * a search returned it, and otherwise the newest on that site. A later message in a chat no longer has the earlier
+   * search's IDs. Only the found page's own address is ever read, so the rest of this address, which a model wrote,
+   * never leaves this computer.
+   */
+  foundPageAt(address: string): string | null {
+    const site = siteOf(address);
+    if (!site) return null;
+    const exact = sameAddress(address);
+    let match: string | null = null;
+    for (const [id, page] of this.foundPages) {
+      if (Date.now() - page.at > FOUND_SHOWS_KEPT_MS || siteOf(page.url) !== site) continue;
+      if (exact !== null && sameAddress(page.url) === exact) return id;
+      match = id;
+    }
+    return match;
+  }
+
+  /**
+   * Adds the source a found page leads to: a site's feed, a podcast, or a YouTube channel, the same way an address the
+   * person typed is added, and collects it at once. X is refused, because looking someone up there costs money.
+   */
+  async addFoundPage(id: string, kind?: 'rss' | 'podcast' | 'youtube'): Promise<{ sourceId: string; name: string; connectorId: string; itemsCollected?: number }> {
+    const page = this.foundPage(id);
+    if (!page) throw new AccountError('Search again, and use an id from its results.');
+    const plan = await this.connectionPlan({ input: page.url, ...(kind ? { kind } : {}) });
+    if (plan.status !== 'ready' || !plan.source) throw new AccountError(plan.message);
+    if (plan.source.connectorId === 'x') throw new AccountError('X lookups cost money, so add X people by importing your follows.');
+    const missing = plan.requirements.find(entry => entry.required && !entry.configured);
+    if (missing) throw new AccountError(`Set up ${missing.label} in Connections first.`);
+    const source = this.sourceAdd(plan.source);
+    // Collected now, so the person sees its newest items at once. None of these kinds costs anything to collect.
+    const [result] = await this.sync(source.id, 'agent').catch(() => [] as SyncResult[]);
+    return { sourceId: source.id, name: source.name, connectorId: source.connectorId, ...(result?.status === 'ok' ? { itemsCollected: result.inserted } : {}) };
+  }
+
+  /**
+   * Adds an address a web search found as an RSS source, when the person clicks its add button. The agent checks the address
+   * is one the answer's search returned. It's read first, and only an RSS or Atom feed is added, never a page, a podcast, or
+   * another kind of source. Its newest items are collected at once.
+   */
+  async searchFeedAdd(address: string, by: RefreshStartedBy = 'app'): Promise<{ status: 'added'; existing: boolean; source: Source; itemsCollected?: number } | { status: 'refused'; message: string }> {
+    if (!this.connectors.has('rss')) return { status: 'refused', message: 'RSS feeds are not available here.' };
+    let url: string;
+    try { url = new URL(address).href; } catch { return { status: 'refused', message: 'That is not a public HTTPS address.' }; }
+    const known = this.feedSources().get(url);
+    if (known) return { status: 'added', existing: true, source: this.store.sourceGet(known) };
+    const checked = await checkFoundFeed(url, response => createRssConnector(async () => response, { maxBytes: WEBSITE_FEED_BYTES, readKind: 'check' }), this.feedFetcher, 'website');
+    if (checked.status === 'refused') return { status: 'refused', message: checked.message === 'That address is not a feed.' ? 'That result is not an RSS or Atom feed, so it was not added.' : checked.message };
+    const moved = this.feedSources().get(new URL(checked.url).href);
+    if (moved) return { status: 'added', existing: true, source: this.store.sourceGet(moved) };
+    const source = this.sourceAdd({ connectorId: 'rss', name: checked.name, config: { url } });
+    const [result] = await this.sync(source.id, by).catch(() => [] as SyncResult[]);
+    return { status: 'added', existing: false, source: this.store.sourceGet(source.id), ...(result?.status === 'ok' ? { itemsCollected: result.inserted } : {}) };
+  }
+
+  /** One public page, read through Firecrawl with the person's own key. Strangers' words, kept nowhere. */
+  webPageRead(address: string) {
+    return readWebPage(this.webHost, address);
+  }
+
+  itemRead(id: string): Item {
+    return this.store.itemGet(id);
+  }
+
+  /** The kinds of source this library has, whether or not their connector is installed here. */
+  connectorsInUse(): string[] {
+    return this.store.sourceConnectors();
+  }
+
+  /**
+   * An item's whole text, for the one item asked about. It is strangers' words in plain text. Null when the library
+   * holds none for it, which is every item whose source gave no more than its summary.
+   */
+  itemText(id: string): ItemText | null {
+    return this.store.itemText(this.store.itemGet(id).id);
+  }
+
+  itemUpdate(id: string, change: { read?: boolean; saved?: boolean; at?: string }): Item {
+    const { at, ...values } = itemChange.parse(change);
+    return this.store.itemUpdate(id, values, this.changedAt(at));
+  }
+
+  /** Marks every unread item matching a source, section, saved view, search query, or explicit list read in one transaction. */
+  itemsMarkRead(input: { sourceId?: string; connectorId?: string; saved?: boolean; query?: string; before?: string; ids?: string[]; at?: string } = {}): { marked: number } {
+    const { at, before, ...filter } = z.object({
+      sourceId: z.string().min(1).max(200).optional(),
+      connectorId: z.string().min(1).max(100).optional(),
+      saved: z.boolean().optional(),
+      query: z.string().trim().min(1).max(200).optional(),
+      before: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for before.').optional(),
+      ids: z.array(z.string().min(1).max(200)).min(1).max(200).optional(),
+      at: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for at.').optional(),
+    }).strict().parse(input);
+    const normalizedBefore = before === undefined ? undefined : new Date(Date.parse(before)).toISOString();
+    return this.store.itemsMarkRead({ ...filter, ...(normalizedBefore === undefined ? {} : { before: normalizedBefore }) }, this.changedAt(at));
+  }
+
+  /**
+   * When a change was made, as one format of ISO time. A device's clock can be ahead, and a time from the future would
+   * win against everything after it, so nothing counts as later than now.
+   */
+  changedAt(at?: string): string {
+    return new Date(at === undefined ? this.now() : Math.min(Date.parse(at), this.now())).toISOString();
+  }
+
+  /**
+   * The audio behind a link to play an episode, while the link works and the device it was made for may still read the
+   * library. A device that has gone, or lost that, ends every link it had.
+   */
+  linkedAudio(token: string, range?: string) {
+    const link = this.podcasts.linked(token);
+    if (!link) throw new AudioMissing('This link has run out. Ask for another.');
+    if (link.holder !== null) {
+      const device = this.devices().list().items.find(entry => entry.id === link.holder);
+      if (!device || (device.scopes !== null && !device.scopes.includes('library.read'))) {
+        this.podcasts.unlink(link.holder);
+        throw new AudioMissing('This link has run out. Ask for another.');
+      }
+    }
+    return this.podcasts.audio(link.itemId, range);
+  }
+
+  /**
+   * A change a caller sent with an `Idempotency-Key`. `new` means it runs, then `requestKeyFinish` or `requestKeyDrop`
+   * says how it went. `done` is the answer it got the first time, `running` means that one hasn't finished, and
+   * `reused` means the key came with a different request. A caller is a device, or this computer.
+   */
+  requestKeyClaim(input: { caller: string; key: string; method: string; path: string; body: unknown }) {
+    if (!REQUEST_KEY.test(input.key)) throw new RequestKeyError('Idempotency-Key has to be 1 to 255 visible ASCII characters.');
+    const digest = createHash('sha256').update(JSON.stringify([input.method, input.path, settled(input.body)])).digest('hex');
+    const now = this.now();
+    return this.store.requestKeyClaim(input.caller, input.key, digest, new Date(now).toISOString(), new Date(now - REQUEST_KEY_HOURS * 3_600_000).toISOString());
+  }
+
+  /** Keeps a successful answer for its key, unless it's too big to keep, which lets the key go. */
+  requestKeyFinish(caller: string, key: string, status: number, value: unknown): void {
+    const body = JSON.stringify(value);
+    if (Buffer.byteLength(body) > REQUEST_KEY_MOST_BYTES) this.store.requestKeyDrop(caller, key);
+    else this.store.requestKeyFinish(caller, key, status, body);
+  }
+
+  /** Lets go of a key whose change didn't happen. */
+  requestKeyDrop(caller: string, key: string): void { this.store.requestKeyDrop(caller, key); }
+
+  /** Called as a server starts, when nothing it holds can still be running. */
+  requestKeysAbandoned(): void { this.store.requestKeysAbandoned(); }
+
+  /**
+   * What changed in the library after `since`, a cursor this returned before, so a phone can stay in step without reading
+   * everything again. With no `since` it only says where the sequence is now: take that before reading the lists, then
+   * carry on from it.
+   */
+  changes(input: { since?: string; limit?: number } = {}, { chats = false }: { chats?: boolean } = {}): ChangeFeed {
+    const { since, limit } = changesInput.parse(input);
+    const library = this.store.libraryId();
+    const position = this.store.changesPosition();
+    const at = (seq: number) => `c1.${library}.${seq}`;
+    const empty = (reset: boolean): ChangeFeed => ({ cursor: at(position.seq), reset, more: false, items: [], sources: [], episodes: [], ...(chats ? { chats: [] } : {}), notes: [], gone: [] });
+    if (since === undefined) return empty(false);
+    const parsed = CHANGES_CURSOR.exec(since);
+    if (!parsed) throw new ChangesError('That cursor isn\'t one this server gave. Leave out since to start from now.');
+    const after = Number(parsed[2]);
+    // Another library, one restored from a copy, or a place before what's still kept: the lists have to be read again.
+    if (parsed[1] !== library || after > position.seq || after < position.horizon) return empty(true);
+    const { changes, more } = this.store.changesAfter(after, limit, { chats });
+    // With nothing more for this caller, the cursor can move to where the sequence was, past what it doesn't get.
+    const last = changes.at(-1)?.seq ?? after;
+    const feed: ChangeFeed = { cursor: at(more ? last : Math.max(last, position.seq)), reset: false, more, items: [], sources: [], episodes: [], ...(chats ? { chats: [] } : {}), notes: [], gone: [] };
+    const sources: Source[] = [];
+    for (const change of changes) {
+      if (change.kind === 'item') feed.items.push(change.item);
+      else if (change.kind === 'source') sources.push(change.source);
+      else if (change.kind === 'episode') feed.episodes.push(change.episode);
+      else if (change.kind === 'chat') feed.chats?.push(change.chat);
+      else if (change.kind === 'note') feed.notes.push(change.note);
+      else feed.gone.push(change.gone);
+    }
+    feed.sources = this.sourceViews(sources);
+    return feed;
+  }
+
+  edition(options: { limit?: number; perSource?: number; connectorIds?: readonly string[] } = {}): Edition {
+    const { limit, perSource, connectorIds } = z.object({
+      limit: z.number().int().min(1).max(100).default(20),
+      perSource: z.number().int().min(1).max(100).default(2),
+      connectorIds: z.array(z.string().min(1).max(100)).max(20).optional(),
+    }).strict().parse(options);
+    const now = this.now();
+    const candidates = this.store.editionCandidates().filter(({ item }) => !connectorIds || connectorIds.includes(item.connectorId));
+    const items = selectEditionItems(candidates, this.store.readUrls(), { now, limit, perSource });
+    return { generatedAt: new Date(now).toISOString(), items, candidateCount: candidates.length, limit, perSource };
+  }
+
+  /** The stored selection only. Unlike dailyEdition, it never saves one, so a read cannot pin today's choice. */
+  todayRead(options: { date?: string } = {}): DailyEdition | null {
+    const { date } = z.object({ date: z.iso.date().default(localDate()) }).strict().parse(options);
+    const selection = this.store.dailySelection(date);
+    return selection ? { ...this.hydrated(date, selection), kept: true } : null;
+  }
+
+  dailyEdition(options: { date?: string; rebuild?: boolean } = {}): DailyEdition {
+    const { date, rebuild } = z.object({ date: z.iso.date().default(localDate()), rebuild: z.boolean().default(false) })
+      .strict().parse(options);
+    // Reading a day keeps what it picked only for a day someone can be reading now. A phone fetching ahead, or one
+    // asking for a day nobody read, gets an answer, and the day is picked when it comes, from what the library has then.
+    const keep = this.keptDays().has(date);
+    if (rebuild && !keep) throw new EditionError('Only today\'s and tomorrow\'s selection can be picked again.');
+    let selection = rebuild ? null : this.store.dailySelection(date);
+    let kept = selection !== null;
+    // A refresh that already ran, here, in another process, or under an earlier version, counts as much as one that runs now.
+    if (selection && date === localDate() && this.refreshedSince(date, selection)) selection = this.todayPickedAgain(date, selection);
+    // Everything in it having gone is the same as having nothing in it, so today doesn't stay blank.
+    const replaceEmpty = selection?.items.length === 0 || (selection !== null && date === localDate() && this.store.selectedItems(selection.items.map(item => item.id)).size === 0);
+    if (!selection || replaceEmpty) {
+      const edition = this.edition({ limit: 20, perSource: 3 });
+      const proposal: EditionSelection = { ...edition, afterRefresh: this.refreshedOn(date),
+        items: edition.items.map(({ id, score, reasons }) => ({ id, score, reasons })) };
+      // Visiting an empty library should not pin an empty edition before its first sync.
+      kept = keep && (proposal.items.length > 0 || rebuild);
+      selection = kept ? this.store.saveDailySelection(date, proposal, rebuild || replaceEmpty) : proposal;
+    }
+    return { ...this.hydrated(date, selection), kept };
+  }
+
+  /**
+   * The days whose selection is kept when it's first read: today and tomorrow here, because a phone somewhere it's
+   * already tomorrow reads its own today, and Home's day, which is yesterday until the morning's first design starts.
+   */
+  private keptDays(): Set<string> {
+    const days = new Set<string>();
+    for (const at of new Set([Date.now(), this.now()])) { days.add(localDate(at)); days.add(localDate(dayAfter(at))); }
+    days.add(homeDay(this.homeTimes(), this.now()));
+    return days;
+  }
+
+  /** Whether a refresh of everything, by a person or the schedule, has finished on this day. */
+  private refreshedOn(date: string): boolean {
+    return this.store.refreshRuns(100, 0).items.some(run => (run.scope === 'all' || run.scope === 'due') && localDate(Date.parse(run.finishedAt)) === date);
+  }
+
+  /**
+   * Today's selection stays as it is through reads, saves, reloads, and refreshes, with one exception. Opening the app in the
+   * morning picks the day's items before anything has been collected, from whatever the library held the night before, and a
+   * refresh a minute later would leave the day showing old things. So the first refresh of everything that brings something
+   * in picks again, once. What the person already read or saved keeps its place, and the rest is filled from the new ranking.
+   */
+  private todayAfterRefresh(scope: RefreshScope, items: readonly SyncResult[]): void {
+    if ((scope !== 'all' && scope !== 'due') || !items.some(item => item.inserted > 0)) return;
+    const date = localDate();
+    const stored = this.store.dailySelection(date);
+    if (!stored || stored.afterRefresh || !stored.items.length) return;
+    this.todayPickedAgain(date, stored);
+  }
+
+  /** Whether a refresh of everything brought something in on this day after a selection that hasn't had its second pick was made. */
+  private refreshedSince(date: string, stored: EditionSelection): boolean {
+    if (stored.afterRefresh || !stored.items.length) return false;
+    const made = Date.parse(stored.generatedAt);
+    return this.store.refreshRuns(100, 0).items.some(run => (run.scope === 'all' || run.scope === 'due') && run.inserted > 0 && Date.parse(run.finishedAt) > made && localDate(Date.parse(run.finishedAt)) === date);
+  }
+
+  private todayPickedAgain(date: string, stored: EditionSelection): EditionSelection {
+    const current = this.store.selectedItems(stored.items.map(item => item.id));
+    const kept = new Set(stored.items.filter(item => { const now = current.get(item.id); return now !== undefined && (now.read || now.saved); }).map(item => item.id));
+    const { items: ranked, ...edition } = this.edition({ limit: stored.limit, perSource: stored.perSource });
+    const fresh = ranked.filter(item => !kept.has(item.id)).map(({ id, score, reasons }) => ({ id, score, reasons }));
+    const picked: EditionSelection['items'] = [];
+    for (const was of stored.items) {
+      const next = kept.has(was.id) ? was : fresh.shift();
+      if (next) picked.push(next);
+    }
+    while (picked.length < stored.limit && fresh.length) picked.push(fresh.shift()!);
+    return this.store.saveDailySelection(date, { ...edition, items: picked, afterRefresh: true }, true);
+  }
+
+  private hydrated(date: string, selection: EditionSelection): Omit<DailyEdition, 'kept'> {
+    const currentItems = this.store.selectedItems(selection.items.map(item => item.id));
+    const items: DailyEdition['items'] = [];
+    for (const selected of selection.items) {
+      const item = currentItems.get(selected.id);
+      if (item) items.push({ ...item, score: selected.score, reasons: selected.reasons });
+    }
+    return { ...selection, date, items, completed: items.filter(item => item.read).length, total: items.length };
+  }
+
+  /** Home's schedule as stored, in order, without any time whose design has gone. A damaged row is no schedule, never an error. */
+  private homeTimes(): HomeTime[] {
+    const stored = storedHomeTimes.safeParse(this.store.settingGet(HOME_SCHEDULE));
+    if (!stored.success) return [];
+    const designs = new Set(this.store.homeDesigns().map(design => design.id));
+    const times = [...stored.data].sort((a, b) => a.at - b.at).filter(time => designs.has(time.design));
+    return homeTimesRefusal(times) ? [] : times;
+  }
+
+  /** A design picked from the bar, while it lasts: until the schedule's next time, or for good with no schedule. */
+  private homeChosen(nextAt: number | null, now: number): string | null {
+    const stored = storedHomeChoice.safeParse(this.store.settingGet(HOME_CHOICE));
+    if (!stored.success || !this.store.homeDesign(stored.data.design)) return null;
+    const { design, until } = stored.data;
+    if (until === null) return nextAt === null ? design : null;
+    const ends = Date.parse(until);
+    // One that would outlast the next time is from another schedule, or another clock, so it's over.
+    return Number.isFinite(ends) && now < ends && (nextAt === null || ends <= nextAt) ? design : null;
+  }
+
+  /**
+   * Which design Home shows, why, until when, and whose day it is. The core decides this from the clock and the library,
+   * and the window only asks, so a page never chooses when it shows or keeps itself showing.
+   */
+  private homeInForce(): { pageId: string; date: string; because: HomeView['shownBy']; changesAt: string | null; next: string | null } {
+    const now = this.now();
+    const times = this.homeTimes();
+    const slot = homeSlot(times, now);
+    const date = homeDay(times, now);
+    const changesAt = slot ? new Date(slot.nextAt).toISOString() : null;
+    const next = slot ? times[(slot.index + 1) % times.length]!.design : null;
+    const chosen = this.homeChosen(slot?.nextAt ?? null, now);
+    if (chosen) return { pageId: chosen, date, because: 'chosen', changesAt, next };
+    if (slot) return { pageId: times[slot.index]!.design, date, because: 'schedule', changesAt, next };
+    return { pageId: HOME_PAGE, date, because: 'only', changesAt: null, next: null };
+  }
+
+  /** A design someone named, or the one showing. */
+  private homeDesignId(design?: string): string {
+    if (design === undefined) return this.homeInForce().pageId;
+    const id = designId.parse(design);
+    if (!this.store.homeDesign(id)) throw new HomeChoiceError('There is no design with that ID. List the designs again.');
+    return id;
+  }
+
+  /** What to draw. The page comes from storage and is checked again here, because a row is never trusted. */
+  homeRead(): HomeView {
+    const inForce = this.homeInForce();
+    const { pageId, date } = inForce;
+    const page = this.store.homePage(pageId);
+    const stored = page.currentVersion === null ? null : this.store.homeVersion(pageId, page.currentVersion);
+    const starter = HOME_STARTERS[0]!;
+    const version = stored?.id ?? 0;
+    const designs = this.store.homeDesigns().map(({ id, name }) => ({ id, name }));
+    const designOf = (id: string): HomeDesign => designs.find(design => design.id === id) ?? { id, name: '' };
+    const view: HomeView = {
+      pageId, design: designOf(pageId), designs, shownBy: inForce.because, changesAt: inForce.changesAt,
+      next: inForce.next !== null && inForce.next !== pageId ? designOf(inForce.next) : null,
+      date, chosen: stored !== null, version, author: stored?.author ?? 'starter', label: stored?.label ?? starter.name,
+      changedAt: stored?.createdAt ?? null, afterReading: stored?.afterReading ?? false, canUndo: this.homeCanUndo(pageId, stored), tree: [], css: '', items: [], more: false,
+      problem: page.refusedVersion === version ? page.refusedReason : null, unfinished: page.drawVersion === version, starters: HOME_STARTERS.map(({ id, name, description }) => ({ id, name, description })),
+    };
+    if (view.problem) return view;
+    let checked;
+    try { checked = checkPage(stored ? shownSource(stored) : starter.source); }
+    catch (error) {
+      if (!(error instanceof HomeRefused)) throw error;
+      return { ...view, problem: error.message };
+    }
+    return { ...view, ...this.homeFilled(pageId, checked, date, true) };
+  }
+
+  /** The first design can go back to having nothing chosen. Any other always has a version, so its number says which design it is. */
+  private homeCanUndo(pageId: string, stored: { basedOn: number | null } | null): boolean {
+    return stored !== null && (pageId === HOME_PAGE || stored.basedOn !== null);
+  }
+
+  /** A theme filled with today's items, to look at before choosing it. Nothing is stored, and it doesn't change Home. */
+  homePreview(input: { starter: string }): { tree: PageNode[]; css: string; items: { id: string; read: boolean; saved: boolean }[] } {
+    const { starter } = z.object({ starter: z.string().min(1).max(40) }).strict().parse(input);
+    const chosen = HOME_STARTERS.find(entry => entry.id === starter);
+    if (!chosen) throw new HomeChoiceError('There is no theme with that name.');
+    const { tree, css, items } = this.homeFilled(HOME_PAGE, checkPage(chosen.source), localDate(), false);
+    return { tree, css, items };
+  }
+
+  /** Puts a day's items in a checked page. Home keeps where it put them, so nothing moves, and a preview keeps nothing. */
+  private homeFilled(pageId: string, checked: CheckedPage, date: string, keep: boolean): { tree: PageNode[]; css: string; items: { id: string; read: boolean; saved: boolean }[]; more: boolean } {
+    const { assignments, pool } = this.homeArranged(pageId, checked, date, keep);
+    // Only Home keeps going as it's scrolled. A preview shows the first part.
+    const { tree, shown, continues } = fillPage(checked, assignments, pool, new Date(), keep);
+    return { tree, css: checked.css, items: shown.map(id => { const item = pool.get(id)!; return { id, read: item.read, saved: item.saved }; }), more: continues };
+  }
+
+  /** Where a day's items go on a page, kept unless it's a preview, and the items themselves. */
+  private homeArranged(pageId: string, checked: CheckedPage, date: string, keep: boolean): { assignments: Assignments; pool: Map<string, ItemForPage>; edition: DailyEdition; remember: (items: readonly ItemForPage[]) => void; wanted: (from: PageSource) => (item: Item) => boolean } {
+    // The same stored selection Today shows, in the page's own arrangement.
+    const edition = this.dailyEdition({ date });
+    const pool = new Map<string, ItemForPage>(edition.items.map(item => [item.id, item]));
+    const remember = (items: readonly Item[]) => { for (const item of items) if (!pool.has(item.id)) pool.set(item.id, item); };
+    const previous = keep ? cleanAssignments(this.store.homeFill(pageId, date)) : {};
+    const pinned = checked.scopes.flatMap(scope => scope.kind === 'pin' ? [scope.item] : []);
+    remember([...this.store.selectedItems([...Object.values(previous).flat(), ...pinned]).values()]);
+    // A sensitive picture is never shown on a page, so it can't be what makes an item worth placing for its picture.
+    const pictured = (item: Item) => Boolean(item.imageUrl) && !item.post?.warning && !item.post?.sensitive;
+    const wantedFor = (from: PageSource) => (item: Item) => !from.picture || pictured(item);
+    const candidates = (from: PageSource): readonly string[] => {
+      const wanted = wantedFor(from);
+      if (from.list === 'today') return edition.items.filter(item => (!from.connector || item.connectorId === from.connector) && wanted(item)).map(item => item.id);
+      // What's saved stays saved after its source goes. Anything else only comes from what's still collecting.
+      const rows = this.store.itemList({ ...(from.connector ? { connectorId: from.connector } : {}), ...(from.list === 'saved' ? { saved: true } : { liveOnly: true }), limit: MAX_ITEMS * 2, offset: 0 }).items;
+      remember(rows);
+      return rows.filter(wanted).map(item => item.id);
+    };
+    const { assignments, changed } = assign(checked, previous, id => pool.has(id), candidates);
+    if (keep && changed) this.homeKeepFill(pageId, date, storedAssignments(checked, assignments));
+    return { assignments, pool, edition, remember, wanted: wantedFor };
+  }
+
+  private homeKeepFill(pageId: string, date: string, assignments: Assignments): void {
+    this.store.homeSaveFill(pageId, date, assignments, localDate(this.now() - HOME_FILLS_KEPT_DAYS * DAY_MS));
+  }
+
+  /**
+   * The next items for a list with data-more, as the page is scrolled. What's been added is kept for the day in the order it
+   * was added, so asking again, reloading, or a refresh never moves or repeats anything. It ends: when nothing is left, or
+   * MORE_LIMIT in. Asked about a version or day that isn't the one in force, it says so, and the window reloads.
+   */
+  homeMore(input: { version: number; date: string; after: number }): HomeMore {
+    const { version, date, after } = z.object({ version: z.number().int().min(0), date: z.iso.date(), after: z.number().int().min(0).max(MORE_LIMIT) }).strict().parse(input);
+    const inForce = this.homeInForce();
+    const page = this.store.homePage(inForce.pageId);
+    const current = page.currentVersion ?? 0;
+    if (version !== current || date !== inForce.date || page.refusedVersion === current) return { stale: true };
+    const stored = page.currentVersion === null ? null : this.store.homeVersion(inForce.pageId, page.currentVersion);
+    let checked;
+    try { checked = checkPage(stored ? shownSource(stored) : HOME_STARTERS[0]!.source); }
+    catch (error) {
+      if (error instanceof HomeRefused) return { stale: true };
+      throw error;
+    }
+    const scope = continuingList(checked);
+    if (!scope) return { stale: false, tree: [], items: [], next: after, last: true };
+    const { assignments, pool, edition, remember, wanted } = this.homeArranged(inForce.pageId, checked, date, true);
+    const key = moreKey(scope);
+    const added = [...(assignments[key] ?? [])];
+    // More than has been added means the window is behind a refill, and has to start again.
+    if (after > added.length) return { stale: true };
+    const elsewhere = new Set(Object.entries(assignments).flatMap(([name, ids]) => name === key ? [] : ids));
+    let ids: string[];
+    let last: boolean;
+    if (after < added.length) {
+      ids = added.slice(after, after + MORE_BATCH);
+      last = after + ids.length >= MORE_LIMIT;
+    } else {
+      const room = Math.min(MORE_BATCH, MORE_LIMIT - added.length);
+      const used = new Set([...elsewhere, ...added]);
+      ids = [];
+      for (const id of this.homeMoreCandidates(scope.from, edition, remember, wanted(scope.from))) {
+        if (ids.length >= room) break;
+        if (!used.has(id) && pool.has(id)) { ids.push(id); used.add(id); }
+      }
+      if (ids.length) this.homeKeepFill(inForce.pageId, date, { ...storedAssignments(checked, assignments), [key]: [...added, ...ids] });
+      last = ids.length < room || added.length + ids.length >= MORE_LIMIT;
+    }
+    const { tree, shown } = fillMore(checked, ids.filter(id => !elsewhere.has(id)), pool);
+    return { stale: false, tree, items: shown.map(id => { const item = pool.get(id)!; return { id, read: item.read, saved: item.saved }; }), next: after + ids.length, last };
+  }
+
+  /** Past what a page placed itself: the rest of today's selection, then the same ranking further on, or more of its list. */
+  private homeMoreCandidates(from: PageSource, edition: DailyEdition, remember: (items: readonly ItemForPage[]) => void, wanted: (item: Item) => boolean): string[] {
+    const fits = (item: Item) => (!from.connector || item.connectorId === from.connector) && wanted(item);
+    if (from.list === 'today') {
+      const further = this.edition({ limit: 100, perSource: HOME_MORE_PER_SOURCE }).items;
+      remember(further);
+      return [...edition.items, ...further].filter(fits).map(item => item.id);
+    }
+    const rows = this.store.itemList({ ...(from.connector ? { connectorId: from.connector } : {}), ...(from.list === 'saved' ? { saved: true } : { liveOnly: true }), limit: MAX_ITEMS * 2 + MORE_LIMIT, offset: 0 }).items;
+    remember(rows);
+    return rows.filter(fits).map(item => item.id);
+  }
+
+  homeVersions(design?: string): { items: HomeVersion[] } {
+    const pageId = this.homeDesignId(design);
+    const { currentVersion } = this.store.homePage(pageId);
+    const all = this.store.homeVersions(pageId);
+    const byId = new Map(all.map(version => [version.id, version]));
+    // The theme a written page began as, found by going back through what each was based on.
+    const began = (version: (typeof all)[number]): string | null => {
+      let at = version.basedOn === null ? undefined : byId.get(version.basedOn);
+      for (let steps = 0; at && steps < 100; steps += 1) {
+        if (at.author === 'starter') return at.label;
+        at = at.basedOn === null ? undefined : byId.get(at.basedOn);
+      }
+      return null;
+    };
+    const name = (version: (typeof all)[number]): string => {
+      if (version.author === 'starter' || !WRITTEN_LABELS.has(version.label)) return version.label;
+      const theme = began(version);
+      return `${version.author === 'agent' ? 'The agent\'s' : 'Your'} ${theme ?? 'page'}`;
+    };
+    // Themes aren't history: each is always the same page, and the theme menu lists them. What's worth going back to is
+    // a page someone wrote, and what's showing is here so a reader can tell where they are. Going back to a page copies
+    // it forward, so each page is listed once, as its newest copy.
+    const listed = new Set<string>();
+    return { items: all.filter(version => version.author !== 'starter' ? !listed.has(version.source) && Boolean(listed.add(version.source)) : version.id === currentVersion)
+      .map(version => ({ id: version.id, author: version.author, label: version.label, name: name(version), createdAt: version.createdAt, afterReading: version.afterReading, pinned: version.pinned, current: version.id === currentVersion })) };
+  }
+
+  /** Makes a page a design's newest version: the design `basedOn` belongs to, or the one named, or the one showing. Checked first, so nothing refused is ever stored. */
+  homePublish(input: { source: string; basedOn?: number | null | undefined; label?: string | undefined; author?: 'person' | 'agent' | undefined; afterReading?: boolean | undefined; design?: string | undefined }): HomeView {
+    const { source, basedOn, label, author, afterReading, design } = z.object({ source: z.string().min(1).max(MAX_PAGE_BYTES * 4), basedOn: z.number().int().positive().nullable().optional(), label: z.string().trim().min(1).max(80).optional(), author: z.enum(['person', 'agent']).default('person'), afterReading: z.boolean().default(false), design: designId.optional() }).strict().parse(input);
+    checkPage(source);
+    const pageId = (basedOn ? this.store.homeVersionDesign(basedOn) : null) ?? this.homeDesignId(design);
+    const current = this.store.homePage(pageId).currentVersion;
+    // Named when it's made, by whose page it is and the theme it began as, so the name stays with it wherever it's copied.
+    const from = basedOn === undefined ? current : basedOn;
+    const base = from === null ? null : this.store.homeVersion(pageId, from);
+    // Before anything is chosen, the first design shows the first theme.
+    const began = base === null ? (from === null && pageId === HOME_PAGE ? HOME_STARTERS[0]!.name : null) : base.author === 'starter' ? base.label : (found => found && found !== 'page' ? found : null)(WRITTEN_NAME.exec(base.label)?.[1]);
+    const whose = author === 'agent' ? 'The agent\'s' : 'Your';
+    this.store.homeAdd(pageId, { source, author, label: label ?? `${whose} ${began ?? 'page'}`, basedOn: from, afterReading, keep: HOME_VERSIONS_KEPT });
+    return this.homeRead();
+  }
+
+  /** The source of a version, of a design's current one, or of the first starter page for version 0. Only ever what passed the check, or null. */
+  homeSource(version?: number, design?: string): { version: number; design: string; source: string; afterReading: boolean; author: string; label: string } | null {
+    // Version 0 is the first design's starter page, from before anything was chosen.
+    const pageId = version === 0 ? HOME_PAGE : version ? this.store.homeVersionDesign(version) : this.homeDesignId(design);
+    if (pageId === null) return null;
+    const wanted = version ?? this.store.homePage(pageId).currentVersion ?? 0;
+    if (wanted === 0) return pageId === HOME_PAGE ? { version: 0, design: HOME_PAGE, source: HOME_STARTERS[0]!.source, afterReading: false, author: 'starter', label: HOME_STARTERS[0]!.name } : null;
+    const row = this.store.homeVersion(pageId, wanted);
+    return row && { version: row.id, design: pageId, source: shownSource(row), afterReading: row.afterReading, author: row.author, label: row.label };
+  }
+
+  /** What a new source would add to the version it started from. */
+  homeNewWords(source: string, basedOn: number): string[] {
+    return newWords(this.homeSource(basedOn)?.source ?? null, checkPage(source));
+  }
+
+  /** A small edit: stylesheet to add, and one piece of the page to replace. What comes out goes through the same check. */
+  homeEdited(basedOn: number, change: { addCss?: string | undefined; find?: string | undefined; replaceWith?: string | undefined }): string {
+    const current = this.homeSource(basedOn);
+    if (!current) throw new HomeChoiceError('There is no version with that number. Read the page again.');
+    let source = current.source;
+    if (change.find !== undefined) {
+      const first = source.indexOf(change.find);
+      if (first < 0) throw new HomeChoiceError('That text is not on the page. Read the page again.');
+      if (source.indexOf(change.find, first + 1) >= 0) throw new HomeChoiceError('That text is on the page more than once. Include more around it.');
+      source = source.slice(0, first) + (change.replaceWith ?? '') + source.slice(first + change.find.length);
+    }
+    if (change.addCss !== undefined) source = `${source}\n<style>${change.addCss.replace(/<\/style/gi, '')}</style>`;
+    return source;
+  }
+
+  /** How much there is to lay out, with no one's words in it, so a design can't be steered by what it would show. */
+  homeShapes(): { version: number; label: string; lists: Record<string, { items: number; withPictures: number; titleLength: { median: number; longest: number }; kinds: Record<string, number> }> } {
+    const current = this.homeSource();
+    const shape = (items: readonly Item[]) => {
+      const lengths = items.map(item => (item.summary && SOCIAL_CONNECTORS.has(item.connectorId) ? item.summary : item.title).length).sort((a, b) => a - b);
+      const kinds: Record<string, number> = {};
+      for (const item of items) {
+        const kind = item.connectorId === 'podcast' ? 'podcast' : item.kind;
+        kinds[kind] = (kinds[kind] ?? 0) + 1;
+      }
+      return { items: items.length, withPictures: items.filter(item => item.imageUrl).length, titleLength: { median: lengths[Math.floor(lengths.length / 2)] ?? 0, longest: lengths.at(-1) ?? 0 }, kinds };
+    };
+    const lists: Record<string, ReturnType<typeof shape>> = { today: shape(this.todayRead()?.items ?? []) };
+    lists.latest = shape(this.store.itemList({ liveOnly: true, limit: MAX_ITEMS, offset: 0 }).items);
+    for (const connector of ['rss', 'podcast', 'youtube', 'x', 'bluesky', 'mastodon']) {
+      lists[`latest:${connector}`] = shape(this.store.itemList({ connectorId: connector, liveOnly: true, limit: MAX_ITEMS, offset: 0 }).items);
+    }
+    lists.saved = shape(this.store.itemList({ saved: true, limit: MAX_ITEMS, offset: 0 }).items);
+    return { version: current?.version ?? 0, label: current?.label ?? '', lists };
+  }
+
+  /** Goes to a starter page or an earlier version, as a new version, so Undo comes back here and not to whatever came before that one. */
+  homeUse(input: { starter?: string | undefined; version?: number | undefined; design?: string | undefined }): HomeView {
+    const { starter, version, design } = z.object({ starter: z.string().min(1).max(40).optional(), version: z.number().int().positive().optional(), design: designId.optional() }).strict().refine(value => (value.starter === undefined) !== (value.version === undefined), 'Choose a starter or a version.').parse(input);
+    if (starter !== undefined) {
+      const chosen = HOME_STARTERS.find(entry => entry.id === starter);
+      if (!chosen) throw new HomeChoiceError('There is no theme with that name.');
+      const pageId = this.homeDesignId(design);
+      const { currentVersion } = this.store.homePage(pageId);
+      const showing = currentVersion === null ? null : this.store.homeVersion(pageId, currentVersion);
+      // Choosing the theme that's already showing changes nothing, so it adds nothing.
+      if (!(showing?.author === 'starter' && showing.label === chosen.name)) {
+        this.store.homeAdd(pageId, { source: chosen.source, author: 'starter', label: chosen.name, basedOn: currentVersion, afterReading: false, keep: HOME_VERSIONS_KEPT });
+      }
+    } else {
+      // A version belongs to one design, so that's the one it goes back to.
+      const pageId = this.store.homeVersionDesign(version!);
+      const chosen = pageId === null ? null : this.store.homeVersion(pageId, version!);
+      if (!pageId || !chosen) throw new HomeChoiceError('There is no version with that number.');
+      const current = this.store.homePage(pageId).currentVersion;
+      if (current !== chosen.id) this.store.homeAdd(pageId, { source: shownSource(chosen), author: chosen.author, label: chosen.label, basedOn: current, afterReading: chosen.afterReading, keep: HOME_VERSIONS_KEPT });
+    }
+    return this.homeRead();
+  }
+
+  /** Back one version of a design, the one showing unless another is named. Moves a pointer and deletes nothing. */
+  homeUndo(input: { design?: string | undefined } = {}): HomeView {
+    const { design } = z.object({ design: designId.optional() }).strict().parse(input);
+    const pageId = this.homeDesignId(design);
+    const { currentVersion } = this.store.homePage(pageId);
+    const current = currentVersion === null ? null : this.store.homeVersion(pageId, currentVersion);
+    if (!current || !this.homeCanUndo(pageId, current)) throw new HomeChoiceError(current ? 'This is the design\'s first version, so there is nothing to undo.' : 'There is nothing to undo.');
+    this.store.homePoint(pageId, current.basedOn);
+    return this.homeRead();
+  }
+
+  /** Picks the day's items again, for Home and Today, since Home shows Today's selection. Nothing else ever moves them. */
+  homeRefill(): HomeView {
+    const { date } = this.homeInForce();
+    this.dailyEdition({ date, rebuild: true });
+    this.store.homeClearFills(date);
+    return this.homeRead();
+  }
+
+  /**
+   * A client saying how a draw went, so a page that never finished, hid its sources, or froze the window opens as Today next
+   * time. It's recorded on the design the version belongs to, whichever is showing now, because a page that froze the
+   * window just before a switch still has to be kept from freezing it again.
+   */
+  homeRenderReport(input: { version: number; state: 'started' | 'finished' | 'refused'; reason?: 'hidden-source' | 'build-failed' | 'froze' | undefined }): { ok: true } {
+    const { version, state, reason } = z.object({ version: z.number().int().min(0), state: z.enum(['started', 'finished', 'refused']), reason: z.enum(['hidden-source', 'build-failed', 'froze']).optional() }).strict().parse(input);
+    const pageId = version === 0 ? HOME_PAGE : this.store.homeVersionDesign(version);
+    if (pageId === null || version !== (this.store.homePage(pageId).currentVersion ?? 0)) return { ok: true };
+    if (state === 'started') this.store.homeDrawStarted(pageId, version);
+    else this.store.homeDrawFinished(pageId, state === 'refused' ? { version, reason: HOME_REFUSALS[reason ?? 'build-failed'] } : null);
+    return { ok: true };
+  }
+
+  /** Every design, which one is showing, and which ones the schedule names. Names are the person's words or a theme's. */
+  homeDesigns(): HomeDesignList {
+    const inForce = this.homeInForce();
+    const scheduled = new Set(this.homeTimes().map(time => time.design));
+    return {
+      items: this.store.homeDesigns().map(({ id, name, createdAt }) => {
+        const { currentVersion } = this.store.homePage(id);
+        const current = currentVersion === null ? null : this.store.homeVersion(id, currentVersion);
+        return { id, name, createdAt, showing: id === inForce.pageId, scheduled: scheduled.has(id), version: current?.id ?? 0, label: current?.label ?? HOME_STARTERS[0]!.name };
+      }),
+      max: HOME_DESIGNS_MAX,
+    };
+  }
+
+  private homeNameRefusal(name: string, except?: string): string | null {
+    const wanted = name.trim().toLocaleLowerCase();
+    return this.store.homeDesigns().some(design => design.id !== except && design.name.trim().toLocaleLowerCase() === wanted) ? `There is already a design called ${name.trim()}.` : null;
+  }
+
+  /** A new design, from a theme or as a copy of another design. It doesn't show until it's chosen or scheduled. */
+  homeDesignAdd(input: { name: string; starter?: string | undefined; from?: string | undefined }): HomeDesign {
+    const { name, starter, from } = z.object({ name: designName, starter: z.string().min(1).max(40).optional(), from: designId.optional() }).strict().refine(value => value.starter === undefined || value.from === undefined, 'Start from a theme or a design, not both.').parse(input);
+    const refused = this.homeDesignAddRefusal({ name, starter, from });
+    if (refused) throw new HomeChoiceError(refused);
+    let first: { source: string; author: string; label: string; afterReading: boolean };
+    if (starter !== undefined) {
+      const chosen = HOME_STARTERS.find(entry => entry.id === starter);
+      if (!chosen) throw new HomeChoiceError('There is no theme with that name.');
+      first = { source: chosen.source, author: 'starter', label: chosen.name, afterReading: false };
+    } else {
+      const copied = this.homeSource(undefined, from);
+      if (!copied) throw new HomeChoiceError('That design has nothing to copy.');
+      // A copy says what it is, and keeps the mark if it was changed after reading.
+      first = { source: copied.source, author: copied.author, label: copied.label, afterReading: copied.afterReading };
+    }
+    let id: string;
+    do id = `d${randomUUID().replaceAll('-', '').slice(0, 10)}`; while (this.store.homeDesign(id));
+    this.store.homeDesignAdd(id, name, { ...first, keep: HOME_VERSIONS_KEPT });
+    return { id, name };
+  }
+
+  /** Why a design can't be made like this, or null. It changes nothing, so a card can be checked before it's shown. */
+  homeDesignAddRefusal({ name, starter, from }: { name: string; starter?: string | undefined; from?: string | undefined }): string | null {
+    if (!designName.safeParse(name).success) return 'A design\'s name is plain text on one line, at most 40 characters.';
+    if (starter !== undefined && !HOME_STARTERS.some(entry => entry.id === starter)) return 'There is no theme with that name.';
+    if (from !== undefined && !this.store.homeDesign(from)) return 'There is no design with that ID. List the designs again.';
+    if (this.store.homeDesigns().length >= HOME_DESIGNS_MAX) return `Home has at most ${HOME_DESIGNS_MAX} designs. Remove one first.`;
+    return this.homeNameRefusal(name);
+  }
+
+  /** Why these times can't be the schedule, or null, and the times in order. It changes nothing. */
+  homeScheduleRefusal(times: readonly { at: string; design: string }[]): string | null {
+    const parsed: HomeTime[] = [];
+    for (const time of times) {
+      try { parsed.push({ at: parseClock(time.at), design: time.design }); }
+      catch (error) { return (error as Error).message; }
+      if (!this.store.homeDesign(time.design)) return 'There is no design with that ID. List the designs again.';
+    }
+    return homeTimesRefusal(parsed.sort((a, b) => a.at - b.at));
+  }
+
+  homeDesignRename(input: { design: string; name: string }): HomeDesign {
+    const { design, name } = z.object({ design: designId, name: designName }).strict().parse(input);
+    const pageId = this.homeDesignId(design);
+    const refused = this.homeNameRefusal(name, pageId);
+    if (refused) throw new HomeChoiceError(refused);
+    this.store.homeDesignRename(pageId, name);
+    return { id: pageId, name };
+  }
+
+  /** Takes a design away with its versions. The first design stays, and one the schedule names has to come out of it first. */
+  homeDesignRemove(input: { design: string }): HomeDesignList {
+    const { design } = z.object({ design: designId }).strict().parse(input);
+    const pageId = this.homeDesignId(design);
+    if (pageId === HOME_PAGE) throw new HomeChoiceError('The first design stays, so Home always has one to show. Rename it or change its theme instead.');
+    if (this.homeTimes().some(time => time.design === pageId)) throw new HomeChoiceError('The schedule shows this design. Take it out of the schedule first.');
+    this.store.atomically(() => {
+      if (storedHomeChoice.safeParse(this.store.settingGet(HOME_CHOICE)).data?.design === pageId) this.store.settingRemove(HOME_CHOICE);
+      this.store.homeDesignRemove(pageId);
+    });
+    return this.homeDesigns();
+  }
+
+  homeSchedule(): HomeSchedule {
+    const inForce = this.homeInForce();
+    const names = new Map(this.store.homeDesigns().map(design => [design.id, design.name]));
+    return {
+      times: this.homeTimes().map(time => ({ at: clockLabel(time.at), design: time.design, name: names.get(time.design) ?? '' })),
+      showing: { id: inForce.pageId, name: names.get(inForce.pageId) ?? '' }, shownBy: inForce.because, changesAt: inForce.changesAt, day: inForce.date,
+      canUndo: this.store.settingGet(HOME_SCHEDULE_BEFORE) !== undefined, max: HOME_TIMES_MAX,
+    };
+  }
+
+  /**
+   * Which design shows from when. Each runs until the next time, so the last one of the day runs on past midnight. An empty
+   * list is no schedule, and the design showing stays. A choice from the bar ends, because the schedule says what's next.
+   */
+  homeScheduleSet(input: { times: { at: string; design: string }[] }): HomeSchedule {
+    const { times } = z.object({ times: z.array(z.object({ at: z.string().min(1).max(5), design: designId }).strict()).max(HOME_TIMES_MAX) }).strict().parse(input);
+    const refused = this.homeScheduleRefusal(times);
+    if (refused) throw new HomeChoiceError(refused);
+    const parsed: HomeTime[] = times.map(time => ({ at: parseClock(time.at), design: time.design })).sort((a, b) => a.at - b.at);
+    const showing = this.homeInForce().pageId;
+    this.store.atomically(() => {
+      this.store.settingSet(HOME_SCHEDULE_BEFORE, this.homeTimes());
+      this.homeStoreTimes(parsed, showing);
+    });
+    return this.homeSchedule();
+  }
+
+  /** Puts back the schedule before the last change, which can be done again to come back. */
+  homeScheduleUndo(): HomeSchedule {
+    const before = storedHomeTimes.safeParse(this.store.settingGet(HOME_SCHEDULE_BEFORE));
+    if (!before.success) throw new HomeChoiceError('There is no earlier schedule to go back to.');
+    const showing = this.homeInForce().pageId;
+    this.store.atomically(() => {
+      this.store.settingSet(HOME_SCHEDULE_BEFORE, this.homeTimes());
+      this.homeStoreTimes(before.data, showing);
+    });
+    return this.homeSchedule();
+  }
+
+  private homeStoreTimes(times: readonly HomeTime[], showing: string): void {
+    this.store.settingSet(HOME_SCHEDULE, times);
+    if (times.length || showing === HOME_PAGE) this.store.settingRemove(HOME_CHOICE);
+    // With no schedule, what was showing stays.
+    else this.store.settingSet(HOME_CHOICE, { design: showing, until: null });
+  }
+
+  /** Shows a design now, until the schedule's next time, or for good with no schedule. */
+  homeChoose(input: { design: string }): HomeView {
+    const { design } = z.object({ design: designId }).strict().parse(input);
+    const pageId = this.homeDesignId(design);
+    const now = this.now();
+    const times = this.homeTimes();
+    const slot = homeSlot(times, now);
+    const scheduled = slot ? times[slot.index]!.design : HOME_PAGE;
+    if (pageId === scheduled) this.store.settingRemove(HOME_CHOICE);
+    else this.store.settingSet(HOME_CHOICE, { design: pageId, until: slot ? new Date(slot.nextAt).toISOString() : null });
+    return this.homeRead();
+  }
+}

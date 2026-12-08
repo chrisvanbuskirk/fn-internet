@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Atom fixture</title><id>urn:example:feed</id><updated>2026-11-01T12:00:00Z</updated>
+  <entry>
+    <title type="html">A &lt;b&gt;small&lt;/b&gt; web</title>
+    <id>tag:testsite.org,2026:one</id>
+    <link rel="alternate" href="https://news.testsite.org/atom"/>
+    <updated>2026-11-01T12:00:00Z</updated>
+    <published>2026-11-01T10:00:00Z</published>
+    <author><name>A Writer</name></author>
+    <summary type="html">&lt;p&gt;Thoughtful &amp;amp; original.&lt;/p&gt;</summary>
+  </entry>
+</feed>

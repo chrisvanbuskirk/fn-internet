@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube Music podcast integration · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body>
+<main>
+<h1>YouTube Music podcast integration</h1>
+<p>Research checked against official Google/YouTube documentation on November 1, 2026. These are general integration findings; no personal library contents belong in this document.</p>
+
+<h2 id="supported-paths">Supported paths</h2>
+<ul>
+<li><strong>Publisher RSS:</strong> YouTube Music accepts external RSS podcasts. fn internet can follow the same publisher feed independently through the <code>podcast</code> connector, with opt-in local audio downloads, desktop playback, chapters, and local transcription. This does not synchronize the YouTube Music library or listening state. <a href="https://support.google.com/youtubemusic/answer/13946190?hl=en">Google's RSS instructions</a></li>
+<li><strong>Known public YouTube show playlists:</strong> Native YouTube podcast shows are playlists. The Data API exposes <code>status.podcastStatus</code>; a known public playlist ID can retrieve its episode videos. fn internet's <code>youtube</code> connector accepts <code>playlistId</code> with either a connected YouTube account or a configured YouTube Data API key and reads up to 20 entries per refresh. These appear in YouTube, while publisher RSS episodes appear in Podcasts. This does not enumerate saved shows or synchronize an account. <a href="https://developers.google.com/youtube/data/reference/rest/v3/playlists">Playlist schema</a>, <a href="https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/list">Playlist items API</a></li>
+<li><strong>Initial source selection:</strong> Show titles and public playlist URLs can be collected from a person's visible library, then matched to publisher RSS or known YouTube playlists. Importing these selected sources is separate from maintaining an automatic account sync.</li>
+</ul>
+
+<h2 id="important-gaps">Important gaps</h2>
+<p>Saving a podcast adds the show's playlist to YouTube Music's Podcasts library. The YouTube subscriptions API represents channel subscriptions, while <code>playlists.list(mine=true)</code> returns playlists the authenticated person owns. Neither is documented as an enumeration of all podcast shows saved from other creators. No official complete YouTube Music podcast-library listing endpoint was found in the reviewed documentation; that is a research result, not proof that no such API could exist. <a href="https://support.google.com/youtubemusic/answer/6313542?hl=en">Music library behavior</a>, <a href="https://developers.google.com/youtube/data/reference/rest/v3/subscriptions">Subscriptions</a>, <a href="https://developers.google.com/youtube/data/reference/rest/v3/playlists/list">Playlist listing</a></p>
+<p>Google documents adding external RSS URLs, but not exporting their original feed URLs from the saved library. Original publisher links may be useful: Google's podcast badge format can include an encoded feed in an <code>addrssfeed</code> parameter. <a href="https://support.google.com/youtubemusic/answer/13379217?hl=en">Badge format</a></p>
+
+<h2 id="takeout-is-not-a-confirmed-podcast-import">Takeout is not a confirmed podcast import</h2>
+<p>Google supports downloading account data. Its published YouTube/Music export schema describes channel subscriptions, playlists, and Music library songs, but does not specify podcast follows or saved RSS feed URLs. Inspect an actual authorized export before promising coverage. The separate direct music-playlist transfer explicitly excludes podcasts. <a href="https://support.google.com/accounts/answer/3024190?hl=en">Download instructions</a>, <a href="https://developers.google.com/data-portability/schema-reference/youtube">Export schema</a>, <a href="https://support.google.com/accounts/answer/14792019?hl=en">Transfer exclusions</a></p>
+<p>Public channel feeds may also be unavailable during polling. Surface refresh errors and preserve stored content. Do not present unofficial authenticated scraping as a supported Google API, or label a publisher RSS import as a complete YouTube Music account connection.</p>
+</main>
+</body>
+</html>

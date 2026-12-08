@@ -1,0 +1,744 @@
+//! The page pane: one child webview over the window's Browser view. It shows other people's pages, so
+//! it holds no permissions, gets no events, and its storage ends when it closes.
+
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Mutex;
+use tauri::http::StatusCode;
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewBuilder};
+use tauri::{AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, WebviewUrl, Wry};
+use url::{Host, Url};
+
+pub const PANE: &str = "browser";
+const APP_WEBVIEW: &str = "main";
+const STATE_EVENT: &str = "browser-state";
+const MAX_TITLE_CHARS: usize = 300;
+const DOWNLOAD_REFUSED: &str = "This page tried to download a file. Open it in your browser to save it.";
+const LOCAL_REFUSED: &str = "This page tried to open an address on your own computer or network, which stays closed here.";
+const NOT_PUBLIC: &str = "Only public web addresses open here.";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageError {
+    pub kind: &'static str,
+    pub title: &'static str,
+    pub detail: &'static str,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageState {
+    url: Option<String>,
+    title: Option<String>,
+    loading: bool,
+    notice: Option<String>,
+    error: Option<PageError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LoadOutcome {
+    Ignore,
+    PolicyInterrupted,
+    Error(PageError),
+}
+
+const PAGE_STOPPED: PageError = PageError {
+    kind: "load",
+    title: "Page stopped",
+    detail: "This page stopped responding. Try again to reload it.",
+};
+
+/// Map WebKit / NSURL errors to plain messages without forwarding raw OS or remote text.
+fn classify_load_error(domain: &str, code: isize) -> LoadOutcome {
+    if domain == "NSURLErrorDomain" && code == -999 {
+        return LoadOutcome::Ignore;
+    }
+    if domain == "WebKitErrorDomain" && matches!(code, 102 | 204) {
+        return LoadOutcome::PolicyInterrupted;
+    }
+    let error = match (domain, code) {
+        ("NSURLErrorDomain", -1201) => PageError {
+            kind: "certificate",
+            title: "Certificate error",
+            detail: "This site’s security certificate has expired.",
+        },
+        ("NSURLErrorDomain", -1204) => PageError {
+            kind: "certificate",
+            title: "Certificate error",
+            detail: "This site’s security certificate is not valid yet.",
+        },
+        ("NSURLErrorDomain", -1202 | -1203) => PageError {
+            kind: "certificate",
+            title: "Certificate error",
+            detail: "This site’s security certificate is not trusted.",
+        },
+        ("NSURLErrorDomain", -1205 | -1206) => PageError {
+            kind: "certificate",
+            title: "Certificate error",
+            detail: "This site requires a client certificate that is not available here.",
+        },
+        ("NSURLErrorDomain", -1200 | -1217) => PageError {
+            kind: "certificate",
+            title: "Certificate error",
+            detail: "A secure connection to this site could not be established.",
+        },
+        ("NSURLErrorDomain", -1009) => PageError {
+            kind: "load",
+            title: "Page could not be loaded",
+            detail: "You appear to be offline.",
+        },
+        ("NSURLErrorDomain", -1003 | -1006) => PageError {
+            kind: "load",
+            title: "Page could not be loaded",
+            detail: "The server for this address could not be found.",
+        },
+        ("NSURLErrorDomain", -1004) => PageError {
+            kind: "load",
+            title: "Page could not be loaded",
+            detail: "Could not connect to this server.",
+        },
+        ("NSURLErrorDomain", -1001) => PageError {
+            kind: "load",
+            title: "Page could not be loaded",
+            detail: "The server took too long to respond.",
+        },
+        ("NSURLErrorDomain", -1005) => PageError {
+            kind: "load",
+            title: "Page could not be loaded",
+            detail: "The connection to this server was lost.",
+        },
+        ("NSURLErrorDomain", -1007) => PageError {
+            kind: "load",
+            title: "Page could not be loaded",
+            detail: "This address redirected too many times.",
+        },
+        ("NSURLErrorDomain", -1000 | -1002) => PageError {
+            kind: "load",
+            title: "Page could not be loaded",
+            detail: "That web address could not be loaded.",
+        },
+        ("NSURLErrorDomain", -1011 | -1015 | -1016 | -1017) => PageError {
+            kind: "load",
+            title: "Page could not be loaded",
+            detail: "The server returned a response that could not be read.",
+        },
+        _ => PageError {
+            kind: "load",
+            title: "Page could not be loaded",
+            detail: "This page could not be loaded.",
+        },
+    };
+    LoadOutcome::Error(error)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct PaneBounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl PaneBounds {
+    fn valid(&self) -> bool {
+        [self.x, self.y, self.width, self.height].iter().all(|value| value.is_finite() && *value >= 0.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneAction {
+    Back,
+    Forward,
+    Reload,
+}
+
+/// What the window last asked for, because a page can open before or after the Browser view is showing.
+#[derive(Default)]
+pub struct Pane {
+    page: Mutex<PageState>,
+    bounds: Mutex<Option<PaneBounds>>,
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    let shared = first == 100 && (64..128).contains(&second);
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_broadcast() || ip.is_documentation() || ip.is_unspecified() || ip.is_multicast() || shared || first == 0 || first >= 240)
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return is_public_v4(mapped);
+    }
+    let first = ip.segments()[0];
+    let unique_local = first & 0xfe00 == 0xfc00;
+    let link_local = first & 0xffc0 == 0xfe80;
+    !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || unique_local || link_local)
+}
+
+/// By name only, so a public name that resolves to a local address still loads. The server's exact
+/// Host and Origin checks are what guard it then. This covers the app's own origins, such as
+/// `http://tauri.localhost` on Windows and the development address.
+fn is_public_host(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => is_public_v4(ip),
+        Some(Host::Ipv6(ip)) => is_public_v6(ip),
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            let tail = name.rsplit('.').next().unwrap_or_default();
+            name.contains('.') && !matches!(tail, "localhost" | "local" | "internal" | "home" | "lan" | "test" | "invalid" | "arpa")
+        }
+        None => false,
+    }
+}
+
+fn is_public_page(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none() && is_public_host(url)
+}
+
+/// What a person typed or a link held. A bare name becomes https.
+pub fn page_address(value: &str) -> Result<Url, String> {
+    let value = value.trim();
+    let written = if value.contains("://") { value.to_string() } else { format!("https://{value}") };
+    let url = Url::parse(&written).map_err(|_| "That is not a web address.".to_string())?;
+    if is_public_page(&url) {
+        Ok(url)
+    } else {
+        Err(NOT_PUBLIC.to_string())
+    }
+}
+
+/// Runs for every frame on macOS, so it also has to pass what frames load by themselves. Everything else
+/// stays closed, which is what keeps a page from reaching `tauri:`, `ipc:`, or `file:` addresses.
+fn may_navigate(url: &Url) -> bool {
+    match url.scheme() {
+        "http" | "https" => is_public_page(url),
+        "about" => matches!(url.path(), "blank" | "srcdoc"),
+        "blob" | "data" => true,
+        _ => false,
+    }
+}
+
+fn publish(app: &AppHandle, change: impl FnOnce(&mut PageState)) {
+    let pane = app.state::<Pane>();
+    let state = {
+        let mut page = pane.page.lock().unwrap();
+        change(&mut page);
+        page.clone()
+    };
+    let _ = app.emit_to(EventTarget::webview_window(APP_WEBVIEW), STATE_EVENT, state);
+}
+
+fn record_load_failure(app: &AppHandle, domain: &str, code: isize, failing_url: Option<String>) {
+    match classify_load_error(domain, code) {
+        LoadOutcome::Ignore => {}
+        LoadOutcome::PolicyInterrupted => {
+            publish(app, |page| page.loading = false);
+        }
+        LoadOutcome::Error(error) => {
+            publish(app, |page| {
+                if let Some(url) = failing_url {
+                    page.url = Some(url);
+                }
+                page.loading = false;
+                page.error = Some(error);
+            });
+            let _ = apply_bounds(app);
+        }
+    }
+}
+
+fn record_page_stopped(app: &AppHandle) {
+    publish(app, |page| {
+        page.loading = false;
+        page.error = Some(PAGE_STOPPED);
+    });
+    let _ = apply_bounds(app);
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use block2::Block;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
+    use objc2::{define_class, msg_send, sel, DeclaredClass, MainThreadOnly};
+    use objc2_foundation::{MainThreadMarker, NSError, NSObjectProtocol, NSString};
+    use objc2_web_kit::{
+        WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+        WKNavigationResponse, WKNavigationResponsePolicy, WKWebView,
+    };
+
+    const OBJC_ASSOCIATION_RETAIN_NONATOMIC: usize = 1;
+    static DELEGATE_KEY: u8 = 0;
+
+    extern "C" {
+        fn objc_setAssociatedObject(
+            object: *mut AnyObject,
+            key: *const std::ffi::c_void,
+            value: *mut AnyObject,
+            policy: usize,
+        );
+    }
+
+    struct DelegateIvars {
+        inner: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
+        app: AppHandle,
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = DelegateIvars]
+        struct BrowserNavigationDelegate;
+
+        unsafe impl NSObjectProtocol for BrowserNavigationDelegate {}
+
+        unsafe impl WKNavigationDelegate for BrowserNavigationDelegate {
+            #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+            unsafe fn navigation_policy(
+                &self,
+                webview: &WKWebView,
+                action: &WKNavigationAction,
+                handler: &Block<dyn Fn(WKNavigationActionPolicy)>,
+            ) {
+                let inner = &self.ivars().inner;
+                if inner.respondsToSelector(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
+                    inner.webView_decidePolicyForNavigationAction_decisionHandler(webview, action, handler);
+                } else {
+                    handler.call((WKNavigationActionPolicy::Cancel,));
+                }
+            }
+
+            #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+            unsafe fn navigation_policy_response(
+                &self,
+                webview: &WKWebView,
+                response: &WKNavigationResponse,
+                handler: &Block<dyn Fn(WKNavigationResponsePolicy)>,
+            ) {
+                let inner = &self.ivars().inner;
+                if inner.respondsToSelector(sel!(webView:decidePolicyForNavigationResponse:decisionHandler:)) {
+                    inner.webView_decidePolicyForNavigationResponse_decisionHandler(webview, response, handler);
+                } else {
+                    handler.call((WKNavigationResponsePolicy::Cancel,));
+                }
+            }
+
+            #[unsafe(method(webView:didStartProvisionalNavigation:))]
+            unsafe fn did_start_provisional(
+                &self,
+                webview: &WKWebView,
+                navigation: Option<&WKNavigation>,
+            ) {
+                let inner = &self.ivars().inner;
+                if inner.respondsToSelector(sel!(webView:didStartProvisionalNavigation:)) {
+                    inner.webView_didStartProvisionalNavigation(webview, navigation);
+                }
+                if let Some(url) = public_webview_url(webview) {
+                    publish(&self.ivars().app, |page| {
+                        page.url = Some(url);
+                        page.loading = true;
+                        page.notice = None;
+                        page.error = None;
+                    });
+                    let _ = apply_bounds(&self.ivars().app);
+                }
+            }
+
+            #[unsafe(method(webView:didCommitNavigation:))]
+            unsafe fn did_commit(
+                &self,
+                webview: &WKWebView,
+                navigation: Option<&WKNavigation>,
+            ) {
+                let inner = &self.ivars().inner;
+                if inner.respondsToSelector(sel!(webView:didCommitNavigation:)) {
+                    inner.webView_didCommitNavigation(webview, navigation);
+                }
+            }
+
+            #[unsafe(method(webView:didFinishNavigation:))]
+            unsafe fn did_finish(
+                &self,
+                webview: &WKWebView,
+                navigation: Option<&WKNavigation>,
+            ) {
+                let inner = &self.ivars().inner;
+                if inner.respondsToSelector(sel!(webView:didFinishNavigation:)) {
+                    inner.webView_didFinishNavigation(webview, navigation);
+                }
+            }
+
+            #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+            unsafe fn did_fail_provisional(
+                &self,
+                _webview: &WKWebView,
+                _navigation: Option<&WKNavigation>,
+                error: &NSError,
+            ) {
+                report_error(&self.ivars().app, error);
+            }
+
+            #[unsafe(method(webView:didFailNavigation:withError:))]
+            unsafe fn did_fail(
+                &self,
+                _webview: &WKWebView,
+                _navigation: Option<&WKNavigation>,
+                error: &NSError,
+            ) {
+                report_error(&self.ivars().app, error);
+            }
+
+            #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+            unsafe fn download_action(
+                &self,
+                webview: &WKWebView,
+                action: &WKNavigationAction,
+                download: &WKDownload,
+            ) {
+                let inner = &self.ivars().inner;
+                if inner.respondsToSelector(sel!(webView:navigationAction:didBecomeDownload:)) {
+                    inner.webView_navigationAction_didBecomeDownload(webview, action, download);
+                }
+            }
+
+            #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+            unsafe fn download_response(
+                &self,
+                webview: &WKWebView,
+                response: &WKNavigationResponse,
+                download: &WKDownload,
+            ) {
+                let inner = &self.ivars().inner;
+                if inner.respondsToSelector(sel!(webView:navigationResponse:didBecomeDownload:)) {
+                    inner.webView_navigationResponse_didBecomeDownload(webview, response, download);
+                }
+            }
+
+            #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+            unsafe fn process_terminated(&self, webview: &WKWebView) {
+                let inner = &self.ivars().inner;
+                if inner.respondsToSelector(sel!(webViewWebContentProcessDidTerminate:)) {
+                    inner.webViewWebContentProcessDidTerminate(webview);
+                }
+                record_page_stopped(&self.ivars().app);
+            }
+        }
+    );
+
+    impl BrowserNavigationDelegate {
+        fn new(
+            inner: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
+            app: AppHandle,
+            mtm: MainThreadMarker,
+        ) -> Retained<Self> {
+            let this = mtm.alloc::<Self>().set_ivars(DelegateIvars { inner, app });
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    fn public_webview_url(webview: &WKWebView) -> Option<String> {
+        let url = unsafe { webview.URL() }?;
+        let text = url.absoluteString()?.to_string();
+        Url::parse(&text).ok().filter(is_public_page).map(|parsed| parsed.to_string())
+    }
+
+    fn failing_url(error: &NSError) -> Option<String> {
+        let key = NSString::from_str("NSErrorFailingURLStringKey");
+        let value = error.userInfo().objectForKey(&key)?;
+        let text = value.downcast_ref::<NSString>()?.to_string();
+        Url::parse(&text).ok().filter(is_public_page).map(|parsed| parsed.to_string())
+    }
+
+    fn report_error(app: &AppHandle, error: &NSError) {
+        let domain = error.domain().to_string();
+        let code = error.code();
+        record_load_failure(app, &domain, code, failing_url(error));
+    }
+
+    /// Wrap wry's navigation delegate on this child webview so load and certificate errors surface instead of a blank pane.
+    pub(super) fn attach_error_delegate(app: &AppHandle, webview: &tauri::Webview<Wry>) {
+        let handle = app.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let scheduled = webview.with_webview(move |platform| {
+            unsafe {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    let wk = &*platform.inner().cast::<WKWebView>();
+                    if let Some(inner) = wk.navigationDelegate() {
+                        let proxy = BrowserNavigationDelegate::new(inner, handle, mtm);
+                        let protocol: &ProtocolObject<dyn WKNavigationDelegate> = ProtocolObject::from_ref(&*proxy);
+                        wk.setNavigationDelegate(Some(protocol));
+                        objc_setAssociatedObject(
+                            platform.inner().cast::<AnyObject>(),
+                            (&raw const DELEGATE_KEY).cast(),
+                            Retained::as_ptr(&proxy) as *mut AnyObject,
+                            OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+                        );
+                    }
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        if scheduled.is_ok() {
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod macos {
+    use super::*;
+    pub(super) fn attach_error_delegate(_app: &AppHandle, _webview: &tauri::Webview<Wry>) {}
+}
+
+fn pane_builder(app: &AppHandle) -> WebviewBuilder<Wry> {
+    let (on_navigation, on_new_window, on_download, on_load, on_title) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
+    WebviewBuilder::new(PANE, WebviewUrl::External(Url::parse("about:blank").expect("about:blank is valid")))
+        // Its own storage, kept in memory, so nothing a page stores reaches the app window or outlives the pane.
+        .incognito(true)
+        .disable_drag_drop_handler()
+        // A page can still fetch the app's own scheme. This pane has no use for what the app ships there.
+        .on_web_resource_request(|_request, response| {
+            *response.status_mut() = StatusCode::FORBIDDEN;
+            *response.body_mut() = Cow::Borrowed(&[]);
+        })
+        .on_navigation(move |url| {
+            let allowed = may_navigate(url);
+            if !allowed && matches!(url.scheme(), "http" | "https") {
+                publish(&on_navigation, |page| page.notice = Some(LOCAL_REFUSED.to_string()));
+            }
+            allowed
+        })
+        // There are no other windows, so a new one becomes the next page here.
+        .on_new_window(move |url, _features| {
+            if is_public_page(&url) {
+                if let Some(webview) = on_new_window.get_webview(PANE) {
+                    let _ = webview.navigate(url);
+                }
+            }
+            NewWindowResponse::Deny
+        })
+        .on_download(move |_webview, event| {
+            if matches!(event, DownloadEvent::Requested { .. }) {
+                publish(&on_download, |page| page.notice = Some(DOWNLOAD_REFUSED.to_string()));
+            }
+            false
+        })
+        .on_permission_request(|_webview, _kind| PermissionResponse::Deny)
+        .on_page_load(move |_webview, payload| {
+            if !is_public_page(payload.url()) {
+                return;
+            }
+            let (url, event) = (payload.url().to_string(), payload.event());
+            publish(&on_load, |page| {
+                page.url = Some(url);
+                page.loading = matches!(event, PageLoadEvent::Started);
+                if page.loading {
+                    page.notice = None;
+                    page.error = None;
+                }
+            });
+            if matches!(event, PageLoadEvent::Started) {
+                let _ = apply_bounds(&on_load);
+            }
+        })
+        .on_document_title_changed(move |webview, title| {
+            // A page that changes address without loading also changes its title, usually.
+            let url = webview.url().ok().filter(is_public_page).map(|url| url.to_string());
+            if url.is_none() && title.is_empty() {
+                return;
+            }
+            publish(&on_title, |page| {
+                page.title = Some(title.chars().take(MAX_TITLE_CHARS).collect());
+                if url.is_some() {
+                    page.url = url;
+                }
+            });
+        })
+}
+
+fn apply_bounds(app: &AppHandle) -> Result<(), String> {
+    let Some(webview) = app.get_webview(PANE) else { return Ok(()) };
+    let has_error = app.state::<Pane>().page.lock().unwrap().error.is_some();
+    let bounds = *app.state::<Pane>().bounds.lock().unwrap();
+    let placed = match bounds {
+        Some(bounds) if !has_error => webview
+            .set_position(LogicalPosition::new(bounds.x, bounds.y))
+            .and_then(|()| webview.set_size(LogicalSize::new(bounds.width, bounds.height)))
+            .and_then(|()| webview.show()),
+        _ => webview.hide(),
+    };
+    placed.map_err(|_| "Could not show the page.".to_string())
+}
+
+pub fn open(app: &AppHandle, value: &str) -> Result<PageState, String> {
+    let url = page_address(value)?;
+    publish(app, |page| {
+        page.url = Some(url.to_string());
+        page.title = None;
+        page.loading = true;
+        page.notice = None;
+        page.error = None;
+    });
+    if let Some(webview) = app.get_webview(PANE) {
+        webview.navigate(url).map_err(|_| "Could not open that page.".to_string())?;
+    } else {
+        let window = app.get_window(APP_WEBVIEW).ok_or("The app window is not open.")?;
+        let webview = window
+            .add_child(pane_builder(app), LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0))
+            .map_err(|_| "Could not open that page.".to_string())?;
+        macos::attach_error_delegate(app, &webview);
+        webview.navigate(url).map_err(|_| "Could not open that page.".to_string())?;
+    }
+    apply_bounds(app)?;
+    Ok(state(app))
+}
+
+/// Native webviews sit above the window's own content, so the window hides this for anything that has to show.
+pub fn place(app: &AppHandle, bounds: Option<PaneBounds>) -> Result<(), String> {
+    if bounds.is_some_and(|bounds| !bounds.valid()) {
+        return Err("Those bounds are not valid.".to_string());
+    }
+    *app.state::<Pane>().bounds.lock().unwrap() = bounds;
+    apply_bounds(app)?;
+    if bounds.is_none() {
+        // Otherwise the keyboard stays with a page nobody can see.
+        if let Some(main) = app.get_webview(APP_WEBVIEW) {
+            let _ = main.set_focus();
+        }
+    }
+    Ok(())
+}
+
+pub fn go(app: &AppHandle, action: PaneAction) -> Result<(), String> {
+    let Some(webview) = app.get_webview(PANE) else { return Ok(()) };
+    let current = state(app);
+    if current.error.is_some() {
+        match action {
+            PaneAction::Reload => {
+                if let Some(url) = current.url {
+                    return open(app, &url).map(|_| ());
+                }
+            }
+            PaneAction::Back => {
+                if let Some(previous) = webview.url().ok().filter(is_public_page).map(|u| u.to_string()) {
+                    if current.url.as_deref() != Some(previous.as_str()) {
+                        publish(app, |page| {
+                            page.url = Some(previous);
+                            page.loading = false;
+                            page.error = None;
+                        });
+                        return apply_bounds(app);
+                    }
+                }
+                publish(app, |page| page.error = None);
+                apply_bounds(app)?;
+            }
+            PaneAction::Forward => {
+                publish(app, |page| page.error = None);
+                apply_bounds(app)?;
+            }
+        }
+    }
+    let done = match action {
+        PaneAction::Back => webview.eval("history.back()"),
+        PaneAction::Forward => webview.eval("history.forward()"),
+        PaneAction::Reload => webview.reload(),
+    };
+    done.map_err(|_| "Could not do that on this page.".to_string())
+}
+
+/// Ends the page and everything it stored, including any sign-in.
+pub fn close(app: &AppHandle) {
+    if let Some(webview) = app.get_webview(PANE) {
+        let _ = webview.close();
+    }
+    publish(app, |page| *page = PageState::default());
+    if let Some(main) = app.get_webview(APP_WEBVIEW) {
+        let _ = main.set_focus();
+    }
+}
+
+pub fn state(app: &AppHandle) -> PageState {
+    app.state::<Pane>().page.lock().unwrap().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn address(value: &str) -> Result<String, String> {
+        page_address(value).map(|url| url.to_string())
+    }
+
+    #[test]
+    fn public_web_addresses_open() {
+        assert_eq!(address("https://example.com/story?id=1").unwrap(), "https://example.com/story?id=1");
+        assert_eq!(address("http://news.example.org").unwrap(), "http://news.example.org/");
+        assert_eq!(address("  example.com/a%20b ").unwrap(), "https://example.com/a%20b");
+        assert_eq!(address("example.com:8443/x").unwrap(), "https://example.com:8443/x");
+        assert_eq!(address("https://8.8.8.8/").unwrap(), "https://8.8.8.8/");
+    }
+
+    #[test]
+    fn nothing_else_opens() {
+        for refused in [
+            "file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "mailto:a@b.example.com", "tauri://localhost/", "ipc://localhost/agent_token", "smb://host/share",
+            "https://user:secret@example.com/", "not a url", "hello", "",
+            "localhost", "localhost:4317", "http://localhost:1420", "http://tauri.localhost/", "https://tauri.localhost/", "http://ipc.localhost/", "http://asset.localhost/", "http://LOCALHOST./",
+            "http://127.0.0.1:4317/", "http://0.0.0.0/", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://10.0.0.1/", "http://192.168.1.1/", "http://172.16.0.1/", "http://169.254.169.254/", "http://100.100.100.100/", "http://[fd00::1]/", "http://[fe80::1]/",
+            "http://printer.local/", "http://router.lan/", "http://server.internal/", "http://nas.home/", "https://something.test/",
+        ] {
+            assert!(address(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_page_can_not_navigate_to_the_app_or_the_computer() {
+        for refused in ["tauri://localhost/", "http://tauri.localhost/", "https://tauri.localhost/index.html", "ipc://localhost/x", "http://ipc.localhost/x", "asset://localhost/x", "file:///etc/passwd", "http://127.0.0.1:4317/status", "http://localhost:1420/", "mailto:a@b.example.com", "about:config", "x-apple.systempreferences:", "https://a:b@example.com/"] {
+            assert!(!may_navigate(&Url::parse(refused).unwrap()), "{refused}");
+        }
+        for allowed in ["https://example.com/", "http://example.com/", "about:blank", "about:srcdoc", "blob:https://example.com/1234", "data:text/html,hi"] {
+            assert!(may_navigate(&Url::parse(allowed).unwrap()), "{allowed}");
+        }
+    }
+
+    #[test]
+    fn bounds_have_to_be_real_numbers() {
+        assert!(PaneBounds { x: 0.0, y: 48.0, width: 900.0, height: 500.0 }.valid());
+        assert!(!PaneBounds { x: f64::NAN, y: 0.0, width: 1.0, height: 1.0 }.valid());
+        assert!(!PaneBounds { x: 0.0, y: 0.0, width: f64::INFINITY, height: 1.0 }.valid());
+        assert!(!PaneBounds { x: -1.0, y: 0.0, width: 1.0, height: 1.0 }.valid());
+    }
+
+    #[test]
+    fn load_and_certificate_errors_are_classified_cleanly() {
+        assert_eq!(classify_load_error("NSURLErrorDomain", -999), LoadOutcome::Ignore);
+        assert_eq!(classify_load_error("WebKitErrorDomain", 102), LoadOutcome::PolicyInterrupted);
+        assert_eq!(classify_load_error("WebKitErrorDomain", 204), LoadOutcome::PolicyInterrupted);
+
+        for code in [-1200, -1201, -1202, -1203, -1204, -1205, -1206, -1217] {
+            let LoadOutcome::Error(err) = classify_load_error("NSURLErrorDomain", code) else {
+                panic!("expected certificate error for {code}");
+            };
+            assert_eq!(err.kind, "certificate", "code {code}");
+            assert_eq!(err.title, "Certificate error");
+        }
+
+        for code in [-1009, -1003, -1006, -1004, -1001, -1005, -1007, -1000, -1011] {
+            let LoadOutcome::Error(err) = classify_load_error("NSURLErrorDomain", code) else {
+                panic!("expected load error for {code}");
+            };
+            assert_eq!(err.kind, "load", "code {code}");
+            assert_eq!(err.title, "Page could not be loaded");
+        }
+
+        let LoadOutcome::Error(fallback) = classify_load_error("OtherDomain", 42) else {
+            panic!("expected fallback error");
+        };
+        assert_eq!(fallback.kind, "load");
+        assert_eq!(fallback.detail, "This page could not be loaded.");
+    }
+}

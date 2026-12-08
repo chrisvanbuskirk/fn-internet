@@ -1,0 +1,137 @@
+import { PodcastPlayer } from './PodcastPlayer.tsx';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, Play, X } from 'lucide-react';
+import { api, itemImage } from '../lib/api.ts';
+import { openPage } from '../lib/browser.ts';
+import { useApp } from '../lib/context.ts';
+import { dateText, monogram, tone } from '../lib/format.ts';
+import { safeLink } from '../lib/links.ts';
+import type { EditionItem, Item, ItemText } from '../lib/types.ts';
+import { PostInDetail } from './Post.tsx';
+import { Conversation } from './Conversation.tsx';
+
+export type Kind = 'article' | 'video' | 'podcast' | 'post';
+
+export function kindOf(item: Item): Kind {
+  if (item.connectorId === 'podcast') return 'podcast';
+  if (item.kind === 'video') return 'video';
+  if (['x', 'bluesky', 'mastodon'].includes(item.connectorId)) return 'post';
+  return 'article';
+}
+
+const OPEN_LABEL: Record<Kind, string> = { article: 'Open article', video: 'Watch', podcast: 'Episode page', post: 'Open post' };
+
+export function Picture({ item, className, fallback }: { item: Item; className: string; fallback?: ReactNode }) {
+  const [broken, setBroken] = useState(false);
+  if (item.imageUrl && !broken) {
+    return <div className={className}><img src={itemImage(item.id)} alt="" loading="lazy" decoding="async" crossOrigin="anonymous" referrerPolicy="no-referrer" onError={() => setBroken(true)} />{fallback && <span className="thumb-badge">{fallback}</span>}</div>;
+  }
+  return fallback ? <div className={`${className} is-empty`}>{fallback}</div> : null;
+}
+
+export function Avatar({ name }: { name: string }) {
+  return <span className={`avatar tone-${tone(name)}`} aria-hidden="true">{monogram(name)}</span>;
+}
+
+function hostOf(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+
+/** Where whole text came from, in the words the pane says it with. */
+const TEXT_FROM: Record<ItemText['origin'], string> = {
+  feed: 'from this site\u2019s feed',
+  site: 'from the site, with your sign-in',
+  saved: 'from the page you saved',
+  private_feed: 'from your subscriber feed',
+  mail: 'from your newsletter',
+};
+
+/**
+ * What the pane says under the text: whether it's the whole article, and where it came from. The core decides whether
+ * it's whole. A feed often carries only an excerpt, so text that isn't surely whole is called what it is.
+ */
+function textNote({ whole, truncated, origin }: ItemText): string {
+  const from = TEXT_FROM[origin];
+  if (whole) return `The whole article, ${from}, kept in your library.`;
+  if (truncated) return `The first part of the article, ${from}, kept in your library. It had more than the library keeps, so open the article for the rest.`;
+  return `${from[0]!.toUpperCase()}${from.slice(1)}, kept in your library. It may be only part of the article, so open the article to read all of it.`;
+}
+
+/**
+ * What the item says: the text the library holds beside it, read for this one item, and otherwise its summary. The
+ * text is strangers' words, so each paragraph is a text node and nothing in it is ever markup. The summary shows until
+ * the text arrives, and stays if it doesn't.
+ */
+function Words({ item, summary }: { item: Item; summary: string | undefined }) {
+  const [whole, setWhole] = useState<ItemText | null>(null);
+  const { id, hasText } = item;
+  useEffect(() => {
+    setWhole(null);
+    if (!hasText) return;
+    const controller = new AbortController();
+    void api<ItemText>(`/items/${encodeURIComponent(id)}/text`, { signal: controller.signal }).then(setWhole).catch(() => {});
+    return () => controller.abort();
+  }, [id, hasText]);
+  if (!whole || whole.itemId !== id) return summary ? <p className="detail-text">{summary}</p> : null;
+  return (
+    <div className="detail-whole">
+      {whole.text.split('\n').map((paragraph, index) => <p key={index} className="detail-text">{paragraph}</p>)}
+      <p className="detail-from">{textNote(whole)}</p>
+    </div>
+  );
+}
+
+/** The open item, wherever it was opened from. */
+export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, answers, onBack, onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; onClose?: (() => void) | undefined }) {
+  const kind = kindOf(item);
+  const when = item.publishedAt ?? item.fetchedAt;
+  const reasons = 'reasons' in item && Array.isArray(item.reasons) ? item.reasons : [];
+  const href = safeLink(item.url);
+  const text = kind === 'post' ? item.summary || item.title : item.summary;
+  const { fail } = useApp();
+  const post = kind === 'post' ? item.post : undefined;
+  return (
+    <>
+      <div className="detail-bar" data-tauri-drag-region>
+        {onBack && <button type="button" className="btn" onClick={onBack}><ArrowLeft size={14} />Answer</button>}
+        <button type="button" className={`btn${item.read ? ' is-on' : ''}`} aria-pressed={item.read} title="Toggle seen (M)" onClick={() => onToggle(item, 'read')}><Check size={14} />{item.read ? 'Seen' : 'Mark seen'}</button>
+        <button type="button" className={`btn${item.saved ? ' is-on' : ''}`} aria-pressed={item.saved} title="Toggle saved (S)" onClick={() => onToggle(item, 'saved')}><Bookmark size={14} fill={item.saved ? 'currentColor' : 'none'} />{item.saved ? 'Saved' : 'Save'}</button>
+        <span className="spacer" data-tauri-drag-region />
+        {href && <button type="button" className="btn btn-primary" title="Open here (O)" onClick={() => onOpen(item)}>{OPEN_LABEL[kind]}</button>}
+        {href && <button type="button" className="icon-btn" title="Open in your browser" aria-label="Open in your browser" onClick={() => onOpenOutside(item)}><ArrowUpRight size={15} /></button>}
+        {onClose && <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={onClose}><X size={15} /></button>}
+      </div>
+      <div className="detail-scroll">
+        <article className={`detail detail-${kind}`} key={item.id}>
+          {post && <PostInDetail item={item} post={post} onLink={onLink ?? (link => void openPage(link).catch(fail))} />}
+          {!post && <header>
+            <p className="detail-meta">
+              {kind === 'post' && <Avatar name={item.sourceName} />}
+              <span className="detail-source">{item.sourceName}</span>
+              <span>{dateText(when, { dateStyle: 'medium', timeStyle: 'short' })}</span>
+            </p>
+            {kind !== 'post' && <h1>{href ? <button type="button" className="title-link" onClick={() => onOpen(item)}>{item.title}</button> : item.title}</h1>}
+            {item.author && kind !== 'post' && <p className="detail-author">{item.author}</p>}
+          </header>}
+          {kind === 'post' && !post && <p className="detail-post">{text}</p>}
+          {(kind === 'video' || kind === 'article' || (kind === 'post' && !post)) && (
+            <button type="button" className={`detail-picture-button${kind === 'video' ? ' is-video' : ''}`} tabIndex={-1} aria-hidden="true" onClick={() => onOpen(item)}>
+              <Picture item={item} className="detail-picture" fallback={kind === 'video' ? <Play size={22} fill="currentColor" strokeWidth={0} /> : undefined} />
+            </button>
+          )}
+          {kind === 'podcast' && <><Picture item={item} className="detail-cover" fallback={<AudioLines size={34} />} /><PodcastPlayer key={item.id} item={item} /></>}
+          {kind !== 'post' && <Words item={item} summary={text} />}
+          {href && <p className="detail-host">{hostOf(href)}</p>}
+          {post && <Conversation key={item.id} item={item} onOpenItem={onOpenItem} />}
+          {reasons.length > 0 && (
+            <section className="detail-why">
+              <h2>Why this was picked</h2>
+              <ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+            </section>
+          )}
+          {answers}
+        </article>
+      </div>
+    </>
+  );
+}

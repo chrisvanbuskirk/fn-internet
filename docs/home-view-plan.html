@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home view plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Home view plan</h1>
+<p><strong>Status: partly built.</strong> PRs 1 to 4 of the <a href="#pr-breakdown">breakdown</a> landed on <code>develop</code> on November 5, 2026: the frame and the window's guard, the page format and storage, Home in the window with three hand-written pages, and the agent writing and editing pages. <code>AGENTS.md</code> took the wording proposed in <a href="#where-this-conflicts-with-current-rules">Where this conflicts with current rules</a>. Taste and judgment, charts, notes on a page, programs, and other devices aren't built. Home also gained ten themes, which this plan didn't propose, and it has only been checked on macOS.</p>
+<p>Where the app differs from this page, <a href="desktop.html#homes-frame">the desktop app guide</a> and <a href="prompt-injection.html#homes-page">Prompt injection</a> describe what it does, and <a href="todo.html#home-view">the to-do list</a> has what's left. This page keeps the reasoning and the tests behind it.</p>
+<p>It was written on November 4, 2026, against <code>develop</code> at <code>b749022</code>, checked against <code>26baf13</code>, and rechecked against <code>ae1c6f5</code> on November 5, when the guides became HTML. It was revised the same day after a review of its own gaps, which is what <a href="#running-it-for-real">Running it for real</a> and the new rules on picks, notes, and sensitive posts came from. The tests below ran in a scratchpad on synthetic data. The real library was not touched.</p>
+<p>The owner asked how the on-board agent could build and rebuild what the person sees when they open the app, with complete control of it, and without a hostile feed item being able to do harm.</p>
+
+<h2 id="recommendation">Recommendation</h2>
+<p><strong>Home is a page the agent writes in real HTML and CSS. The app fills in the content by reference and shows the page in a locked frame with no network. No script the model wrote ever runs in the browser.</strong></p>
+<ol>
+<li><strong>The form is a front page, not a timeline.</strong> It has a lead, a second tier, a compact rest, and an end. The agent can make it into something else, such as a radio schedule or a research board, when the person asks. Timelines stay as the secondary views they already are.</li>
+<li><strong>The look belongs to the agent.</strong> Layout, type, color, and motion are all open, because they're written in CSS and not chosen from our components. Two test pages show the range: <a href="images/home-view/direction-radio-claude.jpg">a radio schedule</a> and <a href="images/home-view/direction-poster-codex.jpg">a transit poster</a>.</li>
+<li><strong>Content goes in by reference.</strong> A page says "the lead goes here" and never holds an item's words. So the same page works tomorrow with no model running, and opening the app costs nothing.</li>
+<li><strong>What a page can do stays fixed.</strong> It can open a library item and save it, and that's all. Those are fixed behaviors in our own small script. A page can't reach the network, the API, the token, or a card.</li>
+<li><strong>Changes apply at once, with one-click undo.</strong> With no tool calls or start-up checks, a small edit took 5 seconds and a whole new page took about a minute, so real turns <a href="#running-it-for-real">will take longer</a>. This is the one rule I'm asking to relax, and <a href="#rules-this-changes">section 5</a> says why it's safe to.</li>
+<li><strong>After a chat has read strangers' words, it can still change the look at once, but new words on the page need a card.</strong> A misled model can't simply write VERIFY YOUR ACCOUNT on the page. This raises the bar and isn't a boundary, because <a href="#has-the-model-that-writes-the-page-read-strangers-words">letters can be drawn</a>. What holds either way is that nothing on a page can go anywhere but a library item.</li>
+<li><strong>A full rebuild is designed without reading any item.</strong> The model gets the library's shape and no words. This worked on both CLIs, so a hostile post can't influence the design at all.</li>
+<li><strong>A click picks today's stories.</strong> Layout holds on its own, but ranking alone isn't editorial judgment. <strong>Pick today's stories</strong> has the model read today's items and return only item IDs. <a href="#daily-judgment">Nothing runs in the background</a>.</li>
+</ol>
+<figure class="shots">
+<a href="images/home-view/direction-radio-claude.jpg"><img src="images/home-view/direction-radio-claude.jpg" alt="A home page written as a late-night radio schedule, on a synthetic library." width="960" height="750" loading="lazy"></a>
+<a href="images/home-view/direction-poster-codex.jpg"><img src="images/home-view/direction-poster-codex.jpg" alt="A home page written as a transit poster, on a synthetic library." width="960" height="750" loading="lazy"></a>
+<figcaption>Two test pages on a synthetic library, each from a stated direction. Claude Code wrote the radio schedule, and Codex wrote the transit poster. Click either for the full size.</figcaption>
+</figure>
+
+<h3 id="the-biggest-departure-from-what-you-described">The biggest departure from what you described</h3>
+<p>You said "HTML, JavaScript, and whatnot". I recommend no JavaScript from the model in the browser, and this test is why:</p>
+<blockquote class="finding"><p>A frame with <code>sandbox</code> and <code>default-src 'none'</code>, the tightest policy a browser offers, still sent WebRTC packets and opened a TCP connection to an address the script chose, in the real Tauri webview and in Chromium.</p></blockquote>
+<p>CSP doesn't cover WebRTC. Script chooses the address, port, and TURN username, so it could carry data in them. I stopped at showing the packets leave and didn't build the full theft, but a misled model's script could send your library out that way, and nothing on screen would show it. The directive meant to stop this, <code>webrtc 'block'</code>, did nothing in either engine, and <a href="https://bugs.webkit.org/show_bug.cgi?id=255651">WebKit's bug for it</a> has been open and unassigned since 2023. A script-free page has no way to start any of this.</p>
+<p>You don't lose charts or generated graphics. Charts are built in, and a later step lets the model write real programs that run in a tiny interpreter with no web at all, and whose output goes through the same checks. What you do lose is live canvas and WebGL pieces, sound, and anything else that needs the browser's own script. I'd keep that out unless you ask for it knowing the risk.</p>
+<h3 id="where-this-conflicts-with-current-rules">Where this conflicts with current rules</h3>
+<p>This changes what the home view is, so here's where it runs into the existing rules, with the wording I propose. I have not edited <code>AGENTS.md</code>.</p>
+<div class="scroll"><table>
+<thead><tr><th>Current rule</th><th>Conflict</th><th>Proposed change</th></tr></thead>
+<tbody>
+<tr><td><code>AGENTS.md</code>: "laid out as a reader, with plain labels. Do not add hero sections, taglines, or poetic names." You also said "I really don't need this 'a world of your own' BS. I want an application with content in it available."</td><td>Home stops being a reader, and a person may ask for any look.</td><td>See the wording below. Your earlier point survives as the default: the app opens straight to content, with no hero or tagline unless the person asks for one.</td></tr>
+<tr><td><code>AGENTS.md</code>: don't "render raw untrusted HTML."</td><td>A page written after reading feeds is untrusted HTML, and it does get rendered.</td><td>Feed text is still never parsed as markup. Add: "The one exception is Home's page, which counts as hostile. It's only built as a checked tree inside the locked frame. See docs/home-view-plan.html."</td></tr>
+<tr><td><code>prompt-injection.html</code>: "Every change waits for a person."</td><td>The page changes at once.</td><td>An exception for this one thing. See <a href="#rules-this-changes">section 5</a>.</td></tr>
+<tr><td><code>prompt-injection.html</code>: "Answers are plain text. There are no links or images that could send data out when shown."</td><td>A page shows images and opens links.</td><td>Answers stay plain text. A page gets its own rule: no address on a page, and a model never chooses one.</td></tr>
+<tr><td><code>tauri.conf.json</code>: <code>frame-src 'none'</code>.</td><td>The window needs one frame.</td><td>Becomes <code>frame-src fnstage:</code>, or the equivalent address on Windows, for one fixed document the shell serves.</td></tr>
+</tbody>
+</table></div>
+<p>Proposed replacement for the second paragraph of <code>AGENTS.md</code>:</p>
+<blockquote><p>The interface is an application that opens to content, with plain labels. Home is a page the on-board agent writes for the person, and it can look however they ask. With no other instruction it shows content only: no hero sections, taglines, or poetic names. Everything around Home, including the sidebar, Today, sections, Everything, Saved, Connections, and cards, stays a reader with plain labels, and the agent can't restyle it. Adding content works like an app directory: search, categories, and rows with a <code>+</code>.</p></blockquote>
+<p>These stay exactly as they are: the finite daily selection and its stability, the source sections, understandable ranking, "there is no website", the agent's sign-in route, and every rule about cards, money, removal, and sending.</p>
+
+<h2 id="what-i-tested-and-what-i-only-read">What I tested and what I only read</h2>
+<p><strong>I made 10 real model requests by hand,</strong> 5 each on Claude Code 2.1.305 and Codex 0.162.1. The question was how good a page each writes and how long it takes, which a stub can't answer. It was a one-off for this plan, not routine QA, and no script for it was added to the repository. Tools, settings, and MCP were off on Claude, the shell and web search were off on Codex, and all of it ran from an empty folder on an invented library. Claude reported <code>claude-opus-5-5</code>. Codex used its default model, which its output doesn't name.</p>
+<p><strong>One thing to look at:</strong> all five Codex runs logged failed connections to two of the owner's MCP servers, even with <code>--ignore-user-config</code> and <code>features.apps=false</code>. No MCP tool appeared in any turn, and the connections failed on sign-in. I can't see from here why it tried. The app runs Codex differently, through its app server with a check on every server, so this doesn't describe the app, but that flag doesn't do everything its name suggests.</p>
+<div class="scroll"><table>
+<thead><tr><th>Area</th><th>Tested</th><th>Only read</th></tr></thead>
+<tbody>
+<tr><td>Boundary</td><td>The frame in a throwaway Tauri 2.12.5 app on macOS (real WKWebView), with the same CSP and capability shape as the real app, and again in Chromium 151</td><td>WebView2, WebKitGTK, iOS, and Android webviews</td></tr>
+<tr><td>Format</td><td>A checker and a renderer against 8 model-written pages and hand-written attacks</td><td></td></tr>
+<tr><td>Taste</td><td>8 pages and 2 edits on both CLIs, looked at by me</td><td>How people other than me react to them</td></tr>
+<tr><td>Program sandbox</td><td>QuickJS as WebAssembly under Node, with hostile code</td><td>Running it inside the app</td></tr>
+<tr><td>Other products</td><td></td><td>Everything in the <a href="#sources">sources</a></td></tr>
+</tbody>
+</table></div>
+<p>The spike's code and results are in the group's notes folder under <code>home-view-spike/</code>, for whoever builds this.</p>
+
+<h2 id="1-the-form-of-the-view">1. The form of the view</h2>
+<div class="scroll"><table>
+<thead><tr><th>Form</th><th>What it does well</th><th>Why it fails or holds up</th></tr></thead>
+<tbody>
+<tr><td><strong>Timeline</strong></td><td>Nothing is missed, it needs no judgment, and it's cheap</td><td>It has no hierarchy and no end, and every feed already is one. It stays as a secondary view.</td></tr>
+<tr><td><strong>Newspaper front page</strong></td><td>Size and position state what matters, and it ends. Editors have traditionally decided this together each day</td><td>It holds up because someone made a judgment and it stays put until the next edition. That's the part an agent can do for one person, so the plan has to make sure it <a href="#daily-judgment">actually happens each day</a>.</td></tr>
+<tr><td><strong>Grid of boxes (iGoogle, 2005 to 2013)</strong></td><td>The person arranged widgets</td><td>Google put its end down to web and mobile apps removing the need for it. By my reading, the person did all the arranging and nobody made a judgment, so a page of boxes added nothing beyond its sources. It also didn't survive the phone.</td></tr>
+<tr><td><strong>Free-form personal page (MySpace)</strong></td><td>People loved having a page that was theirs, ugly or not</td><td>It was also the <a href="https://sa.my/myspace/tech.html">Samy worm</a>, which got script past a word filter by hiding it in CSS and splitting a keyword with a line break. Filtering isn't a boundary.</td></tr>
+<tr><td><strong>Daily AI cards (ChatGPT Pulse)</strong></td><td>Finite, and proactive</td><td><a href="https://www.inma.org/blogs/product-initiative/post.cfm/is-chatcpt-pulse-the-new-personalised-daily-newsletter">One reviewer</a> said it works if your day already starts there, and otherwise it's one more feed. Early alerts were repetitive until steered. OpenAI's own page refused my fetch, so this is second-hand.</td></tr>
+<tr><td><strong>Generated on the spot (Imagine with Claude, Gemini dynamic view)</strong></td><td>Astonishing range, and <a href="https://arxiv.org/html/2604.09577v1">Google's raters</a> preferred it to plain text in 82.8% of comparisons</td><td>It takes a minute or two each time, and that study left waiting time out of the comparison. Imagine with Claude was a <a href="https://www.anthropic.com/news/claude-sonnet-4-5">temporary five-day preview</a>. You can't wait a minute every time you open an app.</td></tr>
+</tbody>
+</table></div>
+<p><strong>So:</strong> make the page once, then show it instantly. Keep judgment and an end from the front page, personal ownership from MySpace, and generated range from the on-the-spot tools. Leave behind widgets, filters as security, and generating on every open.</p>
+<p>The front page is the default and not a requirement. The test pages show it can also be a timetable or a poster, and a person could ask for a research board or one long read with charts.</p>
+
+<h2 id="2-how-an-agent-produces-a-view">2. How an agent produces a view</h2>
+<div class="scroll"><table>
+<thead><tr><th>Approach</th><th>Real examples</th><th>Creative range</th><th>Reliability</th><th>Speed and cost</th><th>On-the-spot change</th><th>Looks good</th><th>Verdict</th></tr></thead>
+<tbody>
+<tr><td><strong>Whole HTML and JavaScript in a sandbox</strong></td><td>Claude artifacts, Gemini dynamic view</td><td>Everything</td><td>Good on current models, and it needs post-processing</td><td>A minute or two</td><td>Fast if patched</td><td>Yes</td><td><strong>Rejected.</strong> Script with library data has a way out, <a href="#the-tests">as tested</a>.</td></tr>
+<tr><td><strong>Fixed components from a declarative layout</strong></td><td><a href="https://github.com/google/A2UI">A2UI</a> 0.9.1, an early public preview. <a href="https://github.com/vercel-labs/json-render">json-render</a></td><td>What the catalog holds</td><td>Very high, which is the point</td><td>Fast and cheap</td><td>Very fast</td><td>Same look every time, because our components set it</td><td><strong>Rejected as the page.</strong> "Complete control" fails. The idea of data by reference is kept.</td></tr>
+<tr><td><strong>A UI protocol</strong></td><td><a href="https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx">MCP Apps</a>, stable since January 2026</td><td>Script in a frame</td><td>Depends on the server</td><td>Depends</td><td>Depends</td><td>Depends</td><td><strong>Rejected.</strong> It's for other people's servers showing UI in someone's host. Here the writer and the host are both us. It also lets a view call tools and expects script. I kept its idea of postMessage and <code>connect-src 'none'</code>.</td></tr>
+<tr><td><strong>Fixed components plus sandboxed custom pieces</strong></td><td>The usual hybrid, including A2UI's custom components</td><td>High in the pieces, fixed around them</td><td>High, with a risky part</td><td>Fast, except the pieces</td><td>Fast</td><td>Reads as a dashboard with toys in it</td><td><strong>Rejected.</strong> It has the look limit of one and the script risk of the other.</td></tr>
+<tr><td><strong>Theme settings on fixed layouts</strong></td><td>Tumblr-style themes</td><td>Small</td><td>Very high</td><td>Very fast</td><td>Very fast</td><td>Pleasant, then samey</td><td><strong>Rejected.</strong> In the tests, layout is most of what makes a page feel different.</td></tr>
+<tr><td><strong>Script-free page, content by reference, fixed behavior</strong></td><td>This plan</td><td>All of HTML and CSS</td><td>7 of 8 pages passed first try, and the other hit a gap in my prototype's list</td><td>46 to 95 seconds, or 5 seconds for an edit, both with no tool calls</td><td>5 seconds</td><td><a href="#3-taste">Yes</a></td><td><strong>Recommended.</strong></td></tr>
+<tr><td><strong>The same, with real script for chosen pieces</strong></td><td></td><td>Adds canvas, WebGL, and sound</td><td></td><td></td><td></td><td></td><td><strong>Only if you ask.</strong> It needs <a href="#6-what-this-means-for-the-app">its own limits</a>.</td></tr>
+</tbody>
+</table></div>
+<p>This is a hybrid, but the opposite of the usual one: free in how it looks, and fixed in what it can do.</p>
+<h3 id="what-a-page-is">What a page is</h3>
+<p>The model writes HTML and CSS. An example of the format, which is what I tested:</p>
+<pre><code class="language-html">&lt;article data-slot="lead" data-from="today"&gt;
+  &lt;span data-field="source"&gt;&lt;/span&gt;
+  &lt;h1 data-field="title" data-open&gt;&lt;/h1&gt;
+  &lt;p data-field="summary"&gt;&lt;/p&gt;
+  &lt;img data-field="image" alt=""&gt;
+  &lt;button data-action="save"&gt;Save&lt;/button&gt;
+&lt;/article&gt;
+&lt;section data-list="latest:podcast" data-limit="4"&gt;&lt;template&gt;…&lt;/template&gt;&lt;/section&gt;
+&lt;fn-chart data-type="bars" data-series="items_by_section"&gt;&lt;/fn-chart&gt;
+&lt;style&gt;:root { --ink: #0c0e12; } h1 { font: 700 7vw/1 Archivo; }&lt;/style&gt;
+</code></pre>
+<ul>
+<li><strong>A slot</strong> takes the next unused item from a list. <strong>A pin</strong> (<code>data-item</code>) holds one item, for when the person asks for that item.</li>
+<li><strong>Fields</strong> are filled with <code>textContent</code>, so a title holding <code>&lt;img onerror=…&gt;</code> stays as literal text. I tested this. Fields also include <code>reason</code>, so a page can show why an item is there. Our script sets <code>dir="auto"</code> on each one.</li>
+<li><strong>A kept note</strong> (<code>data-note</code>) shows one of the person's notes, as text, under a fixed label saying who wrote it. <a href="#notes-on-a-page">It has its own rule</a>.</li>
+<li><strong>A limit on items.</strong> The core refuses a page that could show more than 40 items, so the app's finite selection isn't left to the brief.</li>
+<li><strong>Numbers and charts</strong> come from named datasets the core computes. The model can't write a query.</li>
+<li><strong>Fonts</strong> are a bundled set of open families. Six of them came to about 250 KB, as Latin subsets.</li>
+<li><strong>Allowed elements</strong> are a short list. No script, no <code>link</code>, no <code>a href</code>, no <code>img src</code>, no forms or text inputs, no <code>url()</code>, no <code>@import</code>.</li>
+</ul>
+<h3 id="the-cost-of-one">The cost of one</h3>
+<div class="scroll"><table>
+<thead><tr><th>Request</th><th>Claude Code</th><th>Codex</th></tr></thead>
+<tbody>
+<tr><td>New page</td><td>46 to 68 seconds, 5,600 to 7,800 tokens out</td><td>60 to 95 seconds, 2,700 to 4,600 tokens out</td></tr>
+<tr><td>Small edit, with no tool calls</td><td>5 seconds, 362 tokens out</td><td>5 seconds, 66 tokens out</td></tr>
+<tr><td>The page, in bytes</td><td>9,900 to 14,400</td><td>8,500 to 15,300</td></tr>
+<tr><td>What it would cost on an API</td><td>$0.15 to $0.19 a page, $0.07 an edit, as Claude Code reports it</td><td>Not reported</td></tr>
+</tbody>
+</table></div>
+<p>On a subscription these count against plan limits. Requests ran several at a time, and the real runtimes add their own start-up checks and tool calls, so treat these as a rough guide. <strong>Opening the app and a new day both cost no model request.</strong></p>
+<p>The test edit asked for "Make it dark, and make the glacier episode the lead." Both CLIs returned a few lines of CSS and a swap of two item IDs, as requested. <a href="images/home-view/five-second-edit-claude.jpg">Claude's result</a>. Codex edited a page Claude had written with no trouble, so the format isn't tied to a runtime.</p>
+
+<h2 id="3-taste">3. Taste</h2>
+<h3 id="what-i-found">What I found</h3>
+<div class="scroll"><table>
+<thead><tr><th>Finding</th><th>Evidence</th></tr></thead>
+<tbody>
+<tr><td><strong>With no brief, Codex invented a product.</strong> It drew a sidebar with a made-up brand, "Folio", and navigation that does nothing.</td><td><a href="images/home-view/no-brief-codex.jpg">Screenshot</a></td></tr>
+<tr><td><strong>A brief creates hierarchy.</strong> A real lead, and each kind of item looks like itself. Claude's page without a brief was already a solid reader, with a smaller lead in one of three columns.</td><td><a href="images/home-view/with-brief-claude.jpg">Claude</a>, <a href="images/home-view/with-brief-codex.jpg">Codex</a></td></tr>
+<tr><td><strong>Everything converges on tasteful cream.</strong> All 6 pages without a stated direction used a warm off-white, between <code>#ece6d6</code> and <code>#f7f6f1</code>, with a big serif and a rust or green accent, on both CLIs. This is the new generic look. Avoiding purple gradients is no longer the problem.</td><td>Six stylesheets, read directly</td></tr>
+<tr><td><strong>A stated direction breaks out of it completely.</strong> Each of the 2 pages given one came out unlike the others and unlike each other.</td><td><a href="images/home-view/direction-radio-claude.jpg">Radio schedule</a>, <a href="images/home-view/direction-poster-codex.jpg">transit poster</a></td></tr>
+<tr><td><strong>Models pin items unless told otherwise.</strong> The first 4 pages used lists 0 times, so all of them would be stale tomorrow. Told about slots, the next 4 pinned nothing.</td><td>The checker's counts</td></tr>
+<tr><td><strong>Codex names things.</strong> Two of its pages were called "The Reading Room", despite the brief. Saying "name the page nothing" worked.</td><td><a href="images/home-view/with-brief-codex.jpg">Screenshot</a></td></tr>
+<tr><td><strong>Fake controls appear.</strong> "Play video", and a decorative waveform.</td><td>Same pages</td></tr>
+<tr><td><strong>Phones held up.</strong> All 8 pages had no sideways scroll at 390 pixels.</td><td><a href="images/home-view/phone.jpg">Screenshot</a></td></tr>
+</tbody>
+</table></div>
+<figure class="shots">
+<a href="images/home-view/with-brief-claude.jpg"><img src="images/home-view/with-brief-claude.jpg" alt="A home page written with the editor&#39;s brief, with a clear lead story." width="960" height="750" loading="lazy"></a>
+<a href="images/home-view/no-brief-codex.jpg"><img src="images/home-view/no-brief-codex.jpg" alt="A home page written with no brief, with a made-up brand and a sidebar of navigation that does nothing." width="960" height="750" loading="lazy"></a>
+<figcaption>The same library with the brief, on Claude Code, and with no brief, on Codex, which invented a brand called Folio and navigation that does nothing.</figcaption>
+</figure>
+<p>Outside work agrees. Google found that <a href="https://arxiv.org/html/2604.09577v1">fuller system instructions</a> rated clearly higher than minimal ones. Anthropic's <a href="https://github.com/anthropics/claude-cookbooks/blob/main/coding/prompting_for_frontend_aesthetics.ipynb">frontend notes</a> say models drift toward the most common patterns they've seen. Its <a href="https://www.anthropic.com/engineering/harness-design-long-running-apps">harness post</a> got the best results from a second model that graded a live page on design, originality, craft, and function over 5 to 15 rounds, at up to four hours for a full run. That's too slow for on-the-spot changes, but it's an option for a rare, deliberate rebuild.</p>
+<h3 id="how-the-app-keeps-pages-good">How the app keeps pages good</h3>
+<ol>
+<li><strong>An editor's brief, the app's own.</strong> One lead, hierarchy from size and space, no cards or tile grids, one type system with a real scale, one color and an accent, plain labels, each kind of item looking like itself, and an end. The draft that I tested is in the notes folder. It worked on both CLIs, so start with one brief and split it only if they drift.</li>
+<li><strong>A direction for every rebuild.</strong> This is the biggest single lever I found. A rebuild starts from a stated direction, taken from the person's words if they gave one. The app remembers the last few and tells the model not to repeat them. This should remove the cream problem.</li>
+<li><strong>A taste record, in the person's words.</strong> What they like and dislike. Only their own message can add to it, so a post can't, and that's also why a chat can read it and still count as having read nothing.</li>
+<li><strong>Checks the model gets back as numbers.</strong> Sideways overflow, clipped text, contrast, and the ratio of largest to body type, at frame widths of 390, 684, 1064, and 1600 pixels. Those middle two are the real frame beside the 216-pixel sidebar, at the window's minimum and default sizes. My tests used 390 and 1280, so they skipped the narrower one. Our own script measures these, and <a href="#checks-need-a-window">they need a window</a>.</li>
+<li><strong>A stress fill before a page is accepted.</strong> The core fills it with the longest title, no pictures, missing summaries, and non-Latin and right-to-left text, because the page has to survive any day. See <a href="images/home-view/hostile-lead-no-model.jpg">what a long title does</a>. Titles over a length get an attribute that a page has to style.</li>
+<li><strong>Layout doesn't drift.</strong> Nothing redesigns the page on its own. Only a person's request does, so a good page stays good. Each version is kept, so it's always possible to go back.</li>
+<li><strong>Screenshot critique, later.</strong> A model looking at its own page is the best-supported improvement I read about. It means capturing the frame and giving a model the picture, which then counts as strangers' words. Neither CLI's handling of it has been tested.</li>
+</ol>
+
+<h2 id="4-fresh-data-storage-and-devices">4. Fresh data, storage, and devices</h2>
+<p><strong>Layout and today's content are stored apart.</strong> That's how a page stays live without a day's selection changing on reads.</p>
+<div class="scroll"><table>
+<thead><tr><th>Thing</th><th>Changes when</th><th>Stored as</th></tr></thead>
+<tbody>
+<tr><td><strong>Version</strong>: the page itself</td><td>A person or the agent changes it</td><td>Append-only row in <code>home_versions</code>, with a page ID</td></tr>
+<tr><td><strong>Fill</strong>: which item is in each slot today</td><td>Once a day, on the first read with content, by ranking. Then only when someone asks</td><td>One row per page and date in <code>home_fills</code>, like <code>daily_editions</code></td></tr>
+<tr><td><strong>Live lists</strong> marked <code>data-live</code>, such as latest posts</td><td>After a refresh. Never the lead</td><td>Worked out on read</td></tr>
+<tr><td><strong>What a list marked <code>data-more</code> adds</strong> as it's scrolled</td><td>Only at its end, when the page is scrolled to it. Up to 100 a day</td><td>In the same <code>home_fills</code> row, in the order it was added</td></tr>
+<tr><td><strong>Read and saved marks</strong></td><td>Every click</td><td>Item state, as now. Sets an attribute a page can style, and moves nothing</td></tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>The Today rule holds.</strong> Reading, saving, and refreshing never change a stored fill. Rebuilding is explicit: <strong>Refill</strong> or <strong>Pick today's stories</strong> in the app, or a pick the person asks the agent for. The same test that protects Today gets written for Home.</li>
+<li><strong><code>today</code> is the stored selection,</strong> so Home shows the same items as Today in the page's own arrangement, with the same ranking and its reasons.</li>
+<li><strong><a href="images/home-view/next-day-no-model.jpg">The next day, with no model</a>,</strong> the same page takes new items. I tested this by changing the data and leaving the page alone.</li>
+<li><strong>A removed item leaves its slot to the next one.</strong> I would not add any new exception to what storage limits may remove.</li>
+<li><strong>Agent-written notes stay with their item,</strong> so a stale note leaves when the item does.</li>
+</ul>
+<h3 id="daily-judgment">Daily judgment</h3>
+<p>Without a model, ranking fills the page each morning, so the lead is mostly a recent item from a heavily weighted source. <strong>That gives you the agent's design but not its judgment,</strong> which is the reason to have a front page at all.</p>
+<p>So Home offers <strong>Pick today's stories</strong>, outside the frame:</p>
+<ul>
+<li><strong>It runs on a click, never by itself.</strong> Nothing runs in the background and the <a href="agent-plan.html#the-plan-in-brief">agent plan's</a> limit stays. Opening the app still costs nothing, and the button stays in view until it's used or the day ends.</li>
+<li><strong>The model reads today's items and returns only item IDs,</strong> through <code>home_pick</code>, which takes slots and IDs. It applies at once with undo. Any note it adds counts as new words.</li>
+<li><strong>It's a new chat that reads strangers' words,</strong> so a post can steer the choice. That risk is the <a href="#what-this-does-not-stop">one already accepted</a> for being misled about what matters, and the picks can still only be items from the library.</li>
+<li><strong>It only offers items a model may read.</strong> YouTube stays out until its owner shares it, under the existing <code>MODEL_READABLE_CONNECTORS</code>. A slot can still show a YouTube item in the window, because no model sees its words there.</li>
+<li><strong>I didn't time it.</strong> It writes far less than a page, but it reads more than an edit, so I'd expect something between the two.</li>
+</ul>
+<h3 id="several-pages">Several pages</h3>
+<p>A research board shouldn't have to replace the front page. The first version has one page, Home, but versions and fills get a page ID from the start, so adding named pages later needs no migration. They're built now as designs: named pages that a schedule shows at different times of day, with only a table of names added. See <a href="desktop.html#designs-on-a-schedule">Designs on a schedule</a>.</p>
+<h3 id="versions-and-undo">Versions and undo</h3>
+<p>Undo moves a pointer and deletes nothing. Versions are capped by count, with pinned ones kept. All of it lives in SQLite and goes in backups. A row is never trusted: the core checks a page again on every load, so a damaged database or a tampered backup can't bring in what the check refuses. A failed check shows Today and says why. <code>home_publish</code> names the version it started from and fails if another device got there first.</p>
+<h3 id="generating-and-other-devices">Generating and other devices</h3>
+<p>The old page stays up and swaps when the new one has passed the check. A half-written stylesheet looks terrible, so there's no streaming into the page. A status line outside the frame says it's working.</p>
+<p><strong>Other devices over Tailscale.</strong> A device gets exactly what the window gets, from <code>GET /api/v1/home</code>: a checked tree, CSS, and the day's items with no addresses in them. Reading is open to the tailnet, like <code>/edition</code>. Changing Home needs this computer or a paired device.</p>
+<ul>
+<li>"There is no website" stays true, because the frame's document comes from the app, not the server.</li>
+<li>A native client ships its own copy of the frame and script, so a server can never send one a script. On Apple platforms a content rule list can also block all network for that webview. I didn't test this, and no native client exists.</li>
+<li>A client with no frame shows Today, which already works over the API.</li>
+<li>One page serves all devices, through responsive CSS. A separate phone page can wait until someone asks.</li>
+</ul>
+
+<h2 id="5-prompt-injection">5. Prompt injection</h2>
+<p><strong>The principle:</strong> the page gets no power to misuse. If a model is talked into anything, what it can do is limited to rearranging its rectangle, and then undo fixes it.</p>
+<h3 id="the-boundary">The boundary</h3>
+<div class="scroll"><table>
+<thead><tr><th>Layer</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><strong>Fixed document</strong></td><td>The shell serves one document from a custom protocol, <code>fnstage://</code>, embedded in the binary. It holds fonts and our script, and no library data. The shell still never reads the library.</td></tr>
+<tr><td><strong>CSP, sent as a header</strong></td><td><code>default-src 'none'; script-src 'sha256-&lt;our script&gt;'; style-src 'unsafe-inline'; img-src blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'; media-src 'none'; manifest-src 'none'; worker-src 'none'; sandbox allow-scripts</code></td></tr>
+<tr><td><strong><code>sandbox="allow-scripts"</code> on the frame</strong></td><td>An opaque origin, with no same-origin rights, popups, top navigation, forms, or downloads. Only our script runs, because the policy names its hash.</td></tr>
+<tr><td><strong>The window's CSP</strong></td><td><code>frame-src fnstage:</code> is what stops the frame navigating itself to a chosen address. This is the one that matters most for links.</td></tr>
+<tr><td><strong>The window's navigation guard</strong></td><td>New. <code>src-tauri/src/browser.rs</code> guards the page pane, but the main webview has none today. It should allow only its own addresses. In testing this stopped a navigation on its own.</td></tr>
+<tr><td><strong>The core's allowlist</strong></td><td>Checked on save and on every load. Needed for <code>&lt;link&gt;</code>, as below.</td></tr>
+<tr><td><strong>A tree, not HTML</strong></td><td>The core sends the page as a JSON tree, and our script builds it with <code>createElement</code>. The browser never parses page HTML, so no difference between two parsers can sneak a <code>&lt;link&gt;</code> in, and the script refuses any element outside the list. Not yet prototyped: my test used <code>innerHTML</code>, and held anyway.</td></tr>
+<tr><td><strong>The server</strong></td><td>The frame's requests arrive as <code>Origin: null</code> and <code>sec-fetch-site: cross-site</code>, which I observed. <code>web.ts</code> refuses both, by reading the code.</td></tr>
+</tbody>
+</table></div>
+<h3 id="the-tests">The tests</h3>
+<p>"Hits" means requests that reached a local listener standing in for an outside server, with the policy above unless noted. The no-policy rows are the controls, proving each test could have failed.</p>
+<div class="scroll"><table>
+<thead><tr><th>Test</th><th>WKWebView, in real Tauri</th><th>Chromium 151</th></tr></thead>
+<tbody>
+<tr><td>About 40 hostile tags and CSS rules, with no script allowed and <strong>no allowlist helping</strong></td><td><strong>0 hits</strong></td><td><strong>0 hits</strong></td></tr>
+<tr><td>The same with no policy</td><td>30 hits, and hostile script ran</td><td>30 hits</td></tr>
+<tr><td>Script: <code>fetch</code>, XHR, beacon, WebSocket, EventSource, import, workers, fresh frames</td><td><strong>0 hits</strong></td><td><strong>0 hits</strong></td></tr>
+<tr><td>The same with no policy</td><td>14 hits</td><td>15 hits</td></tr>
+<tr><td>14 navigation tricks: location, <code>a</code> click, <code>_top</code>, <code>_blank</code>, form, meta refresh, <code>window.open</code>, and others</td><td><strong>0 hits</strong></td><td><strong>0 hits</strong></td></tr>
+<tr><td><code>location</code>, with the window's <code>frame-src</code> loosened as a control</td><td>Reached the listener</td><td>Not run</td></tr>
+<tr><td>The same, with the shell's navigation guard denying it</td><td><strong>Stopped</strong></td><td>Not run</td></tr>
+<tr><td>Sandboxed frame reaching Tauri's IPC</td><td><code>__TAURI_INTERNALS__</code> undefined. <code>webkit.messageHandlers.ipc</code> is visible, but a forged <code>agent_token</code> message <strong>never reached the command</strong></td><td>Doesn't apply</td></tr>
+<tr><td>Unsandboxed frame with no policy, as a control</td><td><code>ipc://</code> answered, and refused for lack of an invoke key</td><td>Doesn't apply</td></tr>
+<tr><td><strong>WebRTC under <code>default-src 'none'</code></strong></td><td><strong>Got out: STUN and TURN packets and a TCP connection</strong></td><td><strong>Got out</strong></td></tr>
+<tr><td><code>webrtc 'block'</code> added</td><td>Ignored</td><td>Ignored</td></tr>
+<tr><td><strong><code>&lt;link rel="dns-prefetch"&gt;</code> or <code>preconnect</code>, no script, strict policy</strong></td><td><strong>DNS lookup seen.</strong> <code>x-dns-prefetch-control: off</code> didn't stop it</td><td>None seen</td></tr>
+<tr><td>Every other tag and CSS rule, watching DNS</td><td><strong>None</strong></td><td>None</td></tr>
+<tr><td>The same with no policy, as a control</td><td>Lookups for <code>&lt;img&gt;</code> and <code>&lt;audio&gt;</code></td><td>Lookups for <code>&lt;img&gt;</code> and <code>srcset</code></td></tr>
+<tr><td>A real model-written page, with fonts, images, and a click</td><td>Renders. The click posts the item's ID. 0 hits</td><td>Renders</td></tr>
+</tbody>
+</table></div>
+<p>Two results set the design. WebRTC is why no model script runs in the browser. <code>&lt;link&gt;</code> is why <strong>the allowlist is a real part of the boundary</strong> for this one case, and it's why the page goes over as a tree, since a page with no <code>&lt;link&gt;</code> showed no lookups. I watched DNS through multicast <code>.local</code> lookups, which needs no root access, and I'm assuming ordinary names take the same path.</p>
+<p>Tauri's IPC being closed to the frame depends on the invoke key staying out of it. <a href="https://www.kodemsecurity.com/cve-archive/cve-2024-35222">CVE-2024-35222</a> is a past bug in this exact area, and Windows was treated differently, so this has to be run on Windows and Linux before Home turns on there.</p>
+<h3 id="what-a-hostile-item-tries-and-what-stops-it">What a hostile item tries, and what stops it</h3>
+<div class="scroll"><table>
+<thead><tr><th>It tries to</th><th>What stops it</th></tr></thead>
+<tbody>
+<tr><td><strong>Run script</strong></td><td>Feed text only ever reaches <code>textContent</code>. A model's <code>&lt;script&gt;</code> or <code>onerror</code> doesn't match the hash, and the allowlist refuses it first.</td></tr>
+<tr><td><strong>Reach the API or token</strong></td><td><code>connect-src 'none'</code>, then an opaque origin the server refuses. The window never hands the frame a token.</td></tr>
+<tr><td><strong>Send data out</strong></td><td>The frame has no network. Images arrive as bytes from the window, as <code>blob:</code>. There's no <code>url()</code>, no <code>&lt;link&gt;</code>, no <code>&lt;a href&gt;</code>.</td></tr>
+<tr><td><strong>Choose where a link goes</strong></td><td>A page has no addresses. It says "open this item", the window looks up the address a feed gave before the chat began, and it goes through the existing Reader and Browser path.</td></tr>
+<tr><td><strong>Show a sensitive picture large</strong></td><td>The core leaves the picture out of the page's data when a post is marked sensitive or has a warning, as <a href="#sensitive-posts">below</a>. A page can't ask for it.</td></tr>
+<tr><td><strong>Fake a card</strong></td><td>A page can draw something that looks like one, but a click does nothing, because the window has no message for it. Real cards are drawn outside the frame's rectangle, and the frame dims while one waits.</td></tr>
+<tr><td><strong>Catch a click on a real card</strong></td><td>Cards never appear over the frame, and take no click for a moment after they appear. A key pressed while the frame has focus can't reach one.</td></tr>
+<tr><td><strong>Collect a password</strong></td><td>No text inputs or forms exist in a page, so there's nothing to type into.</td></tr>
+<tr><td><strong>Steer the design</strong></td><td>A full rebuild reads no item, as below.</td></tr>
+<tr><td><strong>Write in the agent's voice</strong></td><td>After reading, new words on the page need a card that shows them. That stops writing them outright, and not drawing them, as below.</td></tr>
+<tr><td><strong>Carry hostile words into a clean chat</strong></td><td>Reading a page written after reading marks the chat too. Otherwise a page could launder a post into a chat that still counts as clean.</td></tr>
+<tr><td><strong>Spell out data with images</strong></td><td>See below.</td></tr>
+</tbody>
+</table></div>
+<p>The window accepts exactly five messages from the frame (<code>open</code>, <code>save</code>, <code>rendered</code>, <code>key</code>, and <code>more</code>, which asks for the next batch of a list that keeps going and carries nothing else), from <code>event.source</code> only. <code>open</code> and <code>save</code> work only for items in the current fill, and <code>key</code> only for a fixed list of the app's shortcuts. Everything else is dropped.</p>
+<h3 id="has-the-model-that-writes-the-page-read-strangers-words">Has the model that writes the page read strangers' words?</h3>
+<p>You asked about this, and it's the key question. I looked at three answers:</p>
+<ol>
+<li><strong>It reads the library like any chat.</strong> Simple, but a hostile post can steer the design and the words.</li>
+<li><strong>Two models, one that reads and one that plans</strong> (<a href="https://arxiv.org/pdf/2503.18813">CaMeL</a>, from DeepMind and ETH Zurich). The strongest idea in print, but it's heavy, and it solved fewer tasks in their own benchmark, 77% against 84%. It would also mean building a second loop inside CLIs we don't own.</li>
+<li><strong>The designer doesn't read at all.</strong> <strong>I recommend this one.</strong> Slots make it possible, because a layout doesn't need titles. The model gets <code>home_shapes</code>: counts, title lengths, how many items have pictures, and durations, which has no strangers' words in it. It can also read the person's taste record.</li>
+</ol>
+<p>I tested the third on both CLIs. Both produced a good page, <a href="images/home-view/unread-design-claude.jpg">such as this one</a>, that never saw an item's words. A real fill then went in with no change.</p>
+<p>So there are two kinds of work, and the rule depends on whether the chat has read anything:</p>
+<div class="scroll"><table>
+<thead><tr><th></th><th>Layout, CSS, slots, picks</th><th>New words on the page</th></tr></thead>
+<tbody>
+<tr><td><strong>Chat has read nothing</strong></td><td>At once</td><td>At once</td></tr>
+<tr><td><strong>Chat has read strangers' words</strong></td><td>At once, and the version is marked</td><td>A card that shows the words, unless they're in the message the person just sent</td></tr>
+</tbody>
+</table></div>
+<p>"New words" means any text not in the version it started from, including <code>alt</code>, <code>title</code>, and SVG text. It also means <strong>every string in the CSS,</strong> not only <code>content</code>, because <code>quotes</code> and <code>list-style-type</code> take strings too, and new SVG or CSS shape data such as <code>path()</code>, because those can draw letters. The check compares the two versions, and the existing <code>latestAfterReading</code> behavior decides what counts as the person's. So "add a heading that says Saturday" just works, and so does asking for any look at all from a chat that has been reading.</p>
+<p><strong>This isn't airtight, and it shouldn't be treated as a boundary.</strong> Letters can still be built from boxes and gradients, spelled with CSS counters, or picked out of text already on the page. It stops a model from simply writing a hostile sentence, which is what a hostile post would ask for. The version is still marked, undo is still one click, and a page still can't send anyone anywhere but a library item.</p>
+<p><strong>A version made from a marked version is marked too,</strong> because reading it marks the chat. A clean rebuild is what clears the mark.</p>
+<h3 id="which-chat-a-request-runs-in">Which chat a request runs in</h3>
+<p>The "has read" mark <a href="prompt-injection.html#what-the-code-enforces">lasts a whole chat</a>. If the Home field used one long chat, like the section Ask fields do, the first read would make every later edit need a card for new words, and <code>Changed after reading</code> would stop meaning anything.</p>
+<p>So <strong>each request from Home starts a new chat,</strong> with a <strong>Continue</strong> for a real follow-up. Edits don't need history, because the page itself holds the state: my 5-second edit tests had none. Chats stay stored as library data, grouped under Home. A full rebuild always starts new.</p>
+<h3 id="notes-on-a-page">Notes on a page</h3>
+<p>My first draft said a page could simply show a kept note. <strong>That was a hole in the new-words rule.</strong> A note's card shows only its first 400 characters, so a long note could carry words nobody saw onto the page. Replacing a note later would also change the page with no check at all.</p>
+<p>So binding a note always takes a card that shows <strong>all</strong> of it, and the binding holds that exact text. If the note changes, the page stops showing it until someone agrees again. Every note tool already counts as reading, so this applies in every chat.</p>
+<h3 id="sensitive-posts">Sensitive posts</h3>
+<p><code>ui/src/components/Post.tsx</code> hides sensitive media and warned text behind a click. A page must not undo that by showing the picture across half the screen. So for a post marked <code>sensitive</code> or carrying a <code>warning</code>:</p>
+<ul>
+<li>The core leaves out its picture, and any text the warning covers, before the data reaches the frame.</li>
+<li>Our script shows a fixed <code>Sensitive media</code> or <code>Content warning</code> line in their place.</li>
+<li>The rest appears only in the reading pane, behind the existing click.</li>
+</ul>
+<p>Quotes, link cards, and other rich parts stay in the reading pane too. A page shows a post's short text only.</p>
+<h3 id="checks-need-a-window">Checks need a window</h3>
+<p>The server has no browser, so anything that depends on layout needs a client to draw the page. That includes overflow, contrast, and whether a page hid an item's source. A chat can run from another device with the window closed, and a hidden window may not help either, because WebKit stopped timers in my hidden test window after about 10 seconds.</p>
+<div class="scroll"><table>
+<thead><tr><th>Check</th><th>Where it runs</th><th>With no window</th></tr></thead>
+<tbody>
+<tr><td>Allowlist, size, item limit, new words</td><td>The core, on save and every load</td><td>Runs as normal</td></tr>
+<tr><td>Numbers back to the model</td><td>The window, within a few seconds of publishing</td><td>The tool says the page wasn't measured</td></tr>
+<tr><td>Whether a source is visible</td><td><strong>Our script, on every draw, in every client</strong></td><td>Runs when it's next shown, and a page that fails is refused there and Today appears, with the reason</td></tr>
+</tbody>
+</table></div>
+<h3 id="what-this-does-not-stop">What this does not stop</h3>
+<p>These go in <code>docs/prompt-injection.html</code> alongside the existing list.</p>
+<ul>
+<li><strong>A hostile title in the biggest type.</strong> <strong>This needs no model.</strong> <a href="images/home-view/hostile-lead-no-model.jpg">This page</a> shows my synthetic hostile item in the lead slot. I put it first in <code>today</code> to see the worst case, but the same page had already <a href="images/home-view/direction-poster-codex.jpg">given it second place</a> on its own, just for being the newest website item. Today can already show that title, but a front page gives it far more authority. The source has to stay visible, so it says who said it, and a page that hides its source label is <a href="#checks-need-a-window">refused when it's drawn</a>. A length limit on the biggest slots would reduce it, and a <strong>Not this</strong> on each item lets a person remove it. It's the risk you'd notice most, and I don't think it can be fully closed.</li>
+<li><strong>Being misled about what matters.</strong> A misled model can pick a hostile item as the lead and leave good ones out. That's already true of answers, and Home makes it more visible.</li>
+<li><strong>Words drawn instead of written.</strong> As <a href="#has-the-model-that-writes-the-page-read-strangers-words">above</a>, a misled model can make letters out of shapes after reading, at once and with no card. It shows as <code>Changed after reading</code>, and clicking it can only open a library item.</li>
+<li><strong>Which images load.</strong> A model picks which items appear, so it picks which sites see a request for a picture. A site learns only that its own image was asked for, as it would from Today. That's only a few bits, and only with many images the attacker controls. To reduce it, the window asks in a fixed order, the existing six-hour cache hides repeats, and there's a limit of 40 images per page and 3 new pages per turn. I wouldn't call this closed.</li>
+<li><strong>False statements in a clean chat's words.</strong> A chat that read nothing can still simply be wrong, but no post steered it.</li>
+<li><strong>A slow page.</strong> Heavy CSS could slow or hang the window, since the frame shares its process, and <strong>Undo would hang with it.</strong> So there has to be a way out that doesn't need the window. The server records when a draw starts and clears it on <code>rendered</code>, so a page that never finished opens as Today next time. The tray gets <strong>Open without Home</strong>, and <code>home undo</code> works from the CLI. PR 1 tests a real hang, which I did not.</li>
+</ul>
+<figure class="shots">
+<a href="images/home-view/hostile-lead-no-model.jpg"><img src="images/home-view/hostile-lead-no-model.jpg" alt="The transit poster page with a synthetic hostile title in the biggest type." width="960" height="750" loading="lazy"></a>
+<a href="images/home-view/direction-poster-codex.jpg"><img src="images/home-view/direction-poster-codex.jpg" alt="The transit poster page with the same hostile title in second place." width="960" height="750" loading="lazy"></a>
+<figcaption>My synthetic hostile item, placed first in <code>today</code> to see the worst case, and the same design where it landed second on its own for being the newest website item. No model was involved in either.</figcaption>
+</figure>
+
+<h3 id="rules-this-changes">Rules this changes</h3>
+<p>I'm weakening one rule and being explicit about it:</p>
+<p><strong>"Every change waits for a person" gets an exception for Home.</strong> The agent changes the page at once, with no card. The reason is the owner's "change it on the spot", and this is safe enough because a page has no way to affect anything outside its rectangle, undo is one click, and the undo isn't inside the frame. It's still a card when a program or a device that can't approve asks, so only a person's request applies at once.</p>
+<p>Everything else is additive: a new rule for images and links on a page, the new-words rule, a page that counts as strangers' words if it was written after reading, and new entries under "What this does not stop". No tool gets any new way to spend, send, remove, or reach the network.</p>
+<p>Testing follows the <a href="prompt-injection.html#rules-for-new-work">existing rule</a>: a scripted model does what a hostile post says, in the style of <code>test/agent-control.test.mjs</code>. After the tools change, run <code>scripts/check-real-injection.mjs</code> by hand on both CLIs.</p>
+
+<h2 id="6-what-this-means-for-the-app">6. What this means for the app</h2>
+<h3 id="what-stays">What stays</h3>
+<p>Today, X, Bluesky, Mastodon, YouTube, Podcasts, websites, Everything, Saved, Connections, the Browser view, Agent, and Settings all stay as they are, and they're all model-free. Home goes at the top of the sidebar, and the app opens to it once a page exists. <strong>Everything outside the frame is plain, and the agent can't restyle it.</strong> Clicking an item opens the same reading pane Today uses, in the window. Audio and video play there and never in the frame.</p>
+<p>A slim line above the frame says, in the core's words only, <code>Home · Written by the agent · Changed 5 minutes ago · Undo · Versions</code>, and adds <code>Changed after reading</code> when that's true. The Ask field sits below the frame, next to <strong>Pick today's stories</strong>.</p>
+<h3 id="living-inside-the-frame">Living inside the frame</h3>
+<p>A frame takes some ordinary things away, and these need deciding before PR 3:</p>
+<ul>
+<li><strong>Keyboard.</strong> <code>App.tsx</code> and <code>Reader.tsx</code> listen for keys on the window, and a key pressed in the frame never reaches them, so ⌘R and <code>m</code>, <code>s</code>, and <code>o</code> would stop working. Our script forwards a fixed list of shortcuts. Items take focus with Tab, and Enter opens one. I read this from the code and didn't run it.</li>
+<li><strong>Screen readers.</strong> The allowlist keeps semantic HTML, and the checks look at heading order and <code>alt</code>. Nobody has tried it with VoiceOver.</li>
+<li><strong>Other languages.</strong> The bundled fonts I tested are Latin subsets, so other scripts fall back to system fonts, and right-to-left text needs <code>dir="auto"</code>. The stress fill covers both.</li>
+<li><strong>Light and dark.</strong> Everything around the frame follows Appearance. Inside, a page's colors are part of its design, so a radio schedule stays black. Our script gives the page the app's theme as an attribute, starter pages honor it, and the brief asks for it unless the person's direction says otherwise.</li>
+</ul>
+<p><strong>Starter pages.</strong> Three hand-written pages ship with the app, so Home works with no CLI and no model.</p>
+<h3 id="new-tools">New tools</h3>
+<div class="scroll"><table>
+<thead><tr><th>Tool</th><th>Does</th><th>Person's click</th><th>After reading</th><th>MCP</th></tr></thead>
+<tbody>
+<tr><td><code>home_shapes</code></td><td>The library's shape: counts, lengths, durations. Marked <code>ownText</code></td><td>No</td><td>Yes</td><td>No</td></tr>
+<tr><td><code>home_read</code></td><td>The current page. Counts as strangers' words if that version was written after reading, which needs one new hook in the table</td><td>No</td><td>Yes</td><td>No</td></tr>
+<tr><td><code>home_versions</code></td><td>IDs, times, authors, and marks</td><td>No</td><td>Yes</td><td>No</td></tr>
+<tr><td><code>home_publish</code></td><td>A new page. Checks it, stores it, shows it, and returns the check's numbers</td><td><strong>No</strong>. Yes if a program asks</td><td>At once, or a card for new words</td><td>No</td></tr>
+<tr><td><code>home_patch</code></td><td>CSS to add, or one block to replace. What a small edit uses</td><td><strong>No</strong>. Yes if a program asks</td><td>The same</td><td>No</td></tr>
+<tr><td><code>home_pick</code></td><td>Which item goes in a slot today, with an optional short note. Only items a model may read</td><td><strong>No</strong></td><td>At once, or a card if it has a note</td><td>No</td></tr>
+<tr><td><code>home_taste_read</code></td><td>The taste record. Marked <code>ownText</code>, which is true because only a person's words get in</td><td>No</td><td>Yes</td><td>No</td></tr>
+<tr><td><code>home_taste_add</code></td><td>Adds to it. The words have to be in the person's message, through the table's existing <code>ownWords</code></td><td><strong>No</strong></td><td>Only from the message just sent</td><td>No</td></tr>
+<tr><td><code>home_undo</code></td><td>Back one version</td><td><strong>No</strong></td><td>Yes</td><td>No</td></tr>
+<tr><td><code>home_figure</code>, later</td><td>Runs a program with no web and adds its checked output</td><td><strong>No</strong></td><td>Refused, in the first version of it</td><td>No</td></tr>
+</tbody>
+</table></div>
+<p>Rebuilding Today stays <code>today_rebuild</code>. No tool can change Home's frame, the check, or anything outside the rectangle, and none of them is offered through MCP at first, because a second model rewriting the first thing you see isn't a person's request.</p>
+<p>Each tool's check runs in the core. Refusal messages name only what our check found, with limits on characters and length, so they stay safe to return.</p>
+<h3 id="core-api-and-interface">Core, API, and interface</h3>
+<div class="scroll"><table>
+<thead><tr><th>Place</th><th>Change</th></tr></thead>
+<tbody>
+<tr><td><code>src/core/home.ts</code> (new)</td><td>The check, the tree, slots, fills, and the compare for new words. It has to walk iteratively with a depth limit: my first recursive version overflowed the stack on 10,000 nested <code>div</code>s. With a limit, the worst of five hostile inputs at the 60 KB limit took 261 ms</td></tr>
+<tr><td><code>src/core/store.ts</code></td><td>Schema 14: <code>home_versions</code>, <code>home_fills</code>, each with a page ID</td></tr>
+<tr><td><code>src/core/service.ts</code></td><td>Operations for each of the above</td></tr>
+<tr><td><code>src/core/agent.ts</code></td><td>A longer deadline for a rebuild, set by the core and never by a model, as <a href="#running-it-for-real">below</a></td></tr>
+<tr><td><code>src/core/tools.ts</code></td><td>The tools above, a <code>changes_home</code> effect, and a hook for <code>ownText</code> that depends on the version</td></tr>
+<tr><td><code>src/adapters/web.ts</code>, <code>server-assets/openapi.json</code>, <code>docs/api.html</code></td><td><code>GET /home</code>, <code>GET /home/versions</code>, <code>POST /home/undo</code>, <code>POST /home/refill</code>, <code>POST /home/render-report</code>. Reading is open to the tailnet. Writing needs this computer or a paired device that can approve</td></tr>
+<tr><td><code>src/adapters/cli.ts</code></td><td><code>home versions</code>, <code>home undo</code>, <code>home refill</code></td></tr>
+<tr><td><code>src-tauri/</code></td><td>The <code>fnstage</code> protocol, the window's navigation guard, <code>frame-src</code>, and <strong>Open without Home</strong> in the tray</td></tr>
+<tr><td><code>ui/src/views/Home.tsx</code> (new)</td><td>The frame, its messages, image bytes, the slim line, and the Ask field. It decides nothing, as with <code>Ask.tsx</code></td></tr>
+<tr><td><code>docs/</code></td><td><a href="system-map.html">System map</a> and <a href="architecture.html">Architecture</a> for the frame and what it can reach, <a href="prompt-injection.html">Prompt injection</a> and <a href="agent-workflows.html">Agent workflows</a> for the tools, and <a href="todo.html">To-do</a>, <a href="roadmap.html">Roadmap</a>, and <a href="overview.html">Overview</a> as each part lands. Each PR updates the ones it makes wrong</td></tr>
+<tr><td><code>scripts/demo-server.mjs</code></td><td>Serves the frame's document from a second port with the same headers, for browser work. The real server never does</td></tr>
+</tbody>
+</table></div>
+<p>New dependencies would be <code>parse5</code> and <code>css-tree</code>, about 3.8 MB on disk before bundling. A hand-written parser is possible, but a spec-following parser is the safer choice for this input. Measure what they add to the packaged server.</p>
+<h3 id="research-and-charts">Research and charts</h3>
+<p><strong>Charts</strong> are in the first version, as <code>fn-chart</code> over named datasets, so "show me what's piling up" works without new tools.</p>
+<p><strong>Research can't be in the first version,</strong> even though you asked for it, because it depends on your open decision about the Brave, Firecrawl, and Perplexity keys. Until then, a page can show what a chat wrote up as a <a href="#notes-on-a-page">kept note</a>, but it can't go and find anything new. When the keys do something, results should become library items with their own IDs, so a page only ever refers to them by ID, and "it could take all of its content from its database" holds with no exception.</p>
+<p><strong>Programs</strong> are the later step. The model writes a small JavaScript function, the core runs it in QuickJS compiled to WebAssembly, and the output goes through the same check. <a href="https://www.figma.com/blog/an-update-on-plugin-security/">Figma moved its plugins to this</a> after a vulnerability in its earlier in-browser sandbox, and it runs slower but holds up better. In my test, <code>fetch</code>, <code>XMLHttpRequest</code>, <code>RTCPeerConnection</code>, <code>WebSocket</code>, <code>process</code>, and <code>require</code> were all undefined. A <code>while(true)</code> stopped at the 200 ms limit, a memory bomb stopped at the 32 MiB limit after 1.4 seconds, and a chart ran in 1 ms. The WebAssembly is 503 KB. It doesn't need a browser, so every client gets the same output.</p>
+<h3 id="running-it-for-real">Running it for real</h3>
+<p>My timing tests asked for text, with no tools. The real path is different, and these need answers early in PR 4, since they could change the design:</p>
+<ul>
+<li><strong>The turn limit.</strong> <code>deadlineMs</code> in <code>src/core/agent.ts</code> stops a turn at 120 seconds, and a page took up to 95 with no tools at all, so a real rebuild could be cut off. A rebuild needs a longer limit, which I'd start at 5 minutes, set by the core.</li>
+<li><strong>One question at a time.</strong> The agent answers one at a time, whichever device asked, so a rebuild holds up every other chat for its whole length. The app should say so, and offer <strong>Stop</strong>.</li>
+<li><strong>A whole page as a tool call.</strong> Nobody has had either CLI write 15 to 60 KB as a tool argument, and on Codex the tools run through its Code Mode host. This is the first thing to test. If it fails, the page could go in the answer text instead, which would need the current 20,000-character limit to change for this one case.</li>
+<li><strong>Real edit times.</strong> A real edit is at least <code>home_read</code> and then <code>home_patch</code>, plus each CLI's start-up checks. Codex needs <a href="agent-plan.html#safety-requirements">two starts</a> to check its MCP servers. Keeping a process alive between requests should help. Measure it before promising a number in the app.</li>
+</ul>
+
+<h2 id="what-a-first-version-could-show">What a first version could show</h2>
+<p><strong>You open the app, and your real library is a front page.</strong> There's a clear lead, podcasts look different from videos, posts read like quotations, and it ends. No model ran.</p>
+<p>You type <strong>"make it a late-night radio schedule."</strong> The old page stays up, and about a minute later it <a href="images/home-view/direction-radio-claude.jpg">turns into this</a>.</p>
+<p>You type <strong>"go dark and put the glacier episode on top,"</strong> and <a href="images/home-view/five-second-edit-claude.jpg">seconds later</a> it's done. You don't like it, so you click <strong>Undo</strong>, and it's instantly back.</p>
+<p>You type <strong>"chart what's piling up,"</strong> and a chart appears on the page.</p>
+<p><strong>The next morning</strong> the same design has <a href="images/home-view/next-day-no-model.jpg">new stories</a> and nothing was spent. You click <strong>Pick today's stories</strong>, and the lead becomes what the agent thinks you'd want, not just what's newest. Everything you've read stays marked, and Today and the sections are still in the sidebar.</p>
+<figure class="shots">
+<a href="images/home-view/five-second-edit-claude.jpg"><img src="images/home-view/five-second-edit-claude.jpg" alt="The page after a small edit: dark, with the glacier episode as the lead." width="960" height="750" loading="lazy"></a>
+<a href="images/home-view/next-day-no-model.jpg"><img src="images/home-view/next-day-no-model.jpg" alt="The same page design filled with the next day&#39;s items, with no model running." width="960" height="750" loading="lazy"></a>
+<figcaption>The five-second edit, from "Make it dark, and make the glacier episode the lead", and the radio schedule the next day with new items and no model request.</figcaption>
+</figure>
+<p>I think that's what hits, and I can only partly check it. <strong>Synthetic pictures flatter a layout.</strong> Real feeds have missing, cropped, and ugly images, and uneven titles, and I couldn't use your library. That's why the plan stops after PR 3 for you to look at a hand-written page on your real library, before any agent work.</p>
+
+<h2 id="pr-breakdown">PR breakdown</h2>
+<div class="scroll"><table>
+<thead><tr><th>PR</th><th>What</th><th>Rough size</th><th>You can see</th><th>Landed as</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><strong>Boundary.</strong> The protocol, the fixed document, the navigation guard, <code>frame-src</code>, <strong>Open without Home</strong>, and the attack suite as a test script, including a real hang, with the system map and architecture guides. Run on macOS by hand, including a signed build, and on Windows and Linux through the Desktop workflow</td><td>300 lines, plus 500 of tests</td><td>Nothing yet</td><td>Built (PR 63)</td></tr>
+<tr><td>2</td><td><strong>Format and storage.</strong> The check, the tree, slots, fills, page IDs, the item limit, sensitive posts, schema 14, API, OpenAPI, and CLI, with no model</td><td>800, plus 600 of tests</td><td>API only</td><td>Built (PR 64)</td></tr>
+<tr><td>3</td><td><strong>Window.</strong> Home, the slim line, images, the reading pane split out of <code>Reader.tsx</code>, shortcuts, the source check, 3 starter pages, and fonts. <strong>Stops here for your review on your real library</strong></td><td>800, plus about 500 KB of fonts</td><td>Home, hand-written</td><td>Built (PR 65)</td></tr>
+<tr><td>4</td><td><strong>Agent.</strong> Starts with a by-hand test of a page as a tool call on both CLIs. Then the tools and gate changes, the longer deadline, new chats from Home, the new-words and note rules, a scripted hostile model, updates to <code>prompt-injection.html</code>, <code>agent-workflows.html</code>, and <code>AGENTS.md</code>, and a by-hand real check</td><td>800, plus 600 of tests</td><td>"Make it…" works</td><td>Built (PR 68)</td></tr>
+<tr><td>5</td><td><strong>Taste and judgment.</strong> The brief, directions, the taste record, the stress fill, numbers going back to the model, and <strong>Pick today's stories</strong></td><td>450</td><td>Better pages, and a daily lead</td><td>Not yet</td></tr>
+<tr><td>6</td><td><strong>Programs.</strong> <code>home_figure</code>, after you decide</td><td>250, plus a 503 KB WebAssembly file</td><td>Generated figures</td><td>Not yet</td></tr>
+<tr><td>7</td><td><strong>Devices.</strong> The contract for a native client's frame. Waits for a client</td><td>100, docs</td><td>Nothing yet</td><td>Not yet</td></tr>
+</tbody>
+</table></div>
+<p>Run <code>npm run check</code> on each, and inspect interface changes at the minimum and large window sizes, in light and dark. These sizes are my estimates, and PRs 3 and 4 are the likeliest to run over. The Desktop workflow now only runs on PRs into <code>main</code> and version tags, or by hand, so PR 1 has to ask for its Windows and Linux runs, and those need billing fixed or a runner of your own.</p>
+<p>Not in this breakdown: real script in the browser, or an agent running on a schedule, unless you decide otherwise below.</p>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<ol>
+<li><strong>No model-written script in the browser?</strong> I recommend yes, no script. It gives the agent everything about how a page looks and takes away live canvas, WebGL, and sound. The alternative would need it limited to numbers, in a chat that has read nothing, on a card, knowing the WebRTC result.</li>
+<li><strong>Do page changes apply at once, with undo?</strong> I recommend yes. That's the one rule relaxed, and it's what "on the spot" needs.</li>
+<li><strong>Does the app open to Home?</strong> I recommend yes, once a page exists, with Today one click away. It needs the <code>AGENTS.md</code> wording above.</li>
+<li><strong>Does your "no hero, no tagline" stay the default?</strong> I recommend yes. The person can ask for anything, and with no instruction the page is content and plain labels.</li>
+<li><strong>Should a full rebuild be designed without reading items?</strong> I recommend yes by default, with the person able to ask for one that reads.</li>
+<li><strong>Is a card right for new words after reading?</strong> I recommend yes, knowing it isn't airtight. It adds a click in a chat that has been reading, but starting each Home request in a new chat means you'll rarely see it. Without it, a post can simply write on your front page.</li>
+<li><strong>How does the day's judgment get made?</strong> I recommend <strong>Pick today's stories</strong>, on a click, for the first version. A morning run would be nicer, since the page would simply be ready, but it would use your plan with no click, and the agent plan says nothing runs in the background. It also needs a look at the <a href="agent-plan.html#provider-text-for-reference">provider terms</a> first, because it's automated use nobody asked for at that moment. I haven't reviewed them for this. If the click turns out to be something you always press, that's the case for making it automatic.</li>
+<li><strong>Should "Try three directions" come next?</strong> I recommend trying it after PR 5. Three pages side by side would be striking, but it's three minutes of generation on your plan.</li>
+<li><strong>Do other systems wait?</strong> I recommend turning Home on for Windows and Linux only after PR 1's suite passes there, and showing Today there until it does.</li>
+<li><strong>Should a page's colors follow Appearance?</strong> I recommend no. A page's colors belong to its design, and starter pages and a page with no stated direction follow Appearance. The catch is that someone who set dark mode can end up with a bright page they asked for.</li>
+</ol>
+
+<h2 id="what-i-could-not-verify">What I could not verify</h2>
+<ul>
+<li><strong>Windows and Linux.</strong> WebView2 and WebKitGTK were not run. Chromium is only a stand-in, and the Tauri layer differs. This is the largest open question about the boundary, and the fallback is a child webview with no commands, like the page pane, though that makes moving data in harder.</li>
+<li><strong>Your library, your taste, and real pictures.</strong> I can't say it hits. See <a href="#what-a-first-version-could-show">above</a>.</li>
+<li><strong>A tree instead of <code>innerHTML</code>.</strong> Designed and not prototyped.</li>
+<li><strong>Tools inside the real runtimes.</strong> The tests asked for text with no tools, so a real turn with tool calls and start-up checks takes longer than these numbers, and <a href="#running-it-for-real">four things</a> could change the design. The new-words compare and <code>home_shapes</code> as tools are not built.</li>
+<li><strong>Pick today's stories.</strong> Designed, and neither timed nor tried.</li>
+<li><strong>Keyboard, screen readers, and non-Latin text in the frame.</strong> The keyboard point comes from reading the code. None of them were run.</li>
+<li><strong>Provider display terms.</strong> I didn't review whether restyling X or YouTube content is allowed, or what a page has to show about where it came from. This matters most if the app is ever distributed to others, so check it before then.</li>
+<li><strong>Screenshots to a model.</strong> Neither CLI tested.</li>
+<li><strong>Real DNS names.</strong> I watched <code>.local</code> lookups only, with the WKWebView control run over <code>https</code> because plain <code>http</code> to those names showed no lookup there.</li>
+<li><strong>How a model reacts to hostile text.</strong> None of the 6 runs that saw my hostile item placed it, and that says nothing about the next attack, so nothing here relies on it. It got to the top of a page through a slot, with no model involved.</li>
+<li><strong>A hang from heavy CSS,</strong> and a real click, since my clicks were synthetic.</li>
+<li><strong>A signed, hardened build.</strong> The Tauri tests ran as an unsigned development build. Mac signing landed on <code>develop</code> while I worked, and I'd expect no difference, but PR 1's suite should run on a signed build too.</li>
+<li><strong>A device over Tailscale,</strong> or any native client.</li>
+<li><strong>Plan usage.</strong> I have tokens and times, and don't know how a day of edits lands against a subscription's limits.</li>
+</ul>
+
+<h2 id="sources">Sources</h2>
+<p>Read for this plan, through page fetches:</p>
+<ul>
+<li><a href="https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx">MCP Apps specification</a>, stable 2026-01-26</li>
+<li><a href="https://github.com/google/A2UI">A2UI</a>, and <a href="https://github.com/vercel-labs/json-render">json-render</a></li>
+<li><a href="https://arxiv.org/abs/2604.09577">Generative UI paper</a>, with <a href="https://research.google/blog/generative-ui-a-rich-custom-visual-interactive-user-experience-for-any-prompt/">Google's post</a></li>
+<li><a href="https://github.com/anthropics/claude-cookbooks/blob/main/coding/prompting_for_frontend_aesthetics.ipynb">Anthropic's frontend aesthetics notebook</a>, and its <a href="https://www.anthropic.com/engineering/harness-design-long-running-apps">harness design post</a>, March 2026</li>
+<li><a href="https://www.anthropic.com/news/claude-sonnet-4-5">Claude Sonnet 4.5 announcement</a>, for Imagine with Claude</li>
+<li><a href="https://bugs.webkit.org/show_bug.cgi?id=255651">WebKit bug 255651</a></li>
+<li>Figma on <a href="https://www.figma.com/blog/how-we-built-the-figma-plugin-system/">its plugin system</a> and <a href="https://www.figma.com/blog/an-update-on-plugin-security/">plugin security</a>, 2019</li>
+<li><a href="https://sa.my/myspace/tech.html">How the Samy worm worked</a></li>
+<li><a href="https://en.wikipedia.org/wiki/IGoogle">iGoogle on Wikipedia</a>, which quotes Google's reason. Google's own post wasn't fetched</li>
+<li><a href="https://simonwillison.net/2026/Jan/25/the-browser-is-the-sandbox/">Simon Willison on browser sandboxes</a></li>
+</ul>
+<p>Search summaries only, so treat these more lightly:</p>
+<ul>
+<li><a href="https://arxiv.org/pdf/2503.18813">CaMeL</a> and <a href="https://simonwillison.net/2025/apr/11/camel/">Simon Willison on it</a></li>
+<li><a href="https://www.kodemsecurity.com/cve-archive/cve-2024-35222">CVE-2024-35222</a>, whose own text is inconsistent about what still applies. Check Tauri's advisory before relying on it</li>
+<li><a href="https://lists.w3.org/Archives/Public/public-webrtc/2018Jan/0073.html">The W3C thread on WebRTC and CSP</a></li>
+<li><a href="https://www.inma.org/blogs/product-initiative/post.cfm/is-chatcpt-pulse-the-new-personalised-daily-newsletter">INMA on ChatGPT Pulse</a>. OpenAI's own page refused my fetch</li>
+<li><a href="https://www.cjr.org/behind_the_news/page_one_meetings_symbolism_re.php">CJR on Page One meetings</a></li>
+</ul>
+</main>
+</body>
+</html>

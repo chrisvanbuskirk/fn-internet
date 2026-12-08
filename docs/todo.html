@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>To-do · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body>
+<main>
+<h1>To-do</h1>
+<p>fn internet is a content and agent application: your chosen websites, media, and people, together with an agent that works on them with you. This list is sorted by version. Newest ideas go at the top of their section. Move finished items into the guides.</p>
+<p><strong>Sorted into versions on November 28, 2026, and trimmed to a leaner version 1 on December 6, 2026.</strong> The Mac app and core are already rich, while the iPhone client is still basic. Version 1 focuses on a real iPhone and iPad app, everyday reading basics, fixing what's wrong today, trimming the MCP and CLI surface, and a Mac release other people can install. Paid-site collection, search by meaning, iPhone agent chat, Android, Mac-as-client, and Grok Build certification wait for version 2. Desktop features already built (Home, Podcasts, Automations, Browser, Posting) are frozen for 1.0. The <a href="roadmap.html">roadmap</a> says how the pieces fit together.</p>
+
+<h2 id="decisions">Decisions for the owner</h2>
+<p>These hold version 1. The roadmap has <a href="roadmap.html#decisions">what's recommended for each</a>. Paid-site design choices were decided on November 28, 2026, and trimming version 1 to Mac, iPhone, and iPad without iPhone agent chat, Android, paid-site collection, or search by meaning was agreed on December 6, 2026. These three remain open for version 1.</p>
+<ul>
+<li><input disabled="" type="checkbox"> How is the iPhone and iPad app paid for: one price up front, or a subscription?</li>
+<li><input disabled="" type="checkbox"> Decide who pays before anyone else can use fn internet's own X app (<code>BUILT_IN_APPS</code>), or leave X off / bring-your-own-app for other people in version 1.</li>
+<li><input disabled="" type="checkbox"> Create a Developer ID Application certificate. Only the holder of the Apple developer account can, and signing Mac installers for other people waits on it.</li>
+</ul>
+
+<h2 id="version-1">Version 1</h2>
+<p>Four focused areas, in the order to work on them. The iPhone and iPad client and the Mac/core cleanup can run in parallel, because one is Swift and the other is TypeScript and Rust.</p>
+
+<h3 id="other-clients">iPhone and iPad client</h3>
+<p>For the phone apps, the server API is ready: a grace for a lost refresh, <code>invalid_token</code>, <a href="api.html#versions">versions and capabilities</a>, <a href="api.html#keeping-a-copy-in-step">changes since a cursor, for items, sources, episodes, chats, and notes, where a later change wins</a>, <a href="api.html#errors">errors with a stable code and the field that was wrong</a>, <a href="api.html#sending-a-change-again">a key that makes a change sent again answer once</a>, <a href="api.html#which-days-are-kept">reads that keep a day only when someone can be reading it</a>, <a href="api.html#playing-on-a-phone">audio a phone's player can open, and pictures it can keep</a>, and <a href="api.html#pages-that-hold-still">pages that hold still as a list changes</a> are built.</p>
+<p>The first <a href="api.html#iphone-reader">iPhone reader</a> is built, with tailnet discovery, menu-bar sign-in, Today, source sections, Saved, Everything, and Up Next. It <a href="api.html#iphone-reader-text">shows an article's whole text</a> where the library holds it, saying whether it's the whole article, and <a href="api.html#iphone-reader-changes">marks things read and saved</a> when the Mac allowed changes. It fetches each list and each article as it's opened, keeps nothing locally, shows no images, and plays no audio. About shows the installed version, build number, and install source. CI compiles and tests <code>clients/iphone</code> on GitHub Actions' macOS runner whenever iPhone files change. These are in the order to build them for version 1.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Keep a copy of the library on the phone, so the app opens when the Mac is asleep or out of reach. <a href="api.html#keeping-a-copy-in-step">Changes since a cursor</a> are built for this, and the reader doesn't use them yet. The copy includes each article's <a href="api.html#whole-text">text</a>, which the reader asks for again every time today, and a change made offline goes with <a href="api.html#keeping-a-copy-in-step"><code>at</code></a>, which the reader doesn't send yet.</li>
+<li><input disabled="" type="checkbox"> Play podcasts in the iPhone app, with background audio, lock-screen controls, Up Next and your place kept in step with the Mac, and an offline copy of episodes kept from the Mac so the publisher never sees the phone. The reader lists Up Next and plays nothing today. <a href="api.html#playing-on-a-phone">Audio a phone's player can open</a> is built. Also bring each show's playback choices into the change sequence, and decide whether a signed-in phone may ask the Mac to download an episode, which only this computer can do today.</li>
+<li><input disabled="" type="checkbox"> Make the iPhone reader comfortable for daily use: show thumbnails and avatars, filter unread, search the local copy, mark all read, and add an iOS Share Sheet to save any address to fn internet.</li>
+<li><input disabled="" type="checkbox"> iPadOS: the same app, laid out for a wide screen.</li>
+<li><input disabled="" type="checkbox"> App Store / TestFlight distribution under an Apple developer account. How the app is distributed is one of the <a href="#decisions">decisions</a>.</li>
+</ul>
+
+<h3 id="v1-reading">Everyday reading basics</h3>
+<p>Pulled into version 1 because every daily reader hits these right away. All desktop and core pieces are built: mark all read (<code>POST /items/mark-read</code> for a source, section, filtered list, or Today), full-text item search using the library's FTS5 index (<code>item_search</code>), saving any public address to read later (<code>POST /items/save-url</code> from Saved and Browser, ready for the iPhone Share Sheet), fairer Today shares (per-section candidate pools, kind-aware freshness, balanced round-robin section turns, and plain-word reasons), and source folders (<code>folder</code> on sources, collapsible folders in the sidebar, and nested OPML import/export).</p>
+
+<h3 id="fixes">Fixes and surface cleanup</h3>
+<p>Corrects what's wrong today and trims oversized tool and CLI surfaces before shipping 1.0. Matching X's self-serve posting rules, Mastodon server length counting, and the automation posting test (<a href="posting-plan.html#step-1">step 1</a>), trimming MCP from 64 to 18 tools (<a href="mcp.html">MCP server</a>), limiting automatic sponsor-chapter skipping to downloaded-file chapters, and showing load and certificate errors in the Browser view on macOS are built.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Decide the podcast choices made in building it without the owner: skipping analytics prefixes in front of audio (the plan suggested keeping them), automatic sponsor skipping (the plan suggested offering Skip only), Up Next changes and a show’s playback settings applying at once without a card (playback has no Undo), ffprobe reading every download without being turned on, and clip export arriving with quotes. Each is built, so say which to keep.</li>
+<li><input disabled="" type="checkbox"> Freeze new agent tools and non-ops CLI subcommands for version 1, and keep Grok Build experimental/off by default until post-1.0.</li>
+</ul>
+
+<h3 id="ready-for-someone-else">Ready for someone else</h3>
+<p>The app has only run for its owner, on the owner's Macs. These make it something another person can install, trust, and keep current. Version 1 is the Mac, the iPhone, and the iPad. <a href="#windows-and-linux">Windows and Linux</a> are in version 2.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Sign Mac installers with a Developer ID Application certificate and notarize them. <code>npm run desktop:signed</code> signs with a local Apple Development certificate, which is for your own Macs, not installers for other people, and isn't notarized.</li>
+<li><input disabled="" type="checkbox"> A first run for someone who isn't a developer. Today setup means a terminal: installing an agent CLI and signing in to it, keys, and Tailscale for phones. The app should check each step and say what to do next, in plain words.</li>
+<li><input disabled="" type="checkbox"> Automatic updates.</li>
+<li><input disabled="" type="checkbox"> Build signed installers in CI and have the app download them, once there's a release, with the Developer ID, notarization, and automatic updates above. Until then, local signed builds run on your own Mac via <code>npm run desktop:signed</code> (see <a href="desktop.html#signed-builds-for-your-own-macs">the desktop guide</a>).</li>
+<li><input disabled="" type="checkbox"> Run <code>scripts/check-real-codex.mjs</code> on Codex 0.172.0, which was installed on November 25 for the 6.2 models before any real check. It makes real model requests on your plan. The app turns off the 19 features 0.167.1 and 0.172.0 added, several about tools, so check a tool call still works, then review the 19 one by one and turn back on any that should be. See the <a href="agent-plan.html#what-to-test-for-each-cli-version">agent plan</a>.</li>
+<li><input disabled="" type="checkbox"> Finish the real-CLI checks for Claude Code and Codex with dedicated test accounts: planted account-level config, an account with connectors, and usage-limit behavior. Then record each version as <code>checked</code> in <code>CLI_VERSIONS</code>.</li>
+<li><input disabled="" type="checkbox"> Try more attacks on real models, with a test account. <code>scripts/check-real-injection.mjs</code> holds one hostile feed item, which neither Claude Code 2.1.305 nor Codex 0.162.1 acted on. Scripted models prove what the code enforces, not how often a model falls for one.</li>
+<li><input disabled="" type="checkbox"> Try real reads and sends on X, Bluesky, and Mastodon with test accounts. All of it has only run against stand-ins.</li>
+<li><input disabled="" type="checkbox"> Keep the agent's CLIs current. Built: Connections shows each CLI's installed version, the newest release with no 14-day wait for these three, whether this release has reviewed it, and the command to update, from npm's public registry, and the runtimes refuse a version below a floor. The person runs the update themselves, as the owner decided on November 25, 2026. Next is the settings check: whether a CLI's own settings still fit the version installed, with a script that reviews a new version with no model before the owner's real-model check. No version is recorded as <code>checked</code> in <code>CLI_VERSIONS</code> yet. See the <a href="cli-upkeep-plan.html">CLI upkeep plan</a>, which has smaller decisions still open.</li>
+<li><input disabled="" type="checkbox"> Try keyboard use, VoiceOver, and non-Latin text in the frame.</li>
+</ul>
+
+<h2 id="version-2">Version 2</h2>
+<p>Deferred out of version 1 to keep 1.0 lean, plus smaller things by area. None of them holds version 1.</p>
+
+<h3 id="later-clients">Later clients</h3>
+<p>Follow-ons once the iPhone and iPad reader and podcast player are solid.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Ask the agent from the iPhone and iPad app: send a question, read the answer, and see its cards. A signed-in device allowed the agent can already ask on the server.</li>
+<li><input disabled="" type="checkbox"> Android app against the private API, built and published under a Google Play developer account.</li>
+<li><input disabled="" type="checkbox"> Let the Mac app connect to fn internet on another computer as a client.</li>
+<li><input disabled="" type="checkbox"> Pictures in sizes for phones, if full-size provider images prove too heavy. Making smaller ones means decoding hostile pictures, which should run in a process of its own with limits, as feeds do, or use the sizes some providers offer.</li>
+</ul>
+
+<h3 id="sites-you-pay-for">Sites you pay for</h3>
+<p>Read the sites you subscribe to, such as the Times. Each paid site becomes a source you sign in to once, and the app collects whole articles from the sections you choose on your refresh hours. The agent reads what's stored. Decided on November 25, 2026, with each site's terms the person's to follow and the app telling them so. See the <a href="subscription-reading-plan.html">subscription reading plan</a>. Its first phase is built: the library keeps <a href="connectors.html#whole-text">whole articles</a> from feeds that carry them, and <a href="subscription-reading-plan.html#the-collection-log">the collection log</a> lets the agent say why a source added nothing. Phase 2a is built too: <a href="connectors.html#sites">a site can be added, signed in to, and collected when you ask</a>, from the command line or the API on this computer, in the app's own Chrome profile. Its guard has run in real Chrome against a synthetic site, and no real site has been read. Decided on November 28, 2026: the app's own Chrome profile collects them, no model takes part in collection, and <a href="subscription-reading-plan.html#learning-a-site">the agent learns a site once</a>, when the person asks, for a site the general recipe misses. Deferred to version 2 on December 6, 2026 so version 1 stays focused on the phone client, everyday reading basics, and shipping.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Keep chats about paid articles from MCP clients before turning on a site's switch for the agent in phase 2b. <code>chat_read</code> returns any chat, and once a model can read one of the <a href="prompt-injection.html#whole-text">kinds of source kept from programs</a>, a chat that quoted it would carry its words out. <code>site</code> is installed now, and nothing it collects reaches a model, so no chat quotes one yet.</li>
+<li><input disabled="" type="checkbox"> Phase 2b: a Sites group in Connections, with sign-in, sections, refresh hours, the terms notice, a switch for sharing each site with the agent, and the agent asking for a site's refresh. Until then a site's sections don't show in the sidebar, though what they collect is in Everything and Today.</li>
+<li><input disabled="" type="checkbox"> Removing a site, which has to sign it out of the app's Chrome profile as well as take its sections away. Phase 2a can remove a section like any source, and not a site.</li>
+<li><input disabled="" type="checkbox"> <a href="subscription-reading-plan.html#learning-a-site">Phase 2c</a>: learning a site. On a click on this computer, a session that holds nothing marks which of a section page's links are articles, code works out the pattern, and the person accepts what it found before anything is kept.</li>
+<li><input disabled="" type="checkbox"> Run the real test on the owner's own Times account after phase 2a, with the owner's agreement, because a failure counts against the account.</li>
+<li><input disabled="" type="checkbox"> A long opening can't be told from the article. The owner chose on November 28, 2026 to keep <a href="connectors.html#sites-teasers">the rough rule for teasers</a>, over reading the paid part of a page from the site's own markup, which is something a site sends. So a site read signed out keeps a long opening as what the site gave, its link is then known, and the article isn't read later. Find out on a real account how often that happens before changing the rule.</li>
+<li><input disabled="" type="checkbox"> Run <code>node scripts/check-site-browser.mjs --run</code> on Windows and Linux. It ran on macOS on November 28, 2026 and passed. It opens Chrome windows, so it's a person's to run. It doesn't yet cover frames inside a page, whether a permission prompt showed, or whether the window stayed out of the way.</li>
+<li><input disabled="" type="checkbox"> Let the agent open and search sites you're signed in to on demand, with <code>site_read</code> and <code>site_search</code>. It's phase 3 of the <a href="subscription-reading-plan.html">subscription reading plan</a>, after sites are collected as sources, and uses the tools in the <a href="subscription-signin-plan.html">sign-in plan</a>. Nothing is built.</li>
+</ul>
+
+<h3 id="search-by-meaning">Search by meaning</h3>
+<p>Deferred to version 2 on December 6, 2026. Full-text search covers version 1.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Search by meaning, as <a href="semantic-search-plan.html">the plan</a> describes. Vectors live in the library's own SQLite file, not a separate vector database, and a small model on this computer makes them, so nothing leaves the Mac. First <code>library_research</code> finds items and transcript moments by meaning as well as words. Then a search field for you, the same story from several sources taking one place in Today, related items, and topic picks for the starter library. Never ranking Today by taste. Decide first which model, and whether the app offers it as a download.</li>
+</ul>
+
+<h3 id="reading">Reading</h3>
+<ul>
+<li><input disabled="" type="checkbox"> Read an article aloud with your own ElevenLabs, OpenAI, or xAI key, in the podcast player. It reads the article's whole text, which the library keeps when its feed carries it. The words go to the company you chose, so it starts only from a click on that article, which says what it costs: from xAI's $0.015 to ElevenLabs's $0.08 for each 1,000 characters, a 1,500-word article is about $0.15 to $0.70. OpenAI retires its speech models on January 6, 2027, so OpenAI would mean its realtime model, <code>gpt-realtime-2.1-mini</code>. Decide where the audio is kept and for how long, and whether the agent may propose one. The keys can be saved in <a href="account-setup.html#providers-with-an-api-key">Providers</a> already.</li>
+<li><input disabled="" type="checkbox"> Tell the agent which items have whole text when it lists them. <code>item_read</code> returns it, but a list doesn't say which items have more than a summary, so the agent finds out by reading one.</li>
+<li><input disabled="" type="checkbox"> Notifications for a favorite person posting or an automation that finished or waits on a card. Phone push delivery remains open.</li>
+<li><input disabled="" type="checkbox"> Decide whether sign-ins in the Browser view should last across launches. Today they end when the page closes, which is why nothing about them can leak, and why a paid site asks again each time.</li>
+<li><input disabled="" type="checkbox"> Add tabs to the Browser view, if one page turns out not to be enough.</li>
+<li><input disabled="" type="checkbox"> After sites are collected, the rest of the <a href="subscription-reading-plan.html#phase-4">subscription reading plan</a>: save this page for a site that isn't on your list, private feeds whose address is their secret, and newsletters from a mailbox you name.</li>
+</ul>
+
+<h3 id="social">Posting and social</h3>
+<p>Conversations on Bluesky and Mastodon, with two-hour watches, People across networks, and Mastodon mentions are built. What each leaves for later is in <a href="social-gaps.html">Social gaps</a>.</p>
+<p>Posting to your own accounts works only through the agent's cards, as plain text. Frozen for version 1 after the X channel fix under <a href="#fixes">Fixes</a>. The <a href="posting-plan.html">posting plan</a> ranks what to build next, researched on November 26, 2026.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Mark links, mentions, and hashtags on Bluesky posts, with the post's language, so links can be clicked and mentions notify people. See <a href="posting-plan.html#step-2">step 2</a>.</li>
+<li><input disabled="" type="checkbox"> Add content warnings, visibility, and language to Mastodon posts. See <a href="posting-plan.html#step-3">step 3</a>.</li>
+<li><input disabled="" type="checkbox"> <strong>Needs the owner's rule decision:</strong> a composer in the app, outside the agent, that posts through the same daily limit and checks. It's a new way to write to a provider. See <a href="posting-plan.html#step-4">step 4</a>.</li>
+<li><input disabled="" type="checkbox"> Post images with alt text, from a file the person picks, on Bluesky and Mastodon first. See <a href="posting-plan.html#step-5">step 5</a>.</li>
+<li><input disabled="" type="checkbox"> Post threads on Bluesky and Mastodon, split where the person says. See <a href="posting-plan.html#step-6">step 6</a>.</li>
+<li><input disabled="" type="checkbox"> Schedule and edit Mastodon posts, both done by the server. See <a href="posting-plan.html#step-7">step 7</a>.</li>
+<li><input disabled="" type="checkbox"> <strong>Needs the owner's rule decision:</strong> scheduled posts on Bluesky and X, which the app would have to send itself with nobody clicking at that moment. See <a href="posting-plan.html#hard-scheduling">scheduled posts</a>.</li>
+<li><input disabled="" type="checkbox"> Decide how the agent gets images and video to post, since it can't reach your files. The <a href="posting-plan.html#hard-images">posting plan</a> recommends a file the person picks, and scheduling is under <a href="#social">Social</a>.</li>
+<li><input disabled="" type="checkbox"> Decide whether the agent may write what it sends, in a chat that has read nothing. Today it can only send the person's exact words.</li>
+<li><input disabled="" type="checkbox"> Show polls and custom emoji images on social posts, and play video and audio in place.</li>
+<li><input disabled="" type="checkbox"> Add someone on Mastodon without following them first, as Bluesky can.</li>
+<li><input disabled="" type="checkbox"> Page through Mastodon's likes, bookmarks, following, followers, and lists for the agent. The transport can now hear the header, and only collecting uses it.</li>
+<li><input disabled="" type="checkbox"> Show Mastodon's follow suggestions from your own server (<code>/api/v2/suggestions</code>, with the token you saved) and its public profile directory. Following them from one card adds them as sources, the only way a Mastodon person becomes one.</li>
+<li><input disabled="" type="checkbox"> Collecting reposts, replies, and quoted posts on X, each of which X may charge per post returned.</li>
+<li><input disabled="" type="checkbox"> Add Instagram as a channel, if its API allows it. See <a href="channels.html#adding-a-channel">Your accounts</a>.</li>
+<li><input disabled="" type="checkbox"> Decide whether People labels Threads people, and whether to offer posting on Threads through its web intent. See the Threads plan's <a href="threads-plan.html#decisions-for-the-owner">decisions</a>.</li>
+</ul>
+
+<h3 id="on-board-agent">On-board agent</h3>
+<p>The agent works on this fn internet app through the person's own Claude Code, Codex, or Grok Build. Version 1 certifies Claude Code and Codex and keeps Grok Build experimental. Its <a href="agent-workflows.html#the-on-board-agents-role">role</a> covers the library, discovery, app settings, and code for a specific app feature such as Home. What's left is below.</p>
+<p><strong>Decided: follow T3 Code's route.</strong> People sign in with each vendor's own CLI, such as <code>claude auth login</code> or <code>codex login</code>, and fn internet runs the copy they already installed. The app never handles their provider login. See the <a href="agent-plan.html">agent plan</a> for the safety requirements, build order, and open decisions.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Run <code>scripts/check-real-grok.mjs</code> on a Grok plan before relying on Grok Build, then record the version as <code>checked</code> in <code>CLI_VERSIONS</code>. The runtime has only run against a stub, and a real 1.0.93 session has only been opened with no question, so a real tool call, the hook, the private homes after a turn, and <code>use_tool</code>'s file form are all unproven. See the <a href="agent-plan.html#grok-build">agent plan</a>.</li>
+<li><input disabled="" type="checkbox"> Add OpenRouter as a provider, so people can use third-party models with their own key. The agent only runs through Claude Code, Codex, and Grok Build today, so this needs a new runtime held to the same tool limits, and a limit on what it can spend.</li>
+<li><input disabled="" type="checkbox"> Decide on computer control. See the <a href="computer-control-plan.html">plan</a>, which recommends agent-desktop with conditions and needs a Developer ID first.</li>
+<li><input disabled="" type="checkbox"> Offer automatic library backups with a retention limit, if wanted. A deleted chat would stay in those copies until they age out, so it needs a clear setting. They are on demand today.</li>
+<li><input disabled="" type="checkbox"> Decide whether YouTube text may reach a model, after reading its terms. <code>agent sharing</code> can turn it on, and it stays off by default.</li>
+<li><input disabled="" type="checkbox"> Give Grok Build a web search session, if a later version lets its search be held to one search for the person's words, as Claude Code's and Codex's are. Today a chat on Grok searches only with a named key.</li>
+<li><input disabled="" type="checkbox"> Leave Grok's 19 bundled skills out of the agent's context, if a later version's agent profile can. No skill tool is offered, so they can't run, but they take about 2,600 tokens of each question.</li>
+<li><input disabled="" type="checkbox"> Watch Codex's Code Mode. Our tools need its host, which gives the model a code tool that can't be switched off. Prefer a way to offer tools without it if Codex adds one. See the <a href="agent-plan.html#providers">agent plan</a>.</li>
+<li><input disabled="" type="checkbox"> Keep what the agent's searches found between <code>chat send</code> runs in the CLI. Each run is a new process, so a later message can't subscribe to a show an earlier one found, as it can in the app.</li>
+</ul>
+
+<h3 id="podcasts">Podcasts</h3>
+<p>Download schedules, audio cleanup, publisher and local transcripts, chapters, the agent's podcast tools, the agent reading a whole transcript in a few calls, downloading a show's new episodes after the refresh that finds them, Podcasts defaults, and one storage ceiling for the whole library are built. Downloads and transcripts run in separate lanes and give your requests priority. The persistent player shows chapters and follows the transcript. Search transcripts across episodes in Podcasts, newest first, with pages that hold still as transcripts arrive, or open a timestamp cited in an agent answer. Up Next keeps the same listening order across devices. Settings offers verified Whisper downloads. A show can transcribe every download on this computer or queue its older downloads. The player identifies times from a different download. On Apple silicon (M4 Max), <code>ggml-large-v3-turbo-q5_0.bin</code> transcribed an hour of synthetic speech in ~80 seconds. See <a href="connectors.html#podcast-downloads">podcast downloads</a>. Playback preferences for each show, embedded chapters, possible ad breaks and <a href="podcast-plan.html#markers">reviewed ad markers</a>, quotes and clips, related shows, release alerts, the <a href="agent-workflows.html#daily-podcast-digest">daily digest</a>, sponsor skipping you can turn off, and Control Center are built too. Desktop podcasts are frozen for version 1 after the fixes under <a href="#fixes">Fixes</a>; version 1 podcast work goes into the iPhone player. These are in the order <a href="podcast-plan.html">the podcast plan</a> ranks them.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Hear an episode in another language, with your own ElevenLabs, OpenAI, or xAI key. There are two ways. Translate its timed transcript and speak it in a stock voice, about $0.80 for an hour with xAI and $2 to $4.50 with ElevenLabs. Or have ElevenLabs dub the audio, which keeps the hosts' voices and costs $0.33 to $2.20 a minute for each language, about $20 to $132 an hour. Either sends the publisher's words or audio to that company, so check what publishers allow, keep what it makes on this computer like a download, and never share it. Decide which way, who starts it, and whether translated audio follows chapters, ad markers, and Up Next.</li>
+<li><input disabled="" type="checkbox"> Let a Transcribe click on an episode already waiting in a batch take the person’s request and its card. Today it keeps the batch’s local-only job.</li>
+<li><input disabled="" type="checkbox"> Check physical media keys on the Mac.</li>
+</ul>
+
+<h3 id="home-view">Home view</h3>
+<p>A page the agent writes for you from your own library, shown in a locked frame. The plan is the <a href="home-view-plan.html">Home view plan</a>, and <a href="desktop.html#homes-frame">the frame, the format, ten themes</a>, and the agent writing pages are built. Frozen for version 1 after the keyboard, VoiceOver, and non-Latin pass under <a href="#ready-for-someone-else">Ready for someone else</a>.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Taste and judgment: a stated direction for each rebuild, a taste record in the person's words, numbers back to the model from the window, and <strong>Pick today's stories</strong>.</li>
+<li><input disabled="" type="checkbox"> Add charts and numbers from named datasets, and kept notes on a page, each with its own rule. A page can't use them yet.</li>
+<li><input disabled="" type="checkbox"> See the shell end a frozen page's content process in a real window. It replaced the window in a run by hand, and ending the process was added after that.</li>
+</ul>
+
+<h3 id="starter-library">Starter library</h3>
+<p>Ask the agent to fill an empty library. You say what you like, and it offers websites, podcasts, channels, and people on the networks you've connected, each with an add button. Bluesky starter packs, searched and opened on the Bluesky page or by the agent, are built, and so is following many people on Bluesky or Mastodon from one card (<code>channel_follow_many</code>). <strong>Fill my library</strong> is built too: when Today and Home are empty, it puts the start of a request in the chat box for you to finish, so the words any search sends are yours. Most of the parts exist: Apple's top shows in a genre you name (<code>podcast_top</code>), <code>suggest_sources</code> buttons, with <strong>Add all</strong> under them, podcast and YouTube search, web search, and the directory. Following someone at a provider exists too, as <code>channel_act</code>, one person per card, each named in your own words. X stays out: X removed following from self-serve plans, and people on X come from importing your follows. Researched on November 14, 2026.</p>
+<p><strong>Decided and built on November 14, 2026:</strong> an <strong>Add all</strong> button, the agent reading Apple's top shows for a genre you picked, Bluesky's starter packs joining the fixed public reads, and following many people on Bluesky or Mastodon from one card. Each changed a rule, so <code>AGENTS.md</code> and <a href="prompt-injection.html">Prompt injection</a> say so.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Pick topics as well as typing them. A click writes the topic into your message as plain words, from the directory's sections and Apple's podcast genres.</li>
+<li><input disabled="" type="checkbox"> Keep what you said you like as a note in your own words, so a later chat can suggest more without asking again. Today the agent offers a card with its own summary.</li>
+<li><input disabled="" type="checkbox"> Try Fill my library with Claude Code. It was tried with Codex on November 14, 2026, on an empty test library, where it read a chart, searched, opened a starter pack, and offered eight buttons that Add all added. Claude Code on the Mac Studio isn't signed in outside a Claude session, so it couldn't run.</li>
+</ul>
+
+<h3 id="adding-content">Adding content</h3>
+<p><a href="desktop.html#feed-subscriptions">Importing and exporting website and podcast subscriptions with OPML</a> is built.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Grow the directory and keep it healthy. Entries were checked by hand against the live feeds on November 2, 2026 and can go stale; add a repeatable check that runs outside the test suite.</li>
+<li><input disabled="" type="checkbox"> List the built-in directory over MCP, so an agent there can browse it. The CLI can search, add, and read charts from the online directories, and MCP can't search them, because there a model would choose the words.</li>
+<li><input disabled="" type="checkbox"> Chrome-history source suggestions, from an explicitly chosen history copy.</li>
+</ul>
+
+<h3 id="windows-and-linux">Windows and Linux</h3>
+<p>The largest thing in version 2. CI runs the server tests, the packaged server, and the shell tests on both, and the app's window has never run on either.</p>
+<ul>
+<li><input disabled="" type="checkbox"> Run the app window on Windows and Linux. Only macOS has been run so far. CI runs the server tests, the packaged server, and the shell tests on both.</li>
+<li><input disabled="" type="checkbox"> Run <code>scripts/check-home-frame.mjs</code> on Windows and Linux, then open the frame and the window's guard there. They've only run on macOS.</li>
+<li><input disabled="" type="checkbox"> Run the agent in the app window on Windows and Linux. It has only been run on macOS.</li>
+<li><input disabled="" type="checkbox"> Start Claude Code and Codex from npm <code>.cmd</code> launchers on Windows. Today the app reports it can't, and native installs work.</li>
+<li><input disabled="" type="checkbox"> Run the Browser view on Windows and Linux. It has only been run on macOS, and it uses Tauri's <code>unstable</code> multi-webview support.</li>
+<li><input disabled="" type="checkbox"> Check hidden-window podcast playback on Windows and Linux.</li>
+<li><input disabled="" type="checkbox"> Sign Windows installers.</li>
+</ul>
+
+<h3 id="server">Server</h3>
+<ul>
+<li><input disabled="" type="checkbox"> Keep list pages fast as the library grows. Every page of items counts every match and sorts by a value no index covers, and Today reads every address ever read. Fine at 18,000 items, slow at hundreds of thousands. (Item search moving from <code>LIKE</code> to the full-text index is in <a href="#v1-reading">version 1</a>.)</li>
+<li><input disabled="" type="checkbox"> Run the daily clean up, <code>VACUUM</code>, and a backup's integrity check away from the server's event loop, which they hold while they run.</li>
+<li><input disabled="" type="checkbox"> Move the rules that live in <code>src/adapters/web.ts</code> into the core: the checks for this computer that repeat the tool table, and the one refresh at a time, which the agent, the CLI, and automations get around today.</li>
+<li><input disabled="" type="checkbox"> Split <code>src/core/service.ts</code> by area (Home, how long things stay, schedules, refresh, accounts) behind the same service, and give <code>src/adapters/web.ts</code> a route table the contract could be made from.</li>
+</ul>
+
+<h3 id="development">Development</h3>
+<ul>
+<li><input disabled="" type="checkbox"> Do routine development in Claude Code's cloud sessions, from the latest <code>develop</code>: the core, the API, tests, the guides, and the interface against the demo library in a browser. It keeps development away from the Mac Studio, which holds the real library and its keys, and sessions run in parallel without it. A cloud environment for the repository needs Node 24 and <code>npm ci</code>, and the Linux webview libraries for the shell tests. These stay on a Mac: signed builds and the keychain checks (<code>scripts/check-mac-signing.mjs</code>, <code>scripts/check-keystore.mjs</code>), Home's frame check in macOS's webview and the real app window, runs with the real Claude Code or Codex, and the real library, its credentials, and collecting feeds.</li>
+</ul>
+</main>
+</body>
+</html>

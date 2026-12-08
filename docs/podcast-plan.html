@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Podcast plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Podcast plan</h1>
+<p><strong>Status: partly built.</strong> Written on November 14, 2026, from the code on <code>develop</code> at <code>94a1159</code>, to answer the owner's question: download episodes when they become available, make transcripts, and what else can we do with them? No feed, model, or provider was asked anything to write it. The costs come from the code and from typical file sizes. <a href="#where-it-stands">Where it stands</a> says what was built after it, and where that differs from the plan.</p>
+<p>The desktop player keeps playing across views. Up Next holds the listening order in the library and the expanded player follows a timed transcript. The player reports which local timestamps match the current download. A show can transcribe every download here and queue older downloads missing text.</p>
+
+<h2 id="where-it-stands">Where it stands</h2>
+<div class="scroll"><table>
+<thead><tr><th>Piece</th><th>State</th><th>Where it differs from the plan</th></tr></thead>
+<tbody><tr><td>Download new episodes after a refresh (1)</td><td>Built in PR 152</td><td>A switch, <strong>Download new episodes when a refresh finds them</strong> (<code>newEpisodes</code>), beside a show's download hours, rather than a third download choice. The first successful refresh queues the newest playable episode. Later refreshes look for newly published episodes, with two days allowed for late feeds. A refresh through MCP or <code>sync</code> only queues them</td></tr>
+<tr><td>Podcasts defaults and one ceiling (1)</td><td>Built in PR 153</td><td>The defaults also hold download hours and the number of episodes. The tool is <code>podcast_library</code>, and the routes are <code>GET</code> and <code>PUT /podcasts/library</code>, not <code>podcast_defaults</code>. The ceiling is 20 GiB unless changed</td></tr>
+<tr><td>Two lanes, clicks first, the deadline, and priority (2)</td><td>Built in PR 155</td><td>The deadline is the episode's length, from one hour to six. FFmpeg and whisper-cli run at <code>nice</code> 10. A transcript waits for its own episode's download</td></tr>
+<tr><td>Reading a transcript in blocks (4)</td><td>Built in PR 150</td><td>Blocks of up to 2 KB, and about 10 KB a call, so an hour reads in about seven calls. There's no 20-passage cap</td></tr>
+<tr><td>Playback addresses for a phone's player (10)</td><td>Built in PR 148</td><td><code>GET /podcasts/episodes/{id}/play</code> gives a link to one downloaded file that works for 12 hours, not minutes, and ends when its device can no longer read the library. An episode with nothing downloaded answers 404, not 416</td></tr>
+<tr><td>A transcript made here over the publisher's (2)</td><td>Built</td><td>New libraries default to preferring local transcripts once set up; configurable per show or in Podcasts defaults</td></tr>
+<tr><td>The file a transcript came from, and the speed check (2)</td><td>Built</td><td>Records <code>audioRevision</code> so timestamps match the exact download; Large v3 Turbo Q5 transcribed 60 minutes of generated speech in ~80 seconds on Apple silicon</td></tr>
+<tr><td>A button to transcribe older episodes (2)</td><td>Built</td><td>Runs on a click in show settings, below individual requests, within the shared queue limit</td></tr>
+<tr><td>Persistent player and Up Next (3)</td><td>Built</td><td>The window shares one player across views. The iPhone reader can open the same queue. See <a href="desktop.html#podcast-player">Podcast player</a>.</td></tr>
+<tr><td>Playback preferences (5)</td><td>Built</td><td>The desktop player remembers speed per show, skips intros and outros, shortens silences in downloaded audio, and boosts voices. The library supplies defaults for every choice.</td></tr>
+<tr><td>Embedded chapters and ad breaks (6, 8)</td><td>Built</td><td>Existing and new downloads are checked locally. The player offers Skip on named sponsor chapters and on suspected ads found in the matching local transcript.</td></tr>
+<tr><td>Discovery and alerts (7, 12)</td><td>Built for desktop</td><td>Publisher recommendations have an add button. Shared hosts link followed shows. Selected shows share one desktop alert for each refresh that finds releases.</td></tr>
+<tr><td>Clips and quotes (11)</td><td>Built</td><td>Copy adjacent passages with attribution, save a note linked to the episode, or choose a time range from a download and export it through the desktop Save dialog.</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="what-exists-today">What exists today</h2>
+<div class="scroll"><table>
+<thead><tr><th>Area</th><th>What's built</th><th>Where</th></tr></thead>
+<tbody><tr><td>Following shows</td><td>The <code>podcast</code> connector reads public HTTPS feeds up to 32 MiB, and a new show keeps only its 5 newest episodes. Search by name asks Apple. The agent searches and subscribes when you ask it to</td><td><code>src/connectors/podcast.ts</code>, <a href="podcast-search-plan.html">Podcast search plan</a></td></tr>
+<tr><td>What a feed gives</td><td>The audio address, its type, size, and duration, up to 16,000 characters of notes, a chapters address, and up to five transcript addresses</td><td><code>src/core/podcast-types.ts</code>, <code>src/connectors/feed-worker.ts</code></td></tr>
+<tr><td>Downloads</td><td>Only when you ask, by default. A show can download its 1 to 20 newest episodes at hours you choose, which is a schedule apart from feed refresh, and each new episode after the refresh that finds it, only where the app's schedule runs. Podcasts defaults cover every show nobody set up on its own page. Each file is at most 512 MiB, each show 10 GiB unless you change it, and all podcast audio 20 GiB, which holds only automatic downloads. 1 GiB of the disk is always left free</td><td><code>src/core/podcasts.ts</code></td></tr>
+<tr><td>Keeping audio</td><td>Optional rules for age and finished episodes, and a ceiling per show. Saved episodes, Today, and Keep offline are protected. A preview names the exact files before anything goes, and removing audio keeps the episode, its transcript, and where you stopped</td><td><a href="connectors.html#podcast-downloads">Podcast downloads</a></td></tr>
+<tr><td>Transcripts</td><td>Publisher formats include VTT, SRT, JSON, plain text, and HTML. Publisher-first and local-only choices are available. For local transcription, select a model in Settings → Tools or download a verified copy there. A show can get transcripts after each download. The deadline is the episode's length, from one hour to six, and FFmpeg and whisper-cli run at a lower priority. Removing a transcript makes a backup first and stops it coming back</td><td><code>src/core/podcast-transcripts.ts</code></td></tr>
+<tr><td>Chapters and ad breaks</td><td>Publisher JSON chapters take priority over chapters in the downloaded audio. The player offers Skip on sponsor chapters and possible ads in the matching local transcript.</td><td><code>src/core/podcast-chapters.ts</code></td></tr>
+<tr><td>Jobs</td><td>Stored, leased across the app and the CLI, and cancellable, with at most 100 waiting. Downloads and transcripts each have a lane, one job at a time in each for the whole library, with what a person asked for first</td><td><code>src/core/podcast-store.ts</code></td></tr>
+<tr><td>The player</td><td>Downloaded episodes play across views with seek, speed, resume, skips and Up Next. A timed transcript follows the audio. The episode pane also offers chapters and transcript search.</td><td><code>ui/src/lib/podcast-playback.tsx</code></td></tr>
+<tr><td>Where you stopped</td><td>Stored with when it happened, so a later position wins, and part of the change sequence a phone reads</td><td><a href="api.html#keeping-a-copy-in-step">Keeping a copy in step</a></td></tr>
+<tr><td>Searching</td><td><strong>Search transcripts</strong> in Podcasts searches stored transcripts across shows. The agent uses the same index through <code>library_research</code> and can cite the matching caption. Ask about an item works on an episode, and the agent reads its transcript with <code>podcast_transcript</code>, an hour in about seven calls</td><td><code>src/core/research.ts</code></td></tr>
+<tr><td>The agent</td><td>Reads <code>podcast_status</code>, <code>podcast_episode</code>, <code>podcast_transcript</code>, <code>podcast_queue</code>, <code>podcast_markers</code>, <code>podcast_preview</code>, <code>podcast_removal_preview</code>, <code>podcast_related</code>, <code>podcast_search</code>, and <code>podcast_top</code>. Changes via cards or explicit requests: <code>podcast_configure</code>, <code>podcast_library</code>, <code>podcast_playback</code>, <code>podcast_queue_change</code>, <code>podcast_download</code>, <code>podcast_transcribe</code>, <code>podcast_transcribe_downloads</code>, <code>podcast_subscribe</code>, <code>podcast_add_related</code>, <code>podcast_mark</code>, <code>podcast_unmark</code>, <code>podcast_cancel</code>, <code>podcast_pin</code>, <code>podcast_progress</code>, and the three removals. Only <code>podcast_episode</code> and <code>podcast_transcript</code> are exposed over MCP</td><td><code>src/core/tools.ts</code>, <a href="agent-workflows.html#podcast-controls">Podcast controls</a></td></tr>
+<tr><td>Other devices</td><td>Read state, play downloaded audio, from a link a system player can open, and save where they stopped. Downloads, transcription, settings, and removal stay on this computer</td><td><a href="api.html#podcast-library">API: podcasts</a></td></tr>
+</tbody>
+</table></div>
+
+<h3 id="whats-missing">What's missing</h3>
+<ul>
+<li>Phone push delivery and notifications for people and automations are still planned.</li>
+<li><strong>Phones</strong> can play a downloaded episode and save where they stopped, but can't ask the Mac to download one. That's <a href="#decisions-for-the-owner">a decision below</a>.</li>
+</ul>
+<blockquote class="finding"><p>A publisher can insert different ads into each download. Each transcript records the exact download revision (<code>audioRevision</code>) it came from so the player can report whether timestamps match the current audio file.</p></blockquote>
+
+<h3 id="why-transcripts-made-here">Why transcripts made here are worth it</h3>
+<p>Many shows insert ads when the file is fetched, so two downloads of one episode can differ by minutes. A publisher's transcript is timed against the publisher's own copy, and can be off for the file you have. A transcript made from your download is timed against exactly that file, which is what a timestamp, a chapter, a skipped sponsor, or a citation needs. It's the same quality for every show, it costs no money, and the audio never leaves this computer.</p>
+<p>A transcript made from a download you later removed and fetched again has the same problem, which is why the first PR records which file a transcript was made from.</p>
+
+<h2 id="ranked-ideas">Ranked ideas</h2>
+<p>Ranked by what the owner asked for first, then by daily use, then by cost and risk. Each is described below, with how it fits the core's rules.</p>
+<div class="scroll"><table>
+<thead><tr><th>#</th><th>Idea</th><th>What it costs</th><th>Injection and privacy</th><th>The agent</th></tr></thead>
+<tbody><tr><td>1</td><td><a href="#new-episodes">Download new episodes as they appear</a></td><td>Disk and bandwidth: about 30–60 MB an hour of audio. No money</td><td>No model involved. The audio host sees this computer’s request. The app skips known analytics prefixes</td><td><code>podcast_configure</code>, and <code>podcast_library</code>, on cards</td></tr>
+<tr><td>2</td><td><a href="#transcripts-here">A transcript for every download, made here</a></td><td>~80 seconds per synthetic hour on Apple silicon (M4 Max) with Large v3 Turbo Q5. About 115 MB of temporary sound per hour. A model of 142 MiB to 2.9 GiB that you install. No money</td><td>FFmpeg and whisper-cli read hostile files without a click. Spoken words become text the agent may read, which it already treats as strangers' words</td><td><code>podcast_configure</code>'s transcript choice, and <code>podcast_transcribe</code> for older episodes</td></tr>
+<tr><td>3</td><td><a href="#player">A player that keeps playing, with Up Next</a></td><td>Nothing to speak of</td><td>Titles are strangers' words. A model could fill the queue, so a program's change is a card and the queue has a limit</td><td><code>podcast_queue</code> and <code>podcast_queue_change</code></td></tr>
+<tr><td>4</td><td><a href="#moments">Moments: search, citations to a time, and questions</a></td><td>Searching is free. A question about an hour-long episode reads 12,000–15,000 tokens from your plan</td><td>Transcript text goes to the company running the agent, only for sections you share, as now</td><td><code>podcast_transcript</code> reads in blocks, and answers cite <code>item:ID@seconds</code>. No new tool</td></tr>
+<tr><td>5</td><td><a href="#playback">Playback per show: speed, intro and outro, silences, voice</a></td><td>A few seconds of FFmpeg per episode, for silences</td><td>Nothing new</td><td><code>podcast_playback</code></td></tr>
+<tr><td>6</td><td><a href="#chapters">Chapters from the file, and sponsor chapters</a></td><td>ffprobe, under a second a file</td><td>Chapter titles are strangers' words, shown as plain text</td><td><code>podcast_episode</code> says where chapters came from</td></tr>
+<tr><td>7</td><td><a href="#notifications">Notifications for new episodes</a></td><td>Nothing</td><td>A feed's words show outside the app. Plain text, the show's name first, one per refresh</td><td><code>notify</code> on <code>podcast_configure</code></td></tr>
+<tr><td>8</td><td><a href="#markers">Sponsor and ad markers</a></td><td>Searching for phrases is free. A model marking them reads the transcript from your plan</td><td>A transcript could talk a model into marking everything, so markers are capped, offered rather than applied, and undoable</td><td><code>podcast_markers</code>, <code>podcast_mark</code> and <code>podcast_unmark</code></td></tr>
+<tr><td>9</td><td><a href="#opml">Bring shows in and out with OPML</a></td><td>One feed read per show</td><td>The file is strangers' words. Each feed is read first and added only as a podcast</td><td>None: the agent can't read files</td></tr>
+<tr><td>10</td><td><a href="#phones">Phones</a></td><td>The Mac's bandwidth over the tailnet</td><td>A short-lived playback address carries its permission in the URL, which needs the owner's agreement</td><td>Unchanged</td></tr>
+<tr><td>11</td><td><a href="#clips">Clips and quotes</a></td><td>Nothing, until audio export</td><td>Copying is the window's. Posting is a <code>send</code> card with exactly your words</td><td><code>note_save</code>, with a time</td></tr>
+<tr><td>12</td><td><a href="#similar">Similar shows</a></td><td>One feed read per click</td><td>A publisher's recommended feeds are strangers' addresses, read only when clicked</td><td><code>suggest_sources</code>, which is built</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="the-ideas">The ideas</h2>
+
+<h3 id="new-episodes">1. Download new episodes as they appear</h3>
+<p><strong>Built in PRs 152 and 153,</strong> as <a href="#where-it-stands">Where it stands</a> describes. This is the plan as it was written.</p>
+<p>After each refresh, a show set to download new episodes queues the ones that refresh stored, newest first, up to the show's <code>latest</code> count.</p>
+<ul>
+<li><strong>A third choice.</strong> Beside Only when I ask and At set hours: New episodes, after each refresh. With this choice on, the first refresh queues one episode with audio, the newest by publication date or the first in feed order if all are undated. Later refreshes queue newly stored releases. Audio you removed stays removed, as now, and so does a finished episode on a show that removes finished audio.</li>
+<li><strong>Where it hooks in.</strong> <code>collect</code> in <code>src/core/service.ts</code>, so a refresh you click and a scheduled one behave the same. Items keep the time they were first stored in <code>fetched_at</code>, which a later refresh never changes, so "stored by this refresh" is a query, not a guess. Today <code>podcasts.scheduled()</code> only runs after the scheduled refresh, and from the CLI's <code>podcasts run</code>.</li>
+<li><strong>Automatic, with the rules automatic jobs have now.</strong> They run only where the app's schedule does, so a development library or a server started with refresh off never downloads by itself. Pausing the show or turning the choice off cancels them. The worker's heartbeat checks for download hours today, and would check for either choice. The schedule overview in Automations gets a line for it.</li>
+<li><strong>A Podcasts default.</strong> Stored once for the library, under a <code>podcast.</code> key, and followed by every show that hasn't made its own choice, for the download choice and the transcript choice only. The rules that remove audio stay per show, so changing the default can never remove anything. A restored library loses it with the other podcast settings, as <code>keepEverything</code> already does, so it starts with downloads off.</li>
+<li><strong>A ceiling for the whole library.</strong> When downloaded audio passes it, automatic downloads wait and say why. It never removes anything, so it can ship on by default. A click still downloads, within the show's own limit and the free-space reserve.</li>
+<li><strong>"As they become available" means as often as the feed is checked.</strong> Podcasts follow the refresh hours, 7:00, 12:00, and 19:00 by default, and can have their own. A publisher can't tell us any sooner: WebSub and Podping need an address the internet can reach, or someone watching on our behalf.</li>
+<li><strong>Costs.</strong> Spoken shows mostly use 64–128 kbps, about 30–60 MB an hour. Ten daily half-hour shows come to about 4.5–9 GB a month before cleanup, and the same in bandwidth. Feed checks don't change. No money and no model.</li>
+<li><strong>Risks.</strong> The audio address comes from the feed, and is already limited to public HTTPS, with DNS pinning, redirect checks, a size limit, and a deadline, and no cookies or credentials. What changes is that it's fetched without a click. The audio host sees the request. Known measurement prefixes are removed before fetching. A model can turn the choice on only through <code>podcast_configure</code>'s existing rules: a card that says it reaches out, unless you named the show and asked.</li>
+</ul>
+
+<h3 id="transcripts-here">2. A transcript for every download, made here</h3>
+<p><strong>Built.</strong> New libraries prefer transcripts from the downloaded audio once local transcription is set up in Settings → Tools. Until then, listeners can request publisher transcripts. Existing libraries keep their choices, and each show can choose its own mode.</p>
+<ul>
+<li><strong>A fourth transcript choice:</strong> On this computer, for every download. It skips the publisher's transcript, so the times match the file. Publisher first, then this computer, stays as it is.</li>
+<li><strong>Two job lanes.</strong> One download and one transcription at a time, claimed separately in <code>PodcastStore.claim</code>, so a long transcription never holds up a download. Clicks go before automatic jobs in each lane.</li>
+<li><strong>A deadline that fits the episode.</strong> Scaled to its length instead of a flat hour, up to the six hours of audio that the conversion limit already allows. FFmpeg and whisper-cli start at a lower priority, through <code>os.setPriority</code>, so the app stays responsive while they run.</li>
+<li><strong>The transcript knows its file.</strong> It records the download it was made from, and the player says when its times come from an earlier one.</li>
+<li><strong>Older episodes.</strong> A button on a show, such as Transcribe 12 downloaded episodes, queues the ones without a transcript as automatic jobs, within the queue's limit of 100.</li>
+<li><strong>Costs.</strong> On Apple silicon (M4 Max), 60 minutes of synthetic speech transcribed in ~80 seconds (~45× real time) with <code>ggml-large-v3-turbo-q5_0.bin</code>. Run <code>node scripts/check-podcast-transcription.mjs --minutes 60 --model /absolute/path/to/model.bin</code> after <code>npm run build</code> to repeat the measurement. The script generates speech with the Mac’s <code>say</code> command and measures FFmpeg plus whisper-cli. Each hour of audio becomes about 115 MB of temporary sound, which is removed afterwards. A spoken hour is about 9,000 words, so tens of KB of text, and perhaps a few hundred with its times and search index. The model is 142 MiB for <code>base</code> and 2.9 GiB for <code>large</code>, and you choose and install it. A laptop on battery feels it. No money, and the person's model plan isn't used.</li>
+<li><strong>Risks.</strong> The decoders now read hostile files without a click. They already get only a local file, a fixed list of formats, no network protocols, an empty environment, and a deadline. On macOS they could also run under a sandbox profile that denies the network, which is worth checking by hand before this becomes anyone's default. A spoken instruction becomes transcript text, and the agent already counts transcripts as strangers' words and marks a chat once it reads one. Speech recognition invents words over music and silence. Nothing leaves this computer.</li>
+</ul>
+
+<h3 id="player">3. A player that keeps playing, with Up Next</h3>
+<p>Built. <a href="desktop.html#podcast-player">Using the player</a> covers the listening controls and transcript.</p>
+<ul>
+<li><strong>One player for the window.</strong> One audio element, held above the views, with a bar along the bottom: the episode's title, Play and Pause, Back 15 seconds, Ahead 30, speed, and Up Next. The episode's pane controls the same player. Plain labels, and the bar is part of the reader, so Home can't restyle it.</li>
+<li><strong>Up Next is library data</strong>, in SQLite and in the change sequence, so a phone sees the same queue. A finished episode leaves it, and it holds at most 500. Taking an episode off Up Next never removes the episode.</li>
+<li><strong>Chapters and transcript.</strong> The player shows the current chapter from the publisher or the downloaded audio. Expand Chapters or Transcript to follow along and jump to a timestamp.</li>
+<li><strong>A show can add its new episodes</strong> to the end of Up Next.</li>
+<li><strong>Queueing an episode that isn't downloaded downloads it</strong>, under the same rules as Download to listen. Playing without downloading is the phones item.</li>
+<li><strong>System media controls.</strong> The player publishes the episode and show, and registers play, pause and seek actions with the Media Session API where the webview supports them. The packaged Mac app kept playing with its window closed to the tray. On November 23, 2026, macOS Control Center displayed the synthetic episode and show, paused the app at 18.37 seconds, and resumed it. The library recorded playback advancing to 25.74 seconds.</li>
+<li><strong>The agent.</strong> <code>podcast_queue</code> reads Up Next. <code>podcast_queue_change</code> adds, moves, or takes off; it runs at once when you named the episode or show in the message you just sent, and is a card otherwise (and is not exposed over MCP). Adding one that isn't downloaded is a download, with that card's rules.</li>
+<li><strong>Risks.</strong> Titles are strangers' words. A misled model can only reorder or fill a list that has a limit (500 entries), and taking an item off Up Next never deletes the episode.</li>
+</ul>
+
+<h3 id="moments">4. Moments: search, citations to a time, and questions</h3>
+<p>Transcript blocks, search across stored episodes, playable timestamp citations, and the <a href="agent-workflows.html#daily-podcast-digest">daily podcast digest starter</a> are built.</p>
+<ul>
+<li><strong>Questions already work, and summaries of short episodes.</strong> Ask about this item, on an episode with a transcript, and the agent reads it through <code>podcast_transcript</code>. What's mostly missing is the transcripts, which idea 2 fixes.</li>
+<li><strong>Reading in blocks.</strong> <code>podcast_transcript</code> joins neighbouring passages into blocks of about 10 KB, each with its first start and last end time, so the agent reads an hour in about six calls rather than running out of its 24. Searching within a transcript still returns the passages that match. The first PR includes this, because it's what makes a transcript of every episode useful to the agent.</li>
+<li><strong>Citations to a time.</strong> The agent writes <code>item:ID@754</code>. The core keeps it only for an item cited in that answer and a time within the episode's length, and the window shows the title with 12:34 and opens the player there. No new tool.</li>
+<li><strong>Search for you.</strong> A search field in Podcasts that runs <code>library_research</code>'s transcript search through a route, shows each passage with its time, and plays from there. The words stay on this computer.</li>
+<li><strong>Daily podcast digest</strong> in Automations lets you select shows and a time. Its chat covers episodes published yesterday in this computer’s time zone. It cites transcript moments and labels summaries made from descriptions.</li>
+<li><strong>Costs.</strong> An hour's transcript is roughly 12,000–15,000 tokens, read in about seven calls now that it comes in blocks. A digest of ten episodes a day is about 150,000 tokens of your plan each day.</li>
+<li><strong>Risks.</strong> Transcripts go to the company running the agent, only for sections you share, as now. A transcript's words can't approve anything, and the rules after reading apply. A timestamp is a number checked against the episode.</li>
+</ul>
+
+<h3 id="playback">5. Playback per show: speed, intro and outro, silences, voice</h3>
+<p>Implemented in the <a href="desktop.html#podcast-player">desktop player</a>. Each show inherits the library defaults until someone changes a preference on that show.</p>
+<ul>
+<li>Speed, intro and outro skips, silence shortening, and voice boost are stored separately from download and cleanup settings. Changing speed leaves existing removal approvals valid.</li>
+<li>FFmpeg reads downloaded audio locally when silence shortening is on. The library stores pause boundaries for that copy of the file. The player skips the middle of long pauses and keeps chapters, transcript passages, and saved progress on the original timeline.</li>
+<li>The window applies voice boost with Web Audio gain and compression. The episode file keeps its original sound.</li>
+<li><code>podcast_playback</code> can apply a clearly requested change for one named show. Other requests produce a card for review on this computer. Paired clients can read the same preferences through the API.</li>
+<li>A sleep timer and configurable skip-button intervals are still planned.</li>
+</ul>
+
+<h3 id="chapters">6. Chapters from the file, and sponsor chapters</h3>
+<ul>
+<li>The player uses publisher JSON chapters first and falls back to the current file’s chapters. ffprobe reads existing and new downloads locally with a deadline, fixed arguments, a bounded result, and a lease shared by library processes. Settings → Tools shows the executable. Chapter titles are plain text, up to 300 characters each and 1,000 chapters per file.</li>
+<li>For a chapter labelled Sponsor, Ad, or Advertisement, the player offers <strong>Skip sponsor</strong> until its known end. A missing end comes from the next chapter or the episode duration.</li>
+</ul>
+
+<h3 id="notifications">7. Notifications for new episodes</h3>
+<ul>
+<li>Enable <strong>Notify me about new episodes</strong> in the show’s settings. This choice starts off for every show. It can also be changed with <code>notify</code> through <code>podcast_configure</code>.</li>
+<li>One desktop notification names up to two shows, how many others had releases, and the total episode count. Clicking it opens Podcasts. The first collection establishes a baseline. Later refreshes count newly stored episodes with publication dates between two days before the last successful check and the current time.</li>
+<li>Completed refreshes from the app or CLI can be delivered for up to 24 hours while the desktop app runs. Turning alerts off, pausing, or removing a show clears its pending notices. The operating system controls whether a banner appears.</li>
+</ul>
+
+<h3 id="markers">8. Sponsor and ad markers</h3>
+<ul>
+<li>Implemented for timed local transcripts that match the current download. English sponsorship and promotional-code cues suggest a possible break. An explicit return to the program can close it. Without a clear return, it ends with the last matching cue. A suggestion lasts at most five minutes and all transcript suggestions together cover at most a quarter of the episode.</li>
+<li>The scrubber marks the ranges. The chapters panel and episode detail list them, and the listener can choose <strong>Skip possible ad</strong>. The player prefers a named sponsor chapter wherever the two overlap. Replacing or removing the download invalidates its file-specific results.</li>
+<li>The agent can read the matching local transcript and propose up to eight ranges per card. The listener sees the exact times and can accept or decline the set. The player labels each accepted range <strong>Reviewed ad</strong>. Undo in the chat or under <strong>Ad breaks</strong> takes back just that approval, even after restarting. Each range lasts at most five minutes. The recording can have up to 24 reviewed ranges covering at most a quarter of its duration. With automatic sponsor skipping on, reviewed ranges and sponsor chapters embedded in the downloaded file skip during playback. Feed chapters and transcript-only suggestions still offer a manual Skip.</li>
+</ul>
+
+<h3 id="opml">9. Bring shows in and out with OPML</h3>
+<p><strong>Built.</strong> <a href="desktop.html#feed-subscriptions">Connections → Import / Export OPML</a> checks each feed and can export just your shows.</p>
+<ul>
+<li><strong>Import</strong> a file from another podcast app, and <strong>export</strong> the shows you follow. Website feeds and podcasts can travel together or be exported separately.</li>
+<li><strong>Each feed is read first</strong> and added only as a podcast, the way <code>directoryAdd</code> does it, a bounded number at once, and an import never removes. Imported shows follow the Podcasts default. With new-episode downloads on, the first refresh queues one newest playable episode per newly added show. Later refreshes pick up new releases.</li>
+<li><strong>The agent</strong> has nothing to do here, because it can't read files. Export belongs to the window, like copying a chat.</li>
+<li><strong>Risks.</strong> The file is strangers' words: titles, and addresses that are read before anything is added.</li>
+</ul>
+
+<h3 id="phones">10. Phones</h3>
+<p><strong>Partly built.</strong> Playback addresses are built in PR 148, for 12 hours rather than minutes. Asking the Mac to download is still a decision.</p>
+<ul>
+<li><strong>What the API needs first is in the to-do's <a href="todo.html#other-clients">Clients</a></strong>, and other work is under way on stable error codes and <code>Idempotency-Key</code>. Playing an episode the Mac hasn't downloaded, 404 rather than 416, and short-lived addresses a system player can open without a header are already items there, so this plan doesn't repeat them.</li>
+<li><strong>The podcast pieces on top:</strong> Up Next and per-show playback settings are built and exposed through the API. A phone can already fetch a downloaded episode's audio with its token, in ranges, so it can keep its own offline copy from the Mac over the tailnet, and the publisher never sees the phone.</li>
+<li><strong>Asking the Mac to download.</strong> Today that stays on this computer, as AGENTS.md says for every podcast change. Letting a signed-in phone queue a download is a decision below.</li>
+<li><strong>Risks.</strong> A short-lived address carries its permission in the URL, and AGENTS.md keeps credentials out of URLs. Here it would be one item, read only, for minutes, on the tailnet. That's the owner's call, with the to-do item.</li>
+</ul>
+
+<h3 id="clips">11. Clips and quotes</h3>
+<ul>
+<li><strong>Quotes.</strong> Select passages in a transcript. Copy quote gives the words, the show, the episode, and the time. Save as cited note keeps a note with <code>item:ID@seconds</code>, which research and the agent already read.</li>
+<li><strong>Audio clips.</strong> Cut from the download by FFmpeg without re-encoding, and saved where you choose. The shell opens a native Save dialog for the finished clip. An export is limited to ten minutes and 64 MiB.</li>
+<li><strong>Posting a quote</strong> goes through your accounts, on a <code>send</code> card, with exactly your words.</li>
+<li><strong>Risks.</strong> Copying is the window's, never a tool. Export writes a file outside the library.</li>
+</ul>
+
+<h3 id="similar">12. Similar shows</h3>
+<ul>
+<li><strong>Related podcasts</strong> reads channel-level <code>podcast:podroll</code> entries that include a feed address. A click on <strong>+</strong> checks the public feed before adding it. Entries with only a GUID stay out of the list.</li>
+<li>Shows you follow can also appear through channel-level <code>podcast:person</code> host credits. Matching uses a shared profile when both credits supply one, otherwise the name. Opening a show or listing recommendations makes no directory request.</li>
+<li>The agent can also suggest shows through <code>suggest_sources</code>. Apple’s charts are available in Connections.</li>
+</ul>
+
+<h2 id="the-first-pr">The first PR</h2>
+<p><strong>Built.</strong> Local-only transcription, the recorded audio identity, the button for older downloads, and the by-hand benchmark complete this part of the plan. <a href="#where-it-stands">Where it stands</a> lists what was built differently. This is the plan as it was written.</p>
+<p><strong>New episodes download after each refresh, and each download gets a transcript made here.</strong> Ideas 1 and 2, and reading transcripts in blocks from idea 4. Not the player.</p>
+<ol>
+<li><strong>The download choice.</strong> <code>downloads</code> in <code>podcastSettings</code>: Only when I ask, At set hours, or New episodes after each refresh. A stored setting without it reads as At set hours when it has hours, and Only when I ask otherwise, so no show changes behavior. The hook in <code>collect</code>, the rule for what counts as new, the heartbeat, and the line in the schedule overview.</li>
+<li><strong>The Podcasts default.</strong> <code>GET /podcasts/defaults</code> for admitted clients, and <code>PUT</code> on this computer, holding only the download and transcript choices. A show's own choice wins.</li>
+<li><strong>The library's ceiling,</strong> for automatic downloads only, removing nothing.</li>
+<li><strong>Transcripts.</strong> The On this computer, for every download choice, two lanes, clicks first, the scaled deadline, lower priority, and the file a transcript came from.</li>
+<li><strong>The agent.</strong> <code>podcast_configure</code> takes the new values with its current levels: turning on new-episode downloads or local transcription reaches out, so it's a card unless you named the show and asked. A new <code>podcast_defaults</code> is always a card, and a stored request card over MCP, which can't approve it. <code>podcast_transcript</code> reads in blocks, as idea 4 describes.</li>
+<li><strong>The window.</strong> The choices on the Podcasts connection page and on each show's page, with Follow the Podcasts default, and the button for older episodes.</li>
+<li><strong>Tests</strong>, synthetic, with a stand-in fetcher and transcriber and a mock clock: the first refresh queues the newest playable episode when enabled, later refreshes queue new releases, nothing for a paused show or with the schedule off, nothing removed comes back, the ceiling holds automatic downloads and removes nothing, a transcription doesn't hold up a download, a click goes first, partial changes keep omitted choices, and the cards' levels and MCP's refusal to approve.</li>
+<li><strong>Guides and contract</strong> in the same PR: <a href="connectors.html#podcast-downloads">Podcast downloads</a>, <a href="api.html#podcast-library">the API's podcast routes</a> and <code>server-assets/openapi.json</code>, <a href="mcp.html#podcast-requests">the MCP guide</a> (subsequently trimmed so only <code>podcast_episode</code> and <code>podcast_transcript</code> are offered over MCP), <a href="agent-workflows.html#podcast-controls">podcast controls</a>, <a href="architecture.html#podcast-library">the architecture's podcast library</a> for the lanes, and the to-do.</li>
+<li><strong>A by-hand check,</strong> <code>scripts/check-podcast-transcription.mjs</code>, which makes speech with <code>say</code>, transcribes it with the configured model, and reports how long a minute of audio takes. It fetches nothing, makes no model request, and never runs in CI.</li>
+</ol>
+<p>It costs nothing to run in CI beyond the usual Node checks, and nothing to use beyond disk, bandwidth, and CPU. The persistent player, timestamp citations, and per-show playback settings have since been built.</p>
+
+<h2 id="build-order">Build order after it</h2>
+<ol>
+<li>Citations to a time, transcript search (4), and the daily digest starter — <strong>built</strong>.</li>
+<li>Playback per show (5) and chapters from the file (6) — <strong>built</strong>.</li>
+<li>Desktop podcast notifications (7) — <strong>built</strong>. Alerts for people and automations are separate work.</li>
+<li>OPML (9) — <strong>built</strong> for website and podcast feeds (including nested folders).</li>
+<li>Sponsor markers (8) — <strong>built</strong> (embedded chapter and approved ad skipping, plus transcript ad suggestions).</li>
+<li>Quotes (11) and similar shows from the feed (12) — <strong>built</strong>.</li>
+<li>Phones (10) — server API built; iPhone audio playback and offline downloads remain planned.</li>
+</ol>
+
+<h2 id="what-this-cant-do">What this can't do</h2>
+<ul>
+<li><strong>Know the moment an episode is published.</strong> That needs an address the internet can reach, which the tailnet rules out, or someone else watching feeds for us.</li>
+<li><strong>Private feeds that are paid for.</strong> Their address is the password, and a source's address is kept in its configuration, where secrets can't go.</li>
+<li><strong>Video episodes.</strong> The player is audio only, and a video's sound plays without its picture.</li>
+<li><strong>Shows that only exist on YouTube.</strong> Extracting them with yt-dlp is on <a href="roadmap.html">the roadmap</a>, apart from this.</li>
+<li><strong>Transcription by a paid service.</strong> It would cost per minute and send the audio away. Nothing here needs one.</li>
+<li><strong>Change the audio file.</strong> Skipping is the player's. The stored file stays as it was downloaded.</li>
+</ul>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<div class="scroll"><table>
+<thead><tr><th>Question</th><th>Recommended</th><th>Why</th></tr></thead>
+<tbody><tr><td>When a show follows the download-new default, does subscribing download anything?</td><td>Decided November 23, 2026. Download the newest playable episode only.</td><td>A new show has something ready to play after its first refresh and download.</td></tr>
+<tr><td>What's the library's ceiling?</td><td>20 GiB</td><td>About 350–700 hours of speech. It only holds automatic downloads, so a low number is safe. Chosen on November 14, 2026, and built in PR 153</td></tr>
+<tr><td>Prefer a transcript made here over the publisher's?</td><td>Decided November 23, 2026. New libraries prefer local transcripts once a model and tools are ready.</td><td>The timestamps match the downloaded recording.</td></tr>
+<tr><td>Remove the analytics addresses in front of a show's audio?</td><td>Decided November 23, 2026. Skip known analytics prefixes for every listener.</td><td>Listeners can reach the audio host directly. If a recognized tracker hides the destination, its audio link is unavailable.</td></tr>
+<tr><td>Skip sponsors automatically?</td><td>Off initially. Choose a library default and override it for individual shows, directly or through the agent.</td><td>A listener can always seek back into a skipped break.</td></tr>
+<tr><td>May a signed-in phone ask the Mac to download an episode?</td><td>Yes, for a show you follow, within the ceiling, never removing</td><td>A phone's listener can't otherwise get an episode the Mac skipped. It changes a rule in AGENTS.md, so it's yours to make</td></tr>
+<tr><td>Short-lived playback addresses for a phone's system player?</td><td>Yes, one item, read only, minutes, tailnet only</td><td>A system player can't send the header. It's a secret in a URL, which the rules otherwise refuse. Built in PR 148, for 12 hours, ending when its device can no longer read the library</td></tr>
+<tr><td>Push notifications on phones?</td><td>Not yet</td><td>They go through Apple or Google, which would need a key on the server and would see when episodes arrive</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li>Transcription speed on laptops and with other models. The Studio measurement above covers one model and synthetic speech.</li>
+<li>Whether a sandbox profile that denies the network works for FFmpeg and whisper-cli as the packaged app runs them.</li>
+<li>Physical media keys on Mac and hidden-window playback on Windows and Linux. A macOS WKWebView published the episode title and accepted play, pause and seek handlers. Closing the packaged Mac app to the tray kept its synthetic episode playing for 20 seconds. Its transcript was still open when the window reopened.</li>
+<li>How often the owner's shows insert ads at download, which would need live fetches to see.</li>
+<li>How many of the owner’s shows include embedded chapters, and how often their ad reads contain recognizable cues.</li>
+<li>The figures for disk, tokens, and transcript size, which are from typical sizes rather than this library.</li>
+</ul>
+</main>
+</body>
+</html>

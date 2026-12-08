@@ -1,0 +1,1043 @@
+import { MAX_YOUTUBE_CSV_BYTES, MAX_YOUTUBE_IMPORT_BATCH, parseYouTubeSubscriptionsCsv, type ParsedYouTubeCsv } from '../../../src/core/youtube-csv.ts';
+import type { YouTubeChannelImportResult } from '../../../src/core/types.ts';
+import { PodcastSettings } from '../components/PodcastSettings.tsx';
+import { StarterPacks } from '../components/StarterPacks.tsx';
+import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Archive, BookOpen, ChevronLeft, ChevronRight, Clock, Pause, Play, RefreshCw, Star } from 'lucide-react';
+import { agentApi } from '../lib/agent.ts';
+import { api, sourceAvatar } from '../lib/api.ts';
+import { useApp, useTask } from '../lib/context.ts';
+import { plainNote } from '../lib/keys.ts';
+import { ago, moment, money, moneyMicros, plural, refreshedText, sizeText } from '../lib/format.ts';
+import { safeLink } from '../lib/links.ts';
+import { native } from '../lib/native.ts';
+import { usePage } from '../lib/usePage.ts';
+import { refreshMessage } from '../lib/x-refresh.ts';
+import type { Account, AccountReconcileResult, AgentSending, BlueskyStatus, ConnectorInfo, Item, ItemTotals, MastodonStatus, Page, PublicSource, RetentionStatus, Schedules, SectionSchedule, SourceRemoval, SourceRetention, SourceSchedule, XFeedPage, XPerson, XRefreshResult, XSettings } from '../lib/types.ts';
+import { XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
+import { CollectionHistory } from '../components/CollectionHistory.tsx';
+import { KeepEditor, storedText } from '../components/KeepEditor.tsx';
+import { Face } from '../components/Post.tsx';
+import { ApiKey } from './Connections.tsx';
+import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
+import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from '../components/form.tsx';
+import { CopyValue, Empty, Field, SearchBox, Switch } from '../components/ui.tsx';
+
+const PROVIDERS = {
+  x: { name: 'X', noun: 'follows', mark: <XGlyph size={16} />,
+    setup: 'Create an OAuth 2.0 Web App in the X Developer Console, turn on user authentication with read permission, and add this callback URL. Use the OAuth 2.0 Client ID and Client Secret.',
+    permission: 'Reads your profile, follows, and posts. It cannot post or change who you follow unless you give the agent full access.',
+    note: 'X charges for follow and post reads.',
+    console: 'https://console.x.com/', trusted: (url: URL) => ['https://x.com', 'https://twitter.com'].includes(url.origin) && url.pathname === '/i/oauth2/authorize' },
+  youtube: { name: 'YouTube', noun: 'subscriptions', mark: <YouTubeGlyph size={17} />,
+    setup: 'Enable YouTube Data API v3 in Google Cloud, set up Google Auth Platform, and create a Web application OAuth client with this redirect URI. In Testing, add your account as a test user; Google expires that authorization after 7 days.',
+    permission: 'Reads your YouTube account and subscriptions. It cannot upload or change subscriptions.',
+    note: 'New subscriptions join scheduled refresh. YouTube Music libraries are separate.',
+    console: 'https://console.cloud.google.com/apis/credentials', trusted: (url: URL) => url.origin === 'https://accounts.google.com' && url.pathname === '/o/oauth2/v2/auth' },
+};
+
+function skipped(reason: string | undefined): string {
+  if (reason === 'in_progress') return 'A check is already running.';
+  if (reason === 'not_due') return 'The next check is not due yet.';
+  if (reason === 'not_connected') return 'Connect this account first.';
+  if (reason === 'locked') return 'Waiting for the system credential store.';
+  if (reason === 'x_collection_off') return 'X collection is off, so the schedule does not check follows.';
+  if (reason === 'x_schedule_off') return 'X only refreshes when you ask, so the schedule does not check follows.';
+  return 'No check ran.';
+}
+
+function followCost(cost: NonNullable<Account['followCheck']>): string {
+  const expected = cost.people && cost.expectedMicros ? ` For ${plural(cost.people, 'person', 'people')}, that's about ${moneyMicros(cost.expectedMicros)}.` : '';
+  const schedule = cost.stopped === 'x_collection_off' ? "X collection is off, so the schedule doesn't run it." : cost.stopped === 'x_schedule_off' ? "X only refreshes when you ask, so the schedule doesn't run it." : 'It runs again every week while X collection and scheduled refresh are on.';
+  return `Checking who you follow costs ${moneyMicros(cost.perPersonMicros)} a person at X, or ${moneyMicros(cost.ownedPerPersonMicros)} if X counts it as reading your own follows.${expected} A check reads at most ${cost.mostPeople.toLocaleString()} people, so it can't cost more than ${moneyMicros(cost.mostMicros)}. It isn't part of your daily allowance. ${schedule} While X is collecting, people you newly follow are included. Otherwise they start paused.`;
+}
+
+function CheckResult({ check, provider }: { check: AccountReconcileResult; provider: Account['provider'] }) {
+  if (check.status === 'error') return <p className="error-text" role="alert">The check did not finish. {check.error}</p>;
+  if (check.status === 'skipped') return <p className="hint" role="status">{skipped(check.reason)}</p>;
+  const youtube = provider === 'youtube';
+  return <p className="hint" role="status">{check.added} added · {check.removed} {youtube ? 'no longer subscribed' : 'no longer followed'} · {check.restored} {youtube ? 'subscribed again' : 'followed again'}. Saved and read items are kept.{provider === 'x' && check.added ? ' New people start paused.' : ''}</p>;
+}
+
+function ClientForm({ account, onSaved }: { account: Account; onSaved(): Promise<void> }) {
+  const { announce, keys } = useApp();
+  const provider = PROVIDERS[account.provider];
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [busy, run] = useTask();
+  const prefix = `account-${account.provider}`;
+  return (
+    <DisclosureRow open={!account.clientConfigured} summary={account.builtInApp ? `Use your own ${provider.name} app instead` : account.clientConfigured ? 'App credentials saved' : 'Set up app credentials'}>
+      {account.builtInAvailable && !account.builtInApp && <ActionRow disabled={busy} onClick={() => void run(async () => {
+        await api(`/accounts/${account.provider}/built-in`, { method: 'POST', body: {} });
+        await onSaved();
+        announce(`Using fn internet's ${provider.name} app. Sign in again to connect.`);
+      })}>Use fn internet's {provider.name} app instead</ActionRow>}
+      <p className="hint">{provider.setup}</p>
+      <LinkRow url={account.setupUrl || provider.console}>Open developer console</LinkRow>
+      <Row label={account.provider === 'x' ? 'Callback URL' : 'Authorized redirect URI'} stacked><CopyValue value={account.redirectUri} label={`${provider.name} callback URL`} /></Row>
+      <form className="form-sub" onSubmit={event => {
+        event.preventDefault();
+        const id = clientId.trim(), secret = clientSecret.trim();
+        if (!id || !secret) return;
+        void run(async () => {
+          await api(`/accounts/${account.provider}/client`, { method: 'PUT', body: { clientId: id, clientSecret: secret } });
+          setClientId(''); setClientSecret('');
+          await onSaved();
+          announce(`${provider.name} app credentials saved.`);
+        });
+      }}>
+        <Field id={`${prefix}-client-id`} label="Client ID"><input id={`${prefix}-client-id`} value={clientId} required maxLength={1024} autoComplete="off" spellCheck={false} onChange={event => setClientId(event.currentTarget.value)} /></Field>
+        <Field id={`${prefix}-client-secret`} label="Client secret" hint={`Saved on this computer. Never displayed again.${plainNote(keys)}`}><input id={`${prefix}-client-secret`} type="password" value={clientSecret} required maxLength={2048} autoComplete="new-password" onChange={event => setClientSecret(event.currentTarget.value)} /></Field>
+        <ActionRow submit disabled={busy}>{account.clientConfigured ? 'Replace credentials' : 'Save credentials'}</ActionRow>
+      </form>
+    </DisclosureRow>
+  );
+}
+
+/** The Account group of an X or YouTube page. `children` adds rows to it, such as a key that can stand in for signing in. */
+function AccountCard({ account, onChanged, children }: { account: Account; onChanged(): Promise<void>; children?: ReactNode }) {
+  const { announce, loadStatus, loadSources } = useApp();
+  const provider = PROVIDERS[account.provider];
+  const [authorizing, authorize] = useTask();
+  const [membershipBusy, membership] = useTask();
+  const [waiting, setWaiting] = useState(false);
+  const [check, setCheck] = useState<AccountReconcileResult | null>(null);
+  const [progress, setProgress] = useState<{ added: number; existing: number; paused: number; nextCursor: string | null } | null>(null);
+  const wasConnected = useRef(account.connected);
+
+  // Consent happens in the person's browser, so watch for it finishing there.
+  useEffect(() => {
+    if (!waiting) return;
+    const deadline = Date.now() + 10 * 60_000;
+    const timer = setInterval(() => {
+      if (Date.now() > deadline) { setWaiting(false); return; }
+      void onChanged();
+    }, 2500);
+    const stopOnReturn = () => { if (wasConnected.current) { setWaiting(false); void onChanged(); } };
+    window.addEventListener('focus', stopOnReturn);
+    return () => { clearInterval(timer); window.removeEventListener('focus', stopOnReturn); };
+  }, [onChanged, waiting]);
+  useEffect(() => {
+    // The account catches up on its own when the window comes back, so what depends on it follows here.
+    if (account.connected !== wasConnected.current) void Promise.all([onChanged(), loadStatus(), loadSources()]);
+    if (waiting && account.connected && !wasConnected.current) {
+      setWaiting(false);
+      native.focusWindow();
+      announce(`${provider.name} connected.`);
+    }
+    wasConnected.current = account.connected;
+  }, [account.connected, announce, loadSources, loadStatus, onChanged, provider, waiting]);
+
+  const startAuthorize = () => authorize(async () => {
+    const result = await api<{ authorizationUrl: string; launchUrl: string }>(`/accounts/${account.provider}/authorize`, { method: 'POST', body: {} });
+    const target = new URL(result.authorizationUrl);
+    const launch = safeLink(result.launchUrl);
+    if (!provider.trusted(target) || target.username || target.password || !launch) throw new Error('The server returned an unexpected authorization address.');
+    await native.openExternal(launch);
+    setWaiting(true);
+  });
+  const reconcile = () => membership(async () => {
+    const result = await api<AccountReconcileResult>(`/accounts/${account.provider}/reconcile`, { method: 'POST', body: {} });
+    setCheck(result);
+    if (result.status === 'ok') setProgress(null);
+    await Promise.all([onChanged(), loadStatus(), loadSources()]);
+    if (result.status === 'ok') announce(`${provider.name} ${provider.noun} checked.`);
+    else if (result.status === 'skipped') announce(skipped(result.reason));
+    else announce(`Checking ${provider.noun} did not finish.`);
+  });
+  const importPage = () => membership(async () => {
+    const previous = progress?.nextCursor ? progress : null;
+    const result = await api<{ added: number; existing: number; paused?: number; nextCursor: string | null }>(`/accounts/${account.provider}/import`, { method: 'POST', body: previous?.nextCursor ? { cursor: previous.nextCursor } : {} });
+    setProgress({ added: (previous?.added ?? 0) + result.added, existing: (previous?.existing ?? 0) + result.existing, paused: (previous?.paused ?? 0) + (result.paused ?? 0), nextCursor: result.nextCursor });
+    setCheck(null);
+    await Promise.all([onChanged(), loadStatus(), loadSources()]);
+    announce(`${plural(result.added, 'source')} added from ${provider.name}.`);
+  });
+
+  const name = account.account?.username ? `@${account.account.username}` : account.account?.name;
+  const rec = account.reconciliation;
+  const cost = account.followCheck;
+  // X charges for these, so the server only runs them on the computer running fn internet.
+  const canRead = !cost || account.onThisComputer;
+  return (
+    <Section title="Account" footer={`${provider.permission}${account.connected ? ` ${cost ? followCost(cost) : provider.note}` : ''}`}>
+      <StatusRow state={account.connected ? 'on' : account.status === 'locked' || account.status === 'damaged' ? 'problem' : 'off'}
+        hint={account.connected ? `${rec.lastCheckedAt ? `${provider.noun[0]!.toUpperCase()}${provider.noun.slice(1)} checked ${moment(rec.lastCheckedAt)}` : cost?.stopped ? 'Not checked yet' : 'First check pending'}${rec.nextCheckAt && !cost?.stopped ? ` · next ${moment(rec.nextCheckAt)}` : ''}` : undefined}>
+        {account.connected ? `Connected as ${name || provider.name}` : account.status === 'locked' ? 'Waiting for the system credential store. Your saved account is unchanged.' : account.status === 'damaged' ? "The saved account can't be read. Set it up again." : account.builtInApp ? 'Not signed in' : account.clientConfigured ? 'Ready to authorize' : 'App credentials needed'}
+      </StatusRow>
+      {account.connected && rec.lastError && !check && <p className="error-text">The last check{rec.lastAttemptAt ? `, ${moment(rec.lastAttemptAt)},` : ''} did not finish. {rec.lastError}</p>}
+      {account.connected && canRead && <ActionRow disabled={membershipBusy} onClick={() => void reconcile()}>{membershipBusy ? 'Checking…' : `Check ${provider.noun}${cost ? `, at most ${moneyMicros(cost.mostMicros)}` : ''}`}</ActionRow>}
+      {account.clientConfigured && <ActionRow disabled={authorizing} onClick={() => void startAuthorize()}>{account.connected ? 'Reconnect' : account.builtInApp ? `Sign in with ${provider.name}` : `Connect ${provider.name}`}</ActionRow>}
+      {account.connected && !canRead && <p className="hint">X charges for reading who you follow, so checking follows can only be started on the computer running fn internet.</p>}
+      {waiting && <p className="hint" role="status">Finish in your browser. <button type="button" className="text-btn" onClick={() => setWaiting(false)}>Cancel</button></p>}
+      {waiting && (account.builtInApp
+        ? <p className="hint">If {provider.name} shows an error, this computer may be using a port fn internet's app doesn't know. Use your own {provider.name} app below, or the default port in Settings.</p>
+        : <Row label={`If ${provider.name} shows an error, check that this address is registered with your app, exactly`} stacked><CopyValue value={account.redirectUri} label={`${provider.name} callback URL`} /></Row>)}
+      {/* Beside the button that asked, so the answer is where the person is looking. */}
+      {check && <CheckResult check={check} provider={account.provider} />}
+      {/* X bills for every person returned, and a page can't show who you stopped following, so X only has the whole check. */}
+      {account.connected && canRead && account.provider !== 'x' && (
+        <DisclosureRow summary="Import one page" open={Boolean(progress?.nextCursor)}>
+          <p className="hint">Adds up to 50 {provider.noun}, without removing anyone you no longer follow.{cost ? ` This costs at most ${moneyMicros(cost.perPersonMicros * 50)}.` : ''}</p>
+          <ActionRow disabled={membershipBusy} onClick={() => void importPage()}>{progress?.nextCursor ? 'Import next page' : 'Import a page'}</ActionRow>
+          {progress && <p className="hint" role="status">{progress.added} added · {progress.existing} already here{progress.nextCursor ? ' · more available' : ' · done'}</p>}
+        </DisclosureRow>
+      )}
+      {account.status !== 'locked' && <ClientForm account={account} onSaved={onChanged} />}
+      {children}
+    </Section>
+  );
+}
+
+function BlueskyCard({ account, onChanged }: { account: BlueskyStatus; onChanged(): Promise<void> }) {
+  const { announce, loadStatus, loadSources } = useApp();
+  const [handle, setHandle] = useState(account.account?.username ?? '');
+  const [busy, run] = useTask();
+  const [problem, setProblem] = useState<string | null>(null);
+  const connected = account.connected;
+  const finish = async (message: string, error: string | null = null) => {
+    setProblem(error);
+    await Promise.all([onChanged(), loadStatus(), loadSources()]);
+    announce(error ? 'Bluesky did not finish.' : message);
+  };
+  const collect = async () => {
+    const value = await api<{ ok?: boolean; inserted?: number; account?: { error?: string } }>('/bluesky/refresh', { method: 'POST', body: {} });
+    await finish(`${plural(value.inserted ?? 0, 'new post')}.`, value.ok === false ? value.account?.error || 'Some sources did not refresh. Existing posts were kept.' : null);
+  };
+  const form = (
+    <form className="form-sub" onSubmit={event => { event.preventDefault(); void run(async () => {
+      await api('/bluesky/connection', { method: 'PUT', body: { actor: handle } });
+      await collect();
+    }); }}>
+      <Field id="bluesky-handle" label="Bluesky handle" hint="Your handle, such as name.bsky.social."><input id="bluesky-handle" value={handle} required maxLength={253} onChange={event => setHandle(event.currentTarget.value)} /></Field>
+      <ActionRow submit disabled={busy}>{busy ? 'Connecting…' : connected ? 'Change profile' : 'Connect Bluesky'}</ActionRow>
+    </form>
+  );
+  return (
+    <Section title="Account" footer="Collecting reads public profiles, follows, and posts, with no password.">
+      <StatusRow state={connected ? 'on' : 'off'} hint={connected ? `${account.followingCount} follows · ${account.includedSources} included${account.reconciliation.lastCheckedAt ? ` · checked ${moment(account.reconciliation.lastCheckedAt)}` : ''}` : undefined}>
+        {connected ? `Connected as @${account.account?.username}` : 'No password or key needed'}
+      </StatusRow>
+      {account.reconciliation.lastError && <p className="error-text" role="alert">{account.reconciliation.lastError}</p>}
+      {connected && <ActionRow disabled={busy} onClick={() => void run(async () => {
+        const value = await api<AccountReconcileResult>('/bluesky/reconcile', { method: 'POST', body: {} });
+        await finish(value.status === 'skipped' ? 'No check was due.' : `${value.total} follows checked · ${value.added} added · ${value.removed} removed.`, value.status === 'error' ? value.error ?? 'The check did not finish.' : null);
+      })}>Check follows</ActionRow>}
+      {connected && <ActionRow disabled={busy} onClick={() => void run(collect)}>Collect posts</ActionRow>}
+      {connected ? <DisclosureRow summary="Change profile">{form}</DisclosureRow> : form}
+      {problem && <p className="error-text" role="alert">{problem}</p>}
+    </Section>
+  );
+}
+
+
+const ACCESS_HINT = 'With this on, the agent can read this account, and propose posts, replies, direct messages, likes, reposts, follows, mutes, blocks, and changes to your lists. Each of those needs your click, and shows exactly what will go out. It can only send words you wrote yourself. What it reads goes to the company running it, and you are responsible for what your account does. Turn this off to stop it at once.';
+
+/** Every connection's page has this shape, so a new one only brings its own groups. */
+function DetailPage({ title, status, back = 'connections', actions, children }: { title: string; status: ReactNode; back?: string; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="single form-page">
+      <div className="pane-head" data-tauri-drag-region>
+        <div className="head-lead">
+          <a className="icon-btn" href={`#${back}`} aria-label="Back" title="Back"><ChevronLeft size={16} /></a>
+          <div className="pane-title"><h1>{title}</h1><p>{status}</p></div>
+        </div>
+        {actions && <div className="actions">{actions}</div>}
+      </div>
+      <div className="single-scroll"><div className="form-column">{children}</div></div>
+    </div>
+  );
+}
+
+function ReadLink({ hash }: { hash: string }) {
+  return <a className="btn btn-small" href={`#${hash}`}><BookOpen size={13} />Read</a>;
+}
+
+function useAccount(provider: 'x' | 'youtube') {
+  const { epoch, fail } = useApp();
+  const [account, setAccount] = useState<Account | null>(null);
+  const load = useCallback(async () => {
+    try { setAccount((await api<{ items: Account[] }>('/accounts')).items.find(row => row.provider === provider) ?? null); }
+    catch (error) { fail(error); }
+  }, [fail, provider]);
+  useEffect(() => {
+    void load();
+    // Consent finishes in the browser, so catch up on return.
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
+  }, [load, epoch]);
+  return [account, load] as const;
+}
+
+/** Only this computer may read or change these, so another device simply doesn't show them. */
+function useSending() {
+  const { epoch } = useApp();
+  const [sending, setSending] = useState<AgentSending | null>(null);
+  const load = useCallback(async () => setSending(await agentApi<AgentSending>('/agent/sending')), []);
+  useEffect(() => { void load().catch(() => setSending(null)); }, [load, epoch]);
+  return { sending, setSending, load };
+}
+
+/** The address the server gave for X's consent page, checked before anything opens it. */
+async function reconnectX() {
+  const result = await api<{ authorizationUrl: string; launchUrl: string }>('/accounts/x/authorize', { method: 'POST', body: { access: 'full' } });
+  const target = new URL(result.authorizationUrl);
+  const launch = safeLink(result.launchUrl);
+  if (!PROVIDERS.x.trusted(target) || target.username || target.password || !launch) throw new Error('The server returned an unexpected authorization address.');
+  await native.openExternal(launch);
+}
+
+function XAccess() {
+  const { announce } = useApp();
+  const { sending, setSending } = useSending();
+  const [busy, run] = useTask();
+  if (!sending) return null;
+  const { x } = sending;
+  return (
+    <Section title="Agent" footer={ACCESS_HINT}>
+      <Switch label="Use my X account" hint={x.connected ? `As @${x.username ?? 'your account'}. You pay X for every request: about $0.005 to read a post, $0.015 to post, $0.20 to post a link. Reading runs without a click, within your daily allowance. At most ${x.dailyLimit} clicks a day.` : 'Connect X first.'} checked={x.allowed} disabled={busy} onChange={next => void run(async () => setSending(await agentApi<AgentSending>('/agent/sending', { method: 'PATCH', body: { x: next } })))} />
+      {x.connected && !x.fullAccess && <p className="hint">X is only connected for reading right now. Your X app needs read and write permission in X's developer console.</p>}
+      {x.connected && !x.fullAccess && <ActionRow disabled={busy} onClick={() => void run(async () => { await reconnectX(); announce('Finish in your browser, then come back.'); })}>Reconnect X with full access</ActionRow>}
+    </Section>
+  );
+}
+
+function BlueskyAccess() {
+  const { announce, keys } = useApp();
+  const { sending, setSending, load } = useSending();
+  const [password, setPassword] = useState('');
+  const [busy, run] = useTask();
+  if (!sending) return null;
+  const { bluesky } = sending;
+  return (
+    <Section title="Agent" footer={ACCESS_HINT}>
+      <Switch label="Use my Bluesky account" hint={bluesky.connected ? `As @${bluesky.username}. At most ${bluesky.dailyLimit} clicks a day.` : 'Connect your Bluesky profile first.'} checked={bluesky.allowed} disabled={busy} onChange={next => void run(async () => setSending(await agentApi<AgentSending>('/agent/sending', { method: 'PATCH', body: { bluesky: next } })))} />
+      <DisclosureRow summary={bluesky.appPassword ? 'Change app password' : 'Add an app password'}>
+        <form className="form-sub" onSubmit={event => { event.preventDefault(); if (password.trim().length >= 8) void run(async () => {
+        await api('/credentials/bluesky.appPassword', { method: 'PUT', body: { secret: password.trim() } });
+        setPassword('');
+        await load();
+        announce('App password saved.');
+      }); }}>
+        <Field id="bluesky-app-password" label="Bluesky app password" hint={`${bluesky.appPassword ? 'Saved on this computer. The agent never sees it. Saving a new one replaces it.' : 'Make a new one just for this in Bluesky\'s settings, under App passwords. Turn on its direct message option only if you want the agent to read and send them. It is saved on this computer. The agent never sees it.'}${plainNote(keys)}`}>
+          <input id="bluesky-app-password" type="password" autoComplete="off" spellCheck={false} value={password} onChange={event => setPassword(event.currentTarget.value)} />
+        </Field>
+        <ActionRow submit disabled={busy || password.trim().length < 8}>Save</ActionRow>
+        {bluesky.appPassword && <ActionRow danger label="Remove app password" disabled={busy} onClick={() => void run(async () => { await api('/credentials/bluesky.appPassword', { method: 'DELETE' }); await load(); announce('App password removed.'); })}>Remove</ActionRow>}
+        </form>
+      </DisclosureRow>
+    </Section>
+  );
+}
+
+/** What a connection is doing, and what it holds. Every connection's page opens with this, so nobody has to work it out from a form. */
+function Overview({ state, headline, problem, facts, action }: { state: 'on' | 'off' | 'problem'; headline: string; problem?: string | null; facts?: [string, string][]; action?: ReactNode }) {
+  return (
+    <Section>
+      <StatusRow state={state}>{headline}</StatusRow>
+      {problem && <p className="error-text" role="alert">{problem}</p>}
+      {facts?.map(([label, value]) => <Row key={label} label={label}>{value}</Row>)}
+      {action}
+    </Section>
+  );
+}
+
+const ITEM_NOUNS: Record<string, string> = { rss: 'article', podcast: 'episode', youtube: 'video', x: 'post', bluesky: 'post', mastodon: 'post' };
+const storedFact = (stored: ItemTotals, noun: string) => stored.items ? `${plural(stored.items, noun)}, about ${sizeText(stored.bytes)}` : 'Nothing yet';
+const collectedFact = (at: string | null | undefined) => at ? moment(at) : 'Not yet';
+const nextFact = (at: string | null | undefined) => at ? moment(at) : 'When you ask';
+
+/** When a section next runs, and what it holds. */
+function useSection(section: SectionSchedule['id']) {
+  const { sources, epoch, fail } = useApp();
+  const [schedule, setSchedule] = useState<SectionSchedule | null>(null);
+  const [stored, setStored] = useState<ItemTotals | null>(null);
+  useEffect(() => {
+    void Promise.all([api<Schedules>('/schedules'), api<RetentionStatus>('/retention')]).then(([schedules, retention]) => {
+      setSchedule(schedules.sections.find(row => row.id === section) ?? null);
+      setStored(retention.sections.find(row => row.id === section)?.stored ?? null);
+    }).catch(fail);
+  }, [epoch, fail, section, sources]);
+  return { schedule, stored };
+}
+
+function SectionOverview({ section, one, many, empty, action, stopped }: { section: SectionSchedule['id']; one: string; many?: string; empty: string; action?: ReactNode; stopped?: string }) {
+  const { sources } = useApp();
+  const { schedule, stored } = useSection(section);
+  if (!schedule || !stored) return null;
+  const rows = sources.filter(source => source.connectorId === section);
+  if (!rows.length) return <Overview state="off" headline={empty} action={action} />;
+  const active = rows.filter(source => source.enabled);
+  const failed = active.filter(source => source.lastError);
+  const paused = rows.length - active.length;
+  const off = !schedule.effectiveHours.length;
+  const collected = rows.map(source => source.lastSyncedAt ?? '').sort().at(-1);
+  return (
+    <Overview
+      state={stopped ? 'off' : failed.length ? 'problem' : active.length && !off ? 'on' : 'off'}
+      headline={stopped ?? (!active.length ? 'Everything here is paused, so nothing new is being collected.' : `${off ? 'Collecting only when you ask, from' : 'Collecting from'} ${plural(active.length, one, many)}.${paused ? ` ${paused.toLocaleString()} paused.` : ''}`)}
+      problem={!stopped && failed.length ? `${failed[0]!.name}: ${failed[0]!.lastError}${failed.length > 1 ? ` And ${plural(failed.length - 1, 'other')}.` : ''}` : null}
+      facts={[['Last collected', collectedFact(collected)], ['Next', stopped || !active.length ? 'Stopped' : nextFact(schedule.nextAt)], ['Stored', storedFact(stored, ITEM_NOUNS[section] ?? 'item')], ['Saved', stored.saved.toLocaleString()]]}
+    />
+  );
+}
+
+function SourceOverview({ source }: { source: PublicSource }) {
+  const { epoch, fail, sources } = useApp();
+  const [schedule, setSchedule] = useState<SourceSchedule | null>(null);
+  const [retention, setRetention] = useState<SourceRetention | null>(null);
+  const path = `/sources/${encodeURIComponent(source.id)}`;
+  useEffect(() => {
+    void Promise.all([api<SourceSchedule>(`${path}/schedule`), api<SourceRetention>(`${path}/retention`)]).then(([next, kept]) => { setSchedule(next); setRetention(kept); }).catch(fail);
+  }, [epoch, fail, path, sources]);
+  if (!schedule || !retention) return null;
+  const off = !schedule.effectiveHours.length;
+  return (
+    <Overview
+      state={source.lastError ? 'problem' : source.enabled && !off ? 'on' : 'off'}
+      headline={!source.enabled ? 'Paused, so nothing new is being collected.' : schedule.shared ? 'Collected with everyone on X.' : off ? 'Collected only when you ask.' : 'Collected on a schedule.'}
+      problem={source.lastError}
+      facts={[['Last collected', collectedFact(source.lastSyncedAt)], ['Next', source.enabled ? nextFact(schedule.nextAt) : 'Paused'], ['Stored', storedFact(retention.stored, ITEM_NOUNS[source.connectorId] ?? 'item')], ['Saved', retention.stored.saved.toLocaleString()]]}
+    />
+  );
+}
+
+/** The newest things a connection brought in. A page with no section to read links to each one's source. */
+function Latest({ path, read }: { path: string; read?: string }) {
+  const { epoch, fail, navigate, sources } = useApp();
+  const [items, setItems] = useState<Item[]>([]);
+  useEffect(() => { void api<Page<Item>>(path).then(page => setItems(page.items)).catch(fail); }, [epoch, fail, path, sources]);
+  if (!items.length) return null;
+  return (
+    <Section title="Latest" aside={read && <a href={`#${read}`}>See all</a>} list>
+      {items.map(item => {
+        const place = read ?? `source/${encodeURIComponent(item.sourceId)}`;
+        // Opens the one that was clicked, and not just the list it's in.
+        return (
+          <li key={item.id} className="has-link">
+            <a className="form-item" href={`#${place}`} onClick={event => { event.preventDefault(); navigate(place, { item: item.id }); }}>
+              <span className="form-item-text">
+                <strong>{item.title}</strong>
+                <span>{item.sourceName} · {ago(item.publishedAt ?? item.fetchedAt)}</span>
+              </span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </a>
+          </li>
+        );
+      })}
+    </Section>
+  );
+}
+
+const SECTION_NAMES: Record<string, string> = { rss: 'Websites', podcast: 'Podcasts', youtube: 'YouTube', x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon' };
+
+function SectionRefresh({ section, bare, onSaved }: { section: SectionSchedule['id']; bare?: boolean; onSaved?(): Promise<void> }) {
+  const { announce, epoch, fail, loadSources } = useApp();
+  const [schedule, setSchedule] = useState<SectionSchedule | null>(null);
+  const [standard, setStandard] = useState<number[]>([]);
+  const take = useCallback((all: Schedules) => { setStandard(all.default.hours); setSchedule(all.sections.find(row => row.id === section) ?? null); }, [section]);
+  useEffect(() => { void api<Schedules>('/schedules').then(take).catch(fail); }, [epoch, fail, take]);
+  if (!schedule) return null;
+  const editor = <>
+      <ScheduleEditor icon={Clock} id={`refresh-${section}`} hours={schedule.hours} inherited={standard} sameLabel="Same as default" canTurnOff nextAt={schedule.nextAt} onSave={async hours => {
+        take(await api<Schedules>(`/schedules/sections/${section}`, { method: 'PUT', body: { hours } }));
+        await Promise.all([loadSources(), onSaved?.()]);
+        announce(`${SECTION_NAMES[section]} schedule saved.`);
+      }} />
+      {schedule.xMostPerDayMicros !== undefined && <p className="hint">Up to {money(schedule.xMostPerDayMicros / 10_000)} a day for posts, within your daily allowance. A check reads at most {schedule.postsPerCheck} posts, so a busy day can leave gaps.</p>}
+  </>;
+  return bare ? editor : <Section title="Refresh">{editor}</Section>;
+}
+
+function SourceRefresh({ sourceId }: { sourceId: string }) {
+  const { announce, epoch, fail, loadSources } = useApp();
+  const [schedule, setSchedule] = useState<SourceSchedule | null>(null);
+  const path = `/sources/${encodeURIComponent(sourceId)}/schedule`;
+  useEffect(() => { void api<SourceSchedule>(path).then(setSchedule).catch(fail); }, [epoch, fail, path]);
+  if (!schedule) return null;
+  return (
+    <Section title="Refresh">
+      {schedule.shared
+        ? <p className="hint">Everyone on X refreshes together, as one request. Set this on <a href="#connection/x">X's page</a>.</p>
+        : <ScheduleEditor icon={Clock} id={`refresh-${sourceId}`} hours={schedule.hours} inherited={schedule.inheritedHours} sameLabel={`Same as ${SECTION_NAMES[schedule.section] ?? 'its section'}`} canTurnOff nextAt={schedule.nextAt} onSave={async hours => {
+            setSchedule(await api<SourceSchedule>(path, { method: 'PUT', body: { hours } }));
+        await loadSources();
+            announce('Schedule saved.');
+          }} />}
+    </Section>
+  );
+}
+
+const removedText = (removed: number) => removed ? `Removed ${plural(removed, 'stored item')}.` : 'Saved.';
+
+function SectionKeep({ section }: { section: SectionSchedule['id'] }) {
+  const { announce, epoch, fail, loadSources, loadStatus } = useApp();
+  const [status, setStatus] = useState<RetentionStatus | null>(null);
+  useEffect(() => { void api<RetentionStatus>('/retention').then(setStatus).catch(fail); }, [epoch, fail]);
+  const row = status?.sections.find(entry => entry.id === section);
+  if (!status || !row) return null;
+  return (
+    <Section title="Keep" footer={storedText(row.stored)}>
+      <KeepEditor icon={Archive} id={`keep-${section}`} target={{ scope: 'section', section }} keep={row.keep} inherited={status.default.keep} sameLabel="Same as default" onSave={async (keep, removes) => {
+        const next = await api<RetentionStatus & { removed: number }>(`/retention/sections/${section}`, { method: 'PUT', body: { keep, removes } });
+        setStatus(next);
+        await Promise.all([loadStatus(), loadSources()]);
+        announce(removedText(next.removed));
+      }} />
+    </Section>
+  );
+}
+
+function SourceKeep({ sourceId }: { sourceId: string }) {
+  const { announce, epoch, fail, loadSources, loadStatus } = useApp();
+  const [retention, setRetention] = useState<SourceRetention | null>(null);
+  const path = `/sources/${encodeURIComponent(sourceId)}/retention`;
+  useEffect(() => { void api<SourceRetention>(path).then(setRetention).catch(fail); }, [epoch, fail, path]);
+  if (!retention) return null;
+  return (
+    <Section title={retention.section === 'podcast' ? 'Episode retention' : 'Keep'} footer={<>
+      {retention.section === 'podcast' && <p>Removes old episode records and their transcripts, listening position, and audio together. Saved episodes and today’s selection stay. Use audio storage above to remove only downloads.</p>}
+      <p>{storedText(retention.stored)}</p>
+    </>}>
+      {retention.shared
+        ? <p className="hint">Everyone on X is one feed. Set this on <a href="#connection/x">X's page</a>.</p>
+        : <KeepEditor icon={Archive} id={`keep-${sourceId}`} target={{ scope: 'source', sourceId }} keep={retention.keep} inherited={retention.inheritedKeep} sameLabel={`Same as ${SECTION_NAMES[retention.section] ?? 'its section'}`} onSave={async (keep, removes) => {
+            const next = await api<SourceRetention & { removed: number }>(path, { method: 'PUT', body: { keep, removes } });
+            setRetention(next);
+            await Promise.all([loadStatus(), loadSources()]);
+            announce(removedText(next.removed));
+          }} />}
+    </Section>
+  );
+}
+
+/** Collects one section now, whatever its schedule says. */
+function CollectNow({ section }: { section: 'rss' | 'podcast' | 'youtube' | 'bluesky' | 'mastodon' }) {
+  const { refreshSection, refreshing, sources } = useApp();
+  const none = !sources.some(source => source.connectorId === section && source.enabled);
+  return (
+    <button type="button" className="btn btn-small" disabled={refreshing || none} title={none ? 'Nothing here to collect yet.' : undefined} onClick={() => void refreshSection(section, SECTION_NAMES[section]!)}>
+      <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now
+    </button>
+  );
+}
+
+/** Asks first, because this takes what it collected with it. */
+function SourceRemove({ sourceId, name, back }: { sourceId: string; name: string; back: string }) {
+  const { announce, fail, loadSources, loadStatus, navigate } = useApp();
+  const [removal, setRemoval] = useState<SourceRemoval | null>(null);
+  const [busy, run] = useTask();
+  const path = `/sources/${encodeURIComponent(sourceId)}`;
+  const look = () => api<SourceRemoval>(`${path}/removal`).then(setRemoval);
+  return (
+    <Section title="Remove" footer={removal ? undefined : 'Pausing keeps what it collected. Removing takes that with it, except what you saved.'}>
+      {removal ? <>
+        <div className="keep-warning" role="status">
+          <p>Removes {plural(removal.removes, 'stored item')} from this library, and stops collecting from {name}.{removal.saved ? ` ${plural(removal.saved, 'saved item')} stay${removal.saved === 1 ? 's' : ''}.` : ''}</p>
+          <p>This can't be undone here. Adding it again starts fresh.{removal.managedBy ? ' It stays on your account, and won\'t come back from there unless you add it again.' : ''}{removal.backupFirst ? ' A backup of the whole library is made first.' : ''}{removal.paidPosts ? ' X posts cost money to collect.' : ''}</p>
+        </div>
+        <div className="form-buttons">
+          <button type="button" className="btn" disabled={busy} onClick={() => setRemoval(null)}>Cancel</button>
+          <button type="button" className="btn btn-remove" disabled={busy} onClick={() => void run(async () => {
+            try {
+              const { removed } = await api<{ removed: number }>(`${path}/remove`, { method: 'POST', body: { removes: removal.removes } });
+              await Promise.all([loadSources(), loadStatus()]);
+              announce(`Removed ${name}, and ${plural(removed, 'stored item')}.`);
+              navigate(back);
+            } catch (error) { await look(); throw error; }
+          })}>Remove {name}</button>
+        </div>
+      </> : <ActionRow danger onClick={() => void look().catch(fail)}>Remove this source</ActionRow>}
+    </Section>
+  );
+}
+
+/** Someone a section collects from: a person or channel with their own page. */
+function ChildList({ title, connectorId, parent, empty }: { title: string; connectorId: string; parent: string; empty: string }) {
+  const { sources } = useApp();
+  const [filter, setFilter] = useState('');
+  const children = useMemo(() => sources.filter(source => source.connectorId === connectorId), [connectorId, sources]);
+  const shown = children.filter(source => {
+    const query = filter.trim().toLowerCase();
+    return !query || source.name.toLowerCase().includes(query) || (source.folder ?? '').toLowerCase().includes(query);
+  });
+  return (
+    <Section title={<>{title} <span>{children.length}</span></>} aside={children.length > 8 && <SearchBox value={filter} onChange={setFilter} placeholder="Find" />} footer={children.length ? undefined : empty || undefined} list>
+      {shown.map(source => (
+        <li key={source.id} className="has-link has-face">
+          <a className={`form-item${source.enabled ? '' : ' is-paused'}`} href={`#connection/source/${encodeURIComponent(source.id)}?from=${parent}`}>
+            <Face src={source.avatarUrl ? sourceAvatar(source.id) : null} name={source.name} />
+            <span className="form-item-text"><strong>{source.name}</strong><span>{source.folder ? `${source.folder} · ` : ''}{source.lastError ? 'Last refresh failed' : refreshedText(source.lastSyncedAt)}</span></span>
+            {!source.enabled && <span className="person-state">Paused</span>}
+            <ChevronRight size={15} aria-hidden="true" />
+          </a>
+        </li>
+      ))}
+    </Section>
+  );
+}
+
+const terms = (value: string) => [...new Set(value.split(',').map(term => term.trim()).filter(Boolean))];
+
+/** What decides the order of X's posts, and nothing to do with what it costs. */
+function WhatYouSee({ settings, onSave }: { settings: XSettings; onSave(changes: Partial<XSettings>): Promise<void> }) {
+  const [interests, setInterests] = useState(settings.interests.join(', '));
+  const [muted, setMuted] = useState(settings.mutedWords.join(', '));
+  const [busy, run] = useTask();
+  const [startsOpen] = useState(Boolean(settings.interests.length || settings.mutedWords.length));
+  const changed = interests !== settings.interests.join(', ') || muted !== settings.mutedWords.join(', ');
+  return (
+    <Section title="What you see" footer="Newer posts come first, with a boost for your favorites and these topics, and a mix of people so no one fills the list. Likes and views don't count. You can also ask the agent, such as “hide posts about elections on X” or “quiet @someone”, and it changes this for you, with Undo.">
+      <DisclosureRow summary="Topics and hidden words" open={startsOpen}>
+        <form className="form-sub" onSubmit={event => { event.preventDefault(); void run(() => onSave({ interests: terms(interests), mutedWords: terms(muted) })); }}>
+          <Field id="x-interests" label="Show these topics first" hint="Separate them with commas, up to 20."><input id="x-interests" value={interests} maxLength={1200} onChange={event => setInterests(event.currentTarget.value)} /></Field>
+          <Field id="x-muted" label="Hide posts with these words" hint="Separate them with commas, up to 30. Hidden posts stay stored."><input id="x-muted" value={muted} maxLength={1800} onChange={event => setMuted(event.currentTarget.value)} /></Field>
+          {changed && <ActionRow submit disabled={busy}>Save</ActionRow>}
+        </form>
+      </DisclosureRow>
+    </Section>
+  );
+}
+
+/** Whether posts are being collected, how often, and what that can cost, all in one place. */
+function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: XFeedPage; canStart: boolean; onSave(changes: Partial<XSettings>, message: string): Promise<void>; onChanged(next: XRefreshResult): Promise<void>; onScheduled(): Promise<void> }) {
+  const [busy, run] = useTask();
+  const { settings, budget } = page;
+  const followCheck = page.account.followCheck;
+  const active = page.people.filter(person => person.enabled).length;
+  const allowance = settings.dailyBudgetCents || 100;
+  const used = budget.limitCents ? Math.min(100, budget.usedOrReservedCents / budget.limitCents * 100) : 0;
+  // New follows start paused, so collecting can be on with nobody to collect from. That still needs a way to start.
+  const running = settings.enabled && active > 0;
+  const options = [...new Set([50, 100, 500, 1000, 2500, 10000, allowance])].sort((a, b) => a - b);
+  return (
+    <Section title="Collecting" footer={running
+      ? "The most you'll pay X for posts in a day, including anything the agent does on your account. Checking who you follow is billed separately. X's billing console has the real total."
+      : `Posts aren't being collected, so X isn't charging for them. Collecting reads one shared timeline of the ${plural(page.people.length, 'person', 'people')} you follow, up to 50 recent posts at a time, so a busy timeline can leave gaps. You can pause anyone afterward.${followCheck ? ` While this is on, the schedule also checks who you follow every week, billed separately, at most ${moneyMicros(followCheck.mostMicros)} a check.` : ''}`}>
+      {running ? <>
+        <SectionRefresh section="x" bare onSaved={onScheduled} />
+        <Row label="Daily allowance" htmlFor="x-budget">
+          <select id="x-budget" value={allowance} disabled={busy} onChange={event => { const next = Number(event.currentTarget.value); void run(() => onSave({ dailyBudgetCents: next }, 'Daily allowance saved.')); }}>{options.map(value => <option key={value} value={value}>{money(value)} a day</option>)}</select>
+        </Row>
+        <div className="form-meter">
+          <div className="meter" role="img" aria-label={`${money(budget.usedOrReservedCents)} of ${money(budget.limitCents)} used today`}><i style={{ width: `${used}%` }} /></div>
+          <p className="hint">{money(budget.usedOrReservedCents)} of {money(budget.limitCents)} spent today, enough for about {budget.remainingPosts.toLocaleString()} more posts.</p>
+        </div>
+        <ActionRow disabled={busy} onClick={() => void run(() => onSave({ enabled: false }, 'X collection stopped.'))}>Stop collecting</ActionRow>
+      </> : <>
+        {!canStart && <p className="hint">Collecting can only be started on the computer running fn internet.</p>}
+        {canStart && <ActionRow disabled={busy || !page.people.length} onClick={() => void run(async () => {
+          // New follows start paused, so the first start includes them. After that, who you paused stays paused.
+          await api('/x/feed/settings', { method: 'PUT', body: { ...settings, enabled: true, dailyBudgetCents: allowance, activateFollows: active === 0 } });
+          await onChanged(await api<XRefreshResult>('/x/feed/refresh', { method: 'POST', body: {} }));
+        })}>Start collecting, up to {money(allowance)} a day</ActionRow>}
+      </>}
+    </Section>
+  );
+}
+
+function Person({ person, favorite, favorites, onSave, onChanged }: { person: XPerson; favorite: boolean; favorites: string[]; onSave(changes: Partial<XSettings>): Promise<void>; onChanged(): Promise<void> }) {
+  const { announce, loadStatus, loadSources } = useApp();
+  const [busy, run] = useTask();
+  return (
+    <li className={`form-item has-face${person.enabled ? '' : ' is-paused'}`}>
+      <Face src={person.avatarUrl ? sourceAvatar(person.id) : null} name={person.name} />
+      <a className="person-name" href={`#connection/source/${encodeURIComponent(person.id)}?from=x`}><strong>{person.name}</strong><span>@{person.username}</span></a>
+      <span className="person-state">{person.enabled ? 'Collecting' : 'Paused'}</span>
+      <button type="button" className={`icon-btn${favorite ? ' is-on' : ''}`} disabled={busy} aria-pressed={favorite} aria-label={`${favorite ? 'Remove favorite' : 'Favorite'}: ${person.name}`} title="Favorite" onClick={() => void run(() => onSave({ favorites: favorite ? favorites.filter(id => id !== person.id) : [...favorites, person.id] }))}><Star size={15} fill={favorite ? 'currentColor' : 'none'} /></button>
+      <button type="button" className="btn btn-small" disabled={busy} aria-label={`${person.enabled ? 'Pause' : 'Resume'} ${person.name}`} onClick={() => void run(async () => {
+        await api(`/sources/${encodeURIComponent(person.id)}`, { method: 'PATCH', body: { enabled: !person.enabled } });
+        await Promise.all([onChanged(), loadStatus(), loadSources()]);
+        announce(person.enabled ? `${person.name} paused.` : `${person.name} resumed.`);
+      })}>{person.enabled ? 'Pause' : 'Resume'}</button>
+    </li>
+  );
+}
+
+function XPage() {
+  const { announce, loadStatus, loadSources } = useApp();
+  const { data: page, reload } = usePage<XFeedPage>('/x/feed?limit=1');
+  const [account, loadAccount] = useAccount('x');
+  const [peopleQuery, setPeopleQuery] = useState('');
+  const [result, setResult] = useState<XRefreshResult | null>(null);
+  const [collecting, collect] = useTask();
+  const people = useMemo(() => (page?.people ?? []).filter(person => `${person.name} ${person.username}`.toLowerCase().includes(peopleQuery.toLowerCase())), [page?.people, peopleQuery]);
+  const saveSettings = async (changes: Partial<XSettings>, message = 'Saved.') => {
+    await api('/x/feed/settings', { method: 'PUT', body: { ...page!.settings, ...changes } });
+    // Stopping collection also stops the follow check that the account section describes.
+    await Promise.all([reload(), loadStatus(), loadAccount()]);
+    announce(message);
+  };
+  const onChanged = async () => { await Promise.all([loadAccount(), reload()]); };
+  const connected = Boolean(page?.account.connected);
+  const active = page?.people.filter(person => person.enabled).length ?? 0;
+  const hasPeople = Boolean(page?.people.length);
+  const { schedule, stored } = useSection('x');
+  // Keyed, so the account keeps what it's showing when people arrive and it moves to the end.
+  const accountGroup = account && <AccountCard key="account" account={account} onChanged={onChanged}>{!account.connected && <KeyInstead id="x.bearerToken" />}</AccountCard>;
+  const agentGroup = connected && <XAccess key="agent" />;
+  // An old failure says when it happened, and once collection is off it's a fact about the past rather than a problem now.
+  const lastFailure = page?.lastError ? `${page.lastError}${page.lastAttemptAt ? ` Last tried ${moment(page.lastAttemptAt)}.` : ''}` : null;
+  const problem = result?.status === 'error' ? refreshMessage(result) : page?.settings.enabled ? lastFailure : null;
+  return (
+    <DetailPage
+      title="X"
+      status={connected ? `@${page!.account.account?.username}` : 'Not connected'}
+      actions={connected && page && hasPeople ? <>
+        <ReadLink hash="x" />
+        <button type="button" className="btn btn-small" disabled={collecting || !page.settings.enabled || active === 0} title={!page.settings.enabled ? 'Start collecting first, below.' : active === 0 ? 'Everyone is paused.' : undefined} onClick={() => void collect(async () => {
+          const next = await api<XRefreshResult>('/x/feed/refresh', { method: 'POST', body: {} });
+          setResult(next);
+          await reload();
+          await loadStatus();
+          announce(refreshMessage(next));
+        })}><RefreshCw size={13} className={collecting ? 'spinning' : ''} />Collect now</button>
+      </> : undefined}
+    >
+      {page && !connected && <Overview state="off" headline={account?.builtInApp ? 'Not connected. Sign in with X below to collect from the people you follow.' : 'Not connected. Connect your X account below to collect from the people you follow.'} />}
+      {page && connected && !hasPeople && <Overview state="off" headline="Connected, but nobody is here to collect from yet. Under Account below, check who you follow, which X charges for." problem={problem} />}
+      {page && connected && hasPeople && stored && <Overview
+        state={problem ? 'problem' : page.settings.enabled && active ? 'on' : 'off'}
+        headline={!page.settings.enabled ? "Not collecting, so X isn't charging for posts." : !active ? 'Everyone is paused, so nothing is being collected.' : `Collecting from ${plural(active, 'person', 'people')}, through one shared timeline.`}
+        problem={problem}
+        facts={[['Last collected', collectedFact(page.lastCheckedAt)],
+          ...(!page.settings.enabled && page.lastError && page.lastAttemptAt ? [['Last tried', `${moment(page.lastAttemptAt)}, didn't finish`] as [string, string]] : []),
+          ['Next', page.settings.enabled && active ? nextFact(schedule?.nextAt) : 'Stopped'], ['Spent today', `${money(page.budget.usedOrReservedCents)} of ${money(page.budget.limitCents)}`], ['Stored', storedFact(stored, 'post')]]}
+      />}
+      {page && connected && hasPeople && <>
+        <Latest path="/x/feed?mode=latest&limit=3" read="x" />
+        <Collecting page={page} canStart={account?.onThisComputer !== false} onSave={saveSettings} onScheduled={loadAccount} onChanged={async next => {
+          setResult(next);
+          await Promise.all([reload(), loadStatus(), loadSources(), loadAccount()]);
+          announce(refreshMessage(next));
+        }} />
+        <WhatYouSee key={JSON.stringify([page.settings.interests, page.settings.mutedWords])} settings={page.settings} onSave={changes => saveSettings(changes)} />
+        <Section title={<>People <span>{page.people.length}</span></>} aside={page.people.length > 8 && <SearchBox value={peopleQuery} onChange={setPeopleQuery} placeholder="Find a person" />} footer="Star someone to move their posts up. Pausing hides someone's posts and keeps what's stored. It doesn't lower what you pay X, because everyone arrives in one shared request." list>
+          {people.map(person => <Person key={person.id} person={person} favorite={page.settings.favorites.includes(person.id)} favorites={page.settings.favorites} onSave={changes => saveSettings(changes)} onChanged={reload} />)}
+        </Section>
+        <SectionKeep section="x" />
+      </>}
+      {hasPeople ? [agentGroup, accountGroup] : [accountGroup, agentGroup]}
+    </DetailPage>
+  );
+}
+
+/** A key that can stand in for signing in. Once signed in it has no use, so it stays out of the way. */
+function KeyInstead({ id }: { id: string }) {
+  const { fail } = useApp();
+  const [requirement, setRequirement] = useState<ConnectorInfo['credentials'][number] | null>(null);
+  const load = useCallback(async () => {
+    const { items } = await api<{ items: ConnectorInfo[] }>('/connectors');
+    setRequirement(items.flatMap(connector => connector.credentials).find(entry => entry.id === id) ?? null);
+  }, [id]);
+  useEffect(() => { void load().catch(fail); }, [fail, load]);
+  return requirement ? <ApiKey requirement={requirement} onSaved={load} /> : null;
+}
+
+const MAX_YOUTUBE_BATCH_BYTES = 12_000;
+
+function chunkChannels(channels: ParsedYouTubeCsv['channels']): ParsedYouTubeCsv['channels'][] {
+  const batches: ParsedYouTubeCsv['channels'][] = [];
+  let current: ParsedYouTubeCsv['channels'] = [];
+  let bytes = 16;
+  for (const entry of channels) {
+    const size = new Blob([JSON.stringify(entry)]).size + 1;
+    if (current.length >= MAX_YOUTUBE_IMPORT_BATCH || (current.length > 0 && bytes + size > MAX_YOUTUBE_BATCH_BYTES)) {
+      batches.push(current);
+      current = [];
+      bytes = 16;
+    }
+    current.push(entry);
+    bytes += size;
+  }
+  if (current.length) batches.push(current);
+  return batches;
+}
+
+function YouTubeTakeoutImport() {
+  const { announce, loadSources, loadStatus } = useApp();
+  const [parsed, setParsed] = useState<ParsedYouTubeCsv | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<{ added: number; existing: number } | null>(null);
+  const [busy, run] = useTask();
+
+  const choose = async (file: File | undefined) => {
+    setParsed(null);
+    setError(null);
+    setOutcome(null);
+    if (!file) return;
+    if (file.size > MAX_YOUTUBE_CSV_BYTES) { setError('Choose a subscriptions.csv file of 4 MB or less.'); return; }
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      setParsed(parseYouTubeSubscriptionsCsv(text));
+    } catch (caught) {
+      setError(caught instanceof TypeError ? 'The file’s text encoding could not be read. Save it as UTF-8 and try again.' : (caught as Error).message);
+    }
+  };
+
+  const importChannels = () => void run(async () => {
+    if (!parsed) return;
+    setError(null);
+    setOutcome(null);
+    let added = 0;
+    let existing = 0;
+    try {
+      for (const batch of chunkChannels(parsed.channels)) {
+        const result = await agentApi<YouTubeChannelImportResult>('/library/subscriptions/import-youtube', { method: 'POST', body: { channels: batch } });
+        added += result.added;
+        existing += result.existing;
+      }
+      setOutcome({ added, existing });
+      setParsed(null);
+      if (added > 0) await Promise.all([loadSources(), loadStatus()]);
+      announce(added ? `${plural(added, 'YouTube channel')} added.` : 'Every channel in that file is already in your library.');
+    } catch (caught) {
+      setError((caught as Error).message);
+      if (added > 0) await Promise.all([loadSources(), loadStatus()]);
+    }
+  });
+
+  return (
+    <Section title="Import from Google Takeout" footer="In Google Takeout, select YouTube and YouTube Music → subscriptions, then choose subscriptions.csv here. Channels collect through public feeds with no Google account or API key. Re-importing skips channels already in your library.">
+      <LinkRow url="https://takeout.google.com/">Open Google Takeout</LinkRow>
+      <Row label="subscriptions.csv" htmlFor="youtube-takeout-csv" stacked>
+        <input id="youtube-takeout-csv" type="file" accept=".csv,text/csv" disabled={busy} onChange={event => { void choose(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} />
+      </Row>
+      {parsed && <>
+        <StatusRow state="off">{plural(parsed.channels.length, 'channel')} ready{parsed.repeated ? ` · ${parsed.repeated} repeated in file` : ''}{parsed.skipped ? ` · ${parsed.skipped} skipped` : ''}</StatusRow>
+        <ActionRow disabled={busy} onClick={importChannels}>{busy ? 'Importing…' : `Import ${plural(parsed.channels.length, 'channel')}`}</ActionRow>
+      </>}
+      {outcome && <StatusRow state="on">{outcome.added} added · {outcome.existing} already in your library</StatusRow>}
+      {error && <StatusRow state="problem">{error}</StatusRow>}
+    </Section>
+  );
+}
+
+function YouTubePage() {
+  const { sources } = useApp();
+  const [account, load] = useAccount('youtube');
+  const has = sources.some(source => source.connectorId === 'youtube');
+  return (
+    <DetailPage title="YouTube" status={account?.connected ? `Connected as ${account.account?.name ?? 'your account'}` : has ? 'Public channel feeds' : 'Not connected'} actions={has ? <><ReadLink hash="youtube" /><CollectNow section="youtube" /></> : undefined}>
+      <SectionOverview section="youtube" one="channel" empty="No channels yet. Import subscriptions.csv from Google Takeout below, connect your account, or add a channel from Connections." action={<LinkRow href="#connections">Add a channel</LinkRow>} />
+      {has && <>
+        <Latest path="/items?connectorId=youtube&limit=3" read="youtube" />
+        <SectionRefresh section="youtube" />
+        <SectionKeep section="youtube" />
+        <ChildList title="Channels" connectorId="youtube" parent="youtube" empty="" />
+      </>}
+      {account?.onThisComputer !== false && <YouTubeTakeoutImport />}
+      {account && <AccountCard account={account} onChanged={load}>{!account.connected && <KeyInstead id="youtube.apiKey" />}</AccountCard>}
+    </DetailPage>
+  );
+}
+
+function BlueskyPage() {
+  const { epoch, fail, sources } = useApp();
+  const [account, setAccount] = useState<BlueskyStatus | null>(null);
+  const load = useCallback(async () => {
+    try { setAccount(await api<BlueskyStatus>('/bluesky/connection')); } catch (error) { fail(error); }
+  }, [fail]);
+  useEffect(() => { void load(); }, [load, epoch]);
+  const connected = Boolean(account?.connected);
+  const has = sources.some(source => source.connectorId === 'bluesky');
+  const accountGroup = account && <BlueskyCard account={account} onChanged={load} />;
+  return (
+    <DetailPage title="Bluesky" status={connected ? `@${account?.account?.username}` : 'Not connected'} actions={has ? <><ReadLink hash="bluesky" /><CollectNow section="bluesky" /></> : undefined}>
+      {account && !connected && !has && <Overview state="off" headline="Not connected. Enter your Bluesky handle below to collect from the people you follow. No password or key is needed." />}
+      {(connected || has) && <SectionOverview section="bluesky" one="person" many="people" empty="Connected, but nobody is here to collect from yet. Under Account below, check who you follow." />}
+      {has && <>
+        <Latest path="/items?connectorId=bluesky&limit=3" read="bluesky" />
+        <SectionRefresh section="bluesky" />
+        <SectionKeep section="bluesky" />
+        <ChildList title="People" connectorId="bluesky" parent="bluesky" empty="" />
+      </>}
+      {!has && accountGroup}
+      {connected && <BlueskyAccess />}
+      <StarterPacks />
+      {has && accountGroup}
+    </DetailPage>
+  );
+}
+
+const TOKEN_HINT = 'On your server, go to Preferences, Development, New application, and allow read and write. Copy "Your access token" here. It is saved on this computer. The agent never sees it.';
+
+/** Collecting starts here rather than at Connect, because connecting is also how the agent gets to use the account. */
+function MastodonFollows({ account, onChanged }: { account: MastodonStatus; onChanged(): Promise<void> }) {
+  const { announce, loadStatus, loadSources } = useApp();
+  const [busy, run] = useTask();
+  const [problem, setProblem] = useState<string | null>(null);
+  const checked = account.reconciliation.lastCheckedAt;
+  return (
+    <>
+      <p className="hint">{checked ? `${account.followingCount} follows · ${account.includedSources} included · checked ${moment(checked)}` : 'Check who you follow to start collecting from them. This costs nothing.'}</p>
+      {(problem ?? account.reconciliation.lastError) && <p className="error-text" role="alert">{problem ?? account.reconciliation.lastError}</p>}
+      {checked
+        ? <ActionRow disabled={busy} onClick={() => void run(async () => {
+            const value = await api<AccountReconcileResult>('/mastodon/reconcile', { method: 'POST', body: {} });
+            setProblem(value.status === 'error' ? value.error ?? 'The check did not finish.' : null);
+            await Promise.all([onChanged(), loadStatus(), loadSources()]);
+            announce(value.status === 'error' ? 'Mastodon did not finish.' : value.status === 'skipped' ? 'No check was due.' : `${value.total} follows checked · ${value.added} added · ${value.removed} removed.`);
+          })}>{busy ? 'Checking…' : 'Check follows'}</ActionRow>
+        : <ActionRow disabled={busy} onClick={() => void run(async () => {
+            const value = await api<{ inserted: number; account: AccountReconcileResult }>('/mastodon/refresh', { method: 'POST', body: {} });
+            setProblem(value.account.status === 'error' ? value.account.error ?? 'The check did not finish.' : null);
+            await Promise.all([onChanged(), loadStatus(), loadSources()]);
+            announce(value.account.status === 'error' ? 'Mastodon did not finish.' : `${value.account.total} follows checked · ${plural(value.inserted, 'new post')}.`);
+          })}>{busy ? 'Collecting…' : 'Start collecting'}</ActionRow>}
+    </>
+  );
+}
+
+function MastodonPage() {
+  const { announce, keys, epoch, fail, loadSources, loadStatus, sources } = useApp();
+  const { sending, setSending, load } = useSending();
+  const [account, setAccount] = useState<MastodonStatus | null>(null);
+  const loadAccount = useCallback(async () => {
+    try { setAccount(await api<MastodonStatus>('/mastodon/connection')); } catch (error) { fail(error); }
+  }, [fail]);
+  useEffect(() => { void loadAccount(); }, [loadAccount, epoch]);
+  const [server, setServer] = useState('');
+  const [token, setToken] = useState('');
+  const [missing, setMissing] = useState<string | null>(null);
+  const [busy, run] = useTask();
+  const mastodon = sending?.mastodon;
+  const chosen = server || mastodon?.instance || '';
+  const connected = Boolean(account?.connected);
+  const has = sources.some(source => source.connectorId === 'mastodon');
+  const form = mastodon && (
+    <form className="form-sub" noValidate onSubmit={event => {
+      event.preventDefault();
+      // A button that ignores a click looks broken, so it always answers and says what's missing.
+      const needed = !chosen.trim() ? 'Enter the name of your Mastodon server.' : !token.trim() && !mastodon.accessToken ? 'Paste your access token.' : null;
+      setMissing(needed);
+      if (needed) return;
+      void run(async () => {
+      if (token.trim()) await api('/credentials/mastodon.accessToken', { method: 'PUT', body: { secret: token.trim() } });
+      setToken('');
+      try {
+        setSending(await agentApi<AgentSending>('/agent/sending/mastodon', { method: 'POST', body: { instance: chosen.trim() } }));
+        announce('Mastodon connected.');
+      } finally {
+        // Saving a token disconnects the account until it's checked, and connecting another pauses this one's people.
+        await Promise.all([load(), loadAccount(), loadSources(), loadStatus()]);
+      }
+    }); }}>
+      <Field id="mastodon-server" label="Mastodon server" hint="The name of your server, such as mastodon.social.">
+        <input id="mastodon-server" autoComplete="off" spellCheck={false} value={chosen} onChange={event => { setServer(event.currentTarget.value); setMissing(null); }} />
+      </Field>
+      <Field id="mastodon-token" label="Mastodon access token" hint={`${mastodon.accessToken ? 'Saved on this computer. The agent never sees it. Saving a new one replaces it, and it is checked again before anything uses it.' : TOKEN_HINT}${plainNote(keys)}`}>
+        <input id="mastodon-token" type="password" autoComplete="off" spellCheck={false} value={token} onChange={event => { setToken(event.currentTarget.value); setMissing(null); }} />
+      </Field>
+      {missing && <p className="error-text" role="alert">{missing}</p>}
+      <ActionRow submit disabled={busy}>{busy ? 'Connecting…' : 'Connect'}</ActionRow>
+      {mastodon.accessToken && <ActionRow danger disabled={busy} onClick={() => void run(async () => { await api('/credentials/mastodon.accessToken', { method: 'DELETE' }); await Promise.all([load(), loadAccount(), loadStatus()]); announce('Access token removed.'); })}>Remove token</ActionRow>}
+    </form>
+  );
+  const accountGroup = (connected || form) && (
+    <Section title="Account" footer={connected && account ? 'Collecting reads public posts through your server. Followers-only posts and direct messages stay there.' : undefined}>
+      {connected && account && <MastodonFollows account={account} onChanged={loadAccount} />}
+      {form && (connected ? <DisclosureRow summary="Change account or token">{form}</DisclosureRow> : form)}
+    </Section>
+  );
+  return (
+    <DetailPage title="Mastodon" status={connected ? `@${account?.account?.username}` : 'Not connected'} actions={has ? <><ReadLink hash="mastodon" />{connected && <CollectNow section="mastodon" />}</> : undefined}>
+      {account && !connected && !has && <Overview state="off" headline={sending ? 'Not connected. Add your access token below to collect from the people you follow.' : 'Not connected. This can only be set up on the computer running fn internet.'} />}
+      {(connected || has) && <SectionOverview section="mastodon" one="person" many="people" stopped={connected ? undefined : sending ? 'Not connected, so nothing new is being collected. Connect again below.' : 'Not connected, so nothing new is being collected. This can only be set up on the computer running fn internet.'} empty={account?.reconciliation.lastCheckedAt ? "Connected, but you don't follow anyone yet." : 'Connected, but nobody is here to collect from yet. Start collecting below.'} />}
+      {has && <>
+        <Latest path="/items?connectorId=mastodon&limit=3" read="mastodon" />
+        <SectionRefresh section="mastodon" />
+        <SectionKeep section="mastodon" />
+        <ChildList title="People" connectorId="mastodon" parent="mastodon" empty="" />
+      </>}
+      {!has && accountGroup}
+      {connected && mastodon && (
+        <Section title="Agent" footer={ACCESS_HINT}>
+          <Switch label="Use my Mastodon account" hint={mastodon.connected ? `As @${mastodon.username}. At most ${mastodon.dailyLimit} clicks a day.` : 'Connect your account below first.'} checked={mastodon.allowed} disabled={busy} onChange={next => void run(async () => setSending(await agentApi<AgentSending>('/agent/sending', { method: 'PATCH', body: { mastodon: next } })))} />
+        </Section>
+      )}
+      {has && accountGroup}
+    </DetailPage>
+  );
+}
+
+function SourcePage({ source, back }: { source: PublicSource; back: string }) {
+  const { announce, refreshSource, loadSources, loadStatus, sources } = useApp();
+  const [busy, run] = useTask();
+  const [refreshing, refresh] = useTask();
+  const [name, setName] = useState(source.name);
+  const [weight, setWeight] = useState(source.weight);
+  const [folder, setFolder] = useState(source.folder ?? '');
+  const folders = useMemo(() => [...new Set(sources.map(row => row.folder?.trim() ?? '').filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })), [sources]);
+  const update = (changes: Partial<Pick<PublicSource, 'enabled' | 'name' | 'weight' | 'folder'>>) => run(async () => {
+    await api(`/sources/${encodeURIComponent(source.id)}`, { method: 'PATCH', body: changes });
+    await Promise.all([loadSources(), loadStatus()]);
+    announce(changes.enabled === false ? `${source.name} paused.` : changes.enabled === true ? `${source.name} resumed.` : 'Source updated.');
+  });
+  return (
+    <DetailPage
+      title={source.name}
+      back={back}
+      status={`${source.enabled ? '' : 'Paused · '}${refreshedText(source.lastSyncedAt)}`}
+      actions={<>
+        <ReadLink hash={`source/${encodeURIComponent(source.id)}`} />
+        <button type="button" className="btn btn-small" disabled={refreshing} onClick={() => void refresh(async () => {
+          await refreshSource(source.id, source.name);
+          await loadSources();
+        })}><RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now</button>
+        <button type="button" className="btn btn-small" disabled={busy} onClick={() => void update({ enabled: !source.enabled })}>{source.enabled ? <><Pause size={13} />Pause</> : <><Play size={13} />Resume</>}</button>
+      </>}
+    >
+      <SourceOverview source={source} />
+      <CollectionHistory sourceId={source.id} collecting={refreshing} />
+      <Latest path={`/items?sourceId=${encodeURIComponent(source.id)}&limit=3`} read={`source/${encodeURIComponent(source.id)}`} />
+      <SourceRefresh sourceId={source.id} />
+      {source.connectorId === 'podcast' && <PodcastSettings sourceId={source.id} />}
+      <SourceKeep sourceId={source.id} />
+      <Section title="Details" onSubmit={() => { const trimmed = name.trim(); const cleanedFolder = folder.replace(/\s+/g, ' ').trim() || null; if (trimmed) { setName(trimmed); setFolder(cleanedFolder ?? ''); void update({ name: trimmed, weight, folder: cleanedFolder }); } }}>
+        <Field id={`name-${source.id}`} label="Name"><input id={`name-${source.id}`} value={name} required maxLength={200} onChange={event => setName(event.currentTarget.value)} /></Field>
+        <Field id={`folder-${source.id}`} label="Folder">
+          <input id={`folder-${source.id}`} list={`folders-${source.id}`} value={folder} maxLength={60} placeholder="None" onChange={event => setFolder(event.currentTarget.value)} />
+          <datalist id={`folders-${source.id}`}>{folders.map(existing => <option key={existing} value={existing} />)}</datalist>
+        </Field>
+        <Row label="Priority (0–10)" htmlFor={`weight-${source.id}`}><input id={`weight-${source.id}`} type="number" min={0} max={10} step={0.5} value={weight} required onChange={event => setWeight(Number(event.currentTarget.value))} /></Row>
+        <ActionRow submit disabled={busy}>Save</ActionRow>
+      </Section>
+      <SourceRemove sourceId={source.id} name={source.name} back={back} />
+    </DetailPage>
+  );
+}
+
+function SectionPage({ title, section, read, parent, noun, empty }: { title: string; section: 'rss' | 'podcast'; read: string; parent: string; noun: string; empty: string }) {
+  const { sources } = useApp();
+  const count = sources.filter(source => source.connectorId === section).length;
+  return (
+    <DetailPage title={title} status={plural(count, noun)} actions={count ? <>{read && <ReadLink hash={read} />}<CollectNow section={section} /></> : undefined}>
+      <SectionOverview section={section} one={noun} empty={empty} action={<LinkRow href="#connections">Add a {noun}</LinkRow>} />
+      {count > 0 && <>
+        <Latest path={`/items?connectorId=${section}&limit=3`} read={read || undefined} />
+        <SectionRefresh section={section} />
+        {section === 'podcast' && <PodcastLibrarySettings />}
+        <SectionKeep section={section} />
+        <ChildList title={title} connectorId={section} parent={parent} empty="" />
+      </>}
+    </DetailPage>
+  );
+}
+
+/** One connection's settings, opened from its row in Connections or the gear on its reading page. */
+export function ConnectionDetail() {
+  const { route, sources } = useApp();
+  if (route.connectionId === 'x') return <XPage />;
+  if (route.connectionId === 'youtube') return <YouTubePage />;
+  if (route.connectionId === 'bluesky') return <BlueskyPage />;
+  if (route.connectionId === 'mastodon') return <MastodonPage />;
+  if (route.connectionId === 'podcasts') return <SectionPage title="Podcasts" section="podcast" read="podcasts" parent="podcasts" noun="show" empty="No shows yet." />;
+  if (route.connectionId === 'websites') return <SectionPage title="Websites" section="rss" read="" parent="websites" noun="website" empty="No websites yet." />;
+  const source = sources.find(row => row.id === route.sourceId);
+  const back = route.from ? `connection/${route.from}` : 'connections';
+  if (!source) return <DetailPage title="Connection" status=" " back={back}><Empty title="This connection isn't here" detail="It may have been removed." /></DetailPage>;
+  return <SourcePage key={source.id} source={source} back={back} />;
+}

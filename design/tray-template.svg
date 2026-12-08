@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs><clipPath id="front"><rect x="-32" y="0" width="64" height="32"/></clipPath></defs>
+  <g transform="translate(32 32) rotate(-27)">
+    <ellipse rx="28" ry="9.5" fill="none" stroke="#000" stroke-opacity=".55" stroke-width="3.6"/>
+    <circle r="15" fill="#000"/>
+    <g clip-path="url(#front)"><ellipse rx="28" ry="9.5" fill="none" stroke="#000" stroke-width="4.4"/></g>
+  </g>
+</svg>

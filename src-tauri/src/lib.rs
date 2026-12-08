@@ -1,0 +1,626 @@
+mod browser;
+mod discovery;
+mod home_watch;
+mod server;
+mod podcast_clip;
+mod settings;
+pub mod stage;
+mod tailscale;
+mod web_process;
+
+use browser::{PageState, Pane, PaneAction, PaneBounds};
+use serde::Serialize;
+use server::{ServerManager, ServerPaths, ServerStatus};
+use settings::{Overrides, Settings, SettingsChange};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tailscale::{EnableResult, TailscaleStatus};
+use tauri::image::Image;
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_notification::NotificationExt;
+use url::Url;
+
+const BACKGROUND_ARG: &str = "--background";
+
+pub struct AppState {
+    pub server: ServerManager,
+    /// What's saved. This launch's overrides stay out of it, because the real app reads the same file.
+    saved: Mutex<Settings>,
+    overrides: Overrides,
+    settings_path: PathBuf,
+    tray_ready: AtomicBool,
+    /// The window is being replaced, so the moment with no window isn't the app closing.
+    replacing_window: AtomicBool,
+    home_watch: Mutex<home_watch::HomeWatch>,
+}
+
+impl AppState {
+    fn saved(&self) -> Settings {
+        self.saved.lock().unwrap().clone()
+    }
+
+    /// What this launch runs with.
+    fn current(&self) -> Settings {
+        self.overrides.effective(&self.saved())
+    }
+
+    fn store(&self, next: Settings) -> Result<(), String> {
+        next.save(&self.settings_path)?;
+        *self.saved.lock().unwrap() = next;
+        Ok(())
+    }
+}
+
+fn opens_podcasts(action: &tauri_plugin_notification::ActionPerformed) -> bool {
+    action.action_id() == "tap" && action.notification().and_then(|notice| notice.group()) == Some("podcast-releases")
+}
+
+fn show_main(app: &AppHandle) {
+    // Having no window here means replacing one failed, and this is the only way left to get one back.
+    if app.get_webview_window("main").is_none() && !app.state::<AppState>().replacing_window.load(Ordering::SeqCst) {
+        if let Err(error) = make_main_window(app, Some("today")) {
+            eprintln!("Could not open the window again: {error}");
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Made here and not from the config alone, because only a builder can hold a guard. `page` is where it opens.
+fn make_main_window(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
+    let mut window = app.config().app.windows.first().cloned().ok_or(tauri::Error::WindowNotFound)?;
+    if let Some(page) = page {
+        window.url = WebviewUrl::App(format!("index.html#{page}").into());
+    }
+    let server_address = tauri::is_dev().then(|| app.config().build.dev_url.clone()).flatten();
+    // Only the scheme, because a refused address can hold whatever a page chose to send.
+    stage::guarded(WebviewWindowBuilder::from_config(app, &window)?, server_address, |url| eprintln!("The app window refused to go to a {} address.", url.scheme())).build()?;
+    Ok(())
+}
+
+/// A page can freeze the whole window, and telling a frozen one to go elsewhere does nothing, so this replaces it. Only
+/// the shell can do that, because everything in the window is stuck. The server carries on, and this opens Today.
+fn open_without_home(app: &AppHandle) {
+    if app.state::<AppState>().replacing_window.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // The new window opens on Today, so it has no page to say it's alive for.
+    app.state::<AppState>().home_watch.lock().unwrap().stop();
+    browser::close(app);
+    let app = app.clone();
+    // On a thread of its own, because finding the window's content process waits on the main thread.
+    std::thread::spawn(move || {
+        let stuck = app.get_webview_window("main").and_then(|window| {
+            let process = web_process::of(&window);
+            let _ = window.destroy();
+            process
+        });
+        for _ in 0..200 {
+            if app.get_webview_window("main").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // A frozen page keeps its process running flat out after its window has gone, and WebKit never ends it.
+        if let Some(process) = stuck {
+            web_process::end(process);
+        }
+        if let Err(error) = make_main_window(&app, Some("today")) {
+            eprintln!("Could not open the window again: {error}");
+        }
+        app.state::<AppState>().replacing_window.store(false, Ordering::SeqCst);
+        show_main(&app);
+    });
+}
+
+#[derive(Serialize)]
+struct HomeFrame {
+    available: bool,
+    address: &'static str,
+}
+
+/// The window saying it can still run while it shows a page. See home_watch.rs.
+#[tauri::command]
+fn home_beat(version: Option<i64>, state: tauri::State<'_, AppState>) {
+    state.home_watch.lock().unwrap().beat(version);
+}
+
+/// The version the shell replaced the window to get away from, once, so the new window can report it to the core.
+#[tauri::command]
+fn home_frozen(state: tauri::State<'_, AppState>) -> Option<i64> {
+    state.home_watch.lock().unwrap().take_frozen()
+}
+
+/// Whether this system has Home yet, which only the shell knows, and where its frame's document is.
+#[tauri::command]
+fn home_frame() -> HomeFrame {
+    HomeFrame { available: stage::FRAME_CHECKED_HERE, address: stage::ADDRESS }
+}
+
+/// Feed links are untrusted, so the window can only ask for plain public web addresses.
+fn external_url(value: &str) -> Result<Url, String> {
+    let url = Url::parse(value).map_err(|_| "That link is not a valid address.".to_string())?;
+    let scheme_allowed = matches!(url.scheme(), "http" | "https");
+    if !scheme_allowed || !url.username().is_empty() || url.password().is_some() || url.host_str().is_none() {
+        return Err("Only web links can be opened.".into());
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+fn open_external(app: AppHandle, url: String) -> Result<(), String> {
+    let url = external_url(&url)?;
+    app.opener().open_url(url.as_str(), None::<&str>).map_err(|_| "Could not open your browser.".to_string())
+}
+
+// Async, because building a webview from a command on the main thread can deadlock on Windows.
+#[tauri::command]
+async fn browser_open(app: AppHandle, url: String) -> Result<PageState, String> {
+    browser::open(&app, &url)
+}
+
+#[tauri::command]
+fn browser_place(app: AppHandle, bounds: Option<PaneBounds>) -> Result<(), String> {
+    browser::place(&app, bounds)
+}
+
+#[tauri::command]
+fn browser_go(app: AppHandle, action: PaneAction) -> Result<(), String> {
+    browser::go(&app, action)
+}
+
+#[tauri::command]
+fn browser_close(app: AppHandle) {
+    browser::close(&app);
+}
+
+#[tauri::command]
+fn browser_state(app: AppHandle) -> PageState {
+    browser::state(&app)
+}
+
+#[tauri::command]
+fn agent_token(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.server.agent_token()
+}
+
+#[tauri::command]
+async fn export_podcast_clip(window: tauri::WebviewWindow, state: tauri::State<'_, AppState>, request: podcast_clip::ClipRequest) -> Result<bool, String> {
+    let token = state.server.agent_token().ok_or("The local server is not ready.")?;
+    podcast_clip::export(window, state.server.status().port, token, request).await
+}
+
+#[tauri::command]
+fn server_status(state: tauri::State<'_, AppState>) -> ServerStatus {
+    state.server.status()
+}
+
+#[tauri::command]
+async fn restart_server(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        state.server.restart(&state.current());
+    })
+    .await
+    .map_err(|_| "Could not restart the server.".to_string())
+}
+
+#[tauri::command]
+fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
+    state.current()
+}
+
+#[tauri::command]
+async fn update_settings(app: AppHandle, change: SettingsChange) -> Result<Settings, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let current = state.current();
+        let saved = state.saved();
+        let mut to_save = state.overrides.apply(&saved, change)?;
+        if to_save.tailscale_only_self && (!saved.tailscale_only_self || to_save.tailscale_user_login.is_none()) {
+            let live = tailscale::status(to_save.tailnet_port, to_save.port);
+            if let Some(login) = live.user_login {
+                to_save.tailscale_user_login = Some(login);
+            } else if to_save.tailscale_user_login.is_none() {
+                return Err("Connect Tailscale first so fn internet can read your Tailscale account.".to_string());
+            }
+        }
+        to_save.validate()?;
+        to_save.check_new_cli_paths(&saved)?;
+        let next = state.overrides.effective(&to_save);
+        if next.port != current.port && current.tailscale_origin.is_some() {
+            return Err("Turn off tailnet sharing before changing the port.".to_string());
+        }
+        state.store(to_save)?;
+        if current.restart_required(&next) {
+            state.server.restart(&next);
+        }
+        Ok(next)
+    })
+    .await
+    .map_err(|_| "Could not save settings.".to_string())?
+}
+
+#[tauri::command]
+async fn tailscale_status(app: AppHandle) -> Result<TailscaleStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = app.state::<AppState>().current();
+        tailscale::status(settings.tailnet_port, settings.port)
+    })
+    .await
+    .map_err(|_| "Could not read Tailscale's status.".to_string())
+}
+
+#[tauri::command]
+async fn tailscale_enable(app: AppHandle) -> Result<EnableResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let current = state.current();
+        let result = tailscale::enable(current.tailnet_port, current.port)?;
+        if result.status.served {
+            let origin = result.status.origin.clone().ok_or("Tailscale did not report this computer's address.")?;
+            let saved = state.saved();
+            let user_login = result.status.user_login.clone().or(saved.tailscale_user_login.clone());
+            state.store(Settings { tailscale_origin: Some(origin), tailscale_user_login: user_login, ..saved })?;
+            let next = state.current();
+            if current.restart_required(&next) {
+                state.server.restart(&next);
+            }
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| "Could not turn on tailnet sharing.".to_string())?
+}
+
+#[tauri::command]
+async fn tailscale_disable(app: AppHandle) -> Result<TailscaleStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let current = state.current();
+        let status = tailscale::disable(current.tailnet_port, current.port)?;
+        state.store(Settings { tailscale_origin: None, ..state.saved() })?;
+        let next = state.current();
+        if current.restart_required(&next) {
+            state.server.restart(&next);
+        }
+        Ok(status)
+    })
+    .await
+    .map_err(|_| "Could not turn off tailnet sharing.".to_string())?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Autostart {
+    enabled: bool,
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> Result<Autostart, String> {
+    let enabled = app.autolaunch().is_enabled().map_err(|_| "Could not read the login setting.".to_string())?;
+    Ok(Autostart { enabled })
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<Autostart, String> {
+    let manager = app.autolaunch();
+    let changed = if enabled { manager.enable() } else { manager.disable() };
+    changed.map_err(|_| "Could not change the login setting.".to_string())?;
+    Ok(Autostart { enabled })
+}
+
+#[tauri::command]
+fn reveal_data_dir(app: AppHandle, feed_exports: Option<bool>) -> Result<(), String> {
+    let path = server::from_app(&app).data_dir().ok_or("The library folder is not known yet.")?;
+    let path = if feed_exports == Some(true) { path.join("exports") } else { path };
+    app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|_| "Could not open the library folder.".to_string())
+}
+
+#[tauri::command]
+fn reveal_logs(app: AppHandle) -> Result<(), String> {
+    let log = server::from_app(&app).log_path();
+    app.opener().reveal_item_in_dir(log).map_err(|_| "Could not open the log folder.".to_string())
+}
+
+fn tray_label(status: &ServerStatus) -> String {
+    match status.state.as_str() {
+        "running" => format!("Server running on port {}", status.port),
+        "starting" => "Server starting…".to_string(),
+        "failed" => "Server needs attention".to_string(),
+        _ => "Server stopped".to_string(),
+    }
+}
+
+struct SignInMenu(MenuItem<Wry>);
+
+fn sync_sign_in_menu(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(menu) = handle.try_state::<SignInMenu>() else { return };
+        // Read the latest state on the UI thread, including if the server restarted before this ran.
+        let waiting = server::from_app(&handle).sign_in_waiting();
+        let _ = menu.0.set_enabled(waiting);
+        #[cfg(target_os = "macos")]
+        if let Some(tray) = handle.tray_by_id("main") {
+            let _ = tray.set_title(waiting.then_some("Sign-in"));
+        }
+    });
+}
+
+#[tauri::command]
+fn take_sign_in_review(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.server.take_sign_in_review()
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let status_item: MenuItem<Wry> = MenuItemBuilder::with_id("status", tray_label(&server::from_app(app).status())).enabled(false).build(app)?;
+    let review = MenuItemBuilder::with_id("review-sign-in", "Review Device Sign-in…").enabled(false).build(app)?;
+    let mut menu = MenuBuilder::new(app).item(&review).text("open", "Open fn internet");
+    if stage::FRAME_CHECKED_HERE {
+        menu = menu.text("without-home", "Open without Home");
+    }
+    let menu = menu
+        .item(&status_item)
+        .separator()
+        .text("refresh", "Refresh Feeds")
+        .separator()
+        .text("quit", "Quit fn internet")
+        .build()?;
+    let icon = if cfg!(target_os = "macos") {
+        Image::from_bytes(include_bytes!("../icons/tray-template.png"))?
+    } else {
+        Image::from_bytes(include_bytes!("../icons/32x32.png"))?
+    };
+    TrayIconBuilder::with_id("main")
+        .icon(icon)
+        .icon_as_template(cfg!(target_os = "macos"))
+        .tooltip("fn internet")
+        .menu(&menu)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "review-sign-in" => {
+                if server::from_app(app).select_sign_in() {
+                    show_main(app);
+                    let _ = app.emit_to(tauri::EventTarget::webview("main"), "review-sign-in", ());
+                }
+            }
+            "open" => show_main(app),
+            "without-home" => open_without_home(app),
+            "refresh" => {
+                let _ = app.emit("tray-refresh", ());
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if !cfg!(target_os = "macos") && matches!(event, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) {
+                show_main(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    app.manage(SignInMenu(review));
+    sync_sign_in_menu(app);
+    app.listen("server-status", move |event| {
+        if let Ok(status) = serde_json::from_str::<ServerStatus>(event.payload()) {
+            let _ = status_item.set_text(tray_label(&status));
+        }
+    });
+    Ok(())
+}
+
+/// Development builds use a private library and settings inside the repository, so they
+/// can never open or migrate the real one unless explicitly pointed at it.
+fn development_directory() -> Option<PathBuf> {
+    cfg!(debug_assertions).then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(".data").join("dev"))
+}
+
+/// For testing a release build. `FN_INTERNET_NO_REFRESH` can only turn scheduled collection off, so pointing a
+/// build at a library with paid sources can't spend anything by opening it.
+fn overrides_from_environment() -> Overrides {
+    Overrides::from_values(std::env::var("FN_INTERNET_PORT").ok().as_deref(), std::env::var_os("FN_INTERNET_NO_REFRESH").is_some())
+}
+
+pub fn run() {
+    let background = std::env::args().any(|argument| argument == BACKGROUND_ARG);
+    let app = tauri::Builder::default()
+        // Registered first: a second launch must focus this app before anything else starts.
+        .plugin(tauri_plugin_single_instance::init(|app, _arguments, _directory| show_main(app)))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![BACKGROUND_ARG])))
+        .register_uri_scheme_protocol(stage::SCHEME, |context, request| stage::respond(context.webview_label(), request.uri().path()))
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            make_main_window(&handle, None)?;
+            let development = development_directory();
+            let config_dir = development.clone().map_or_else(|| app.path().app_config_dir(), Ok)?;
+            let log = development.clone().map_or_else(|| app.path().app_log_dir(), Ok)?.join("server.log");
+            let settings_path = config_dir.join("desktop-settings.json");
+            let saved = Settings::load(&settings_path);
+            let overrides = overrides_from_environment();
+            let settings = overrides.effective(&saved);
+            let data_dir = std::env::var_os("FN_INTERNET_DATA_DIR").map(PathBuf::from).or(development);
+            let binary = server::bundled_binary()?;
+            let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log }, &settings);
+            server.start(&settings);
+            app.manage(Pane::default());
+            app.manage(AppState { server, saved: Mutex::new(saved), overrides, settings_path, tray_ready: AtomicBool::new(false), home_watch: Mutex::new(home_watch::HomeWatch::default()), replacing_window: AtomicBool::new(false) });
+            let notices_app = handle.clone();
+            handle.notification().on_action(move |action| {
+                if opens_podcasts(action) {
+                    let app = notices_app.clone();
+                    let _ = notices_app.run_on_main_thread(move || {
+                        if app.get_webview_window("main").is_none() {
+                            let _ = make_main_window(&app, Some("podcasts"));
+                        }
+                        show_main(&app);
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.eval("window.location.hash = 'podcasts'");
+                        }
+                    });
+                }
+            })?;
+            let discovery_app = handle.clone();
+            std::thread::spawn(move || {
+                let mut cursor = 0;
+                loop {
+                    let state = discovery_app.state::<AppState>();
+                    let settings = state.current();
+                    if let Some(ref origin) = settings.tailscale_origin {
+                        if state.server.status().state == "running" {
+                            if let Some(announcement) = tailscale::discovery_snapshot(origin, settings.tailnet_port, settings.port) {
+                                // Sharing or the server may have been stopped while Tailscale answered.
+                                if state.current() == settings && state.server.status().state == "running" {
+                                    announcement.send(&mut cursor);
+                                }
+                            }
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                }
+            });
+            // No other system can show a page yet, so nothing there can freeze the window this way.
+            if stage::FRAME_CHECKED_HERE {
+                home_watch::start(handle.clone());
+            }
+            // Some Linux desktops have no tray. The window then stays the way to quit.
+            match build_tray(&handle) {
+                Ok(()) => app.state::<AppState>().tray_ready.store(true, Ordering::Relaxed),
+                Err(error) => eprintln!("No system tray is available: {error}"),
+            }
+            if !background {
+                show_main(&handle);
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                if state.current().keep_running && state.tray_ready.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    // Otherwise a video keeps playing with nothing on screen.
+                    browser::close(window.app_handle());
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            take_sign_in_review,
+            agent_token,
+            open_external,
+            export_podcast_clip,
+            server_status,
+            restart_server,
+            get_settings,
+            update_settings,
+            tailscale_status,
+            tailscale_enable,
+            tailscale_disable,
+            get_autostart,
+            set_autostart,
+            reveal_data_dir,
+            reveal_logs,
+            browser_open,
+            browser_place,
+            browser_go,
+            browser_close,
+            browser_state,
+            home_frame,
+            home_beat,
+            home_frozen,
+        ])
+        .build(tauri::generate_context!())
+        .expect("fn internet could not start");
+    app.run(|app, event| match event {
+        RunEvent::ExitRequested { code: None, api, .. } if app.try_state::<AppState>().is_some_and(|state| state.replacing_window.load(Ordering::SeqCst)) => api.prevent_exit(),
+        RunEvent::Exit => {
+            if let Some(state) = app.try_state::<AppState>() {
+                state.server.stop();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_main(app),
+        _ => {}
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tap_on_a_podcast_release_opens_podcasts() {
+        for (action, group, opens) in [("tap", "podcast-releases", true), ("dismiss", "podcast-releases", false), ("tap", "other", false)] {
+            let event = serde_json::json!({ "actionId": action, "notification": { "id": 23, "group": group } });
+            assert_eq!(opens_podcasts(&serde_json::from_value(event).unwrap()), opens);
+        }
+    }
+
+    #[test]
+    fn a_test_launch_never_gives_the_server_refresh_hours() {
+        let saved = Settings { refresh_enabled: true, ..Settings::default() };
+        let hours = |settings: &Settings| server::arguments(settings, "0.1.0", None).contains(&"--refresh-hours".to_string());
+        assert!(hours(&Overrides::default().effective(&saved)));
+        let overrides = Overrides::from_values(None, true);
+        assert!(!hours(&overrides.effective(&saved)));
+        // Nor after a change that restarts the server, which is what could have started collecting.
+        let changed = overrides.apply(&saved, SettingsChange { refresh_hours: Some(vec![6, 18]), ..SettingsChange::default() }).unwrap();
+        assert!(!hours(&overrides.effective(&changed)));
+    }
+
+    #[test]
+    fn only_plain_web_links_can_be_opened() {
+        for valid in ["https://example.com/story?id=1", "http://example.com"] {
+            assert!(external_url(valid).is_ok(), "{valid}");
+        }
+        for invalid in ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", "x-apple.systempreferences:", "https://user:secret@example.com", "not a url", "data:text/html,hi"] {
+            assert!(external_url(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    /// Tauri's setting reaches every webview, and it breaks other people's pages, such as YouTube's player.
+    #[test]
+    fn only_the_app_window_freezes_its_prototype() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["app"]["security"]["freezePrototype"], serde_json::json!(false));
+        assert!(include_str!("../../ui/src/main.tsx").starts_with("import './lib/freeze.ts';"), "it has to run before anything else loads");
+        assert!(include_str!("../../ui/src/lib/freeze.ts").contains("Object.freeze(Object.prototype);"));
+    }
+
+    fn quoted_names(text: &str) -> Vec<String> {
+        text.split('"').skip(1).step_by(2).map(str::to_string).collect()
+    }
+
+    /// A command missing from either list fails in the window, and only there.
+    #[test]
+    fn every_command_is_granted_to_the_app_webview_alone() {
+        let build = include_str!("../build.rs");
+        let listed = build.split("&[&str] = &[").nth(1).and_then(|rest| rest.split("];").next()).unwrap();
+        let mut commands = quoted_names(listed);
+        let source = include_str!("lib.rs");
+        let handler = source.split("generate_handler![").nth(1).and_then(|rest| rest.split(']').next()).unwrap();
+        let mut handled: Vec<String> = handler.split(',').map(|name| name.trim().to_string()).filter(|name| !name.is_empty()).collect();
+        commands.sort();
+        handled.sort();
+        assert_eq!(commands, handled);
+
+        let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        assert_eq!(capability["webviews"], serde_json::json!(["main"]));
+        assert!(capability.get("windows").is_none(), "a window's grant would reach the page pane");
+        assert!(capability.get("remote").is_none(), "no web page gets a grant");
+        let granted: Vec<&str> = capability["permissions"].as_array().unwrap().iter().filter_map(|value| value.as_str()).collect();
+        for command in &commands {
+            let permission = format!("allow-{}", command.replace('_', "-"));
+            assert!(granted.contains(&permission.as_str()), "{permission}");
+        }
+    }
+}

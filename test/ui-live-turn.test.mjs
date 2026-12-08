@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { onTurnEnded, settledMessages, turnEnded, workingLabel } from '../ui/src/lib/live-turn.ts';
+
+test('each listener hears a turn end until it stops, and one that throws stops none of the others', () => {
+  const heard = [];
+  const stopFirst = onTurnEnded(() => heard.push('first'));
+  const stopBroken = onTurnEnded(() => { throw new Error('broken'); });
+  const stopLast = onTurnEnded(() => heard.push('last'));
+  turnEnded();
+  assert.deepEqual(heard, ['first', 'last']);
+  stopFirst(); stopBroken(); stopLast();
+  turnEnded();
+  assert.deepEqual(heard, ['first', 'last'], 'nothing after stopping');
+});
+
+const user = text => ({ role: 'user', text });
+const assistant = text => ({ role: 'assistant', text });
+const running = question => ({ question, running: true, started: true });
+
+test('a question being answered shows once, as the live copy', () => {
+  const earlier = [user('First?'), assistant('Yes.')];
+  assert.deepEqual(settledMessages([...earlier, user('Second?')], [running('Second?')]), earlier);
+  assert.deepEqual(settledMessages([...earlier, user('Second?'), assistant('Partly wri')], [running('Second?')]), earlier, 'and so does its answer so far');
+  assert.deepEqual(settledMessages([...earlier, user(' Second? ')], [running('Second?')]), earlier);
+});
+
+test('it stays hidden from when the turn begins until the stored record takes over', () => {
+  const stored = [user('Second?'), assistant('Done.')];
+  assert.deepEqual(settledMessages([user('Second?')], [{ question: 'Second?', running: true, started: false }]), [], 'stored before the window hears it started');
+  assert.deepEqual(settledMessages(stored, [{ question: 'Second?', running: true, started: false }]), stored, 'asked again, so the answer on record is from last time');
+  assert.deepEqual(settledMessages(stored, [{ question: 'Second?', running: false, started: true }]), [], 'finished, and not yet cleared');
+  assert.deepEqual(settledMessages(stored, []), stored);
+});
+
+test('anything else in the record stays', () => {
+  const stored = [user('First?'), assistant('Yes.')];
+  assert.equal(settledMessages(stored, []), stored);
+  assert.deepEqual(settledMessages(stored, [running('Not stored yet?')]), stored);
+  assert.deepEqual(settledMessages(stored, [{ question: 'First?', running: false, started: false }]), stored, 'a question that never started, even with the same words');
+  assert.deepEqual(settledMessages([], [running('Anything?')]), []);
+});
+
+test('two turns on screen at once both come out', () => {
+  const stored = [user('One?'), assistant('A.'), user('Two?'), assistant('B.'), user('Three?')];
+  assert.deepEqual(settledMessages(stored, [{ question: 'Two?', running: false, started: true }, running('Three?')]), [user('One?'), assistant('A.')]);
+});
+
+test('it says what the agent is doing, in plain words', () => {
+  assert.equal(workingLabel(null), 'Working');
+  assert.equal(workingLabel('home_shapes'), 'Working on the page');
+  assert.equal(workingLabel('home_publish'), 'Changing the page');
+  assert.equal(workingLabel('item_read'), 'Reading your library');
+  assert.equal(workingLabel('page_read'), 'Reading a page');
+  assert.equal(workingLabel('unknown'), 'Working');
+});

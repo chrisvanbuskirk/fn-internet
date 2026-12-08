@@ -1,0 +1,288 @@
+import dns from 'node:dns/promises';
+import https from 'node:https';
+import ipaddr from 'ipaddr.js';
+
+const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
+/**
+ * A website's feed. Full-text blogs run larger than a page: 3 of 43 real feeds were over 2 MiB, up to 6.6 MB. The owner
+ * raised this from 2 MiB on November 7, 2026. See docs/rss-search-plan.html.
+ */
+export const WEBSITE_FEED_BYTES = 8 * 1024 * 1024;
+const ABSOLUTE_MAX_BYTES = 32 * 1024 * 1024;
+/** A page says what feeds it has in its head. The longest seen in testing ended at 452 KB. */
+export const PAGE_HEAD_BYTES = 1024 * 1024;
+const PAGE_TYPES_READ_TO_HEAD = new Set(['text/html', 'application/xhtml+xml']);
+/** Long-running shows publish large feeds. The check in check-podcast-search.mjs found them up to 27.2 MiB. */
+export const PODCAST_FEED_BYTES = ABSOLUTE_MAX_BYTES;
+const MAX_REDIRECTS = 3;
+const TIMEOUT_MS = 15_000;
+// A larger allowance gets longer to arrive, at no less than about 512 KB a second.
+const MIN_BYTES_PER_MS = 512;
+
+export interface FeedFetchOptions {
+  signal: AbortSignal;
+  etag?: string;
+  lastModified?: string;
+  /** Trusted connector policy; never taken from source configuration. Clamped to the largest a connector can ask for. */
+  maxBytes?: number;
+  /**
+   * Planning, which reads an address that may be a page or a feed. It asks for HTML too, and reads a page only as far as
+   * its head, or its first megabyte, so a page's size can't stop it. Anything else is read as a feed.
+   */
+  page?: boolean;
+}
+
+export interface FeedResponse {
+  status: number;
+  body: string;
+  url: string;
+  etag?: string;
+  lastModified?: string;
+  /** A page read in `page` mode that stopped at its head or its first megabyte. */
+  partial?: boolean;
+}
+
+export type FeedFetcher = (url: string, options: FeedFetchOptions) => Promise<FeedResponse>;
+
+/** How long a feed of this allowance can take. A stalled connection still ends sooner, on the idle timeout. */
+export function feedDeadlineMs(maxBytes: number): number {
+  return Math.max(TIMEOUT_MS, Math.ceil(maxBytes / MIN_BYTES_PER_MS));
+}
+
+export function feedByteLimit(value = DEFAULT_MAX_BYTES): number {
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error('Feed byte limit must be a positive integer.');
+  return Math.min(value, ABSOLUTE_MAX_BYTES);
+}
+
+export class FeedTooLargeError extends Error {}
+
+export function feedSizeError(maxBytes: number): Error {
+  const size = maxBytes % (1024 * 1024) === 0 ? `${maxBytes / (1024 * 1024)} MB` : `${maxBytes} bytes`;
+  return new FeedTooLargeError(`Feed exceeds the ${size} response limit.`);
+}
+
+/** Only globally routable unicast addresses may be fetched, including mapped IPv4. */
+export function isPublicAddress(address: string): boolean {
+  try {
+    const parsed = ipaddr.process(address);
+    return parsed.range() === 'unicast';
+  } catch {
+    return false;
+  }
+}
+
+function hostIsPublicCandidate(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  if (ipaddr.isValid(host)) return isPublicAddress(host);
+  return host.includes('.') && !/(^|\.)(localhost|local|internal|home|test|invalid|example)$/.test(host);
+}
+
+export function parseFeedUrl(value: string): URL {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash || !hostIsPublicCandidate(url.hostname)) {
+    throw new Error('Feed URL must be public HTTPS without credentials or a fragment.');
+  }
+  return url;
+}
+
+/** What can be opened or read as a page. A bare name means https. */
+export function parsePageUrl(value: string): URL {
+  const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !hostIsPublicCandidate(url.hostname)) {
+    throw new Error('Only public web addresses can be opened.');
+  }
+  return url;
+}
+
+/** Article links are displayed, never fetched by this helper. */
+export function articleUrl(value: unknown, base: string): string | undefined {
+  if (typeof value !== 'string' || !value.trim() || value.length > 4_096) return undefined;
+  try {
+    const url = new URL(value.trim(), base);
+    if (url.href.length > 4_096 || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || !hostIsPublicCandidate(url.hostname)) return undefined;
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeHeader(value: string | undefined): string | undefined {
+  return value && value.length <= 1_024 && !/[\r\n\x00]/.test(value) ? value : undefined;
+}
+
+export async function resolvePublic(hostname: string, signal: AbortSignal): Promise<{ address: string; family: number }> {
+  signal.throwIfAborted();
+  const host = hostname.replace(/^\[|\]$/g, '');
+  const literal = ipaddr.isValid(host);
+  const resolve = literal
+    ? Promise.resolve([{ address: host, family: ipaddr.parse(host).kind() === 'ipv4' ? 4 : 6 }])
+    : dns.lookup(host, { all: true, verbatim: true });
+  let abort: (() => void) | undefined;
+  try {
+    const addresses = await Promise.race([
+      resolve,
+      new Promise<never>((_, reject) => {
+        abort = () => reject(signal.reason ?? new Error('Feed request aborted.'));
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+      }),
+    ]);
+    // Reject mixed public/private responses rather than letting address choice change the boundary.
+    if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
+      throw new Error('Feed host resolves to a non-public address.');
+    }
+    return addresses[0]!;
+  } finally {
+    if (abort) signal.removeEventListener('abort', abort);
+  }
+}
+
+interface HttpResult extends Omit<FeedResponse, 'body'> { body: Buffer; location?: string; contentType?: string }
+
+async function request(url: URL, options: FeedFetchOptions, accept: string): Promise<HttpResult> {
+  const maxBytes = feedByteLimit(options.maxBytes);
+  const pinned = await resolvePublic(url.hostname, options.signal);
+  options.signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = {
+      Accept: accept,
+      'Accept-Encoding': 'identity',
+      'User-Agent': 'fn-internet/0.1 RSS Reader',
+    };
+    const etag = safeHeader(options.etag);
+    const lastModified = safeHeader(options.lastModified);
+    if (etag) headers['If-None-Match'] = etag;
+    if (lastModified) headers['If-Modified-Since'] = lastModified;
+    const req = https.request(url, {
+      method: 'GET', headers, signal: options.signal, agent: false,
+      family: pinned.family,
+      // Keep the original hostname for TLS validation while connecting only to the checked address.
+      lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
+    }, res => {
+      const status = res.statusCode ?? 0;
+      const response: HttpResult = {
+        status, body: Buffer.alloc(0), url: url.href, contentType: res.headers['content-type']?.split(';')[0]?.trim().toLowerCase(),
+        etag: safeHeader(res.headers.etag),
+        lastModified: safeHeader(res.headers['last-modified']),
+        location: res.headers.location,
+      };
+      if (status === 304 || [301, 302, 303, 307, 308].includes(status)) {
+        res.destroy();
+        resolve(response);
+        return;
+      }
+      if (status !== 200) {
+        res.destroy();
+        reject(new Error(`Feed returned HTTP ${status}.`));
+        return;
+      }
+      if (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity') {
+        res.destroy();
+        reject(new Error('Feed server ignored the uncompressed response request.'));
+        return;
+      }
+      // A page is read only to its head, so its stated length doesn't matter. Anything else is held to the limit.
+      const headOnly = options.page === true && PAGE_TYPES_READ_TO_HEAD.has(response.contentType ?? '');
+      if (!headOnly && Number(res.headers['content-length']) > maxBytes) {
+        res.destroy();
+        reject(feedSizeError(maxBytes));
+        return;
+      }
+      const headLimit = Math.min(PAGE_HEAD_BYTES, maxBytes);
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      let finished = false;
+      // The end of the last chunk, so a closing tag split between two chunks is still found. Latin-1 keeps one character per byte.
+      let tail = '';
+      const finish = (end: number) => {
+        finished = true;
+        // Before the destroy, which would otherwise report this as an interrupted response.
+        resolve({ ...response, body: Buffer.concat(chunks).subarray(0, end), partial: true });
+        res.destroy();
+      };
+      res.on('data', (chunk: Buffer) => {
+        if (finished) return;
+        if (headOnly) {
+          const before = bytes - tail.length;
+          const text = tail + chunk.toString('latin1');
+          const found = text.toLowerCase().indexOf('</head');
+          chunks.push(chunk);
+          bytes += chunk.length;
+          if (found >= 0 && before + found <= headLimit) { finish(before + found); return; }
+          if (bytes >= headLimit) { finish(headLimit); return; }
+          tail = text.slice(-6);
+          return;
+        }
+        bytes += chunk.length;
+        if (bytes > maxBytes) {
+          // Before the destroy, which would otherwise report this as an interrupted response.
+          reject(feedSizeError(maxBytes));
+          res.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('error', reject);
+      res.on('aborted', () => reject(new Error('Feed response was interrupted.')));
+      res.on('end', () => resolve({ ...response, body: Buffer.concat(chunks) }));
+    });
+    req.setTimeout(TIMEOUT_MS, () => req.destroy(new Error('Feed request timed out.')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function fetchResource(value: string, options: FeedFetchOptions, accept: string): Promise<HttpResult> {
+  const maxBytes = feedByteLimit(options.maxBytes);
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(feedDeadlineMs(maxBytes))]);
+  let url = parseFeedUrl(value);
+  for (let redirects = 0; ; redirects++) {
+    signal.throwIfAborted();
+    const result = await request(url, { ...options, signal, maxBytes }, accept);
+    if (![301, 302, 303, 307, 308].includes(result.status)) return result;
+    if (redirects >= MAX_REDIRECTS) throw new Error('Feed exceeded the redirect limit.');
+    if (!result.location) throw new Error('Feed redirect has no destination.');
+    const next = parseFeedUrl(new URL(result.location, url).href);
+    // Cache validators are specific to a resource and must not cross origins.
+    if (next.origin !== url.origin) options = { signal: options.signal, ...(options.page ? { page: true } : {}) };
+    url = next;
+  }
+}
+
+const FEED_ACCEPT = 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9';
+// Some sites refuse a request that can't take HTML, and some send a feed to one that prefers feeds, which is fine here.
+const PAGE_ACCEPT = 'application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, text/html;q=0.8, application/xhtml+xml;q=0.8';
+
+export const fetchFeed: FeedFetcher = async (value, options) => {
+  const response = await fetchResource(value, options, options.page ? PAGE_ACCEPT : FEED_ACCEPT);
+  const { contentType: _type, location: _location, ...feed } = response;
+  return { ...feed, body: response.body.toString('utf8') };
+};
+
+export interface PageResponse { url: string; body: string; contentType: string }
+export type PageFetcher = (url: string, signal: AbortSignal) => Promise<PageResponse>;
+const PAGE_TYPES = new Set(['text/html', 'application/xhtml+xml', 'text/plain']);
+
+/** A public page as anyone would get it: no cookies or sign-in, inside the same boundary as feeds. */
+export const fetchPage: PageFetcher = async (value, signal) => {
+  const response = await fetchResource(value, { signal, maxBytes: DEFAULT_MAX_BYTES }, 'text/html, application/xhtml+xml, text/plain;q=0.9');
+  if (response.status !== 200 || !PAGE_TYPES.has(response.contentType ?? '')) throw new Error('Page is not text that can be read.');
+  return { url: response.url, body: response.body.toString('utf8'), contentType: response.contentType! };
+};
+
+export interface ImageResponse { body: Buffer; contentType: string }
+export type ImageFetcher = (url: string, signal: AbortSignal) => Promise<ImageResponse>;
+
+/** Public raster images use the same DNS pinning, redirect, cancellation and size boundary as feeds. */
+export const fetchImage: ImageFetcher = async (value, signal) => {
+  const response = await fetchResource(value, { signal, maxBytes: 4 * 1024 * 1024 }, 'image/avif,image/webp,image/png,image/jpeg,image/gif');
+  const b = response.body;
+  const type = response.contentType;
+  const valid = type === 'image/jpeg' ? b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255
+    : type === 'image/png' ? b.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+    : type === 'image/gif' ? ['GIF87a','GIF89a'].includes(b.subarray(0,6).toString('ascii'))
+    : type === 'image/webp' ? b.length >= 12 && b.subarray(0,4).toString() === 'RIFF' && b.subarray(8,12).toString() === 'WEBP'
+    : type === 'image/avif' ? b.length >= 12 && b.subarray(4,8).toString() === 'ftyp' && ['avif','avis'].includes(b.subarray(8,12).toString()) : false;
+  if (response.status !== 200 || !valid) throw new Error('Image response is not a supported raster image.');
+  return { body: b, contentType: type! };
+};

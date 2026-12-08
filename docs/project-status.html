@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project status and history · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Project status and history</h1>
+<p>This summarizes what is implemented on <code>main</code> as of <strong>December 6, 2026</strong>, alongside the milestones that brought the project here. Always inspect a running host directly before assuming it matches the latest commit.</p>
+
+<h2 id="product-direction">Product direction</h2>
+<p>fn internet is a local-first content and agent application for the websites, podcasts, YouTube channels, and social accounts you choose—without an advertising feed or opaque engagement algorithm. Each section keeps its own place, Everything provides an optional combined archive, Today builds a finite daily selection with understandable ranking, and Home (on macOS) renders that selection in a locked, customizable frame.</p>
+<p>The working product is a Tauri desktop application with a bundled Node.js server, backed by a single local SQLite library. A connector system, JSON CLI, local stdio MCP server, versioned <code>/api/v1</code> HTTP API, and native SwiftUI iPhone companion all share the same core in <code>src/core/</code>. Collection does not require an LLM.</p>
+<p>The repository lives at <a href="https://github.com/chrisvanbuskirk/fn-internet">chrisvanbuskirk/fn-internet</a>.</p>
+
+<h2 id="implementation-inventory">Implementation inventory</h2>
+<table>
+<thead><tr><th>Area</th><th>Implemented behavior</th><th>Boundary</th></tr></thead>
+<tbody><tr><td>Desktop app</td><td>Tauri shell + React interface with Home (10 themes + scheduled designs + agent remixing on macOS), Today, distinct source sections, People, Mastodon Mentions, Everything, Saved, Connections, Agent, Browser view, Page pane, OPML folders, FTS5 search, Mark all read, Save any URL, and retention rules</td><td>Home and Browser webview guard are macOS-only so far; Windows and Linux windows remain unverified visually</td></tr>
+<tr><td>Daily selection</td><td>Durable selection of up to 20 unread items, at most three per source, fair section turns, kind-aware freshness, and plain-word reasons</td><td>No invisible refill after finishing; explicit <strong>New selection</strong> replaces it</td></tr>
+<tr><td>Sources</td><td>Seven registered connectors: RSS/Atom websites, podcast RSS, YouTube channels/public playlists, X accounts/following timeline, Bluesky public accounts/starter packs, Mastodon follows/mentions, and signed-in sites</td><td>Bounded collection; signed-in sites are CLI/local-API only and not yet on a schedule</td></tr>
+<tr><td>Podcasts</td><td>Local audio downloads, persistent desktop player with speed/position memory, embedded chapters, local Whisper transcription, Up Next queue, per-show playback settings, and embedded-chapter sponsor skipping</td><td>Desktop playback works; iPhone playback and offline audio sync remain planned</td></tr>
+<tr><td>Account connections</td><td>X and YouTube OAuth client configuration, browser consent, token refresh, paginated imports, periodic follows/subscriptions checks, plus Mastodon and Bluesky account setup</td><td>Each installation supplies its own provider setup and consent; new X sources start paused under a persistent daily budget cap</td></tr>
+<tr><td>Persistence &amp; secrets</td><td>Local SQLite library (schema 43, upgradable from 25) with FTS5 item search, private encrypted credentials via the OS credential store, backups, and refresh logs</td><td>One shared library per installation; no multi-user accounts</td></tr>
+<tr><td>On-board agent &amp; MCP</td><td>Runs your signed-in Claude Code, Codex, or Grok Build with confirmation cards, per-section sharing controls, prompt-injection boundaries, searchable chats/notes, automations, and an 18-tool stdio MCP server (out of 119 core tools)</td><td>No arbitrary shell tool or stored-secret read endpoint; external MCP excludes account setup, schedules, card approvals, and paid X collection</td></tr>
+<tr><td>Client API &amp; iPhone</td><td>Versioned <code>/api/v1</code> OpenAPI 3.1 contract (<code>1.67.0</code>), Tailscale Serve sharing, OAuth 2.0 + PKCE device sign-in approved on the host, <code>/changes</code> cursor, and an online-only SwiftUI iPhone reader in <code>clients/iphone/</code></td><td>iPhone offline library copy, podcast playback, Share Sheet, iPad layout, and Android remain planned</td></tr>
+<tr><td>Host operation</td><td>Desktop app menu-bar/tray server or headless Node server with built-in refresh schedule (07:00/12:00/19:00 default), macOS LaunchAgent installer, loopback binding, and private Tailscale Serve</td><td>Host must be awake to serve tailnet clients</td></tr>
+<tr><td>Verification</td><td>Strict TypeScript, Rust shell tests, iPhone Xcode unit tests, synthetic fixtures, temporary databases, and GitHub Actions workflows on Node 24/26 and macOS</td><td>A local pass is separate from a pushed commit's CI result or a deployed host</td></tr>
+</tbody>
+</table>
+<p>See <a href="architecture.html">architecture</a>, <a href="connectors.html">connectors</a>, <a href="desktop.html">the desktop app</a>, and <a href="api.html">the API guide</a> for the contracts behind this inventory.</p>
+
+<h2 id="how-the-project-reached-this-point">How the project reached this point</h2>
+<ol>
+<li><strong>Personal library foundation:</strong> typed connector contract, local SQLite persistence, deterministic edition ranking, JSON CLI, and stdio MCP server.</li>
+<li><strong>Desktop app &amp; bundled server:</strong> moved from an early local website to a Tauri desktop app bundling a Node.js single executable, with loopback-only serving and one-click Tailscale Serve sharing.</li>
+<li><strong>Account connections &amp; social spaces:</strong> added X and YouTube OAuth with periodic reconciliation, budgeted X following timeline with local ranking, public Bluesky follows &amp; starter packs, Mastodon follows &amp; mentions, and the unified People view.</li>
+<li><strong>On-board agent, safety &amp; encrypted secrets:</strong> added stored chats and notes, confirmation cards, prompt-injection boundaries, Claude Code / Codex / Grok Build runtimes, automations, and OS-keychain-backed secret encryption.</li>
+<li><strong>Home, Podcasts &amp; everyday reading:</strong> added the locked macOS Home frame with 10 themes and scheduled designs, desktop podcast downloads/player/local Whisper transcription, Mark all read, FTS5 full-text search, Save any URL, fairer Today selection, collapsible website folders, and nested OPML import/export.</li>
+<li><strong>Native client foundation:</strong> added OAuth 2.0 + PKCE device sign-in, <code>/changes</code> incremental sync, signed-in site collection, and the initial SwiftUI iPhone reader.</li>
+</ol>
+<p>Git history is the authoritative record of changes. A commit existing locally, being pushed, passing CI, and running on a host are separate events.</p>
+
+<h2 id="deliberate-behavior-worth-preserving">Deliberate behavior worth preserving</h2>
+<ul>
+<li>A complete account check must succeed before membership changes apply. Partial pagination and provider errors never silently remove sources.</li>
+<li>A missing account-managed source is paused with its existing items and read/save state retained. Manual sources and manual pauses stay under your control.</li>
+<li>New X sources start paused because collection can incur provider charges. Account-list reads and post collection are separate paid operations; see <a href="account-setup.html#x-usage-costs">account setup</a>.</li>
+<li>A nonempty daily selection remains stable through collection, reading, saving, and reloads until you explicitly request a new selection.</li>
+<li>New libraries encrypt stored credentials at rest using a key in the OS credential store, and no endpoint or MCP tool returns stored secret values.</li>
+</ul>
+
+<h2 id="still-outside-the-implemented-product">Still outside the implemented product</h2>
+<p>Browser-history source suggestions, YouTube Music saved-podcast synchronization, semantic search by meaning, offline iPhone caching and podcast playback, iPadOS/Android apps, notarized Developer ID Mac installers with automatic updates, and hosted multi-user accounts remain outside the current implementation. See <a href="roadmap.html">the roadmap</a> and <a href="todo.html">to-do</a> for priorities.</p>
+<p>The project does not embed OpenClaw or Hermes; compatible external agents use fn internet's CLI, MCP server, or HTTP API.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,164 @@
+import { useEffect, useMemo, useRef } from 'react';
+import { ArrowDown, ArrowUp, Play, X } from 'lucide-react';
+import { api } from '../lib/api.ts';
+import { useApp, useTask } from '../lib/context.ts';
+import { episodePath, usePodcastPlayback } from '../lib/podcast-playback.tsx';
+import { audioTime, chapterCredit, elevenLabsEstimate, transcriptTiming, usesPublisher, type PodcastEpisode } from '../lib/podcasts.ts';
+import { currentPassage, transcriptTimeline } from '../lib/transcript-timeline.ts';
+import { PlayingPassages } from './PlayingPassages.tsx';
+import { PodcastAdBreaks } from './PodcastAdBreaks.tsx';
+import { PodcastJobStatus } from './PodcastJobStatus.tsx';
+import { PodcastPlayer } from './PodcastPlayer.tsx';
+
+type Tab = 'queue' | 'transcript' | 'chapters';
+const TABS: readonly [Tab, string][] = [['queue', 'Up Next'], ['transcript', 'Transcript'], ['chapters', 'Chapters']];
+
+// The tab the column last showed, so opening it again from the bar goes back there.
+let remembered: Tab = 'queue';
+export const nowPlayingTab = (): Tab => remembered;
+
+/**
+ * Up Next, the transcript, and chapters, in a column of its own on the window's right edge, like the refresh and runs
+ * panels. Only one of those columns shows at a time, so opening one closes the other.
+ */
+export function NowPlaying() {
+  const p = usePodcastPlayback();
+  const { panel: side, showPanel } = useApp();
+  const { panel, setPanel } = p;
+  const last = useRef({ side, panel });
+  useEffect(() => {
+    const before = last.current;
+    last.current = { side, panel };
+    if (side && panel && !before.panel) showPanel(null);
+    else if (side && panel && !before.side) setPanel(null);
+  }, [side, panel, showPanel, setPanel]);
+  if (!panel) return null;
+  if (panel !== 'passage') remembered = panel;
+  const close = () => setPanel(null);
+
+  if (panel === 'passage') return <aside className="now-playing" aria-label="Podcast passage">
+    <div className="now-playing-top"><h2>Passage</h2><button type="button" className="icon-btn" aria-label="Close passage" onClick={close}><X size={15} /></button></div>
+    {p.passage && <div className="now-playing-body now-playing-passage">
+      <p className="now-playing-episode"><strong>{p.passage.item.title}</strong><small>{p.passage.item.sourceName}{p.passage.seconds !== null && ` · ${audioTime(p.passage.seconds)}`}</small></p>
+      <PodcastPlayer key={p.passage.item.id} item={p.passage.item} startAt={p.passage.seconds ?? undefined} />
+    </div>}
+  </aside>;
+
+  const count = p.queue?.items.length ?? 0;
+  return <aside className="now-playing" aria-label="Now Playing">
+    <div className="now-playing-top"><h2>Now Playing</h2><button type="button" className="icon-btn" aria-label="Close Now Playing" onClick={close}><X size={15} /></button></div>
+    <div className="segmented now-playing-tabs" role="group" aria-label="Show">
+      {TABS.map(([id, label]) => <button key={id} type="button" aria-pressed={panel === id} disabled={id !== 'queue' && !p.track} onClick={() => setPanel(id)}>
+        {label}{id === 'queue' && count > 0 && <span className="tab-count">{count}</span>}</button>)}
+    </div>
+    <div className="now-playing-body">
+      {panel === 'queue' && <UpNext />}
+      {panel === 'transcript' && <Transcript />}
+      {panel === 'chapters' && <Chapters />}
+    </div>
+  </aside>;
+}
+
+function UpNext() {
+  const p = usePodcastPlayback();
+  const { fail } = useApp();
+  const [busy, run] = useTask();
+  const rows = p.queue?.items ?? [];
+  const edit = (id: string, position?: number) => void run(() => p.change(position === undefined ? { action: 'remove', id } : { action: 'move', id, position }));
+  return <>
+    {p.waiting && <p className="hint" role="status">Waiting for the next download.</p>}
+    {rows.length ? <ol className="playing-queue">{rows.map((row, i) => <li key={row.id}>
+      <button type="button" className="queue-episode" disabled={!row.downloaded} onClick={() => void p.play(row).catch(fail)} aria-label={`Play ${row.title}`}>
+        <Play size={13} /><span><strong>{row.title}</strong><small>{row.sourceName}</small></span></button>
+      {!row.downloaded && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void run(async () => {
+        await api(`${episodePath(row.id)}/download`, { method: 'POST', body: {} }); await p.refreshQueue();
+      })}>Download</button>}
+      <span className="queue-moves">
+        <button type="button" className="icon-btn" disabled={busy || !i} aria-label={`Move ${row.title} up`} onClick={() => edit(row.id, i)}><ArrowUp size={14} /></button>
+        <button type="button" className="icon-btn" disabled={busy || i + 1 === rows.length} aria-label={`Move ${row.title} down`} onClick={() => edit(row.id, i + 2)}><ArrowDown size={14} /></button>
+        <button type="button" className="icon-btn" disabled={busy} aria-label={`Remove ${row.title} from Up Next`} onClick={() => edit(row.id)}><X size={14} /></button>
+      </span>
+    </li>)}</ol> : <p className="hint">Up Next is empty. Add an episode from its page.</p>}
+  </>;
+}
+
+function Transcript() {
+  const p = usePodcastPlayback();
+  const { fail } = useApp();
+  const [busy, run] = useTask();
+  const track = p.track;
+  const transcript = track?.detail.transcript;
+  const activeJob = track?.detail.jobs.find(job => job.kind === 'transcript' && ['queued', 'running'].includes(job.state));
+  const trackId = track?.item.id;
+  const { updateDetail } = p;
+  useEffect(() => {
+    if (!trackId || !activeJob) return;
+    const poll = () => { void api<PodcastEpisode>(episodePath(trackId)).then(updateDetail).catch(fail); };
+    const timer = setInterval(poll, 1500);
+    return () => clearInterval(timer);
+  }, [trackId, Boolean(activeJob), updateDetail, fail]);
+  const times = useMemo(() => transcript ? transcriptTimeline(transcript.segments) : [], [transcript]);
+  if (!track) return null;
+  const seek = (at: number) => void p.play(track.item, at).catch(fail);
+  const cancel = () => void run(async () => p.updateDetail(await api<PodcastEpisode>(`${episodePath(track.item.id)}/cancel`, { method: 'POST', body: {} })));
+  const startTranscript = (body: Record<string, unknown> = {}) => void run(async () =>
+    p.updateDetail(await api<PodcastEpisode>(`${episodePath(track.item.id)}/transcribe`, { method: 'POST', body })));
+  const length = p.duration || track.detail.duration || track.detail.details?.duration || 0;
+  const canElevenLabs = Boolean(track.detail.transcription.elevenlabs && (track.detail.downloaded || track.detail.available));
+  const elevenCost = elevenLabsEstimate(length);
+  const failed = track.detail.jobs.find(job => job.kind === 'transcript' && job.state === 'error');
+  if (transcript) return <>
+    {activeJob && <PodcastJobStatus job={activeJob} busy={busy} onCancel={cancel} />}
+    <PlayingPassages key={track.item.id} kind="transcript" note={transcriptTiming(transcript)} segments={transcript.segments} speakers={transcript.speakers}
+      active={currentPassage(times, p.time)} timed={times.length > 0} seek={seek}
+      quote={first => p.setExcerpt({ ...track, first, at: p.time, duration: p.duration })} />
+  </>;
+  if (activeJob) return <PodcastJobStatus job={activeJob} busy={busy} onCancel={cancel} />;
+  if (!usesPublisher(track.detail) && !track.detail.transcription.available && !canElevenLabs) {
+    return <p className="hint">Set up local transcription in Settings, or add an ElevenLabs key in Connections.</p>;
+  }
+  return <div className="stack">
+    {failed?.error && <p className="error-text" role="alert">{failed.error}</p>}
+    <p className="hint">{usesPublisher(track.detail)
+      ? 'A publisher transcript is available.'
+      : track.detail.transcription.available
+        ? 'This episode can be transcribed on this computer.'
+        : 'Transcribe with ElevenLabs Scribe v3 with speaker names.'}</p>
+    <div className="actions">
+      {(usesPublisher(track.detail) || track.detail.transcription.available) && <button type="button" className="btn" disabled={busy} onClick={() => startTranscript()}>
+        {usesPublisher(track.detail) ? 'Get transcript' : 'Transcribe on this computer'}</button>}
+      {canElevenLabs && <button type="button" className="btn" disabled={busy} onClick={() => startTranscript({ provider: 'elevenlabs' })}>
+        Transcribe with ElevenLabs ({elevenCost})</button>}
+    </div>
+    {canElevenLabs && <p className="hint">Sends this episode’s audio to ElevenLabs ({elevenCost}).</p>}
+  </div>;
+}
+
+function Chapters() {
+  const p = usePodcastPlayback();
+  const { fail } = useApp();
+  const [busy, run] = useTask();
+  const track = p.track;
+  const generating = Boolean(track?.detail.chapterGenerating);
+  const trackId = track?.item.id;
+  const { updateDetail } = p;
+  useEffect(() => {
+    if (!trackId || !generating) return;
+    const poll = () => { void api<PodcastEpisode>(episodePath(trackId)).then(updateDetail).catch(fail); };
+    const timer = setInterval(poll, 1500);
+    return () => clearInterval(timer);
+  }, [trackId, generating, updateDetail, fail]);
+  const chapters = useMemo(() => (track?.detail.chapters ?? []).map(({ startTime, title }) => ({ start: startTime, end: null, text: title })), [track?.detail.chapters]);
+  const times = useMemo(() => chapters.map(({ start }, index) => ({ time: start, index })), [chapters]);
+  if (!track) return null;
+  const index = currentPassage(times, p.time);
+  const chapter = track.detail.chapters[index];
+  const inside = chapter && (chapter.endTime === undefined || p.time < chapter.endTime);
+  const seek = (at: number) => void p.play(track.item, at).catch(fail);
+  const canGenerate = !chapters.length && !track.detail.chapterScanPending && !generating && Boolean(track.detail.canGenerateChapters) && Boolean(track.detail.transcript?.segments.some(segment => segment.start !== null));
+  return <PlayingPassages key={track.item.id} kind="chapters" note={chapterCredit(track.detail.chapterSource, track.detail.chapterScanPending, generating)} segments={chapters}
+    active={inside ? index : -1} timed={chapters.length > 0} seek={seek}>
+    {canGenerate && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void run(async () => updateDetail(await api<PodcastEpisode>(`${episodePath(track.item.id)}/generate-chapters`, { method: 'POST', body: {} })))}>Create chapters with agent</button>}
+    <PodcastAdBreaks id={track.item.id} batches={track.detail.reviewedMarkers} breaks={track.detail.adBreaks} seek={seek} />
+  </PlayingPassages>;
+}

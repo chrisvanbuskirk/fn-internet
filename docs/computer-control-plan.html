@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Computer control plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body>
+<main>
+<h1>Computer control plan</h1>
+<p><strong>Status: research only. Nothing here is built, and nothing in the app can control the computer.</strong></p>
+<p>The aim is for the on-board agent to operate the person's computer when they ask for something to get done. This page covers whether <a href="https://github.com/vercel-labs/agent-desktop">vercel-labs/agent-desktop</a> can do that safely.</p>
+<p><strong>Recommendation: adopt it with conditions, and not from v1.0.2.</strong> It fits the app's tool table, but it has no safety controls of its own, and it would remove the app's best protection against <a href="prompt-injection.html">prompt injection</a>: that no card can carry library data out. Start with macOS, Claude Code, and the owner's own machine, and go no further until a real test shows the permissions land where expected.</p>
+<p>Read at commit <code>31b757a990a1189c9df8128df10e8df2ee5e15e1</code>, without running it. Nothing below about how it behaves at runtime has been tested.</p>
+
+<h2 id="what-it-is">What it is</h2>
+<p>A Rust command-line tool and C library, Apache-2.0, at version 1.0.2. Vercel Labs owns it, one person wrote most of it, and it reached 1.0.0 in October 2026. It has no server. Each call returns one JSON result, and it refers to elements through accessibility-tree references such as <code>@&lt;snapshot&gt;:eN</code>. It has 60 commands. <code>is_mutating</code> in <code>src/cli/mod.rs</code> separates those that act from those that read.</p>
+<table>
+<thead><tr><th>Platform</th><th>State</th></tr></thead>
+<tbody><tr><td>macOS 13+</td><td>The most mature. The app's own minimum is 12.0, so this would raise it or limit the feature</td></tr>
+<tr><td>Windows 10 1809+</td><td>Real, though <code>type</code> has no background path, and an open issue says Windows 10 misses most windows</td></tr>
+<tr><td>Linux</td><td>New at 1.0.0, measured on Ubuntu 24.04+ with GNOME. Wayland refuses pointer input, and open issues report hangs and aborts</td></tr>
+</tbody>
+</table>
+<p>Hosted CI tests all three. The live macOS and Linux suites only run when started by hand, and GitHub lists no runs of them.</p>
+
+<h2 id="what-it-would-change">What it would change</h2>
+<p><strong>Permissions.</strong> macOS needs Accessibility, plus Screen Recording for screenshots. Its source says TCC, the macOS permission system, "charges a command-line tool to the app that launched its process tree". If so, the grant lands on fn internet, and also covers its server and both agent CLIs. That needs testing, because a separate helper app may be able to hold the grant alone.</p>
+<p><strong>Signing.</strong> The app is only ad-hoc signed today (<code>signingIdentity: "-"</code>), so these grants would probably break at every update. A Developer ID comes first. Its release has no code-signing step either, so we would sign it ourselves.</p>
+<p><strong>Reach.</strong> It can read any app that doesn't mark a field as secret, and <code>clipboard-get</code> needs no permission. It withholds values from fields marked secure, but it can type into password fields, with the text in its arguments.</p>
+<p><strong>Its own controls.</strong> It has a blocklist of dangerous shortcuts, which <code>--force</code> bypasses, and it runs in the background by default. It has no app allowlist, confirmation step, dry run, or kill switch, and its traces redact too much to audit. Proposals for a policy and a VM sandbox are still unmerged. On Windows, <code>launch cmd --arg</code> amounts to a shell.</p>
+<p><strong>Network.</strong> Its lockfile has no HTTP, TLS, or telemetry crate, and only its npm install step downloads anything. Audit this again at each version, because an open proposal adds an <code>install</code> command.</p>
+<p><strong>Packaging.</strong> It is 1.5 to 3.4 MB compressed. It can ship as a Tauri <code>externalBin</code>, with a SHA-256 pinned in this repository and <code>gh attestation verify</code> at build time. An installed copy can't be pinned, so bundle it. Version 1.0.2 also leaves a macOS background process idling for 15 minutes, since removed, which is why this needs a later release.</p>
+
+<h2 id="prompt-injection">Prompt injection</h2>
+<p>Any app's window is strangers' words: an email, a web page, a document. This feature gives one agent all three of the risks in <a href="prompt-injection.html">the prompt injection guide</a>, so injection stays a real risk even with every control below:</p>
+<ul>
+<li>Inside a granted app, injected text can do whatever that app can.</li>
+<li>Data can leave through typed text, any app with a network connection, or a link that opens the browser, and the app's tool gate can't see any of those.</li>
+<li>Open and save panels reach the person's files.</li>
+<li>People approve grants without reading them, and a task can start from a post.</li>
+</ul>
+<p>So the rules are stricter than for anything else in the app:</p>
+<ol>
+<li><strong>A chat that has read strangers' words can never get a grant.</strong> This uses the same mark as cost cards. Feed tools and earlier chat text are also left out of a turn holding a grant, so feed text and computer control never meet. The screen is still strangers' words once it has been read, which is why the next rules exist.</li>
+<li><strong>Grants are for named apps, one task, and a budget.</strong> The window shows the card, the core writes it, and no MCP client or CLI can apply it. It names apps by bundle ID and works once.</li>
+<li><strong>Some apps are never allowed:</strong> fn internet itself, since a model could press its own Apply, plus System Settings, terminals, IDEs, Finder, password managers, browsers, mail, and chat.</li>
+<li><strong>A visible Stop</strong> in the window and the tray refuses further calls and kills the running one.</li>
+<li><strong>The app keeps its own log of every action.</strong> The tool's traces aren't enough.</li>
+<li><strong>Claude Code only at first.</strong> Codex's <code>exec</code> tool hides the code it runs, so the gate couldn't see what happens.</li>
+</ol>
+<p>Cards for every action don't work on their own. A change returns pending, so the model can't see the result in that turn, and a turn is capped at 8 model turns, 24 tool calls, and 120 seconds. The per-task grant replaces them, and needs the model to get results within a turn.</p>
+
+<h2 id="how-it-would-map-to-tools">How it would map to tools</h2>
+<p>Each operation can be a row in <code>src/core/tools.ts</code>, called with <code>execFile</code> and fixed flags, with no shell, as in <code>src/core/agent-clis.ts</code>.</p>
+<table>
+<thead><tr><th>Commands</th><th>Rule</th></tr></thead>
+<tbody><tr><td><code>list-*</code>, <code>snapshot</code>, <code>find</code>, <code>get</code>, <code>is</code>, <code>wait</code></td><td>Granted app only. What they return goes to the provider</td></tr>
+<tr><td><code>click</code>, <code>set-value</code>, <code>select</code>, <code>check</code>, <code>expand</code>, <code>scroll</code></td><td>Granted app, in the background, with references the gate issued. Secure fields refused</td></tr>
+<tr><td><code>press</code>, <code>launch</code></td><td>Granted app, fixed keys, and no arguments or <code>--force</code></td></tr>
+<tr><td><code>batch</code>, <code>--headed</code>, <code>mouse-*</code>, <code>drag</code>, <code>clipboard-*</code>, notifications, <code>screenshot</code>, <code>--cdp</code>, <code>type</code> into secure fields</td><td>Not offered</td></tr>
+</tbody>
+</table>
+
+<h2 id="alternatives">Alternatives</h2>
+<ul>
+<li><strong>Calling the platform APIs ourselves:</strong> agent-desktop carries 34,000 to 60,000 lines of Rust per platform. Not worth repeating.</li>
+<li><strong><a href="https://code.claude.com/docs/en/computer-use">Claude Code's <code>computer-use</code></a>:</strong> interactive only, per its docs, and the app's session check refuses another MCP server.</li>
+<li><strong><a href="https://learn.chatgpt.com/docs/computer-use">Codex computer use</a>:</strong> its docs cover the desktop app, not the CLI or app-server.</li>
+<li><strong><a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool">Anthropic's computer use tool</a>:</strong> the client implements it, so it would still need something like agent-desktop to carry out actions.</li>
+</ul>
+
+<h2 id="build-order">Build order</h2>
+<ol>
+<li><strong>Prerequisites:</strong> the first release after <code>31b757a</code>, a Developer ID, and the real-CLI check on a test account.</li>
+<li><strong>Package and status only, with no model.</strong> Pin the binary, and test who TCC names and whether a helper app can hold the grant alone.</li>
+<li><strong>Stand-in tests</strong> with hostile screens, using a stub program.</li>
+<li><strong>Reads under a grant:</strong> one app, Claude Code.</li>
+<li><strong>Actions with a card each,</strong> in one low-risk app.</li>
+<li><strong>Per-task grant, budget, and Stop.</strong></li>
+<li><strong>Windows and Linux,</strong> after real runs on each.</li>
+</ol>
+
+<h2 id="not-verified">Not verified</h2>
+<p>All runtime behavior, including who TCC names, for which no Apple documentation was found, and whether a snapshot fits the 25 KB tool result limit. Also whether Tauri signs external binaries, whether an Agent SDK session counts as non-interactive for <code>computer-use</code>, and whether releases match their source. Its source was sampled, not read in full.</p>
+</main>
+</body>
+</html>

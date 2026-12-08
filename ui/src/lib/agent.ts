@@ -1,0 +1,358 @@
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { apiBase } from './api.ts';
+import { native } from './native.ts';
+import { chooseTheme } from './theme.ts';
+import { chooseTextSize } from './text-size.ts';
+import { openPage } from './browser.ts';
+import { openDirectorySearch } from './directory-search.ts';
+import { turnEnded } from './live-turn.ts';
+import type { AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow } from './types.ts';
+
+export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null }
+
+export interface Exchange {
+  id: number;
+  question: string;
+  text: string;
+  citations: CitedItem[];
+  proposals: Proposal[];
+  error: string | null;
+  running: boolean;
+  /** The server has this turn, so its record outlives this window. */
+  started: boolean;
+  /** The last tool it used, to say what it's doing. */
+  tool?: string;
+  /** The stored answer this is, once the server has started it. */
+  messageId?: string;
+  /** Results its web searches found that look like feeds, each with an add button. They're stored with the answer too. */
+  feeds?: SearchFeed[];
+  /** Podcasts or channels it named, each with an add button. They're stored with the answer too. */
+  shows?: SuggestedShow[];
+  /** Changes it made with no card, each with Undo. They aren't stored, so they're only on the answer while it's on screen. */
+  changes?: QuickChange[];
+}
+
+/** Replies the agent offered after its last answer, and what a click needs to send one. */
+export interface OfferedReplies { replies: string[]; scope: AgentScope | null; runtime: string; model: string | null | undefined }
+export interface AgentThread { threadId: string | null; runtime: string | null; model?: string | null; exchanges: Exchange[]; replies?: OfferedReplies | null }
+
+// Conversations last until the app closes, like the server's own copy. Nothing here is saved.
+let threads = new Map<string, AgentThread>();
+let active: AbortController | null = null;
+let nextExchange = 1;
+const listeners = new Set<() => void>();
+
+function publish(key: string, change: (thread: AgentThread) => AgentThread): void {
+  threads = new Map(threads).set(key, change(threads.get(key) ?? { threadId: null, runtime: null, exchanges: [] }));
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function useThread(key: string | null): AgentThread | undefined {
+  return useSyncExternalStore(subscribe, () => key ? threads.get(key) : undefined);
+}
+
+export function useAgentBusy(): boolean {
+  return useSyncExternalStore(subscribe, () => active !== null);
+}
+
+/** Keeps items already shown in answers current when they are saved or marked seen. */
+export function refreshCited(updated: Item): void {
+  for (const [key, thread] of threads) {
+    if (!thread.exchanges.some(exchange => exchange.citations.some(item => item.id === updated.id))) continue;
+    publish(key, current => ({ ...current, exchanges: current.exchanges.map(exchange => ({ ...exchange, citations: exchange.citations.map(item => item.id === updated.id ? { ...item, ...updated } : item) })) }));
+  }
+}
+
+async function agentHeaders(): Promise<Record<string, string>> {
+  // The token changes whenever the server restarts, so it is read fresh each time.
+  const token = await native.agentToken();
+  return token ? { 'X-Fn-Internet-Agent': token } : {};
+}
+
+const UNAVAILABLE: AgentStatus = { available: false, busy: false, readable: [], runtimes: [] };
+
+/** The agent's state, checked when a reader opens and when the window comes back into focus. */
+export function useAgentStatus(): AgentStatus {
+  const [status, setStatus] = useState(UNAVAILABLE);
+  useEffect(() => {
+    let current = true;
+    const load = async () => {
+      try {
+        const response = await fetch(`${apiBase()}/api/v1/agent/status`, { credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json', ...await agentHeaders() } });
+        if (response.ok && current) setStatus(await response.json() as AgentStatus);
+      } catch { if (current) setStatus(UNAVAILABLE); }
+    };
+    void load();
+    window.addEventListener('focus', load);
+    return () => { current = false; window.removeEventListener('focus', load); };
+  }, []);
+  return status;
+}
+
+export function stopAsking(): void {
+  active?.abort();
+}
+
+/** What a CLI can run. Asking starts the CLI on the server, so each one is only asked once while the window is open. */
+const modelLists = new Map<string, Promise<AgentModel[]>>();
+
+function modelsOf(runtime: string): Promise<AgentModel[]> {
+  let list = modelLists.get(runtime);
+  if (!list) {
+    // An empty answer isn't kept, because the CLI may just have been slow, or signed out.
+    list = agentApi<AgentModels>(`/agent/models?runtime=${encodeURIComponent(runtime)}`).then(result => { if (!result.items.length) modelLists.delete(runtime); return result.items; }).catch(() => { modelLists.delete(runtime); return []; });
+    modelLists.set(runtime, list);
+  }
+  return list;
+}
+
+export function useModels(runtime: string | undefined): AgentModel[] {
+  const [models, setModels] = useState<AgentModel[]>([]);
+  useEffect(() => {
+    let current = true;
+    setModels([]);
+    if (runtime) void modelsOf(runtime).then(list => { if (current) setModels(list); });
+    return () => { current = false; };
+  }, [runtime]);
+  return models;
+}
+
+let busyElsewhere = false;
+
+function setBusyElsewhere(value: boolean): void {
+  if (busyElsewhere === value) return;
+  busyElsewhere = value;
+  for (const listener of listeners) listener();
+}
+
+export function useBusyElsewhere(): boolean {
+  return useSyncExternalStore(subscribe, () => busyElsewhere);
+}
+
+/** Whether the agent can take a question. This window doesn't ask while it's answering, so anything else is another device. */
+export async function agentFree(): Promise<boolean> {
+  if (active) return false;
+  try {
+    const status = await (await agentFetch('/status', 'GET', undefined)).json() as { busy?: boolean };
+    setBusyElsewhere(Boolean(status.busy));
+    return !status.busy;
+  } catch {
+    return true;
+  }
+}
+
+export async function stopElsewhere(): Promise<void> {
+  await agentApi('/agent/stop', { method: 'POST', body: {} });
+  setBusyElsewhere(false);
+}
+
+async function agentFetch(path: string, method: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  return tokenFetch(`/agent${path}`, method, body, signal);
+}
+
+async function tokenFetch(path: string, method: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  return fetch(`${apiBase()}/api/v1${path}`, {
+    method, signal: signal ?? null, credentials: 'omit', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', 'X-Fn-Internet': '1', ...await agentHeaders() },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+/** A JSON call to a route that needs this server's token, on this computer. */
+export async function agentApi<T>(path: string, { method = 'GET', body, signal }: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+  const response = await tokenFetch(path, method, body, signal);
+  const data = await response.json().catch(() => null) as (T & { error?: string }) | null;
+  if (!response.ok) throw new Error(data?.error || 'The local server could not do that.');
+  return data as T;
+}
+
+/** Lets a stored chat carry on when someone sends another message. */
+export function seedThread(key: string, chatId: string, runtime: string | null): void {
+  publish(key, thread => thread.threadId === chatId && thread.runtime === runtime ? thread : { ...thread, threadId: chatId, runtime });
+}
+
+/** Drops what the stream showed once the stored record has it. A question that never started stays, with its error. */
+export function clearExchanges(key: string): void {
+  const thread = threads.get(key);
+  if (!thread?.exchanges.some(exchange => exchange.started && !exchange.running)) return;
+  publish(key, current => ({ ...current, exchanges: current.exchanges.filter(exchange => exchange.running || !exchange.started) }));
+}
+
+async function startTurn(scope: AgentScope | null, question: string, runtime: string, model: string | null | undefined, threadId: string | null, signal: AbortSignal, suggested = false): Promise<Response> {
+  let chatId = threadId;
+  if (!chatId) {
+    const created = await agentFetch('/chats', 'POST', { runtime }, signal);
+    if (!created.ok) throw new Error('The agent could not start a chat.');
+    chatId = (await created.json() as { id: string }).id;
+  }
+  const response = await agentFetch(`/chats/${encodeURIComponent(chatId)}/messages`, 'POST', { question, ...(scope ? { scope } : {}), runtime, ...(model !== undefined ? { model } : {}), ...(suggested ? { suggested: true } : {}) }, signal);
+  // The chat may have been deleted elsewhere. A new one carries on.
+  if (response.status === 404 && threadId) return startTurn(scope, question, runtime, model, null, signal, suggested);
+  if (response.ok) return response;
+  if (response.status === 409) setBusyElsewhere(true);
+  const data = await response.json().catch(() => null) as { error?: string } | null;
+  throw new Error(data?.error || 'The agent could not start.');
+}
+
+/** `suggested` says the person clicked one of the agent's replies rather than typing it. */
+export async function ask(key: string, scope: AgentScope | null, question: string, runtime: string, model?: string | null, suggested = false): Promise<void> {
+  if (active) return;
+  const controller = new AbortController();
+  active = controller;
+  const id = nextExchange++;
+  const update = (change: (exchange: Exchange) => Exchange) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id === id ? change(exchange) : exchange) }));
+  publish(key, thread => ({ ...thread, ...(model !== undefined ? { model } : {}), replies: null, exchanges: [...thread.exchanges, { id, question, text: '', citations: [], proposals: [], error: null, running: true, started: false }] }));
+  const onEvent = (event: AgentEvent) => {
+    if (event.type === 'started') {
+      publish(key, thread => ({ ...thread, threadId: event.chatId, runtime: event.runtime }));
+      update(exchange => ({ ...exchange, started: true, messageId: event.messageId }));
+    }
+    else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name }));
+    // The person named it in what they just asked, so it runs now, in Connections, where they choose what to add.
+    else if (event.type === 'search') openDirectorySearch(event.search);
+    else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
+    else if (event.type === 'undo') update(exchange => ({ ...exchange, changes: [...(exchange.changes ?? []), event.undo] }));
+    else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
+    else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope, runtime, model } }));
+    else if (event.type === 'text') update(exchange => ({ ...exchange, text: exchange.text + event.text }));
+    else if (event.type === 'proposal') update(exchange => ({ ...exchange, proposals: [...exchange.proposals, { card: event.proposal, state: 'open', message: null }] }));
+    else if (event.type === 'citations') update(exchange => ({ ...exchange, citations: event.items }));
+    else if (event.type === 'error') update(exchange => ({ ...exchange, error: event.message }));
+  };
+  try {
+    // A conversation stays with one agent, so switching agents starts a new one.
+    const current = threads.get(key);
+    // A chat with no agent yet, such as one started from the CLI, carries on with this one.
+    const response = await startTurn(scope, question, runtime, model, current?.threadId && (current.runtime === null || current.runtime === runtime) ? current.threadId : null, controller.signal, suggested);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffered += decoder.decode(value, { stream: true });
+      const lines = buffered.split('\n');
+      buffered = lines.pop()!;
+      for (const line of lines) if (line) onEvent(JSON.parse(line) as AgentEvent);
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) update(exchange => ({ ...exchange, error: error instanceof Error ? error.message : 'The agent stopped unexpectedly.' }));
+  } finally {
+    active = null;
+    update(exchange => ({ ...exchange, running: false }));
+    turnEnded();
+  }
+}
+
+let pendingDraft = '';
+export const composerDraft = () => pendingDraft;
+export const setComposerDraft = (text: string) => { pendingDraft = text; };
+
+/**
+ * What Fill my library puts in the chat box, for the person to finish and send. Only what they send goes out, so the
+ * topics any search uses are their own words.
+ */
+export const FILL_MY_LIBRARY = 'Help me fill my library. I like ';
+
+/** The person's click. Only this window has the token that can apply a proposal. */
+/** Only these settings can come from a card, whatever a proposal holds. Paths, ports, and sharing are never among them. */
+async function applyInWindow(windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange): Promise<void> {
+  if ('address' in windowChange) return openPage(windowChange.address);
+  if ('query' in windowChange) return openDirectorySearch(windowChange);
+  const { refreshEnabled, keepRunning, theme, textSize } = windowChange;
+  const change = { ...(refreshEnabled === undefined ? {} : { refreshEnabled }), ...(keepRunning === undefined ? {} : { keepRunning }) };
+  if (theme) chooseTheme(theme);
+  if (textSize) chooseTextSize(textSize);
+  if (!Object.keys(change).length) return;
+  await native.updateSettings(change);
+  await serverReady();
+}
+
+/** Some settings restart the server, and nothing can load until it is back with its new token. */
+async function serverReady(): Promise<void> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try {
+      const response = await tokenFetch('/agent/status', 'GET', undefined);
+      if (response.ok && (await response.json() as AgentStatus).available) return;
+    } catch { /* It is still starting. */ }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+}
+
+/** Carries out a person's decision. The server claims the card first, so one that ran out or was used changes nothing here. */
+export async function decideCard(card: ConfirmationCard, decision: 'apply' | 'decline'): Promise<ConfirmationOutcome> {
+  try {
+    const inWindow = decision === 'apply' && card.windowChange;
+    const response = await agentFetch(`/proposals/${encodeURIComponent(card.id)}`, 'POST', { digest: card.digest, decision, ...(inWindow ? { fromWindow: true } : {}) });
+    const data = await response.json() as ConfirmationOutcome & { error?: string };
+    if (response.ok && data.status === 'applied' && inWindow) {
+      try { await applyInWindow(card.windowChange!); }
+      catch (error) { return { status: 'failed', message: typeof error === 'string' ? error : 'The app could not change that setting.' }; }
+    }
+    if (data.status === 'applied' && data.podcastsChanged) window.dispatchEvent(new Event('podcast-playback-changed'));
+    return response.ok ? data : { status: 'failed', message: data.error || 'That change could not be made.' };
+  } catch (error) {
+    return { status: 'failed', message: typeof error === 'string' ? error : 'The local server could not be reached.' };
+  }
+}
+
+export async function decide(key: string, exchangeId: number, card: ConfirmationCard, decision: 'apply' | 'decline'): Promise<ConfirmationOutcome> {
+  const mark = (state: Proposal['state'], message: string | null = null) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id !== exchangeId ? exchange : { ...exchange, proposals: exchange.proposals.map(proposal => proposal.card.id === card.id ? { ...proposal, state, message } : proposal) }) }));
+  mark('working');
+  const outcome = await decideCard(card, decision);
+  if (outcome.status === 'applied') mark('applied', outcome.detail ?? null);
+  else if (outcome.status === 'declined') mark('declined');
+  else mark('failed', outcome.message);
+  return outcome;
+}
+
+/** Takes back a change the agent made with no card. What happened is kept with the answer, so the button doesn't come back when the view does. */
+export async function undoChange(key: string, exchangeId: number, changeId: string): Promise<boolean> {
+  const mark = (result: Pick<QuickChange, 'undone' | 'problem'>) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id !== exchangeId ? exchange : { ...exchange, changes: exchange.changes?.map(change => change.id === changeId ? { ...change, ...result } : change) }) }));
+  try {
+    const response = await agentFetch('/undo', 'POST', { id: changeId });
+    const data = await response.json() as { undone?: string; error?: string };
+    if (response.ok) mark({ undone: true });
+    else mark({ problem: data.error || 'That could not be taken back.' });
+    return response.ok;
+  } catch {
+    mark({ problem: 'The local server could not be reached.' });
+    return false;
+  }
+}
+
+const RUNTIME_KEY = 'fn-internet.agent-runtime';
+let chosenRuntime: string | null = null;
+try { chosenRuntime = localStorage.getItem(RUNTIME_KEY); } catch { /* The first ready agent is used. */ }
+
+/** The agent in use: the one chosen earlier if it is still ready, otherwise the first that is. */
+export function useChosenRuntime(status: AgentStatus): { runtime: AgentRuntimeStatus | undefined; ready: AgentRuntimeStatus[] } {
+  const chosen = useSyncExternalStore(subscribe, () => chosenRuntime);
+  const ready = status.runtimes.filter(entry => entry.ready);
+  return { runtime: ready.find(entry => entry.id === chosen) ?? ready[0], ready };
+}
+
+export function chooseRuntime(id: string): void {
+  chosenRuntime = id;
+  try { localStorage.setItem(RUNTIME_KEY, id); } catch { /* It lasts until the app closes. */ }
+  for (const listener of listeners) listener();
+}
+
+const NOTICE_KEY = 'fn-internet.agent-notice';
+let noticeSeen = new Set<string>();
+try { noticeSeen = new Set((localStorage.getItem(NOTICE_KEY) ?? '').split(',').filter(Boolean)); } catch { /* It shows again next time. */ }
+
+export function useNoticeSeen(runtime: string): boolean {
+  return useSyncExternalStore(subscribe, () => noticeSeen.has(runtime));
+}
+
+export function markNoticeSeen(runtime: string): void {
+  noticeSeen.add(runtime);
+  try { localStorage.setItem(NOTICE_KEY, [...noticeSeen].join(',')); } catch { /* It shows again next time. */ }
+  for (const listener of listeners) listener();
+}

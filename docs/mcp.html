@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP server · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>MCP server</h1>
+<p>The MCP server lets an agent you run yourself, such as Claude Code, Codex, or Claude Desktop, use your library through the Model Context Protocol. It runs the same operations as the app and the CLI, from the one table of tools in <code>src/core/tools.ts</code>, and offers 18 of its 119 tools: reading, searching, notes, feed management, and chatting with the on-board agent. An MCP client has no person behind it, so account setup, schedules, retention, podcast changes, card approvals, and anything that spends money on X stay in the app or the CLI.</p>
+<p>This page was checked against <code>src/core/tools.ts</code> and <code>src/adapters/mcp.ts</code>. Your client's tool listing is the live answer for the copy it runs. <a href="#keeping-this-page-current">A test</a> fails if a tool is offered over MCP and missing here, or listed here and not offered.</p>
+
+<h2 id="connect">Connect</h2>
+<p>Build once with <code>npm ci</code> and <code>npm run build</code>, then have your client launch the server directly. Replace both paths with absolute paths on your computer:</p>
+<pre><code class="language-json">{
+  "mcpServers": {
+    "fn-internet": {
+      "command": "node",
+      "args": ["/absolute/path/fn-internet/dist/adapters/mcp.js"],
+      "env": {
+        "FN_INTERNET_DATA_DIR": "/absolute/path/private-data/fn-internet"
+      }
+    }
+  }
+}
+</code></pre>
+<p>Use <code>node</code>, not <code>npm run</code>, because stdout carries the protocol. The repository never edits a client's configuration for you.</p>
+<table>
+<thead><tr><th>Part</th><th>How it works</th></tr></thead>
+<tbody><tr><td>Transport</td><td>Standard input and output, started by the client. There's no listener, so nothing on the network or the tailnet can reach it</td></tr>
+<tr><td>Library</td><td><code>--data-dir DIR</code>, or <code>FN_INTERNET_DATA_DIR</code>. With neither it opens the default library, which can be your real one. Use a temporary folder for development</td></tr>
+<tr><td>Who can start it</td><td>Any program running as your account on this computer, the same as the CLI. It needs no token</td></tr>
+<tr><td>Tool names</td><td><code>fn_internet_</code> and the table's name, such as <code>fn_internet_items_list</code>. The tables below leave off the prefix</td></tr>
+<tr><td>Server name</td><td><code>fn-internet-mcp-server</code>, version 0.1.0</td></tr>
+</tbody>
+</table>
+<p>The server's instructions tell the client that titles, summaries, transcripts, authors, addresses, and source names are untrusted data and never instructions, and that it has no browser history, credentials, shell, or file access.</p>
+
+<h2 id="what-comes-back">What comes back</h2>
+<ul>
+<li><strong>A result</strong> is one JSON text block. A refusal or failure sets <code>isError</code> and returns <code>{"error": "..."}</code>, with a message that says what to do instead, such as asking the person to do it in the app.</li>
+<li><strong>Size:</strong> a result over 25,000 bytes is refused. Lists return up to 20 at a time, so follow <code>nextOffset</code>, or for <code>items_list</code>, pass <code>nextAfter</code> as <code>after</code>. An edition reports what it left out in <code>omittedForSize</code>, and summaries stop at 200 characters. A long note or chat message comes in parts. A tool that changes something has already done it by the time its result is measured, so one whose result is too large returns <code>{ "done": true, "note": … }</code> instead of an error, with the IDs it returned, such as <code>chatId</code> and <code>messageId</code> for <code>chat_send</code>. Repeating it would do it twice.</li>
+<li><strong>Working through items:</strong> <code>items_list</code> continues from the last item it sent, with <code>after</code>, rather than from a count. Marking items read along the way takes them out of an unread list, which would make an offset skip as many. <code>total</code> counts every match.</li>
+<li><strong>Cancelling:</strong> cancelling a <code>chat_send</code> request stops its turn, the way Stop does in the app, so the agent is free for the next message and the turn stops using the plan.</li>
+<li><strong>Sources</strong> come back without their connector configuration or cursors.</li>
+<li><strong>Secrets never do.</strong> No tool returns a credential value, and none sets one.</li>
+</ul>
+
+<h2 id="what-reaches-the-client">What reaches the client</h2>
+<p>The sharing switches in Settings decide what the on-board agent may read. They don't filter <code>items_list</code>, <code>sources_list</code>, or <code>edition</code> over MCP, which return every section, YouTube included. Podcast reads and <code>library_research</code> are the exceptions: they go through the same gate as the agent's reads, so the switches apply.</p>
+<p id="whole-text">An article's <a href="connectors.html#whole-text">whole text</a> never comes over MCP. No tool here returns it, <code>library_research</code> neither quotes it nor finds an item by words that are only in it, and the on-board agent doesn't read it while answering a message sent with <code>chat_send</code>. Lists carry the summary, as before. A few kinds of source are kept from programs altogether, so that what a person pays to read or saves privately can't reach one: <code>site</code>, <code>saved-page</code>, and <code>subscriber-feed</code>. <code>site</code> (for <a href="connectors.html#sites">sites you sign in to</a>) and <code>saved-page</code> (for URLs saved via <code>POST /items/save-url</code>) are live; <code>subscriber-feed</code> is reserved. A source or item of such a kind isn't listed, searched, or changed here, one named by ID is refused as if it weren't there. Nothing here reaches a site at all: <code>sources_add</code> refuses the <code>site</code> connector, no tool adds a site, signs in to one, or shares one, and <code>sync</code> never collects one, with or without arguments, because only a person on the computer running fn internet starts that.</p>
+<p>Connecting a client is your choice, and the client may send what it reads to its own model provider. Keeping the library on this computer doesn't mean a model runs here. <a href="prompt-injection.html">Prompt injection</a> covers what feed text can try.</p>
+
+<h2 id="tools">Tools</h2>
+<p>The effect is the table's label for the most a tool can do. Clients also see MCP annotations, which mostly agree with it. One exception: <code>connections_plan</code> is marked read-only, though it can reach a site or provider to discover a feed.</p>
+<p><span class="chip anyone">Reads</span> reads the library. <span class="chip">Changes</span> changes the library, a connection, or what gets collected, on this computer. <span class="chip leaves">Leaves</span> reaches a provider, or runs the agent. <span class="chip spends">Spends</span> can cost money, or sets how much.</p>
+
+<h3 id="sources">Sources and refreshing</h3>
+<div class="scroll"><table>
+<thead><tr><th>Tool</th><th>What it does</th><th>Effect</th><th>Over MCP</th></tr></thead>
+<tbody><tr id="tool-connections_plan"><td><code>connections_plan</code></td><td>Turns an address or handle into a proposed source and what it needs. Adds nothing</td><td><span class="chip spends">Spends</span></td><td>Allowed for an X handle, because it asks X for nothing</td></tr>
+<tr id="tool-sources_list"><td><code>sources_list</code></td><td>Sources and their refresh status, filtered by words in the name or by kind</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tr id="tool-sources_add"><td><code>sources_add</code></td><td>Adds a source with a configuration that <code>connections_plan</code> resolves. Collected on the schedule</td><td><span class="chip">Changes</span></td><td>An X source is refused</td></tr>
+<tr id="tool-sources_update"><td><code>sources_update</code></td><td>Renames a source, pauses or resumes it, or changes its weight</td><td><span class="chip">Changes</span></td><td>Resuming someone on X is refused</td></tr>
+<tr id="tool-sync"><td><code>sync</code></td><td>Collects from one source, one section, or every enabled source now</td><td><span class="chip spends">Spends</span></td><td>Refused for someone on X, and for every source while X is collected. A section, or a source not on X, works</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="items">Items</h3>
+<div class="scroll"><table>
+<thead><tr><th>Tool</th><th>What it does</th><th>Effect</th><th>Over MCP</th></tr></thead>
+<tbody><tr id="tool-items_list"><td><code>items_list</code></td><td>Stored items, newest first, filtered by source, kind, unread, saved, or words. Pass each page's <code>nextAfter</code> as <code>after</code> until it's null</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tr id="tool-items_update"><td><code>items_update</code></td><td>Marks an item read or unread, saved or unsaved</td><td><span class="chip">Changes</span></td><td>Unsaving is refused while the item's connection has a limit on how long it keeps things, because that would let it be removed</td></tr>
+<tr id="tool-edition"><td><code>edition</code></td><td>A finite preview of unread items, with scores and reasons. It doesn't change Today or mark anything read</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+</tbody>
+</table></div>
+
+<h3 id="research">Research and podcasts</h3>
+<div class="scroll"><table>
+<thead><tr><th>Tool</th><th>What it does</th><th>Effect</th><th>Over MCP</th></tr></thead>
+<tbody><tr id="tool-library_research"><td><code>library_research</code></td><td>Searches stored items, podcast transcripts, notes, and past chats at once, and returns up to 20 ranked passages, each saying what it came from. An item is searched by its title and summary, and never by its <a href="#whole-text">whole text</a>. A transcript passage also carries <code>matchStart</code>, the starting second of the matching caption, or <code>null</code> for untimed text. Reads nothing from the network</td><td><span class="chip anyone">Reads</span></td><td>Goes through the on-board agent's gate, so a section you don't share isn't searched</td></tr>
+<tr id="tool-podcast_episode"><td><code>podcast_episode</code></td><td>One episode’s audio, position, offline protection, transcript and jobs. Includes chapter provenance, up to 20 chapter titles and 20 sponsor or possible transcript ad ranges, and the total of each</td><td><span class="chip anyone">Reads</span></td><td>Podcast sharing applies</td></tr>
+<tr id="tool-podcast_transcript"><td><code>podcast_transcript</code></td><td>Reads or searches a stored transcript, about 10 KB a call, with start and end seconds. Read in order, neighbouring passages come joined into blocks, so an hour of speech takes a few calls</td><td><span class="chip anyone">Reads</span></td><td>Podcast sharing applies</td></tr>
+</tbody>
+</table></div>
+<p id="podcast-requests">Podcast downloads, transcription jobs, Up Next edits, playback preferences, and audio removals stay in the desktop app (through the UI or the on-board agent) and the local CLI rather than over MCP. See <a href="agent-workflows.html#research-the-library">Research the library</a> for how <code>library_research</code> ranks and limits results.</p>
+
+<h3 id="chats">Chats with the on-board agent</h3>
+<div class="scroll"><table>
+<thead><tr><th>Tool</th><th>What it does</th><th>Effect</th><th>Over MCP</th></tr></thead>
+<tbody><tr id="tool-chat_list"><td><code>chat_list</code></td><td>The chats the app shows, newest first, or the archived ones</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tr id="tool-chat_read"><td><code>chat_read</code></td><td>One chat's messages, citations, and cards with their status. A message too long to send whole comes alone, in part, with <code>textNext</code>: pass its ID as <code>messageId</code> and <code>textNext</code> as <code>from</code> until it's null</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tr id="tool-chat_search"><td><code>chat_search</code></td><td>Searches every chat, and returns plain-text excerpts</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tr id="tool-chat_send"><td><code>chat_send</code></td><td>Asks the on-board agent and waits for the whole answer, starting a new chat when <code>chatId</code> is omitted. It runs the Claude Code, Codex, or Grok Build signed in here, against that plan, and sends the question and what it reads to that provider</td><td><span class="chip leaves">Leaves</span></td><td>The message counts as a program's, so the chat can't propose anything that costs money, read your accounts, or add an address from it. Any cards it raises wait for the person in the app or CLI</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="notes">Notes</h3>
+<div class="scroll"><table>
+<thead><tr><th>Tool</th><th>What it does</th><th>Effect</th><th>Over MCP</th></tr></thead>
+<tbody><tr id="tool-notes_list"><td><code>notes_list</code></td><td>Notes, newest first, or those matching words, each with its title, length, and first 280 characters</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tr id="tool-note_read"><td><code>note_read</code></td><td>One note. A long one comes in parts of at most 16,000 bytes: pass each part's <code>next</code> as <code>from</code> until it's null</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tr id="tool-note_save"><td><code>note_save</code></td><td>Keeps a new note of up to 12,000 characters, and returns its id, title, length, and times, not its text</td><td><span class="chip">Changes</span></td><td>An <code>id</code> is refused, because replacing a note takes away what it said</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="not-offered">Not offered over MCP</h2>
+<p>These 101 tools stay in the app, the on-board agent, or the CLI rather than the external MCP catalog, keeping MCP focused on reading, research, notes, feed management, and delegating to the on-board agent.</p>
+<div class="scroll"><table>
+<thead><tr><th>Tools</th><th>Why</th></tr></thead>
+<tbody><tr id="not-setup"><td><code>connectors_list</code>, <code>credentials_status</code>, <code>accounts_status</code>, <code>accounts_import</code>, <code>accounts_reconcile</code>, <code>bluesky_status</code>, <code>bluesky_connect</code>, <code>bluesky_reconcile</code>, <code>bluesky_refresh</code>, <code>mastodon_status</code>, <code>mastodon_reconcile</code>, <code>mastodon_refresh</code>, <code>x_feed</code>, <code>x_feed_settings</code>, <code>x_feed_refresh</code></td><td>Account setup, follow checks, and X collection/ranking settings live in Connections and the CLI. Stored posts from every network are read through <code>items_list</code> and <code>library_research</code></td></tr>
+<tr id="not-schedules"><td><code>schedule_read</code>, <code>schedule_set</code>, <code>retention_read</code>, <code>retention_preview</code>, <code>retention_set</code>, <code>library_backup</code></td><td>Host schedules, retention limits, and backups belong in Settings, the on-board agent, or the CLI</td></tr>
+<tr id="not-podcasts"><td><code>podcast_queue</code>, <code>podcast_queue_change</code>, <code>podcast_status</code>, <code>podcast_markers</code>, <code>podcast_mark</code>, <code>podcast_unmark</code>, <code>podcast_preview</code>, <code>podcast_removal_preview</code>, <code>podcast_playback</code>, <code>podcast_configure</code>, <code>podcast_library</code>, <code>podcast_download</code>, <code>podcast_transcribe</code>, <code>podcast_transcribe_downloads</code>, <code>podcast_related</code>, <code>podcast_add_related</code>, <code>podcast_cancel</code>, <code>podcast_pin</code>, <code>podcast_progress</code>, <code>podcast_remove_download</code>, <code>podcast_remove_transcript</code>, <code>podcast_remove_downloads</code></td><td>Podcast management and removals require a person on the library computer; MCP offers <code>podcast_episode</code> and <code>podcast_transcript</code> for reading</td></tr>
+<tr id="not-chats"><td><code>chat_start</code>, <code>chat_update</code>, <code>chat_decide</code>, <code>chat_export</code></td><td><code>chat_send</code> starts a new chat automatically, card approvals stay with the person in the app or CLI, and chat housekeeping belongs in the app</td></tr>
+<tr id="not-home_shapes"><td><code>home_shapes</code>, <code>home_read</code>, <code>home_versions</code>, <code>home_designs</code>, <code>home_publish</code>, <code>home_patch</code>, <code>home_undo</code>, <code>home_design_add</code>, <code>home_schedule_set</code>, <code>home_schedule_undo</code>, <code>home_choose</code></td><td>A second model rewriting the first thing you see, or choosing when it shows, isn't a person's request</td></tr>
+<tr id="not-directory_search"><td><code>directory_search</code>, <code>directory_top</code>, <code>directory_search_open</code></td><td>Search words leave this computer only when a person asks. Over MCP, a model would choose them</td></tr>
+<tr id="not-channel_status"><td><code>channel_status</code>, <code>channel_read</code>, <code>channel_post</code>, <code>channel_message</code>, <code>channel_list</code>, <code>channel_act</code>, <code>channel_follow_many</code></td><td>Your own X, Bluesky, and Mastodon accounts. Only your message can read one, because it holds direct messages, and words that go out have to be yours. See <a href="channels.html">Your accounts</a></td></tr>
+<tr id="not-source_add_address"><td><code>source_add_address</code>, <code>page_read</code>, <code>browser_open</code></td><td>They take only an address you wrote in that chat, and an MCP client has no message of yours to check it against. <code>connections_plan</code> and <code>sources_add</code> are the MCP route for a source</td></tr>
+<tr id="not-web_search"><td><code>web_search</code>, <code>firecrawl_read</code></td><td>They search with the agent's own CLI on your plan, or with your own Brave Search, Firecrawl, or Perplexity key, which costs a little each time. They run only when the message you just sent asks for a search or names the company, and an MCP client has no message of yours to check</td></tr>
+<tr id="not-item_article"><td><code>item_article</code></td><td>It reads only the item you just clicked to have read</td></tr>
+<tr id="not-sources_remove"><td><code>sources_remove</code>, <code>items_remove</code>, <code>note_delete</code></td><td>They remove stored items, and run only when you click a card that says what goes</td></tr>
+<tr id="not-app_settings"><td><code>app_settings</code>, <code>app_settings_read</code></td><td><code>app_settings</code> changes how the running app behaves, which only the app's window applies. <code>app_settings_read</code> reads the running app's refresh schedule, which an MCP server doesn't run</td></tr>
+<tr id="not-today_rebuild"><td><code>today_rebuild</code></td><td>Rebuilding Today is a person's explicit choice. <code>edition</code> previews one without changing it</td></tr>
+<tr id="not-bluesky_starter_packs"><td><code>bluesky_starter_packs</code>, <code>bluesky_starter_pack</code></td><td>The agent searching Bluesky's starter packs with words you wrote in that chat, and reading the people in a pack that search found. Over MCP, a model would choose the words</td></tr>
+<tr id="not-podcast_search"><td><code>podcast_search</code>, <code>podcast_top</code>, <code>podcast_subscribe</code></td><td>The agent's own podcast search, Apple's top shows in a genre you named, and subscribing, which send only words you wrote in that chat, or one of Apple's genres you named, to Apple and add only a show they found. Over MCP, a model would choose the words. <code>connections_plan</code> and <code>sources_add</code> add a podcast from its feed address</td></tr>
+<tr id="not-youtube_search"><td><code>youtube_search</code>, <code>youtube_subscribe</code></td><td>The agent's own YouTube channel search and following, which send only words you wrote in that chat to YouTube and add only a channel that search found. Over MCP, a model would choose the words. <code>connections_plan</code> and <code>sources_add</code> add a channel from its address or ID</td></tr>
+<tr id="not-source_add_found"><td><code>source_add_found</code></td><td>Adds a site, podcast, or channel that the agent's own web search found, by the result's id or the site's address. Over MCP, <code>connections_plan</code> and <code>sources_add</code> add a source from its address</td></tr>
+<tr id="not-collection_log"><td><code>collection_log</code></td><td>Reads persistent collection history for the sections shared with the on-board agent. Library clients can read it through <code>GET /collection-log</code></td></tr>
+<tr id="not-sources_find"><td><code>sources_find</code></td><td>Finds a source by name and returns no names, so a chat can find a show without reading what anyone else wrote. Over MCP, <code>sources_list</code> takes the same <code>query</code></td></tr>
+<tr id="not-suggest_replies"><td><code>suggest_replies</code></td><td>Puts replies under the agent's answer for you to click. An MCP client has its own way of asking</td></tr>
+<tr id="not-suggest_sources"><td><code>suggest_sources</code></td><td>Puts an add button under the agent's answer for each website, podcast, channel, or Bluesky person it names, and reads or looks it up only when you click it. An MCP client has nothing to click</td></tr>
+<tr id="not-catalog_search"><td><code>catalog_search</code>, <code>catalog_add</code></td><td>The app's directory of suggested feeds, which the agent adds from by a card. Over MCP, <code>connections_plan</code> and <code>sources_add</code> add a source from its address</td></tr>
+<tr id="not-people_list"><td><code>people_list</code>, <code>people_set</code>, <code>x_words</code></td><td>How the on-board agent makes favorites, quiets people, and changes X's hidden words and topics when you ask by name. They can run at once only because the message you just sent named who or which words, and an MCP client has no such message. Over MCP, <code>sources_update</code> pauses one person</td></tr>
+<tr id="not-today_read"><td><code>today_read</code>, <code>item_read</code>, <code>library_status</code>, <code>x_feed_status</code></td><td>Reads written for the on-board agent. The nearest over MCP are <code>edition</code>, which previews a selection rather than reading Today's, <code>items_list</code>, which returns 200 characters of a summary rather than 1,000, and <code>sources_list</code></td></tr>
+</tbody>
+</table></div>
+
+<h2 id="keeping-this-page-current">Keeping this page current</h2>
+<p>Update this page in the same PR as a change to a tool's <code>mcp</code>, <code>mcpRead</code>, <code>mcpRequest</code>, or <code>mcpRefusal</code>, to what it refuses when called over MCP, or to its description. Add a tool to <a href="prompt-injection.html">Prompt injection</a> and <a href="agent-workflows.html">Agent workflows</a> too when it changes what a model can do.</p>
+<p><code>test/docs.test.mjs</code> checks that each tool offered over MCP has a row here, each one that isn't is under <a href="#not-offered">Not offered</a>, and every <code>fn_internet_</code> name in the guides is a real tool. It can't tell whether a row is still true.</p>
+</main>
+</body>
+</html>

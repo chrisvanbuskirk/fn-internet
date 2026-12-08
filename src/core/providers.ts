@@ -1,0 +1,37 @@
+import type { CredentialId } from './types.js';
+
+export interface KeyProvider {
+  id: 'anthropic' | 'brave' | 'firecrawl' | 'perplexity' | 'elevenlabs' | 'openai' | 'xai';
+  name: string;
+  /** Who receives the words, for saying so wherever they go out. */
+  company: string;
+  description: string;
+  /** When fn internet uses the key, said in the provider's settings. */
+  use: string;
+  credentialId: CredentialId;
+  setupUrl: string;
+  /** What a use costs, from the company's own pricing page on the date beside it. Each charges the person's own account. */
+  price: string;
+}
+
+const searchUse = (company: string) => `The agent uses it only when you name ${company} in a message, and only for words in that message.`;
+// Saved for speech that's planned in the to-do. Only a person's test sends one, to its company's free account read, and nothing else may until a feature that does is reviewed.
+const SPEECH_USE = 'Nothing uses this key yet but Test key. Reading articles aloud and podcasts in other languages are planned.';
+
+/** Services connected with the person's own API key. The search ones are used only when the person names one in what they just sent. */
+export const KEY_PROVIDERS: readonly KeyProvider[] = [
+  // Anthropic API key passed only to the user's local Claude Code CLI (ANTHROPIC_API_KEY) and the free models check.
+  { id: 'anthropic', name: 'Anthropic', company: 'Anthropic', description: 'Claude API key for Claude Code', use: 'Passed to your installed Claude Code as ANTHROPIC_API_KEY instead of your Claude account login, with a $0.50 limit per turn ($0.25 per search). Required for scheduled Claude automations.', credentialId: 'anthropic.apiKey', setupUrl: 'https://console.anthropic.com/settings/keys', price: 'Billed to your Anthropic Console account at API rates, capped at $0.50 per turn and $0.25 per web search.' },
+  // Prices from each company's pricing page on November 5, 2026.
+  { id: 'brave', name: 'Brave Search', company: 'Brave', description: 'Web search', use: searchUse('Brave'), credentialId: 'brave.apiKey', setupUrl: 'https://api-dashboard.search.brave.com/app/keys', price: 'Brave charges $0.005 a search, after $5 of free searches each month.' },
+  { id: 'firecrawl', name: 'Firecrawl', company: 'Firecrawl', description: 'Web search and page reading', use: searchUse('Firecrawl'), credentialId: 'firecrawl.apiKey', setupUrl: 'https://www.firecrawl.dev/app/api-keys', price: 'Firecrawl takes 2 credits a search and 1 a page, at most $0.01 and $0.005. Its free plan has 1,000 credits a month.' },
+  { id: 'perplexity', name: 'Perplexity', company: 'Perplexity', description: 'Web search', use: searchUse('Perplexity'), credentialId: 'perplexity.apiKey', setupUrl: 'https://console.perplexity.ai/project/keys', price: 'Perplexity charges $0.005 a search.' },
+  // Prices from elevenlabs.io/pricing/api, OpenAI's pricing and deprecations pages, and docs.x.ai/docs/pricing on November 24, 2026.
+  { id: 'elevenlabs', name: 'ElevenLabs', company: 'ElevenLabs', description: 'Podcast transcription and speech', use: 'Used only when you click Transcribe with ElevenLabs on a podcast episode on this computer, and for Test key. Sends that episode’s audio and show or episode title to ElevenLabs.', credentialId: 'elevenlabs.apiKey', setupUrl: 'https://elevenlabs.io/app/api/api-keys', price: 'ElevenLabs Scribe v3 takes 330 credits a minute (~$0.22 an hour on standard plans; keyterms and speaker name inference add a small surcharge). Speech and dubbing are not used yet.' },
+  { id: 'openai', name: 'OpenAI', company: 'OpenAI', description: 'Speech and translation', use: SPEECH_USE, credentialId: 'openai.apiKey', setupUrl: 'https://platform.openai.com/api-keys', price: 'OpenAI charges $12 for each million tokens of speech from gpt-4o-mini-tts, which it retires on January 6, 2027. Translating with gpt-6-luna costs $0.10 for each million tokens in and $0.50 out.' },
+  { id: 'xai', name: 'xAI', company: 'xAI', description: 'Speech and translation', use: SPEECH_USE, credentialId: 'xai.apiKey', setupUrl: 'https://console.x.ai/team/default/api-keys', price: 'xAI charges $15 for each million characters of speech, in 20 languages. Translating with grok-4.3 costs $1.25 for each million tokens in and $2.50 out.' },
+];
+
+export function isProviderKey(id: string): boolean {
+  return KEY_PROVIDERS.some(provider => provider.credentialId === id);
+}

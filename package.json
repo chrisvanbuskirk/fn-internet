@@ -1,0 +1,60 @@
+{
+  "name": "@chrisvanbuskirk/fn-internet",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "description": "A private home for your people and places: a desktop app with a built-in server for your tailnet.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "fn-internet": "dist/adapters/cli.js",
+    "fn-internet-mcp": "dist/adapters/mcp.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --import ./test/no-os-store.mjs --test test/*.test.mjs",
+    "check": "npm run typecheck && npm run ui:typecheck && npm test",
+    "cli": "node dist/adapters/cli.js",
+    "mcp": "node dist/adapters/mcp.js",
+    "start": "node dist/adapters/web.js",
+    "ui:dev": "vite --config ui/vite.config.ts",
+    "ui:build": "vite build --config ui/vite.config.ts",
+    "ui:typecheck": "tsc -p ui/tsconfig.json --noEmit",
+    "sidecar": "node scripts/build-sidecar.mjs",
+    "demo": "npm run build && node scripts/demo-server.mjs",
+    "api:check": "node scripts/check-api.mjs",
+    "tauri": "tauri",
+    "desktop:dev": "npm run sidecar && tauri dev",
+    "desktop:build": "npm run sidecar && tauri build",
+    "desktop:signed": "node scripts/build-signed-mac.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.304",
+    "@modelcontextprotocol/server": "2.3.1",
+    "@napi-rs/keyring": "2.1.2",
+    "css-tree": "3.2.1",
+    "ipaddr.js": "2.2.0",
+    "parse5": "8.0.1",
+    "playwright-core": "1.65.1",
+    "rss-parser": "3.13.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.3.1",
+    "@tauri-apps/api": "2.12.4",
+    "@tauri-apps/cli": "2.12.3",
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "esbuild": "0.28.2",
+    "lucide-react": "1.59.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.3.4"
+  }
+}

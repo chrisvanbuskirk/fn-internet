@@ -1,0 +1,51 @@
+[package]
+name = "fn-internet"
+version = "0.1.0"
+license = "MIT"
+description = "A private home for your people and places, with a built-in server for your tailnet."
+edition = "2021"
+default-run = "fn-internet"
+
+[lib]
+name = "fn_internet_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+base64 = "0.21"
+reqwest = { version = "0.13", default-features = false }
+rfd = { version = "0.16", default-features = false, features = ["gtk3"] }
+tempfile = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# `unstable` is what offers a second webview inside a window, for the page pane.
+tauri = { version = "2.12", features = ["tray-icon", "image-png", "unstable"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-single-instance = "2"
+url = "2"
+
+# To end a frozen page's process and report Browser load/certificate errors. All already come with Tauri.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSObject", "NSString", "NSDictionary", "NSError", "NSThread", "NSURL"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKNavigationResponse", "WKDownload"] }
+
+# Run by hand through scripts/check-home-frame.mjs. It never ships, and it's built so that `cargo test` notices when it breaks.
+[[example]]
+name = "home_frame_check"
+path = "examples/home_frame_check/main.rs"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+# Stripped build-script and macro dylibs fail to load on macOS 27 ("mis-aligned LINKEDIT string pool").
+strip = "none"

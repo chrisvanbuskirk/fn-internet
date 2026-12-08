@@ -1,0 +1,306 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, X as Close } from 'lucide-react';
+import { api, setApiBase } from './lib/api.ts';
+import { keysBanner, keysMayChange } from './lib/keys.ts';
+import { AppContext, type AppContextValue, type Route, type SidePanel } from './lib/context.ts';
+import { routeFromHash } from './lib/routes.ts';
+import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
+import { inApp, native } from './lib/native.ts';
+import { chooseTextSize, stepTextSize, textSize, textSizeKey } from './lib/text-size.ts';
+import { PlaybackProvider } from './lib/podcast-playback.tsx';
+import { NowPlaying } from './components/NowPlaying.tsx';
+import { PodcastBar } from './components/PodcastBar.tsx';
+import { PodcastExcerpt } from './components/PodcastExcerpt.tsx';
+import { onTurnEnded } from './lib/live-turn.ts';
+import { libraryMoved, refreshFor, syncMessage, type Seen } from './lib/refresh.ts';
+import type { HomeView, KeysStatus, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse } from './lib/types.ts';
+import { DeviceSignIn } from './components/DeviceSignIn.tsx';
+import { Sidebar } from './components/Sidebar.tsx';
+import { RefreshPanel } from './components/RefreshPanel.tsx';
+import { RunsPanel } from './components/RunsPanel.tsx';
+import { Boot } from './views/Boot.tsx';
+import { Home } from './views/Home.tsx';
+import { TranscriptSearch } from './views/TranscriptSearch.tsx';
+import { Today } from './views/Today.tsx';
+import { Archive } from './views/Archive.tsx';
+import { AgentView } from './views/Agent.tsx';
+import { AutomationsView } from './views/Automations.tsx';
+import { BrowserView } from './views/Browser.tsx';
+import { XFeed } from './views/XFeed.tsx';
+import { Connections } from './views/Connections.tsx';
+import { ConnectionDetail } from './views/ConnectionDetail.tsx';
+import { SettingsView } from './views/Settings.tsx';
+import { PeopleView } from './views/People.tsx';
+import { MentionsView } from './views/Mentions.tsx';
+
+const parseRoute = () => routeFromHash(location.hash);
+
+export function App() {
+  const [server, setServer] = useState<ServerStatus | null>(null);
+  const [epoch, setEpoch] = useState(0);
+  const [route, setRoute] = useState<Route>(parseRoute);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [sources, setSources] = useState<PublicSource[]>([]);
+  // A refresh's message links to its place in the log, which has what the message leaves out.
+  const [error, setError] = useState<{ message: string; details?: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [keys, setKeys] = useState<KeysStatus | null>(null);
+  const [refreshingLocally, setRefreshingLocally] = useState(false);
+  const [approvedDevice, setApprovedDevice] = useState<SignInRequest | null>(null);
+  const [panel, showPanel] = useState<SidePanel | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // What the window last knew of refreshing, when it last reloaded its views for one, and a refresh it asked for and is
+  // following because its request was lost, with the section's name for the message.
+  const seen = useRef<Seen | null>(null);
+  const caughtUpAt = useRef(0);
+  const following = useRef<number | null>(null);
+  const followLabel = useRef<string | undefined>(undefined);
+  // Where the arrows go. It's only for this window, and starts again when the app does.
+  const trail = useRef<Trail>(startTrail(location.hash));
+  const [canGoBack, setCanGoBack] = useState(false);
+  const [canGoForward, setCanGoForward] = useState(false);
+  const [homeFrame, setHomeFrame] = useState<{ available: boolean; address: string } | null>(null);
+  const openedHome = useRef(false);
+
+  const moveTrail = useCallback((next: Trail) => {
+    trail.current = next;
+    setCanGoBack(canStep(next, -1));
+    setCanGoForward(canStep(next, 1));
+  }, []);
+  // The trail moves first, so the address change that follows is already where it is.
+  const step = useCallback((by: -1 | 1) => {
+    const next = stepTrail(trail.current, by);
+    if (next === trail.current) return;
+    moveTrail(next);
+    location.replace(`#${currentEntry(next).hash}`);
+  }, [moveTrail]);
+  const navigate = useCallback((hash: string, options?: { replace?: boolean; item?: string }) => {
+    if (options?.item !== undefined && !options.replace) {
+      moveTrail(openAt(trail.current, hash, options.item));
+      location.hash = hash;
+      return;
+    }
+    if (!options?.replace) { location.hash = hash; return; }
+    moveTrail(replaceVisit(trail.current, hash));
+    location.replace(`#${hash}`);
+  }, [moveTrail]);
+  const goBack = useCallback(() => step(-1), [step]);
+  const goForward = useCallback(() => step(1), [step]);
+  const rememberedItem = useCallback(() => currentEntry(trail.current).item, []);
+  const rememberItem = useCallback((id: string) => { trail.current = remember(trail.current, id); }, []);
+  const openedItem = useCallback(() => opened(trail.current), []);
+
+  const announce = useCallback((message: string) => {
+    clearTimeout(noticeTimer.current);
+    setNotice(message);
+    noticeTimer.current = setTimeout(() => setNotice(null), 5000);
+  }, []);
+  const fail = useCallback((value: unknown) => {
+    if ((value as Error | undefined)?.name === 'AbortError') return;
+    setError({ message: value instanceof Error ? value.message : typeof value === 'string' ? value : 'Something went wrong. Please try again.' });
+  }, []);
+
+  const loadSources = useCallback(async () => {
+    const rows: PublicSource[] = [];
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page: { items: PublicSource[]; nextOffset: number | null } = await api(`/sources?limit=100&offset=${offset}`);
+      rows.push(...page.items);
+      offset = page.nextOffset;
+    }
+    setSources(rows);
+  }, []);
+
+  const loadStatus = useCallback(async (): Promise<boolean> => {
+    clearTimeout(statusTimer.current);
+    const next = await api<Status>('/status');
+    const moved = libraryMoved(seen.current, next);
+    seen.current = { syncing: next.syncing, lastSyncedAt: next.lastSyncedAt };
+    setStatus(next);
+    // Scheduled and other clients' refreshes run on the server, so follow them while they last.
+    if (next.syncing) statusTimer.current = setTimeout(() => void loadStatus().catch(() => {}), 1500);
+    // Every view loads again, as changing sections would, so what a refresh brought shows wherever the person is.
+    if (moved) { caughtUpAt.current = Date.now(); setEpoch(value => value + 1); }
+    return moved;
+  }, []);
+
+  const loadKeys = useCallback(async () => {
+    setKeys((await api<{ keys: KeysStatus }>('/credentials')).keys);
+  }, []);
+
+  const reportSync = useCallback((result: SyncResponse, label?: string) => {
+    const message = syncMessage(result, label);
+    if ('error' in message) setError(message.error);
+    else announce(message.announce);
+  }, [announce]);
+
+  const collect = useCallback(async (body: { section?: string; sourceId?: string }, label?: string) => {
+    const askedAt = Date.now();
+    setRefreshingLocally(true);
+    // Follow the refresh on the server as well, so the window sees it end even if this request doesn't come back.
+    const look = setTimeout(() => void loadStatus().catch(() => {}), 500);
+    try {
+      const result = await api<SyncResponse>('/sync', { method: 'POST', body });
+      await loadStatus();
+      if (caughtUpAt.current < askedAt) setEpoch(value => value + 1);
+      reportSync(result, label);
+    } catch (value) {
+      // A long refresh can outlast the window's request, and one can already be running. Either way the server carries
+      // on, so this follows it, and says how it went once it ends, rather than calling it a failure.
+      const now = await api<Status>('/status').catch(() => null);
+      const ended = now && !now.syncing ? await api<Page<RefreshRun>>('/refreshes?limit=1').then(page => refreshFor(page.items, askedAt)).catch(() => null) : null;
+      if (now?.syncing || ended) {
+        followLabel.current = label;
+        following.current = askedAt;
+        void loadStatus().catch(() => {});
+      } else fail(value);
+    } finally {
+      clearTimeout(look);
+      setRefreshingLocally(false);
+    }
+  }, [fail, loadStatus, reportSync]);
+  const refreshAll = useCallback(() => collect({}), [collect]);
+  const refreshSection = useCallback((section: string, label: string) => collect({ section }, label), [collect]);
+  const refreshSource = useCallback((sourceId: string, label: string) => collect({ sourceId }, label), [collect]);
+
+  // Once a refresh the window lost track of has ended, say how it went, from the refresh log.
+  useEffect(() => {
+    if (following.current === null || !status || status.syncing) return;
+    const askedAt = following.current;
+    const label = followLabel.current;
+    following.current = null;
+    void api<Page<RefreshRun>>('/refreshes?limit=1').then(async page => {
+      const run = refreshFor(page.items, askedAt);
+      if (run) reportSync({ ok: run.failed === 0, items: [], failures: [], run: await api<RefreshRunDetail>(`/refreshes/${encodeURIComponent(run.id)}`) }, label);
+    }).catch(() => {});
+  }, [reportSync, status]);
+  const refreshRef = useRef(refreshAll);
+  refreshRef.current = refreshAll;
+
+  // The agent can add, subscribe to, or change a source without a card, so the sidebar catches up when it finishes.
+  useEffect(() => onTurnEnded(() => {
+    void loadSources().catch(() => {});
+    void loadStatus().catch(() => {});
+  }), [loadSources, loadStatus]);
+
+  // The window can open before the server is ready, and the server can restart under it.
+  useEffect(() => {
+    let current = true;
+    const apply = (next: ServerStatus) => {
+      if (!current) return;
+      setServer(next);
+      setApiBase(next.url);
+      if (next.state === 'running') setEpoch(value => value + 1);
+    };
+    const stop = native.onServerStatus(apply);
+    void native.serverStatus().then(apply);
+    const stopTray = native.onTrayRefresh(() => void refreshRef.current());
+    return () => { current = false; stop(); stopTray(); };
+  }, []);
+
+  useEffect(() => {
+    if (server?.state !== 'running') return;
+    void loadStatus().catch(fail);
+    void loadSources().catch(fail);
+    void loadKeys().catch(() => {});
+  }, [epoch, fail, loadKeys, loadSources, loadStatus, server?.state]);
+
+  // The app opens to Home once someone has chosen a page, unless the address says otherwise, as it does when the window
+  // is replaced to get away from a frozen page. A page that never finished drawing, or was refused, opens as Today.
+  useEffect(() => { void native.homeFrame().then(setHomeFrame).catch(() => setHomeFrame({ available: false, address: '' })); }, []);
+  useEffect(() => {
+    if (server?.state !== 'running' || !homeFrame?.available || openedHome.current) return;
+    openedHome.current = true;
+    if (location.hash.length > 1) return;
+    void api<HomeView>('/home').then(home => {
+      if (home.chosen && !home.problem && !home.unfinished && location.hash.length <= 1) navigate('home', { replace: true });
+    }).catch(() => {});
+  }, [homeFrame, navigate, server?.state]);
+
+  // The shell replaced the window to get away from this page, and only something in the window can report that.
+  useEffect(() => {
+    if (server?.state !== 'running') return;
+    void native.homeFrozen().then(async version => {
+      if (version === null) return;
+      await api('/home/render-report', { method: 'POST', body: { version, state: 'refused', reason: 'froze' } });
+      announce('Home froze the window, so that page isn\'t being shown. You can undo it on Home.');
+    }).catch(() => {});
+  }, [announce, server?.state]);
+
+  // A person answering a prompt or unlocking the store changes this with nothing else to say so.
+  const keysUnsettled = server?.state === 'running' && keys !== null && keysMayChange(keys);
+  useEffect(() => {
+    if (!keysUnsettled) return;
+    const timer = setInterval(() => void loadKeys().catch(() => {}), 5000);
+    return () => clearInterval(timer);
+  }, [keysUnsettled, loadKeys]);
+
+  useEffect(() => {
+    const onHash = () => { moveTrail(visit(trail.current, location.hash)); setRoute(parseRoute()); setError(null); };
+    const onFocus = () => { if (server?.state === 'running') { void loadStatus().catch(() => {}); void loadKeys().catch(() => {}); } };
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (event.key === 'r') { event.preventDefault(); void refreshRef.current(); }
+      // In a browser these are the browser's own, and it does the same thing with them.
+      const size = inApp ? textSizeKey(event.key) : null;
+      if (size) { event.preventDefault(); chooseTextSize(stepTextSize(textSize(), size)); }
+      if (event.key === '[' || event.key === ']') { event.preventDefault(); step(event.key === '[' ? -1 : 1); }
+      const place = ['today', 'everything', 'saved', 'connections', 'settings', 'agent', 'browser'][Number(event.key) - 1];
+      if (place) { event.preventDefault(); location.hash = place; }
+      if (event.key === '0') { event.preventDefault(); location.hash = 'home'; }
+    };
+    window.addEventListener('hashchange', onHash);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('hashchange', onHash); window.removeEventListener('focus', onFocus); window.removeEventListener('keydown', onKey); };
+  }, [loadKeys, loadStatus, moveTrail, server?.state, step]);
+
+  const refreshing = refreshingLocally || Boolean(status?.syncing);
+  const value = useMemo<AppContextValue | null>(() => server && {
+    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame,
+  }, [announce, canGoBack, canGoForward, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, sources, status]);
+
+  if (!server || !value) return <Boot server={null} onChange={setServer} />;
+  // First start or a failure only takes over the window until a library is available.
+  if (server.state !== 'running' && epoch === 0) return <Boot server={server} onChange={setServer} />;
+  const keysProblem = server.state === 'running' && keys ? keysBanner(keys) : null;
+
+  return (
+    <AppContext.Provider value={value}><PlaybackProvider key={server.url}>
+      <div className={`shell${panel ? ' has-panel' : ''}`}>
+        <Sidebar />
+        <div className="content">
+          {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
+          {server.state !== 'running' && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{server.state === 'failed' ? 'The server stopped. Open Settings to restart it.' : 'The server is restarting…'}</span></div>}
+          {keysProblem && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{keysProblem}</span><a className="banner-link" href="#settings">Settings</a></div>}
+          {error && <div className="banner banner-error" role="alert"><AlertCircle size={15} /><span>{error.message}</span>{error.details && <a className="banner-link" href={`#${error.details}`}>Details</a>}<button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setError(null)}><Close size={14} /></button></div>}
+          {notice && route.view === 'browser' && <div className="banner" role="status"><span>{notice}</span></div>}
+          <main key={route.view === 'source' ? `source-${route.sourceId}` : route.view === 'automations' ? `automations-${route.automationId ?? ''}-${route.refreshId ?? ''}` : route.view === 'connection' ? `connection-${route.connectionId}-${route.sourceId}` : route.view}>
+            {route.view === 'home' && <Home />}
+            {route.view === 'today' && <Today />}
+            {['source', 'youtube', 'podcasts', 'bluesky', 'mastodon', 'everything', 'saved'].includes(route.view) && (route.transcripts ? <TranscriptSearch /> : <Archive />)}
+            {route.view === 'x' && <XFeed />}
+            {route.view === 'agent' && <AgentView />}
+            {route.view === 'automations' && <AutomationsView />}
+            {route.view === 'browser' && <BrowserView />}
+            {route.view === 'connections' && <Connections />}
+            {route.view === 'connection' && <ConnectionDetail />}
+            {route.view === 'settings' && <SettingsView approvedDevice={approvedDevice} />}
+            {route.view === 'people' && <PeopleView />}
+            {route.view === 'mentions' && <MentionsView />}
+          </main>
+          <PodcastExcerpt />
+        </div>
+        {/* A column of its own, so opening or closing it moves nothing over the page and covers nothing. */}
+        {panel === 'refresh' && <RefreshPanel onClose={() => showPanel(null)} />}
+        {panel === 'runs' && <RunsPanel onClose={() => showPanel(null)} />}
+        <NowPlaying />
+        {/* Across the bottom of the whole window, under the sidebar, the page, and any column on the right. */}
+        <PodcastBar />
+      </div>
+      {/* A page would cover it in the Browser view, so a notice shows above the page there instead. */}
+      <div className={`toast${notice && route.view !== 'browser' ? ' is-visible' : ''}`} role="status" aria-live="polite" aria-atomic="true">{notice}</div>
+    </PlaybackProvider></AppContext.Provider>
+  );
+}

@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Posting plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Posting plan</h1>
+<p><strong>Status: step 1 is built; steps 2–7 wait for version 2.</strong> Researched against <code>develop</code> <code>62de52f</code> and each provider's documentation on November 26, 2026; step 1 was implemented on December 6, 2026. No account was read, nothing was posted, no request went to X, and no model was asked anything.</p>
+<p><strong>Recommendation: first make the X channel match what X allows now, then make Bluesky and Mastodon posts complete, then give posting a box of its own in the app.</strong> In order:</p>
+<ol>
+<li><strong><a href="#step-1">Match X's rules</a></strong>, fix Mastodon's length count, and correct the guides. It spends nothing.</li>
+<li><strong><a href="#step-2">Links, mentions, and hashtags on Bluesky</a></strong>, so links can be clicked and people are notified.</li>
+<li><strong><a href="#step-3">Content warnings, visibility, and language on Mastodon</a></strong>.</li>
+<li><strong><a href="#step-4">A composer in the app</a></strong>, outside the agent. This needs <a href="#decisions-for-the-owner">a rule decision</a> from the owner.</li>
+<li><strong><a href="#step-5">Images with alt text</a></strong>, from a file the person picks, on Bluesky and Mastodon first.</li>
+<li><strong><a href="#step-6">Threads</a></strong> on Bluesky and Mastodon.</li>
+<li><strong><a href="#step-7">Scheduled posts and editing on Mastodon</a></strong>, both done by the server.</li>
+</ol>
+
+<blockquote class="finding"><p><strong>X changed under the app.</strong> On April 16, 2026, X removed "Following, Likes, and Quote-Posts via the API" from every self-serve tier. Since February 23, 2026, a self-serve app's reply is rejected unless the post's author summoned the replier, by mentioning that account or quoting one of its posts. The app still offers likes, follows, and replies on X, and <a href="channels.html#what-it-can-do">Your accounts</a> says they work. Each such card would fail, use one of the day's 100 attempts, and keep its reservation from the allowance for the day. Nothing has been spent, because only stand-ins have run. Sources: X's <a href="https://docs.x.com/updates/changelog">changelog</a> and <a href="https://docs.x.com/x-api/posts/manage-tweets/integrate">post creation restrictions</a>.</p></blockquote>
+
+<h2 id="what-exists">What exists</h2>
+<p>Posting is done by the on-board agent, on cards. There's no box to write a post in, and no reply or like buttons on posts. Everything goes through <code>ChannelAccess</code> in <code>src/core/channels.ts</code>, which holds the daily limit, and each channel's class in <code>src/core/channel-x.ts</code>, <code>channel-bluesky.ts</code>, and <code>channel-mastodon.ts</code>.</p>
+<div class="scroll"><table>
+<thead><tr><th>Tool</th><th>What it does</th><th>X</th><th>Bluesky</th><th>Mastodon</th></tr></thead>
+<tbody><tr><td><code>channel_post</code></td><td>A post, a reply, a quote, or a poll. Plain text</td><td>Text, reply, poll. Quotes refused</td><td>Text, reply, quote. No polls on Bluesky</td><td>Text, reply, quote on API version 7 or later, poll. Always public</td></tr>
+<tr><td><code>channel_message</code></td><td>A direct message</td><td>Yes</td><td>Yes, if the app password allows it</td><td>A status with <code>direct</code> visibility and <code>@them</code> at the front</td></tr>
+<tr><td><code>channel_list</code></td><td>Create or delete a list of the person's own, and add or remove people</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td><code>channel_act</code></td><td>Like, repost, bookmark, or delete their own post. Follow, mute, or block someone. Undo each</td><td>All of them</td><td>All but bookmarks</td><td>All of them</td></tr>
+<tr><td><code>channel_follow_many</code></td><td>Follow 2 to 50 people from one card</td><td>Never</td><td>Yes</td><td>Yes</td></tr>
+<tr><td><code>suggest_replies</code></td><td>Reply buttons in the chat, up to 80 characters. A click counts as the person's words</td><td colspan="3">Any of them, after a second click on the card</td></tr>
+</tbody>
+</table></div>
+<p>What the code holds to, whatever a model is told:</p>
+<ul>
+<li>Each channel is off until the person turns it on, on this computer (<code>src/adapters/web.ts</code> around line 825). No tool and no device can.</li>
+<li>Words that go out are the person's own: a whole message, a whole line, what follows a colon, or a quote (<code>personWrote</code> in <code>src/core/tools.ts</code>). After the chat has read anything, only the message they just sent counts.</li>
+<li>A repost, follow, delete, or quote names its target in the person's words. A reply, like, or block can point at something the app itself read.</li>
+<li>Nothing a card can't show, at most 3,000 characters, 100 attempts a day on each channel, counted before sending, and no retries. A send that may have gone out can't be offered again from that chat.</li>
+<li>Three cards per turn that reach out or cost money, and five after reading. A card that posts lasts an hour.</li>
+<li>On X, the most a write can cost is reserved from the allowance before it's sent.</li>
+<li>Writes carry JSON only, to fixed addresses (<code>WRITE_PATHS</code> and <code>MASTODON_WRITES</code> in <code>src/connectors/api-http.ts</code>). There's no way to upload a picture, and X's scopes don't include <code>media.write</code>.</li>
+</ul>
+
+<h3 id="who-can-post">Who can post</h3>
+<figure>
+<div class="scroll"><table class="matrix">
+<thead><tr><th>Who</th><th>Raise a card that posts</th><th>Apply it</th><th>Turn a channel on</th></tr></thead>
+<tbody><tr><th>The person in the app</th><td class="ok">Yes</td><td class="ok">Yes</td><td class="ok">Yes</td></tr>
+<tr><th>A paired device that can approve</th><td class="ok">Yes</td><td class="ok">Yes</td><td class="no">No</td></tr>
+<tr><th>A paired device that can only ask</th><td class="no">No, it counts as a program</td><td class="no">No</td><td class="no">No</td></tr>
+<tr><th>An MCP client</th><td class="no">No. The channel tools aren't offered, and <code>chat_send</code> counts as a program</td><td class="no">No</td><td class="no">No</td></tr>
+<tr><th>An automation <span>with nobody there</span></th><td class="key">Yes, but only before it reads anything, from words in the automation</td><td class="no">No. The card waits an hour for the person</td><td class="no">No</td></tr>
+</tbody>
+</table></div>
+<ul class="legend"><li><i class="key"></i>Allowed, and not covered by a test or a guide</li><li><i class="no"></i>Refused</li></ul>
+<figcaption>Who can put a post in front of the person, who can send it, and who can turn a channel on.</figcaption>
+</figure>
+<p>An automation's words count as the person's own, so a run that hasn't read anything yet can propose a post whose text is a whole line in the automation. It can't send it, and once it has read anything it can't propose one. No test covers this, and neither <a href="channels.html">Your accounts</a> nor <a href="prompt-injection.html#automations">Prompt injection</a> says it.</p>
+
+<h2 id="what-doesnt-match">What doesn't match</h2>
+<h3 id="the-code-and-the-providers">The code and the providers</h3>
+<ul>
+<li><strong>X likes and follows.</strong> <code>channel_act</code> offers them, and X refuses them on self-serve tiers. Unliking, unfollowing, and reposting weren't named.</li>
+<li><strong>X replies.</strong> <code>channel_post</code> sends any reply, and X rejects one unless its author mentioned the person's account or quoted one of their posts. Whether a reply to one's own post counts isn't stated.</li>
+<li><strong>A refused X post keeps its reservation.</strong> <code>post()</code> in <code>channel-x.ts</code> never gives it back, though <code>read()</code> does when X refuses.</li>
+<li><strong>No length check on X.</strong> X counts 280 weighted characters: emoji and CJK count 2, and every link counts 23. X Premium allows 25,000.</li>
+<li><strong>Mastodon's length is counted wrong both ways.</strong> The app compares JavaScript's <code>text.length</code> with the server's limit. Mastodon counts graphemes, counts each <code>http://</code> or <code>https://</code> link as 23, counts <code>@name@server</code> as <code>@name</code>, and adds the content warning. The <code>@author</code> the app puts at the front of a reply isn't counted at all. Source: <a href="https://github.com/mastodon/mastodon/blob/main/app/validators/status_length_validator.rb">the status length validator</a>.</li>
+<li><strong>Bluesky posts have no facets.</strong> A link in a post can't be clicked and a mention notifies nobody, because Bluesky needs both marked in the record. The card says so: "Links and mentions stay plain text."</li>
+<li><strong>Bluesky has bookmarks now.</strong> <code>app.bsky.bookmark.createBookmark</code> and its siblings exist, and are private.</li>
+</ul>
+
+<h3 id="guides-to-correct">Guides to correct, with step 1</h3>
+<p>These go in the same PR as step 1's code, not this one.</p>
+<ul>
+<li><a href="channels.html#what-it-can-do">Your accounts</a> says X can like, follow, and reply. Its Bluesky bookmark row should say Bluesky has them, not built yet. It doesn't mention that an automation can propose a post.</li>
+<li><a href="prompt-injection.html#automations">Prompt injection</a> says an automation's cards wait up to a week. A card that posts, spends, or removes lasts an hour.</li>
+<li><a href="todo.html#starter-library">To-do</a> says an X follow costs about $0.015, under "Ask the agent to fill an empty library". Self-serve can't follow at all. Its line on "Reposts, replies, and quoted posts on X" should say whether it means sending them or collecting them.</li>
+<li><a href="roadmap.html">Roadmap</a> never mentions posting through the person's accounts.</li>
+<li><a href="social-gaps.html#clients-and-sync">Social gaps</a> lists, under Clients and sync, things AGENTS.md says are built: the change sequence, device tokens on every request from elsewhere, and a new ID for a restored library.</li>
+<li><a href="bluesky.html">Bluesky connection</a> and <a href="connectors.html">Connectors</a> link to <code>docs.bsky.app</code>, which now redirects to <code>bsky.network/docs</code>. Bluesky <a href="https://atproto.com/blog/introducing-bluesky-protocol-services">moved its docs</a> on August 13, 2026.</li>
+</ul>
+
+<h2 id="what-someone-posting-expects">What someone posting would expect</h2>
+<div class="scroll"><table>
+<thead><tr><th>Feature</th><th>X</th><th>Bluesky</th><th>Mastodon</th><th>fn internet today</th></tr></thead>
+<tbody><tr><td>A box to write in, outside the agent</td><td colspan="3">Every client has one</td><td>No</td></tr>
+<tr><td>Threads</td><td>A chain of replies. Unclear under the summoned rule</td><td>A chain of replies, each naming the root and its parent</td><td>A chain of replies</td><td>No</td></tr>
+<tr><td>Images and alt text</td><td>Up to 4, 5 MB each. Alt text up to 1,000</td><td>Up to 4, 2 MB each. No limit on alt text in the lexicon</td><td>Up to 4, 16 MiB each. Alt text up to 1,500</td><td>No</td></tr>
+<tr><td>Video</td><td>One, up to 20 minutes</td><td>One MP4, up to 300 MB, 25 a day</td><td>One, about 99 MiB</td><td>No</td></tr>
+<tr><td>Link cards</td><td>X makes them</td><td>The app has to read the page and upload its picture</td><td>The server makes them</td><td>X and Mastodon, by themselves</td></tr>
+<tr><td>Mentions and links</td><td>X finds them</td><td>Marked as facets, by byte position</td><td>The server finds them</td><td>Not on Bluesky</td></tr>
+<tr><td>Content warnings</td><td>None. Labels for AI-made media and paid partnerships</td><td>Self-labels: <code>porn</code>, <code>sexual</code>, <code>nudity</code>, <code>graphic-media</code></td><td><code>spoiler_text</code> and <code>sensitive</code></td><td>No</td></tr>
+<tr><td>Who can see it, or reply</td><td><code>reply_settings</code></td><td>Thread gates and post gates</td><td>Public, unlisted, followers, or direct, and who may quote</td><td>Always public</td></tr>
+<tr><td>Quote posts</td><td>Enterprise only</td><td>Yes</td><td>Mastodon 4.5 or later</td><td>Bluesky and Mastodon</td></tr>
+<tr><td>Editing</td><td>X Premium, their own post, within an hour</td><td>None</td><td>Text, warning, media, poll, and language</td><td>No</td></tr>
+<tr><td>Drafts</td><td>None in the API</td><td>Private drafts since February 2026</td><td>None</td><td>No</td></tr>
+<tr><td>Scheduled posts</td><td>None for ordinary posts</td><td>None</td><td>The server sends it, at least 5 minutes ahead. 25 a day, 300 in all</td><td>No</td></tr>
+<tr><td>One post on several networks</td><td colspan="3">Each network separately</td><td>No</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="limits">Limits</h3>
+<div class="scroll"><table>
+<thead><tr><th>Limit</th><th>X</th><th>Bluesky</th><th>Mastodon</th></tr></thead>
+<tbody><tr><td>Length</td><td>280 weighted, 25,000 with Premium</td><td>300 graphemes and 3,000 bytes</td><td>500 by default, as the server says</td></tr>
+<tr><td>Posting rate</td><td>100 per 15 minutes per person on the rate limit page, but 200 per 15 minutes and 300 per 3 hours on the posting page. 10,000 a day for the app</td><td>5,000 points an hour and 35,000 a day. A post costs 3, so about 1,666 an hour</td><td>300 requests per 5 minutes. 30 uploads and 30 deletions per 30 minutes</td></tr>
+<tr><td>Signing in</td><td>OAuth, refreshed</td><td>30 sign-ins per 5 minutes and 300 a day, which the app's sign-in for every write has to stay under</td><td>A token, checked before every write</td></tr>
+<tr><td>Cost</td><td>See <a href="#x">X</a></td><td>Free</td><td>Free</td></tr>
+</tbody>
+</table></div>
+<p>The app's own limit of 100 attempts a day on each channel is below all of these.</p>
+
+<h2 id="providers">What each piece needs from the providers</h2>
+<div class="scroll"><table>
+<thead><tr><th>Piece</th><th>X</th><th>Bluesky</th><th>Mastodon</th></tr></thead>
+<tbody><tr><td>Images</td><td><code>POST /2/media/upload</code>, then <code>POST /2/media/metadata</code> for alt text. Needs <code>media.write</code>, so the person reconnects</td><td><code>com.atproto.repo.uploadBlob</code>, with the app password</td><td><code>POST /api/v2/media</code>, then <code>GET /api/v1/media/:id</code> until it's processed. <code>write:media</code>, which the token's <code>write</code> covers</td></tr>
+<tr><td>Mentions and links</td><td>Nothing</td><td>Facets in the record. A handle's DID from the public AppView, which the app already reads</td><td>Nothing</td></tr>
+<tr><td>Warnings, visibility, language</td><td>Nothing to send</td><td><code>labels</code> and <code>langs</code> in the record</td><td><code>spoiler_text</code>, <code>sensitive</code>, <code>visibility</code>, <code>language</code></td></tr>
+<tr><td>Threads</td><td>Wait</td><td>One <code>createRecord</code> per post, in order</td><td>One <code>POST /api/v1/statuses</code> per post, in order</td></tr>
+<tr><td>Editing</td><td><code>edit_options.previous_post_id</code>, Premium only</td><td>None</td><td><code>PUT /api/v1/statuses/:id</code></td></tr>
+<tr><td>Scheduling</td><td>Only the Ads API, which needs an ads account</td><td>None</td><td><code>scheduled_at</code>, and <code>/api/v1/scheduled_statuses</code> to list, move, or cancel</td></tr>
+<tr><td>Reply controls</td><td><code>reply_settings</code></td><td><code>app.bsky.feed.threadgate</code> and <code>postgate</code> records</td><td><code>quote_approval_policy</code></td></tr>
+</tbody>
+</table></div>
+<p>Every new address goes in the fixed list in <code>src/connectors/api-http.ts</code>. Pictures and video also need a body that isn't JSON, which the transport can't send yet. Sources: X's <a href="https://docs.x.com/x-api/posts/create-post">create post</a>, <a href="https://docs.x.com/x-api/media/upload-media">upload media</a>, <a href="https://docs.x.com/x-api/media/create-media-metadata">media metadata</a>, <a href="https://docs.x.com/fundamentals/counting-characters">counting characters</a>, and <a href="https://docs.x.com/x-api/fundamentals/rate-limits">rate limits</a>. Bluesky's <a href="https://github.com/bluesky-social/bsky/tree/main/lexicons">lexicons</a>, <a href="https://bsky.network/docs/about-bluesky-content/post-richtext">rich text</a>, and <a href="https://bsky.network/docs/rate-limits">rate limits</a>. Mastodon's <a href="https://docs.joinmastodon.org/methods/statuses/">statuses</a>, <a href="https://docs.joinmastodon.org/methods/media/">media</a>, <a href="https://docs.joinmastodon.org/methods/scheduled_statuses/">scheduled statuses</a>, and <a href="https://docs.joinmastodon.org/api/rate-limits/">rate limits</a>, last changed in 2022.</p>
+
+<h3 id="x">X</h3>
+<p>From X's <a href="https://docs.x.com/x-api/getting-started/pricing">pricing page</a> and the April 16, 2026 changelog entry, in force since April 20. The pricing page shows no date.</p>
+<div class="scroll"><table>
+<thead><tr><th>Request</th><th>Price</th></tr></thead>
+<tbody><tr><td>A post</td><td>$0.015</td></tr>
+<tr><td>A post with a link</td><td>$0.20</td></tr>
+<tr><td>A reply X accepts, because its author summoned you</td><td>$0.010</td></tr>
+<tr><td>Alt text for a picture</td><td>$0.005</td></tr>
+<tr><td>Uploading a picture, or editing</td><td>No price listed</td></tr>
+</tbody>
+</table></div>
+<p>There's no free tier. The app's prices in <code>X_PRICES</code> still match, and count a reply at $0.015, which overstates it, the safe way round. X's <a href="https://docs.x.com/developer-terms/policy">developer policy</a> asks an app to "Show exactly what will be published", which a card does. It forbids posting the same thing from several X accounts, and allows automated replies only after the other person engaged first.</p>
+
+<h3 id="bluesky-sign-in">Bluesky: app password or OAuth</h3>
+<p><strong>Recommendation: keep the app password for now, and make OAuth a plan of its own once the owner decides where its client file lives.</strong></p>
+<ul>
+<li>Bluesky calls app passwords legacy, and says Bluesky accounts sign in with OAuth (<a href="https://atproto.com/blog/oauth-atproto">September 25, 2024</a>, <a href="https://bsky.network/docs/oauth-client">OAuth client guide</a>). I found no end date for app passwords.</li>
+<li>OAuth needs DPoP, PAR, and PKCE. Its <code>client_id</code> is a public <code>https</code> address serving the client's details, with no port (<a href="https://atproto.com/specs/oauth">the spec</a>). fn internet has no website, so that file would be a public dependency, and whoever controls its address controls the app's identity.</li>
+<li>A redirect to this computer works only through the <code>http://localhost</code> development client. The spec encourages servers to allow it in production but doesn't require it, and Bluesky's <a href="https://atproto.com/guides/oauth-cli-tutorial">CLI tutorial</a> says it "won't work in production".</li>
+<li>An app on the person's computer is a public client, so its session lasts at most two weeks. The person would sign in again every two weeks.</li>
+<li>What it gains: <a href="https://atproto.com/specs/permission">permissions</a> as narrow as <code>app.bsky.authCreatePosts</code> with <code>blob:image/*</code>, where an app password allows nearly everything. It also works for accounts on any server, not only those Bluesky hosts. Likes, follows, lists, messages, and reads would need more than that set, and <code>transition:generic</code> is due to go.</li>
+</ul>
+
+<h3 id="other-networks">Threads and LinkedIn</h3>
+<p><strong>Threads:</strong> no. The <a href="threads-plan.html">Threads plan</a> covers why: Meta allows publishing only in business apps. Pictures also have to be at a public address for Threads to fetch, and its sign-in needs a client secret (<a href="https://developers.facebook.com/docs/threads/posts">Posts</a>, <a href="https://developers.facebook.com/docs/threads/overview">Overview</a>). <strong>LinkedIn:</strong> possible later. <code>w_member_social</code> is self-serve through <a href="https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api">the Posts API</a>, and pictures carry alt text. Signing in from a desktop app needs LinkedIn to turn on <a href="https://learn.microsoft.com/en-us/linkedin/shared/authentication/authorization-code-flow-native">PKCE for native apps</a> for each app.</p>
+
+<h2 id="fit-with-the-apps-rules">Fit with the app's rules</h2>
+<p>The rules are in AGENTS.md, under Agent control, and in <a href="channels.html#what-it-can-send">Your accounts</a>: the words are exactly the person's own, the target is one they named, anything public is a <code>send</code> card, nothing after reading strangers' words unless their latest message says it, fixed addresses, and no retries.</p>
+<ul>
+<li><strong>Mentions and links on Bluesky.</strong> The core finds them in the person's own text, the same way every time, so nothing new is chosen. The card says who will be notified.</li>
+<li><strong>Warnings, visibility, and language on Mastodon.</strong> Warning text counts as the person's words, the same as the post. Visibility is a choice shown on the card. Direct visibility stays with <code>channel_message</code>, because a direct post goes to whoever it mentions. A followers-only post can still be read by the people running the servers, and the card says so.</li>
+<li><strong>Quotes.</strong> Built. On Mastodon, a quote of a post on another server waits for its author to accept it, and the card should say that.</li>
+<li><strong>Editing on Mastodon.</strong> The person's own post only, as delete checks, named in their words. The new text is theirs. The card shows the old and new text, and that the edit history is public.</li>
+<li><strong>Drafts.</strong> Library data in SQLite, with change triggers and backups, like notes. A draft goes nowhere until it's sent, so the question is only who can send one. See <a href="#decisions-for-the-owner">the decisions</a>.</li>
+<li><strong>A composer.</strong> The best fit of all, because no model is involved: the person types the words and clicks. The core still builds what's shown before it goes, and sends through <code>ChannelAccess</code>, with its daily limit, account check, and no retry. It's for this computer, or a device that can approve, with an <code>Idempotency-Key</code>. Social gaps already says a button that writes to a provider needs a rule change.</li>
+</ul>
+
+<h3 id="hard-images">Hard: images</h3>
+<ul>
+<li>A picture comes only from a file the person picks in the window. Never from a path, an address, or a library item a model names, because that would let a misled model post a private file or someone else's picture.</li>
+<li>The core keeps it privately by its hash, and strips location and camera data, or refuses a file it can't clean.</li>
+<li>The card shows the picture itself, fetched by its ID the way post images are fetched by name. The card's digest includes the hash, so a changed file fails it.</li>
+<li>Alt text goes out publicly, so it has to be the person's own words, unless the owner decides the agent may write it. The to-do already asks whether the agent may write what it sends.</li>
+<li>An upload is a write to the provider too, never retried. A picture uploaded for a post that then fails is left with the provider, attached to nothing.</li>
+<li>Video waits. It's large, it has to be processed before posting, and a card can't show all of it.</li>
+</ul>
+
+<h3 id="hard-scheduling">Hard: scheduled posts</h3>
+<ul>
+<li><strong>On Mastodon, the server can do it.</strong> The person clicks now, on a card that says when, and the server posts it later. That fits the rules as they are. Cancelling is a write to the server, and so is a card.</li>
+<li><strong>On Bluesky and X, the app would have to keep the post and send it itself</strong>, with nobody clicking at that moment. That's a rule change for the owner. If it's made, approving binds the words, the account, and the time. At that time the core checks again that the channel is on, the account is the same, and today's limit and X's allowance have room. A Mac that was asleep past a short grace skips the post and says so, with no retry. A restored library turns them all off. Only this computer or a device that can approve schedules one, and they're listed with everything else on a schedule.</li>
+<li><strong>An automation that writes a post</strong> stays out. Nobody is there, and once it reads anything its words can't go out.</li>
+</ul>
+
+<h3 id="hard-cross-posting">Hard: one post on several networks</h3>
+<ul>
+<li>One card shows, for each network, the exact text, the account, the cost, and anything refused. Each network is sent in turn, never retried, and says how it went.</li>
+<li>The same <code>@name</code> is a different person on each network, and X and Mastodon each read it as one of their own users. A post that mentions anyone is refused unless each network names its own, by the rule <code>personNamings</code> already uses.</li>
+<li>Lengths differ, 280, 300, and 500, so a post that doesn't fit one is refused rather than cut.</li>
+<li>A link costs $0.20 on X. The daily limit, and what can't be offered twice, stay per channel.</li>
+</ul>
+
+<h2 id="build-plan">Build plan</h2>
+<ol>
+<li id="step-1"><strong>Built: match X's rules, and fix what's counted wrong.</strong>
+<ul>
+<li>Refuse likes and follows on X.</li>
+<li>Refuse an X reply to a post the app read that neither mentions the account nor quotes one of its posts. Otherwise the card says X may refuse it.</li>
+<li>Give back the reservation when X clearly refuses a post.</li>
+<li>Count Mastodon's length the way the server does, including the <code>@author</code> at the front of a reply.</li>
+<li>Add a test for an automation proposing a post, before and after reading.</li>
+<li>Correct <a href="#guides-to-correct">the guides</a>.</li>
+</ul>
+Small. Nothing reaches X.</li>
+<li id="step-2"><strong>Mentions, links, and hashtags on Bluesky</strong>, plus the post's language. Small to medium, free, and no rule change.</li>
+<li id="step-3"><strong>Content warnings, visibility, and language on Mastodon.</strong> New fields on the request already sent, and new lines on the card. Small and free.</li>
+<li id="step-4"><strong>A composer in the app.</strong> <strong>This needs the owner's rule decision</strong>, because it's a new way to write to a provider. Medium. It's where pictures, threads, and warnings fit most naturally, with no model involved. Free on Bluesky and Mastodon. On X, $0.015 a post, or $0.20 with a link.</li>
+<li id="step-5"><strong>Images with alt text</strong>, from a file the person picks, on Bluesky and Mastodon first. Medium to large: an upload path for each, cleaning the file, and the picture on the card. X later, because it needs <code>media.write</code> and alt text costs $0.005.</li>
+<li id="step-6"><strong>Threads on Bluesky and Mastodon.</strong> The person marks where each post ends, never the model. The card numbers every part. Parts are sent in order, stopping at the first failure, and the result says which went out. Medium. X waits until the summoned rule is clear for replies to one's own post.</li>
+<li id="step-7"><strong>Scheduled posts and editing on Mastodon</strong>, both done by the server. Small to medium each.</li>
+</ol>
+<p>Later, each needing a decision: scheduling on Bluesky and X in the app, one post on several networks once the composer exists, Bluesky's OAuth, drafts, Bluesky link cards, and Bluesky bookmarks. Not planned: Threads, quotes on X, which need Enterprise, and editing on X, which needs Premium. All testing uses stand-ins, with nothing live on X. Trying real sends on Bluesky and Mastodon with test accounts is already on the <a href="todo.html#ready-for-someone-else">to-do</a>.</p>
+
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li>Whether X counts a reply to the person's own post as summoned. Neither X page says, and threads on X depend on it.</li>
+<li>Which of X's two posting limits is right, 100 or 200 per 15 minutes.</li>
+<li>Bluesky's picture limit: the lexicon says 2 MB and was once 1 MB, and Bluesky's posts guide still says 1 MB. Its video length limit is only in the press.</li>
+<li>Mastodon's rate limits, documented in 2022, and its scheduling limits, which are in its source code rather than its documentation.</li>
+<li>X's automation rules on <code>help.x.com</code>, which refused an automated read.</li>
+<li>Anything against a real account.</li>
+</ul>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<ol>
+<li><strong>Allow a composer, a box outside the agent that posts?</strong> I recommend yes. The person writes and clicks, so it's safer than a card a model proposed. It's a rule change, because it's a new way to write to a provider.</li>
+<li><strong>May the agent hand the composer a draft?</strong> I'd allow it, the way pasting already counts as the person's words, with a draft written after reading marked as such.</li>
+<li><strong>May the app send a scheduled post on Bluesky or X with nobody clicking at that moment?</strong> I recommend waiting until Mastodon's server-side scheduling is in use. If yes, use the limits in <a href="#hard-scheduling">scheduled posts</a>.</li>
+<li><strong>Keep an automation's post card, or refuse it?</strong> I'd keep it, as a reminder that waits an hour for a click, and add the test and the line in the guides either way.</li>
+<li><strong>May the agent write alt text?</strong> It helps people who can't see the picture, but it's the model's words going out under the person's name.</li>
+<li><strong>Where would Bluesky's OAuth client file live?</strong> Only needed if OAuth goes ahead.</li>
+</ol>
+</main>
+</body>
+</html>

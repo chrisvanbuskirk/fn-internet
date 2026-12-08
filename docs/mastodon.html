@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mastodon connection · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body>
+<main>
+<h1>Mastodon connection</h1>
+<p>Mastodon works like the other social connections: each person you follow is a source, with a schedule and a limit on how long to keep what's collected. It costs nothing, but it uses your access token, because some servers don't allow reading without one and your follow list can be hidden.</p>
+
+<h2 id="setup">Setup</h2>
+<ol>
+<li>Connect your account on Mastodon's page in Connections. <a href="channels.html">Your accounts</a> says how to make the token, which needs read access.</li>
+<li>Click <strong>Start collecting</strong>. This reads who you follow, adds them, and collects their recent posts. Connecting alone collects nothing, because connecting is also how the agent gets to use the account.</li>
+</ol>
+<p>After that, people are checked once a day and posts follow the schedule. Mastodon has its own section in the sidebar, and its posts appear in Today and Everything.</p>
+<pre><code class="language-sh">node dist/adapters/cli.js credentials set --id mastodon.accessToken --stdin
+node dist/adapters/cli.js agent sending --mastodon-server mastodon.social
+node dist/adapters/cli.js mastodon refresh
+node dist/adapters/cli.js mastodon status
+node dist/adapters/cli.js mastodon reconcile --force
+node dist/adapters/cli.js schedule set --section mastodon --hours 7,19
+node dist/adapters/cli.js retention set --section mastodon --keep 90
+</code></pre>
+
+<h2 id="what-is-collected">What is collected</h2>
+<p>Up to 3 pages of 40 recent posts per person (stopping once 20 kept posts are found), with their text and links, pictures, link cards, quoted posts, and counts. See <a href="connectors.html#what-a-social-post-keeps">what a social post keeps</a>. A boost is kept unless it's of someone you already follow, whose post is collected anyway. A reply is kept if it answers someone you follow or continues the person's own thread, the way a home timeline works. Only <code>public</code> and <code>unlisted</code> posts are stored. Followers-only posts and direct messages stay on the server, even though your token could read them, because what's collected here can reach a model.</p>
+<p>The agent can read what's collected unless you turn that off in Settings. <strong>Use my Mastodon account</strong> is separate, and lets it read and act on your account directly. It stays off until you turn it on. With Mastodon turned off in Settings, the agent can't read your account either, messages included, but a card can still post if that switch is on.</p>
+
+<h2 id="threads">People on Threads</h2>
+<p>Threads isn't collected directly, because Meta's API is only for business apps. A Threads profile that has turned on fediverse sharing is a Mastodon account on another server, though, and you can follow it like anyone else. It costs nothing, and the app never talks to Threads: everything comes through your own server, with your token. The <a href="threads-plan.html">Threads plan</a> says why.</p>
+<ol>
+<li><strong>Find the handle.</strong> The profile <code>threads.com/@name</code> is <code>@name@threads.net</code>. It stays <code>threads.net</code> even though Threads' website moved to <code>threads.com</code>, because only <code>threads.net</code> answers your server's lookup. A Threads username can have dots in it, as in <code>@first.last@threads.net</code>.</li>
+<li><strong>Follow it from Mastodon.</strong> Search for the handle in any Mastodon app and follow it. Or, with <strong>Use my Mastodon account</strong> on, ask the agent to follow it, writing the whole handle or the profile's address, such as <code>https://www.threads.com/@first.last</code>. The card shows that handle or address, as you wrote it, and nothing is sent until you click it.</li>
+<li><strong>Wait for the next follow check</strong>, which runs once a day, or click <strong>Check follows</strong> on Mastodon's page in Connections. The person is added with your other follows, and shows in People as <code>@name@threads.net · Mastodon</code>.</li>
+</ol>
+<p>Pasting a Threads address or handle into Connections says the same, and reads nothing from Threads.</p>
+
+<h3 id="threads-what-arrives">What arrives</h3>
+<p>New public posts, with their pictures, video, and link cards, through your server's own copies. Replies follow the same rule as anyone else's, reposts arrive as boosts, and a long text attachment arrives as part of the post's text. <strong>Load conversation</strong> works too. Schedules, limits, favorites, Today, Everything, Home, and the agent's reading work as they do for anyone else.</p>
+
+<h3 id="threads-what-doesnt">What doesn't</h3>
+<table>
+<thead><tr><th>What</th><th>Why</th></tr></thead>
+<tbody><tr><td>Profiles that haven't turned sharing on</td><td>Sharing is opt-in, and Meta still calls it a beta. Only public profiles of people 18 or older can turn it on, and it isn't offered in Meta's European Region, which covers the EU, Iceland, Norway, and Switzerland, but not the UK</td></tr>
+<tr><td>Who you follow on Threads</td><td>Threads keeps following lists private, so follow each person from Mastodon</td></tr>
+<tr><td>Posts from before you followed</td><td>Your server only has what it received after someone there followed. A first collection keeps the newest 20 anyway</td></tr>
+<tr><td>Polls, posts that limit who can reply or quote, and posts with copyrighted audio</td><td>Threads doesn't share them</td></tr>
+<tr><td>Replies from people who don't share</td><td>Threads doesn't share them. The notes under a conversation already say replies can be missing</td></tr>
+<tr><td>Quote posts, as quotes</td><td>They arrive as a line starting <code>RE:</code> with a link card, because Threads and Mastodon use different standards for quotes</td></tr>
+<tr><td>More than four pictures</td><td>Mastodon keeps at most four for a post from another server</td></tr>
+<tr><td>Threads' like counts</td><td>The counts are what your server knows, mostly likes from the fediverse</td></tr>
+<tr><td>Edits</td><td>Meta says edits may not reach other servers. A post waits 15 minutes before it's shared, so edits in that time are included</td></tr>
+</tbody>
+</table>
+
+<h3 id="threads-blocked">Checking your server</h3>
+<p>Many servers do, and that's their choice, which the app can't change. To find out:</p>
+<ul>
+<li><strong>Look at your server's About page.</strong> It lists the servers it moderates, and whether each is limited or suspended.</li>
+<li><strong>Or read its block list</strong> at <code>https://your.server/api/v1/instance/domain_blocks</code>. It's public unless the admin has hidden it.</li>
+<li><strong>Or search.</strong> If searching your server for someone you know shares from Threads finds nothing, that suggests a block.</li>
+</ul>
+<p>A suspended server can't be followed at all. A limited one can, according to <a href="https://docs.joinmastodon.org/admin/moderation/">Mastodon's moderation guide</a>, which says its accounts can still be found and followed, though how that looks on your server hasn't been checked here. When the plan was written, in November 2026, <code>mastodon.social</code> and <code>mastodon.online</code> didn't block <code>threads.net</code>. The plan's <a href="threads-plan.html#checking-your-server">server check</a> lists the others it read.</p>
+<p>If Meta turns sharing off, people you followed there stop getting new posts and keep what they have, as with any server that goes quiet.</p>
+
+<h2 id="conversations">Conversations</h2>
+<p>Open a Mastodon post and choose <strong>Load conversation</strong> to see the posts before it and its replies. It works the way <a href="bluesky.html#conversations">Bluesky's conversations</a> do: one bounded read on a click, kept in memory for 15 minutes, never written to the library, and nothing read until then. These parts are Mastodon's own:</p>
+<ul>
+<li><strong>Your server, your token.</strong> It reads <code>/api/v1/statuses/{id}/context</code> on the server the account is connected to, with the token that was checked against it, and only for a post that came through that server.</li>
+<li><strong>The post's number on your server.</strong> That route needs it, and a post's ID is its address, so collection keeps the number too. Looking a post up by its address would make your server fetch it, so the app never does. Posts collected by an earlier version have no number, and say so. A refresh adds it to any post it still sees.</li>
+<li><strong>Public and unlisted only.</strong> A followers-only post or a direct message is left out, with every reply under it, before anything else sees it. One above the post shows as <em>Unavailable</em>, without its words. The notes say when any were left out.</li>
+<li><strong>Watching.</strong> A conversation can be watched for two hours, the same way as <a href="bluesky.html#conversations">on Bluesky</a>, with the same server and token.</li>
+<li><strong>What your server knows.</strong> It only has posts it has received, so replies from other servers can be missing, and the notes say so.</li>
+</ul>
+
+<h2 id="mentions">Mentions</h2>
+<p><strong>Mentions</strong>, under Social in the sidebar, shows who mentioned or replied to your account. It reads them only when you click <strong>Refresh</strong> on the computer running fn internet, or run <code>inbox refresh</code> there.</p>
+<ul>
+<li><strong>On this computer only.</strong> The routes need this server run's token, so no other device can read your mentions, paired or not. No agent tool or MCP client can read them either, and nothing reads them on a schedule.</li>
+<li><strong>Public and unlisted only.</strong> On Mastodon a direct message is a mention, so it's dropped as soon as it arrives, with every followers-only post. Nothing is kept of either.</li>
+<li><strong>Kept apart from your library.</strong> Mentions are kept in their own tables, never as items. They're never in Everything, Today, Home, search, research, or status, and never reach a model. A backup holds them, because it holds the whole library.</li>
+<li><strong>Bounded.</strong> A refresh reads at most three pages of 40, going on from the last mention read. The first refresh takes the newest page only, so older mentions aren't read. If more are waiting, it says so, and the next refresh goes on from there.</li>
+<li><strong>Read and Done are this app's own.</strong> Neither one dismisses anything on Mastodon. A change sent with an older <code>revision</code> is refused, so two windows can't undo each other.</li>
+<li><strong>One account's.</strong> Mentions belong to the account they were read from. Connecting another account shows only its own, and a refresh that outlives its account keeps nothing.</li>
+</ul>
+<p>To reply, open the post on Mastodon, or ask the agent to draft a reply and send it in your own words, as <a href="channels.html">Your accounts</a> describes. Bluesky and X have no mentions here. See <a href="social-gaps.html#decided-for-now">Social gaps</a>.</p>
+<pre><code class="language-sh">node dist/adapters/cli.js inbox refresh
+node dist/adapters/cli.js inbox list --show unread
+node dist/adapters/cli.js inbox update NOTIFICATION_ID --done true
+</code></pre>
+
+<h2 id="the-token">The token</h2>
+<ul>
+<li>It goes only to the server it was checked against. A source can't choose a server, and a server can't redirect a request or point the next page somewhere else, because only a page's number is taken from its next link.</li>
+<li>Saving a new token disconnects the account until the new one has been checked, so it only goes to a server you name. A connected account's token can't be pointed at another server without saving that server's token first.</li>
+<li>Connecting a different account pauses the old account's people and keeps their posts. They come back at that account's next check if it returns. Someone both accounts follow moves to the new one.</li>
+</ul>
+<p>See <a href="operations.html#how-secrets-are-stored">how secrets are stored</a>.</p>
+
+<h2 id="limits">Limits</h2>
+<p>Each person is one request, and Mastodon's usual limit is 300 requests in five minutes. If a server asks to slow down, the app stops asking it for that pass. The source that was refused shows why, and everyone left is still due and goes first next time. Someone following more than about 300 people may take more than one pass to collect everyone.</p>
+<p>A check reads up to 100 pages and 5,000 people within 120 seconds. It has to finish before anything changes: a failed, repeated, or malformed page, a full page with nothing after it, a list well short of the number the account says it follows, or a token that belongs to someone else changes nothing. Someone you stopped following is paused with their posts kept, and comes back if you follow them again. It reads your follows and never changes them.</p>
+<p>Your server only has posts it has already received, so a remote person's older posts may be missing.</p>
+
+<h2 id="app-and-agent-endpoints">App and agent endpoints</h2>
+<table>
+<thead><tr><th>Route</th><th>Behavior</th></tr></thead>
+<tbody><tr><td><code>GET /mastodon/connection</code></td><td>The connected account, follow and included counts, last and next check, and any error. Never the token</td></tr>
+<tr><td><code>POST /mastodon/reconcile</code> with <code>{}</code></td><td>Force one complete check. Returns <code>ok</code>, <code>skipped</code>, or <code>error</code></td></tr>
+<tr><td><code>POST /mastodon/refresh</code> with <code>{}</code></td><td>Check follows when due, then collect enabled Mastodon people only</td></tr>
+<tr><td><code>POST /sync</code> with <code>{ "section": "mastodon" }</code></td><td>Collect Mastodon now, without checking follows</td></tr>
+<tr><td><code>GET /items?connectorId=mastodon</code></td><td>Stored posts</td></tr>
+<tr><td><code>GET /items/{id}/thread</code></td><td>The conversation as far as it's been read. Never fetches</td></tr>
+<tr><td><code>POST /items/{id}/thread</code> with <code>{}</code></td><td>Read the conversation through your server, within the limits</td></tr>
+</tbody>
+</table>
+<p>Connecting stays on this computer, through <code>POST /agent/sending/mastodon</code>. The on-board agent can read the status, and reconciling or refreshing is a card a person clicks; external MCP clients read stored Mastodon posts through <code>fn_internet_items_list</code> and <code>fn_internet_library_research</code>.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,1422 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subscription sign-in plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Reading sites you're signed in to: build plan</h1>
+<p><strong>Status: a plan, written November 4, 2026, with its references rechecked against <code>develop</code> at <code>ae1c6f5</code> on November 5. Nothing here is built.</strong> The <a href="subscription-reading-plan.html">subscription reading plan</a> of November 25 records the owner's decisions since, changes this plan's engine and order, and lists where. The owner asked for it and wants the secrets work finished first. No site was signed in to and no browser was run. <code>agent-browser</code> was read at v0.41.2 and not run. No real credential, Chrome profile, 1Password account, library, or model was touched. This isn't legal advice.</p>
+<p>The aim: the agent can read and search paid sites for the person, and the person can read those sites as plain articles in the app, without anyone handing the agent a browser or a password.</p>
+
+<h2 id="recommendation">Recommendation</h2>
+<p><strong>Build it, with a small Chrome extension as the only thing that touches a signed-in site.</strong></p>
+<ol>
+<li><strong>The rule:</strong> the agent asks for a page, and fixed code fetches it. The agent never clicks, types, or sees a cookie. A model steering a signed-in browser stays refused.</li>
+<li><strong>Use native messaging, not the local server's network port.</strong> Chrome starts a small program the app registers, and only our extension can reach it. So there's no new web origin, no pairing, and no token sitting in the browser's storage.</li>
+<li><strong>Addresses have to be proven, not filtered.</strong> A model can only pick from an exact list. Each address must then load signed out and show it's an article before any cookie is sent. Blocking account and cancel paths by pattern stays only as a last check.</li>
+<li><strong>Prove it with no model first.</strong> Times sections as plain articles come first, by a person's click. Then the owner tries it on their real account. Agent tools only follow if that works.</li>
+<li><strong>Keep <code>agent-browser</code> out of the app.</strong> Its domain limit is refused whenever a sign-in is loaded, and its daemon has no authentication.</li>
+<li><strong>Private feeds and email stay in the plan.</strong> They need no browser and are the better route wherever they exist.</li>
+</ol>
+<h3 id="where-this-differs-from-the-design-the-owner-saw">Where this differs from the design the owner saw</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>The design</th>
+<th>This plan</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The extension reaches the server through a new exact origin and pairing</td>
+<td>Native messaging</td>
+<td>Fewer things to get wrong. See <a href="#how-it-reaches-the-app">how it reaches the app</a></td>
+</tr>
+<tr>
+<td>Block account and cancel paths by pattern</td>
+<td>Exact list, then proof signed out</td>
+<td>Patterns can't catch everything</td>
+</tr>
+<tr>
+<td><code>site_read</code> can open any library item</td>
+<td>Only items from that site's own sources</td>
+<td>Any feed can publish a link to <code>nytimes.com/logout</code></td>
+</tr>
+<tr>
+<td>A 1Password row in Connections</td>
+<td><strong>Dropped</strong></td>
+<td><code>op</code> says nothing about the Chrome extension that does the filling, so the row would mislead</td>
+</tr>
+<tr>
+<td><code>op</code> as a fallback for signing in again</td>
+<td><strong>Dropped</strong></td>
+<td>It hands the app the password, and typing it would need a driver</td>
+</tr>
+<tr>
+<td><code>site_search</code> left open on this</td>
+<td>Signed out by default</td>
+<td>It doesn't need the account, and stays out of their history</td>
+</tr>
+<tr>
+<td>Topic watches into Today</td>
+<td>Later</td>
+<td>Unattended signed-in reading comes after the real-account test</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="what-it-cant-do">What it can't do</h3>
+<ul>
+<li><strong>Read while Chrome is closed.</strong> The agent says so and stops.</li>
+<li><strong>Work outside Chromium browsers.</strong> Firefox and Safari would be separate work.</li>
+<li><strong>Read sites entirely behind a login.</strong> Their articles can't prove themselves signed out, so <code>site_read</code> refuses them. The person can still save a page with one click.</li>
+<li><strong>Read pages that only appear after scripts run,</strong> until a person turns on a background tab for that site.</li>
+<li><strong>Get past a challenge.</strong> It stops and says so.</li>
+<li><strong>Let the agent search freely.</strong> Search words have to be the person's, which limits research. See <a href="#5-search-without-a-recipe-for-each-site">section 5</a>.</li>
+</ul>
+
+<h2 id="1-fetching">1. Fetching</h2>
+<h3 id="which-browser-route">Which browser route</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th></th>
+<th>Extension in their Chrome</th>
+<th>A separate profile with our own driver</th>
+<th><code>agent-browser</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Password</td>
+<td>Their 1Password extension or typing. The app never sees it</td>
+<td>The same, if the pipe stays closed during sign-in</td>
+<td>Its vault or a credential plugin holds it</td>
+</tr>
+<tr>
+<td>Session held by the app</td>
+<td><strong>No</strong></td>
+<td>Yes, a folder the app can read</td>
+<td>Yes, state files or a copied profile</td>
+</tr>
+<tr>
+<td>Signed in already</td>
+<td><strong>Yes</strong></td>
+<td>No, each site again</td>
+<td>Only by copying the real profile</td>
+</tr>
+<tr>
+<td>Chrome debugging protocol</td>
+<td><strong>None</strong></td>
+<td>Yes, over a pipe</td>
+<td>Yes, over a port</td>
+</tr>
+<tr>
+<td>Runs with Chrome closed</td>
+<td><strong>No</strong></td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Hits the person's main browsing if it goes wrong</td>
+<td><strong>Yes, on sites they allowed</strong></td>
+<td>Only that folder</td>
+<td>The copy</td>
+</tr>
+<tr>
+<td>To ship</td>
+<td>Extension, small host program</td>
+<td>Client code, profile care</td>
+<td>Not shipped</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>I agree with the extension.</strong> Holding no session is what matters most, and it's the only route that fits the rule about signed-in sessions with a small change. Its cost is that it sits in the person's real browser, so a bad update could read every site they allowed. That's why it stays small, with no remote code and no site allowed by default.</p>
+<p>The separate profile is the fallback only if real sites refuse the extension, and only by the owner's decision.</p>
+<h3 id="the-extension">The extension</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Choice</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Permissions</td>
+<td><code>nativeMessaging</code>, <code>alarms</code>, <code>activeTab</code>, <code>scripting</code>, and <code>optional_host_permissions</code> for HTTPS sites, granted per site. <strong>Never <code>cookies</code></strong> and never a site allowed at install</td>
+</tr>
+<tr>
+<td>Site permission</td>
+<td>The app asks, the extension opens its own page with an <strong>Allow nytimes.com</strong> button, and Chrome's prompt follows. <a href="https://developer.chrome.com/docs/extensions/reference/api/permissions">Chrome requires a user gesture</a>, so the app can't grant one itself</td>
+</tr>
+<tr>
+<td>Hostile pages</td>
+<td>No content scripts, no <code>web_accessible_resources</code>, and an empty <code>externally_connectable</code>. <a href="https://developer.chrome.com/docs/extensions/reference/manifest/externally-connectable">With no such key, pages can't connect but other extensions can</a>, so the key is declared to shut them out too. No <code>onMessageExternal</code> listener</td>
+</tr>
+<tr>
+<td>A read</td>
+<td><code>fetch</code> from the service worker: GET only, <code>redirect: 'manual'</code>, no referrer. Credentials are <code>omit</code> for the proof and <code>include</code> for the read. No page script runs</td>
+</tr>
+<tr>
+<td>What comes back</td>
+<td>Raw HTML up to 2 MiB, <code>text/html</code> only. The core runs <code>pageContents</code>, so there's one parser and one set of limits</td>
+</tr>
+<tr>
+<td>Its own checks</td>
+<td>HTTPS, an allowed host per <code>chrome.permissions.contains</code>, no credentials in the address. So even a compromised app can't make it post or read another site</td>
+</tr>
+<tr>
+<td>Timeouts</td>
+<td>20 seconds, because <a href="https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle">a fetch taking over 30 seconds ends the service worker</a></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Background tab, only if a person turns it on for a site.</strong> It opens the address in a minimized window, reads the page, and closes it. Page scripts then run, ads included, and the page lands in Chrome's history. It's the same rules otherwise. Build it only if the real-account test needs it.</p>
+<p><strong>Save this page.</strong> Clicking the extension's button sends the open tab to the library. <code>activeTab</code> covers it, <a href="https://developer.chrome.com/docs/extensions/develop/concepts/activeTab">with no install warning</a>. The click is the request, so no proof is needed. This covers sites behind a login, one page at a time.</p>
+<h3 id="how-it-reaches-the-app">How it reaches the app</h3>
+<figure class="flow" style="--n:5">
+<div class="flow-body"><div class="flow-inner">
+<div class="flow-head"><span>Gate or a click</span><span>Core, in the server</span><span>Host program</span><span>Extension</span><span>The site</span></div>
+<ol>
+<li style="--a:1;--b:2">Read this address</li>
+<li class="group"><p>Twice: the proof, with no cookies, then the read, with them, if the proof passed</p><ol>
+<li style="--a:2;--b:3">A job, over the private socket</li>
+<li style="--a:3;--b:4">The job, over stdin and stdout. Chrome started this program</li>
+<li style="--a:4;--b:5">GET, with no redirects</li>
+<li class="reply" style="--a:5;--b:4">The page</li>
+<li class="reply" style="--a:4;--b:2">Raw HTML, up to 2 MiB, back the same way</li>
+</ol></li>
+<li class="reply" style="--a:2;--b:1">Plain text, from <code>pageContents</code></li>
+</ol>
+</div></div>
+<figcaption>One read, top to bottom. Solid arrows are requests, and dashed arrows are replies.</figcaption>
+</figure>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th></th>
+<th>Native messaging (recommended)</th>
+<th>Local server, with an origin and pairing</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Who can start it</td>
+<td><a href="https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging">Chrome, for exact extension IDs in <code>allowed_origins</code></a>. It also passes the caller's origin</td>
+<td>Anything that can reach the port</td>
+</tr>
+<tr>
+<td>Secret in the browser</td>
+<td><strong>None</strong></td>
+<td>A token in <code>chrome.storage</code>, which isn't documented as encrypted</td>
+</tr>
+<tr>
+<td>A program taking the port while the app is closed</td>
+<td>Can't happen. There's no port</td>
+<td>Gets the extension's first message, so both sides must prove themselves</td>
+</tr>
+<tr>
+<td>Other accounts on the computer</td>
+<td>Shut out, because it's a per-user manifest</td>
+<td>Can reach <code>127.0.0.1</code>, stopped only by the token</td>
+</tr>
+<tr>
+<td>Changes to the server</td>
+<td>A new private socket</td>
+<td>A new exact origin in the rule that only the app's window is cross-origin</td>
+</tr>
+<tr>
+<td><a href="https://developer.chrome.com/blog/local-network-access">Local Network Access</a></td>
+<td>Not involved</td>
+<td>Unclear: the blog doesn't mention extensions</td>
+</tr>
+<tr>
+<td>Costs</td>
+<td>A manifest per browser, a registry key on Windows, a small program to ship and sign</td>
+<td>Nothing to install beside the extension</td>
+</tr>
+<tr>
+<td>Keeps the service worker alive</td>
+<td><a href="https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle">An open <code>connectNative</code> port does</a></td>
+<td>A WebSocket does, <a href="https://developer.chrome.com/docs/extensions/how-to/web-platform/websockets">with a message every 20 seconds</a></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The parts:</strong></p>
+<ul>
+<li><strong>Host program:</strong> about 300 lines of Rust, shipped as an <code>externalBin</code> like the server. It copies framed messages between Chrome and the socket and knows nothing else. It reads a token from a private file, because Windows named pipes need more than folder permissions.</li>
+<li><strong>Socket:</strong> in a private folder in the library, or a named pipe on Windows, opened only by the HTTP server process. It can hand out read jobs and take results, and nothing else. CLI and MCP agent processes don't have it, so the tools tell them to use the app.</li>
+<li><strong>Connect Chrome:</strong> a person's click writes the manifest. On macOS it goes in <a href="https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging"><code>~/Library/Application Support/Google/Chrome/NativeMessagingHosts/</code></a>, and Edge and others have their own folders. Linux Snap and Flatpak Chrome may not reach it, which I haven't verified.</li>
+<li><strong>Size limits:</strong> <a href="https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging">1 MB per message to Chrome, and 64 MiB from it</a>. Jobs are small and pages come the other way, so this fits.</li>
+</ul>
+<p><strong>When Chrome is closed:</strong> the socket has no client, so a read returns "Chrome isn't open" at once and the row says so. When Chrome starts, <code>runtime.onStartup</code> reconnects, and an alarm retries after that. <a href="https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle">The docs don't say</a> what happens when Chrome runs with no windows. The app can't start Chrome for a model. A button to open it can come later.</p>
+<h3 id="web-store-or-unpacked">Web Store or unpacked</h3>
+<p><strong>Unpacked for the owner now, and the Web Store only before other people use it.</strong></p>
+<ul>
+<li><a href="https://developer.chrome.com/docs/extensions/how-to/distribute/install-extensions">Windows and Mac installs must come from the Web Store</a>, apart from an unpacked extension in Developer mode. A <a href="https://developer.chrome.com/docs/extensions/mv3/manifest/key/"><code>key</code> in the manifest</a> keeps the ID stable.</li>
+<li><a href="https://developer.chrome.com/docs/webstore/review-process/">Review takes days to weeks, and longer for broad host permissions</a>. Optional broad permissions may count as that, which I couldn't confirm.</li>
+<li><a href="https://developer.chrome.com/docs/webstore/program-policies/policies">The Web Store's policies</a> bar facilitating unauthorized access, such as getting around paywalls or logins. This reads what the person already pays for, but a reviewer could see it differently. They also require a single narrow purpose and bar hidden remote code. Ask the lawyer before submitting.</li>
+</ul>
+<h3 id="what-stops-what">What stops what</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Who</th>
+<th>What stops them</th>
+<th>What doesn't</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A hostile page</td>
+<td>No content scripts, nothing exposed, and in fetch mode its scripts never run</td>
+<td>In tab mode it can change the text, which is strangers' words anyway</td>
+</tr>
+<tr>
+<td>Another extension</td>
+<td>The empty <code>externally_connectable</code>, no external listener</td>
+<td>One with its own access to the site can read that site itself</td>
+</tr>
+<tr>
+<td>A misled model</td>
+<td><a href="#4-tools">Sections 4</a> and <a href="#6-which-addresses-it-can-open">6</a>: an exact list, proof signed out, no clicks</td>
+<td>It can still read what's on the list</td>
+</tr>
+<tr>
+<td>Another account on this computer</td>
+<td>Per-user manifest, private socket and token</td>
+<td></td>
+</tr>
+<tr>
+<td>A program running as the person</td>
+<td><strong>Nothing.</strong> It can edit the manifest, or read Chrome's profile. <a href="secret-storage-plan.html">The secrets plan</a> reaches the same conclusion</td>
+<td></td>
+</tr>
+<tr>
+<td>A bad extension update</td>
+<td>Small code, no remote code, per-site permissions</td>
+<td>It could read the sites they allowed. Unpacked has no updates, and the Web Store account becomes something to protect</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="does-it-look-less-like-automation">Does it look less like automation?</h3>
+<p><strong>Partly supported, and otherwise unverified. I found no measurements.</strong></p>
+<ul>
+<li><strong>For:</strong> with no debugging protocol, <a href="https://developer.mozilla.org/en-US/docs/Web/API/Navigator/webdriver"><code>navigator.webdriver</code></a> stays false, and the <a href="https://datadome.co/threat-research/how-new-headless-chrome-the-cdp-signal-are-impacting-bot-detection/">debugging-protocol side effects DataDome describes</a>, which I have only from a search summary, have nothing to show. It's also their real browser, address, and history. This is my inference from those documents.</li>
+<li><strong>Against:</strong> a <code>fetch</code> isn't a navigation. <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Mode">A page load sends <code>Sec-Fetch-Mode: navigate</code></a>, and MDN shows a page's fetch sending <code>cors</code> with destination <code>empty</code>, so a site can probably tell them apart. Chrome's docs don't say what headers an extension's fetch sends. A fetch also can't pass a JavaScript challenge.</li>
+<li><strong>Vendors:</strong> HUMAN's and DataDome's pages refused the fetch, so I don't know what they do about extensions. <a href="https://cdn.ca9.uscourts.gov/datastore/opinions/2026/08/04/26-1444.pdf">The Amazon v. Perplexity opinion</a> quotes evidence that Amazon built tools to block Comet, so an agent in a real browser isn't invisible. Comet is its own browser, not an extension.</li>
+</ul>
+<p>This isn't a way of hiding. If a site says no, the extension stops.</p>
+<p>Cookies have a catch too: <a href="https://developer.chrome.com/docs/extensions/develop/concepts/storage-and-cookies">Chrome treats these requests as same-site, unless third-party cookies are blocked</a>. Someone with that setting on may get signed-out pages, so the row needs to say what happened.</p>
+
+<h2 id="2-connections">2. Connections</h2>
+<p>A <strong>Sites</strong> chip joins the others at <code>ui/src/views/Connections.tsx:533</code>, using the same rows and pages.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Row state</th>
+<th>Means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Signed in</td>
+<td>The last read of a paid article got more than the signed-out teaser</td>
+</tr>
+<tr>
+<td>Needs sign-in</td>
+<td>A page marked as paid came back the same as signed out</td>
+</tr>
+<tr>
+<td>Stopped at a challenge</td>
+<td>The site showed a challenge or refused. Nothing runs until the person retries</td>
+</tr>
+<tr>
+<td>Not allowed in Chrome</td>
+<td>The site's permission is missing or was removed</td>
+</tr>
+<tr>
+<td>Chrome isn't open</td>
+<td>No extension connected</td>
+</tr>
+<tr>
+<td>Not checked yet</td>
+<td>Nothing has been read</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Knowing the sign-in state with no recipe:</strong> <code>isAccessibleForFree: false</code> is <a href="https://developers.google.com/search/docs/appearance/structured-data/paywalled-content">standard markup for paid articles</a>, and the proof step already has the signed-out text to compare with. If a page doesn't say it's paid, the state stays as it was, because a free article looks the same either way. Sites without that markup may stay on <strong>Not checked yet</strong>, which is honest.</p>
+<p><strong>Adding a site:</strong> type an address and press <code>+</code>, then allow it in Chrome.</p>
+<p><strong>A site's page has:</strong></p>
+<ul>
+<li><strong>Sign in,</strong> which opens it in Chrome.</li>
+<li><strong>Whole articles:</strong> which of this site's <code>rss</code> sources to fetch whole text for, with <strong>Get new articles</strong> beside it.</li>
+<li><strong>Let the agent read this site:</strong> off by default, saying plainly that text goes to Anthropic or OpenAI. No tool can turn it on, and only this computer can.</li>
+<li><strong>Search address,</strong> <strong>How long to keep text,</strong> and <strong>Remove.</strong></li>
+</ul>
+<p><strong>Sites refused when added:</strong> a short fixed list of webmail and banks, with a plain message. That list can't be complete. The real protection is the proof in <a href="#6-which-addresses-it-can-open">section 6</a>: an inbox or a bank's account page isn't a public article, so it's refused whether listed or not.</p>
+<p><strong>No 1Password row.</strong> The sign-in sheet has one line saying 1Password's Chrome extension will offer to fill. If the owner wants a row anyway, it should run only <code>op --version</code>, in the style of <code>agent-clis.ts</code>, and say only that the CLI is installed.</p>
+
+<h2 id="3-asking-for-a-password">3. Asking for a password</h2>
+<p>The app never asks. The card asks the person to sign in, in their browser.</p>
+<ol>
+<li>A read comes back as needing sign-in, and the model proposes <code>site_sign_in_open</code>, for a site already added.</li>
+<li>The card says <strong>Sign in to nytimes.com</strong>, and that it opens the site's sign-in page in Chrome. The core writes it from stored data, and only a person on this computer can apply it.</li>
+<li>The click sends one job to the extension, which opens the stored address in a tab.</li>
+<li><a href="https://support.1password.com/getting-started-browser/">1Password's extension offers the fill, and the person approves it</a>, or they type it, or use their email link. The app sees none of this.</li>
+<li>The next read finds out it worked.</li>
+</ol>
+<p><strong>In a chat, the agent is told never to ask for a password, and has nothing to put one in.</strong> A person who pastes one anyway has sent it to the provider, as with anything in a chat.</p>
+
+<h2 id="4-tools">4. Tools</h2>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Effect</th>
+<th>Confirm</th>
+<th>Gate fields</th>
+<th>MCP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sites_list</code></td>
+<td><code>local_read</code></td>
+<td>none</td>
+<td><code>ownText</code>: only shared sites, with names and states, never errors</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>site_read</code></td>
+<td>new <code>reads_signed_in_site</code></td>
+<td>none</td>
+<td><code>personOnly</code>, <code>named</code> with <code>seen</code>, <code>check</code>, a per-answer limit</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>site_search</code></td>
+<td>new <code>searches_site</code></td>
+<td>none</td>
+<td><code>personOnly</code>, <code>spoken</code>, <code>latestAfterReading</code>, <code>check</code>, a per-answer limit</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>site_sign_in_open</code></td>
+<td><code>outbound</code></td>
+<td><code>outbound</code></td>
+<td>Takes only <code>siteId</code>. <code>needsThisComputer: () =&gt; true</code>, a card, <code>personApplies</code></td>
+<td>No</td>
+</tr>
+<tr>
+<td>Adding, sharing, removing a site</td>
+<td></td>
+<td><strong>Not offered</strong></td>
+<td><code>{ offered: false, because: 'app_only' }</code></td>
+<td>No</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Fields settled:</strong></p>
+<ul>
+<li><strong><code>afterReading</code>: none.</strong> It only matters for <code>cost</code>, <code>send</code>, and <code>removes</code> (<code>src/core/tools.ts:1599</code>). The rest of this section is what holds after reading.</li>
+<li><strong><code>named</code> on <code>site_read</code>:</strong> the address must be one the person wrote, or <code>seen</code> must find it, using the app's own spelling either way. It has to be an exact match.</li>
+<li><strong>Paired devices:</strong> <code>personOnly</code> refuses any device that can't approve, because its messages count as a program's. A device that can approve counts as the person, so it can read. It can't apply the sign-in card, and sharing stays on this computer, like <a href="api.html">other sharing</a>. The owner <a href="#decisions-for-the-owner">can narrow this</a>.</li>
+<li><strong>Unshared sites:</strong> refused the same way as one that doesn't exist, as <code>itemRefusal</code> does.</li>
+<li><strong>The tick box:</strong> when a person ticks <strong>Read the whole article</strong> on an item from a shared site, <code>site_read</code> can open that one item, using the <code>clickedItem</code> idea. <code>item_article</code> itself stays signed out.</li>
+<li><strong>Marking:</strong> neither read tool is <code>ownText</code>, so the chat is marked before text returns, with no new code.</li>
+</ul>
+<p><strong>Gate changes needed, and one is a trap:</strong></p>
+<ol>
+<li><strong><code>spoken</code> doesn't run for tools with no card.</strong> The <code>run</code> branch at <code>src/core/tools.ts:1589</code> returns before <code>spoken</code> and <code>latestAfterReading</code> are checked at <code>:1603</code>. A no-card <code>site_search</code> would pass with any words, so these checks have to run in that branch too, with a test.</li>
+<li><strong>Normalize the words.</strong> <code>personMentioned</code> compares in lower case, and the gate only replaces spelling for <code>named</code> fields, so capitals could carry a message. Send them lower-cased with spaces collapsed.</li>
+<li><strong>A limit per answer.</strong> Reads and searches have a cap beside <code>spends</code> at <code>src/core/agent.ts:768</code>: three reads and two searches, from a person's message only. <code>spends</code> itself means money, so this needs its own field.</li>
+</ol>
+<h3 id="search-words-and-the-rule-about-what-goes-out">Search words and the rule about what goes out</h3>
+<p><strong>They hold to it, with a real cost.</strong> Once a chat has read anything, the words have to appear in the message the person just sent, as whole words in order. In practice:</p>
+<ul>
+<li>"What did the Times say about the Fed rate cut?" lets the model search <code>fed rate cut</code>.</li>
+<li>After reading those results, the model can't search <code>powell testimony</code> because an article mentioned it. It has to ask, and the person's next message can say it.</li>
+</ul>
+<p><strong>That limits research, and I recommend keeping the limit.</strong> Otherwise a hostile article picks what gets sent to a site, and that's a way to carry library text out. The person gets fewer automatic follow-ups in exchange.</p>
+
+<h2 id="5-search-without-a-recipe-for-each-site">5. Search without a recipe for each site</h2>
+<p><strong>No per-site recipes at first.</strong> They're fragile, and shipping a list of named sites may raise the developer's legal exposure. The search address is found once, when a site is added:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Source</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><a href="https://developer.mozilla.org/en-US/docs/Web/XML/Guides/OpenSearch"><code>&lt;link rel="search"&gt;</code> and OpenSearch</a></td>
+<td>Chrome supports it. How common it is, I don't know</td>
+</tr>
+<tr>
+<td>2</td>
+<td><a href="https://schema.org/SearchAction"><code>SearchAction</code></a> markup</td>
+<td><a href="https://developers.google.com/search/docs/appearance/structured-data/sitelinks-searchbox">Google retired the feature that rewarded it in November 2024</a>, so it may fade</td>
+</tr>
+<tr>
+<td>3</td>
+<td>A GET form in the page with a text input, labeled as search</td>
+<td>Only a <code>GET</code> form, on the same host</td>
+</tr>
+<tr>
+<td>4</td>
+<td>The person pastes an address with <code>%s</code></td>
+<td>Always works</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Before going to the site:</strong> look in the library first. Titles from that site's public feeds cost nothing and send nothing.</p>
+<p><strong>Reading the results:</strong> same-host links with enough link text from the page's main area, up to 20. They're stored for that chat, which is what <code>seen</code> looks up. Each must still pass the proof when read.</p>
+<p><strong>What fails:</strong> sites that build results with scripts return nothing, and bot walls often guard search pages. So the row can say <strong>Search isn't available here</strong>. The Brave key on the <a href="todo.html">to-do list</a> is a later option for <code>site:</code> searches, but it sends the words to Brave too.</p>
+
+<h2 id="6-which-addresses-it-can-open">6. Which addresses it can open</h2>
+<p>Many sites change state on a plain link, and <a href="https://www.rfc-editor.org/rfc/rfc9110.html#name-safe-methods">RFC 9110</a> doesn't stop them in practice. So each step here has to pass, in order:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Check</th>
+<th>What it stops</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><strong>On the list:</strong> the whole address the person wrote, an item from a source <strong>on this site</strong>, the item they just ticked <strong>Read the whole article</strong> on, or a result of a search on this site in this chat</td>
+<td>A model writing any address, or hiding text in one. A hostile third-party feed linking to <code>/logout</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td><strong>Shape:</strong> HTTPS, the exact host added, no port or credentials. Query and fragment removed</td>
+<td>Tokens and most one-click actions, which live in the query</td>
+</tr>
+<tr>
+<td>3</td>
+<td><strong>No token in the path:</strong> no long random-looking segment</td>
+<td>Unsubscribe and confirm links with the token in the path, before any request goes out</td>
+</tr>
+<tr>
+<td>4</td>
+<td><strong>Blocked words,</strong> as whole path segments: <code>logout</code>, <code>signout</code>, <code>unsubscribe</code>, <code>cancel</code>, <code>account</code>, <code>settings</code>, <code>billing</code>, <code>checkout</code>, <code>cart</code>, <code>delete</code>, <code>confirm</code>, <code>verify</code>, <code>oauth</code>, <code>login</code>, <code>admin</code></td>
+<td>A last check only. As whole segments, an article about a cancelled summit is fine</td>
+</tr>
+<tr>
+<td>5</td>
+<td><strong>Proof signed out:</strong> the extension fetches it with no cookies and no redirects. It has to return 200, HTML, and <code>og:type</code> of article, or <code>Article</code>, <code>NewsArticle</code>, or <code>BlogPosting</code> markup</td>
+<td><strong>The main protection.</strong> Account pages, settings, and inboxes redirect or refuse signed out, so no cookie is ever sent to them</td>
+</tr>
+<tr>
+<td>6</td>
+<td><strong>The read:</strong> cookies on, GET, no redirects</td>
+<td>Being led somewhere else</td>
+</tr>
+<tr>
+<td>7</td>
+<td><strong>Check the answer:</strong> the same article markup, or it's discarded</td>
+<td>A page that turned into something else</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Redirects stop the read at first,</strong> because <code>fetch</code> hides where a manual redirect goes. If that fails too often on real sites, <code>webRequest</code> can show the target so it can be checked first. See how the real test goes.</p>
+<p><strong>What's left:</strong> a page that changes something and also looks like a public article. Reading itself can count against a meter or show in the account's history, which is the person's own reading. And the proof sends one request to the site first, so a site that blocks those gets refused, not read.</p>
+<p><strong>The third step isn't perfect, and it matters most here:</strong> the proof is a real request. A one-click token in a path that the third step misses would fire, though with no session.</p>
+<p><strong>A hostile site can see the order of reads.</strong> That's <a href="prompt-injection.html">the attack <code>page_read</code> refuses library links for</a>. Here the site is one a person chose to sign in to and share, and the choice is three reads from 20 results, about 10 bits an answer. I'd accept that and write it down. The site would have to be run by the attacker, and it would already be reading what the person reads.</p>
+
+<h2 id="7-storage-and-sharing">7. Storage and sharing</h2>
+<pre><code class="language-sql">CREATE TABLE sites (id TEXT PRIMARY KEY, host TEXT NOT NULL UNIQUE, name TEXT NOT NULL, sign_in_url TEXT NOT NULL, search_template TEXT,
+  share_text INTEGER NOT NULL DEFAULT 0, use_tab INTEGER NOT NULL DEFAULT 0, text_keep TEXT, state TEXT NOT NULL, checked_at TEXT, added_at TEXT NOT NULL);
+CREATE TABLE item_text (item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, site_id TEXT NOT NULL REFERENCES sites(id),
+  text TEXT NOT NULL, truncated INTEGER NOT NULL, fetched_at TEXT NOT NULL);</code></pre>
+<p>The next schema, 14 today, in a transaction.</p>
+<ul>
+<li><strong>Where whole text goes:</strong> beside the item it belongs to. A public <code>rss</code> item keeps its public summary, so sharing headlines is unaffected.</li>
+<li><strong>What gets stored:</strong> only what a person's click fetched: <strong>Get new articles</strong> and <strong>Save this page</strong>. <code>site_read</code> for the agent stores nothing, and uses stored text if there is some, which means no request at all.</li>
+<li><strong><code>ON DELETE CASCADE</code> is required.</strong> <code>PRAGMA foreign_keys</code> is on (<code>store.ts:196</code>), so the deletes in retention and source removal would otherwise throw.</li>
+<li><strong>Retention:</strong> text goes with its item, and also on its own <code>text_keep</code>, which I'd default to 90 days, kept for saved items. The item and summary stay. Any retention preview should say text goes too.</li>
+<li><strong>Backups:</strong> a backup holds the whole library, so it holds this text, and it should say so. On restore, <code>keepEverything</code> (<code>store.ts:123</code>) must also clear <code>text_keep</code> and turn every site's <code>share_text</code> off, so a restored library can't reach anything until a person says so.</li>
+<li><strong>Exports and search:</strong> chat exports stay as they are. Not in any full-text index at first.</li>
+<li><strong>Removing a site:</strong> deletes its text. The first removal makes a backup first, as other removals do, and the page says how many.</li>
+<li><strong>Other devices:</strong> the text route is this computer only at first.</li>
+</ul>
+<p><strong>The <code>rss</code> sharing trap</strong> (<code>src/core/tools.ts:1354</code>): <code>rss</code> is shared with models by default.</p>
+<ul>
+<li>Whole text is safe from this because it's in its own table, and <code>modelItem</code> (<code>tools.ts:158</code>) lists exactly which fields reach a model. Only <code>site_read</code> adds it.</li>
+<li>New connector IDs for saved pages (<code>saved-page</code>) and private feeds (<code>subscriber-feed</code>) are off by default, because they aren't on that list, and a stored <code>agent.readable</code> only holds what was chosen (<code>agent.ts:324</code>). A test holds both.</li>
+<li>The <strong>Shared with the agent</strong> setting mustn't offer these IDs. A site's own switch does that job.</li>
+</ul>
+<p><strong>The missing MCP filter</strong> (<code>src/adapters/mcp.ts:36</code>): tools run with no <code>readable</code>, so everything is readable. <code>readable</code> can't be reused, because <code>itemView</code> (<code>tools.ts:163</code>) changes shape on it. Add a <code>hidden</code> list to <code>ToolContext</code> for connectors programs can't see, and use it in <code>isReadable</code> and wherever <code>connectorIds</code> is passed. Set it for MCP. Worth doing early, because private feeds need it too.</p>
+
+<h2 id="8-rule-changes">8. Rule changes</h2>
+<p>Exact wording, to go in with the code. Nothing has been changed yet.</p>
+<h3 id="agentsmd"><code>AGENTS.md</code></h3>
+<p><strong>Add after the page pane bullet (line 135):</strong></p>
+<blockquote>
+<ul>
+<li>A person's sign-ins stay in their own browser. Reading a site they added goes only through the fn internet extension in their Chrome, reached only by native messaging. The app never holds a site's password, cookie, or session, and the extension never asks for the <code>cookies</code> permission. It sends only GET requests, only to a site the person allowed in Chrome, and runs no script on a page unless they turned that on for the site. Do not add a debugging-protocol driver, <code>agent-browser</code>, or a copy of a Chrome profile to the app.</li>
+</ul>
+</blockquote>
+<p><strong>Add to Agent control, after line 237:</strong></p>
+<blockquote>
+<ul>
+<li>A model never drives a browser. No tool clicks, types, scrolls, or runs script in a page, or returns a cookie, a screenshot, or a page's HTML. A model steering a signed-in browser can't be made safe, because its next step comes from what the page says, and acting is what the session does. This was the owner's decision, so don't add one as a small change.</li>
+<li><code>site_read</code> and <code>site_search</code> are the only tools that reach a signed-in site. A model chooses only among addresses the person wrote, items from that site's own sources, and that site's search results in that chat. An address has to prove itself an article signed out before any cookie is sent. Search words have to be the person's, and after reading, from the message they just sent. Both return strangers' words. A site's text reaches a model only after a person turns on that site's switch, which no tool can do.</li>
+</ul>
+</blockquote>
+<p><strong>Change the sentence about a browser's signed-in session in line 239:</strong></p>
+<blockquote>
+<p>Never use a browser's signed-in session to send or change anything. Reading a site a person added is the only use of one, and it goes through the extension.</p>
+</blockquote>
+<p><strong>Change line 95's exceptions:</strong> "three exceptions" becomes "five", adding:</p>
+<blockquote>
+<p><code>reads_signed_in_site</code> and <code>searches_site</code>, which are <code>site_read</code> and <code>site_search</code>, limited to a short list and to sites a person turned on.</p>
+</blockquote>
+<p><strong>Add to line 132, with the private feed work:</strong></p>
+<blockquote>
+<p>The one exception to the URL rule is a private feed whose address is its secret. It goes only to that address, and lives in the credential store, never in source configuration.</p>
+</blockquote>
+<p><code>AGENTS.md:142</code>, "Do not substitute extracted browser cookies.", and the pane rule both <strong>stay as they are</strong>. This design doesn't touch either one.</p>
+<h3 id="docsprompt-injectionhtml"><code>docs/prompt-injection.html</code></h3>
+<p><strong>Change the third row of the table (line 21), adding:</strong></p>
+<blockquote>
+<p>Reading a site they added asks that site for a page with their sign-in, and the model can only pick from a short list.</p>
+</blockquote>
+<p><strong>Replace line 47:</strong></p>
+<blockquote>
+<ul>
+<li><strong>The model can't see the Browser view.</strong> No tool reads the pane, and a page has no way to reach the app. <code>page_read</code> and <code>item_article</code> fetch separately, with no cookies. The only way text behind a sign-in reaches a model is <code>site_read</code>, below.</li>
+</ul>
+</blockquote>
+<p><strong>Add after it:</strong></p>
+<blockquote>
+<ul>
+<li><strong>A model never drives a browser.</strong> No tool clicks, types, or runs script in a page, or returns a cookie, a screenshot, or a page's HTML. Nothing in code could make that safe, because a model's next step would come from what the page says, and acting is what the session does.</li>
+<li><strong>A signed-in read is fixed code, from a short list.</strong> <code>site_read</code> opens only an address the person wrote, an item from a source on that same site, or a result of a search on that site in this chat. A feed can't aim it at another site, because a link in someone else's feed doesn't count.</li>
+<li><strong>An address has to prove itself first.</strong> It has to load signed out, with no redirect, and be marked as an article, before any cookie is sent. Queries are removed, so tokens and most one-click actions never go out. Account pages, inboxes, and banks fail this whether or not anyone listed them.</li>
+<li><strong>Search words are the person's.</strong> <code>site_search</code> sends only words they wrote, and after reading, only words from the message they just sent. It searches signed out, and a model can't choose what to send from what it read.</li>
+<li><strong>A site stays off until a person turns it on.</strong> Each has its own switch, on this computer, with no tool able to reach it. The agent can only offer a card to sign in, which opens a stored address, and it can never ask for or receive a password.</li>
+</ul>
+</blockquote>
+<p><strong>Add to "What this does not stop":</strong></p>
+<blockquote>
+<ul>
+<li><strong>A site you turned on.</strong> Its pages can mislead the model like any feed, and its text goes to the provider. The site sees what was read and in what order, which can say about 10 bits an answer. Reads may count against a meter, and show in that account's history.</li>
+<li><strong>A program running as you.</strong> It can change what the extension talks to, or read your browser's files. This is no different from your credentials.</li>
+</ul>
+</blockquote>
+<p><strong>Add to "Rules for new work":</strong></p>
+<blockquote>
+<ul>
+<li>A tool that reads with a person's sign-in goes through the extension and the same address checks. Never give one a way to click, follow a link, or see a cookie.</li>
+</ul>
+</blockquote>
+<h3 id="docsroadmaphtml"><code>docs/roadmap.html</code></h3>
+<p>Line 47 stays, including "Do not make the product depend on authenticated browser scraping." Add this to the same item:</p>
+<blockquote>
+<p>Signed-in reading through the person's own browser is optional, and nothing else depends on it.</p>
+</blockquote>
+
+<h2 id="9-agent-browser">9. <code>agent-browser</code></h2>
+<p><strong>It isn't in this repository or on this Mac.</strong> There's no binary, global package, or <code>~/.agent-browser</code>, and neither <code>package.json</code> nor the docs mention it. The owner may be thinking of <code>agent-desktop</code>, the computer control research in <a href="computer-control-plan.html">its plan</a>. That's a different tool.</p>
+<p>Read at <a href="https://github.com/vercel-labs/agent-browser/tree/v0.41.2">v0.41.2</a>, released November 3, 2026. Apache-2.0, not run. Paths are under <code>cli/src/</code>.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Answer</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Is <code>--allowed-domains</code> refused with <code>--state</code>, <code>--restore</code>, and <code>--profile</code>?</td>
+<td><strong>Yes, confirmed.</strong> Also with <code>--cdp</code>, <code>--auto-connect</code>, and profile-selecting <code>--args</code>. So a domain limit and a saved sign-in can't be combined</td>
+<td><code>native/actions.rs:3836</code>–<code>3892</code></td>
+</tr>
+<tr>
+<td>Who can reach its daemon?</td>
+<td><strong>Any program running as the person. No authentication</strong> on the socket, which takes JSON lines as they come</td>
+<td><code>native/daemon.rs:194</code>, <code>:510</code></td>
+</tr>
+<tr>
+<td>Socket folder permissions</td>
+<td><code>create_dir_all</code>, with no permission call in those files, so it's the default. I didn't test what that allows other accounts</td>
+<td><code>connection.rs:104</code>, <code>:1001</code></td>
+</tr>
+<tr>
+<td>Windows</td>
+<td><strong>TCP on <code>127.0.0.1</code>, with no token,</strong> so any local program, from any account</td>
+<td><code>native/daemon.rs:329</code></td>
+</tr>
+<tr>
+<td>Can it use a pipe?</td>
+<td><strong>No.</strong> It always uses <code>--remote-debugging-port=0</code>, and no pipe code exists. So any local program can also find Chrome's debugging port</td>
+<td><code>native/cdp/chrome.rs:467</code></td>
+</tr>
+<tr>
+<td>Keychain</td>
+<td><code>--password-store=basic</code> and <code>--use-mock-keychain</code> by default, unless using a copied profile</td>
+<td><code>native/cdp/chrome.rs:358</code>, <code>:501</code></td>
+</tr>
+<tr>
+<td><code>--profile Default</code></td>
+<td><strong>Copies the real Chrome profile,</strong> cookies and all, to a temp folder. Must never be used</td>
+<td><code>native/cdp/chrome.rs:738</code>–<code>751</code></td>
+</tr>
+<tr>
+<td>Extensions</td>
+<td>Only in headed mode, so 1Password's extension can't run headless in it</td>
+<td><code>native/cdp/chrome.rs:507</code></td>
+</tr>
+<tr>
+<td>Bot signals</td>
+<td>Debugging port 0, which <a href="https://developer.mozilla.org/en-US/docs/Web/API/Navigator/webdriver">makes <code>navigator.webdriver</code> true</a>, and <code>Runtime.enable</code></td>
+<td><code>native/browser.rs:1034</code></td>
+</tr>
+<tr>
+<td>Its own limits</td>
+<td>Its docs call some blocking best effort, and say the allowlist is no firewall</td>
+<td><code>docs/content/docs/security.mdx</code></td>
+</tr>
+<tr>
+<td>Browser</td>
+<td><code>install</code> downloads Chrome for Testing, which <a href="https://chromium.googlesource.com/chromium/src/+/HEAD/docs/security/faq.md">Chromium calls unsafe for untrusted sites</a></td>
+<td><code>install.rs:8</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>It's built to be driven by a model, which is the thing this plan refuses,</strong> so it's never offered to one.</p>
+<h3 id="the-one-day-test">The one-day test</h3>
+<p><strong>Purpose:</strong> do public article pages of about 15 sites load under automation, and what stops them? It doesn't measure the extension.</p>
+<p><strong>I'd run it only if the extension fails on real sites,</strong> because its result changes none of the first PRs. If the owner wants it anyway:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Scope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Accounts</td>
+<td><strong>None.</strong> No <code>--state</code>, <code>--restore</code>, <code>--profile</code>, or <code>--auto-connect</code></td>
+</tr>
+<tr>
+<td>Where</td>
+<td>A temporary folder, with its own <code>HOME</code> and <code>AGENT_BROWSER_SOCKET_DIR</code>, removed afterward. Not in this repository</td>
+</tr>
+<tr>
+<td>Pages</td>
+<td>Two public pages a site, once each. Sites chosen by the owner</td>
+</tr>
+<tr>
+<td>Runs</td>
+<td>The app's own <code>fetchPage</code>, then headless, then headed, each with <code>--allowed-domains</code> for that site only</td>
+</tr>
+<tr>
+<td>Recorded</td>
+<td>Status, title, text length, any challenge marker. No page text kept</td>
+</tr>
+<tr>
+<td>Model</td>
+<td><strong>None.</strong> A fixed script</td>
+</tr>
+<tr>
+<td>Risk</td>
+<td>It sends automated requests from the owner's address, which a site could flag. So it's the owner's call</td>
+</tr>
+<tr>
+<td>Result</td>
+<td>A table in this plan. Then it's uninstalled</td>
+</tr>
+</tbody>
+</table></div>
+
+<h2 id="10-tests">10. Tests</h2>
+<p><strong>Automatic, with stand-ins and a synthetic site. None reaches a real site, account, or model:</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Tests</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Gate, with a scripted hostile model as in <code>test/agent-control.test.mjs</code></td>
+<td>An article says to read <code>/logout</code>: refused. An address not on the list: refused. A link to this site from another site's feed: refused. A search with words from an article: refused. A clean-chat phrase after reading: refused unless in the latest message. Mixed case is normalized. A program's message: refused. A device that can't approve: refused. Unshared site: looks absent. Over the limit: refused. <strong><code>spoken</code> holds with no card</strong></td>
+</tr>
+<tr>
+<td>Tool table</td>
+<td>No tool can add, share, or remove a site. No site tool has <code>mcp: true</code>. The sign-in card takes only <code>siteId</code>, and only this computer can apply it</td>
+</tr>
+<tr>
+<td>Address checks</td>
+<td>Each step in section 6, with hostile cases: long tokens, encoded slashes, a different host, HTTP, credentials, query carrying a token. An article about a cancelled summit passes</td>
+</tr>
+<tr>
+<td>Extension logic, with a stand-in <code>chrome</code> and <code>fetch</code></td>
+<td>Refuses a non-HTTPS or ungranted host even when the app asks. GET only. Credentials <code>omit</code> for proof and <code>include</code> for reads. Manual redirects. Size cap. Non-HTML refused. No <code>cookies</code> in the manifest, and no content scripts</td>
+</tr>
+<tr>
+<td>Host and socket</td>
+<td>Framing, oversize messages, a wrong token, no server, then a server appearing. <code>allowed_origins</code> holds one exact ID</td>
+</tr>
+<tr>
+<td>A synthetic site, in Chrome for Testing with the extension unpacked, local only</td>
+<td>Sets a cookie at sign-in, and serves a teaser or whole text. The proof sends no cookie. Logout and account pages never get one. A redirect stops the read. A challenge page stops the site until retried. A page that needs scripts comes back thin, and a page's scripts don't run in fetch mode. Tab mode runs them. <code>SameSite=Strict</code> cookies arrive</td>
+</tr>
+<tr>
+<td>Storage</td>
+<td>Cascade on item deletion, retention, and source removal. Text expiry keeps the item. Saved text stays. Backup holds it, and restore turns sharing off. Chat export has none. Migration keeps read and save state</td>
+</tr>
+<tr>
+<td>MCP and sharing</td>
+<td><code>items_list</code> and <code>edition</code> omit hidden connectors. New connectors stay off with and without a stored <code>agent.readable</code></td>
+</tr>
+<tr>
+<td>Interface</td>
+<td>Each row state, in light and dark, at minimum and large window sizes, on <code>scripts/demo-server.mjs</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>By hand after step 5: <code>scripts/check-real-injection.mjs claude</code> and <code>codex</code>, with a hostile item added. These make real model requests against synthetic data, so they aren't part of CI.</p>
+<p><strong>Only the owner's real account can answer these,</strong> and each needs their agreement, because a failure counts against that account:</p>
+<ol>
+<li>Does an extension <code>fetch</code> with cookies get whole Times articles, or a teaser, a challenge, or an empty page?</li>
+<li>What share of those addresses redirect, and does the proof pass on them?</li>
+<li>Does <code>isAccessibleForFree</code> appear there, so the row can say <strong>Signed in</strong>?</li>
+<li>Does 1Password's fill work on the Times' sign-in page, and do repeat sign-ins trigger email?</li>
+<li>Does a batch of five articles a day, for a week, draw any warning?</li>
+<li>How long does a session last before <strong>Needs sign-in</strong>?</li>
+<li>Does section search return results with no scripts?</li>
+<li>If fetch fails: does a background tab work, and how much clutter comes through?</li>
+<li>With "block third-party cookies" on, what happens?</li>
+<li>Windows and Linux, on real machines, including manifests. These need a real run, or the Desktop workflow, which runs on PRs into <code>main</code>, version tags, and by hand. <strong>GitHub Actions was stopped by a billing problem on November 4,</strong> and its minutes cost money, so ask the owner first.</li>
+</ol>
+<p><strong>Stop at the first test if it fails on the sites the owner cares about.</strong> The PRs after step 4 assume it works.</p>
+
+<h2 id="11-pull-requests">11. Pull requests</h2>
+<p>These start after the secrets work. PR 48, for signing, has merged, and the <a href="todo.html#ready-for-someone-else">to-do list</a> still has the owner's library to move. <strong>The real dependency is small.</strong> Nothing here stores a site's password or cookie. Signing matters because the host program has to be signed with the server. Private feed addresses need the encrypted files from PR 33, which have merged.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>#</th>
+<th>PR</th>
+<th>Rough size</th>
+<th>Depends on</th>
+<th>Reaches a real site?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>MCP <code>hidden</code> filter, and rule wording for the refusal of a model-driven browser</td>
+<td>Small, 150 lines</td>
+<td>Nothing technically, though it waits with the rest</td>
+<td>No</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>sites</code> and <code>item_text</code> tables, retention, backup and restore rules, reader shows whole text</td>
+<td>Medium, 500</td>
+<td>1</td>
+<td>No</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Extension, host program, socket, Connections' Sites group, row states, Allow in Chrome. <strong>No reading yet</strong></td>
+<td>Large, 1,200</td>
+<td>2</td>
+<td>No</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Address checks, proof, challenge detection, <strong>Get new articles</strong>, <strong>Save this page</strong></td>
+<td>Medium, 700</td>
+<td>3</td>
+<td>Only when the owner clicks</td>
+</tr>
+<tr>
+<td></td>
+<td><strong>Stop: the owner's real-account tests</strong></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>sites_list</code>, <code>site_read</code>, <code>site_sign_in_open</code>, gate changes, the rest of the rule wording</td>
+<td>Medium, 600</td>
+<td>4, and the test passing</td>
+<td>Only for a shared site</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>site_search</code> and finding a search address</td>
+<td>Medium, 350</td>
+<td>5</td>
+<td>Same</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Background tab, if test 8 needs it</td>
+<td>Small, 150</td>
+<td>4</td>
+<td>Same</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Private feeds: <code>subscriber-feed</code>, secrets per source, clean links</td>
+<td>Medium, 500</td>
+<td>1, any time after</td>
+<td>No browser</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Newsletter mailbox, if wanted</td>
+<td>Medium, 500</td>
+<td>8</td>
+<td>No browser</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Web Store listing, after the lawyer</td>
+<td>Small code, days to weeks of review</td>
+<td>5</td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<p>Windows and Linux hosts can follow macOS, within PR 3 or just after it. Each PR says so if a platform wasn't run.</p>
+
+<h2 id="uses">Uses</h2>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Use</th>
+<th>Verdict</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Times sections as plain articles</strong></td>
+<td><strong>First</strong></td>
+<td>No model. What the owner asked for</td>
+</tr>
+<tr>
+<td><strong>Save this page</strong></td>
+<td><strong>First</strong></td>
+<td>Added here. Works on any site, with nothing automatic</td>
+</tr>
+<tr>
+<td><strong>Read the whole article, signed in</strong></td>
+<td><strong>Add</strong></td>
+<td>Added here. The tick box that already exists, for an item on a shared site. A person's click on one item, the smallest agent use</td>
+</tr>
+<tr>
+<td>Cross-source questions with citations</td>
+<td>Yes, with PR 6</td>
+<td>Only for shared sites. Citations hold the title, as they do now</td>
+</tr>
+<tr>
+<td>Checking a claim against paid sources</td>
+<td>Yes</td>
+<td>The claim is in the person's message, so its words can be searched</td>
+</tr>
+<tr>
+<td>Archive research, saved as notes</td>
+<td>Yes, but limited</td>
+<td>Follow-up searches need the person's words. <code>note_save</code> already works after reading</td>
+</tr>
+<tr>
+<td>Weekly summaries of paid newsletters</td>
+<td><strong>Use email or private feeds</strong></td>
+<td>No browser needed</td>
+</tr>
+<tr>
+<td>Trade journals</td>
+<td><strong>Mostly no</strong></td>
+<td>Often entirely behind a login, so refused. Save a page, or use email</td>
+</tr>
+<tr>
+<td>Topic watches into Today</td>
+<td>Later</td>
+<td>Unattended signed-in reads, and a bigger terms question. Decide after a week of test 5</td>
+</tr>
+<tr>
+<td>Banks, email, health, admin</td>
+<td><strong>Refused</strong></td>
+<td>The proof stops these, and the list at adding gives a clear message</td>
+</tr>
+</tbody>
+</table></div>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Recommendation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Does the app store article text?</td>
+<td><strong>Yes, by a person's click,</strong> kept 90 days unless saved. Agent reads store nothing</td>
+</tr>
+<tr>
+<td>2</td>
+<td>May each site's text go to the model's provider?</td>
+<td><strong>Off by default, per site.</strong> Your call site by site. For the Times I'd wait for the lawyer's answer, given <a href="https://www.mediapost.com/publications/article/388219/the-new-york-times-prohibits-scraping-of-its-co.html">its reported bar on AI use</a></td>
+</tr>
+<tr>
+<td>3</td>
+<td>Native messaging or local network?</td>
+<td><strong>Native messaging</strong></td>
+</tr>
+<tr>
+<td>4</td>
+<td>Unpacked or Web Store?</td>
+<td><strong>Unpacked, for you only,</strong> until the lawyer has answered</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Is the signed-in session rule changed as worded in section 8?</td>
+<td><strong>Yes.</strong> It's the change that makes this allowed</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Do you agree to the real-account tests, on your Times account?</td>
+<td><strong>Yes if you accept that risk.</strong> It's the only way to find out</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Should fetching run on a schedule?</td>
+<td><strong>Not yet.</strong> Clicks only, until test 5 runs for a week</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Are search words limited to yours, as in section 4?</td>
+<td><strong>Yes,</strong> accepting less automatic research</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Sites entirely behind a login?</td>
+<td><strong>Refused for the agent,</strong> with <strong>Save this page</strong> for them. A list of allowed paths per site can come later</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Can a paired device that may approve use these tools?</td>
+<td><strong>Yes for reading.</strong> Sign-in and sharing stay on this computer</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Drop the 1Password row and the <code>op</code> fallback?</td>
+<td><strong>Drop both</strong></td>
+</tr>
+<tr>
+<td>12</td>
+<td>Run the <code>agent-browser</code> test?</td>
+<td><strong>Only if the extension fails</strong></td>
+</tr>
+<tr>
+<td>13</td>
+<td>Ship this to other people?</td>
+<td><strong>Not until a lawyer has read <a href="#5-terms-and-law">section 5 of the research below</a></strong></td>
+</tr>
+</tbody>
+</table></div>
+
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li><strong>Anything at runtime.</strong> No extension, host, browser, or site was run.</li>
+<li><strong>How sites treat an extension's <code>fetch</code>,</strong> including its <code>Origin</code> and <code>Sec-Fetch-Site</code>, and whether vendors detect extensions. Chrome's docs don't say, and vendors' pages refused the fetch.</li>
+<li><strong>The Times:</strong> its <code>robots.txt</code>, section feeds, and terms all refused the fetch. Whether its section feeds exist, and its article markup, come from memory or secondhand. The directory does carry its Top Stories feed.</li>
+<li><strong>Native messaging details:</strong> a host pushing a job over an open port, Chrome running with no windows, Snap and Flatpak, and manifests for Edge and others. From docs only, and some of it from what the docs leave out.</li>
+<li><strong>How common</strong> OpenSearch, <code>SearchAction</code>, and <code>isAccessibleForFree</code> are.</li>
+<li><strong>Whether <code>optional_host_permissions</code> counts as broad</strong> in Web Store review, and what Developer mode warns.</li>
+<li><strong><code>op whoami</code> and <code>op account list</code>:</strong> whether they prompt or show an email address. The docs don't say.</li>
+<li><strong>Line references</strong> are at <code>ae1c6f5</code>. The sizes are guesses.</li>
+<li><strong>Everything marked in the research below.</strong></li>
+</ul>
+<hr>
+
+<h2 id="the-research-behind-this">The research behind this</h2>
+<p>Read November 3, 2026, unless it says otherwise. It led to the plan above, and its first recommendation has been overtaken where the owner decided differently.</p>
+<p><strong>What changed from the first version of this document:</strong></p>
+<ul>
+<li>It recommended against scheduled or agent signed-in reading, and offered one-click saving as the most to build. <strong>The owner asked for agent reads,</strong> so this plan builds them, with the same refusal of a model driving a browser.</li>
+<li>It treated the rule about signed-in sessions as a blocker. The rule now has proposed wording, because the owner has decided.</li>
+<li>Its private feed and mailbox routes are still recommended, as PRs 8 and 9.</li>
+</ul>
+<h3 id="1-1passwords-agent-features">1. 1Password's agent features</h3>
+<p><strong>Released means shipped to customers. Preview means documented but not stable.</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Product</th>
+<th>State</th>
+<th>Can the agent see the secret?</th>
+<th>How a person approves</th>
+<th>Plan</th>
+<th>Browser</th>
+<th>One-time codes</th>
+<th>What a desktop app must do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://1password.com/personal-ai-agent-integrations">1Password for Agents</a> (<a href="https://1password.com/press/2026/october/1password-for-agents-trust-layer-personal-ai-agents">press</a>, <a href="https://support.1password.com/1password-for-agents/">support</a>)</td>
+<td><strong>Released October 22, 2026, for named agents.</strong> Grok Bot, Muse, Instinct, and Town are linked. Others join a waitlist. Claude Duet and ChatGPT are <a href="https://1password.com/blog/1password-for-ai-agents">coming soon</a></td>
+<td>No, by design</td>
+<td>A prompt from the 1Password app on the same device. Up to 30 days for that site</td>
+<td>Individual and Family on 1Password.com. Not Teams, Business, .ca, or .eu</td>
+<td>"Across browsers" with no detail. Headless isn't mentioned</td>
+<td>Filled with the password</td>
+<td>Be a named partner, through the <a href="https://1password.com/contact-sales/partners">partnerships team</a></td>
+</tr>
+<tr>
+<td><a href="https://www.1password.dev/agentic-autofill/partners/fill">Agentic Autofill for partners</a></td>
+<td><strong>Partner preview,</strong> undated. Desktop approval is on the <a href="https://www.1password.dev/agentic-autofill/partners/approval">Nightly channel</a></td>
+<td>No. But values sit in the page between fill and submit, so a partner must stop its model reading the page until the fill returns</td>
+<td>Once per login, for 30 days, in the 1Password app</td>
+<td>People: Individual and Family, US only. Developer: a <strong>Business</strong> account</td>
+<td>Its extension in Chromium, driven over CDP. Branded Chrome ignores <code>--load-extension</code>. <strong>Headless isn't mentioned</strong></td>
+<td>The same reference is filled on the code page. SMS and email aren't mentioned</td>
+<td><strong>Needs a server.</strong> See below</td>
+</tr>
+<tr>
+<td><a href="https://1password.com/press/2026/july/1password-for-claude">1Password for Claude</a></td>
+<td><strong>Released July 16, 2026,</strong> Mac</td>
+<td>No</td>
+<td>One biometric prompt, one session</td>
+<td>Business, Family, Individual</td>
+<td>Claude's and 1Password's apps and extensions</td>
+<td>Handled the same way</td>
+<td>Nothing: it's Anthropic's product</td>
+</tr>
+<tr>
+<td><a href="https://docs.browserbase.com/integrations/1password/agentic-autofill.md">On Browserbase</a></td>
+<td>Early access since <a href="https://1password.com/blog/closing-the-credential-risk-gap-for-browser-use-ai-agents">October 8, 2025</a></td>
+<td>No</td>
+<td>As for partners</td>
+<td>As for partners</td>
+<td>A cloud browser</td>
+<td>As for partners</td>
+<td>Puts the paid session on someone else's servers. Rejected</td>
+</tr>
+<tr>
+<td><a href="https://www.1password.dev/sdks/desktop-app-integrations/">SDKs</a></td>
+<td>Released</td>
+<td><strong>Yes</strong></td>
+<td>Biometric, for the whole account and one process, ten minutes idle. It shows the program's name and path, and can't verify its signature</td>
+<td>Any account, with the app</td>
+<td>None</td>
+<td><a href="https://www.1password.dev/sdks/concepts.md"><code>?attribute=otp</code></a></td>
+<td>Means holding the password. <a href="https://www.1password.dev/sdks/ai-agent.md">Not 1Password's recommended approach for AI agents</a></td>
+</tr>
+<tr>
+<td><a href="https://www.1password.dev/cli/app-integration/">CLI</a></td>
+<td>Released</td>
+<td><strong>Yes,</strong> to the program</td>
+<td>Biometric</td>
+<td>Any paid account</td>
+<td>None</td>
+<td><a href="https://www.1password.dev/cli/secret-reference-syntax.md"><code>op read</code></a></td>
+<td>The same</td>
+</tr>
+<tr>
+<td><a href="https://www.1password.dev/service-accounts/">Service accounts</a></td>
+<td>Released</td>
+<td><strong>Yes,</strong> to the program</td>
+<td>None, and no Personal or Private vaults</td>
+<td><a href="https://www.1password.dev/service-accounts/rate-limits.md">Individual and Family: 1,000 requests a day</a></td>
+<td>None</td>
+<td>As for SDKs</td>
+<td>Wrong shape</td>
+</tr>
+<tr>
+<td><a href="https://www.1password.dev/environments/mcp-server.md">Environments and its MCP server</a></td>
+<td>Beta</td>
+<td>No</td>
+<td>First use per Environment, or <a href="https://www.1password.dev/get-started/secure-ai-access.md">every action</a></td>
+<td>Needs the desktop app</td>
+<td>None</td>
+<td>Not stated</td>
+<td>For developer secrets, not logins</td>
+</tr>
+<tr>
+<td><a href="https://www.1password.dev/brokered-access.md">Credential Broker</a>, <a href="https://1password.com/press/2026/mar/1password-unified-access">Unified Access</a>, <a href="https://www.1password.dev/connect/">Connect</a></td>
+<td>Preview, enterprise, self-hosted</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>None</td>
+<td>n/a</td>
+<td>Not relevant</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Why a desktop app can't use the partner route today</strong> (<a href="https://www.1password.dev/agentic-autofill/partners/connect">connect</a>, <a href="https://www.1password.dev/agentic-autofill/partners/keys-and-tokens">keys and tokens</a>): redirects must be HTTPS with a hostname, with localhost and custom schemes refused. The client secret and refresh tokens belong on the partner's backend. So the owner would run a server holding every person's 1Password refresh token, and this app has no server.</p>
+<p><strong>What 1Password doesn't solve:</strong> the session that follows. Its FAQ says an agent may see information and act inside the signed-in account. It also doesn't cover <a href="https://ghost.org/help/members-sign-in/">Ghost members, who have no password</a>, passkeys, sign-in providers, or pages asking you to pick a method. Bot detection isn't mentioned. <strong>None of this affects the plan above, where a person approves 1Password's normal fill in their own browser.</strong></p>
+<h3 id="2-other-browser-facts">2. Other browser facts</h3>
+<ul>
+<li><strong><a href="https://developer.chrome.com/blog/chrome-for-testing">Chrome for Testing</a></strong> doesn't auto-update, and <a href="https://chromium.googlesource.com/chromium/src/+/HEAD/docs/security/faq.md">Chromium's FAQ calls it unsafe for untrusted sites</a>. It's fine for a synthetic test site, and wrong for anything else.</li>
+<li><strong><a href="https://developer.chrome.com/blog/remote-debugging-port">Since Chrome 136</a>,</strong> debugging switches don't work on the default profile, which Google did to stop cookie theft.</li>
+<li><strong>Playwright</strong> <a href="https://playwright.dev/docs/browsers">downloads its own browsers</a>, and its <a href="https://raw.githubusercontent.com/microsoft/playwright/main/packages/playwright-core/src/server/chromium/chromiumSwitches.ts">defaults</a> include <code>--password-store=basic</code>, <code>--use-mock-keychain</code>, and <a href="https://raw.githubusercontent.com/microsoft/playwright/main/packages/playwright-core/src/server/chromium/chromium.ts"><code>--no-sandbox</code> unless told otherwise</a>. Fine for tests, and wrong for anything holding sessions.</li>
+<li><strong>Headless:</strong> <a href="https://developer.chrome.com/docs/chromium/headless">new headless shares its code with Chrome</a>. Detection moved to automation itself. Headed but hidden doesn't solve that. I expect a headless browser to be refused on the sites that matter, sign-in most of all. That's an inference, with no per-site measurements.</li>
+<li><strong>Google <a href="https://support.google.com/accounts/answer/7675428">may block browsers controlled by automation</a>,</strong> so "Sign in with Google" should be assumed not to work in a driven browser. In the person's own Chrome, it's just them signing in.</li>
+<li><strong><a href="https://blog.cloudflare.com/signed-agents/">Cloudflare's signed agents</a></strong> need a <a href="https://developers.cloudflare.com/bots/reference/bot-verification/web-bot-auth/">key directory at a public address</a>, so they aren't open to a desktop app.</li>
+<li><strong>The Browser view stays as it is.</strong> Its storage stays in memory, and the core still doesn't read it.</li>
+</ul>
+<h3 id="3-who-sees-what">3. Who sees what</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Password</th>
+<th>Session cookie</th>
+<th>Subscriber text</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Sign-in in their Chrome</strong></td>
+<td>The person, their password manager, the site, and that page's scripts and extensions. <strong>Not the app</strong></td>
+<td>Chrome's own profile. <strong>Not the app</strong></td>
+<td>Nothing yet</td>
+</tr>
+<tr>
+<td><strong>Reading through the extension</strong></td>
+<td>Not involved</td>
+<td>Sent to the site by Chrome. Never read by the extension or the app</td>
+<td>The site, Chrome, the extension's memory, the host, the server's memory, and SQLite if a person's click asked for it</td>
+</tr>
+<tr>
+<td><strong>Private feed</strong></td>
+<td>None. The secret is the address, sent only to its host</td>
+<td>None</td>
+<td>The publisher, then SQLite</td>
+</tr>
+<tr>
+<td><strong>Mailbox</strong></td>
+<td>A mailbox password, in the credential store, sent only to that server</td>
+<td>None</td>
+<td>The mail provider, then SQLite</td>
+</tr>
+</tbody>
+</table></div>
+<p>From there:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Place</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Model provider</strong></td>
+<td>Only for a shared site, on a <code>site_read</code>. Text goes to Anthropic or OpenAI, and what the answer quotes stays in that chat and its exports</td>
+</tr>
+<tr>
+<td><strong>MCP clients</strong></td>
+<td>None, once the filter is in</td>
+</tr>
+<tr>
+<td><strong>Other devices</strong></td>
+<td>Stored text stays on this computer at first. The rest of the library is shared as today</td>
+</tr>
+<tr>
+<td><strong>Backups</strong></td>
+<td>The whole library, this text included. No cookies or passwords</td>
+</tr>
+<tr>
+<td><strong>Logs</strong></td>
+<td>Must never hold a feed address, page text, or a job's address</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The provider never sees a password or a cookie on this design.</strong></p>
+<h3 id="4-prompt-injection">4. Prompt injection</h3>
+<p><a href="prompt-injection.html">The guide</a> says damage needs private data, strangers' text, and the ability to act together.</p>
+<p><strong>What nothing can make safe: a model choosing the next step in a signed-in browser.</strong></p>
+<ul>
+<li>A page can steer it, through comments, ads, and articles.</li>
+<li>Going to an address already sends data.</li>
+<li>Limiting it to one site doesn't help. It can still post a comment, change an email address, or cancel a plan.</li>
+<li>A card per step doesn't work, since a change returns as pending, and <a href="computer-control-plan.html">computer control's plan</a> reached the same conclusion.</li>
+<li>The numbers don't rescue it. Anthropic reported 23.6% attack success on browser use without mitigations and <a href="https://claude.com/blog/claude-for-chrome">11.2% with them</a>. Later, with an adaptive attacker and a different metric, <a href="https://www.anthropic.com/research/prompt-injection-defenses">1.4% for its best model</a>, adding: "No browser agent is immune to prompt injection."</li>
+</ul>
+<p><strong>What makes the plan safer:</strong> the principle from <a href="https://arxiv.org/html/2506.08837v3">the design patterns paper</a>, that untrusted input must have no way to trigger consequential actions. Here a model's only act is to pick from a list. Nothing it reads can add to the list, except through a search of words the person wrote, and everything is fixed code from there. <a href="https://arxiv.org/abs/2503.18813">CaMeL</a> takes a similar path of separating control from data.</p>
+<h3 id="5-terms-and-law">5. Terms and law</h3>
+<p><strong>Not legal advice.</strong> The fetch tool was refused or got a 403 for the New York Times, Dow Jones and WSJ, the FT, the Washington Post, The Atlantic, The Economist, and Medium.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Site</th>
+<th>What it says</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://substack.com/tos">Substack</a> (updated October 6, 2026)</td>
+<td>Bars crawling or scraping, storing a significant portion of content, and processes running while you're not logged in. Bars letting someone else log in as you, and using an account for a third party. Breaking this can end the account</td>
+</tr>
+<tr>
+<td><a href="https://www.bloomberg.com/notices/tos">Bloomberg</a></td>
+<td>Bars bots and scrapers without written consent, and storing the service in databases. Allows one print copy for personal, noncommercial use. It can end an account at its discretion</td>
+</tr>
+<tr>
+<td><a href="https://www.patreon.com/policy/legal">Patreon</a> (updated May 27, 2026)</td>
+<td>A personal, non-commercial license. You answer for anything done while anyone is signed in. No bot clause in what I read</td>
+</tr>
+<tr>
+<td><a href="https://stratechery.com/">Stratechery</a></td>
+<td>Sharing feeds or inboxes breaks its terms, and the account can be suspended or the feed reset (seen through search)</td>
+</tr>
+<tr>
+<td>New York Times</td>
+<td><a href="https://www.mediapost.com/publications/article/388219/the-new-york-times-prohibits-scraping-of-its-co.html">2023 coverage</a> reports a bar on robots and scripts, and on using content to develop software, with penalties. I couldn't read the current text</td>
+</tr>
+</tbody>
+</table></div>
+<p>None of the terms I read names AI agents. <strong>The realistic harm is losing the account, and possibly the money paid.</strong> An extension doesn't change what those terms say.</p>
+<p><strong>US law:</strong></p>
+<ul>
+<li><strong><a href="https://cdn.ca9.uscourts.gov/datastore/opinions/2026/08/04/26-1444.pdf">Amazon v. Perplexity</a> (9th Cir., August 4, 2026).</strong> Vacated an injunction against an agent running on the user's machine: "It is the user who 'accesses' Amazon's computers." It's narrow: "We do not establish a new legal regime governing agentic AI," and it doesn't address "other contexts, including tort claims." <a href="https://www.pearlcohen.com/ninth-circuit-vacates-injunction-against-perplexitys-ai-shopping-agent/">Law-firm</a> <a href="https://www.troutmanprivacy.com/2026/08/ninth-circuit-holds-human-user-not-developer-of-ai-agent-responsible-for-websites-accessed/">notes</a> say contract claims remain open. A search summary reports a later amended complaint about cookies sent to servers, which I couldn't confirm. Comet's facts may help this design, which sends nothing to the developer. They may help less once a developer ships a list of targeted sites.</li>
+<li><strong><a href="https://cdn.ca9.uscourts.gov/datastore/opinions/2016/12/09/13-17102.pdf">Facebook v. Power Ventures</a> (9th Cir. 2016).</strong> After a cease-and-desist, "Permission from the users alone was not sufficient." Breaking terms alone isn't a violation of the Computer Fraud and Abuse Act. So a publisher's letter changes things, and the app needs a way to stop for a site.</li>
+<li><strong><a href="https://www.supremecourt.gov/opinions/20pdf/19-783_k53l.pdf">Van Buren</a> (2021).</strong> Footnote 8 leaves open whether limits "contained in contracts or policies" count.</li>
+<li><strong><a href="https://www.law.cornell.edu/uscode/text/17/1201">17 U.S.C. § 1201</a>.</strong> Bars circumventing an access control, including "to avoid, bypass, remove, deactivate, or impair" one without the owner's authority. A strong reason never to use stealth tools or CAPTCHA solvers.</li>
+</ul>
+<p><strong>Questions for a lawyer:</strong></p>
+<ol>
+<li>Does a personal tool reading on a person's click, or on a schedule, breach these terms, and who answers for it? What about interference with those contracts?</li>
+<li>Does shipping a list of named sites change the developer's exposure, compared with a general tool?</li>
+<li>Does a kept private copy count as fair use (<a href="https://www.law.cornell.edu/uscode/text/17/107">§ 107</a>)? Does it change after the subscription ends, or in backups?</li>
+<li>Is sending subscriber text to a model provider a further copy or a disclosure? Does it conflict with bars on AI use?</li>
+<li>Does showing it on the person's other devices count as sharing a subscription?</li>
+<li>Should the extension identify itself, and does hiding that matter? What should the app do on receiving a publisher's letter?</li>
+<li>Would a Web Store listing fit its policy on paywalls and logins?</li>
+<li>What about outside the US? I couldn't read the EU's <a href="https://eur-lex.europa.eu/eli/dir/2019/790/oj">text and data mining article</a> or <em>Sony v. Universal</em>.</li>
+</ol>
+<h3 id="6-doing-it-without-a-browser">6. Doing it without a browser</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Platform</th>
+<th>Private route</th>
+<th>Full text?</th>
+<th>The secret</th>
+<th>How well I could check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stratechery</td>
+<td>Personal feed in Passport</td>
+<td>Offered as a way to read it</td>
+<td>The address</td>
+<td>The site's FAQ, through search</td>
+</tr>
+<tr>
+<td>Memberful</td>
+<td><a href="https://memberful.com/docs/wordpress-plugin/protect-content/private-rss-feeds.md">Per-member feed</a></td>
+<td>Not stated</td>
+<td>The address</td>
+<td>Its docs</td>
+</tr>
+<tr>
+<td>Outpost with FeedPress</td>
+<td><a href="https://documentation.outpost.pub/integrations/feedpress.md">Per-subscriber feed</a></td>
+<td>Not stated</td>
+<td>The address, which stops with the subscription</td>
+<td>Its docs</td>
+</tr>
+<tr>
+<td>Substack</td>
+<td><a href="https://www.wprssaggregator.com/substack-rss-feed/">Third-party guides</a> describe a private feed at <code>substack.com/account/reading</code>. <a href="https://github.com/timfong888/substack-kindle/issues/66">A project relying on it</a> calls full text unconfirmed. Paid posts also come by email</td>
+<td><strong>Check on a real account</strong></td>
+<td>The address</td>
+<td>Weak: its help refused the fetch</td>
+</tr>
+<tr>
+<td>Patreon</td>
+<td><a href="https://support.patreon.com/hc/articles/213557023">Per-member feed</a></td>
+<td><strong>Audio only</strong></td>
+<td>The address</td>
+<td>Help pages, through search</td>
+</tr>
+<tr>
+<td>Ghost</td>
+<td><a href="https://forum.ghost.org/t/private-fulltext-rss-feeds-for-paid-members/46037">Nothing built in</a>, as of January 2026 forum posts. Newsletters by email</td>
+<td>By email</td>
+<td>n/a</td>
+<td>Forum only</td>
+</tr>
+<tr>
+<td>NYT, FT, Guardian APIs</td>
+<td>Their developer sites refused the fetch. From memory, unverified, they return metadata and excerpts</td>
+<td>Treat as no</td>
+<td>n/a</td>
+<td>Not checked</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Email works for almost any newsletter.</strong> A dedicated mailbox over IMAP is the cleanest way in. <a href="https://support.google.com/accounts/answer/185833">Gmail</a> discourages app passwords, and <a href="https://fastmail.help/hc/en-us/articles/360058752854-App-passwords">Fastmail</a> can limit one to mail. The <a href="https://developers.google.com/gmail/api/auth/scopes">Gmail API is a restricted scope</a>, so avoid it. <a href="https://kill-the-newsletter.com/">Kill the Newsletter</a> works as an RSS source today, though a third party sees everything. Sender addresses can be forged, so allow only named senders, and trust <a href="https://www.rfc-editor.org/rfc/rfc8601"><code>Authentication-Results</code></a> only from the person's own mail server.</p>
+<p><strong>Traps when building this:</strong></p>
+<ul>
+<li>A private feed added as <code>rss</code> goes to the provider by default. It needs its own connector.</li>
+<li><code>config</code> is stored in SQLite and goes into backups, so a secret address can't live there. It needs a per-source family in the credential store, because <code>credentialIds</code> is a fixed list.</li>
+<li><code>modelItem</code> returns <code>url</code>, and per-subscriber links can carry a token. Remove query strings, and don't give those links to a model.</li>
+<li><code>feed-worker.ts:90</code> cuts text to 1,000 characters.</li>
+<li>The finding work in <code>directory-search.ts</code> should treat a pasted private address as a secret, and not send it to a directory.</li>
+</ul>
+<p><strong>How much this covers (my estimate, not a measurement):</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>What people pay for</th>
+<th>Rough share of paid news subscriptions</th>
+<th>Covered without a browser</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Independent writers and newsletters</td>
+<td>20–30%</td>
+<td>85–95%, mostly by email</td>
+</tr>
+<tr>
+<td>Large newspapers and magazines</td>
+<td>60–75%</td>
+<td>10–20%: newsletters only, and many are excerpts</td>
+</tr>
+<tr>
+<td>Local, trade, and other</td>
+<td>5–15%</td>
+<td>Low</td>
+</tr>
+</tbody>
+</table></div>
+<p>That's about a quarter to a third of subscriptions for an average person who pays for news, and probably half to three-quarters for someone following chosen writers. It rests on <a href="https://reutersinstitute.politics.ox.ac.uk/digital-news-report/2026/dnr-executive-summary">Reuters Institute 2026</a>, an older <a href="https://www.niemanlab.org/?p=194002">2021 figure</a> for the top three US papers, <a href="https://substack.com/about">Substack's</a> and <a href="https://www.patreon.com/about">Patreon's</a> own numbers. The owner's own list beats all of it.</p>
+</main>
+</body>
+</html>

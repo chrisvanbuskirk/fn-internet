@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RSS feed search plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>RSS feed search plan</h1>
+<p><strong>Status: research, partly built.</strong> Services and code were checked on November 3, 2026, against <code>develop</code> at <code>b8df7ae</code>.</p>
+<p><strong>Recommendation: fix finding a feed from an address first, and don't ship online topic search until a provider agrees to it in writing.</strong></p>
+<ol>
+<li><strong>Finding from an address</strong> is the larger win, and it needs no third party. In a hand-picked sample of 34 sites, today's code found a feed for 19. The fixes below would find 29, and three more directory entries would make it 32.</li>
+<li><strong>Searching by topic has no equivalent of Apple's podcast directory.</strong> I found no service for websites that is keyless, documented, and clearly allowed in a downloadable feed reader. Feedly's feed search has the best results and needs no key, but it has dropped out of Feedly's current documentation, and its terms are a problem for an app like this one.</li>
+<li><strong>Until a provider agrees, topic search stays local.</strong> Grow the directory to a few hundred checked entries in more categories, starting from a public-domain list. Search words then never leave the computer.</li>
+<li><strong>Firecrawl, Brave, and similar services only work with each person's own key.</strong> They mostly return pages, not feeds. They're a reasonable optional extra if no provider agrees, but not a replacement for any of the above. See <a href="#web-search-with-a-persons-own-key">own-key search</a>.</li>
+</ol>
+
+<h2 id="what-has-shipped-since">What has shipped since</h2>
+<p>The research below describes the code at <code>b8df7ae</code>. Since then:</p>
+<ul>
+<li><strong>PR 77</strong> gave the on-board agent web search with the person's own Brave, Firecrawl, or Perplexity key. It's a form of the plan's <a href="#web-search-with-a-persons-own-key">own-key search</a>, for the agent, not a feed search in Connections. See <a href="prompt-injection.html#web-search">Web search</a> and <a href="account-setup.html#providers-with-an-api-key">Providers with an API key</a>.</li>
+<li><strong>PR 81</strong> added a site a search found, by the result's id. See <a href="agent-workflows.html#adding-a-site">Adding a site</a>.</li>
+<li><strong>PR 83</strong> added native web search, through the agent CLI answering the chat, with an add button beside each RSS or Atom feed it finds. See <a href="prompt-injection.html#web-search">Web search</a>.</li>
+<li><strong>Steps 1 to 3 of the <a href="#build-plan">build plan</a>, in this PR:</strong> reading pages and feeds correctly, checking a feed before saying it's ready, eight common paths, <code>searchable</code> for plain words, and known-site patterns for Medium, GitHub, Tumblr, Blogger, and a pasted YouTube feed address. A YouTube <code>/user/</code> address is looked up with <code>forUsername</code> through the person's key or account, and <code>/c/</code> and <code>@handle</code> make no request without one. Two parts of step 1 had already landed on November 3, in commit <code>7624a8e</code>: the <code>&lt;?xml-stylesheet?&gt;</code> fix, and the size error that said "interrupted". <a href="connectors.html#finding-a-feed">Connectors</a> describes what was built. It differs from this plan in a few places:
+<ul>
+<li>The budget is nine requests in all, including the page and its advertised feed. On a page in a section, such as <code>/blog</code>, the section's eight paths use it, so the root's are only tried from a page at the root.</li>
+<li>A page's advertised feed that doesn't answer leaves the common paths to try.</li>
+<li><code>searchable</code> is set only for words, not when discovery finds nothing.</li>
+<li>The <code>source_add_address</code> and <code>source_add_found</code> cards now say they read up to eight more addresses, which is the wording part of step 4. Its tests and by-hand runs aren't done.</li>
+</ul></li>
+<li><strong>The owner decided, on November 7, 2026:</strong> a website feed can now be up to 8 MiB, raised from 2 MiB, because 3 of the 43 real feeds checked were over 2 MiB, all full-text blogs, up to 6.6 MB. Reddit stays out, so a Reddit address is read like any other site. See <a href="#decisions-for-the-owner">decisions 2 and 3</a>.</li>
+<li><strong>Still to build:</strong> steps 4 to 8.</li>
+</ul>
+
+<h2 id="how-this-was-checked">How this was checked</h2>
+<p>I made about 190 read-only requests to public services, with no accounts or credentials, and didn't touch any library. That's more than the "few" the brief allowed, because estimating which gaps matter needed a sample. The address tests ran the real <code>planConnection</code> and <code>fetchFeed</code> from <code>develop</code>. The 34 sites were hand-picked to include each platform named in the brief, so <strong>the counts show direction, not a measured rate across the web</strong>. Response examples below use synthetic values.</p>
+
+<h2 id="searching-by-topic-or-name">Searching by topic or name</h2>
+<div class="scroll"><table>
+<thead><tr><th>Service</th><th>Topic search</th><th>Returns the feed address</th><th>Key or account</th><th>Cost</th><th>Stated limit</th><th>Allowed in a downloadable app?</th></tr></thead>
+<tbody><tr><td><strong>Feedly feed search</strong></td><td>Yes</td><td>Yes, <code>feedId</code></td><td>None in practice</td><td>Free</td><td>20 searches per user per hour</td><td>Unclear, and needs asking. See below</td></tr>
+<tr><td><strong>NewsBlur autocomplete</strong></td><td>Words in the title or address</td><td>Usually, <code>value</code></td><td>Terms require signing in. It answered without</td><td>Free</td><td>None stated</td><td>Commercial use is fine, but each person would need an account</td></tr>
+<tr><td><strong>Feedsearch</strong></td><td><strong>No, addresses only</strong></td><td>Yes, <code>url</code></td><td>None</td><td>Free</td><td>None stated</td><td>No terms. It asks for a visible credit</td></tr>
+<tr><td><strong>Web search APIs</strong> (Brave, Firecrawl, Exa, others)</td><td>Yes</td><td><strong>Mostly web pages.</strong> Brave's <code>ext:rss</code> returned a few feeds</td><td>Each person's own key</td><td>Free allowance, then about £2 to $12 per 1,000</td><td>Varies</td><td>Only with each person's own key, and the terms don't settle it</td></tr>
+<tr><td><strong>Wikidata</strong></td><td>Thin</td><td>Yes, property P1019</td><td>None</td><td>Free</td><td>Rate limited</td><td>Yes, <a href="https://www.wikidata.org/wiki/Wikidata:Licensing">CC0</a></td></tr>
+<tr><td><strong>Bundled lists</strong></td><td>Thin</td><td>Yes</td><td>None</td><td>Free</td><td>None</td><td>Yes, by license</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="feedly-feed-search">Feedly feed search</h3>
+<pre><code>GET https://cloud.feedly.com/v3/search/feeds?query=astronomy&amp;count=20&amp;locale=en
+</code></pre>
+<pre><code class="language-json">{
+  "results": [{
+    "feedId": "feed/http://feeds.testsite.org/space.xml",
+    "title": "A synthetic space blog",
+    "description": "Plain words about the sky",
+    "website": "https://testsite.org/",
+    "subscribers": 1234, "velocity": 2.5, "lastUpdated": 1793600000000,
+    "language": "en", "topics": ["astronomy"], "state": "dormant"
+  }],
+  "success": true
+}
+</code></pre>
+<p><strong>What I saw, over six neutral words and 120 rows:</strong></p>
+<ul>
+<li>It sets no cookie, honors <code>identity</code>, doesn't redirect, and returns about 18 KB for 20 rows, so <code>fetchApiJson</code> fits. Cloudflare sits in front.</li>
+<li><strong>Only 26 of 120 addresses were <code>https://</code>.</strong> The app refuses <code>http://</code>. Of 12 <code>http://</code> addresses I tried over HTTPS, 9 worked. Two failed on certificates and one was over the 2 MiB limit.</li>
+<li>31 of 120 rows hadn't updated in over a year. <code>state: "dormant"</code> marked 11 of 20 rows for one word.</li>
+<li>Results included podcasts and old <code>gdata.youtube.com</code> addresses that no longer work as YouTube feeds.</li>
+<li>No row carried a sponsored or featured flag.</li>
+<li>Host and name searches help with some sites that discovery can't solve. <code>stripe.com/blog</code> and <code>danluu.com</code> returned their feeds. <code>economist.com</code> and <code>reuters.com</code> returned nothing, and <code>The Economist</code> returned old <code>http://</code> addresses.</li>
+</ul>
+<p><strong>Is it supported?</strong> Not clearly. The <a href="https://web.archive.org/web/20220121230501/https://developer.feedly.com/v3/search/">archived 2022 documentation</a> described this route, with authorization optional, and said <code>query</code> can be a feed address, a site, or a topic. The <a href="https://developers.feedly.com/llms.txt">current documentation index</a> doesn't mention it, and the old page now returns 404. Today's <a href="https://developers.feedly.com/docs/using-the-search-api.md">search documentation</a> covers authenticated article search, and <a href="https://developers.feedly.com/reference/authorization.md">tokens are for Enterprise clients</a>. So I can't tell whether the route is still meant for public use, or just hasn't been turned off.</p>
+<p><strong>Terms.</strong> This is not legal advice.</p>
+<ul>
+<li>The <a href="https://developers.feedly.com/reference/feedly-api-terms-of-service.md">API terms</a> let developers sell their own apps and name 20 searches per user per hour as acceptable.</li>
+<li>They also say apps won't compete with Feedly's search, must show results in the order given without removing sponsored ones, can't mass-export data, and that business apps need users to hold a paid Feedly account. Whether fn internet counts as a business app is unclear.</li>
+<li>The <a href="https://feedly.com/legal/terms">general terms</a> bar accessing Feedly to "build a similar or competitive website, application or service". fn internet is a feed reader. They say supplemental terms win where the two conflict, but not whether the API terms count as supplemental.</li>
+</ul>
+<p><strong>What a search reveals.</strong> Feedly and Cloudflare get the words, the computer's IP address, the time, and <code>User-Agent: fn-internet/0.1</code>. No key or cookie links a search to an account. Feedly's <a href="https://feedly.com/legal/privacy">privacy policy</a> (January 2024) covers business customers and site visitors. It says nothing about unsigned API searches or how long they're kept, so we can tell people Feedly sees their words and can't promise more than that.</p>
+<p><strong>Reliability.</strong> Feedly runs a <a href="https://status.feedly.com/">status page</a> for feedly.com as a whole. I found no commitment for this route, and Feedly's documentation is now about business customers, so it could end without notice. Every copy of the app would lose it at once.</p>
+
+<h3 id="newsblur">NewsBlur</h3>
+<pre><code>GET https://www.newsblur.com/discover/autocomplete?term=astronomy&amp;format=autocomplete&amp;v=2
+</code></pre>
+<p>The <a href="https://www.newsblur.com/api">documented path</a> <code>/rss_feeds/feed_autocomplete</code> redirects here, and the app's transport follows no redirects. Rows have <code>value</code>, <code>label</code>, <code>tagline</code> (raw HTML), <code>num_subscribers</code>, and <code>last_story_date</code>, with sites of two or more subscribers only. In my one search:</p>
+<ul>
+<li>It returned 20 rows, but one <code>value</code> was a site address and not a feed.</li>
+<li>It was 165 KB, because each row embeds its icon.</li>
+<li>It answered with <code>authenticated: false</code>. The neighboring <code>search_feed</code> route returned 403.</li>
+</ul>
+<p>The <a href="https://www.newsblur.com/api">terms</a> are friendlier than Feedly's: charging for your app is fine, you must credit NewsBlur, and you can't sell ads against the data. But they also require signing in for every endpoint, and warn of blocking without notice. Asking each person for a NewsBlur account makes no sense here, so this only works if its operator allows unsigned use. I didn't read its privacy policy.</p>
+
+<h3 id="feedsearch">Feedsearch</h3>
+<pre><code>GET https://feedsearch.dev/api/v1/search?url=example.org&amp;skip_crawl=true
+</code></pre>
+<p><a href="https://feedsearch.dev/">Feedsearch</a> answers "what feeds does this site have?", not "what feeds exist about this?". <code>url=astronomy</code> returned 400. Its page documents the host <code>origin.feedsearch.dev</code>, and I tested <code>feedsearch.dev</code>. Rows have <code>url</code>, <code>title</code>, <code>site_url</code>, <code>version</code>, <code>item_count</code>, <code>last_updated</code>, <code>velocity</code>, <code>score</code>, and <code>is_podcast</code>.</p>
+<ul>
+<li><strong>It can help with sites that block the app.</strong> <code>economist.com</code> returned 40 <code>https://</code> feeds. <code>medium.com/netflix-techblog</code> returned none, and <code>arstechnica.com</code> returned 50 rows with <code>http://</code> and <code>https://</code> duplicates.</li>
+<li><strong>It states no key, cost, limit, uptime, or terms.</strong> It asks for a visible credit link on search and results pages. The page credits one person. The <a href="https://github.com/DBeath/feedsearch-crawler">crawler</a> is MIT-licensed Python, so it can't be embedded, but its ideas can be reused.</li>
+<li><strong>Privacy is its problem.</strong> Unless <code>skip_crawl</code> is set, sending an address can trigger a crawl of that site, and it says it keeps crawl results publicly available. It says nothing about logging. So a lookup of a little-known site may end up on a public list.</li>
+</ul>
+<p>Not recommended. Known-site patterns cover most of what it would add, without telling anyone.</p>
+
+<h3 id="web-search-with-a-persons-own-key">Web search with a person's own key</h3>
+<p>PR 77 has since built own-key search for the on-board agent, with Brave, Firecrawl, or Perplexity (see <a href="prompt-injection.html#web-search">Web search</a>), but not the feed search in Connections that this section describes.</p>
+<p><strong>Firecrawl, Brave, and similar services can't be the search everyone gets, but they could be an optional extra.</strong> A shared key is out: <a href="https://api-dashboard.search.brave.com/terms-of-service">Brave</a> and <a href="https://www.tavily.com/terms">Tavily</a> bar sharing it, <a href="https://kagi.com/privacy/api">Kagi</a> bars putting it in client code, and the owner would pay for every copy. A person's own key is different, and the app already takes X and YouTube keys that way.</p>
+<div class="scroll"><table>
+<thead><tr><th>Service</th><th>Free allowance</th><th>Then</th><th>Returns feeds?</th><th>Terms that matter</th><th>Queries</th></tr></thead>
+<tbody><tr><td><a href="https://brave.com/search/api/">Brave</a></td><td>The page says both $5 and up to $20 of credit a month, and a card is reportedly needed</td><td>$5 per 1,000</td><td>A few, with <a href="https://api-dashboard.search.brave.com/documentation/resources/search-operators"><code>ext:rss</code></a></td><td>Can't store results even in part, except briefly. The license speaks of apps the key holder offers, and doesn't address a person's key in someone else's app</td><td>Its <a href="https://search.brave.com/help/privacy-policy">consumer notice</a> describes de-identified query data. It doesn't say whether that covers the API</td></tr>
+<tr><td><a href="https://www.firecrawl.dev/pricing">Firecrawl</a></td><td>1,000 credits a month, no card, about 500 searches</td><td>From $19 a month</td><td><a href="https://docs.firecrawl.dev/features/search">Pages only</a>, with no file type operator documented</td><td><a href="https://www.firecrawl.dev/terms-of-service">Silent on personal keys</a>. Bars commercial use unless authorized, and reproducing its services</td><td>The <a href="https://www.firecrawl.dev/privacy-policy">privacy policy</a> doesn't cover API queries, and lists caching and indexing as a use</td></tr>
+<tr><td><a href="https://exa.ai/pricing">Exa</a></td><td>$10 of credit a month, no card</td><td>$4 to $7 per 1,000</td><td>Pages only, but has a <a href="https://docs.exa.ai/reference/search"><code>personal site</code> category</a></td><td>I couldn't find its terms</td><td>Zero retention is listed as an Enterprise feature</td></tr>
+<tr><td><a href="https://www.tavily.com/pricing">Tavily</a></td><td>1,000 credits a month, no card</td><td>$0.008 per credit</td><td><a href="https://docs.tavily.com/documentation/api-reference/endpoint/search">Pages only</a></td><td><a href="https://www.tavily.com/terms">Licensed for internal business purposes</a></td><td>Input may be retained and used for training where its AI features apply. Unclear for plain search</td></tr>
+<tr><td><a href="https://kagi.com/api/pricing">Kagi</a></td><td>None seen</td><td>$12 per 1,000</td><td>Not stated</td><td><a href="https://kagi.com/privacy/api">Can't store results</a></td><td>May be logged temporarily, separate from the account</td></tr>
+<tr><td><a href="https://www.mojeek.com/services/search/web-search-api/">Mojeek</a></td><td>Some credit, card needed</td><td>£2 per 1,000</td><td>Pages only</td><td><a href="https://www.mojeek.com/about/legal/api-terms.html">Startup plan can't store results</a></td><td>90-day retention by default</td></tr>
+<tr><td><a href="https://about.marginalia-search.com/article/api/">Marginalia</a></td><td>Free non-commercial key by email</td><td>Metered commercial key</td><td>Pages only</td><td>The free key comes under CC-BY-NC-SA, and the <code>public</code> key is for development and often rate limited</td><td>Access logs with IP addresses kept up to 24 hours</td></tr>
+<tr><td><a href="https://developers.google.com/custom-search/v1/overview">Google Custom Search</a></td><td>Closed to new customers, ending January 1, 2027</td><td></td><td></td><td></td><td></td></tr>
+<tr><td><a href="https://learn.microsoft.com/en-us/bing/search-apis/">Bing</a></td><td>Retired August 11, 2025</td><td></td><td></td><td></td><td></td></tr>
+</tbody>
+</table></div>
+<p><strong>They mostly return pages, not feeds.</strong> I had no keys, so I measured this two other ways:</p>
+<ul>
+<li><strong>Top search hits, through today's <code>planConnection</code>.</strong> Taking the top 10 hosts for each of three searches from a different search tool, 11 of 30 led to a feed, and about 9 of those were on topic. Many hits were "best blogs" roundups, and some were forums or Wikipedia. Better discovery should raise that, though I didn't measure by how much.</li>
+<li><strong>Brave's operators, on its public search page.</strong> Operators are documented to work the same through the API, though I couldn't test that.
+<table>
+<thead><tr><th>Word</th><th><code>ext:rss</code></th><th><code>ext:xml</code></th></tr></thead>
+<tbody><tr><td>astronomy</td><td>1 row, 1 feed</td><td>7 rows, 1 feed</td></tr>
+<tr><td>gardening</td><td>2 rows, 2 feeds</td><td>9 rows, 4 feeds</td></tr>
+<tr><td>woodworking</td><td>2 rows, 2 feeds</td><td>2 rows, no feeds</td></tr>
+</tbody>
+</table>
+<p><code>ext:rss</code> is clean but thin, and 3 of its 5 feeds were podcasts. <code>ext:xml</code> brings sample data and GitHub files. A plain <code>woodworking blog</code> found real sites, but no feed addresses. Feedly returned 20 feed rows for each word.</p></li>
+</ul>
+<p><strong>How it would work.</strong> A click sends the words, rows show a site and a snippet, and <code>+</code> runs <code>planConnection</code> on that row's address. Searching still fetches nothing, so about two rows in three would end in <strong>No feed found</strong>, and that only happens after someone clicks. Reading every hit at search time would avoid those dead ends, but it would break the rule that searching fetches nothing, and show the person's IP address to every site on the list. Firecrawl could do that reading on its own servers, with <code>scrapeOptions</code> asking for raw HTML. That's about 12 credits a search, or about 83 free searches a month, its responses could exceed the 2 MiB transport limit, and Firecrawl would see more. I didn't test it.</p>
+<p><strong>If it's built, start with Brave.</strong> It's the only one I could show returning feed addresses, its plain results looked good in the one search I tried, and it says the most about keeping search words private, though not specifically for the API. The cost is a card and its clause on storing results: saving a chosen feed address is arguably covered, with no exception for it. Firecrawl is the fallback if a card is too much to ask. Exa's <code>personal site</code> category might suit this best, and is worth a test with a key once its terms are found.</p>
+<p><strong>Don't use a scraping service to get past a block.</strong> Firecrawl's scraping advertises <a href="https://github.com/firecrawl/firecrawl">rotating proxies</a>, and it would send the address to a third party. The app would still have to fetch the feed itself, so a blocked feed stays blocked. Self-hosting Firecrawl is AGPL and <a href="https://docs.firecrawl.dev/contributing/self-host">not a production setup</a>, which is too much to ask of someone adding a blog.</p>
+<p><strong>Fit.</strong> This uses the same <code>directory/search</code> route and rows, with a <code>siteUrl</code> next to <code>feedUrl</code>. The key goes in <code>CredentialStore</code> as <code>brave.apiKey</code>, never in an address, with the host and path allowlisted in <code>checkedUrl</code>. The search row appears only once a key is saved, and says <strong>Sends these words to Brave. Uses your Brave credit.</strong> It spends the person's credit, so the agent's card is level <code>cost</code> with effect <code>may_spend</code>, which <code>test/tools.test.mjs</code> requires, and a chat that has read anything can't raise it.</p>
+<p><strong>The agent already has a route for this.</strong> It can suggest sites from what it knows, with no new provider, and the person types the address they want, which <code>source_add_address</code> then accepts.</p>
+
+<h3 id="others-ruled-out">Others ruled out</h3>
+<ul>
+<li><strong><a href="https://github.com/feedbin/feedbin-api">Feedbin</a>.</strong> Needs an account, and subscribes by address. It lists no topic search.</li>
+<li><strong><a href="https://www.inoreader.com/developers/">Inoreader</a>.</strong> Needs app registration and OAuth. I found no feed search in its documented methods.</li>
+<li><strong><a href="https://feeder.co/discover">Feeder's directory</a> and <a href="https://rss.mobi/">rss.mobi</a>.</strong> Web pages. I found no documented API, and <code>rss.mobi/api</code> returned 404.</li>
+<li><strong>Apple and Podcast Index.</strong> Podcasts only. <a href="podcast-search-plan.html">The podcast plan</a> covers them.</li>
+</ul>
+
+<h3 id="local-lists">Local lists</h3>
+<p>These are the only options where search words stay on the computer, and all three are thin for topics. Hits for six topic words:</p>
+<div class="scroll"><table>
+<thead><tr><th>Word</th><th>Feedly</th><th>Wikidata</th><th>Kagi small web titles</th></tr></thead>
+<tbody><tr><td>astronomy</td><td>20 (capped)</td><td>17</td><td>4</td></tr>
+<tr><td>gardening</td><td>20</td><td>4</td><td>1</td></tr>
+<tr><td>cycling</td><td>20</td><td>19</td><td>1</td></tr>
+<tr><td>jazz</td><td>20</td><td>31</td><td>11</td></tr>
+<tr><td>woodworking</td><td>20</td><td>0</td><td>2</td></tr>
+<tr><td>machine learning</td><td>20</td><td>6</td><td>0</td></tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong><a href="https://www.wikidata.org/wiki/Property:P1019">Wikidata</a></strong> has 19,155 items with a feed address, under CC0. Results are uneven: <code>Ars Technica</code> found nothing, and the top <code>BBC</code> hit was a TV series. About ten quick searches in a row tripped its rate limit, so it's only suited to building a list, not to live use.</li>
+<li><strong><a href="https://github.com/kagisearch/smallweb">Kagi small web</a></strong> is MIT-licensed, updated today, and holds about 44,000 English personal blogs, of which 42,992 are <code>https://</code>. Its <a href="https://kagi.com/smallweb/opml">OPML</a> titles are mostly just the host name, so topic words rarely match. It's useful for finding a person's blog by name, but not much else without fetching every feed.</li>
+<li><strong><a href="https://github.com/plenaryapp/awesome-rss-feeds">awesome-rss-feeds</a></strong> is CC0, updated in October 2026, with 33 categories and about 25 countries. It's the best fit for this app's directory, because it already has categories. It has a Space category but nothing on gardening, and I didn't test how many of its feeds still work.</li>
+</ul>
+<p><strong>So don't ship a large dump.</strong> A directory of a few hundred checked entries in more categories suits the app better than 60,000 rows that mostly can't be found by topic. Search stays offline, and categories cover part of what topic search would do.</p>
+
+<h2 id="finding-the-feed-from-an-address">Finding the feed from an address</h2>
+
+<h3 id="what-planconnection-does-today">What <code>planConnection</code> does today</h3>
+<p>For an address that isn't X, Bluesky, or YouTube, <a href="../src/core/connections.ts"><code>src/core/connections.ts</code></a>:</p>
+<ol>
+<li>Requires <code>https://</code>. A typed <code>http://</code> address is refused.</li>
+<li>Fetches the address with <code>fetchFeed</code>, up to 2 MiB.</li>
+<li>If the body starts like a feed, it's ready.</li>
+<li>Otherwise it scans <code>&lt;link&gt;</code> tags for type <code>application/rss+xml</code>, <code>application/atom+xml</code>, or <code>text/xml</code>, skips comment feeds, and returns one feed or a list of choices.</li>
+<li>If that finds nothing, and the path is <code>/</code> with no query, it tries <code>/feed/</code> and stops.</li>
+</ol>
+<p>Atom already works, through the same parser as RSS.</p>
+
+<h3 id="what-happened-on-real-sites">What happened on real sites</h3>
+<table>
+<thead><tr><th>Group</th><th>Sites</th><th>Found today</th></tr></thead>
+<tbody><tr><td>WordPress, Ghost, Substack</td><td>6</td><td>6</td></tr>
+<tr><td>Medium, Reddit, GitHub, Tumblr, Blogger</td><td>8</td><td>1</td></tr>
+<tr><td>Personal and static sites</td><td>6</td><td>4</td></tr>
+<tr><td>News and magazines</td><td>10</td><td>5</td></tr>
+<tr><td>Section pages and company blogs</td><td>4</td><td>3</td></tr>
+<tr><td><strong>Total</strong></td><td><strong>34</strong></td><td><strong>19</strong></td></tr>
+</tbody>
+</table>
+<p>Pasting a feed address worked for all 4 I tried. The 15 failures:</p>
+<div class="scroll"><table>
+<thead><tr><th>Cause</th><th>Count</th><th>Sites</th><th>What fixed it in testing</th></tr></thead>
+<tbody><tr><td>A known address exists, but the page is blocked or silent</td><td>6</td><td>Medium ×2 and Tumblr (403), a GitHub profile (406), a GitHub repository (no link), Reddit (a small page with no link)</td><td>The site's pattern returned a feed every time</td></tr>
+<tr><td>No link on the page, but the feed is at a common path</td><td>3</td><td><code>danluu.com</code>, <code>blog.chromium.org</code>, <code>stripe.com/blog</code></td><td><code>/atom.xml</code> (at 6.6 MB, it also needs the higher limit below), <code>/rss/</code> under the redirected address, <code>/blog/feed.rss</code></td></tr>
+<tr><td>Page over the 2 MiB limit</td><td>1</td><td><code>nytimes.com</code>, 2.13 MB</td><td>Its feed link is about 2 KB in</td></tr>
+<tr><td>A feed exists, but the address can't be worked out</td><td>3</td><td><code>bbc.com/news</code>, <code>nature.com</code>, <code>economist.com</code></td><td>Only a directory entry or a search. The feeds themselves worked for Nature and The Economist</td></tr>
+<tr><td>Nothing usable</td><td>2</td><td><code>reuters.com</code> (401), <code>paulgraham.com</code> (advertises <code>http://</code> only, and HTTPS refused the connection)</td><td>Nothing</td></tr>
+</tbody>
+</table></div>
+<p><strong>A blocked page doesn't mean a blocked feed.</strong> Medium, Tumblr, and The Economist returned 403 for pages and 200 for feeds, so a 403 shouldn't end the search.</p>
+
+<h3 id="what-it-misses-largest-difference-first">What it misses, largest difference first</h3>
+<ol>
+<li><strong>Known-site patterns: 6 of 15.</strong> No guessing, and they work when the page is blocked.
+<div class="scroll"><table>
+<thead><tr><th>Site</th><th>Address typed</th><th>Feed</th><th>Evidence</th></tr></thead>
+<tbody><tr><td>Medium</td><td><code>medium.com/@name</code>, <code>name.medium.com</code>, <code>medium.com/pub</code>, <code>/tag/x</code></td><td><code>medium.com/feed/@name</code>, <code>name.medium.com/feed</code>, <code>medium.com/feed/pub</code>, <code>/feed/tag/x</code></td><td><a href="https://help.medium.com/hc/en-us/articles/214874118-Using-RSS-feeds-of-profiles-publications-and-topics">Medium's help</a>, and live</td></tr>
+<tr><td>GitHub</td><td><code>github.com/owner/repo</code></td><td><code>/releases.atom</code>, <code>/commits.atom</code>, <code>/tags.atom</code>, offered as choices</td><td>Live, and <a href="https://raw.githubusercontent.com/miniflux/v2/main/internal/reader/subscription/finder.go">Miniflux</a> uses them. <a href="https://docs.github.com/en/rest/activity/feeds">GitHub's documentation</a> doesn't list them</td></tr>
+<tr><td>GitHub</td><td><code>github.com/name</code></td><td><code>/name.atom</code></td><td>Same</td></tr>
+<tr><td>Tumblr</td><td><code>name.tumblr.com</code></td><td><code>/rss</code></td><td>Live only. I found no Tumblr documentation</td></tr>
+<tr><td>Blogger</td><td><code>name.blogspot.com</code></td><td><code>/feeds/posts/default</code></td><td><a href="https://support.google.com/blogger/answer/97933">Blogger's help</a></td></tr>
+<tr><td>Reddit</td><td><code>reddit.com/r/name</code></td><td><code>/r/name/.rss</code></td><td>Live only. <strong>I couldn't read Reddit's terms. Check them first</strong></td></tr>
+<tr><td>YouTube</td><td>A pasted <code>feeds/videos.xml?channel_id=UC…</code></td><td>The <code>youtube</code> connector with that ID, with no fetch</td><td>Parsing only</td></tr>
+<tr><td>YouTube</td><td><code>youtube.com/user/name</code></td><td><code>channels.list</code> with <a href="https://developers.google.com/youtube/v3/docs/channels/list"><code>forUsername</code></a>, with a key or account</td><td>Documented, not tested</td></tr>
+</tbody>
+</table></div>
+<p>These already work through the page's link: <a href="https://support.substack.com/hc/en-us/articles/360038239391-Is-there-an-RSS-feed-for-my-publication">Substack</a>, Ghost, and WordPress. A post page on those platforms also works, as long as the page advertises its feed. Don't scrape YouTube channel pages to resolve <code>@handle</code> or <code>/c/</code> addresses without a key. <a href="https://www.youtube.com/static?template=terms">YouTube's terms</a> bar automated access without permission, so those keep needing a key or an account.</p></li>
+<li><strong>Common paths: 3 of 15.</strong> Today's single <code>/feed/</code> at the root isn't enough. Try up to eight fixed paths, relative to the section first and then the root, on the same origin, and stop at the first real feed: <code>feed/</code>, <code>rss/</code>, <code>feed.xml</code>, <code>rss.xml</code>, <code>atom.xml</code>, <code>index.xml</code>, <code>feed.rss</code>, <code>index.rss</code>. Also try them after a 403, and after following a redirect. Keep the rule already in the code: never crawl.</li>
+<li><strong>Size: 1 of 15, plus failures nobody sees yet.</strong> Two separate problems:
+<ul>
+<li><strong>Pages.</strong> Stop reading at <code>&lt;/head&gt;</code>, or at 1 MiB. <code>nytimes.com</code> fails today only because of its total size. <code>&lt;head&gt;</code> ended at 387 KB there and 452 KB on Wired, and the Guardian's link was at 367 KB, so a small first read wouldn't be enough.</li>
+<li><strong>Feeds.</strong> 3 of the 43 feeds I fetched were over 2 MiB, all from blogs. <code>simonw.substack.com/feed</code> is 2.18 MB and <code>danluu.com/atom.xml</code> is 6.6 MB. Today the first one plans as ready, and then fails on its first refresh. The same 8 MiB limit podcasts use would fit them. The error also misleads: a response without a stated length reports "Feed response was interrupted", apparently because the <code>aborted</code> handler in <code>http.ts</code> fires before the size error.</li>
+</ul></li>
+<li><strong>Check before saying ready.</strong> An advertised address is never fetched today, so these all plan as ready in synthetic tests: a dead feed, a <code>rel="stylesheet"</code> link with <code>type="text/xml"</code> (the code never reads <code>rel</code>), and a link inside an HTML comment. Fetch the chosen address under the connector's limits first. While there, a feed carrying iTunes tags or audio enclosures could be proposed as <code>podcast</code>. Also name the source from the feed's title. Today it takes the page's <code>&lt;title&gt;</code>, so pasting an article's address names the source after that article's headline.</li>
+<li><strong><code>http://</code> to <code>https://</code>.</strong> It recovered no site in this sample, but Feedly's results need it, and typing <code>http://example.org</code> shouldn't fail outright. Try the same address over HTTPS, for typed addresses and for advertised links, which are dropped silently today. Never fetch over <code>http://</code>.</li>
+<li><strong>More link types.</strong> Accept <code>application/xml</code> and <code>application/rdf+xml</code> when <code>rel</code> includes <code>alternate</code>, as some older sites advertise those.</li>
+<li><strong>The page request's <code>Accept</code> header.</strong> <code>fetchFeed</code> asks only for feed types, which is why GitHub and Nature answered 406, and why <code>github.com/owner/repo/releases</code> returned Atom at an HTML address. Add <code>text/html</code>. Patterns do the recovery here, but it's the right request.</li>
+<li><strong><code>&lt;?xml-stylesheet?&gt;</code> before the root element.</strong> The <code>isFeed</code> check allows one <code>&lt;?xml?&gt;</code> line, so a feed with a stylesheet line is called "does not advertise" (confirmed with a synthetic feed). None of the 14 live feeds I checked for it had one, so it may be rare, but the fix is one line.</li>
+<li><strong>JSON Feed: last.</strong> <a href="https://www.jsonfeed.org/version/1.1/">The format</a> is advertised as <code>application/feed+json</code>, and the connector can't read it. No site in this sample needed it. When it's the only link, say so plainly. Add a parser only if that message starts appearing.</li>
+<li><strong>Directory hosts.</strong> Add a <code>hosts</code> field to directory entries, so that typing <code>bbc.com/news</code> offers the BBC entry. That's the only way to recover <code>bbc.com</code>, and adding Nature and The Economist to the directory would recover those. Their feeds work.</li>
+</ol>
+<p><strong>Estimate:</strong> 19 of 34 would become 29 with items 1 to 3, and 32 with item 10. Without Reddit, 28 of 33 and then 31 of 33. These counts assume the 8 MiB limit, without which one of today's 19 still fails on refresh and <code>danluu.com</code> isn't recovered. Sites blocked outright stay blocked.</p>
+
+<h2 id="how-it-fits-the-app">How it fits the app</h2>
+
+<h3 id="core">Core</h3>
+<ul>
+<li><strong>Discovery stays in <code>planConnection</code>.</strong> A small <code>KNOWN_SITES</code> table, with exact host matching, maps an address to candidates without any network request. All fetches keep going through <code>src/connectors/http.ts</code>, so DNS pinning, redirect checks, public-address checks, and timeouts all still apply.</li>
+<li><strong>A new read mode in <code>http.ts</code></strong> stops at <code>&lt;/head&gt;</code> or 1 MiB, and doesn't fail early on <code>Content-Length</code>. It's for planning only.</li>
+<li><strong>A budget.</strong> At most 8 extra requests per lookup, one at a time, with a 20-second deadline overall. Nothing repeats unless someone asks again.</li>
+<li><strong><code>ConnectionPlan</code> gains <code>searchable: true</code></strong> when the input isn't address-shaped, such as <code>astronomy</code>, which today gets "Use a public HTTPS website or feed address." It also gains the same flag when discovery finds nothing, so the interface can offer a search.</li>
+<li><strong>Online search, if approved:</strong> <code>service.feedSearch({ query, limit })</code>, with provider details in one file, <code>src/connectors/feed-search-feedly.ts</code>, and allowlisted in <code>checkedUrl</code>.</li>
+</ul>
+<pre><code class="language-ts">interface FeedSearchResult {
+  id: string;
+  name: string;
+  description?: string;    // plainText
+  host?: string;
+  subscribers?: number;
+  lastUpdated?: string;
+  dormant: boolean;
+  feedUrl: string | null;  // https only, null when it can't be added
+  added: boolean;
+}
+</code></pre>
+<ul>
+<li><strong>Rows are untrusted.</strong> Keep at most 20, in the order given, as Feedly's terms ask. Pass names through <code>plainText</code> and addresses through <code>parseFeedUrl</code>, trying HTTPS. Drop <code>iconUrl</code>, <code>visualUrl</code>, and <code>coverUrl</code>, because clients can't choose where artwork comes from. Rows get letter tiles.</li>
+<li><strong>Searching fetches no feed.</strong> The feed is fetched when someone clicks <code>+</code>.</li>
+<li><strong>Nothing is kept.</strong> Words and results stay out of SQLite, logs, and backups. Keep an in-memory cache of one hour and 50 searches, and limit calls to 20 an hour per process. No automatic fallback to another provider, because that would send words to a second company without asking.</li>
+</ul>
+
+<h3 id="where-this-meets-podcast-search">Where this meets podcast search</h3>
+<p><strong>Since written:</strong> podcast search has shipped, with <code>POST /directory/search</code> and <code>directory_search_open</code> much as below. See <a href="podcast-search-plan.html">the podcast plan</a>.</p>
+<p><a href="podcast-search-plan.html">The podcast plan</a>, which is on its own branch and not yet committed, reaches the same rules: send on a click, label the company, keep nothing, letter tiles, and <code>+</code> plans before adding. Neither is built, so share it:</p>
+<ul>
+<li><strong>One route and one row type.</strong> <code>POST /directory/search</code> with <code>{ "query", "kind": "rss" | "podcast", "limit" }</code>. A provider is fixed for each kind.</li>
+<li><strong>One interface row</strong> and one results section, with the chip choosing the kind. One click sends words to one named company.</li>
+<li><strong>One agent card</strong>, <code>directory_search_open</code>, in place of <code>podcast_search_open</code> and a second tool.</li>
+<li><strong>Discovery helps podcasts too.</strong> The HTTPS upgrade and the check before ready apply to feeds from Apple. Feedly also returns podcast feeds, which the check can route to the <code>podcast</code> connector.</li>
+</ul>
+<p>If the podcast work ships first, <code>POST /feeds/search</code> with the same response is fine.</p>
+
+<h3 id="http-api-and-openapi">HTTP API and OpenAPI</h3>
+<table>
+<thead><tr><th>Route</th><th>Body</th><th>Returns</th></tr></thead>
+<tbody><tr><td><code>POST /directory/search</code></td><td><code>{ "query": "...", "kind": "rss", "limit": 20 }</code></td><td><code>{ "provider": "feedly", "items": [...] }</code></td></tr>
+<tr><td><code>POST /connections/plan</code></td><td>Unchanged</td><td>Adds <code>searchable</code>, and <code>feedHost</code> for the interface</td></tr>
+</tbody>
+</table>
+<p>POST with <code>X-Fn-Internet: 1</code>, for the same reasons as the podcast plan: no web page can trigger it with an image tag, and the words stay out of addresses. Update <code>server-assets/openapi.json</code> and <a href="api.html"><code>docs/api.html</code></a>.</p>
+
+<h3 id="cli">CLI</h3>
+<ul>
+<li><code>connections plan</code> improves with no change to its arguments.</li>
+<li><code>directory search --query TEXT [--section ID]</code> searches locally with no network, which covers the <a href="todo.html#adding-content">To-do</a> item.</li>
+<li><code>directory search --online --kind rss --query TEXT</code> calls the provider, and returns <code>feedUrl</code>. The words will be in the shell's history.</li>
+</ul>
+
+<h3 id="mcp">MCP</h3>
+<ul>
+<li>Set <code>catalog_search</code> to <code>mcp: true</code>, which covers the same <a href="todo.html#adding-content">To-do</a> item.</li>
+<li>Add <code>directory_search</code>, with <code>mcp: true</code>, <code>effect: 'outbound'</code>, <code>openWorldHint: true</code>, and <code>agent: { offered: false, because: 'later' }</code>. Its description has to say the words go to the named company, nothing is added, and results are untrusted.</li>
+<li>Update the count in <code>test/tools.test.mjs</code> and <code>test/fixtures/mcp-tools.json</code>.</li>
+</ul>
+
+<h3 id="interface">Interface</h3>
+<p>Everything stays in <code>ui/src/views/Connections.tsx</code>. PR 29 owns <code>ConnectionDetail.tsx</code>, and nothing here touches it or X's account status.</p>
+<ul>
+<li><strong>Typing sends nothing.</strong> The search box goes on filtering the local directory.</li>
+<li><strong>A row under the existing lookup row</strong>, when a provider is enabled: <strong>Search online for "words"</strong>, with <strong>Sends these words to Feedly</strong> underneath. Enter keeps doing what it does today.</li>
+<li><strong>Results</strong> in a <code>dir-section</code> titled <strong>Feeds from Feedly</strong>, using <code>DirectoryRow</code>: letter tile, name, then <code>host · 1,234 readers · updated March 2026</code>, and <code>+</code>. A dormant feed says <strong>No recent posts</strong>. A row with no <code>feedUrl</code> says <strong>Not available over HTTPS</strong> in place of <code>+</code>.</li>
+<li><strong><code>+</code> plans, then adds, then refreshes.</strong> If planning fails, the row says why and nothing is added, because sources can only be paused today.</li>
+<li><strong>The Add sheet shows the feed's host</strong> next to its name, because a page can name any address as its feed.</li>
+<li><strong>Choices</strong> already work, and GitHub repositories will use them.</li>
+<li><strong>Words in the Add sheet</strong> offer <strong>Search online</strong> when <code>searchable</code> is set. Without a provider, they say to try the directory or paste an address.</li>
+<li><strong>Local directory.</strong> More category chips, with rows as they are today.</li>
+</ul>
+<p>Update <code>server-assets/privacy.html</code>, which today doesn't mention search words reaching a third party.</p>
+
+<h3 id="on-board-agent">On-board agent</h3>
+<div class="scroll"><table>
+<thead><tr><th>Ability</th><th>Tool</th><th>Effect</th><th>Level</th></tr></thead>
+<tbody><tr><td>Better discovery</td><td><code>source_add_address</code>, existing</td><td><code>outbound</code></td><td><code>outbound</code> card, unchanged. Change its line to: Reads this address and up to eight common feed addresses on that site, then adds what it finds</td></tr>
+<tr><td>Larger directory</td><td><code>catalog_search</code>, <code>catalog_add</code>, existing</td><td><code>local_read</code>, <code>starts_collection</code></td><td>No card with <code>ownText</code>, and review. <strong>It's only <code>ownText</code> if we write each name and description.</strong> Text copied from a list or a feed means removing the mark</td></tr>
+<tr><td>Online search</td><td>New <code>directory_search_open</code></td><td><code>outbound</code></td><td><code>outbound</code> card. Results open in Connections, and never reach the model</td></tr>
+<tr><td>Reading search results</td><td><code>directory_search</code></td><td><code>outbound</code></td><td>Not offered, <code>later</code></td></tr>
+<tr><td>Finding feeds for any address</td><td><code>connections_plan</code>, existing</td><td><code>may_spend</code></td><td>Still not offered</td></tr>
+</tbody>
+</table></div>
+<p><strong>The card, not a read,</strong> for the reasons in the podcast plan, and one more that's specific to this provider: Feedly's <code>query</code> accepts an address. If a search makes Feedly look that address up, a misled model could use it to send library data to a server it chose, which <a href="prompt-injection.html"><code>docs/prompt-injection.html</code></a> forbids. So the card has <code>spoken: ({ query }) =&gt; query</code>, and its <code>check</code> refuses anything address-shaped, as well as invisible characters. Add the tool to <code>WINDOW_TOOLS</code>. <code>test/tools.test.mjs</code> already enforces this shape, because only <code>local_read</code> and <code>reads_named_page</code> tools can run without a card.</p>
+<p><strong>Feedsearch can never be offered to a model,</strong> because it crawls whatever address it's given.</p>
+<p><strong>What a misled model can do with better discovery:</strong> nothing new. The address still has to be one the person typed, and nothing is fetched before the click. The extra paths come from a fixed list and carry no model text. Checking a feed before adding means fetching an address the page chose, before the source exists, but the first refresh fetches it anyway, and it holds nothing from the library. <a href="prompt-injection.html"><code>docs/prompt-injection.html</code></a> needs no new exception, only a line on the card's wording, plus the new card if online search is built.</p>
+
+<h2 id="what-it-cant-do">What it can't do</h2>
+<ul>
+<li><strong>Find a feed that doesn't exist.</strong> Generating a feed from a page, as RSS-Bridge does, is scraping that breaks one site at a time, so it stays out.</li>
+<li><strong>Get past a site that blocks the app.</strong> Reuters stays out. Sending browser cookies or pretending to be a browser isn't an option.</li>
+<li><strong>Search by topic offline, in any depth.</strong> The local directory has what we put in it.</li>
+<li><strong>Promise a result can be added.</strong> Search rows can be stale, <code>http://</code> only, over the limit, or wrong.</li>
+<li><strong>Resolve YouTube <code>@handle</code> or <code>/c/</code> without a key or account.</strong></li>
+<li><strong>Read everything.</strong> Medium's paywalled stories <a href="https://help.medium.com/hc/en-us/articles/214874118-Using-RSS-feeds-of-profiles-publications-and-topics">aren't complete in feeds</a>. Feeds behind a sign-in stay out, and feeds that aren't UTF-8 still fail.</li>
+<li><strong>Read JSON Feed,</strong> until the connector does.</li>
+</ul>
+
+<h2 id="risks">Risks</h2>
+<ol>
+<li><strong>Feedly's terms and future.</strong> The endpoint is outside today's documentation, and the general terms name competing apps. It can be turned off for every copy at once, and shipped installers can't be recalled. This is why I recommend written permission first. The plan keeps the provider in one file, and an outage shows a plain message.</li>
+<li><strong>Search words are private.</strong> They can reveal health, money, or beliefs. Click-only sending, the label, and keeping nothing are the whole defense, and Feedly's policy doesn't say what it keeps.</li>
+<li><strong>Trying paths on someone's site.</strong> A failed lookup makes up to 9 requests. It only happens when a person asks, and the app identifies itself. Blocked sites may see it as probing, so the budget stays small.</li>
+<li><strong>A wrong feed.</strong> A common path can hold a feed the site doesn't consider its main one, and a page can name any address. Checking proves it's a feed, not that it's the right one. Showing the host, and the existing click to add, are the defense.</li>
+<li><strong>Pattern rot.</strong> Sites change these addresses, and half the table is undocumented. Tests use fixtures, so a by-hand check has to catch it.</li>
+<li><strong>Larger feeds.</strong> 8 MiB uses more memory per refresh across more sources. Podcasts already take that size, but a library could hold many full-text feeds, so this is the owner's call.</li>
+<li><strong>Hostile search rows.</strong> Anyone can create a feed that ranks for a word. It's still only a feed, and strangers' words, like any other. It reaches the agent if websites are shared with it.</li>
+<li><strong>Reddit.</strong> I couldn't read its terms, and the pattern may not be allowed. Its entry stays out until someone reads them. <code>/r/name/.rss</code> returned a feed once from this computer, and that may change.</li>
+</ol>
+
+<h2 id="build-plan">Build plan</h2>
+<p>Steps 1 to 4 need no third party and no decision, except where noted, and could be one PR.</p>
+<ol>
+<li><strong>Reading pages and feeds correctly. Built in this PR.</strong> Add the HTML <code>Accept</code> header, the <code>&lt;/head&gt;</code> stop, the <code>isFeed</code> fix, <code>rel</code> checks, comment stripping, the HTTPS upgrade, and the corrected size error. Change the RSS limit only if approved. Approved, and raised to 8 MiB, under <a href="#decisions-for-the-owner">decision 2</a>.
+<p>Tests, in <code>test/connections.test.mjs</code>, with stub fetchers:</p>
+<ul>
+<li>A stylesheet line, a commented-out link, <code>rel="stylesheet"</code>, <code>application/xml</code>, and <code>application/rdf+xml</code>.</li>
+<li>A page over 2 MiB with its link in <code>&lt;head&gt;</code>, and a link at 400 KB.</li>
+<li>An <code>http://</code> address and an <code>http://</code> link, both of which only ever fetch <code>https://</code>.</li>
+<li>In a new transport test: the read stops at the right place, redirects are still checked, and the size error is right without a <code>Content-Length</code>.</li>
+</ul></li>
+<li><strong>Checking before ready, common paths, <code>searchable</code>. Built in this PR.</strong>
+<p>Tests:</p>
+<ul>
+<li>A dead advertised feed is not ready.</li>
+<li>Paths run after a 403 and after a redirect, relative to the section first.</li>
+<li><code>calls.length</code> stays within the budget, on one origin.</li>
+<li>An advertised address on a private host is never fetched.</li>
+<li><code>astronomy</code> and <code>space news</code> return <code>searchable</code> and fetch nothing.</li>
+<li>The first test in that file asserts one request and no guessing. Its advertised-feed case now makes two requests, so change it deliberately, and keep its point that nothing is guessed when a page advertises a feed.</li>
+</ul></li>
+<li><strong>Known sites. Built in this PR,</strong> for Medium, GitHub, Tumblr, Blogger, and a pasted YouTube feed address. Reddit is left out, under <a href="#decisions-for-the-owner">decision 3</a>.
+<p>Tests: a table of synthetic addresses to expected feeds. <code>medium.com.testsite.org</code> and <code>notmedium.com</code> don't match. A pasted YouTube feed address makes no request, <code>/user/</code> calls a stub <code>apiFetcher</code> with <code>forUsername</code>, and <code>/c/</code> and <code>@handle</code> without a key make no request.</p></li>
+<li><strong>Agent card wording.</strong> Change the <code>source_add_address</code> line, and update <a href="connectors.html"><code>docs/connectors.html</code></a> and <a href="agent-workflows.html"><code>docs/agent-workflows.html</code></a>.
+<p>Tests, in <code>test/agent-control.test.mjs</code>: a scripted model doing what a hostile post says still can't get an address past <code>spoken</code>, and nothing is fetched before the click. Then run <code>scripts/check-real-injection.mjs claude</code> and <code>codex</code> by hand.</p></li>
+<li><strong>Directory.</strong> Grow <code>src/core/catalog.ts</code> from the CC0 list, writing each description ourselves. Add <code>hosts</code> and more categories. Add <code>scripts/check-directory.mjs</code>, run by hand outside the test suite, which also covers the <a href="todo.html#adding-content">To-do</a> item, and a similar check for known-site patterns. Offer the directory through the CLI and MCP.
+<p>Tests: every entry parses against its connector's schema, each host belongs to one entry, a typed host offers the entry and fetches nothing, and the MCP count and fixture are updated.</p></li>
+<li><strong>Online search, once a provider agrees.</strong> Build the transport, connector, service operation, cache, limit, route, CLI, MCP tool, interface, and privacy notice.
+<p>Tests, with a synthetic <code>test/fixtures/feedly-search.json</code>:</p>
+<ul>
+<li>Normal rows, <code>http://</code> upgrade, and a private host, credentials in an address, and an oversized name.</li>
+<li>Bad JSON, 403, 429, and a timeout.</li>
+<li>The order is kept. The words don't appear in errors, or in the database and its WAL file.</li>
+<li>A search adds nothing and fetches no feed. A repeat makes no call, and the limit refuses the twenty-first.</li>
+<li>In <code>test/api-http.test.mjs</code>: other paths on the host and any credential are refused, and no redirect is followed.</li>
+<li>In <code>test/web.test.mjs</code>: the header is required, and GET gets 405.</li>
+<li>Interface: typing makes no request, and <code>+</code> adds nothing when planning fails.</li>
+</ul></li>
+<li><strong>Agent card for search.</strong> Build <code>directory_search_open</code>, <code>WINDOW_TOOLS</code>, and the window's handling, and update <a href="prompt-injection.html"><code>docs/prompt-injection.html</code></a> and <a href="agent-plan.html"><code>docs/agent-plan.html</code></a>.
+<p>Tests: words from a feed item and address-shaped queries are refused before and after reading, no request goes out before the click, results never appear in a prompt, and an MCP client can't apply the card.</p></li>
+<li><strong>Own-key web search, only if no provider agrees.</strong> First, with a key, test <code>ext:rss</code> and plain searches through the API, and measure how many rows lead to a feed. Then build the provider, <code>brave.apiKey</code>, and the search row.
+<p>Tests: the key appears only in its header, and never in an address, error, or log. A row with no feed adds nothing. Searching fetches no row's address. With no key, no request is made. The agent's card is <code>cost</code>, and is refused after reading.</p></li>
+</ol>
+
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li><strong>Reddit's terms and RSS documentation.</strong> My tools refused <code>reddit.com</code> and <code>redditinc.com</code>, so this is unread, and the pattern rests on one request.</li>
+<li><strong>Ghost's and Tumblr's feed paths in their own documentation.</strong> I found none. Ghost's links worked, and Tumblr's path answered.</li>
+<li><strong>WordPress's paths in its current documentation.</strong> The page I read doesn't state them. The <code>/feed/</code> fallback is already in the code, and worked on live sites.</li>
+<li><strong>What Feedly does with an address in <code>query</code>,</strong> and whether it fetches that address. I assumed it can.</li>
+<li><strong>What Feedly and NewsBlur keep from searches.</strong> I didn't read NewsBlur's policy.</li>
+<li><strong>Whether the API terms override Feedly's general terms,</strong> or what "business application" means there. Only Feedly or a lawyer can settle that.</li>
+<li><strong>How many feeds in the CC0 list work.</strong> I didn't test them.</li>
+<li><strong>Long-term reliability of anything.</strong> Every request was on one day, from one address, and sites may answer other addresses differently.</li>
+<li><strong>That the 34-site sample represents the web.</strong> It doesn't. It was built to cover platforms.</li>
+<li><strong>Open-source readers using Feedly's route.</strong> One search found none, which proves little.</li>
+<li><strong>Any web search API with a key.</strong> I had none. Brave's operators were tried on its public search page, about seven queries, and not through the API. The 11-of-30 sample used a different search tool, so Brave's or Firecrawl's hits may do better or worse. Firecrawl's, Exa's, and Tavily's results are untested.</li>
+<li><strong>Whether a person's own key in this app fits those terms.</strong> None of them addresses it directly, and I couldn't find Exa's terms.</li>
+<li><strong>Some of Brave's details.</strong> Its free credit figures conflict on its own page, its card requirement and parts of its pricing came through a summary, and I found no privacy notice specific to its API.</li>
+</ul>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<ol>
+<li><strong>Online topic search: ask first, or go without?</strong> I recommend asking Feedly in writing (its terms list terms@feedly.com), saying what fn internet is and asking about its general terms, the business-app clause, and this route. It's also worth asking NewsBlur's operator about unsigned use. Until one agrees, topic search stays in the local directory. Using Feedly without asking would work today, and is less risky for a personal copy than for public installers.</li>
+<li><strong>Raise the RSS limit from 2 MiB to 8 MiB?</strong> I recommend yes. It's the same limit podcasts use, and it lets full-text blogs work, at the cost of more memory per refresh. <strong>Decided November 7, 2026: raised to 8 MiB.</strong> Podcasts have since gone to 32 MiB, so the two limits are no longer the same.</li>
+<li><strong>Reddit: include it?</strong> It's left out until someone reads Reddit's terms, which I couldn't do. <strong>Decided November 7, 2026: left out.</strong> A Reddit address is read like any other site.</li>
+<li><strong>Own-key web search: build it?</strong> I recommend only if no provider agrees to decision 1. It's useful for people willing to set up a key, and it shares the search interface, but most rows won't lead to a feed.</li>
+</ol>
+</main>
+</body>
+</html>

@@ -1,0 +1,2143 @@
+import { CollectionLog, collectionCounts } from './collection-log.js';
+import { SiteRecords } from './sites.js';
+import type { CollectionCounts, CollectionRun } from './types.js';
+import { podcastLinks } from './podcast-audio.js';
+import { PodcastStore } from './podcast-store.js';
+import { OLDEST_UPGRADABLE, SCHEMA, SCHEMA_VERSION, STEPS } from './schema.js';
+import { MAX_ITEM_TEXT } from './types.js';
+import { PODCAST_DEFAULTS, podcastDetails, type PodcastTranscript } from './podcast-types.js';
+import { randomUUID } from 'node:crypto';
+import type { PodcastDigestWindow } from './podcast-digest.js';
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { backup, DatabaseSync } from 'node:sqlite';
+import type { Keep } from './retention.js';
+import type { Automation } from './automations.js';
+import { postDetails, postWords, type PostDetails } from './posts.js';
+import { xFeedSettings, budgetDay, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
+import { youtubeImage } from '../connectors/images.js';
+import { itemPosition, listPosition } from './item-position.js';
+import { profileUrl } from './profiles.js';
+
+/** A stored configuration, which the core wrote itself. Anything unreadable counts as empty. */
+const parseConfig = (value: unknown): Record<string, unknown> => {
+  try {
+    const parsed: unknown = JSON.parse(String(value));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch { return {}; }
+};
+import type { AccountSourceProvider, FeedImportResult, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, AutomationRun, AgentMessage, AgentProposal, SearchFeed, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText } from './types.js';
+
+// The file keeps its original name, so a library made before the app was renamed still opens.
+export const LIBRARY_FILE = 'fn-internet.sqlite';
+/** How many earlier theme choices Undo can step back through. They hold nothing a theme menu doesn't. */
+export const THEME_STEPS_KEPT = 5;
+/** What the file was called when the app was Little Internet. A library that still has it is renamed as it's opened. */
+const FORMER_LIBRARY_FILE = 'little-internet.sqlite';
+/** The design Home had before there were several. It can't be removed, so Home always has one to show. */
+export const HOME_FIRST_DESIGN = 'home';
+/** How long the refresh log keeps a refresh, the most refreshes it keeps, and the most failures it keeps for one. */
+export const REFRESH_LOG_DAYS = 30;
+/**
+ * How long what was removed stays in the change sequence. A client that last caught up longer ago than this starts
+ * again from the beginning. It's as long as a device can go unused before it has to sign in again.
+ */
+export const CHANGES_GONE_DAYS = 90;
+const LIBRARY_ID = 'library.id';
+export const REFRESH_LOG_RUNS = 500;
+export const REFRESH_LOG_FAILURES = 200;
+
+/**
+ * How many items a source keeps the first time it's collected, by kind: the newest, so adding a podcast brings its latest
+ * episodes and not a back catalogue of a thousand. What's passed over is kept in passed_items, so a later refresh can't
+ * bring it in either. Adding the source again by hand starts this over. X isn't here, because its reads are already
+ * bounded and paid for. A site's section opens each article as a page, so its connector opens only this many and names
+ * the rest as passed over, and this is also the most it opens in any later run.
+ */
+export const FIRST_COLLECTION: Readonly<Record<string, number>> = { rss: 25, podcast: 5, youtube: 10, bluesky: 20, mastodon: 20, site: 25 };
+
+// The one proposal whose action only the window can carry out.
+export const WINDOW_TOOLS: readonly string[] = ['app_settings', 'browser_open', 'directory_search_open'];
+
+export interface HomePageRow { currentVersion: number | null; drawVersion: number | null; refusedVersion: number | null; refusedReason: string | null }
+export interface HomeVersionRow { id: number; source: string; author: string; label: string; basedOn: number | null; afterReading: boolean; pinned: boolean; createdAt: string }
+export interface HomeDesignRow { id: string; name: string; createdAt: string }
+type HomeVersionInput = { source: string; author: string; label: string; basedOn: number | null; afterReading: boolean; keep: number };
+/** Someone else changed the page after this version was started from it. */
+export class HomeConflict extends Error {
+  constructor() { super('Home changed while this was being made. Look at the page again, then try again.'); this.name = 'HomeConflict'; }
+}
+
+type Row = Record<string, unknown>;
+const homeVersionFromRow = (r: Row): HomeVersionRow => ({
+  id: Number(r.id), source: String(r.source), author: String(r.author), label: String(r.label), basedOn: r.based_on === null ? null : Number(r.based_on),
+  afterReading: Boolean(r.after_reading), pinned: Boolean(r.pinned), createdAt: String(r.created_at),
+});
+const sourceFromRow = (r: Row): Source => ({
+  id: String(r.id), connectorId: String(r.connector_id), name: String(r.name),
+  config: JSON.parse(String(r.config)) as Record<string, unknown>,
+  enabled: Boolean(r.enabled), weight: Number(r.weight), createdAt: String(r.created_at),
+  lastSyncedAt: r.last_synced_at === null ? null : String(r.last_synced_at),
+  lastError: r.last_error === null ? null : String(r.last_error),
+  cursor: r.cursor === null ? null : JSON.parse(String(r.cursor)) as Record<string, unknown>,
+  ...(typeof r.image_url === 'string' ? { imageUrl: r.image_url } : {}),
+  ...(typeof r.avatar_url === 'string' ? { avatarUrl: r.avatar_url } : {}),
+  schedule: typeof r.schedule === 'string' ? JSON.parse(r.schedule) as number[] : null,
+  lastAttemptAt: typeof r.last_attempt_at === 'string' ? r.last_attempt_at : null,
+  retention: typeof r.retention === 'string' ? JSON.parse(r.retention) as Keep : null,
+  folder: typeof r.folder === 'string' && r.folder.trim() ? r.folder : null,
+});
+const inboxFromRow = (r: Row) => {
+  let actor: unknown, post: unknown;
+  try { actor = JSON.parse(String(r.actor)); post = JSON.parse(String(r.post)); } catch { /* checked below */ }
+  const person = postDetails.safeParse({ text: '', links: [], media: [], author: actor });
+  const details = postDetails.safeParse(post);
+  return {
+    id: String(r.id), kind: String(r.kind) as 'mention' | 'reply', externalId: String(r.external_id), ref: String(r.ref), url: String(r.url),
+    at: String(r.event_at), collectedAt: String(r.collected_at), read: Boolean(r.is_read), done: Boolean(r.is_done), revision: Number(r.revision),
+    ...(person.success && person.data.author ? { actor: person.data.author } : {}), ...(details.success ? { post: details.data } : {}),
+  };
+};
+const storedPost = (value: unknown) => {
+  if (typeof value !== 'string') return undefined;
+  try {
+    const parsed = postDetails.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : undefined;
+  } catch { return undefined; }
+};
+/**
+ * What every read of an item selects. Whether the library holds text for it, and whether that's surely the whole
+ * article or the first part of a long one, is all a list says of it, never the text: `has_text` is null with none, 1
+ * with what a source carried, 2 when it's whole, and 3 when it was cut.
+ */
+const ITEM_COLUMNS = 'i.*, s.name AS source_name, s.connector_id, s.image_url AS source_image_url, (SELECT CASE WHEN t.truncated = 1 THEN 3 WHEN t.whole = 1 THEN 2 ELSE 1 END FROM item_texts t WHERE t.item_id = i.id) AS has_text';
+const itemFromRow = (r: Row): Item => {
+  const post = storedPost(r.post);
+  let podcast;
+  try { const parsed = podcastDetails.safeParse(JSON.parse(String(r.podcast))); if (parsed.success) podcast = parsed.data; } catch { /* Older items have no podcast fields. */ }
+  const videoId = r.connector_id === 'youtube' ? /^yt:video:([A-Za-z0-9_-]{11})$/.exec(String(r.external_id))?.[1] : undefined;
+  const artwork = r.image_url ?? r.source_image_url ?? (videoId ? youtubeImage(videoId) : undefined);
+  return ({
+  id: String(r.id), sourceId: String(r.source_id), sourceName: String(r.source_name),
+  connectorId: String(r.connector_id),
+  externalId: String(r.external_id), url: String(r.url), title: String(r.title),
+  kind: r.kind as Item['kind'], summary: r.summary === null ? undefined : String(r.summary),
+  author: r.author === null ? undefined : String(r.author),
+  publishedAt: r.published_at === null ? undefined : String(r.published_at),
+  fetchedAt: String(r.fetched_at), read: Boolean(r.is_read), saved: Boolean(r.is_saved),
+  ...(typeof artwork === 'string' ? { imageUrl: artwork } : {}),
+  ...(post ? { post } : {}),
+  ...(podcast ? { podcast } : {}),
+  ...(r.has_text ? { hasText: true as const } : {}),
+  ...(Number(r.has_text) === 2 ? { textWhole: true as const } : {}),
+  ...(Number(r.has_text) === 3 ? { textTruncated: true as const } : {}),
+  });
+};
+
+function page<T>(items: T[], total: number, limit: number, offset: number): Page<T> {
+  return { items, total, limit, offset, nextOffset: offset + items.length < total ? offset + items.length : null };
+}
+
+function chatFromRow(row: Row): AgentChat {
+  return { id: String(row.id), title: String(row.title), named: Boolean(row.named), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, archived: Boolean(row.archived), messageCount: Number(row.message_count), ...(typeof row.automation_id === 'string' ? { automationId: row.automation_id } : {}), createdAt: String(row.created_at), updatedAt: String(row.updated_at) };
+}
+
+function refreshRunFromRow(row: Row): RefreshRun {
+  const waited = JSON.parse(String(row.waited)) as Record<string, number>;
+  return { id: String(row.id), startedAt: String(row.started_at), finishedAt: String(row.finished_at), startedBy: String(row.started_by) as RefreshStartedBy, scope: String(row.scope) as RefreshScope,
+    ok: Number(row.ok), failed: Number(row.failed), inserted: Number(row.inserted), waited };
+}
+
+function automationFromRow(row: Row): Automation {
+  const text = (value: unknown) => typeof value === 'string' ? value : null;
+  return {
+    id: String(row.id), name: String(row.name), instruction: String(row.instruction), target: row.target === 'home' ? 'home' : 'chat',
+    ...(typeof row.podcast_shows === 'string' ? { podcastShows: JSON.parse(row.podcast_shows) as string[] } : {}),
+    hours: JSON.parse(String(row.hours)), days: JSON.parse(String(row.days)), enabled: Boolean(row.enabled), runtime: text(row.runtime),
+    armedAt: String(row.armed_at), lastRunAt: text(row.last_run_at), lastChatId: text(row.last_chat_id), lastError: text(row.last_error),
+    createdAt: String(row.created_at), updatedAt: String(row.updated_at),
+  };
+}
+
+function messageFromRow(row: Row): AgentMessage {
+  return { id: String(row.id), chatId: String(row.chat_id), seq: Number(row.seq), role: row.role as AgentMessage['role'], text: String(row.text), scope: row.scope === null ? null : JSON.parse(String(row.scope)), citations: JSON.parse(String(row.citations)), tools: JSON.parse(String(row.tools)), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, complete: Boolean(row.complete), readUntrusted: Boolean(row.read_untrusted), ...(row.chosen ? { chosen: true } : {}), ...(typeof row.feeds === 'string' && row.feeds !== '[]' ? { feeds: JSON.parse(row.feeds) } : {}), ...(typeof row.shows === 'string' && row.shows !== '[]' ? { shows: JSON.parse(row.shows) } : {}), error: row.error === null ? null : String(row.error), createdAt: String(row.created_at) };
+}
+
+/**
+ * A page of a list that's newest first, then by ID. `total` counts the whole list. After a position, `nextOffset` means
+ * nothing, so it's null, and `nextAfter` is where to carry on from, which holds still as the list changes.
+ */
+function positioned<T>(items: T[], total: number, limit: number, offset: number, after: ItemPosition | undefined, more: boolean, position: (item: T) => string): PositionedPage<T> {
+  const offsets = page(items, total, limit, offset);
+  return { ...offsets, nextOffset: after ? null : offsets.nextOffset, nextAfter: more && items.length ? position(items.at(-1)!) : null };
+}
+
+function noteFromRow(row: Row): Note {
+  return { id: String(row.id), title: String(row.title), body: String(row.body), createdBy: row.created_by as Note['createdBy'], createdAt: String(row.created_at), updatedAt: String(row.updated_at) };
+}
+
+function proposalFromRow(row: Row, podcasts: PodcastStore): AgentProposal {
+  const marker = row.tool === 'podcast_mark' ? JSON.parse(String(row.input)) as { id: string; token: string } : null;
+  const canUndo = marker && (row.status === 'open' || (row.status === 'applied' && podcasts.markerState(marker.id).batches.some(b => b.batch === marker.token)));
+  return { ...(canUndo ? { markerUndo: { id: marker.id, batch: marker.token } } : {}), id: String(row.id), chatId: String(row.chat_id), messageId: String(row.message_id), digest: String(row.digest), level: row.level as AgentProposal['level'], title: String(row.title), changes: JSON.parse(String(row.changes)), windowChange: WINDOW_TOOLS.includes(String(row.tool)) ? JSON.parse(String(row.input)) : null, afterReading: Boolean(row.after_reading), status: row.status as AgentProposal['status'], outcome: row.outcome === null ? null : String(row.outcome), createdAt: String(row.created_at), expiresAt: String(row.expires_at), decidedAt: row.decided_at === null ? null : String(row.decided_at) };
+}
+
+const CHAT_COLUMNS = '*, (SELECT COUNT(*) FROM agent_messages m WHERE m.chat_id = agent_chats.id) AS message_count';
+const MAX_SEARCH_TERMS = 16;
+const MATCH_START = '\uE000';
+const MATCH_END = '\uE001';
+
+export interface SearchTerm { value: string; quoted: boolean }
+
+/** What research limits items and transcripts to. `connectorIds` is what's shared with a model, when one is asking. */
+export interface ResearchFilter { connectorIds?: readonly string[] | undefined; connectorId?: string | undefined; sourceId?: string | undefined; saved?: boolean | undefined; since?: string | undefined }
+export interface ResearchChatRow { messageId: string; chatId: string; chatTitle: string; role: 'user' | 'assistant'; text: string; createdAt: string; cited: string[] }
+
+function researchWhere(filter: ResearchFilter, date: string): { where: string; params: string[] } {
+  const clauses: string[] = [];
+  const params: string[] = [];
+  if (filter.connectorIds !== undefined) { clauses.push(filter.connectorIds.length ? `s.connector_id IN (${filter.connectorIds.map(() => '?').join(', ')})` : '0'); params.push(...filter.connectorIds); }
+  if (filter.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(filter.connectorId); }
+  if (filter.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(filter.sourceId); }
+  if (filter.saved !== undefined) clauses.push(filter.saved ? 'i.is_saved = 1' : 'i.is_saved = 0');
+  if (filter.since !== undefined) { clauses.push(`${date} >= ?`); params.push(filter.since); }
+  return { where: clauses.map(clause => ` AND ${clause}`).join(''), params };
+}
+
+/** Words and "quoted phrases". Search syntax never comes from the person's text, so any text is a safe query. */
+export function searchTerms(text: string): SearchTerm[] {
+  const terms: SearchTerm[] = [];
+  for (const [, quoted, word] of text.matchAll(/"([^"]*)"|(\S+)/g)) {
+    const value = (quoted ?? word ?? '').replace(/["\p{Cc}]/gu, ' ').trim();
+    if (/[\p{L}\p{N}]/u.test(value)) terms.push({ value, quoted: quoted !== undefined });
+  }
+  return terms.slice(0, MAX_SEARCH_TERMS);
+}
+
+function indexQuery(terms: SearchTerm[]): string {
+  return terms.map(({ value, quoted }, index) => `"${value}"${!quoted && index === terms.length - 1 ? ' *' : ''}`).join(' ');
+}
+
+/** Prefix-match only a trailing word of 3+ letters so short numbers like "5" or "24" don't match "500" or "240". */
+function itemIndexQuery(terms: SearchTerm[]): string {
+  return terms.map(({ value, quoted }, index) => `"${value}"${!quoted && index === terms.length - 1 && /^[\p{L}]{3,}$/u.test(value) ? ' *' : ''}`).join(' ');
+}
+
+function markedSnippet(marked: string): Pick<AgentSearchHit, 'snippet' | 'highlights'> {
+  const highlights: [number, number][] = [];
+  let snippet = '';
+  let start = -1;
+  for (const character of marked) {
+    if (character === MATCH_START) start = snippet.length;
+    else if (character === MATCH_END) { if (start >= 0) highlights.push([start, snippet.length]); start = -1; }
+    else snippet += character;
+  }
+  return { snippet, highlights };
+}
+
+function plainSnippet(text: string, terms: SearchTerm[]): Pick<AgentSearchHit, 'snippet' | 'highlights'> {
+  const found = (body: string, value: string, from = 0) => body.toLowerCase().indexOf(value.toLowerCase(), from);
+  const first = Math.min(...terms.map(({ value }) => { const at = found(text, value); return at < 0 ? text.length : at; }));
+  const from = Math.max(0, first - 60);
+  const snippet = `${from > 0 ? '…' : ''}${text.slice(from, from + 200)}${text.length > from + 200 ? '…' : ''}`;
+  const highlights: [number, number][] = [];
+  for (const { value } of terms) {
+    for (let at = found(snippet, value); at >= 0; at = found(snippet, value, at + value.length)) highlights.push([at, at + value.length]);
+  }
+  return { snippet, highlights: highlights.sort((a, b) => a[0] - b[0]) };
+}
+
+/** Leaves a copy as one self-contained file and proves it is a whole library. Throws if it is not. */
+/** A restored library goes back to keeping everything, so its first refresh can't remove what it was restored to get back. */
+export function keepEverything(path: string): void {
+  const db = new DatabaseSync(path);
+  try {
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
+    if (tables.has('library_settings')) db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'podcast.%' OR key = ?").run(LIBRARY_ID);
+    if (tables.has('podcast_release_alerts')) db.exec('DELETE FROM podcast_release_alerts');
+    if (tables.has('podcast_jobs')) db.exec('DELETE FROM podcast_jobs');
+    if (tables.has('podcast_episodes')) db.exec('UPDATE podcast_episodes SET file = NULL, bytes = 0, mime = NULL, downloaded_at = NULL');
+    if (tables.has('podcast_garbage')) db.exec('DELETE FROM podcast_garbage');
+    if (db.prepare('PRAGMA table_info(sources)').all().some(column => column.name === 'retention')) db.exec('UPDATE sources SET retention = NULL');
+    // A restored copy makes no model requests by itself until a person turns its automations back on.
+    if (tables.has('automations')) db.exec('UPDATE automations SET enabled = 0');
+    // What a device sent before is another library's answer now.
+    if (tables.has('request_keys')) db.exec('DELETE FROM request_keys');
+    // The sign-ins were in the app's Chrome profile, which no backup holds. Every site needs signing in to again, and
+    // none is shared with the agent until a person says so here.
+    if (tables.has('sites')) db.exec("UPDATE sites SET state = 'needs_sign_in', share_text = 0, checked_at = NULL");
+  } finally {
+    db.close();
+  }
+}
+
+export function sealLibraryFile(path: string): ChatRecordCounts {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path);
+    const schemaVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+    if (schemaVersion > SCHEMA_VERSION) throw new Error('This backup needs a newer version of fn internet.');
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").all().map(row => String(row.name)));
+    if (!tables.has('sources') || !tables.has('items')) throw new Error('This file is not an fn internet library.');
+    db.exec('PRAGMA journal_mode = DELETE');
+    const check = db.prepare('PRAGMA integrity_check').all();
+    if (check.length !== 1 || check[0]?.integrity_check !== 'ok') throw new Error('This library file is damaged.');
+    if (tables.has('agent_search')) db.exec("INSERT INTO agent_search(agent_search) VALUES('integrity-check')");
+    if (tables.has('item_search')) db.exec("INSERT INTO item_search(item_search) VALUES('integrity-check')");
+    const count = (table: string) => tables.has(table) ? Number(db!.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()!.count) : 0;
+    return { schemaVersion, counts: { sources: count('sources'), items: count('items'), chats: count('agent_chats'), messages: count('agent_messages'), proposals: count('agent_proposals'), notes: count('notes'), texts: count('item_texts') } };
+  } catch (error) {
+    throw error instanceof Error && /fn internet|damaged/.test(error.message) ? error : new Error('This file is not a usable fn internet library.');
+  } finally {
+    db?.close();
+  }
+}
+
+// Old enough to go, by the date it gives, or when it arrived if it gives none or one still to come, so a date in the future can't dodge a limit.
+const REMOVABLE = `source_id = ? AND is_saved = 0 AND CASE WHEN COALESCE(published_at, fetched_at) > ? THEN fetched_at ELSE COALESCE(published_at, fetched_at) END < ? AND id NOT IN (SELECT value FROM json_each(?))`;
+// Dates are compared as text, and a year past 9999 is written with a sign that sorts before every digit.
+const storedDate = (value: string | undefined) => value !== undefined && /^\d{4}-/.test(value) ? value : null;
+
+export interface ItemTotals { items: number; saved: number; bytes: number; oldestAt: string | null }
+
+/** SQLite is the only persistence implementation; adapters never access it directly. */
+/** Something else has this library open. */
+export class LibraryInUse extends Error {}
+
+/**
+ * Keeps every other process out of a library while something changes how its keys are kept, and refuses if one is
+ * already in it. Every server, scheduled job, CLI command, and MCP client has this database open in WAL mode for as long
+ * as it runs, which holds a shared lock whatever version it is, so this needs nothing from them, and the system lets go
+ * if this process dies. A library with no database has nothing to hold, and this doesn't make one.
+ */
+export function holdLibrary(dataDir: string): () => void {
+  const path = join(dataDir, LIBRARY_FILE);
+  if (!existsSync(path)) return () => undefined;
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path);
+    db.exec('PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;');
+  } catch (error) {
+    db?.close();
+    if (error instanceof Error && 'errcode' in error && (error.errcode === 5 || error.errcode === 6)) throw new LibraryInUse('Something else is using this library: the app, a server, a scheduled job, a CLI command, or an MCP client. Quit it first, then run this again.');
+    throw new Error("Could not check whether something else is using this library, so nothing was changed.");
+  }
+  const held = db;
+  return () => held.close();
+}
+
+/** How many copies made before an upgrade are kept. Each is a whole library, so older ones go as new ones arrive. */
+export const UPGRADE_BACKUPS_KEPT = 3;
+const UPGRADE_BACKUP = /^fn-internet-before-upgrade-\d{1,4}-\d{8}-\d{6}-\d{3}\.sqlite$/;
+
+/**
+ * A copy of the library as it is, before an upgrade changes how it's stored. An upgrade can't be undone, and an older
+ * version of the app can't open what a newer one has upgraded, so this copy is the way back. It's taken through SQLite, so
+ * it's whole even if another process was writing a moment ago, and checked before anything changes. If it can't be made,
+ * the library is left exactly as it was and the app doesn't open it.
+ */
+function backupBeforeUpgrade(db: DatabaseSync, dataDir: string, from: number): string {
+  const folder = join(dataDir, 'backups');
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
+  const path = join(folder, `fn-internet-before-upgrade-${from}-${stamp}.sqlite`);
+  const partial = `${path}.${randomUUID()}.partial`;
+  try {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
+    chmodSync(partial, 0o600);
+    sealLibraryFile(partial);
+    if (existsSync(path)) throw new Error('A backup with that name already exists.');
+    renameSync(partial, path);
+  } catch (error) {
+    try { rmSync(partial, { force: true }); } catch { /* Nothing was written there. */ }
+    throw new Error(`This library needs upgrading, and a backup of it couldn't be made first, so nothing was changed. ${error instanceof Error ? error.message : ''} Check that the library's folder can be written to and has room, then open the app again.`.replace(/\s+/g, ' '));
+  }
+  // Only the app's own upgrade copies, never a backup a person made.
+  try {
+    const older = readdirSync(folder).filter(name => UPGRADE_BACKUP.test(name)).sort().reverse().slice(UPGRADE_BACKUPS_KEPT);
+    for (const name of older) rmSync(join(folder, name), { force: true });
+  } catch { /* A copy that couldn't be tidied is no reason to stop an upgrade that's now safe. */ }
+  return path;
+}
+
+// Both listing and opening a digest episode use the same show membership and publication window.
+const IN_PODCAST_DIGEST = "s.connector_id = 'podcast' AND s.removed_at IS NULL AND i.source_id IN (SELECT value FROM json_each(?)) AND i.published_at >= ? AND i.published_at < ?";
+const digestParams = (digest: PodcastDigestWindow) => [JSON.stringify(digest.shows), digest.from, digest.until];
+
+export class Store {
+  private readonly db: DatabaseSync;
+  readonly podcasts: PodcastStore;
+  readonly collection: CollectionLog;
+  readonly sites: SiteRecords;
+  /** Set when opening this library upgraded it: the version it was at, and where the copy from before is. */
+  readonly upgradedFrom: { version: number; backup: string } | null = null;
+
+  constructor(dataDir: string) {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const path = join(dataDir, LIBRARY_FILE);
+    const former = join(dataDir, FORMER_LIBRARY_FILE);
+    // The file itself goes last, so stopping part way leaves a library this still finds and finishes renaming.
+    if (!existsSync(path) && existsSync(former)) for (const part of ['-wal', '-shm', '']) if (existsSync(former + part)) renameSync(former + part, path + part);
+    this.db = new DatabaseSync(path);
+    chmodSync(path, 0o600);
+    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+    const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
+    if (version > SCHEMA_VERSION) {
+      this.db.close();
+      throw new Error('This database needs a newer version of fn internet.');
+    }
+    if (version > 0 && version < OLDEST_UPGRADABLE) {
+      this.db.close();
+      throw new Error('This library is from before fn internet\'s first release, and this version can\'t upgrade it. Nothing was changed. Open it with the version of the app that made it.');
+    }
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    // A new library has nothing to lose. One that exists is copied before any step changes it.
+    if (version > 0 && version < SCHEMA_VERSION) {
+      try { this.upgradedFrom = { version, backup: backupBeforeUpgrade(this.db, dataDir, version) }; }
+      catch (error) { this.db.close(); throw error; }
+    }
+    if (version === 0) {
+      // A new library is made whole, as the schema says, with the one design Home starts with.
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.exec(SCHEMA);
+        this.db.prepare('INSERT INTO home_designs(page_id, name, created_at) VALUES (?, ?, ?)').run(HOME_FIRST_DESIGN, 'Home page', new Date().toISOString());
+        // Only newly created libraries opt in when local transcription is set up.
+        this.settingSet(PODCAST_DEFAULTS, { transcripts: 'prefer-local' });
+        this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
+      } catch (error) { this.db.exec('ROLLBACK'); this.db.close(); throw error; }
+    }
+    // One step for each version an existing library is behind, each whole or not at all, so stopping part way leaves a
+    // library at a version this can pick up from.
+    for (let next = Math.max(version, OLDEST_UPGRADABLE) + 1; version > 0 && next <= SCHEMA_VERSION; next += 1) {
+      const step = STEPS[next];
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (!step) throw new Error(`There is no step to version ${next}.`);
+        step(this.db);
+        this.db.exec(`PRAGMA user_version = ${next}; COMMIT;`);
+      } catch (error) { this.db.exec('ROLLBACK'); this.db.close(); throw error; }
+    }
+    // The change sequence's one row, and the library's ID, which a restored copy is given anew so a client that kept up
+    // with the original starts again. Read first, so opening a library that has both writes nothing.
+    if (!this.db.prepare('SELECT 1 FROM library_changes').get()) this.db.prepare('INSERT OR IGNORE INTO library_changes(id, seq, horizon) VALUES (1, 0, 0)').run();
+    if (!this.db.prepare('SELECT 1 FROM library_settings WHERE key = ?').get(LIBRARY_ID)) this.db.prepare('INSERT OR IGNORE INTO library_settings(key, value) VALUES (?, ?)').run(LIBRARY_ID, JSON.stringify(randomUUID()));
+    this.podcasts = new PodcastStore(this.db);
+    this.collection = new CollectionLog(this.db);
+    this.sites = new SiteRecords(this.db);
+  }
+
+  close(): void { this.db.close(); }
+
+  /** The library's own ID, which changes when it's restored from a backup. */
+  libraryId(): string {
+    return String(JSON.parse(String(this.db.prepare('SELECT value FROM library_settings WHERE key = ?').get(LIBRARY_ID)!.value)));
+  }
+
+  /** Where the change sequence is, and the oldest place a client can carry on from. */
+  changesPosition(): { seq: number; horizon: number } {
+    const row = this.db.prepare('SELECT seq, horizon FROM library_changes').get()!;
+    return { seq: Number(row.seq), horizon: Number(row.horizon) };
+  }
+
+  /**
+   * What changed after `after`, oldest first, at most `limit`, and whether there's more. Each kind is read in order and
+   * the first `limit` of all of them kept, so nothing is skipped. A removed source is gone, though its row stays. Chats,
+   * and their removals, come only when `chats` is set, because they belong to whoever may use the agent.
+   */
+  changesAfter(after: number, limit: number, { chats: withChats = false }: { chats?: boolean } = {}) {
+    const items = this.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items i
+      JOIN sources s ON s.id = i.source_id WHERE i.seq > ? ORDER BY i.seq LIMIT ?`).all(after, limit + 1)
+      .map(row => ({ seq: Number(row.seq), kind: 'item' as const, item: itemFromRow(row) }));
+    const sources = this.db.prepare('SELECT * FROM sources WHERE seq > ? ORDER BY seq LIMIT ?').all(after, limit + 1)
+      .map(row => row.removed_at === null ? { seq: Number(row.seq), kind: 'source' as const, source: sourceFromRow(row) } : { seq: Number(row.seq), kind: 'gone' as const, gone: { kind: 'source' as const, id: String(row.id) } });
+    const episodes = this.db.prepare('SELECT * FROM podcast_episodes WHERE seq > ? ORDER BY seq LIMIT ?').all(after, limit + 1)
+      .map(row => ({ seq: Number(row.seq), kind: 'episode' as const, episode: { itemId: String(row.item_id), position: Number(row.position), duration: Number(row.duration), completed: Boolean(row.completed), pinned: Boolean(row.pinned), downloaded: row.file !== null, queuePosition: row.queue_position === null ? null : Number(row.queue_position) } }));
+    const chats = withChats ? this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE seq > ? ORDER BY seq LIMIT ?`).all(after, limit + 1)
+      .map(row => ({ seq: Number(row.seq), kind: 'chat' as const, chat: chatFromRow(row) })) : [];
+    const notes = this.db.prepare('SELECT * FROM notes WHERE seq > ? ORDER BY seq LIMIT ?').all(after, limit + 1)
+      .map(row => ({ seq: Number(row.seq), kind: 'note' as const, note: noteFromRow(row) }));
+    const gone = this.db.prepare(`SELECT seq, kind, id FROM changes_gone WHERE seq > ?${withChats ? '' : " AND kind <> 'chat'"} ORDER BY seq LIMIT ?`).all(after, limit + 1)
+      .map(row => ({ seq: Number(row.seq), kind: 'gone' as const, gone: { kind: String(row.kind) as ChangeGone['kind'], id: String(row.id) } }));
+    const all = [...items, ...sources, ...episodes, ...chats, ...notes, ...gone].sort((a, b) => a.seq - b.seq);
+    return { changes: all.slice(0, limit), more: all.length > limit };
+  }
+
+  /** Lets go of removals older than `before`, and moves the horizon past them, so a client that missed them starts again. */
+  changesTrim(before: string): void {
+    this.atomically(() => {
+      this.db.prepare('UPDATE library_changes SET horizon = MAX(horizon, COALESCE((SELECT MAX(seq) FROM changes_gone WHERE at < ?), 0))').run(before);
+      this.db.prepare('DELETE FROM changes_gone WHERE at < ?').run(before);
+    });
+  }
+
+  /**
+   * A change one caller asked for with a key. The first time, it's held as running and `new` comes back. After that,
+   * the same request gets the stored answer, or `running` while the first hasn't finished, and a different request
+   * with the same key gets `reused`. Keys from before `since` are let go of first.
+   */
+  requestKeyClaim(caller: string, key: string, digest: string, now: string, since: string):
+    { state: 'new' | 'running' | 'reused' } | { state: 'done'; status: number; body: string } {
+    return this.atomically(() => {
+      this.db.prepare('DELETE FROM request_keys WHERE created_at < ?').run(since);
+      const row = this.db.prepare('SELECT digest, status, body FROM request_keys WHERE caller = ? AND key = ?').get(caller, key);
+      if (!row) {
+        this.db.prepare('INSERT INTO request_keys(caller, key, digest, status, body, created_at) VALUES (?, ?, ?, NULL, NULL, ?)').run(caller, key, digest, now);
+        return { state: 'new' as const };
+      }
+      if (row.digest !== digest) return { state: 'reused' as const };
+      if (row.status === null) return { state: 'running' as const };
+      return { state: 'done' as const, status: Number(row.status), body: String(row.body) };
+    });
+  }
+
+  /** Keeps the answer a claimed key's change got. */
+  requestKeyFinish(caller: string, key: string, status: number, body: string): void {
+    this.db.prepare('UPDATE request_keys SET status = ?, body = ? WHERE caller = ? AND key = ? AND status IS NULL').run(status, body, caller, key);
+  }
+
+  /** Lets go of a claimed key whose change didn't happen, so the same request can be tried again. */
+  requestKeyDrop(caller: string, key: string): void {
+    this.db.prepare('DELETE FROM request_keys WHERE caller = ? AND key = ? AND status IS NULL').run(caller, key);
+  }
+
+  /** Lets go of every key still marked running. Nothing is, when a server starts, so these were left by one that stopped. */
+  requestKeysAbandoned(): void {
+    this.db.exec('DELETE FROM request_keys WHERE status IS NULL');
+  }
+
+  /** A consistent copy that includes what is still in the write-ahead log, while others keep writing. */
+  async backupTo(path: string): Promise<void> {
+    await backup(this.db, path);
+  }
+
+  /** Everything in `work` happens, or none of it does. */
+  atomically<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  settingGet(key: string): unknown {
+    const row = this.db.prepare('SELECT value FROM library_settings WHERE key = ?').get(key);
+    return row ? JSON.parse(String(row.value)) : undefined;
+  }
+
+  settingSet(key: string, value: unknown): void {
+    this.db.prepare('INSERT INTO library_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
+  }
+
+  settingRemove(key: string): void {
+    this.db.prepare('DELETE FROM library_settings WHERE key = ?').run(key);
+  }
+
+  /** Counts an attempt before it happens, so a failure can't make room for another one. */
+  settingCount(key: string, limit: number): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const used = Number(this.settingGet(key) ?? 0);
+      if (used >= limit) { this.db.exec('ROLLBACK'); return false; }
+      this.settingSet(key, used + 1);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  noteAdd(note: Note): Note {
+    this.db.prepare('INSERT INTO notes(id, title, body, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(note.id, note.title, note.body, note.createdBy, note.createdAt, note.updatedAt);
+    return note;
+  }
+
+  noteFind(id: string): Note | null {
+    const row = this.db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
+    return row ? noteFromRow(row) : null;
+  }
+
+  /** Whoever last wrote a note is who it says wrote it. */
+  noteChange(id: string, change: { title: string; body: string; createdBy: Note['createdBy']; now: string }): boolean {
+    return Number(this.db.prepare('UPDATE notes SET title = ?, body = ?, created_by = ?, updated_at = ? WHERE id = ?').run(change.title, change.body, change.createdBy, change.now, id).changes) === 1;
+  }
+
+  noteRemove(id: string): boolean {
+    return Number(this.db.prepare('DELETE FROM notes WHERE id = ?').run(id).changes) === 1;
+  }
+
+  noteList(query: { terms: SearchTerm[] | null; limit: number; offset: number; after?: ItemPosition }): PositionedPage<Note> {
+    if (!query.terms) {
+      const total = Number(this.db.prepare('SELECT COUNT(*) AS count FROM notes').get()!.count);
+      const rows = this.db.prepare(`SELECT * FROM notes${query.after ? ' WHERE (updated_at < ? OR (updated_at = ? AND id > ?))' : ''} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`)
+        .all(...(query.after ? [query.after.at, query.after.at, query.after.id] : []), query.limit + 1, query.offset);
+      const notes = rows.slice(0, query.limit).map(noteFromRow);
+      return positioned(notes, total, query.limit, query.offset, query.after, rows.length > query.limit, note => listPosition(note.updatedAt, note.id));
+    }
+    const match = indexQuery(query.terms);
+    const total = Number(this.db.prepare('SELECT COUNT(*) AS count FROM notes_search WHERE notes_search MATCH ?').get(match)!.count);
+    const rows = this.db.prepare('SELECT notes.* FROM notes_search CROSS JOIN notes ON notes.pk = notes_search.rowid WHERE notes_search MATCH ? ORDER BY bm25(notes_search), notes.updated_at DESC LIMIT ? OFFSET ?').all(match, query.limit, query.offset);
+    // Search results go by how well they match, so they page by offset only.
+    return { ...page(rows.map(noteFromRow), total, query.limit, query.offset), nextAfter: null };
+  }
+
+  chatCreate(chat: { id: string; title: string; named: boolean; runtime: string | null; now: string; automationId?: string }): AgentChat {
+    this.db.prepare('INSERT INTO agent_chats(id, title, named, runtime, automation_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(chat.id, chat.title, Number(chat.named), chat.runtime, chat.automationId ?? null, chat.now, chat.now);
+    return this.chatFind(chat.id)!;
+  }
+
+  chatFind(id: string): AgentChat | null {
+    const row = this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE id = ?`).get(id);
+    return row ? chatFromRow(row) : null;
+  }
+
+  /** Conversations. An automation's runs are listed with it instead, so a daily one doesn't bury them. */
+  chatList(limit: number, offset: number, archived = false, after?: ItemPosition): PositionedPage<AgentChat> {
+    const total = Number(this.db.prepare('SELECT COUNT(*) AS count FROM agent_chats WHERE archived = ? AND automation_id IS NULL').get(Number(archived))!.count);
+    const rows = this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE archived = ? AND automation_id IS NULL${after ? ' AND (updated_at < ? OR (updated_at = ? AND id > ?))' : ''} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`)
+      .all(Number(archived), ...(after ? [after.at, after.at, after.id] : []), limit + 1, offset);
+    const chats = rows.slice(0, limit).map(chatFromRow);
+    return positioned(chats, total, limit, offset, after, rows.length > limit, chat => listPosition(chat.updatedAt, chat.id));
+  }
+
+  /** An automation's runs, newest first, archived or not. */
+  automationRuns(automationId: string, limit: number, offset: number, after?: ItemPosition): PositionedPage<AgentChat> {
+    const total = Number(this.db.prepare('SELECT COUNT(*) AS count FROM agent_chats WHERE automation_id = ?').get(automationId)!.count);
+    const rows = this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE automation_id = ?${after ? ' AND (created_at < ? OR (created_at = ? AND id > ?))' : ''} ORDER BY created_at DESC, id LIMIT ? OFFSET ?`)
+      .all(automationId, ...(after ? [after.at, after.at, after.id] : []), limit + 1, offset);
+    const chats = rows.slice(0, limit).map(chatFromRow);
+    return positioned(chats, total, limit, offset, after, rows.length > limit, chat => listPosition(chat.createdAt, chat.id));
+  }
+
+  /** Every automation's runs, newest first, with whether each failed and what it left waiting. */
+  automationRunsAll(limit: number, offset: number, now: string, after?: ItemPosition): PositionedPage<AutomationRun> {
+    const total = Number(this.db.prepare('SELECT COUNT(*) AS count FROM agent_chats WHERE automation_id IS NOT NULL').get()!.count);
+    const rows = this.db.prepare(`SELECT c.id, c.automation_id, c.title, c.created_at, c.updated_at,
+        EXISTS(SELECT 1 FROM agent_messages m WHERE m.chat_id = c.id AND m.role = 'assistant' AND m.error IS NOT NULL
+          AND m.seq = (SELECT MAX(seq) FROM agent_messages WHERE chat_id = c.id)) AS failed,
+        (SELECT COUNT(*) FROM agent_proposals p WHERE p.chat_id = c.id AND p.status = 'open' AND p.expires_at > ?) AS waiting
+      FROM agent_chats c WHERE c.automation_id IS NOT NULL${after ? ' AND (c.created_at < ? OR (c.created_at = ? AND c.id > ?))' : ''} ORDER BY c.created_at DESC, c.id LIMIT ? OFFSET ?`)
+      .all(now, ...(after ? [after.at, after.at, after.id] : []), limit + 1, offset);
+    const runs = rows.slice(0, limit).map(row => ({
+      chatId: String(row.id), automationId: String(row.automation_id), name: String(row.title), startedAt: String(row.created_at),
+      updatedAt: String(row.updated_at), failed: Boolean(row.failed), waiting: Number(row.waiting),
+    }));
+    return positioned(runs, total, limit, offset, after, rows.length > limit, run => listPosition(run.startedAt, run.chatId));
+  }
+
+  /** Cards an automation's runs made that are still waiting, and how many runs it has. */
+  automationCounts(automationId: string, now: string): { waiting: number; runs: number } {
+    const waiting = Number(this.db.prepare("SELECT COUNT(*) AS count FROM agent_proposals p JOIN agent_chats c ON c.id = p.chat_id WHERE c.automation_id = ? AND p.status = 'open' AND p.expires_at > ?").get(automationId, now)!.count);
+    const runs = Number(this.db.prepare('SELECT COUNT(*) AS count FROM agent_chats WHERE automation_id = ?').get(automationId)!.count);
+    return { waiting, runs };
+  }
+
+  automationList(): Automation[] {
+    return this.db.prepare('SELECT * FROM automations ORDER BY created_at, id').all().map(automationFromRow);
+  }
+
+  automationFind(id: string): Automation | null {
+    const row = this.db.prepare('SELECT * FROM automations WHERE id = ?').get(id);
+    return row ? automationFromRow(row) : null;
+  }
+
+  automationAdd(automation: Automation): void {
+    this.db.prepare('INSERT INTO automations(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_chat_id, last_error, created_at, updated_at, podcast_shows) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(automation.id, automation.name, automation.instruction, automation.target, JSON.stringify(automation.hours), JSON.stringify(automation.days), Number(automation.enabled), automation.runtime, automation.armedAt, automation.lastRunAt, automation.lastChatId, automation.lastError, automation.createdAt, automation.updatedAt, automation.podcastShows ? JSON.stringify(automation.podcastShows) : null);
+  }
+
+  /** What a person changed. Its runs stay as they are. */
+  automationUpdate(automation: Automation): void {
+    this.db.prepare('UPDATE automations SET name = ?, instruction = ?, target = ?, hours = ?, days = ?, enabled = ?, runtime = ?, armed_at = ?, updated_at = ?, podcast_shows = ? WHERE id = ?')
+      .run(automation.name, automation.instruction, automation.target, JSON.stringify(automation.hours), JSON.stringify(automation.days), Number(automation.enabled), automation.runtime, automation.armedAt, automation.updatedAt, automation.podcastShows ? JSON.stringify(automation.podcastShows) : null, automation.id);
+  }
+
+  /** A run started, or finished. Kept apart from a person's changes, so a run ending can't undo one made while it ran. */
+  automationRan(id: string, run: { at: string; chatId: string | null; error: string | null }): void {
+    this.db.prepare('UPDATE automations SET last_run_at = ?, last_chat_id = COALESCE(?, last_chat_id), last_error = ? WHERE id = ?').run(run.at, run.chatId, run.error, id);
+  }
+
+  automationDelete(id: string): boolean {
+    return Number(this.db.prepare('DELETE FROM automations WHERE id = ?').run(id).changes) === 1;
+  }
+
+  /** Keeps one refresh and what failed in it, then lets go of refreshes past the log's age and count, all in one transaction. */
+  refreshRecord(run: RefreshRun, failures: readonly RefreshFailure[]): void {
+    this.atomically(() => {
+      this.db.prepare('INSERT INTO refresh_runs(id, started_at, finished_at, started_by, scope, ok, failed, inserted, waited) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(run.id, run.startedAt, run.finishedAt, run.startedBy, run.scope, run.ok, run.failed, run.inserted, JSON.stringify(run.waited));
+      const insert = this.db.prepare('INSERT INTO refresh_failures(run_id, position, kind, source_id, name, section, error) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      failures.slice(0, REFRESH_LOG_FAILURES).forEach((failure, position) => insert.run(run.id, position, failure.kind, failure.sourceId, failure.name, failure.section, failure.error));
+      const oldest = new Date(Date.parse(run.finishedAt) - REFRESH_LOG_DAYS * 86_400_000).toISOString();
+      this.db.prepare('DELETE FROM refresh_runs WHERE started_at < ? OR id IN (SELECT id FROM refresh_runs ORDER BY started_at DESC, id LIMIT -1 OFFSET ?)').run(oldest, REFRESH_LOG_RUNS);
+    });
+  }
+
+  /** Refreshes, newest first, or only those one kind of caller started. */
+  refreshRuns(limit: number, offset: number, startedBy?: RefreshStartedBy, after?: ItemPosition): PositionedPage<RefreshRun> {
+    const where = startedBy ? 'WHERE started_by = ?' : '';
+    const by = startedBy ? [startedBy] : [];
+    const total = Number(this.db.prepare(`SELECT COUNT(*) AS count FROM refresh_runs ${where}`).get(...by)!.count);
+    const held = after ? `${where ? `${where} AND` : 'WHERE'} (started_at < ? OR (started_at = ? AND id > ?))` : where;
+    const rows = this.db.prepare(`SELECT * FROM refresh_runs ${held} ORDER BY started_at DESC, id LIMIT ? OFFSET ?`)
+      .all(...by, ...(after ? [after.at, after.at, after.id] : []), limit + 1, offset);
+    const runs = rows.slice(0, limit).map(refreshRunFromRow);
+    return positioned(runs, total, limit, offset, after, rows.length > limit, run => listPosition(run.startedAt, run.id));
+  }
+
+  refreshRun(id: string): RefreshRunDetail | null {
+    const row = this.db.prepare('SELECT * FROM refresh_runs WHERE id = ?').get(id);
+    if (!row) return null;
+    const run = refreshRunFromRow(row);
+    const failures = this.db.prepare('SELECT kind, source_id, name, section, error FROM refresh_failures WHERE run_id = ? ORDER BY position').all(id).map(failure => ({
+      kind: failure.kind === 'follows' ? 'follows' as const : 'source' as const, sourceId: failure.source_id === null ? null : String(failure.source_id),
+      name: String(failure.name), section: String(failure.section), error: String(failure.error),
+    }));
+    return { ...run, failures, unlisted: Math.max(0, run.failed - failures.length) };
+  }
+
+  chatIds(): string[] {
+    return this.db.prepare('SELECT id FROM agent_chats ORDER BY created_at, id').all().map(row => String(row.id));
+  }
+
+  /** Renaming or archiving does not move a chat up the list, because nothing was said in it. */
+  chatUpdate(id: string, change: { title?: string | undefined; archived?: boolean | undefined }): void {
+    if (change.title !== undefined) this.db.prepare('UPDATE agent_chats SET title = ?, named = 1 WHERE id = ?').run(change.title, id);
+    if (change.archived !== undefined) this.db.prepare('UPDATE agent_chats SET archived = ? WHERE id = ?').run(Number(change.archived), id);
+  }
+
+  /** Refuses while a turn holds the chat. Messages and proposals go with it. */
+  chatDelete(id: string, now: string): boolean {
+    return Number(this.db.prepare('DELETE FROM agent_chats WHERE id = ? AND (turn_until IS NULL OR turn_until <= ?)').run(id, now).changes) === 1;
+  }
+
+  chatPrepare(id: string, change: { runtime: string; model: string | null; title: string | undefined; now: string }): void {
+    this.db.prepare('UPDATE agent_chats SET runtime = ?, model = ?, title = COALESCE(?, title), archived = 0, updated_at = ? WHERE id = ?')
+      .run(change.runtime, change.model, change.title ?? null, change.now, id);
+  }
+
+  /** Only one process can answer in a chat at a time, whichever way the question arrived. */
+  chatTurnBegin(id: string, token: string, now: string, until: string): boolean {
+    return Number(this.db.prepare('UPDATE agent_chats SET turn_token = ?, turn_until = ? WHERE id = ? AND (turn_until IS NULL OR turn_until <= ?)').run(token, until, id, now).changes) === 1;
+  }
+
+  /** A turn that turned out to need longer, such as writing a page. Only the turn holding the chat can do this. */
+  chatTurnExtend(id: string, token: string, until: string): void {
+    this.db.prepare('UPDATE agent_chats SET turn_until = ? WHERE id = ? AND turn_token = ?').run(until, id, token);
+  }
+
+  chatTurnEnd(id: string, token: string): void {
+    this.db.prepare('UPDATE agent_chats SET turn_token = NULL, turn_until = NULL WHERE id = ? AND turn_token = ?').run(id, token);
+  }
+
+  messageAdd(message: Omit<AgentMessage, 'seq'>): void {
+    this.db.prepare(`INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, chosen, error, created_at)
+      VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_messages WHERE chat_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(message.id, message.chatId, message.chatId, message.role, message.text, message.scope ? JSON.stringify(message.scope) : null, JSON.stringify(message.citations), JSON.stringify(message.tools), message.runtime, message.model, Number(message.complete), Number(message.readUntrusted), Number(message.chosen === true), message.error, message.createdAt);
+    this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(message.createdAt, message.chatId);
+  }
+
+  /** Stored before the text reaches the model, so even a crash leaves the chat marked. */
+  messageMarkUntrusted(id: string): void {
+    this.db.prepare('UPDATE agent_messages SET read_untrusted = 1 WHERE id = ?').run(id);
+  }
+
+  /** A chat replays its history into every prompt, so once anything in it came from outside, all of it stays marked. */
+  chatReadUntrusted(chatId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM agent_chats WHERE id = ? AND imported = 1 UNION ALL SELECT 1 FROM agent_messages WHERE chat_id = ? AND read_untrusted = 1 LIMIT 1').get(chatId, chatId) !== undefined;
+  }
+
+  /** Keeps an answer as it is written, so a crash loses at most the last moment of it. */
+  messageProgress(id: string, text: string, tools: AgentMessage['tools'], feeds: SearchFeed[] = [], shows: SuggestedShow[] = []): void {
+    this.db.prepare('UPDATE agent_messages SET text = ?, tools = ?, feeds = ?, shows = ? WHERE id = ?').run(text, JSON.stringify(tools), JSON.stringify(feeds), JSON.stringify(shows), id);
+  }
+
+  messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; shows?: SuggestedShow[] }, now: string): void {
+    this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, shows = ?, error = ?, complete = 1 WHERE id = ?')
+      .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.shows ?? []), result.error, id);
+    this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(now, chatId);
+  }
+
+  /** An unfinished answer in a chat nobody holds was left by a process that died. */
+  messageSettle(chatId: string, now: string, error: string): void {
+    this.db.prepare(`UPDATE agent_messages SET complete = 1, error = COALESCE(error, ?) WHERE chat_id = ? AND complete = 0
+      AND EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = ? AND (c.turn_until IS NULL OR c.turn_until <= ?))`).run(error, chatId, chatId, now);
+  }
+
+  messageGet(chatId: string, id: string): AgentMessage | null {
+    const row = this.db.prepare('SELECT * FROM agent_messages WHERE chat_id = ? AND id = ?').get(chatId, id);
+    return row ? messageFromRow(row) : null;
+  }
+
+  messageAll(chatId: string): AgentMessage[] {
+    return this.db.prepare('SELECT * FROM agent_messages WHERE chat_id = ? ORDER BY seq').all(chatId).map(messageFromRow);
+  }
+
+  messageList(chatId: string, limit: number, offset: number): Page<AgentMessage> {
+    const total = Number(this.db.prepare('SELECT COUNT(*) AS count FROM agent_messages WHERE chat_id = ?').get(chatId)!.count);
+    const rows = this.db.prepare('SELECT * FROM agent_messages WHERE chat_id = ? ORDER BY seq LIMIT ? OFFSET ?').all(chatId, limit, offset);
+    return page(rows.map(messageFromRow), total, limit, offset);
+  }
+
+  messageRecent(chatId: string, limit: number): AgentMessage[] {
+    return this.db.prepare('SELECT * FROM agent_messages WHERE chat_id = ? ORDER BY seq DESC LIMIT ?').all(chatId, limit).map(messageFromRow).reverse();
+  }
+
+  proposalAdd(proposal: AgentProposal, tool: string, input: unknown): AgentProposal {
+    this.db.prepare(`INSERT INTO agent_proposals(id, chat_id, message_id, tool, input, digest, level, title, changes, after_reading, status, outcome, created_at, expires_at, decided_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(proposal.id, proposal.chatId, proposal.messageId, tool, JSON.stringify(input), proposal.digest, proposal.level, proposal.title, JSON.stringify(proposal.changes), Number(proposal.afterReading), proposal.status, proposal.outcome, proposal.createdAt, proposal.expiresAt, proposal.decidedAt);
+    return tool === 'podcast_mark' ? this.proposalFind(proposal.id)! : proposal;
+  }
+
+  proposalFind(id: string): AgentProposal | null {
+    const row = this.db.prepare('SELECT * FROM agent_proposals WHERE id = ?').get(id);
+    return row ? proposalFromRow(row, this.podcasts) : null;
+  }
+
+  proposalAction(id: string): { tool: string; input: unknown } | null {
+    const row = this.db.prepare('SELECT tool, input FROM agent_proposals WHERE id = ?').get(id);
+    return row ? { tool: String(row.tool), input: JSON.parse(String(row.input)) } : null;
+  }
+
+  proposalList(query: { chatId?: string | undefined; status?: string | undefined; limit: number; offset: number }): Page<AgentProposal> {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (query.chatId !== undefined) { clauses.push('chat_id = ?'); params.push(query.chatId); }
+    if (query.status !== undefined) { clauses.push('status = ?'); params.push(query.status); }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const total = Number(this.db.prepare(`SELECT COUNT(*) AS count FROM agent_proposals ${where}`).get(...params)!.count);
+    const rows = this.db.prepare(`SELECT * FROM agent_proposals ${where} ORDER BY created_at, id LIMIT ? OFFSET ?`).all(...params, query.limit, query.offset);
+    return page(rows.map(row => proposalFromRow(row, this.podcasts)), total, query.limit, query.offset);
+  }
+
+  /** What became of a chat's proposals, in our own words: a card's title can quote a stranger. */
+  proposalOutcomes(chatId: string, limit: number): { tool: string; status: string }[] {
+    const rows = this.db.prepare("SELECT tool, status FROM agent_proposals WHERE chat_id = ? AND tool <> '' AND status NOT IN ('open', 'working') ORDER BY created_at DESC, id DESC LIMIT ?").all(chatId, limit);
+    return rows.map(row => ({ tool: String(row.tool), status: String(row.status) })).reverse();
+  }
+
+  proposalAll(chatId: string): AgentProposal[] {
+    return this.db.prepare('SELECT * FROM agent_proposals WHERE chat_id = ? ORDER BY created_at, id').all(chatId).map(row => proposalFromRow(row, this.podcasts));
+  }
+
+  /** Searches titles people chose, messages with what they cite, and proposals. Pieces of words count when no whole word matches. */
+  chatSearch(query: { terms: SearchTerm[]; chatId?: string | undefined; kind?: string | undefined; role?: string | undefined; since?: string | undefined; until?: string | undefined; archived?: boolean | undefined; sort: 'relevance' | 'newest'; limit: number; offset: number }): Page<AgentSearchHit> {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    const filter = (clause: string, value: string | number | undefined) => { if (value !== undefined) { clauses.push(` AND ${clause}`); params.push(value); } };
+    filter('d.chat_id = ?', query.chatId);
+    filter('d.kind = ?', query.kind);
+    filter('d.role = ?', query.role);
+    filter('d.created_at >= ?', query.since);
+    filter('d.created_at <= ?', query.until);
+    filter('c.archived = ?', query.archived === undefined ? undefined : Number(query.archived));
+    const filters = clauses.join('');
+    // The search table has to lead the join, or SQLite cannot rank or quote its matches.
+    const from = `FROM agent_search CROSS JOIN agent_search_docs d ON d.doc = agent_search.rowid CROSS JOIN agent_chats c ON c.id = d.chat_id
+      LEFT JOIN agent_proposals p ON d.kind = 'proposal' AND p.id = d.ref_id`;
+    const columns = 'd.kind, d.ref_id, d.chat_id, d.role, d.created_at, c.title AS chat_title, c.archived AS chat_archived, p.message_id AS proposal_message';
+    const newest = 'd.created_at DESC, d.doc DESC';
+    const hit = (row: Row, shown: Pick<AgentSearchHit, 'snippet' | 'highlights'>): AgentSearchHit => ({
+      kind: row.kind as AgentSearchHit['kind'], chatId: String(row.chat_id), chatTitle: String(row.chat_title), archived: Boolean(row.chat_archived),
+      messageId: row.kind === 'message' ? String(row.ref_id) : row.kind === 'proposal' ? String(row.proposal_message) : null,
+      proposalId: row.kind === 'proposal' ? String(row.ref_id) : null,
+      role: row.role === null ? null : row.role as AgentSearchHit['role'], createdAt: String(row.created_at), ...shown,
+    });
+    const match = indexQuery(query.terms);
+    const whole = Number(this.db.prepare(`SELECT COUNT(*) AS count ${from} WHERE agent_search MATCH ?${filters}`).get(match, ...params)!.count);
+    if (whole > 0) {
+      const rows = this.db.prepare(`SELECT ${columns}, snippet(agent_search, 0, char(57344), char(57345), '…', 32) AS marked ${from}
+        WHERE agent_search MATCH ?${filters} ORDER BY ${query.sort === 'newest' ? newest : `bm25(agent_search), ${newest}`} LIMIT ? OFFSET ?`).all(match, ...params, query.limit, query.offset);
+      return page(rows.map(row => hit(row, markedSnippet(String(row.marked)))), whole, query.limit, query.offset);
+    }
+    const pieces = query.terms.map(() => " AND agent_search.text LIKE ? ESCAPE '\\'").join('');
+    const patterns = query.terms.map(({ value }) => `%${value.replace(/[\\%_]/g, '\\$&')}%`);
+    const total = Number(this.db.prepare(`SELECT COUNT(*) AS count ${from} WHERE 1 = 1${pieces}${filters}`).get(...patterns, ...params)!.count);
+    const rows = this.db.prepare(`SELECT ${columns}, agent_search.text AS body ${from} WHERE 1 = 1${pieces}${filters} ORDER BY ${newest} LIMIT ? OFFSET ?`).all(...patterns, ...params, query.limit, query.offset);
+    return page(rows.map(row => hit(row, plainSnippet(String(row.body), query.terms))), total, query.limit, query.offset);
+  }
+
+  /** Items whose words match, best first by the index's own ranking, with a title counting four times its text. */
+  researchItems(match: string, filter: ResearchFilter, limit: number): { matched: number; rows: Item[] } {
+    const { where, params } = researchWhere(filter, 'COALESCE(i.published_at, i.fetched_at)');
+    const from = `FROM item_search CROSS JOIN item_search_docs d ON d.doc = item_search.rowid CROSS JOIN items i ON i.id = d.item_id JOIN sources s ON s.id = i.source_id
+      WHERE item_search MATCH ?${where}`;
+    const matched = Number(this.db.prepare(`SELECT COUNT(*) AS count ${from}`).get(match, ...params)!.count);
+    const rows = this.db.prepare(`SELECT ${ITEM_COLUMNS} ${from}
+      ORDER BY bm25(item_search, 4.0, 1.0), COALESCE(i.published_at, i.fetched_at) DESC, i.id LIMIT ?`).all(match, ...params, limit);
+    return { matched, rows: rows.map(itemFromRow) };
+  }
+
+  /** Podcast episodes whose stored transcript matches, best first, with the transcript. */
+  researchTranscripts(match: string, filter: ResearchFilter, limit: number, offset = 0): { matched: number; rows: { item: Item; transcript: PodcastTranscript }[] } {
+    const { where, params } = researchWhere(filter, 'COALESCE(i.published_at, i.fetched_at)');
+    const from = `FROM podcast_search CROSS JOIN items i ON i.id = podcast_search.item_id JOIN sources s ON s.id = i.source_id WHERE podcast_search MATCH ?${where}`;
+    const matched = Number(this.db.prepare(`SELECT COUNT(*) AS count ${from}`).get(match, ...params)!.count);
+    const rows = this.db.prepare(`SELECT ${ITEM_COLUMNS} ${from}
+      ORDER BY bm25(podcast_search), COALESCE(i.published_at, i.fetched_at) DESC, i.id LIMIT ? OFFSET ?`).all(match, ...params, limit, offset);
+    return { matched, rows: rows.flatMap(row => { const transcript = this.podcasts.transcript(String(row.id)); return transcript ? [{ item: itemFromRow(row), transcript }] : []; }) };
+  }
+
+  /**
+   * Podcast episodes whose stored transcript matches, for a reader to page through: newest first, then by ID, as items
+   * are. A rank moves whenever any transcript arrives, so a position in it wouldn't hold, and one in this order does.
+   * `last` is the last episode the page covered, which a page carries on after even if its transcript just went.
+   */
+  transcriptMatches(match: string, limit: number, offset: number, after?: ItemPosition): { matched: number; rows: { item: Item; transcript: PodcastTranscript }[]; last: Item | null; more: boolean } {
+    const from = "FROM podcast_search CROSS JOIN items i ON i.id = podcast_search.item_id JOIN sources s ON s.id = i.source_id WHERE podcast_search MATCH ? AND s.connector_id = 'podcast'";
+    const matched = Number(this.db.prepare(`SELECT COUNT(*) AS count ${from}`).get(match)!.count);
+    const position = after ? ' AND (COALESCE(i.published_at, i.fetched_at) < ? OR (COALESCE(i.published_at, i.fetched_at) = ? AND i.id > ?))' : '';
+    const params = after ? [match, after.at, after.at, after.id] : [match];
+    const found = this.db.prepare(`SELECT ${ITEM_COLUMNS} ${from}${position}
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id LIMIT ? OFFSET ?`).all(...params, limit + 1, offset);
+    const covered = found.slice(0, limit).map(row => itemFromRow(row));
+    const rows = covered.flatMap(item => { const transcript = this.podcasts.transcript(item.id); return transcript ? [{ item, transcript }] : []; });
+    return { matched, rows, last: covered.at(-1) ?? null, more: found.length > limit };
+  }
+
+  /** Notes whose words match, best first, with a title counting three times its body. */
+  researchNotes(match: string, since: string | undefined, limit: number): { matched: number; rows: Note[] } {
+    const from = `FROM notes_search CROSS JOIN notes ON notes.pk = notes_search.rowid WHERE notes_search MATCH ?${since === undefined ? '' : ' AND notes.updated_at >= ?'}`;
+    const params = since === undefined ? [match] : [match, since];
+    const matched = Number(this.db.prepare(`SELECT COUNT(*) AS count ${from}`).get(...params)!.count);
+    const rows = this.db.prepare(`SELECT notes.* ${from} ORDER BY bm25(notes_search, 3.0, 1.0), notes.updated_at DESC, notes.pk DESC LIMIT ?`).all(...params, limit);
+    return { matched, rows: rows.map(noteFromRow) };
+  }
+
+  /** Finished messages in chats whose words match, best first, leaving out one chat, such as the one asking. */
+  researchChats(match: string, filter: { since?: string | undefined; excludeChat?: string | undefined }, limit: number): { matched: number; rows: ResearchChatRow[] } {
+    const clauses: string[] = [];
+    const params: string[] = [match];
+    if (filter.since !== undefined) { clauses.push(' AND d.created_at >= ?'); params.push(filter.since); }
+    if (filter.excludeChat !== undefined) { clauses.push(' AND d.chat_id != ?'); params.push(filter.excludeChat); }
+    const from = `FROM agent_search CROSS JOIN agent_search_docs d ON d.doc = agent_search.rowid CROSS JOIN agent_messages m ON m.id = d.ref_id CROSS JOIN agent_chats c ON c.id = d.chat_id
+      WHERE agent_search MATCH ? AND d.kind = 'message' AND m.complete = 1 AND m.text != ''${clauses.join('')}`;
+    const matched = Number(this.db.prepare(`SELECT COUNT(*) AS count ${from}`).get(...params)!.count);
+    const rows = this.db.prepare(`SELECT m.id, m.chat_id, m.role, m.text, m.citations, m.created_at, c.title AS chat_title ${from}
+      ORDER BY bm25(agent_search), d.created_at DESC, d.doc DESC LIMIT ?`).all(...params, limit);
+    return { matched, rows: rows.map(row => ({
+      messageId: String(row.id), chatId: String(row.chat_id), chatTitle: String(row.chat_title), role: row.role as ResearchChatRow['role'],
+      text: String(row.text), createdAt: String(row.created_at), cited: (JSON.parse(String(row.citations)) as { id: string }[]).map(entry => String(entry.id)),
+    })) };
+  }
+
+  /** Adds a whole chat or nothing. What arrives is never able to run: only the record of it is kept. */
+  chatImport(record: { chat: Omit<AgentChat, 'messageCount'>; messages: Omit<AgentMessage, 'chatId'>[]; proposals: Omit<AgentProposal, 'chatId' | 'windowChange'>[] }): void {
+    const { chat, messages, proposals } = record;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('INSERT INTO agent_chats(id, title, named, runtime, model, archived, imported, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)')
+        .run(chat.id, chat.title, Number(chat.named), chat.runtime, chat.model ?? null, Number(chat.archived), chat.createdAt, chat.updatedAt);
+      const addMessage = this.db.prepare('INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)');
+      for (const message of messages) {
+        addMessage.run(message.id, chat.id, message.seq, message.role, message.text, message.scope ? JSON.stringify(message.scope) : null, JSON.stringify(message.citations), JSON.stringify(message.tools), message.runtime, message.model ?? null, Number(message.complete), message.error, message.createdAt);
+      }
+      const addProposal = this.db.prepare(`INSERT INTO agent_proposals(id, chat_id, message_id, tool, input, digest, level, title, changes, after_reading, status, outcome, created_at, expires_at, decided_at) VALUES (?, ?, ?, '', 'null', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`);
+      for (const proposal of proposals) {
+        addProposal.run(proposal.id, chat.id, proposal.messageId, proposal.digest, proposal.level, proposal.title, JSON.stringify(proposal.changes), proposal.status, proposal.outcome, proposal.createdAt, proposal.expiresAt, proposal.decidedAt);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Takes a proposal once, across every process sharing this library. */
+  proposalClaim(id: string, now: string): boolean {
+    return Number(this.db.prepare("UPDATE agent_proposals SET status = 'working' WHERE id = ? AND status = 'open' AND expires_at > ?").run(id, now).changes) === 1;
+  }
+
+  proposalFinish(id: string, status: 'applied' | 'declined' | 'failed', outcome: string | null, now: string): void {
+    this.db.prepare('UPDATE agent_proposals SET status = ?, outcome = ?, decided_at = ? WHERE id = ?').run(status, outcome, now, id);
+  }
+
+  proposalExpire(now: string): void {
+    this.db.prepare("UPDATE agent_proposals SET status = 'expired', decided_at = ? WHERE status = 'open' AND expires_at <= ?").run(now, now);
+  }
+
+  blueskyIdentity(): {id:string;username:string;name:string}|undefined {
+    const row=this.db.prepare("SELECT * FROM public_connections WHERE provider='bluesky'").get();
+    return row?{id:String(row.account_id),username:String(row.username),name:String(row.name)}:undefined;
+  }
+
+  blueskyConnect(identity:{id:string;username:string;name:string},now:Date){
+    this.db.exec('BEGIN IMMEDIATE');
+    try{
+      const previous=this.blueskyIdentity();
+      if(previous&&previous.id!==identity.id){
+        const owned=this.db.prepare("SELECT source_id FROM account_sources WHERE provider='bluesky' AND account_id=? AND present=1").all(previous.id);
+        for(const row of owned){
+          this.db.prepare('UPDATE account_sources SET present=0,restore_enabled=(SELECT enabled FROM sources WHERE id=?) WHERE source_id=?').run(String(row.source_id),String(row.source_id));
+          this.db.prepare('UPDATE sources SET enabled=0 WHERE id=?').run(String(row.source_id));
+        }
+        this.db.prepare("DELETE FROM account_reconcile_leases WHERE provider='bluesky'").run();
+      }
+      if(previous?.id!==identity.id)this.db.prepare("UPDATE account_reconciliation SET next_check_at=NULL WHERE provider='bluesky' AND account_id=?").run(identity.id);
+      this.db.prepare(`INSERT INTO public_connections(provider,account_id,username,name,connected_at) VALUES ('bluesky',?,?,?,?)
+        ON CONFLICT(provider) DO UPDATE SET account_id=excluded.account_id,username=excluded.username,name=excluded.name,connected_at=excluded.connected_at`).run(identity.id,identity.username,identity.name,now.toISOString());
+      this.db.exec('COMMIT');
+    }catch(error){this.db.exec('ROLLBACK');throw error;}
+  }
+
+  blueskyCounts(accountId:string){
+    return this.followCounts('bluesky',accountId);
+  }
+
+  followCounts(provider:AccountSourceProvider,accountId:string){
+    const row=this.db.prepare(`SELECT COUNT(*) AS following,SUM(s.enabled) AS included FROM sources s JOIN account_sources a ON a.source_id=s.id WHERE a.provider=? AND a.account_id=? AND a.present=1`).get(provider,accountId)!;
+    return {followingCount:Number(row.following),includedSources:Number(row.included??0)};
+  }
+
+  /** Who this account follows, by the provider's stable IDs. */
+  followingIds(provider:AccountSourceProvider,accountId:string):string[]{
+    return this.db.prepare('SELECT remote_id FROM account_sources WHERE provider=? AND account_id=? AND present=1').all(provider,accountId).map(row=>String(row.remote_id));
+  }
+
+  sourceAvatar(id:string):string|undefined{
+    const value=this.db.prepare('SELECT avatar_url FROM sources WHERE id=? AND removed_at IS NULL').get(id)?.avatar_url;
+    return typeof value==='string'?value:undefined;
+  }
+
+  /** People followed from any other account stop collecting and keep their posts. Runs inside `atomically`. */
+  accountSourcesRelease(provider:AccountSourceProvider,accountId:string){
+    const owned=this.db.prepare('SELECT source_id FROM account_sources WHERE provider=? AND account_id<>? AND present=1').all(provider,accountId);
+    for(const row of owned){
+      this.db.prepare('UPDATE account_sources SET present=0,restore_enabled=(SELECT enabled FROM sources WHERE id=?) WHERE source_id=?').run(String(row.source_id),String(row.source_id));
+      this.db.prepare('UPDATE sources SET enabled=0 WHERE id=?').run(String(row.source_id));
+    }
+    if(owned.length)this.db.prepare('DELETE FROM account_reconcile_leases WHERE provider=?').run(provider);
+    // This account's own people may be waiting to come back.
+    this.db.prepare('UPDATE account_reconciliation SET next_check_at=NULL WHERE provider=? AND account_id=?').run(provider,accountId);
+  }
+
+  blueskyUpdateProfile(identity:{id:string;username:string;name:string}){
+    this.db.prepare("UPDATE public_connections SET username=?,name=? WHERE provider='bluesky' AND account_id=?").run(identity.username,identity.name,identity.id);
+  }
+
+  xFeedState(accountId: string) {
+    const row = this.db.prepare('SELECT * FROM x_feed_state WHERE account_id = ?').get(accountId);
+    return { settings: { ...xFeedSettings.parse(row ? JSON.parse(String(row.settings)) : {}), favorites: this.favoriteIds('x') },
+      cursor: row?.cursor == null ? null : String(row.cursor),
+      lastCheckedAt: row?.last_checked_at == null ? null : String(row.last_checked_at),
+      lastAttemptAt: row?.last_attempt_at == null ? null : String(row.last_attempt_at),
+      lastError: row?.last_error == null ? null : String(row.last_error),
+      leaseUntil: row?.lease_until == null ? null : String(row.lease_until) };
+  }
+
+  xFeedConfigured() { return Boolean(this.db.prepare('SELECT 1 FROM x_feed_state LIMIT 1').get()); }
+  /** Whether this account's shared timeline is being collected now. */
+  xCollecting(accountId: string): boolean { return this.xFeedConfigured() && this.xFeedState(accountId).settings.enabled; }
+
+  xBudget(accountId: string, now: number) {
+    const day = budgetDay(now), settings = this.xFeedState(accountId).settings;
+    const used = Number(this.db.prepare('SELECT used_micros FROM x_post_budget WHERE account_id = ? AND day = ?').get(accountId, day)?.used_micros ?? 0);
+    return { day, timezone: 'America/Denver', limitCents: settings.dailyBudgetCents, usedOrReservedCents: used / 10000,
+      remainingPosts: Math.max(0, Math.floor((settings.dailyBudgetCents * 10000 - used) / POST_COST_MICROS)), remainingMicros: Math.max(0, settings.dailyBudgetCents * 10000 - used), postCostMicros: POST_COST_MICROS };
+  }
+
+  /** What the allowance counted from a budget day on, the day itself included. A failed request's kept reservation is in it. */
+  xSpentSince(accountId: string, day: string): number {
+    return Number(this.db.prepare('SELECT COALESCE(sum(used_micros), 0) AS used FROM x_post_budget WHERE account_id = ? AND day >= ?').get(accountId, day)?.used ?? 0);
+  }
+
+  /** Takes what the agent is about to spend from the same allowance as collecting posts. Near midnight it counts against both days, as collecting does. */
+  reserveXSpend(accountId: string, micros: number, now: number): { days: string[] } | null {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const limit = this.xFeedState(accountId).settings.dailyBudgetCents * 10000;
+      const days = [...new Set([budgetDay(now), budgetDay(now + 120000)])];
+      const used = (day: string) => Number(this.db.prepare('SELECT used_micros FROM x_post_budget WHERE account_id=? AND day=?').get(accountId, day)?.used_micros ?? 0);
+      if (days.some(day => used(day) + micros > limit)) { this.db.exec('COMMIT'); return null; }
+      for (const day of days) this.db.prepare('INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros').run(accountId, day, micros);
+      this.db.exec('COMMIT');
+      return { days };
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  /** Gives back what a read turned out not to need. A failure gives back nothing, because X may still have charged. */
+  releaseXSpend(accountId: string, days: string[], micros: number): void {
+    for (const day of days) this.db.prepare('UPDATE x_post_budget SET used_micros=MAX(0,used_micros-?) WHERE account_id=? AND day=?').run(micros, accountId, day);
+  }
+
+  xConfigure(accountId: string, settings: XFeedSettings, activateFollows: boolean) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // Favorites are kept on each person, so the settings never hold a second list of them.
+      this.db.prepare(`INSERT INTO x_feed_state(account_id, settings) VALUES (?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`).run(accountId, JSON.stringify({ ...settings, favorites: [] }));
+      const chosen = new Set(settings.favorites);
+      for (const id of this.favoriteIds('x')) if (!chosen.has(id)) this.db.prepare('UPDATE sources SET favorite = 0 WHERE id = ?').run(id);
+      for (const id of chosen) this.db.prepare("UPDATE sources SET favorite = 1 WHERE id = ? AND connector_id = 'x'").run(id);
+      if (activateFollows) this.db.prepare(`UPDATE sources SET enabled=1 WHERE removed_at IS NULL AND id IN (SELECT source_id FROM account_sources WHERE provider='x' AND account_id=? AND present=1)`).run(accountId);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  reserveXPosts(accountId: string, token: string, now: number, force: boolean, requested: number) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const state = this.xFeedState(accountId), budget = this.xBudget(accountId, now);
+      const days = [...new Set([budget.day,budgetDay(now+120000)])];
+      const available = Math.min(...days.map(day=>Math.max(0,Math.floor((state.settings.dailyBudgetCents*10000-Number(this.db.prepare('SELECT used_micros FROM x_post_budget WHERE account_id=? AND day=?').get(accountId,day)?.used_micros??0))/POST_COST_MICROS))));
+      const reason: 'paused' | 'no_people' | 'busy' | 'cooldown' | 'budget_exhausted' | null = !state.settings.enabled ? 'paused' : !this.xSources(accountId).some(source=>source.enabled) ? 'no_people' : state.leaseUntil && Date.parse(state.leaseUntil) > now ? 'busy'
+        : !force && state.lastAttemptAt && now - Date.parse(state.lastAttemptAt) < X_COOLDOWN_MS ? 'cooldown' : available < 5 ? 'budget_exhausted' : null;
+      const limit = Math.min(requested, 50, available);
+      if (reason) { this.db.exec('COMMIT'); return { reason, limit: 0, cursor: state.cursor, days }; }
+      for(const day of days)this.db.prepare(`INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros`).run(accountId,day,limit*POST_COST_MICROS);
+      this.db.prepare(`UPDATE x_feed_state SET lease_token=?,lease_until=?,last_attempt_at=? WHERE account_id=?`).run(token,new Date(now+120000).toISOString(),new Date(now).toISOString(),accountId);
+      this.db.exec('COMMIT'); return { reason: null, limit, cursor: state.cursor, days };
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  commitXPosts(accountId: string, token: string, now: number, days: string[], reserved: number, returned: number, cursor: string | null, posts: { authorId: string; item: IncomingItem }[],
+      log: { run: CollectionRun; people: Source[]; filtered: ReadonlyMap<string, { excluded: number; outsideRetention: number }> }) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const lock = this.db.prepare('SELECT * FROM x_feed_state WHERE account_id=?').get(accountId);
+      if (lock?.lease_token !== token || Date.parse(String(lock.lease_until)) <= now) throw new Error('X collection lease expired.');
+      if (returned > reserved || returned < 0) throw new Error('X exceeded its reserved post allowance.');
+      const enabled = this.xFeedState(accountId).settings.enabled;
+      const sources = this.db.prepare(`SELECT s.*, a.remote_id FROM sources s JOIN account_sources a ON a.source_id=s.id WHERE a.provider='x' AND a.account_id=? AND a.present=1 AND s.enabled=1`).all(accountId);
+      const authors = new Map(sources.map(row=>[String(row.remote_id),sourceFromRow(row)]));
+      const groups = new Map<string,IncomingItem[]>();
+      if (enabled) for (const post of posts) {
+        const source = authors.get(post.authorId); if (!source) continue;
+        const handle = String(source.config.username);
+        // One shared request can't say who wrote what without being charged for it, so this comes from who you follow.
+        const item = { ...post.item, author: `@${handle}`, url: `https://x.com/${handle}/status/${post.item.externalId}`,
+          ...(post.item.post ? { post: { ...post.item.post, author: { name: source.name.slice(0, 200), handle, ...(source.avatarUrl ? { avatar: source.avatarUrl } : {}) } } } : {}) };
+        const group = groups.get(source.id) ?? []; group.push(item); groups.set(source.id,group);
+      }
+      // A follow can be enabled in flight. Record any items actually written for it as well.
+      const planned = new Set(log.people.map(source => source.id));
+      const added = [...authors].filter(([author, source]) => !planned.has(source.id) && (groups.has(source.id) || log.filtered.has(author)));
+      if (added.length) this.collection.plan(log.run, added.map(([, source]) => source));
+      const total = collectionCounts(returned);
+      let accounted = 0;
+      const current = new Set<string>();
+      for (const [author, source] of authors) {
+        current.add(source.id);
+        const items = groups.get(source.id) ?? [];
+        const filtered = log.filtered.get(author);
+        const counts = collectionCounts(items.length + (filtered?.excluded ?? 0) + (filtered?.outsideRetention ?? 0));
+        counts.excluded = filtered?.excluded ?? 0;
+        counts.outsideRetention = filtered?.outsideRetention ?? 0;
+        if (items.length) {
+          counts.inserted = this.writeItems(source.id, items, new Date(now).toISOString(), counts);
+          this.db.prepare('UPDATE sources SET last_synced_at=?, last_error=NULL WHERE id=?').run(new Date(now).toISOString(),source.id);
+        }
+        accounted += counts.found;
+        total.inserted += counts.inserted;
+        total.existing += counts.existing;
+        total.passed += counts.passed;
+        total.removed += counts.removed;
+        total.excluded += counts.excluded;
+        total.outsideRetention += counts.outsideRetention;
+        this.collection.finish(log.run.id, source.id, !enabled ? 'paused' : counts.found ? 'checked' : 'shared_empty', now, counts);
+      }
+      for (const source of log.people) {
+        if (!current.has(source.id)) this.collection.finish(log.run.id, source.id, 'outside_shared_feed', now);
+      }
+      total.excluded += returned - accounted;
+      this.collection.finish(log.run.id, '', returned ? 'checked' : 'empty', now, total);
+      for(const day of days)this.db.prepare('UPDATE x_post_budget SET used_micros=used_micros-? WHERE account_id=? AND day=?').run((reserved-returned)*POST_COST_MICROS,accountId,day);
+      this.db.prepare('UPDATE x_feed_state SET cursor=?,last_checked_at=?,last_error=NULL,lease_token=NULL,lease_until=NULL WHERE account_id=?').run(cursor,new Date(now).toISOString(),accountId);
+      this.db.exec('COMMIT'); return total.inserted;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  xFeedError(accountId: string, token: string, error: string) {
+    this.db.prepare('UPDATE x_feed_state SET last_error=?,lease_token=NULL,lease_until=NULL WHERE account_id=? AND lease_token=?').run(error,accountId,token);
+  }
+
+  /**
+   * A new sign-in makes what failed under the old one history, so its errors go. When things last ran and what the allowance
+   * holds stay as they are, because a sign-in changes neither.
+   */
+  accountErrorsClear(provider: AccountSourceProvider, accountId: string): void {
+    this.db.prepare('UPDATE account_reconciliation SET last_error = NULL WHERE provider = ? AND account_id = ?').run(provider, accountId);
+    if (provider === 'x') this.db.prepare('UPDATE x_feed_state SET last_error = NULL WHERE account_id = ?').run(accountId);
+  }
+
+  xSources(accountId: string) { return this.db.prepare("SELECT * FROM sources WHERE connector_id='x' AND removed_at IS NULL AND id IN (SELECT source_id FROM account_sources WHERE provider='x' AND account_id=? AND present=1) ORDER BY name COLLATE NOCASE,id").all(accountId).map(sourceFromRow); }
+
+  xCandidates(accountId: string) {
+    return this.db.prepare(`SELECT ${ITEM_COLUMNS}, s.weight FROM items i JOIN sources s ON s.id=i.source_id WHERE s.connector_id='x' AND s.enabled=1 AND s.id IN (SELECT source_id FROM account_sources WHERE provider='x' AND account_id=? AND present=1) ORDER BY COALESCE(i.published_at,i.fetched_at) DESC LIMIT 5000`).all(accountId).map(row=>({item:itemFromRow(row),weight:Number(row.weight)}));
+  }
+
+  xSavedSources() { return new Set(this.db.prepare("SELECT DISTINCT i.source_id FROM items i JOIN sources s ON s.id=i.source_id WHERE s.connector_id='x' AND i.is_saved=1").all().map(row=>String(row.source_id))); }
+
+  *subscriptionOutlines(kind: SubscriptionKind): Generator<{ name: string; url: string; folder: string | null }> {
+    const rows = this.db.prepare(`SELECT name, json_extract(config, '$.url') AS url, folder FROM sources
+      WHERE connector_id = ? AND removed_at IS NULL ORDER BY name COLLATE NOCASE, id`).iterate(kind);
+    for (const row of rows) {
+      if (typeof row.url === 'string') {
+        const folder = typeof row.folder === 'string' && row.folder.trim() ? row.folder : null;
+        yield { name: String(row.name), url: row.url, folder };
+      }
+    }
+  }
+
+  knownSubscription(address: string): FeedImportResult | undefined {
+    const row = this.db.prepare(`SELECT name, connector_id, removed_at FROM sources WHERE connector_id IN ('rss', 'podcast')
+      AND config = ? ORDER BY removed_at IS NULL DESC, id LIMIT 1`).get(JSON.stringify({ url: address }));
+    if (!row) return undefined;
+    if (row.removed_at !== null) return { status: 'skipped', message: 'Previously removed. Add this feed individually to restore it.' };
+    return { status: 'existing', name: String(row.name), connectorId: row.connector_id as SubscriptionKind };
+  }
+
+  /** Recheck both addresses under the write lock. A repeated import never revives a removal or changes a paused source. */
+  importSubscription(original: string, resolved: string, connectorId: SubscriptionKind, name: string, folder?: string | null): FeedImportResult {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const known = this.knownSubscription(original) ?? this.knownSubscription(resolved);
+      if (!known) this.sourceAdd({ name, connectorId, config: { url: resolved }, weight: 1, folder });
+      this.db.exec('COMMIT');
+      return known ?? { status: 'added', name, connectorId };
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  sourceAdd(input: { connectorId: string; name: string; config: Record<string, unknown>; weight: number; folder?: string | null }): Source {
+    const id = randomUUID();
+    // JSON fields come from a connector schema, whose parsed property order is stable.
+    const config = JSON.stringify(input.config);
+    const folder = input.folder ?? null;
+    this.db.prepare(`INSERT INTO sources(id, connector_id, name, config, weight, created_at, folder)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(connector_id, config) DO NOTHING`)
+      .run(id, input.connectorId, input.name, config, input.weight, new Date().toISOString(), folder);
+    const existing = sourceFromRow(this.db.prepare('SELECT * FROM sources WHERE connector_id = ? AND config = ?')
+      .get(input.connectorId, config)!);
+    if (!this.sourceRemoved(existing.id)) return existing;
+    // Adding it again is a person changing their mind, so it starts fresh under the name they gave.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // Its first collection runs again, so it brings its newest items and not everything it once passed over.
+      this.db.prepare('UPDATE sources SET removed_at = NULL, enabled = 1, name = ?, weight = ?, folder = ?, last_error = NULL, last_synced_at = NULL WHERE id = ?').run(input.name, input.weight, folder, existing.id);
+      this.db.prepare('DELETE FROM removed_items WHERE source_id = ?').run(existing.id);
+      this.db.prepare('DELETE FROM passed_items WHERE source_id = ?').run(existing.id);
+      // Adding it by hand is the latest word, so an old follow can't pause it again later.
+      this.db.prepare('UPDATE account_sources SET restore_enabled = NULL WHERE source_id = ?').run(existing.id);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    return this.sourceGet(existing.id);
+  }
+
+  sourceRemoved(id: string): boolean {
+    return typeof this.db.prepare('SELECT removed_at FROM sources WHERE id = ?').get(id)?.removed_at === 'string';
+  }
+
+  /** Who's keeping this source in the library, if an account's follows or subscriptions are. */
+  sourceManagedBy(id: string): string | null {
+    const row = this.db.prepare('SELECT provider FROM account_sources WHERE source_id = ? AND present = 1').get(id);
+    return row ? String(row.provider) : null;
+  }
+
+  /** Takes it out of the library, with everything it collected except what was saved. Adding it again starts fresh. */
+  sourceRemove(id: string, now: string): number {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const removed = Number(this.db.prepare('DELETE FROM items WHERE source_id = ? AND is_saved = 0').run(id).changes);
+      this.db.prepare('DELETE FROM removed_items WHERE source_id = ?').run(id);
+      this.db.prepare('DELETE FROM passed_items WHERE source_id = ?').run(id);
+      this.db.prepare('UPDATE sources SET removed_at = ?, enabled = 0, podcast_discovery = NULL, podcast_notify = 0, cursor = NULL, last_error = NULL, sync_token = NULL, sync_lease_until = NULL, schedule = NULL, retention = NULL, folder = NULL WHERE id = ?').run(now, id);
+      this.db.exec('COMMIT');
+      return removed;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  /** Remembers it, so a refresh can't bring it back as new and unread. */
+  itemRemove(item: { id: string; sourceId: string; externalId: string }, now: string): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('INSERT OR IGNORE INTO removed_items(source_id, external_id, removed_at) VALUES (?, ?, ?)').run(item.sourceId, item.externalId, now);
+      this.db.prepare('DELETE FROM items WHERE id = ?').run(item.id);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  sourceGet(id: string): Source {
+    const row = this.db.prepare('SELECT * FROM sources WHERE id = ? AND removed_at IS NULL').get(id);
+    if (!row) throw new Error('Source not found. List sources to find an existing ID.');
+    return sourceFromRow(row);
+  }
+
+  reconciliationStatus(provider: AccountSourceProvider, accountId: string | undefined, intervalHours: number): AccountReconciliationStatus {
+    const row = accountId ? this.db.prepare('SELECT * FROM account_reconciliation WHERE provider = ? AND account_id = ?').get(provider, accountId) : undefined;
+    const nullable = (key: string) => row?.[key] == null ? null : String(row[key]);
+    const managed = accountId ? this.db.prepare('SELECT COUNT(*) AS count FROM account_sources WHERE provider = ? AND account_id = ?').get(provider, accountId) : undefined;
+    return { intervalHours, lastCheckedAt: nullable('last_checked_at'), lastAttemptAt: nullable('last_attempt_at'), nextCheckAt: nullable('next_check_at'), lastError: nullable('last_error'), managedSources: Number(managed?.count ?? 0) };
+  }
+
+  /** A database lease serializes web, CLI and scheduled reconciliation before any paid reads. */
+  acquireReconciliation(provider: AccountSourceProvider, accountId: string, token: string, now: Date, force: boolean): 'acquired' | 'not_due' | 'in_progress' {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const lock = this.db.prepare('SELECT * FROM account_reconcile_leases WHERE provider = ?').get(provider);
+      let result: 'acquired' | 'not_due' | 'in_progress' = 'acquired';
+      if (lock && String(lock.lease_until) > now.toISOString()) result = 'in_progress';
+      const state = this.db.prepare('SELECT * FROM account_reconciliation WHERE provider = ? AND account_id = ?').get(provider, accountId);
+      if (result === 'acquired' && !force && state?.next_check_at && String(state.next_check_at) > now.toISOString()) result = 'not_due';
+      if (result === 'acquired') {
+        this.db.prepare(`INSERT INTO account_reconcile_leases(provider, account_id, token, lease_until) VALUES (?, ?, ?, ?)
+          ON CONFLICT(provider) DO UPDATE SET account_id = excluded.account_id, token = excluded.token, lease_until = excluded.lease_until`)
+          .run(provider, accountId, token, new Date(now.getTime() + 180_000).toISOString());
+        // A crash still backs off for an hour, instead of immediately repeating paid requests.
+        this.db.prepare(`INSERT INTO account_reconciliation(provider, account_id, last_attempt_at, next_check_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(provider, account_id) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, next_check_at = excluded.next_check_at`)
+          .run(provider, accountId, now.toISOString(), new Date(now.getTime() + 3_600_000).toISOString());
+      }
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  reconciliationError(provider: AccountSourceProvider, accountId: string, token: string, now: Date, error: string): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.db.prepare('SELECT token FROM account_reconcile_leases WHERE provider = ?').get(provider)?.token === token) {
+        this.db.prepare(`UPDATE account_reconciliation SET last_error = ?, next_check_at = ? WHERE provider = ? AND account_id = ?`)
+          .run(error, new Date(now.getTime() + 3_600_000).toISOString(), provider, accountId);
+        this.db.prepare('DELETE FROM account_reconcile_leases WHERE provider = ? AND token = ?').run(provider, token);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  /** A page import registers only newly created sources; it never removes follows. */
+  sourceImport(inputs: AccountSourceProposal[], provider: AccountSourceProvider, accountId: string): { added: number; existing: number } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.applyAccountSources(inputs, provider, accountId, false, false);
+      this.db.exec('COMMIT');
+      return { added: result.added, existing: result.existing };
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  commitReconciliation(inputs: AccountSourceProposal[], provider: AccountSourceProvider, accountId: string, token: string, now: Date, intervalHours: number, adoptExisting: boolean): { added: number; existing: number; removed: number; restored: number } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const lease = this.db.prepare('SELECT * FROM account_reconcile_leases WHERE provider = ?').get(provider);
+      if (lease?.token !== token || lease.account_id !== accountId || String(lease.lease_until) <= now.toISOString()) throw new Error('Reconciliation lease expired.');
+      const result = this.applyAccountSources(inputs, provider, accountId, true, adoptExisting);
+      this.db.prepare(`UPDATE account_reconciliation SET last_checked_at = ?, next_check_at = ?, last_error = NULL
+        WHERE provider = ? AND account_id = ?`).run(now.toISOString(), new Date(now.getTime() + intervalHours * 3_600_000).toISOString(), provider, accountId);
+      this.db.prepare('DELETE FROM account_reconcile_leases WHERE provider = ? AND token = ?').run(provider, token);
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  private applyAccountSources(inputs: AccountSourceProposal[], provider: AccountSourceProvider, accountId: string, fullList: boolean, adoptExisting: boolean) {
+    const sources = this.db.prepare('SELECT * FROM sources WHERE connector_id = ?').all(provider).map(sourceFromRow);
+    const key = (config: Record<string, unknown>) => provider === 'x' ? String(config.username).toLowerCase() : provider === 'bluesky' ? String(config.actor) : provider === 'mastodon' ? `${String(config.accountId)}@${String(config.instance)}` : typeof config.channelId === 'string' ? config.channelId : undefined;
+    const byKey = new Map(sources.map(source => [key(source.config), source]));
+    const managed = this.db.prepare('SELECT * FROM account_sources WHERE provider = ? AND account_id = ?').all(provider, accountId);
+    const byRemote = new Map(managed.map(row => [String(row.remote_id), row]));
+    const bySource = new Map(this.db.prepare('SELECT * FROM account_sources').all().map(row => [String(row.source_id), row]));
+    const inputByKey = new Map(inputs.map(input => [key(input.config), input]));
+    const attach = (source: Source, remoteId: string) => {
+      this.db.prepare('INSERT INTO account_sources(source_id, provider, account_id, remote_id) VALUES (?, ?, ?, ?)').run(source.id, provider, accountId, remoteId);
+      const row = { source_id: source.id, provider, account_id: accountId, remote_id: remoteId, present: 1, restore_enabled: null };
+      byRemote.set(remoteId, row); bySource.set(source.id, row);
+    };
+    if (adoptExisting) {
+      for (const source of sources) {
+        if (bySource.has(source.id)) continue;
+        const cachedXId = provider === 'x' && typeof source.cursor?.userId === 'string' && /^[0-9]{1,19}$/.test(source.cursor.userId) && source.cursor.username === source.config.username ? source.cursor.userId : undefined;
+        const remoteId = cachedXId ?? inputByKey.get(key(source.config))?.remoteId ?? (provider === 'youtube' && typeof source.config.channelId === 'string' && /^UC[A-Za-z0-9_-]{22}$/.test(source.config.channelId) ? source.config.channelId : undefined);
+        // A missing legacy X username alone cannot establish its stable remote identity.
+        if (remoteId && !byRemote.has(remoteId)) attach(source, remoteId);
+      }
+    }
+    let added = 0, existing = 0, removed = 0, restored = 0;
+    const seen = new Set<string>();
+    for (const input of inputs) {
+      if (input.connectorId !== provider || seen.has(input.remoteId)) throw new Error('Invalid account source identities.');
+      seen.add(input.remoteId);
+      let ownership = byRemote.get(input.remoteId);
+      // A source someone removed keeps its identity here, so it counts as existing, and doesn't come back.
+      const owned = ownership ? this.db.prepare('SELECT * FROM sources WHERE id = ?').get(String(ownership.source_id)) : undefined;
+      let source = owned ? sourceFromRow(owned) : byKey.get(key(input.config));
+      if (!source) {
+        source = this.sourceAdd(input);
+        if (provider === 'x') {
+          // While the shared timeline is being collected, someone new is already in it and already paid for, so they're
+          // included. Otherwise they wait, paused, because turning one person on could start paid collection by itself.
+          this.db.prepare('UPDATE sources SET enabled = ?, cursor = ? WHERE id = ?')
+            .run(Number(this.xCollecting(accountId)), JSON.stringify({ username: input.config.username, userId: input.remoteId }), source.id);
+        }
+        attach(source, input.remoteId); ownership = byRemote.get(input.remoteId);
+        byKey.set(key(input.config), source); added++;
+        if (input.avatarUrl) this.db.prepare('UPDATE sources SET avatar_url = ? WHERE id = ?').run(input.avatarUrl, source.id);
+      } else {
+        if (input.avatarUrl) this.db.prepare('UPDATE sources SET avatar_url = ? WHERE id = ?').run(input.avatarUrl, source.id);
+        existing++;
+        if (!ownership) {
+          const other = bySource.get(source.id);
+          // Never transfer an old account's ownership or confuse a recycled username with its former user.
+          if (other && String(other.remote_id) !== input.remoteId) throw new Error('A remote identity conflicts with an existing source.');
+          // Another account on this server followed this same person. A Mastodon number is stable on its server, which the key includes, so it can't be someone else.
+          if (provider === 'mastodon' && other && !other.present && fullList) {
+            if (other.restore_enabled !== null) this.db.prepare('UPDATE sources SET enabled = ? WHERE id = ? AND removed_at IS NULL').run(Number(other.restore_enabled), source.id);
+            this.db.prepare('UPDATE account_sources SET account_id = ?, present = 1, restore_enabled = NULL WHERE source_id = ?').run(accountId, source.id);
+            restored++;
+            continue;
+          }
+        }
+      }
+      if (!ownership) continue; // A manually added matching source stays manually managed.
+      if (provider === 'x' && source.config.username !== input.config.username) {
+        const conflict = byKey.get(key(input.config));
+        if (conflict && conflict.id !== source.id) throw new Error('An account rename conflicts with an existing source.');
+        const config = { ...source.config, username: input.config.username };
+        const cursor = source.cursor?.userId === input.remoteId ? { ...source.cursor, username: input.config.username } : { username: input.config.username, userId: input.remoteId };
+        this.db.prepare('UPDATE sources SET config = ?, cursor = ? WHERE id = ?').run(JSON.stringify(config), JSON.stringify(cursor), source.id);
+        byKey.delete(key(source.config)); byKey.set(key(config), { ...source, config, cursor });
+      }
+      if (fullList && !ownership.present) {
+        if (ownership.restore_enabled !== null) this.db.prepare('UPDATE sources SET enabled = ? WHERE id = ? AND removed_at IS NULL').run(Number(ownership.restore_enabled), source.id);
+        this.db.prepare('UPDATE account_sources SET present = 1, restore_enabled = NULL WHERE source_id = ?').run(source.id);
+        restored++;
+      }
+    }
+    if (fullList) {
+      for (const ownership of byRemote.values()) {
+        if (seen.has(String(ownership.remote_id)) || !ownership.present) continue;
+        this.db.prepare(`UPDATE account_sources SET present = 0, restore_enabled = (SELECT enabled FROM sources WHERE id = ?) WHERE source_id = ?`).run(String(ownership.source_id), String(ownership.source_id));
+        this.db.prepare('UPDATE sources SET enabled = 0 WHERE id = ?').run(String(ownership.source_id));
+        removed++;
+      }
+    }
+    return { added, existing, removed, restored };
+  }
+
+  sourceList(limit: number, offset: number, connectorIds?: readonly string[], nameWords: readonly string[] = []): Page<Source> {
+    // Each word is matched as written, so % and _ in it are only themselves.
+    const like = (word: string) => `%${word.replace(/[\\%_]/g, character => `\\${character}`)}%`;
+    const where = `WHERE removed_at IS NULL${connectorIds ? ` AND connector_id IN (${connectorIds.map(() => '?').join(', ')})` : ''}${nameWords.map(() => " AND lower(name) LIKE ? ESCAPE '\\'").join('')}`;
+    const params = [...(connectorIds ?? []), ...nameWords.map(like)];
+    const total = Number(this.db.prepare(`SELECT COUNT(*) AS count FROM sources ${where}`).get(...params)!.count);
+    const rows = this.db.prepare(`SELECT * FROM sources ${where} ORDER BY created_at, id LIMIT ? OFFSET ?`).all(...params, limit, offset);
+    return page(rows.map(sourceFromRow), total, limit, offset);
+  }
+
+  allSources(): Source[] {
+    return this.db.prepare('SELECT * FROM sources WHERE removed_at IS NULL ORDER BY created_at, id').all().map(sourceFromRow);
+  }
+
+  enabledSources(): Source[] {
+    return this.db.prepare('SELECT * FROM sources WHERE enabled = 1 AND removed_at IS NULL ORDER BY created_at, id').all().map(sourceFromRow);
+  }
+
+  inboxState(account: string) {
+    const row = this.db.prepare('SELECT * FROM inbox_state WHERE account = ?').get(account);
+    return { newestId: typeof row?.newest_id === 'string' ? row.newest_id : null, lastCheckedAt: typeof row?.last_checked_at === 'string' ? row.last_checked_at : null,
+      lastAttemptAt: typeof row?.last_attempt_at === 'string' ? row.last_attempt_at : null, lastError: typeof row?.last_error === 'string' ? row.last_error : null, moreWaiting: Boolean(row?.more_waiting) };
+  }
+
+  inboxAttempt(account: string, at: string, error: string | null): void {
+    this.db.prepare(`INSERT INTO inbox_state(account, last_attempt_at, last_error) VALUES (?, ?, ?) ON CONFLICT(account) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, last_error = excluded.last_error`).run(account, at, error);
+  }
+
+  /**
+   * Keeps one page of mentions and where the next starts, together, so a failure partway can't move past what wasn't kept.
+   * An event already here keeps its read and done state, and the position only moves forward.
+   */
+  inboxAdd(account: string, events: { id: string; kind: string; actor: unknown; externalId: string; ref: string; url: string; post: unknown; at: string }[], newestId: string | null, moreWaiting: boolean, at: string): number {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      let added = 0;
+      const insert = this.db.prepare(`INSERT OR IGNORE INTO inbox_events(account, id, kind, actor, external_id, ref, url, post, event_at, collected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const event of events) added += Number(insert.run(account, event.id, event.kind, JSON.stringify(event.actor), event.externalId, event.ref, event.url, JSON.stringify(event.post), event.at, at).changes);
+      const stored = this.inboxState(account).newestId;
+      const newest = newestId && (!stored || BigInt(newestId) > BigInt(stored)) ? newestId : stored;
+      this.db.prepare(`INSERT INTO inbox_state(account, newest_id, last_checked_at, last_attempt_at, last_error, more_waiting) VALUES (?, ?, ?, ?, NULL, ?)
+        ON CONFLICT(account) DO UPDATE SET newest_id = excluded.newest_id, last_checked_at = excluded.last_checked_at, last_attempt_at = excluded.last_attempt_at, last_error = NULL, more_waiting = excluded.more_waiting`)
+        .run(account, newest, at, at, Number(moreWaiting));
+      this.db.exec('COMMIT');
+      return added;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  /** One account's mentions, newest first, continuing after a position so that marking one read while paging skips nothing. */
+  inboxList(account: string, show: 'open' | 'unread' | 'done', after: { at: string; id: string } | undefined, limit: number) {
+    const where = ['account = ?', show === 'done' ? 'is_done = 1' : 'is_done = 0', ...(show === 'unread' ? ['is_read = 0'] : [])];
+    const total = Number(this.db.prepare(`SELECT count(*) AS n FROM inbox_events WHERE ${where.join(' AND ')}`).get(account)?.n ?? 0);
+    const unread = Number(this.db.prepare('SELECT count(*) AS n FROM inbox_events WHERE account = ? AND is_done = 0 AND is_read = 0').get(account)?.n ?? 0);
+    const rows = this.db.prepare(`SELECT * FROM inbox_events WHERE ${where.join(' AND ')}${after ? ' AND (event_at < ? OR (event_at = ? AND id < ?))' : ''} ORDER BY event_at DESC, id DESC LIMIT ?`)
+      .all(account, ...(after ? [after.at, after.at, after.id] : []), limit);
+    return { total, unread, rows: rows.map(inboxFromRow) };
+  }
+
+  inboxGet(account: string, id: string) {
+    const row = this.db.prepare('SELECT * FROM inbox_events WHERE account = ? AND id = ?').get(account, id);
+    return row ? inboxFromRow(row) : null;
+  }
+
+  /** Sets read and done. A stale revision changes nothing, so two windows can't undo each other's choice by accident. */
+  inboxUpdate(account: string, id: string, change: { read?: boolean | undefined; done?: boolean | undefined }, revision: number | undefined): 'changed' | 'stale' | 'missing' {
+    const current = this.inboxGet(account, id);
+    if (!current) return 'missing';
+    if (revision !== undefined && revision !== current.revision) return 'stale';
+    const read = change.read ?? current.read, done = change.done ?? current.done;
+    if (read === current.read && done === current.done) return 'changed';
+    this.db.prepare('UPDATE inbox_events SET is_read = ?, is_done = ?, revision = revision + 1 WHERE account = ? AND id = ?').run(Number(read), Number(done), account, id);
+    return 'changed';
+  }
+
+  /** The people someone made a favorite on one network, from live sources only. */
+  favoriteIds(connectorId: string): string[] {
+    return this.db.prepare('SELECT id FROM sources WHERE connector_id = ? AND favorite = 1 AND removed_at IS NULL ORDER BY id').all(connectorId).map(row => String(row.id));
+  }
+
+  sourceFavorite(id: string, favorite: boolean): void {
+    if (!this.db.prepare('UPDATE sources SET favorite = ? WHERE id = ? AND removed_at IS NULL').run(Number(favorite), id).changes) throw new Error('Source not found.');
+  }
+
+  /**
+   * Everyone followed or added on the social networks, by name, continuing after a position so that changing a favorite
+   * or a pause while paging can't skip anyone. A handle comes from their newest post of their own, so a rename follows.
+   */
+  people(query: { connectorIds: readonly string[]; id?: string | undefined; collecting?: boolean | undefined; favorite?: boolean | undefined; words?: string | undefined; after?: { name: string; id: string } | undefined; limit: number }) {
+    const handle = `(SELECT substr(i.author, 2) FROM items i WHERE i.source_id = s.id AND i.author LIKE '@%' AND (i.post IS NULL OR json_extract(i.post, '$.repostedBy') IS NULL) ORDER BY i.published_at DESC, i.id DESC LIMIT 1)`;
+    const where = [`s.removed_at IS NULL`, `s.connector_id IN (${query.connectorIds.map(() => '?').join(', ')})`];
+    const values: (string | number)[] = [...query.connectorIds];
+    if (query.id !== undefined) { where.push('s.id = ?'); values.push(query.id); }
+    if (query.collecting !== undefined) { where.push('s.enabled = ?'); values.push(Number(query.collecting)); }
+    if (query.favorite !== undefined) { where.push('s.favorite = ?'); values.push(Number(query.favorite)); }
+    if (query.words) {
+      const like = `%${query.words.toLowerCase().replace(/[\\%_]/g, character => `\\${character}`)}%`;
+      where.push(`(lower(s.name) LIKE ? ESCAPE '\\' OR lower(COALESCE(json_extract(s.config, '$.username'), ${handle}, '')) LIKE ? ESCAPE '\\')`);
+      values.push(like, like);
+    }
+    const total = Number(this.db.prepare(`SELECT count(*) AS n FROM sources s WHERE ${where.join(' AND ')}`).get(...values)?.n ?? 0);
+    const after = query.after ? ' AND (lower(s.name) > ? OR (lower(s.name) = ? AND s.id > ?))' : '';
+    const rows = this.db.prepare(`SELECT s.id, s.connector_id, s.name, s.config, s.enabled, s.favorite, s.avatar_url, s.last_synced_at, s.last_error,
+      COALESCE(json_extract(s.config, '$.username'), ${handle}) AS handle, (SELECT a.present FROM account_sources a WHERE a.source_id = s.id) AS present
+      FROM sources s WHERE ${where.join(' AND ')}${after} ORDER BY lower(s.name), s.id LIMIT ?`)
+      .all(...values, ...(query.after ? [query.after.name.toLowerCase(), query.after.name.toLowerCase(), query.after.id] : []), query.limit);
+    return { total, rows: rows.map(row => {
+      const handle = typeof row.handle === 'string' && row.handle ? row.handle : null;
+      return {
+      id: String(row.id), network: String(row.connector_id), name: String(row.name), handle,
+      avatar: typeof row.avatar_url === 'string', profileUrl: profileUrl(String(row.connector_id), parseConfig(row.config), handle),
+      favorite: Boolean(row.favorite), collecting: Boolean(row.enabled),
+      following: row.present === null || row.present === undefined ? null : Boolean(row.present),
+      lastCollectedAt: typeof row.last_synced_at === 'string' ? row.last_synced_at : null, lastError: typeof row.last_error === 'string' ? row.last_error : null,
+      };
+    }) };
+  }
+
+  sourceUpdate(id: string, change: { enabled?: boolean; weight?: number; name?: string; folder?: string | null }): Source {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.sourceGet(id);
+      const hasFolder = change.folder !== undefined;
+      this.db.prepare(`UPDATE sources SET enabled = COALESCE(?, enabled), weight = COALESCE(?, weight),
+        name = COALESCE(?, name), folder = CASE WHEN ? THEN ? ELSE folder END WHERE id = ?`)
+        .run(
+          change.enabled === undefined ? null : Number(change.enabled),
+          change.weight ?? null,
+          change.name ?? null,
+          Number(hasFolder),
+          change.folder ?? null,
+          id,
+        );
+      if (change.enabled !== undefined) this.db.prepare('UPDATE account_sources SET restore_enabled = NULL WHERE source_id = ?').run(id);
+      this.db.exec('COMMIT');
+      return this.sourceGet(id);
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  /** `leaseMs` is for a source whose refresh can legitimately run longer than the usual two minutes. */
+  acquireSync(id: string, token: string, now: Date, leaseMs = 120_000): boolean {
+    return Number(this.db.prepare(`UPDATE sources SET sync_token = ?, sync_lease_until = ?, last_attempt_at = ?
+      WHERE id = ? AND enabled = 1 AND (sync_token IS NULL OR sync_lease_until < ?)`)
+      .run(token, new Date(now.getTime() + Math.max(leaseMs, 120_000)).toISOString(), now.toISOString(), id, now.toISOString()).changes) === 1;
+  }
+
+  /**
+   * What a source says went wrong, for one whose refresh kept what it had read and then had to stop, so its lease is
+   * already gone. Only the app's own fixed words go here.
+   */
+  sourceStopped(id: string, message: string): void {
+    this.db.prepare('UPDATE sources SET last_error = ? WHERE id = ?').run(message, id);
+  }
+
+  /** A site's sections that are still in the library, in the order they were added. */
+  siteSections(host: string): Source[] {
+    return this.db.prepare("SELECT * FROM sources WHERE connector_id = 'site' AND removed_at IS NULL ORDER BY rowid").all()
+      .map(sourceFromRow).filter(source => { try { return new URL(String(source.config.url)).hostname === host; } catch { return false; } });
+  }
+
+  sourceScheduleSet(id: string, hours: number[] | null): Source {
+    this.sourceGet(id);
+    this.db.prepare('UPDATE sources SET schedule = ? WHERE id = ?').run(hours === null ? null : JSON.stringify(hours), id);
+    return this.sourceGet(id);
+  }
+
+  sourceRetentionSet(id: string, keep: Keep | null): Source {
+    this.sourceGet(id);
+    this.db.prepare('UPDATE sources SET retention = ? WHERE id = ?').run(keep === null ? null : JSON.stringify(keep), id);
+    return this.sourceGet(id);
+  }
+
+  syncError(id: string, token: string, error: string): void {
+    this.db.prepare(`UPDATE sources SET last_error = ?, sync_token = NULL, sync_lease_until = NULL
+      WHERE id = ? AND sync_token = ?`).run(error, id, token);
+  }
+
+  /** Store the feed and its automatic podcast jobs under the same sync lease. */
+  commitSync(source: Source, token: string, batch: SyncBatch & { remembered?: string[]; failed?: boolean }, run: CollectionRun, counts: CollectionCounts, at: number, queueEpisodes: (ids: string[]) => void): number {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const lock = this.db.prepare('SELECT sync_token FROM sources WHERE id = ?').get(source.id);
+      if (lock?.sync_token !== token) throw new Error('Sync lease expired; retry this source.');
+      const now = new Date().toISOString();
+      const episodes: string[] | undefined = source.connectorId === 'podcast' ? [] : undefined;
+      if (batch.passed?.length) {
+        // What the connector looked at and chose not to keep. Remembered here, so no later refresh opens it again.
+        const pass = this.db.prepare('INSERT OR IGNORE INTO passed_items(source_id, external_id, passed_at) VALUES (?, ?, ?)');
+        for (const externalId of batch.passed) counts.passed += Number(pass.run(source.id, externalId, now).changes);
+      }
+      if (batch.remembered?.length) {
+        // Read and not kept, for a reason the counts already give. Remembered the same way, without being counted twice.
+        const remember = this.db.prepare('INSERT OR IGNORE INTO passed_items(source_id, external_id, passed_at) VALUES (?, ?, ?)');
+        for (const externalId of batch.remembered) remember.run(source.id, externalId, now);
+      }
+      const inserted = this.writeItems(source.id, this.firstCollection(source.id, batch.items, now, counts), now, counts, episodes, source.lastSyncedAt === null);
+      if (episodes) {
+        if (batch.podcastDiscovery) this.podcasts.saveDiscovery(source.id, batch.podcastDiscovery);
+        if (episodes.length) {
+          if (source.lastSyncedAt) this.podcasts.recordRelease(run.id, source.id, episodes, source.lastSyncedAt, Date.parse(now));
+          // Media jobs can fail independently of a successful feed read. Keep the feed and discard any partial queue changes.
+          this.db.exec('SAVEPOINT podcast_jobs');
+          try { queueEpisodes(episodes); } catch { this.db.exec('ROLLBACK TO podcast_jobs'); }
+          this.db.exec('RELEASE podcast_jobs');
+        }
+      }
+      this.db.prepare(`UPDATE sources SET cursor = ?, last_synced_at = ?, image_url = COALESCE(?, image_url), avatar_url = COALESCE(?, avatar_url),
+        last_error = NULL, sync_token = NULL, sync_lease_until = NULL WHERE id = ? AND sync_token = ?`)
+        .run(JSON.stringify(batch.cursor ?? source.cursor), now, batch.imageUrl ?? null, batch.avatarUrl ?? null, source.id, token);
+      counts.inserted = inserted;
+      const reason = batch.stopped ?? (batch.failed ? 'failed' : batch.slowedDown ? 'partial_rate_limit' : batch.incomplete ? 'partial_read'
+        : batch.notModified ? 'unchanged' : counts.found ? 'checked' : 'empty');
+      this.collection.finish(run.id, source.id, reason, at, counts);
+      this.db.exec('COMMIT');
+      return inserted;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /**
+   * On a source's first collection, only its newest items, as many as FIRST_COLLECTION says for its kind. The rest are
+   * recorded as passed over. Undated items count as older than dated ones, in the order the feed gave them.
+   */
+  private firstCollection(sourceId: string, items: IncomingItem[], now: string, counts: CollectionCounts): IncomingItem[] {
+    const row = this.db.prepare('SELECT connector_id, last_synced_at FROM sources WHERE id = ?').get(sourceId);
+    const limit = row ? FIRST_COLLECTION[String(row.connector_id)] : undefined;
+    if (!row || row.last_synced_at !== null || limit === undefined || items.length <= limit) return items;
+    const when = (item: IncomingItem) => { const time = item.publishedAt ? Date.parse(item.publishedAt) : NaN; return Number.isFinite(time) ? time : -Infinity; };
+    const newest = items.map((item, index) => ({ item, index })).sort((a, b) => when(b.item) - when(a.item) || a.index - b.index);
+    const pass = this.db.prepare('INSERT OR IGNORE INTO passed_items(source_id, external_id, passed_at) VALUES (?, ?, ?)');
+    counts.passed += newest.length - limit;
+    for (const { item } of newest.slice(limit)) pass.run(sourceId, item.externalId, now);
+    const kept = new Set(newest.slice(0, limit).map(({ item }) => item));
+    return items.filter(item => kept.has(item));
+  }
+
+  private writeItems(sourceId: string, items: IncomingItem[], now: string, counts: CollectionCounts, episodes?: string[], firstCollection = false): number {
+    let inserted = 0;
+    // A saved episode can already exist on resubscription and still be the newest in this feed.
+    const existing = episodes && firstCollection ? this.db.prepare('SELECT id FROM items WHERE source_id = ? AND external_id = ?') : undefined;
+    const insert = this.db.prepare(`INSERT INTO items
+      (id, source_id, external_id, url, title, summary, author, published_at, fetched_at, kind)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source_id, external_id) DO NOTHING`);
+    const update = this.db.prepare(`UPDATE items SET url = ?, title = ?, summary = ?, author = ?,
+      published_at = ?, kind = ?, image_url = COALESCE(?, image_url), post = COALESCE(?, post), post_words = COALESCE(?, post_words), podcast = COALESCE(?, podcast), provider_ref = COALESCE(?, provider_ref) WHERE source_id = ? AND external_id = ?`);
+    const removed = this.db.prepare("SELECT 'removed' AS reason FROM removed_items WHERE source_id = ? AND external_id = ? UNION ALL SELECT 'passed' FROM passed_items WHERE source_id = ? AND external_id = ? LIMIT 1");
+    const source = this.db.prepare('SELECT connector_id, config FROM sources WHERE id = ?').get(sourceId);
+    const service = source?.connector_id ?? '';
+    const podcastFeed = service === 'podcast' ? parseConfig(source?.config).url : null;
+    const heldElsewhere = this.db.prepare('SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id WHERE i.external_id = ? AND i.source_id <> ? AND s.connector_id = ? LIMIT 1');
+    const goneElsewhere = this.db.prepare('SELECT 1 FROM removed_items r JOIN sources s ON s.id = r.source_id WHERE r.external_id = ? AND s.connector_id = ? LIMIT 1');
+    // Whole text is written beside its item, in the transaction every caller of this holds. A feed only ever replaces
+    // text a feed gave, and one that stops carrying an article takes nothing away. Nothing is written when it's the same.
+    // Whether it's surely the whole article is the connector's word, and is written again whenever that changes.
+    // A site's own collector is the other writer, and it too only replaces what it wrote.
+    const origin = service === 'site' ? 'site' : 'feed';
+    const keepText = this.db.prepare(`INSERT INTO item_texts(item_id, text, truncated, whole, origin, kept_at)
+      SELECT id, ?, ?, ?, '${origin}', ? FROM items WHERE source_id = ? AND external_id = ?
+      ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, truncated = excluded.truncated, whole = excluded.whole, kept_at = excluded.kept_at
+      WHERE item_texts.origin = '${origin}' AND (item_texts.text IS NOT excluded.text OR item_texts.truncated IS NOT excluded.truncated OR item_texts.whole IS NOT excluded.whole)`);
+    for (const incoming of items) {
+      const excluded = removed.get(sourceId, incoming.externalId, sourceId, incoming.externalId);
+      if (excluded) {
+        if (excluded.reason === 'removed') counts.removed++; else counts.passed++;
+        continue;
+      }
+      const item = typeof podcastFeed === 'string' ? podcastLinks(incoming) : incoming;
+      // A boost is someone else's post. If it's already here it keeps its one read state, and if someone removed it, it stays gone.
+      if (item.post?.repostedBy) {
+        if (heldElsewhere.get(item.externalId, sourceId, service)) { counts.existing++; continue; }
+        if (goneElsewhere.get(item.externalId, service)) { counts.removed++; continue; }
+      }
+      const id = randomUUID();
+      const stored = Number(insert.run(id, sourceId, item.externalId, item.url, item.title,
+        item.summary ?? null, item.author ?? null, storedDate(item.publishedAt), now, item.kind).changes);
+      inserted += stored;
+      if (!stored) counts.existing++;
+      if (episodes) {
+        if (stored) episodes.push(id);
+        else if (existing) episodes.push(String(existing.get(sourceId, item.externalId)!.id));
+      }
+      update.run(item.url, item.title, item.summary ?? null, item.author ?? null,
+        storedDate(item.publishedAt), item.kind, item.imageUrl ?? null, item.post ? JSON.stringify(item.post) : null, item.post ? postWords(item.post) : null, item.podcast ? JSON.stringify(item.podcast) : null, item.ref ?? null, sourceId, item.externalId);
+      const whole = typeof item.text === 'string' ? item.text.trim() : '';
+      if (whole) {
+        const cut = Boolean(item.textTruncated) || whole.length > MAX_ITEM_TEXT;
+        keepText.run(whole.slice(0, MAX_ITEM_TEXT), Number(cut), Number(item.textWhole === true && !cut), now, sourceId, item.externalId);
+      }
+    }
+    return inserted;
+  }
+
+  sourceConnectors(): string[] {
+    return this.db.prepare('SELECT DISTINCT connector_id FROM sources ORDER BY connector_id').all().map(row => String(row.connector_id));
+  }
+
+  /** An item's whole text, or null when the library has none for it. Only this and research read it, so no list carries it. */
+  itemText(id: string): ItemText | null {
+    const row = this.db.prepare('SELECT text, truncated, whole, origin, kept_at FROM item_texts WHERE item_id = ?').get(id);
+    return row ? { itemId: id, text: String(row.text), truncated: Boolean(row.truncated), whole: Boolean(row.whole) && !row.truncated, origin: String(row.origin) as ItemText['origin'], keptAt: String(row.kept_at) } : null;
+  }
+
+  digestIncludes(digest: PodcastDigestWindow, id: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id WHERE i.id = ? AND ${IN_PODCAST_DIGEST}`).get(id, ...digestParams(digest)));
+  }
+
+  private itemWhere(query: Omit<ItemQuery, 'after'> & { liveOnly?: boolean; summariesOnly?: boolean; before?: string; ids?: readonly string[] }, digest?: PodcastDigestWindow): { clauses: string[]; params: (string | number)[] } {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (digest) {
+      clauses.push(IN_PODCAST_DIGEST);
+      params.push(...digestParams(digest));
+    }
+    if (query.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(query.sourceId); }
+    if (query.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(query.connectorId); }
+    if (query.connectorIds !== undefined) { clauses.push(`s.connector_id IN (${query.connectorIds.map(() => '?').join(', ')})`); params.push(...query.connectorIds); }
+    if (query.unread !== undefined) { clauses.push('i.is_read = ?'); params.push(Number(!query.unread)); }
+    if (query.saved !== undefined) { clauses.push('i.is_saved = ?'); params.push(Number(query.saved)); }
+    if (query.liveOnly) clauses.push('s.enabled = 1');
+    if (query.before !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) <= ?'); params.push(query.before); }
+    if (query.ids !== undefined) {
+      if (!query.ids.length) clauses.push('0 = 1');
+      else { clauses.push(`i.id IN (${query.ids.map(() => '?').join(', ')})`); params.push(...query.ids); }
+    }
+    if (query.query !== undefined) {
+      const terms = searchTerms(query.query);
+      if (terms.length > 0) {
+        const match = itemIndexQuery(terms);
+        if (query.summariesOnly) {
+          // A program never learns words that appear only in an item's stored whole text.
+          const summaryMatches = terms.map(() => "(i.title LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR i.post_words LIKE ? ESCAPE '\\')").join(' AND ');
+          clauses.push(`((i.id IN (SELECT d.item_id FROM item_search JOIN item_search_docs d ON d.doc = item_search.rowid WHERE item_search MATCH ?) AND (NOT EXISTS (SELECT 1 FROM item_texts t WHERE t.item_id = i.id) OR (${summaryMatches}))) OR i.id IN (SELECT item_id FROM podcast_search WHERE podcast_search MATCH ?))`);
+          params.push(match);
+          for (const { value } of terms) {
+            const like = `%${value.replace(/[\\%_]/g, '\\$&')}%`;
+            params.push(like, like, like);
+          }
+          params.push(match);
+        } else {
+          clauses.push('(i.id IN (SELECT d.item_id FROM item_search JOIN item_search_docs d ON d.doc = item_search.rowid WHERE item_search MATCH ?) OR i.id IN (SELECT item_id FROM podcast_search WHERE podcast_search MATCH ?))');
+          params.push(match, match);
+        }
+      } else {
+        clauses.push("(i.title LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR i.post_words LIKE ? ESCAPE '\\')");
+        const term = `%${query.query.replace(/[\\%_]/g, '\\$&')}%`;
+        params.push(term, term, term);
+      }
+    }
+    return { clauses, params };
+  }
+
+  itemList(query: Omit<ItemQuery, 'after'> & { limit: number; offset: number; liveOnly?: boolean; summariesOnly?: boolean; after?: ItemPosition }, digest?: PodcastDigestWindow): ItemPage {
+    const { clauses, params } = this.itemWhere(query, digest);
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    // The total counts every match, so a list's size doesn't shrink as it's read further.
+    const total = Number(this.db.prepare(`SELECT COUNT(*) AS count FROM items i JOIN sources s ON s.id = i.source_id ${where}`).get(...params)!.count);
+    // A position in the order, rather than a count, so marking items read along the way can't skip any.
+    if (query.after) {
+      clauses.push('(COALESCE(i.published_at, i.fetched_at) < ? OR (COALESCE(i.published_at, i.fetched_at) = ? AND i.id > ?))');
+      params.push(query.after.at, query.after.at, query.after.id);
+    }
+    const after = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items i JOIN sources s ON s.id = i.source_id
+      ${after} ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id LIMIT ? OFFSET ?`)
+      .all(...params, query.limit + 1, query.offset);
+    const items = rows.slice(0, query.limit).map(itemFromRow);
+    const more = rows.length > query.limit;
+    const offsets = page(items, total, query.limit, query.offset);
+    return { ...offsets, nextOffset: query.after ? null : offsets.nextOffset, nextAfter: more && items.length ? itemPosition(items.at(-1)!) : null };
+  }
+
+  /**
+   * Marks every matching unread item read at `at`, respecting newer per-item read changes and advancing the change
+   * sequence via the table's trigger for each updated row.
+   */
+  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; saved?: boolean; query?: string; before?: string; ids?: readonly string[] }, at: string): { marked: number } {
+    return this.atomically(() => {
+      const { clauses, params } = this.itemWhere({ ...filter, unread: true });
+      clauses.push('(i.read_at IS NULL OR i.read_at <= ?)');
+      params.push(at);
+      const where = `WHERE ${clauses.join(' AND ')}`;
+      const ids = this.db.prepare(`SELECT i.id FROM items i JOIN sources s ON s.id = i.source_id ${where}`).all(...params).map(row => String(row.id));
+      for (let offset = 0; offset < ids.length; offset += 500) {
+        const chunk = ids.slice(offset, offset + 500);
+        this.db.prepare(`UPDATE items SET is_read = 1, read_at = ? WHERE id IN (${chunk.map(() => '?').join(', ')})`).run(at, ...chunk);
+      }
+      return { marked: ids.length };
+    });
+  }
+
+  itemUrlKnown(url: string): boolean {
+    return this.db.prepare('SELECT 1 FROM items WHERE url = ? LIMIT 1').get(url) !== undefined;
+  }
+
+  /** Finds an existing stored item matching any of these URLs (preferring live sources). */
+  itemFindByUrl(urls: readonly string[]): Item | null {
+    const unique = [...new Set(urls.filter(Boolean))];
+    if (!unique.length) return null;
+    const row = this.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items i JOIN sources s ON s.id = i.source_id
+      WHERE i.url IN (${unique.map(() => '?').join(', ')}) OR (s.id = '__saved_links__' AND i.external_id IN (${unique.map(() => '?').join(', ')}))
+      ORDER BY s.removed_at IS NOT NULL, i.fetched_at DESC, i.id LIMIT 1`).get(...unique, ...unique);
+    return row ? itemFromRow(row) : null;
+  }
+
+  /**
+   * Saves a one-off web address into Saved without creating a visible source. Uses an internal removed sentinel row so
+   * sourceList, refresh, Today, and sourceCount ignore it while Saved, Everything, FTS5 search, and /changes carry it.
+   */
+  itemSaveUrl(input: { url: string; externalId: string; title: string; summary?: string; author?: string; text?: { text: string; truncated: boolean; whole: boolean } }, at: string): Item {
+    const SAVED_SOURCE_ID = '__saved_links__';
+    return this.atomically(() => {
+      this.db.prepare(`INSERT OR IGNORE INTO sources(id, connector_id, name, config, enabled, weight, created_at, removed_at)
+        VALUES (?, 'saved-page', 'Saved links', '{}', 0, 1, ?, '1970-01-01T00:00:00.000Z')`).run(SAVED_SOURCE_ID, at);
+      const existing = this.db.prepare('SELECT id FROM items WHERE source_id = ? AND external_id = ?').get(SAVED_SOURCE_ID, input.externalId);
+      const id = existing ? String(existing.id) : randomUUID();
+      if (existing) {
+        this.db.prepare(`UPDATE items SET url = ?, title = ?, summary = COALESCE(?, summary), author = COALESCE(?, author),
+          is_saved = 1, saved_at = ? WHERE id = ?`).run(input.url, input.title, input.summary ?? null, input.author ?? null, at, id);
+      } else {
+        this.db.prepare(`INSERT INTO items(id, source_id, external_id, url, title, summary, author, published_at, fetched_at, kind, is_read, is_saved, saved_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'article', 0, 1, ?)`).run(
+          id, SAVED_SOURCE_ID, input.externalId, input.url, input.title, input.summary ?? null, input.author ?? null, at, at, at,
+        );
+      }
+      if (input.text) {
+        this.db.prepare(`INSERT INTO item_texts(item_id, text, truncated, whole, origin, kept_at)
+          VALUES (?, ?, ?, ?, 'saved', ?)
+          ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, truncated = excluded.truncated, whole = excluded.whole, kept_at = excluded.kept_at
+          WHERE item_texts.origin = 'saved' AND (item_texts.text IS NOT excluded.text OR item_texts.truncated IS NOT excluded.truncated OR item_texts.whole IS NOT excluded.whole)`)
+          .run(id, input.text.text, Number(input.text.truncated), Number(input.text.whole), at);
+      }
+      return this.itemGet(id);
+    });
+  }
+
+  /** The library's copies of these posts, from live sources of one connector. A conversation shows their read and saved state. */
+  itemsHeld(connectorId: string, externalIds: string[]): Map<string, { id: string; read: boolean; saved: boolean }> {
+    const found = new Map<string, { id: string; read: boolean; saved: boolean }>();
+    for (let at = 0; at < externalIds.length; at += 100) {
+      const part = externalIds.slice(at, at + 100);
+      const rows = this.db.prepare(`SELECT i.id, i.external_id, i.is_read, i.is_saved FROM items i JOIN sources s ON s.id = i.source_id
+        WHERE s.connector_id = ? AND s.removed_at IS NULL AND i.external_id IN (${part.map(() => '?').join(', ')}) ORDER BY i.fetched_at, i.id`).all(connectorId, ...part);
+      for (const row of rows) if (!found.has(String(row.external_id))) found.set(String(row.external_id), { id: String(row.id), read: Boolean(row.is_read), saved: Boolean(row.is_saved) });
+    }
+    return found;
+  }
+
+  /** The provider's own number for an item, where its conversation route needs one. */
+  itemProviderRef(id: string): string | null {
+    const value = this.db.prepare('SELECT provider_ref FROM items WHERE id = ?').get(id)?.provider_ref;
+    return typeof value === 'string' ? value : null;
+  }
+
+  /** Which of these posts were removed from the library, by a person or a rule they agreed to. */
+  itemsRemoved(connectorId: string, externalIds: string[]): Set<string> {
+    const found = new Set<string>();
+    for (let at = 0; at < externalIds.length; at += 100) {
+      const part = externalIds.slice(at, at + 100);
+      const rows = this.db.prepare(`SELECT r.external_id FROM removed_items r JOIN sources s ON s.id = r.source_id
+        WHERE s.connector_id = ? AND r.external_id IN (${part.map(() => '?').join(', ')})`).all(connectorId, ...part);
+      for (const row of rows) found.add(String(row.external_id));
+    }
+    return found;
+  }
+
+  /** One stored item by its connector and provider ID, so a channel can check what the library already read. */
+  itemByExternalId(connectorId: string, externalId: string): { title: string; summary: string | null; author: string | null; post: PostDetails | null } | null {
+    const row = this.db.prepare(
+      'SELECT i.title, i.summary, i.author, i.post FROM items i JOIN sources s ON s.id = i.source_id WHERE s.connector_id = ? AND s.removed_at IS NULL AND i.external_id = ? LIMIT 1',
+    ).get(connectorId, externalId) as Row | undefined;
+    if (!row) return null;
+    return { title: String(row.title), summary: row.summary === null ? null : String(row.summary), author: row.author === null ? null : String(row.author), post: storedPost(row.post) ?? null };
+  }
+
+  itemGet(id: string): Item {
+    const row = this.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items i
+      JOIN sources s ON s.id = i.source_id WHERE i.id = ?`).get(id);
+    if (!row) throw new Error('Item not found. List items to find an existing ID.');
+    return itemFromRow(row);
+  }
+
+  /**
+   * Sets read and saved as they were at `at`, each only if nothing changed it later, so a phone that comes back online
+   * can't undo something newer. `at` is an ISO time in one format, which is what makes comparing the text work.
+   */
+  itemUpdate(id: string, change: { read?: boolean; saved?: boolean }, at: string): Item {
+    this.itemGet(id);
+    const read = change.read === undefined ? null : Number(change.read);
+    const saved = change.saved === undefined ? null : Number(change.saved);
+    this.db.prepare(`UPDATE items SET
+      is_read = CASE WHEN ? IS NOT NULL AND (read_at IS NULL OR read_at <= ?) THEN ? ELSE is_read END,
+      read_at = CASE WHEN ? IS NOT NULL AND (read_at IS NULL OR read_at <= ?) THEN ? ELSE read_at END,
+      is_saved = CASE WHEN ? IS NOT NULL AND (saved_at IS NULL OR saved_at <= ?) THEN ? ELSE is_saved END,
+      saved_at = CASE WHEN ? IS NOT NULL AND (saved_at IS NULL OR saved_at <= ?) THEN ? ELSE saved_at END
+      WHERE id = ?`).run(read, at, read, read, at, at, saved, at, saved, saved, at, at, id);
+    return this.itemGet(id);
+  }
+
+  editionCandidates(): { item: Item; weight: number }[] {
+    // Up to 500 newest unread enabled items per section so busy social follows cannot crowd out weekly podcasts or sites.
+    return this.db.prepare(`SELECT ${ITEM_COLUMNS}, ranked.weight FROM (
+        SELECT i.id, s.weight, ROW_NUMBER() OVER (PARTITION BY s.connector_id ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id) AS rank
+        FROM items i JOIN sources s ON s.id = i.source_id
+        WHERE i.is_read = 0 AND s.enabled = 1
+      ) ranked
+      JOIN items i ON i.id = ranked.id JOIN sources s ON s.id = i.source_id
+      WHERE ranked.rank <= 500
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id`).all()
+      .map(row => ({ item: itemFromRow(row), weight: Number(row.weight) }));
+  }
+
+  readUrls(): string[] {
+    return this.db.prepare('SELECT DISTINCT url FROM items WHERE is_read = 1').all().map(row => String(row.url));
+  }
+
+  status(): Omit<LibraryStatus, 'collecting'> {
+    const items = this.db.prepare(`SELECT COUNT(*) AS total,
+      COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread,
+      COALESCE(SUM(is_saved), 0) AS saved FROM items`).get()!;
+    const sources = this.db.prepare(`SELECT COUNT(*) AS count,
+      COALESCE(SUM(enabled), 0) AS enabled, MAX(last_synced_at) AS last FROM sources WHERE removed_at IS NULL`).get()!;
+    const sections: LibraryStatus['sections'] = {};
+    for (const row of this.db.prepare('SELECT connector_id, COUNT(*) AS sources, COALESCE(SUM(enabled), 0) AS collecting FROM sources WHERE removed_at IS NULL GROUP BY connector_id').all()) {
+      sections[String(row.connector_id)] = { sources: Number(row.sources), collecting: Number(row.collecting), items: 0, unread: 0, saved: 0 };
+    }
+    for (const row of this.db.prepare(`SELECT s.connector_id, COUNT(*) AS items, COALESCE(SUM(CASE WHEN i.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread, COALESCE(SUM(i.is_saved), 0) AS saved
+      FROM items i JOIN sources s ON s.id = i.source_id GROUP BY s.connector_id`).all()) {
+      // A removed source's saved items still count, under the section they came from.
+      const section = sections[String(row.connector_id)] ??= { sources: 0, collecting: 0, items: 0, unread: 0, saved: 0 };
+      section.items = Number(row.items); section.unread = Number(row.unread); section.saved = Number(row.saved);
+    }
+    return { total: Number(items.total), unread: Number(items.unread), saved: Number(items.saved),
+      sourceCount: Number(sources.count), enabledSources: Number(sources.enabled),
+      lastSyncedAt: sources.last === null ? null : String(sources.last), sections };
+  }
+
+  /** What each of these sources holds, whether it's a favorite, and the account that brought it in, in two reads however many there are. */
+  sourceFacts(ids: readonly string[]): Map<string, { items: number; unread: number; saved: number; favorite: boolean; managedBy: string | null; following: boolean | null }> {
+    const facts = new Map<string, { items: number; unread: number; saved: number; favorite: boolean; managedBy: string | null; following: boolean | null }>();
+    if (!ids.length) return facts;
+    const marks = ids.map(() => '?').join(', ');
+    for (const row of this.db.prepare(`SELECT s.id, s.favorite, a.provider, a.present FROM sources s LEFT JOIN account_sources a ON a.source_id = s.id WHERE s.id IN (${marks})`).all(...ids)) {
+      facts.set(String(row.id), { items: 0, unread: 0, saved: 0, favorite: Boolean(row.favorite), managedBy: typeof row.provider === 'string' ? row.provider : null, following: row.present === null || row.present === undefined ? null : Boolean(row.present) });
+    }
+    for (const row of this.db.prepare(`SELECT source_id, COUNT(*) AS items, COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread, COALESCE(SUM(is_saved), 0) AS saved FROM items WHERE source_id IN (${marks}) GROUP BY source_id`).all(...ids)) {
+      const fact = facts.get(String(row.source_id));
+      if (fact) { fact.items = Number(row.items); fact.unread = Number(row.unread); fact.saved = Number(row.saved); }
+    }
+    return facts;
+  }
+
+  itemsRemovable(sourceId: string, before: string, now: string, keep: readonly string[]): number {
+    return Number(this.db.prepare(`SELECT COUNT(*) AS count FROM items WHERE ${REMOVABLE}`).get(sourceId, now, before, JSON.stringify(keep))!.count);
+  }
+
+  /** Remembers what it removes, so a refresh can't bring it back as new and unread. Runs inside `atomically`, so the two can't come apart. */
+  itemsRemove(sourceId: string, before: string, now: string, keep: readonly string[]): number {
+    const params = [sourceId, now, before, JSON.stringify(keep)];
+    this.db.prepare(`INSERT OR IGNORE INTO removed_items(source_id, external_id, removed_at) SELECT source_id, external_id, ? FROM items WHERE ${REMOVABLE}`).run(now, ...params);
+    return Number(this.db.prepare(`DELETE FROM items WHERE ${REMOVABLE}`).run(...params).changes);
+  }
+
+  /** How much is stored, for one source, one connector, or the whole library. `bytes` counts the text, not the file's own overhead. */
+  itemTotals(filter: { sourceId?: string; connectorId?: string } = {}): ItemTotals {
+    const [where, params] = filter.sourceId !== undefined ? ['WHERE i.source_id = ?', [filter.sourceId]] : filter.connectorId !== undefined ? ['WHERE s.connector_id = ?', [filter.connectorId]] : ['', []];
+    const row = this.db.prepare(`SELECT COUNT(*) AS items, COALESCE(SUM(i.is_saved), 0) AS saved,
+      COALESCE(SUM(LENGTH(CAST(i.url AS BLOB)) + LENGTH(CAST(i.title AS BLOB)) + COALESCE(LENGTH(CAST(i.summary AS BLOB)), 0) + COALESCE(LENGTH(CAST(i.author AS BLOB)), 0) + COALESCE(LENGTH(CAST(i.post AS BLOB)), 0)
+      + COALESCE((SELECT LENGTH(CAST(t.text AS BLOB)) FROM item_texts t WHERE t.item_id = i.id), 0)), 0) AS bytes,
+      MIN(MIN(COALESCE(i.published_at, i.fetched_at), i.fetched_at)) AS oldest
+      FROM items i JOIN sources s ON s.id = i.source_id ${where}`).get(...params)!;
+    const oldest = typeof row.oldest === 'string' ? Date.parse(row.oldest) : NaN;
+    return { items: Number(row.items), saved: Number(row.saved), bytes: Number(row.bytes), oldestAt: Number.isFinite(oldest) ? new Date(oldest).toISOString() : null };
+  }
+
+  /** The size of the library file, and how much of it is empty space left by what was removed. */
+  libraryBytes(): { fileBytes: number; freeBytes: number } {
+    const read = (pragma: string) => Number(Object.values(this.db.prepare(`PRAGMA ${pragma}`).get()!)[0]);
+    const pageSize = read('page_size');
+    return { fileBytes: read('page_count') * pageSize, freeBytes: read('freelist_count') * pageSize };
+  }
+
+  /** Gives empty space back to the disk. If another program is writing, it waits for the next removal. */
+  compact(): boolean {
+    try {
+      this.db.exec('VACUUM');
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Where Home stands, which is nothing until someone has chosen a page. */
+  homePage(pageId: string): HomePageRow {
+    const row = this.db.prepare('SELECT * FROM home_pages WHERE page_id = ?').get(pageId);
+    return { currentVersion: row?.current_version == null ? null : Number(row.current_version), drawVersion: row?.draw_version == null ? null : Number(row.draw_version), refusedVersion: row?.refused_version == null ? null : Number(row.refused_version), refusedReason: row?.refused_reason == null ? null : String(row.refused_reason) };
+  }
+
+  homeVersion(pageId: string, id: number): HomeVersionRow | null {
+    const row = this.db.prepare('SELECT * FROM home_versions WHERE page_id = ? AND id = ?').get(pageId, id);
+    return row ? homeVersionFromRow(row) : null;
+  }
+
+  homeVersions(pageId: string): HomeVersionRow[] {
+    return this.db.prepare('SELECT * FROM home_versions WHERE page_id = ? ORDER BY id DESC').all(pageId).map(homeVersionFromRow);
+  }
+
+  /** The design a version belongs to. Version numbers are never reused, across designs too. */
+  homeVersionDesign(id: number): string | null {
+    const row = this.db.prepare('SELECT page_id FROM home_versions WHERE id = ?').get(id);
+    return row ? String(row.page_id) : null;
+  }
+
+  /** A new version becomes the page at once. Fails if someone else changed the page since `basedOn`. */
+  homeAdd(pageId: string, version: HomeVersionInput): HomeVersionRow {
+    return this.atomically(() => {
+      if (!this.homeDesign(pageId)) throw new Error('There is no design with that ID.');
+      return this.homeAddVersion(pageId, version);
+    });
+  }
+
+  private homeAddVersion(pageId: string, version: HomeVersionInput): HomeVersionRow {
+    if (this.homePage(pageId).currentVersion !== version.basedOn) throw new HomeConflict();
+    const added = this.db.prepare('INSERT INTO home_versions(page_id, source, author, label, based_on, after_reading, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(pageId, version.source, version.author, version.label, version.basedOn, Number(version.afterReading), new Date().toISOString());
+    const id = Number(added.lastInsertRowid);
+    this.homePoint(pageId, id);
+    // Pages someone wrote are capped by count. A pinned one stays, as does what's showing and what Undo would go back to.
+    // Choosing a theme is only kept for Undo, a few steps back, and never counts against the pages someone wrote, so
+    // switching themes can't push one of those out.
+    const beyond = (which: string, keep: number) => this.db.prepare(`SELECT id FROM home_versions WHERE page_id = ? AND pinned = 0 AND ${which} AND id NOT IN (?, ?) ORDER BY id DESC LIMIT -1 OFFSET ?`).all(pageId, id, version.basedOn ?? id, keep).map(row => Number(row.id));
+    const old = [...beyond("author != 'starter'", version.keep), ...beyond("author = 'starter'", THEME_STEPS_KEPT)];
+    for (const gone of old) {
+      this.db.prepare('UPDATE home_versions SET based_on = NULL WHERE page_id = ? AND based_on = ?').run(pageId, gone);
+      this.db.prepare('DELETE FROM home_versions WHERE page_id = ? AND id = ?').run(pageId, gone);
+    }
+    return this.homeVersion(pageId, id)!;
+  }
+
+  homeDesigns(): HomeDesignRow[] {
+    return this.db.prepare('SELECT * FROM home_designs ORDER BY created_at, page_id').all().map(row => ({ id: String(row.page_id), name: String(row.name), createdAt: String(row.created_at) }));
+  }
+
+  homeDesign(pageId: string): HomeDesignRow | null {
+    const row = this.db.prepare('SELECT * FROM home_designs WHERE page_id = ?').get(pageId);
+    return row ? { id: String(row.page_id), name: String(row.name), createdAt: String(row.created_at) } : null;
+  }
+
+  /** A new design starts with a stored version, so a version number always says which design it is. */
+  homeDesignAdd(pageId: string, name: string, first: Omit<HomeVersionInput, 'basedOn'>): HomeVersionRow {
+    return this.atomically(() => {
+      this.db.prepare('INSERT INTO home_designs(page_id, name, created_at) VALUES (?, ?, ?)').run(pageId, name, new Date().toISOString());
+      return this.homeAddVersion(pageId, { ...first, basedOn: null });
+    });
+  }
+
+  homeDesignRename(pageId: string, name: string): void {
+    this.db.prepare('UPDATE home_designs SET name = ? WHERE page_id = ?').run(name, pageId);
+  }
+
+  /** Everything a design had: its versions, how it last drew, and where it put each day's items. Library items aren't touched. Run it inside `atomically`. */
+  homeDesignRemove(pageId: string): void {
+    for (const table of ['home_versions', 'home_pages', 'home_fills', 'home_designs']) this.db.prepare(`DELETE FROM ${table} WHERE page_id = ?`).run(pageId);
+  }
+
+  /** Moving this deletes nothing, which is what makes Undo safe. It also forgets how the last draw went. */
+  homePoint(pageId: string, version: number | null): void {
+    this.db.prepare(`INSERT INTO home_pages(page_id, current_version) VALUES (?, ?)
+      ON CONFLICT(page_id) DO UPDATE SET current_version = excluded.current_version, draw_version = NULL, draw_started_at = NULL, refused_version = NULL, refused_reason = NULL`).run(pageId, version);
+  }
+
+  homeDrawStarted(pageId: string, version: number | null): void {
+    this.db.prepare(`INSERT INTO home_pages(page_id, draw_version, draw_started_at) VALUES (?, ?, ?)
+      ON CONFLICT(page_id) DO UPDATE SET draw_version = excluded.draw_version, draw_started_at = excluded.draw_started_at`).run(pageId, version ?? 0, new Date().toISOString());
+  }
+
+  homeDrawFinished(pageId: string, refused: { version: number; reason: string } | null): void {
+    this.db.prepare(`INSERT INTO home_pages(page_id, refused_version, refused_reason) VALUES (?, ?, ?)
+      ON CONFLICT(page_id) DO UPDATE SET draw_version = NULL, draw_started_at = NULL, refused_version = excluded.refused_version, refused_reason = excluded.refused_reason`).run(pageId, refused?.version ?? null, refused?.reason ?? null);
+  }
+
+  /** Whatever the row holds, which the core cleans, because a row is never trusted. */
+  homeFill(pageId: string, date: string): unknown {
+    const row = this.db.prepare('SELECT assignments FROM home_fills WHERE page_id = ? AND date = ?').get(pageId, date);
+    if (!row) return null;
+    try { return JSON.parse(String(row.assignments)); } catch { return null; }
+  }
+
+  homeSaveFill(pageId: string, date: string, assignments: Record<string, string[]>, keepAfter: string): void {
+    this.db.prepare('INSERT INTO home_fills(page_id, date, assignments) VALUES (?, ?, ?) ON CONFLICT(page_id, date) DO UPDATE SET assignments = excluded.assignments').run(pageId, date, JSON.stringify(assignments));
+    this.db.prepare('DELETE FROM home_fills WHERE page_id = ? AND date < ?').run(pageId, keepAfter);
+  }
+
+  /** Every design's, because they all place the same day's selection. */
+  homeClearFills(date: string): void {
+    this.db.prepare('DELETE FROM home_fills WHERE date = ?').run(date);
+  }
+
+  /** The items in every selection stored for these dates. */
+  selectedIdsBetween(from: string, to: string): string[] {
+    return this.db.prepare('SELECT selection FROM daily_editions WHERE date BETWEEN ? AND ?').all(from, to)
+      .flatMap(row => (JSON.parse(String(row.selection)) as EditionSelection).items.map(item => item.id));
+  }
+
+  dailySelection(date: string): EditionSelection | null {
+    const row = this.db.prepare('SELECT selection FROM daily_editions WHERE date = ?').get(date);
+    return row ? JSON.parse(String(row.selection)) as EditionSelection : null;
+  }
+
+  saveDailySelection(date: string, selection: EditionSelection, rebuild: boolean): EditionSelection {
+    const conflict = rebuild ? 'DO UPDATE SET selection = excluded.selection' : 'DO NOTHING';
+    this.db.prepare(`INSERT INTO daily_editions(date, selection) VALUES (?, ?) ON CONFLICT(date) ${conflict}`)
+      .run(date, JSON.stringify(selection));
+    // Concurrent first readers share whichever selection was committed first.
+    return this.dailySelection(date)!;
+  }
+
+  selectedItems(ids: string[]): Map<string, Item> {
+    const statement = this.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items i
+      JOIN sources s ON s.id = i.source_id WHERE i.id = ? AND s.enabled = 1`);
+    const items = new Map<string, Item>();
+    for (const id of ids) {
+      const row = statement.get(id);
+      if (row) items.set(id, itemFromRow(row));
+    }
+    return items;
+  }
+}

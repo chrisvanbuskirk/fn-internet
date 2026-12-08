@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System map · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>System map</h1>
+<p>How fn internet's parts fit together, including the tailnet. An installed copy can run older code, so check <code>GET /api/v1/server</code> on that copy before relying on this. For more on why it's built this way, see <a href="architecture.html">Architecture</a>. For every route, see <a href="api.html">the API guide</a>.</p>
+<p>Addresses use placeholders. <code>host.tailnet.ts.net</code> stands for your computer's name on your tailnet.</p>
+
+<h2 id="what-runs">What runs</h2>
+<p>Everything runs on one computer, under one person's login. Opening the app starts the server, and quitting the app stops it.</p>
+<figure>
+<div class="diagram" style="--min:860px">
+<svg viewBox="0 0 1080 612" role="img" aria-label="Everything on one computer: the app, made of a Tauri shell, a main webview, and a page pane, starts a server. The server runs a feed reader child, the agent programs, and the installed Google Chrome with a profile of the app's own, and opens the SQLite library, the credentials folder, and the system credential store. The CLI, MCP, and LaunchAgents open the library and credentials directly.">
+<defs>
+<marker id="what-runs-arrow" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path class="d-head" d="M0 0.5 L8 4 L0 7.5 Z"/></marker>
+<marker id="what-runs-no" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse"><path class="d-head-no" d="M1 1 L9 9 M9 1 L1 9"/></marker>
+</defs>
+<rect class="d-zone" x="1" y="1" width="1078" height="610" rx="12"/>
+<text class="d-zone-label" x="15" y="22">The computer running fn internet</text>
+<rect class="d-zone" x="24" y="40" width="396" height="296" rx="12"/>
+<text class="d-zone-label" x="38" y="61">The app</text>
+<path class="d-edge" d="M400 92 L574 92" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M574 124 L400 124" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M128 136 L128 206" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M316 136 L316 206" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M128 268 L128 304 L574 304" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M222 136 L222 392" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M760 101 L884 101" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M760 167 L884 167" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M760 233 L884 233" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M760 299 L884 299" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M600 336 L600 428" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M700 336 L700 428" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M744 336 L744 384 L952 384 L952 428" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M117 566 L117 588 L526 588 L526 490" marker-end="url(#what-runs-arrow)"/>
+<path class="d-edge" d="M319 566 L319 588"/>
+<path class="d-edge" d="M526 588 L735 588 L735 490" marker-end="url(#what-runs-arrow)"/>
+<rect class="d-box" x="44" y="74" width="356" height="62" rx="8"/>
+<text class="d-title" x="222" y="101.5" text-anchor="middle">Tauri shell, Rust</text>
+<text class="d-sub" x="222" y="116.5" text-anchor="middle">tray, host settings, server lifecycle, Serve route</text>
+<rect class="d-box" x="44" y="206" width="168" height="62" rx="8"/>
+<text class="d-title" x="128" y="233.5" text-anchor="middle">Main webview</text>
+<text class="d-sub" x="128" y="248.5" text-anchor="middle">React, the interface</text>
+<rect class="d-box" x="232" y="206" width="168" height="62" rx="8"/>
+<text class="d-title" x="316" y="226" text-anchor="middle">Page pane</text>
+<text class="d-sub" x="316" y="241" text-anchor="middle">child webview</text>
+<text class="d-sub" x="316" y="256" text-anchor="middle">other people's pages</text>
+<rect class="d-box d-main" x="574" y="74" width="186" height="262" rx="8"/>
+<text class="d-title" x="667" y="179" text-anchor="middle">Server</text>
+<text class="d-sub" x="667" y="194" text-anchor="middle">fn-internet-server</text>
+<text class="d-sub" x="667" y="209" text-anchor="middle">Node single executable</text>
+<text class="d-sub" x="667" y="224" text-anchor="middle">HTTP API, core,</text>
+<text class="d-sub" x="667" y="239" text-anchor="middle">schedule, agent</text>
+<rect class="d-box" x="884" y="74" width="172" height="54" rx="8"/>
+<text class="d-title" x="970" y="97.5" text-anchor="middle">Feed reader child</text>
+<text class="d-sub" x="970" y="112.5" text-anchor="middle">parses one feed, then exits</text>
+<rect class="d-box" x="884" y="140" width="172" height="54" rx="8"/>
+<text class="d-title" x="970" y="163.5" text-anchor="middle">Claude Code</text>
+<text class="d-sub" x="970" y="178.5" text-anchor="middle">own CLI and login</text>
+<rect class="d-box" x="884" y="206" width="172" height="54" rx="8"/>
+<text class="d-title" x="970" y="229.5" text-anchor="middle">Codex, Grok Build</text>
+<text class="d-sub" x="970" y="244.5" text-anchor="middle">own CLIs and logins</text>
+<rect class="d-box" x="884" y="272" width="172" height="54" rx="8"/>
+<text class="d-title" x="970" y="295.5" text-anchor="middle">Google Chrome</text>
+<text class="d-sub" x="970" y="310.5" text-anchor="middle">the app's own profile</text>
+<rect class="d-box" x="130" y="392" width="184" height="56" rx="8"/>
+<text class="d-title" x="222" y="424" text-anchor="middle">Tailscale client</text>
+<rect class="d-box" x="436" y="428" width="186" height="62" rx="8"/>
+<text class="d-title" x="529" y="455.5" text-anchor="middle">SQLite library</text>
+<text class="d-sub" x="529" y="470.5" text-anchor="middle">fn-internet.sqlite</text>
+<rect class="d-box" x="642" y="428" width="186" height="62" rx="8"/>
+<text class="d-title" x="735" y="455.5" text-anchor="middle">Credentials folder</text>
+<text class="d-sub" x="735" y="470.5" text-anchor="middle">encrypted or plain files</text>
+<rect class="d-box" x="848" y="428" width="208" height="62" rx="8"/>
+<text class="d-title" x="952" y="455.5" text-anchor="middle">System credential store</text>
+<text class="d-sub" x="952" y="470.5" text-anchor="middle">one key per library</text>
+<rect class="d-box" x="24" y="504" width="186" height="62" rx="8"/>
+<text class="d-title" x="117" y="531.5" text-anchor="middle">CLI and MCP</text>
+<text class="d-sub" x="117" y="546.5" text-anchor="middle">same core, in their own process</text>
+<rect class="d-box" x="226" y="504" width="186" height="62" rx="8"/>
+<text class="d-title" x="319" y="531.5" text-anchor="middle">Headless Macs, no app</text>
+<text class="d-sub" x="319" y="546.5" text-anchor="middle">LaunchAgents: web, refresh</text>
+<text class="d-label" x="410" y="85" text-anchor="start">starts and supervises</text>
+<text class="d-label" x="410" y="117" text-anchor="start">agent token, on a pipe</text>
+<text class="d-label" x="121" y="176" text-anchor="end">named commands</text>
+<text class="d-label" x="323" y="176" text-anchor="start">no commands</text>
+<text class="d-label" x="432" y="297" text-anchor="start">HTTP to 127.0.0.1,</text>
+<text class="d-label" x="432" y="320" text-anchor="start">by exact origin</text>
+<text class="d-label" x="229" y="372" text-anchor="start">fixed Serve commands</text>
+<text class="d-label" x="768" y="94" text-anchor="start">one body, over IPC</text>
+<text class="d-label" x="768" y="160" text-anchor="start">through Agent SDK</text>
+<text class="d-label" x="768" y="226" text-anchor="start">codex app-server</text>
+<text class="d-label" x="768" y="292" text-anchor="start">Playwright, a pipe</text>
+<text class="d-label" x="760" y="377" text-anchor="start">loads the key once</text>
+<text class="d-label" x="420" y="581" text-anchor="end">directly</text>
+</svg>
+</div>
+<figcaption>What runs on one computer. Each arrow is labeled with how the two parts talk.</figcaption>
+</figure>
+<table>
+<thead><tr><th>Part</th><th>What it is</th><th>Started by</th><th>Code</th></tr></thead>
+<tbody><tr><td>Tauri shell</td><td>Owns the host: server lifecycle, tray, settings, the Tailscale route, validated commands. It never reads the database or provider credentials</td><td>The person, or login if <strong>Open at login</strong> is on</td><td><a href="../src-tauri/src/"><code>src-tauri/src/</code></a></td></tr>
+<tr><td>Main webview</td><td>The interface. It talks to the server only over HTTP, from the exact origin <code>tauri://localhost</code>, or <code>http://tauri.localhost</code> on Windows, and calls only the commands named in <a href="../src-tauri/capabilities/default.json">its capability</a></td><td>The shell</td><td><a href="../ui/"><code>ui/</code></a></td></tr>
+<tr><td>Page pane</td><td>A second webview for articles and videos. It has no commands, keeps its storage in memory, and opens only public web addresses</td><td>The shell, when a page opens</td><td><a href="../src-tauri/src/browser.rs"><code>browser.rs</code></a></td></tr>
+<tr><td>Home's frame</td><td>A sandboxed frame inside the main webview, for Home's themes and pages written by you or the agent. It's one fixed document from the binary, with no network, and it only opens on macOS. See <a href="desktop.html#homes-frame">Home's frame</a></td><td>The main webview, on Home</td><td><a href="../src-tauri/src/stage.rs"><code>stage.rs</code></a>, <a href="../ui/src/views/Home.tsx"><code>Home.tsx</code></a></td></tr>
+<tr><td>Server</td><td>A Node.js single executable with the HTTP API, the core, the refresh schedule, and the agent. The core is the same code the CLI and MCP use</td><td>The shell, with <code>--desktop</code></td><td><a href="../src/adapters/web.ts"><code>web.ts</code></a>, <a href="../src/core/service.ts"><code>service.ts</code></a></td></tr>
+<tr><td>Feed reader</td><td>The only place feed XML gets parsed. The server fetches the bytes and hands them over. The child has 10 seconds and 640 MiB, and it's killed once it replies. A packaged server starts itself with <code>--read-feed</code></td><td>The server, per read</td><td><a href="../src/connectors/feed-reader.ts"><code>feed-reader.ts</code></a></td></tr>
+<tr><td>Claude Code, Codex, Grok Build</td><td>The person's own CLIs and logins, found by fixed status commands. They run in an empty folder, with their own tools, settings, and connectors off. Grok Build also runs with private home folders, and finds its login through its own file</td><td>The server, for one question at a time</td><td><a href="../src/core/agent-claude.ts"><code>agent-claude.ts</code></a>, <a href="../src/core/agent-codex.ts"><code>agent-codex.ts</code></a>, <a href="../src/core/agent-grok.ts"><code>agent-grok.ts</code></a></td></tr>
+<tr><td>The app's browser</td><td>The Google Chrome already installed, with a profile of the app's own in <code>chrome-profile</code> in the library folder, for <a href="connectors.html#sites">sites you sign in to</a>. Playwright's library, inside the server, drives it over a pipe and no network port. It runs only while a site is being collected or its sign-in window is open, and no browser is ever downloaded</td><td>The server, when a person on this computer asks</td><td><a href="../src/core/site-browser.ts"><code>site-browser.ts</code></a></td></tr>
+<tr><td>SQLite library</td><td>Sources, items, read and saved state, selections, chats, and notes, in <code>fn-internet.sqlite</code> in the library folder, with WAL</td><td>Opened by each process that uses it</td><td><a href="../src/core/store.ts"><code>store.ts</code></a></td></tr>
+<tr><td>Credentials folder</td><td><code>credentials/</code> in the library folder, 0700 with 0600 files on Unix. A new library keeps <code>.enc</code> files. It also holds the agent token, which is always a plain file, and the hashes of paired devices</td><td>The core</td><td><a href="../src/core/credentials.ts"><code>credentials.ts</code></a></td></tr>
+<tr><td>System credential store</td><td>Keychain on macOS, Credential Manager on Windows, Secret Service on Linux. Holds one key per library, which opens the <code>.enc</code> files. It's asked once at start, so a prompt can't freeze the server</td><td>The core</td><td><a href="../src/core/keystore.ts"><code>keystore.ts</code></a></td></tr>
+<tr><td>CLI and MCP</td><td>The same core, run directly by a program on this computer, with no HTTP and no token, because they already act as this account. MCP is stdio</td><td>Whoever runs them</td><td><a href="../src/adapters/cli.ts"><code>cli.ts</code></a>, <a href="../src/adapters/mcp.ts"><code>mcp.ts</code></a></td></tr>
+<tr><td>LaunchAgents</td><td>Optional, for a Mac with no app open. <code>com.fn-internet.web</code> keeps the server running, with no schedule of its own. <code>com.fn-internet.refresh</code> runs <code>refresh</code> each hour, which only collects what's due. Never run these and the app on one library</td><td>macOS, after login</td><td><a href="../scripts/install-macos.mjs"><code>install-macos.mjs</code></a></td></tr>
+</tbody>
+</table>
+<p><strong>Open at login</strong> is a separate thing from those two jobs. On macOS the app registers its own LaunchAgent for it, which only opens the app in the background.</p>
+<p>The app's own schedule and the hourly job are alternatives, and both call the same <code>refresh</code>. The server runs its schedule only when started with <code>--refresh-hours</code>.</p>
+
+<h2 id="the-network">The network</h2>
+<p>The server has one listener, on <code>127.0.0.1</code>. Other devices reach it through Tailscale Serve, which ends HTTPS on the tailnet and passes the request to that listener.</p>
+<figure>
+<div class="diagram" style="--min:860px">
+<svg viewBox="0 0 1080 432" role="img" aria-label="Tailnet clients reach Tailscale Serve over HTTPS, and Serve passes the request to the server on 127.0.0.1. The app window and other programs reach the server directly. The server then decides by route: library routes require a signed-in device token with matching scope (or this computer), this-computer routes refuse anything forwarded, and agent routes need a token that fits. The public internet can&#x27;t reach Serve, and nothing can reach the server except through loopback.">
+<defs>
+<marker id="network-in-arrow" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path class="d-head" d="M0 0.5 L8 4 L0 7.5 Z"/></marker>
+<marker id="network-in-no" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse"><path class="d-head-no" d="M1 1 L9 9 M9 1 L1 9"/></marker>
+</defs>
+<rect class="d-zone" x="304" y="1" width="775" height="430" rx="12"/>
+<text class="d-zone-label" x="318" y="22">This computer</text>
+<rect class="d-zone" x="16" y="66" width="224" height="186" rx="12"/>
+<text class="d-zone-label" x="30" y="87">Your tailnet, under its access rules</text>
+<path class="d-edge" d="M224 131 L324 131" marker-end="url(#network-in-arrow)"/>
+<path class="d-edge" d="M224 205 L324 205" marker-end="url(#network-in-arrow)"/>
+<path class="d-edge" d="M504 145 L586 145" marker-end="url(#network-in-arrow)"/>
+<path class="d-edge" d="M504 291 L586 291" marker-end="url(#network-in-arrow)"/>
+<path class="d-edge" d="M504 367 L586 367" marker-end="url(#network-in-arrow)"/>
+<path class="d-edge" d="M756 101 L892 101" marker-end="url(#network-in-arrow)"/>
+<path class="d-edge" d="M756 232 L892 232" marker-end="url(#network-in-arrow)"/>
+<path class="d-edge" d="M756 363 L892 363" marker-end="url(#network-in-arrow)"/>
+<path class="d-edge d-no" d="M224 338 L292 338" marker-end="url(#network-in-no)"/>
+<path class="d-edge d-no" d="M128 100 L128 44 L671 44 L671 64" marker-end="url(#network-in-no)"/>
+<rect class="d-box" x="32" y="100" width="192" height="62" rx="8"/>
+<text class="d-title" x="128" y="127.5" text-anchor="middle">Tailnet client, signed out</text>
+<text class="d-sub" x="128" y="142.5" text-anchor="middle">sign-in and /server only</text>
+<rect class="d-box" x="32" y="174" width="192" height="62" rx="8"/>
+<text class="d-title" x="128" y="201.5" text-anchor="middle">Approved device</text>
+<text class="d-sub" x="128" y="216.5" text-anchor="middle">sends Bearer or device token</text>
+<rect class="d-box" x="32" y="310" width="192" height="56" rx="8"/>
+<text class="d-title" x="128" y="342" text-anchor="middle">Public internet</text>
+<rect class="d-box" x="324" y="70" width="180" height="150" rx="8"/>
+<text class="d-title" x="414" y="126.5" text-anchor="middle">Tailscale Serve</text>
+<text class="d-sub" x="414" y="141.5" text-anchor="middle">https://host.tailnet.ts.net:8444</text>
+<text class="d-sub" x="414" y="156.5" text-anchor="middle">keeps Host, adds</text>
+<text class="d-sub" x="414" y="171.5" text-anchor="middle">forwarding headers</text>
+<rect class="d-box" x="324" y="264" width="180" height="54" rx="8"/>
+<text class="d-title" x="414" y="295" text-anchor="middle">App window</text>
+<rect class="d-box" x="324" y="340" width="180" height="54" rx="8"/>
+<text class="d-title" x="414" y="371" text-anchor="middle">Other programs here</text>
+<rect class="d-box d-main" x="586" y="70" width="170" height="324" rx="8"/>
+<text class="d-title" x="671" y="213.5" text-anchor="middle">Server</text>
+<text class="d-sub" x="671" y="228.5" text-anchor="middle">127.0.0.1:4317</text>
+<text class="d-sub" x="671" y="243.5" text-anchor="middle">exact Host and</text>
+<text class="d-sub" x="671" y="258.5" text-anchor="middle">Origin checks</text>
+<rect class="d-box" x="892" y="70" width="170" height="62" rx="8"/>
+<text class="d-title" x="977" y="97.5" text-anchor="middle">Library routes</text>
+<text class="d-sub" x="977" y="112.5" text-anchor="middle">read and change</text>
+<rect class="d-box" x="892" y="201" width="170" height="62" rx="8"/>
+<text class="d-title" x="977" y="228.5" text-anchor="middle">This-computer routes</text>
+<text class="d-sub" x="977" y="243.5" text-anchor="middle">removing, keeping less, keys</text>
+<rect class="d-box" x="892" y="332" width="170" height="62" rx="8"/>
+<text class="d-title" x="977" y="359.5" text-anchor="middle">Agent routes</text>
+<text class="d-sub" x="977" y="374.5" text-anchor="middle">chats, cards</text>
+<text class="d-label" x="232" y="124" text-anchor="start">HTTPS</text>
+<text class="d-label" x="232" y="184" text-anchor="start">HTTPS, carries</text>
+<text class="d-label" x="232" y="198" text-anchor="start">Bearer / device token</text>
+<text class="d-label" x="510" y="124" text-anchor="start">HTTP on</text>
+<text class="d-label" x="510" y="138" text-anchor="start">loopback</text>
+<text class="d-label" x="510" y="284" text-anchor="start">agent token</text>
+<text class="d-label" x="510" y="360" text-anchor="start">may carry it</text>
+<text class="d-label" x="766" y="94" text-anchor="start">device token (or here)</text>
+<text class="d-label" x="766" y="211" text-anchor="start">no forwarding</text>
+<text class="d-label" x="766" y="225" text-anchor="start">headers</text>
+<text class="d-no-label" x="766" y="250" text-anchor="start">403 otherwise</text>
+<text class="d-label" x="766" y="342" text-anchor="start">a token that fits</text>
+<text class="d-no-label" x="766" y="381" text-anchor="start">403 without one</text>
+<text class="d-no-label" x="32" y="386" text-anchor="start">Refused: the app never</text>
+<text class="d-no-label" x="32" y="400" text-anchor="start">turns on Funnel</text>
+<text class="d-no-label" x="660" y="36" text-anchor="end">Refused: nothing listens except on loopback</text>
+</svg>
+</div>
+<figcaption>Getting in. The server listens only on loopback, so everything from another device comes through Serve. Red marks what is refused.</figcaption>
+</figure>
+<p>Sharing is one setting in the app. <strong>Share on my tailnet</strong> runs <code>tailscale serve --bg --https=8444 http://127.0.0.1:&lt;port&gt;</code>, then restarts the server with that exact origin allowed. It refuses to touch the port if something else is using it, removes only its own route, and warns if a route is public. With no origin configured, a request with the tailnet <code>Host</code> gets 403.</p>
+<p>Going out, the server only reaches public addresses. It resolves a name first, refuses it if any answer isn't public, and connects to the address it checked.</p>
+<figure>
+<table class="matrix">
+<thead><tr><th>Destination</th><th>Connectors<br>collection, read-only</th><th>Account manager<br>OAuth</th><th>Channels<br>the agent on your accounts</th><th>Directory and web search</th><th>Image proxy and page reads</th></tr></thead>
+<tbody>
+<tr><th>Public feed addresses<span>HTTPS only</span></th><td class="clear">no credential</td><td></td><td></td><td></td><td></td></tr>
+<tr><th><code>www.youtube.com</code>, <code>www.googleapis.com</code></th><td class="key">OAuth token or API key</td><td class="key">OAuth token</td><td></td><td></td><td></td></tr>
+<tr><th><code>api.x.com</code></th><td class="key">OAuth or bearer token</td><td class="key">OAuth token</td><td class="key">OAuth token</td><td></td><td></td></tr>
+<tr><th><code>public.api.bsky.app</code></th><td class="clear">no credential</td><td></td><td></td><td></td><td></td></tr>
+<tr><th><code>bsky.social</code></th><td></td><td></td><td class="key">app password, then a session</td><td></td><td></td></tr>
+<tr><th>The person's own Mastodon server</th><td class="key">access token</td><td></td><td class="key">access token</td><td></td><td></td></tr>
+<tr><th><code>oauth2.googleapis.com</code>, the <code>api.x.com</code> token address</th><td></td><td class="key">code, client secret, refresh token</td><td></td><td></td><td></td></tr>
+<tr><th><code>itunes.apple.com</code></th><td></td><td></td><td></td><td class="clear">words, country, IP address, no credential</td><td></td></tr>
+<tr><th><code>api.search.brave.com</code>, <code>api.firecrawl.dev</code>, <code>api.perplexity.ai</code></th><td></td><td></td><td></td><td class="key">that company's own key, and words or an address the person wrote</td><td></td></tr>
+<tr><th>Public HTTPS addresses</th><td></td><td></td><td></td><td></td><td class="clear">no credential, no cookies</td></tr>
+<tr><th><code>registry.npmjs.org</code></th><td class="span" colspan="5">The agent CLIs' release check: three fixed package names, IP address, no credential</td></tr>
+<tr><th>Any other host, or a private address</th><td class="no">Refused: a credential only goes to its own host</td><td></td><td class="no">Refused: fixed paths only, and a Mastodon token can't go to these fixed hosts</td><td class="no">Refused: each key goes only to its own company's paths</td><td class="no">Refused: not a public address</td></tr>
+<tr class="band"><th colspan="6">Not through the server</th></tr>
+<tr><th>Anthropic, OpenAI, or xAI</th><td class="span" colspan="5">Claude Code, Codex, and Grok Build, as their own traffic: questions and library text, under their own login</td></tr>
+<tr><th><code>x.com</code>, <code>accounts.google.com</code> consent pages</th><td class="span" colspan="5">The default browser, where the person signs in</td></tr>
+</tbody>
+</table>
+<ul class="legend"><li><i class="key"></i>Carries a secret</li><li><i></i>Carries none</li><li><i class="no"></i>Refused</li></ul>
+<figcaption>Going out. Each column is a part of the server, and each row is somewhere it can connect to. A blank cell means there's no path.</figcaption>
+</figure>
+<table>
+<thead><tr><th>Who</th><th>Reaches</th><th>Carries a secret</th><th>Limit in the code</th></tr></thead>
+<tbody><tr><td><code>rss</code>, <code>podcast</code></td><td>Any public HTTPS feed address</td><td>No</td><td>8 MiB and 32 MiB, up to 3 redirects, checked again at each</td></tr>
+<tr><td><code>youtube</code></td><td><code>www.youtube.com/feeds/videos.xml</code>, <code>www.googleapis.com/youtube/v3/...</code></td><td>RSS: no. API: OAuth token, or <code>youtube.apiKey</code> as a header</td><td>Fixed paths</td></tr>
+<tr><td><code>x</code>, X following feed</td><td><code>api.x.com/2/...</code></td><td>OAuth token, or <code>x.bearerToken</code></td><td>Fixed paths. The following feed is one budgeted request</td></tr>
+<tr><td><code>bluesky</code></td><td><code>public.api.bsky.app/xrpc/...</code></td><td>No</td><td>Three fixed methods</td></tr>
+<tr><td><code>mastodon</code></td><td>The person's own server, <code>/api/v1/...</code></td><td><code>mastodon.accessToken</code></td><td>The core names the server. It can't be one of the fixed hosts in this table, and only a next link's page number is used</td></tr>
+<tr><td>Account manager</td><td><code>api.x.com/2/oauth2/token</code>, <code>oauth2.googleapis.com/token</code>, <code>api.x.com/2/users/...</code>, <code>www.googleapis.com/youtube/v3/...</code></td><td>Code, client secret, tokens</td><td>Fixed addresses. Secrets never go in a request URL</td></tr>
+<tr><td>Channels</td><td><code>api.x.com/2/...</code>, <code>bsky.social/xrpc/...</code>, the person's own Mastodon server</td><td>Their token, password, or session</td><td>Fixed paths. Writes are never retried. Each is off until a person turns it on. These have only run against stand-ins, so they haven't reached a real account</td></tr>
+<tr><td>Directory search</td><td><code>itunes.apple.com/search</code>, <code>/lookup</code>, <code>/{country}/rss/toppodcasts/...</code></td><td>No. Apple receives the words, the country, and this computer's IP address</td><td>Only on a click. Results stay in memory</td></tr>
+<tr><td>Image proxy</td><td>Public HTTPS image addresses from stored items, and the addresses in <code>catalog.ts</code></td><td>No</td><td>4 MiB, raster images only, kept in memory. Clients can't choose the address</td></tr>
+<tr><td><code>page_read</code>, <code>item_article</code></td><td>A public HTTPS address the person wrote in that chat, or the one item they clicked to have read</td><td>No, and no cookies</td><td>Limited in the <a href="../src/core/tools.ts">tool table</a></td></tr>
+<tr><td><code>web_search</code>, <code>firecrawl_read</code></td><td><code>api.search.brave.com/res/v1/web/search</code>, <code>api.firecrawl.dev/v2/search</code> and <code>/v2/scrape</code>, <code>api.perplexity.ai/search</code></td><td>That company's own key, in its own header: <code>X-Subscription-Token</code> for Brave, <code>Authorization: Bearer</code> for the others</td><td>Fixed paths in <a href="../src/connectors/api-http.ts"><code>fetchKeyedJson</code></a>, 30 seconds, 2 MiB, never retried. Only when the message the person just sent names the company, and four paid reads an answer</td></tr>
+<tr><td>Claude Code, Codex, Grok Build</td><td>Anthropic, OpenAI, or xAI, under the person's own login</td><td>The CLI's own login, which the app never handles</td><td>The CLI's traffic isn't subject to the limits above. What reaches it is limited by the tool gate. A web search with no company named runs in a session of its own that holds only the words, with Claude Code's WebSearch or Codex's cached web search and nothing else. Grok Build has no web search here</td></tr>
+<tr><td>CLI release check</td><td><code>registry.npmjs.org/@anthropic-ai/claude-code</code>, <code>/@openai/codex</code>, <code>/@xai-official/grok</code></td><td>No. npm receives the package name and this computer's IP address</td><td>Fixed addresses in <a href="../src/connectors/npm-registry.ts"><code>npm-registry.ts</code></a>, 64 MiB, 60 seconds, no redirects. Once a day where the schedule runs, and on <strong>Check again</strong>, at most every ten minutes for each. Only the release dates are kept, in memory, and it installs nothing</td></tr>
+<tr><td>Tailscale client</td><td>Local commands only, from the shell</td><td>No</td><td>Fixed arguments, no shell</td></tr>
+<tr><td>Default browser</td><td><code>x.com/i/oauth2/authorize</code>, <code>accounts.google.com/o/oauth2/v2/auth</code>, and any link a person opens there</td><td>The person's own sign-in</td><td>Opened through <code>open_external</code>, which takes only plain web addresses</td></tr>
+</tbody>
+</table>
+<p>Brave Search, Firecrawl, and Perplexity have only answered stand-ins, so no real search has run.</p>
+
+<h2 id="trust-boundaries">Trust boundaries</h2>
+<p>Each row can reach only what its cells show. Tailscale's rules decide who gets as far as the server, and a token for a device you approved decides what that device may do. Every device you approve shares one library, and there's no per-user isolation: a token says which device is calling, never which person.</p>
+<figure>
+<table class="matrix">
+<thead><tr><th></th><th>Tool gate and cards</th><th>One shared library</th><th>Keys, never returned</th><th>Shell</th></tr></thead>
+<tbody>
+<tr class="band"><th colspan="5">Least trusted</th></tr>
+<tr><th>Feed text, posts, provider responses</th><td></td><td class="ok">Stored as plain data, parsed in a child</td><td></td><td></td></tr>
+<tr><th>Pages in the page pane<span>No tool reads the pane, so a model can't see them</span></th><td></td><td></td><td></td><td class="no">Refused: no commands, public addresses only</td></tr>
+<tr><th>A model, assumed misled</th><td class="ok">Tools only, and changes become cards</td><td class="ok">Through the gate. Reads run at once, marking the chat</td><td class="no">Refused: no tool handles a secret</td><td></td></tr>
+<tr class="band"><th colspan="5">Admitted to the server</th></tr>
+<tr><th>Tailnet client with no token<span>Gets the server's name and the way to sign in</span></th><td class="no">Refused: 401</td><td class="no">Refused: 401</td><td></td><td></td></tr>
+<tr><th>Device you approved, can't approve cards</th><td class="ok">Asks, and can only decline, if allowed the agent</td><td class="ok">Reads, and changes if allowed to, including two keys</td><td></td><td></td></tr>
+<tr><th>Device you approved, can approve cards</th><td class="ok">Asks and applies cards</td><td class="ok">The same</td><td></td><td></td></tr>
+<tr class="band"><th colspan="5">This computer</th></tr>
+<tr><th>Programs running as this person</th><td class="ok">Every route, through the token file</td><td class="ok">Everything the person can</td><td class="ok">The folder directly. The system store decides on the key</td><td></td></tr>
+<tr><th>App window<span>Holds the agent token</span></th><td class="ok">Everything, with a click</td><td class="ok">By exact origin</td><td></td><td class="ok">Named commands only</td></tr>
+<tr><th>Shell</th><td></td><td class="no">By design: it owns the host, never opens the library</td><td class="no">By design: it never reads provider credentials</td><td></td></tr>
+</tbody>
+</table>
+<ul class="legend"><li><i></i>Can reach</li><li><i class="no"></i>Refused</li></ul>
+<figcaption>Who can reach what. A blank cell means it has no path there of its own.</figcaption>
+</figure>
+<table>
+<thead><tr><th>Part</th><th>Can reach</th><th>Can't reach</th></tr></thead>
+<tbody><tr><td>Tailnet client, not signed in</td><td>Only the <strong>Anyone</strong> routes in <a href="api.html#endpoints">the API guide</a>: <code>GET /server</code>, the OpenAPI contract, OAuth discovery and sign-in (<code>/.well-known/oauth-authorization-server</code>, <code>/oauth/*</code>), pairing exchange, and browser OAuth callbacks</td><td>Every library and agent route returns <code>401</code> without a token for a device approved on this computer</td></tr>
+<tr><td>Approved device with <code>library.read</code> / <code>library.write</code></td><td>Library reads (<code>library.read</code>); with <code>library.write</code>, changing sources, schedules, and notes, keeping things longer, replacing <code>x.bearerToken</code>, <code>youtube.apiKey</code>, or an OAuth client, and starting collection within the allowance</td><td>Chats and cards (unless also allowed <code>agent</code>). Anything marked <strong>This computer</strong> or <strong>Token</strong>: removing sources/items, keeping less, raising X's allowance above $1, reading X follows, Bluesky/Mastodon/search keys, devices, backups, export, import, or any stored key's value</td></tr>
+<tr><td>Approved device with <code>agent</code> (can't approve)</td><td>Library access per its scopes, plus chats, search, asking, and declining cards. Its messages count as a program's</td><td>Applying a card, deleting a chat, choosing a model, a whole article, and reading the person's accounts. Sharing, sending, pairing, export, import, backups</td></tr>
+<tr><td>Approved device with <code>agent.approve</code></td><td>All of the above, plus applying cards (including what costs money, posts under the person's name, or removes stored items) and deleting chats. Its messages count as the person's</td><td>A card that changes how the app runs, raises X's allowance above $1, reads X follows, or brings back the scheduled check of them. Sharing, sending, pairing, or changing what a device may do. Export, import, backups. Everything else restricted to this computer</td></tr>
+<tr><td>A program on this computer</td><td>Every route, once it reads the agent token from its private file. The library and credentials folder directly, as this account</td><td>The system credential store decides whether it can read the key that opens encrypted files. The app doesn't otherwise defend against a program already running as this person</td></tr>
+<tr><td>App window</td><td>The server, by exact origin, and its <a href="../src-tauri/capabilities/default.json">named commands</a></td><td>The filesystem, a shell, or general opener permissions. It opens links through <code>open_external</code>, which takes only plain web addresses</td></tr>
+<tr><td>Shell</td><td>Host settings, server lifecycle, its one Tailscale route</td><td>The library database and provider credentials. It holds the agent token in memory, to pass to the window</td></tr>
+<tr><td>Page pane</td><td>The public web, with storage in memory</td><td>Any command, this computer, private networks, the app's files, and anything in the window. No model can read it</td></tr>
+<tr><td>Home's frame</td><td>Bytes and messages the window hands it, and five messages back: open an item on the page or save one, never unsave, that it finished drawing, that it's near the end of a list that keeps going, and the shortcuts that do something on Home</td><td>The network, the API, the token, any command, and the window's contents. It can freeze the window, so the shell watches for that and replaces it, which can't depend on the window</td></tr>
+<tr><td>Feed reader child</td><td>The one body it was handed</td><td>It's given no database handle or key, and a short environment. It only reports through its IPC channel, and it's stopped at its limits. It runs as this account, so this isn't an operating-system sandbox</td></tr>
+<tr><td>The app's browser</td><td>Pages on the one site a run is for, signed in as the person, by going to them and reading them. The sign-in window, which is the person's, goes where they take it</td><td>Any other host, an account or sign-in page, a click, a typed word, a form, a download, a pop-up, or a prompt. The library, the keys, and the app's files. No model drives it or reads through it, and nothing returns its cookies</td></tr>
+<tr><td>A model</td><td>Tools the <a href="../src/core/tools.ts">table</a> offers it, and what the person chose to share. YouTube is off by default, and X is on because the owner chose that</td><td>Anything secret, a shell, files, or the page pane. Deciding a card, turning on a channel, changing what's shared, or touching a device. Addresses and handles only count if the person wrote them. See <a href="prompt-injection.html">prompt injection</a></td></tr>
+<tr><td>Claude Code, Codex, Grok Build</td><td><code>callTool</code>, with their own tools off, and a turn stops on any tool that isn't ours</td><td>The library by any other way. They run as this account, so checks at session start are what hold this, and a CLI update that fails them stops the session</td></tr>
+<tr><td>MCP client</td><td>The 18 tools marked for MCP in the <a href="../src/core/tools.ts">table</a> (reading, searching, notes, non-X feed management, and chatting with the on-board agent), run directly as this account</td><td>Deciding any card, account setup, schedules, retention, podcast management, directory search, whole article text, hidden source kinds (<code>site</code>, <code>saved-page</code>, <code>subscriber-feed</code>), and paid X collection</td></tr>
+</tbody>
+</table>
+<p><strong>Keys:</strong> the shell's settings hold no secrets. The agent token crosses only a private pipe and a private file on this computer. A device token crosses the tailnet inside Tailscale and HTTPS, and only its hash is stored. Provider keys stay in the credentials folder, go only to their own provider, and never enter a request URL, a source's configuration, SQLite, or any response.</p>
+
+<h2 id="main-flows">Main flows</h2>
+
+<h3 id="a-refresh">A refresh</h3>
+<p>The schedule looks each minute for what's due, and runs once on wake if a slot was missed. On a headless Mac, the hourly job runs the same <code>refresh</code> through the CLI. <code>POST /sync</code> collects everything enabled, whatever is due, and skips the account checks and the clean up.</p>
+<figure class="flow" style="--n:5">
+<div class="flow-body"><div class="flow-inner">
+<div class="flow-head"><span>Schedule</span><span>Core service</span><span>SQLite</span><span>Provider or feed</span><span>Feed reader child</span></div>
+<ol>
+<li style="--a:1;--b:2">refresh</li>
+<li style="--a:2;--b:4">Due account checks, every page read before anything changes</li>
+<li class="reply" style="--a:4;--b:2">Complete list, or a failure that changes nothing</li>
+<li style="--a:2;--b:3">Apply membership in one transaction</li>
+<li class="group"><p>X, once following-feed collection is set up</p><ol>
+<li style="--a:2;--b:3">Reserve the allowance first</li>
+<li style="--a:2;--b:4">One timeline request, at most 50 posts</li>
+<li class="reply" style="--a:4;--b:2">Posts</li>
+<li style="--a:2;--b:3">Commit items and settle the allowance</li>
+</ol></li>
+<li class="group"><p>Each due source, a few at once in each lane</p><ol>
+<li style="--a:2;--b:3">Take the source's lease</li>
+<li style="--a:2;--b:4">Connector fetches, on checked addresses, with only its own credential</li>
+<li class="reply" style="--a:4;--b:2">Bytes or JSON</li>
+<li class="group"><p>A feed</p><ol>
+<li style="--a:2;--b:5">Body over IPC</li>
+<li class="reply" style="--a:5;--b:2">Plain items, or a refusal</li>
+</ol></li>
+<li style="--a:2;--b:3">Store items, keep read and saved state, record status</li>
+</ol></li>
+<li style="--a:2;--b:3">Daily clean up of rules someone agreed to</li>
+</ol>
+</div></div>
+<figcaption>One refresh, top to bottom. Solid arrows are requests, and dashed arrows are replies.</figcaption>
+</figure>
+<p>A failed source keeps its items and doesn't stop the others. A failed X request keeps its reservation.</p>
+
+<h3 id="an-agent-turn-to-a-card-and-a-click">An agent turn, to a card and a click</h3>
+<figure class="flow" style="--n:7">
+<div class="flow-body"><div class="flow-inner">
+<div class="flow-head"><span>Person</span><span>App window</span><span>Server and agent</span><span>Tool gate</span><span>Claude Code, Codex, or Grok Build</span><span>Anthropic, OpenAI, or xAI</span><span>SQLite</span></div>
+<ol>
+<li class="person" style="--a:1;--b:2">Asks a question</li>
+<li style="--a:2;--b:3"><code>POST /agent/chats/{id}/messages</code>, with the agent token</li>
+<li style="--a:3;--b:7">Store the question, take the chat's lease</li>
+<li style="--a:3;--b:5">Start, with its own tools off, and only our tools offered</li>
+<li style="--a:5;--b:3">Reports what is in force</li>
+<li class="note" style="--a:3;--b:5">Anything but our tools stops the turn</li>
+<li style="--a:5;--b:6">Prompt and tool results</li>
+<li class="reply" style="--a:6;--b:5">Text or a tool call</li>
+<li style="--a:5;--b:4">A read tool</li>
+<li style="--a:4;--b:7">Read what's shared</li>
+<li style="--a:3;--b:7">Mark the chat as having read strangers' words, before the text goes, unless the read is only our own text</li>
+<li class="reply" style="--a:4;--b:5">Result, labeled as untrusted</li>
+<li style="--a:5;--b:6">Next step</li>
+<li class="reply" style="--a:6;--b:5">A tool call that would change something</li>
+<li style="--a:5;--b:4">The change</li>
+<li style="--a:4;--b:7">Store a card, bound to its tool and arguments</li>
+<li class="reply" style="--a:3;--b:2">A proposal event, with text written by the core</li>
+<li class="reply" style="--a:4;--b:5">Pending, nothing has changed</li>
+<li class="reply" style="--a:6;--b:5">The answer</li>
+<li class="reply" style="--a:3;--b:2">Text, citations, done</li>
+<li style="--a:3;--b:7">The answer was stored as it was written</li>
+<li class="person" style="--a:1;--b:2">Clicks Apply</li>
+<li style="--a:2;--b:3"><code>POST /agent/proposals/{id}</code>, with the digest</li>
+<li style="--a:3;--b:7">Claim the card, once</li>
+<li style="--a:3;--b:4">Check it still says what it would do</li>
+<li style="--a:4;--b:7">Run it, or fail and say so</li>
+<li class="reply" style="--a:3;--b:2">Applied, declined, failed, or unavailable</li>
+</ol>
+</div></div>
+<figcaption>One question, to a card and a click. Blue is what a person does. Nothing changes until the second one.</figcaption>
+</figure>
+<p>A turn has two minutes and 24 tool calls, up to three cards that reach out or cost money, and five cards after reading. The model answering has no tool that decides a card. A card that changes how the app runs is claimed by the window, which then applies it through the shell.</p>
+
+<h3 id="pairing-a-device">Pairing a device</h3>
+<figure class="flow" style="--n:6">
+<div class="flow-body"><div class="flow-inner">
+<div class="flow-head"><span>Person</span><span>This computer</span><span>Server</span><span>Credentials folder</span><span>Other device</span><span>Tailscale Serve</span></div>
+<ol>
+<li class="person" style="--a:1;--b:2">Settings, Other devices, or <code>agent pair</code></li>
+<li style="--a:2;--b:3"><code>POST /agent/devices/pairing</code>, with the agent token</li>
+<li style="--a:3;--b:4">Store the code's hash, its expiry, and five tries</li>
+<li class="reply" style="--a:3;--b:2">The code, shown once</li>
+<li class="person" style="--a:1;--b:5">Types the code</li>
+<li style="--a:5;--b:6"><code>POST /api/v1/agent/devices/pair</code>, with the code</li>
+<li style="--a:6;--b:3">The same, with forwarding headers</li>
+<li style="--a:3;--b:4">Check the hash, use up the code, store the token's hash</li>
+<li class="reply" style="--a:3;--b:5">The device token, shown once, and the device</li>
+<li style="--a:5;--b:6">Later requests, carrying the token</li>
+<li style="--a:6;--b:3">The same</li>
+<li style="--a:3;--b:4">Read the record fresh, so a removal takes effect at once</li>
+<li class="reply" style="--a:3;--b:5">Chats and cards</li>
+</ol>
+</div></div>
+<figcaption>Pairing a device. The code and the token are each shown once, and only their hashes are stored.</figcaption>
+</figure>
+<p>This computer chooses what a device may do, when it approves the sign-in or makes a pairing code, and whether it can approve cards can be changed here later. Nothing the device sends can change either.</p>
+
+<h3 id="a-tailnet-client-reading-the-library">A tailnet client reading the library</h3>
+<figure class="flow" style="--n:5">
+<div class="flow-body"><div class="flow-inner">
+<div class="flow-head"><span>Tailnet client</span><span>Tailscale</span><span>Serve on the host</span><span>Server on 127.0.0.1</span><span>SQLite</span></div>
+<ol>
+<li style="--a:1;--b:2"><code>GET https://host.tailnet.ts.net:8444/api/v1/items</code>, with the device's access token</li>
+<li class="note" style="--a:2;--b:2">The tailnet's access rules decide if this device gets through</li>
+<li style="--a:2;--b:3">Over the tailnet</li>
+<li style="--a:3;--b:4">HTTP on loopback, with the tailnet Host and forwarding headers</li>
+<li class="note" style="--a:4;--b:4">Host and Origin must match exactly, and the token must be a device's you approved, allowed to read</li>
+<li style="--a:4;--b:5">Read a page of items</li>
+<li class="reply" style="--a:5;--b:4">Items</li>
+<li class="reply" style="--a:4;--b:1">JSON, the same as any device you approved would get</li>
+</ol>
+</div></div>
+<figcaption>A device you approved reading the library. Without its token the server answers 401.</figcaption>
+</figure>
+<p>The device signed in once, approved on this computer, and sends its token with every request. <a href="api.html#sign-in-a-device">The API guide</a> has the sign-in. If the host is asleep or the server is stopped, the request fails, even with the device still on the tailnet.</p>
+
+<h2 id="built-and-planned">Built and planned</h2>
+<table>
+<thead><tr><th></th><th>On <code>develop</code></th><th>Not built</th></tr></thead>
+<tbody><tr><td>Clients</td><td>The desktop app, the SwiftUI iPhone reader (<code>clients/iphone/</code>), the HTTP API, the CLI, and local MCP</td><td>iPhone offline cache/podcast playback, iPadOS, Android, and Catalyst apps. Any website</td></tr>
+<tr><td>Other devices</td><td>A device approved on this computer signs in with OAuth + PKCE, reads/updates the library over the API (used by the iPhone reader), and the server exposes <code>/changes</code> for incremental sync</td><td>Offline sync in the iPhone app. Push notifications</td></tr>
+<tr><td>The agent</td><td>Claude Code, Codex, and Grok Build, through the tool gate and cards</td><td>Computer control, which has <a href="computer-control-plan.html">a plan</a>. OpenRouter as a provider</td></tr>
+<tr><td>Your accounts</td><td>X, Bluesky, and Mastodon channels, tried only against stand-ins</td><td>A real send from a real account. Threads and Instagram</td></tr>
+<tr><td>Sites you sign in to</td><td>Adding a site and its sections, the sign-in window, and one site collected when a person asks, from the command line or the API on this computer. Tried against a stand-in browser, and its guard in real Chrome against a synthetic site</td><td>A schedule for sites, a Sites group in Connections, the agent reading what a site collected or asking for a collection, and learning a site. A run against a real site</td></tr>
+<tr><td>Providers</td><td>The agent's web search with Brave Search, Firecrawl, and Perplexity keys, and Firecrawl page reading, when a person names one, and with the CLI's own search otherwise. An add button for results that read as feeds. Tried only against stand-ins</td><td>A real search</td></tr>
+</tbody>
+</table>
+<p>Two plans were reviewed separately: reading signed-in sites through the person's own browser, and a home view the agent builds, including <code>GET /api/v1/home</code>. The home view's <a href="desktop.html#homes-frame">frame, format, hand-written pages</a>, and the agent writing pages are built.</p>
+<p>See <a href="todo.html">To-do</a> and <a href="roadmap.html">the roadmap</a> for the rest.</p>
+
+<h2 id="what-this-was-checked-against">What this was checked against</h2>
+<p>Each route and access rule was read from the code, then exercised on a temporary server with a temporary library and a spare port, with scheduled refresh off, stub CLIs, and synthetic data. Requests from the tailnet were simulated by sending the tailnet <code>Host</code> and Serve's forwarding headers. No provider or model was contacted.</p>
+<p>Not checked, and the diagrams only describe what the code says:</p>
+<ul>
+<li>A real device over a real Tailscale Serve route, including that Serve adds the headers the code expects.</li>
+<li>Windows and Linux. The window's origin, the credential store, the access list on the credentials folder, and the Tailscale paths differ there. The agent and the page pane have only been run on macOS.</li>
+<li>Real provider traffic, including whether X bills the read of who signed in.</li>
+<li>The app's browser against a real site. Its guard ran in real Chrome on macOS against a synthetic site, with <code>scripts/check-site-browser.mjs</code>, and passed. No real site has been signed in to or read, and that check hasn't run on Windows or Linux. It doesn't cover frames inside a page, whether Chrome showed a permission prompt, or whether the window stayed out of the way.</li>
+<li>What a CLI does on the network when it lists models, beyond the app making no model request.</li>
+</ul>
+</main>
+</body>
+</html>

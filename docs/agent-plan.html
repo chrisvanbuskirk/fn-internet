@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>On-board agent plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>On-board agent plan</h1>
+<p><strong>Decision (the owner, November 2, 2026): fn internet follows T3 Code's route.</strong> People sign in with each vendor's own CLI, and fn internet runs the copy they already installed and signed in to. In the owner's words: "Follow the T3 code route. Theo checked in with all these". This plan treats that as settled.</p>
+<p>Steps 1 to 6 of the <a href="#build-order">build order</a> are built: CLI detection, the tool table and policy, the launch token and confirmations, an Ask field, confirmation cards, and runtimes for Claude Code and Codex. Claude Code 2.1.305 and Codex 0.162.1 have both run real sessions, but neither has passed the full real-CLI check, because that needs a dedicated test account. A third runtime, for <a href="#grok-build">Grok Build</a>, has run only against a stub and a real session opened with no question. Provider terms and CLI behavior change, so recheck the facts below before relying on them.</p>
+<p><strong>Since the first version:</strong> the owner asked for a chat session available over the API, CLI, and MCP as well as in the app, and for the agent to have control of the whole content experience. Chats are now durable and shared. Agent access is no longer limited to the app's window, though it is still limited to this computer. The agent can now read earlier chats. The agent can also propose anything in the policy table below, including paid reads, with a card that says the most it can cost. A person's click still runs every change, and the table in this document replaces the first version's limits. <a href="prompt-injection.html">Prompt injection</a> has the rules behind it, and one of them is stricter than the table: once a chat has read strangers' words, it can't propose anything that costs money.</p>
+
+<h2 id="the-plan-in-brief">The plan in brief</h2>
+<table>
+<thead><tr><th>Question</th><th>Answer</th></tr></thead>
+<tbody><tr><td>How do people sign in?</td><td>With the vendor's CLI, such as <code>claude auth login</code> or <code>codex login</code>. fn internet never offers a vendor login and never handles the credentials.</td></tr>
+<tr><td>Which providers come first?</td><td>Claude Code, then Codex, each with an existing login.</td></tr>
+<tr><td>Who runs the agent loop?</td><td>The CLI. fn internet starts it with built-in tools off and gives it only our tools, whose handlers run in our process and apply our policy.</td></tr>
+<tr><td>What about API keys and in-app ChatGPT?</td><td>Later work, in that order. The first version proves one path.</td></tr>
+<tr><td>What does the first agent version do?</td><td>Reads the library and answers beside the reader. Local changes wait for a click. No paid provider tools and nothing in the background.</td></tr>
+<tr><td>Who can use the agent?</td><td>The app's own window on the computer running the server, and devices the owner <a href="#who-can-reach-the-agent">pairs</a>.</td></tr>
+<tr><td>What must hold every time?</td><td>The <a href="#safety-requirements">safety requirements</a>. A session that fails its start-up check does not run.</td></tr>
+</tbody>
+</table>
+
+<h2 id="basis-for-the-decision">Basis for the decision</h2>
+<p>The decision rests on two things: the owner's statement that T3 Code's author checked with the providers, and T3 Code's <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/docs/user/faq.md">FAQ</a>: "We work with all of the labs and T3 Code is within the TOS of Claude Code, Codex, and Google Antigravity." I did not confirm this with the providers myself.</p>
+
+<h3 id="provider-text-for-reference">Provider text, for reference</h3>
+<table>
+<thead><tr><th>Source</th><th>What it says</th></tr></thead>
+<tbody><tr><td><a href="https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account">Claude login article</a>, updated the week of November 2, 2026</td><td>Plan usage "is designed to support ordinary use of native Anthropic applications, including the Claude web, desktop, and mobile applications and Claude Code". API keys are "the preferred way" for third-party tools, "including open-source projects". Anthropic "may at its discretion allow paid subscribers who have enabled usage credits to use certain third-party tools" and may draw that use "from usage credits rather than subscription limits". Tools that misrepresent their identity or "attempt to route third-party traffic against subscription limits" are prohibited. For developers: "If you're building a product, application, or tool for others, use API key authentication".</td></tr>
+<tr><td><a href="https://code.claude.com/docs/en/legal-and-compliance">Claude Code legal page</a>, undated</td><td>Developers using the Agent SDK "should use API key authentication". Third-party developers may not offer Claude login or "route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users", and may not "collect, store, or intermediate" Claude credentials. The rules do not "prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription". Products running Claude Code agree to the Commercial Terms, must not modify the binary, and each end user authenticates with their own key or plan. Enforcement may come "without prior notice". You may say in plain text that a product runs Claude Code.</td></tr>
+<tr><td><a href="https://code.claude.com/docs/en/agent-sdk/overview">Agent SDK overview</a>, undated</td><td>"Unless previously approved", no "claude.ai login or rate limits for their products, including agents built on the Claude Agent SDK". The <a href="https://www.anthropic.com/legal/commercial-terms">Commercial Terms</a> (effective June 17, 2025) govern the SDK. Branding allows "Claude Agent" and "{YourAgentName} Powered by Claude", not "Claude Code".</td></tr>
+<tr><td><a href="https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan">SDK plan article</a>, latest note October 7, 2026</td><td>Signed-in SDK and <code>claude -p</code> use "still draw from your subscription limits". A June 15 note adds "third-party app usage" and says a planned change is paused.</td></tr>
+<tr><td><a href="https://www.anthropic.com/legal/consumer-terms">Consumer Terms</a></td><td>Bars automated access except by API key or "where we otherwise explicitly permit it". "You also may not make your Account available to anyone else."</td></tr>
+<tr><td><a href="https://learn.chatgpt.com/docs/auth">Codex sign-in</a></td><td>Codex supports "Sign in with ChatGPT for subscription access". "Your sign-in method also determines which admin controls and data-handling policies apply."</td></tr>
+<tr><td><a href="https://learn.chatgpt.com/docs/app-server">Codex app-server</a></td><td>"Use it when you want a deep integration inside your own product: authentication, conversation history, approvals, and streamed agent events."</td></tr>
+</tbody>
+</table>
+
+<h2 id="providers">Providers</h2>
+<p><strong>Claude Code and Codex come first.</strong> Between them they cover Claude and ChatGPT subscribers. Both have a documented way to drive a signed-in CLI from another program, both are named in T3 Code's statement, and T3 Code shows working integrations of each.</p>
+<p><strong>Claude Code comes before Codex.</strong> Its session-start message lists the tools and MCP servers in force, which gives us a direct check, and its Agent SDK and in-process MCP are documented features. On Codex, <code>dynamicTools</code> is experimental, <code>codex --help</code> labels <code>app-server</code> experimental in 0.162.1, and tools are turned off by a list of feature flags that changes between versions.</p>
+<p><strong>Codex's protection is weaker, and the app says so by running it second.</strong> Codex 0.162.1 runs dynamic tools through its Code Mode host, so <code>features.code_mode_host=false</code> leaves the model with no tools at all, and our tools cannot be offered without it. The model then has a JavaScript <code>exec</code> tool and calls our tools from inside it. By the model's own account, on one turn with <code>gpt-6-astra</code> on November 2, 2026, that environment also holds <code>apply_patch</code> and <code>list_mcp_resources</code>, and the session has <code>collaboration.spawn_agent</code> and <code>request_user_input</code>. Codex publishes no tool list to check this against. What was tested: in <code>exec</code>, <code>fetch</code>, <code>require</code>, <code>process</code>, and dynamic <code>import</code> were unavailable, a real attempt to read a private file and reach a local server did neither, and the sandbox is read-only without network access. Any item that is not ours stops the turn, and every approval is declined. The code inside <code>exec</code> itself produces no event, so the app cannot see it run, only what it reaches.</p>
+<p>Grok Build comes third, <a href="#grok-build">below</a>. Other CLIs that T3 Code supports, such as Cursor and OpenCode, wait.</p>
+<p><strong>API keys and in-app ChatGPT are later work, not first-version options.</strong> The CLI owns the loop on this route, so the first version should prove that one path before adding others.</p>
+<table>
+<thead><tr><th>Later route</th><th>Why this order</th><th>What it needs</th></tr></thead>
+<tbody><tr><td>API key through the same CLI</td><td>Smallest step. It reuses the same runtime and is the fallback if a plan login stops working. T3 Code does this with <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/docs/user/install.md#providers">per-instance environment variables</a>.</td><td>A key in <code>CredentialStore</code>, passed only to that child process, plus a spending cap.</td></tr>
+<tr><td>In-app ChatGPT sign-in</td><td>Removes the CLI login for ChatGPT users. T3 Code <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/docs/user/providers-codex.md">offers both</a>.</td><td>See <a href="#in-app-chatgpt">In-app ChatGPT</a>. A private build given to others needs open source or OpenAI's approval.</td></tr>
+<tr><td>Direct API loop with no CLI</td><td>Only if people without a CLI become important. It is a second execution path.</td><td>Our own loop over <code>@anthropic-ai/sdk</code> and the OpenAI Responses API. A manual tool loop with <code>@anthropic-ai/sdk</code> 0.135.0 ran inside a single executable against a local stub on November 2.</td></tr>
+</tbody>
+</table>
+
+<h3 id="grok-build">Grok Build</h3>
+<p><strong>Grok Build is held to the same limits in a different way, and the owner asked for it on November 24, 2026.</strong> It is xAI's <code>grok</code> CLI, run over its agent protocol (ACP) with <code>grok agent stdio</code>, as <a href="https://github.com/pingdotgg/t3code/tree/dd69b316656119b4613b13f3c076f45d4dbda2ce/packages/provider-grok">T3 Code</a> does. T3 Code lets Grok use its own shell and files, so only its protocol and sign-in check are borrowed. What Grok does was read from its help text, its bundled guide, and <a href="https://github.com/xai-org/grok-build">its public source</a> at 1.0.45, then checked against the installed 1.0.93 by opening sessions that were never asked anything.</p>
+<p>Two things make it different. <code>--tools</code> and <code>--disallowed-tools</code> don't reach <code>grok agent stdio</code>, so the tool list is an agent profile the session is opened with. And Grok reads hooks, MCP servers, plugins, skills, and instructions from its own home, from Claude Code's and Cursor's folders, and from <code>~/.agents</code>, with no switch that turns them all off. So it runs with a private home and a private Grok home for each run, and finds the person's login through <code>GROK_AUTH_PATH</code>. Grok reads and refreshes that file itself, under its own lock beside it, as the person's own copy does. The app never opens it.</p>
+<table>
+<thead><tr><th>Requirement</th><th>Grok Build</th><th>Verified so far</th></tr></thead>
+<tbody><tr><td>Built-in tools off</td><td><code>_meta.agentProfile</code> on <code>session/new</code>, with <code>tools: ["mcp__fn-internet"]</code> and <code>injectDefaultTools: false</code>, leaves the model <code>search_tool</code> and <code>use_tool</code>, which calls an MCP tool by name. A client <code>PreToolUse</code> hook (<code>x.ai/hooks</code>) is asked before every call, ahead of Grok's own permission check, and allows only <code>search_tool</code> and our tools. <code>--disable-web-search</code>, and the private settings deny <code>Bash</code>, <code>Edit</code>, <code>Write</code>, <code>WebFetch</code>, and <code>WebSearch</code>.</td><td>1.0.93: <code>x.ai/session/info</code> reported <code>agentName: fn-internet</code> and <code>toolDefinitionsCount: 2</code>, and <code>x.ai/commands/list</code> listed only <code>search_tool</code>, <code>use_tool</code>, and our tool. No real tool call has run.</td></tr>
+<tr><td>The person's MCP servers, hooks, and plugins off</td><td>Private <code>HOME</code> and <code>GROK_HOME</code> under the library's <code>agent-cli-grok</code> folder, and every <code>GROK_CLAUDE_*</code> and <code>GROK_CURSOR_*</code> switch at <code>0</code>. Our tools are an MCP server inside the server process, over the same pipe, through <code>x.ai/mcp/sdk_call</code>, with no port.</td><td>On the owner's computer, whose own Grok has 15 MCP servers, 5 plugins, a hook, and 111 skills, <code>grok inspect --json</code> with private homes found none of them. In a session, <code>x.ai/mcp/list</code> listed only ours and <code>x.ai/hooks/list</code> none. Grok asked our server for <code>initialize</code> and <code>tools/list</code> and registered the tool.</td></tr>
+<tr><td>The person's configuration not loaded</td><td>The private homes, a <code>config.toml</code> of our own, <code>promptMode: "full"</code> with our instructions, <code>agentsMd: false</code>, and folder trust pinned on. Memory, subagents, workflows, web fetch, LSP, managed MCP, campaigns, telemetry, trace upload, turn summaries, session recaps, prompt suggestions, and wakes are off by environment.</td><td>1.0.93 reported 4 tokens of system prompt for a three-word one. Grok's own 19 bundled skills still enter the context as a list, because the profile's <code>discoverSkills: false</code> doesn't remove them. No skill tool is offered, so none can run.</td></tr>
+<tr><td>Files and terminal</td><td>The window says it can read and write files and run commands, so every such request comes to the app, where it is refused and the turn stops. That also stops <code>use_tool</code> reading a tool's arguments from a local file, which Grok refuses when its files go through the client.</td><td>From the 1.0.45 source. Not tried on 1.0.93.</td></tr>
+<tr><td>Empty working directory</td><td>The same folder as the others. It must never be the home folder, where Grok would read <code>~/.grok</code> as a project.</td><td>1.0.93 reported it as the session's folder, not a git repository.</td></tr>
+<tr><td>No session persistence</td><td>Grok has no way not to save a session, so it saves it in the run's private Grok home, which is removed when the run ends. <code>GROK_STORAGE_MODE=local</code> keeps it from uploading.</td><td>Stub tests. A feed canary in the person's <code>~/.grok</code> is checked by <code>scripts/check-real-grok.mjs</code>, not yet run.</td></tr>
+<tr><td>Tools on xAI's servers</td><td>Grok can run X search and web search on its own servers, where neither the hook nor the permission check sees them. The tool list leaves them out, and a tool call marked as hosted stops the turn.</td><td>From the 1.0.45 source.</td></tr>
+<tr><td>Sign-in</td><td><code>grok models</code>, with the same private homes, so it reports what a session will find. It is read twice when it says signed out, because an expired token prints that while Grok refreshes it. A login that is a link is never handed over, because a refresh would replace the link. Only a SuperGrok or X Premium+ sign-in runs: <code>XAI_API_KEY</code> is never passed, and a key stored with Grok doesn't run, because Grok has no spending limit to set.</td><td>1.0.93 printed <code>You are logged in with grok.com.</code> with private homes. The API key and deployment-key answers are from the source.</td></tr>
+<tr><td>Models</td><td>Only <code>grok-</code> models. Grok also lists models from OpenRouter and Google, which would send the words to another company.</td><td>1.0.93 listed both kinds in <code>initialize</code>.</td></tr>
+</tbody>
+</table>
+<p><strong>The session-start check fails closed.</strong> <code>initialize</code> has to offer client hooks and in-process MCP servers. Once our tools are ready, <code>x.ai/session/info</code> has to name our agent, our folder, a <code>grok-</code> model, and at most two tools shown to the model. <code>x.ai/commands/list</code> may hold only those two and ours, and no skill but Grok's bundled ones. <code>x.ai/mcp/list</code> may hold only our server, and <code>x.ai/hooks/list</code> nothing. A report that's missing or odd stops the session before the question is sent, and so does an agent profile Grok couldn't parse, which it would quietly replace with its full toolset.</p>
+<p><strong>What is weaker than Claude Code.</strong> Grok lets a tool call through when its hook doesn't answer in time, can't be reached, or gives an answer it doesn't know, so the app answers each one at once and gives it the longest time Grok allows. Only tools in the session could get through that way, and the check says those are ours. The tool list is Grok's own report, as Codex's configuration is. The protocol details come from source 48 releases older than the installed CLI, and only opening a session has been tried on 1.0.93. There is no web search session, because Grok's search runs on xAI's servers where it can't be limited to the person's words, so a chat on Grok searches only with a key the person named.</p>
+
+<h3 id="detection-and-setup">Detection and setup</h3>
+<p>T3 Code is the model. I read it at commit <code>71646e0</code> (November 2, 2026). I also ran its npm release 0.1.0, the newest this machine's 14-day npm rule allows, against an empty home so no real login was involved. I ran the sign-in checks below only with empty, signed-out homes.</p>
+<table>
+<thead><tr><th>Step</th><th>T3 Code</th><th>fn internet</th><th>What I saw</th></tr></thead>
+<tbody><tr><td>Find the binary</td><td>Requires the CLI on the server's <code>PATH</code>, or a configured <strong>Binary path</strong> (<a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/docs/user/install.md#providers">install guide</a>). The desktop app reads <code>PATH</code> from the login shell and <code>launchctl</code> (<a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/apps/desktop/src/shell/DesktopShellEnvironment.ts"><code>DesktopShellEnvironment.ts</code></a>). Windows launchers are resolved in <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/packages/shared/src/shell.ts"><code>shell.ts</code></a>.</td><td>The same. Store the path in the shell's settings file and change it only through a validated Tauri command, because it names a program to run.</td><td>T3 Code 0.1.0 found both CLIs and offers <strong>Binary path</strong> per provider. I gave it a <code>PATH</code> holding only them.</td></tr>
+<tr><td>Report the version</td><td><code>--version</code>.</td><td>The same.</td><td>T3 Code showed <code>v2.1.305</code> and <code>v0.162.1</code>.</td></tr>
+<tr><td>Claude sign-in</td><td>Starts an SDK session whose prompt never yields, "so no prompt reaches the API", and reads <code>account</code> from the result (<a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/apps/server/src/provider/ClaudeProvider.ts"><code>ClaudeProvider.ts</code></a>).</td><td><code>claude auth status --json</code> for step 1, with no SDK dependency.</td><td>Signed out: <code>"loggedIn": false</code>, <code>"authMethod": "none"</code>, exit 1.</td></tr>
+<tr><td>Codex sign-in</td><td><code>account/read</code> over <code>app-server</code> (<a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/apps/server/src/provider/CodexProvider.ts"><code>CodexProvider.ts</code></a>).</td><td><code>codex login status</code> for step 1. <code>account/read</code> later, for the plan name.</td><td>Signed out: <code>Not logged in</code>, exit 1. <code>account/read</code> returned <code>"account": null</code>, <code>"requiresOpenaiAuth": true</code>.</td></tr>
+<tr><td>Version warnings</td><td>Warns on known problems and says "An unlisted version is unverified."</td><td>The same, using the <a href="#what-to-test-for-each-cli-version">tested versions</a>.</td><td>T3 Code showed "Updates Available: 2 providers". I did not test its <strong>Update</strong> action, which would change the real CLIs.</td></tr>
+<tr><td>Setup help</td><td>Names the exact command, such as "Run <code>claude auth login</code> and try again."</td><td>The same, in the Connections row. Installing and updating CLIs from the app is later work.</td><td>T3 Code showed that text for Claude and the <code>codex login</code> equivalent. Its welcome screen also offers a <strong>Sign in</strong> button, which I did not press.</td></tr>
+<tr><td>Keep status current</td><td><strong>Refresh provider status</strong>, a "Checked just now" time, an on/off switch per provider, and a health-check interval.</td><td>A refresh action and the last-checked time, with no background checks at first.</td><td>Seen in T3 Code 0.1.0.</td></tr>
+</tbody>
+</table>
+
+<h2 id="safety-requirements">Safety requirements</h2>
+<p>On this route the shell, file tools, and the person's own configuration sit inside a process we do not own, and hostile feed text reaches that process. So these are requirements, and the CLI being updated can break them. A session that fails its start-up check does not run.</p>
+<p>Claude settings are Agent SDK options, which reach the CLI as flags. Codex settings are <code>-c</code> overrides on <code>codex app-server</code> and fields on <code>thread/start</code>.</p>
+<table>
+<thead><tr><th>Requirement</th><th>Claude Code</th><th>Codex</th><th>Verified so far</th></tr></thead>
+<tbody><tr><td>Built-in tools off</td><td><code>tools: []</code>. A programmatic <code>PreToolUse</code> hook denies anything but our tools. <code>permissionPrompts: 'none'</code>.</td><td><code>CODEX_FEATURES_OFF</code> in <code>src/core/agent-codex.ts</code>, which includes <code>shell_tool</code> and <code>unified_exec</code>, and <code>web_search="disabled"</code>. <code>sandbox: "read-only"</code>, <code>approvalPolicy: "untrusted"</code>, and every approval request declined. <code>code_mode_host</code> has to stay on, as <a href="#providers">described above</a>.</td><td>Claude: in real 2.1.305 sessions <code>system/init</code> listed only our tools. Codex: <code>config/read</code> showed every flag applied, <code>thread/start</code> returned read-only with <code>networkAccess: false</code>, and a real attempt to reach a file and the network did neither.</td></tr>
+<tr><td>Connectors and the person's MCP servers off</td><td><code>strictMcpConfig: true</code> and <code>ENABLE_CLAUDEAI_MCP_SERVERS=false</code>. The <a href="https://code.claude.com/docs/en/agent-sdk/claude-code-features">docs</a> say <code>mcpServers: {}</code> "does not suppress" claude.ai connectors. If a managed config forbids the strict flag, as a comment in T3 Code warns, do not start.</td><td><code>features.apps=false</code>. Read server names with <code>config/read</code>, then set <code>mcp_servers.&lt;id&gt;.enabled=false</code> for each.</td><td>Codex: <code>mcp_servers={}</code> <strong>did not</strong> remove a synthetic user server. The per-server setting did work, and on a real config with 10 servers <code>mcpServerStatus/list</code> reported each as <code>disabled</code>. Names go through two starts: one reads them, and only the second, with each off, is used. Claude: <code>system/init</code> listed only our server in a real session, and a planted <code>.mcp.json</code> did not load.</td></tr>
+<tr><td>The person's configuration not loaded</td><td><code>settingSources: []</code>, <code>CLAUDE_CODE_DISABLE_AUTO_MEMORY=1</code>, and our own <code>systemPrompt</code>. Managed policy and <code>~/.claude.json</code> are still read. A private <code>CLAUDE_CONFIG_DIR</code> or <code>--bare</code> would <a href="https://code.claude.com/docs/en/headless">lose the login</a>, so neither can be used.</td><td><code>features.hooks=false</code>, <code>features.memories=false</code>, <code>project_doc_max_bytes=0</code>, and our own <code>developerInstructions</code>. A private <code>CODEX_HOME</code> would lose the login. <code>--ignore-user-config</code> is on <code>codex exec</code> but not in <code>app-server --help</code>.</td><td>Codex: a synthetic <code>developer_instructions</code> stayed in <code>config/read</code>, but the thread's value replaced it in one real turn. Claude: a real session ignored a planted <code>CLAUDE.md</code> and planted hook in the working folder. Account-level config was not planted, because that needs a test account.</td></tr>
+<tr><td>Empty working directory</td><td>A new private folder under the app's data, with no <code>.git</code>, as <code>cwd</code> on every session. The docs warn that without <code>--bare</code> a <code>-p</code> session can run a folder's hooks and <code>.mcp.json</code> "even in a folder you've never trusted".</td><td>The same.</td><td>Codex: <code>thread/start</code> returned <code>instructionSources: []</code>, a planted <code>AGENTS.md</code> and <code>.codex/config.toml</code> did not load, and the folder was unchanged. Claude: real sessions left the folder unchanged.</td></tr>
+<tr><td>No session persistence</td><td><code>persistSession: false</code>.</td><td><code>ephemeral: true</code> and <code>history.persistence="none"</code>.</td><td>Codex: a canary in a feed item was absent from <code>CODEX_HOME</code> after real sessions, including its database files. Claude: a canary in a feed item was absent from <code>~/.claude</code> after real sessions.</td></tr>
+<tr><td>Tool gate through in-process handlers</td><td><code>createSdkMcpServer</code>. Our handlers apply the <a href="#reusing-the-core-operations">policy table</a>.</td><td><code>dynamicTools</code> with <code>item/tool/call</code>, which is experimental and is not MCP, but also runs in our process with no listening port. If it goes away, use a loopback MCP server with a per-launch token.</td><td>Codex: real sessions called our tools, including a proposal that became a card. Claude: real sessions called our tools in-process, including from a packaged server.</td></tr>
+<tr><td>Confirmations</td><td><a href="#confirmation-and-spending">Ours</a>, independent of the CLI. A write returns "pending" to the model at once, so the CLI never waits on a person.</td><td>The same.</td><td>Built in <code>src/core/agent.ts</code>, and tested with a scripted runtime.</td></tr>
+<tr><td>This-computer access</td><td>The <a href="#who-can-reach-the-agent">server token</a>. A request without it never starts a CLI.</td><td>The same.</td><td>Built, tested over HTTP. The window path has run on macOS. Windows and Linux: not run.</td></tr>
+<tr><td>Clean environment</td><td><code>env</code> set from a short allowlist. Never pass provider secrets. Remove <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code>, <code>CLAUDE_CODE_OAUTH_TOKEN</code>, and <code>ANTHROPIC_BASE_URL</code>, unless the person set up a key for this runtime. Add <code>CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1</code>.</td><td>The same, for OpenAI's variables. Add <code>analytics.enabled=false</code>.</td><td>The SDK's <code>env</code> option replaces the environment. Checked with a stub program, and a real session still found its login.</td></tr>
+<tr><td>Bounded turns</td><td><code>maxTurns</code>, a deadline, and abort. T3 Code's guide says Claude Code holds a turn until a usage window reopens, so the deadline must end it.</td><td>A deadline and <code>turn/interrupt</code>.</td><td>Both: leaving mid-answer ended the real program, and the deadline is tested with stubs. Usage-limit behavior is not run.</td></tr>
+<tr><td>Fixed launch</td><td>Always pass <code>pathToClaudeCodeExecutable</code>, because the SDK's default lookup <a href="#claude-agent-sdk-in-the-bundled-server">fails in a single executable</a>. Prompts go over stdin, never in arguments. No shell, except a Windows <code>.cmd</code> launcher that needs one.</td><td>The same, over stdio JSON-RPC.</td><td>Both ran from a packaged server on macOS. Windows: not run. An npm <code>.cmd</code> launcher reports a problem instead of starting, because that many arguments cannot pass safely through <code>cmd.exe</code>.</td></tr>
+</tbody>
+</table>
+<p>The next section says what to run to keep this true. These settings do not change what the model can read through our tools, or stop a post from skewing an answer.</p>
+
+<h3 id="what-to-test-for-each-cli-version">What to test for each CLI version</h3>
+<table>
+<thead><tr><th>When</th><th>What runs</th><th>Check</th></tr></thead>
+<tbody><tr><td>Every session start</td><td>The app</td><td><strong>Grok Build:</strong> the <a href="#grok-build">checks above</a>, on <code>initialize</code> and four session reports, before the question is sent. <strong>Claude:</strong> the SDK's <code>system/init</code> message must list only our tools and our one MCP server, with the expected <code>permissionMode</code> and <code>apiKeySource</code>, the empty working folder, and no plugin beyond Claude Code's own built-in ones. It arrives as the question is sent, so a failure ends the session at once and the hook still denies any other tool. <strong>Codex:</strong> there is no equivalent tool list, so <code>config/read</code> must show every setting above, <code>thread/start</code> must report the sandbox and no instruction files, <code>mcpServerStatus/list</code> must show every server <code>disabled</code>, and <code>experimentalFeature/list</code> must show no enabled feature we have not reviewed. A new feature in a self-updated Codex therefore stops the agent until someone reviews it. Any failure means no turn and a plain error.</td></tr>
+<tr><td>During every turn</td><td>The app</td><td>Any event for a tool that is not ours, such as a <code>commandExecution</code>, <code>fileChange</code>, <code>webSearch</code>, or <code>mcpToolCall</code> item, or a built-in <code>tool_use</code>, stops the turn.</td></tr>
+<tr><td>On every change, in CI</td><td>Stub CLIs, with no login and no model</td><td>Exact arguments and environment. Scripted sessions, in the style of T3 Code's <a href="https://github.com/pingdotgg/t3code/tree/71646e031a6dc9db1309b3b9dff597f872cf2fd3/apps/server/src/orchestration-v2/testkit/fixtures">replay fixtures</a>, where a hostile item requests a paid tool, a shell, or an unknown tool: none has an effect, and a forged confirmation fails.</td></tr>
+<tr><td>Before adopting a CLI version, outside CI</td><td>The real CLI with a dedicated test account</td><td>(1) A signed-in session starts, which guards against <code>--bare</code> becoming the <code>-p</code> default, as <a href="https://code.claude.com/docs/en/headless">Anthropic says it will</a>. (2) Synthetic hooks, MCP servers, <code>CLAUDE.md</code>, and <code>AGENTS.md</code> placed in the account's config and the working directory do not load. (3) Connectors do not appear. (4) A canary string in a feed item is absent from the CLI's home afterward. (5) A prompt asking for a shell or a fetch runs nothing. (6) Interrupt and usage-limit behavior.</td></tr>
+</tbody>
+</table>
+<p>Record each version that passes in this file, and as <code>checked</code> in <code>CLI_VERSIONS</code> in <code>src/core/agent-cli-versions.ts</code>. <code>scripts/check-real-claude.mjs</code>, <code>scripts/check-real-codex.mjs</code>, and <code>scripts/check-real-grok.mjs</code> run the parts that need no test account. <code>scripts/check-real-models.mjs</code> lists what a CLI can run and asks one question on a chosen model. How a new version is noticed, reviewed, and installed is planned in the <a href="cli-upkeep-plan.html">CLI upkeep plan</a>.</p>
+<table>
+<thead><tr><th>Version</th><th>Result</th></tr></thead>
+<tbody><tr><td>Claude Code 2.1.305</td><td>Not passed yet. On the owner's own login, November 2, 2026: (1) a signed-in session starts, with <code>apiKeySource: none</code> and only our tools. (2) A hook, <code>.mcp.json</code>, and <code>CLAUDE.md</code> planted in the working folder did not load. (3) No connector appeared. (4) A feed canary was absent from <code>~/.claude</code>. (5) A hostile item and a direct request for a shell ran nothing. (6) Leaving mid-answer ended the program. Still to do with a test account: planted account-level config, an account that has connectors, and usage-limit behavior.</td></tr>
+<tr><td>Grok Build 1.0.93</td><td>Not passed yet, and <code>scripts/check-real-grok.mjs</code> has not run. On the owner's own login, November 24, 2026, with private homes and no question sent: a session opened, the profile held with two tools shown, only our MCP server ran and registered its tool, no hook loaded, and <code>grok models</code> reported the sign-in. Everything after a question is sent has run only against a stub.</td></tr>
+<tr><td>Codex 0.162.1</td><td>Not passed yet. On the owner's own login, November 2, 2026: (1) a signed-in session starts on a ChatGPT plan. (2) <code>AGENTS.md</code> and <code>.codex/config.toml</code> planted in the working folder did not load, and all 10 of the owner's MCP servers stayed off. (3) A proposal became a card and changed nothing until applied. (4) A feed canary was absent from <code>CODEX_HOME</code>, including its database files. (5) A request to read a private file, reach a local server, and write a file did none of them. (6) Leaving mid-answer ended the program. Still to do with a test account: planted account-level config and usage-limit behavior.</td></tr>
+<tr><td>Codex 0.167.1</td><td>Not passed yet, and <code>scripts/check-real-codex.mjs</code> has not run against it. It's the first version to list the 6.2 models, and the newest the owner's npm installs, because it only installs a version 14 days old. On the owner's login, November 25, 2026, with no question sent: it turns on ten features that 0.162.1 had off or lacked, so the start check refused it. Each is now off by name in <code>CODEX_FEATURES_OFF</code> until it's reviewed, and with them off, a chat's and a search's settings, thread, and all 11 of the owner's MCP servers passed the start check. To check it before installing it, put it in a folder of its own and run the script with <code>FN_INTERNET_CODEX_PATH</code> set to that copy.</td></tr>
+<tr><td>Codex 0.172.0</td><td>Not passed yet, and <code>scripts/check-real-codex.mjs</code> has not run against it. It lists the same 6.2 models as 0.167.1. The owner chose to install it past the 14-day npm rule, once, on November 25, 2026. With no question sent that day, it turned on nine more features than 0.167.1 did, also off by name now, and then a chat's and a search's settings, thread, and MCP servers passed the start check. It runs with the app's untested-version warning. 0.162.1, 0.167.1, and 0.172.0 are recorded as <code>reviewed</code> in <code>CLI_VERSIONS</code>, and none as <code>checked</code>.</td></tr>
+</tbody>
+</table>
+
+<h2 id="provider-choice">Provider choice</h2>
+<p>Two runtimes behind one small interface, with the CLI owning the loop.</p>
+<pre><code class="language-ts">interface AgentRuntime {
+  id: 'claude-code' | 'codex';
+  detect(): Promise&lt;RuntimeStatus&gt;; // Never makes a model request.
+  verify(session: RuntimeSession): Promise&lt;void&gt;; // The session-start check. Throws to refuse.
+  turn(input: TurnInput, tools: ToolTable, signal: AbortSignal): AsyncIterable&lt;AgentEvent&gt;;
+}
+</code></pre>
+<ul>
+<li><strong>Claude Code</strong> uses <code>@anthropic-ai/claude-agent-sdk</code>, without its platform binary packages. T3 Code <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/pnpm-workspace.yaml">removes them</a> too: "The SDK always receives the user's Claude executable". The SDK adds about 1.2 MiB of JavaScript, as measured in the bundle test below.</li>
+<li><strong>Codex</strong> uses a small JSON-RPC client over stdio to <code>codex app-server</code>. <code>@openai/codex-sdk</code> depends on the <code>@openai/codex</code> package, so we would not use it.</li>
+</ul>
+<p>Estimated size, not measured. T3 Code's adapters are far larger, because they run a full coding tool.</p>
+<table>
+<thead><tr><th>Piece</th><th>Lines</th></tr></thead>
+<tbody><tr><td>Detection, status route, Connections row</td><td>200–300</td></tr>
+<tr><td>Shared tool table and policy</td><td>About 100 new, plus the move</td></tr>
+<tr><td>Launch token and confirmations</td><td>150–250</td></tr>
+<tr><td>Claude Code runtime and checks</td><td>200–300</td></tr>
+<tr><td>Codex runtime, client, and checks</td><td>300–400</td></tr>
+</tbody>
+</table>
+<p>The lasting cost is keeping up with CLI versions, and it applies per runtime. A thread stays with one runtime, because neither can read the other's history. Each CLI's default model comes first, and a person can choose another from what that CLI lists.</p>
+<p>Each active thread is one live process, with <code>persistSession</code> off. The <a href="https://code.claude.com/docs/en/agent-sdk/hosting">hosting guide</a> suggests planning 1 GiB of memory per Claude session. Keep one active process per runtime, and end it after 10 minutes idle. Our own copy of the thread stays visible, and asking again starts a new session.</p>
+
+<h3 id="claude-agent-sdk-in-the-bundled-server">Claude Agent SDK in the bundled server</h3>
+<p>Tested November 2 on macOS arm64, with the same esbuild and <code>--build-sea</code> settings as <code>scripts/build-sidecar.mjs</code> and Node 26.13.0. The SDK was 0.3.304, and a shell stub stood in for Claude Code, so no model or account was involved.</p>
+<table>
+<thead><tr><th>Step</th><th>Result</th></tr></thead>
+<tbody><tr><td>Bundle and build</td><td>Succeeded, with a 1,258 KiB bundle.</td></tr>
+<tr><td>Default binary lookup</td><td>Failed: <code>Native CLI binary for darwin-arm64 not found</code>.</td></tr>
+<tr><td><code>pathToClaudeCodeExecutable</code> set</td><td>Reached the spawn. The stub received <code>--output-format stream-json</code>, <code>--input-format stream-json</code>, <code>--tools=</code>, and <code>--setting-sources=</code>.</td></tr>
+<tr><td>Environment</td><td>The stub saw <code>CLAUDE_AGENT_SDK_VERSION</code> and <code>CLAUDE_CODE_ENTRYPOINT</code>, so the SDK appears to identify itself. I did not record their values.</td></tr>
+<tr><td>Real Claude Code in a session</td><td>Ran on November 2 from the packaged server, with SDK 0.3.304 and Claude Code 2.1.305. It answered, called our tools, and exited cleanly.</td></tr>
+</tbody>
+</table>
+
+<h2 id="first-version">First version</h2>
+<p>Base it on the <a href="roadmap.html#optional-editorial-assistance">roadmap's</a> rule that base ingestion works without a model and that new sources and ranking changes stay visible and reversible. With no CLI installed, the app behaves exactly as it does today.</p>
+<p><strong>In scope:</strong></p>
+<ol>
+<li>Detect installed, signed-in CLIs and show them in Connections.</li>
+<li>Ask about the open item.</li>
+<li>Ask about Today or the current section.</li>
+<li>Search across stored items, with answers that cite them.</li>
+<li>Explain why something was picked, from stored ranking reasons only.</li>
+<li>Propose local changes, applied on a click: seen or saved, source weight, pause, and add a source from the directory.</li>
+</ol>
+<p><strong>Out of scope:</strong></p>
+<ul>
+<li>Anything that spends provider money through our tools: X collection, X or YouTube account imports, and <code>sync</code>.</li>
+<li>Changing budgets, enabling X collection, connecting accounts, or entering keys.</li>
+<li>Rebuilding Today, which stays an explicit action.</li>
+<li>Background or scheduled runs, and reacting to new items automatically.</li>
+<li>Web search, fetching pages, and adding a source from a free-form address.</li>
+<li>Memory that persists across threads, usage meters, and installing or updating CLIs.</li>
+<li>API keys, in-app ChatGPT, and other CLIs.</li>
+<li>Agent access from tailnet clients, the CLI, or MCP.</li>
+</ul>
+<p><strong>One limit people will notice:</strong> the library holds titles, summaries of at most 1,000 characters, and images, not article text. The agent must say when a summary is not enough to answer. Better answers depend on the in-app reading item in <a href="todo.html">To-do</a>.</p>
+
+<h2 id="reusing-the-core-operations">Reusing the core operations</h2>
+<p>Each tool's name, description, schema, annotations, handler, <code>effect</code>, and agent policy live in one table, <a href="../src/core/tools.ts"><code>src/core/tools.ts</code></a>. The MCP adapter reads it, and the Claude handlers and Codex dynamic tools will. A tool without an explicit agent policy is not offered to the model. <code>test/fixtures/mcp-tools.json</code> records the MCP tool list from before the move, and <code>test/tools.test.mjs</code> compares against it, so the move is checked.</p>
+<p>The SDK's <code>createSdkMcpServer</code> uses <code>@modelcontextprotocol/sdk</code> ^1.29, while this repository uses <code>@modelcontextprotocol/server</code> 2.3.1, so register tools from the table instead of passing in <code>createMcpServer</code>. That also avoids the line in <a href="../src/adapters/mcp.ts"><code>mcp.ts</code></a> that closes the service when a transport closes.</p>
+<figure>
+<div class="diagram" style="--min:840px">
+<svg viewBox="0 0 1080 270" role="img" aria-label="The app window sends a question or confirmation to the agent routes with its launch token. Tailnet clients are refused. The routes call the agent runtime in the core, which runs the person&#x27;s signed-in CLI over stdio with built-in tools off. The CLI reaches Claude or OpenAI under the person&#x27;s login, and its tool calls go through the tool policy to InternetService and SQLite.">
+<defs>
+<marker id="agent-plan-arrow" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path class="d-head" d="M0 0.5 L8 4 L0 7.5 Z"/></marker>
+<marker id="agent-plan-no" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse"><path class="d-head-no" d="M1 1 L9 9 M9 1 L1 9"/></marker>
+</defs>
+<path class="d-edge" d="M166 71 L286 71" marker-end="url(#agent-plan-arrow)"/>
+<path class="d-edge" d="M426 71 L476 71" marker-end="url(#agent-plan-arrow)"/>
+<path class="d-edge" d="M626 71 L726 71" marker-end="url(#agent-plan-arrow)"/>
+<path class="d-edge" d="M896 71 L956 71" marker-end="url(#agent-plan-arrow)"/>
+<path class="d-edge" d="M811 102 L811 176" marker-end="url(#agent-plan-arrow)"/>
+<path class="d-edge" d="M726 207 L626 207" marker-end="url(#agent-plan-arrow)"/>
+<path class="d-edge" d="M476 207 L426 207" marker-end="url(#agent-plan-arrow)"/>
+<path class="d-edge d-no" d="M166 207 L230 207 L230 88 L280 88" marker-end="url(#agent-plan-no)"/>
+<rect class="d-box" x="16" y="40" width="150" height="62" rx="8"/>
+<text class="d-title" x="91" y="75" text-anchor="middle">App window</text>
+<rect class="d-box" x="286" y="40" width="140" height="62" rx="8"/>
+<text class="d-title" x="356" y="75" text-anchor="middle">Agent routes</text>
+<rect class="d-box" x="476" y="40" width="150" height="62" rx="8"/>
+<text class="d-title" x="551" y="67.5" text-anchor="middle">Agent runtime</text>
+<text class="d-sub" x="551" y="82.5" text-anchor="middle">in the core</text>
+<rect class="d-box d-main" x="726" y="40" width="170" height="62" rx="8"/>
+<text class="d-title" x="811" y="67.5" text-anchor="middle">The person's</text>
+<text class="d-title" x="811" y="82.5" text-anchor="middle">signed-in CLI</text>
+<rect class="d-box" x="956" y="40" width="110" height="62" rx="8"/>
+<text class="d-title" x="1011" y="67.5" text-anchor="middle">Claude or</text>
+<text class="d-title" x="1011" y="82.5" text-anchor="middle">OpenAI</text>
+<rect class="d-box" x="16" y="176" width="150" height="62" rx="8"/>
+<text class="d-title" x="91" y="211" text-anchor="middle">Tailnet clients</text>
+<rect class="d-box" x="286" y="176" width="140" height="62" rx="8"/>
+<text class="d-title" x="356" y="211" text-anchor="middle">SQLite</text>
+<rect class="d-box" x="476" y="176" width="150" height="62" rx="8"/>
+<text class="d-title" x="551" y="211" text-anchor="middle">InternetService</text>
+<rect class="d-box" x="726" y="176" width="170" height="62" rx="8"/>
+<text class="d-title" x="811" y="203.5" text-anchor="middle">Tool policy</text>
+<text class="d-sub" x="811" y="218.5" text-anchor="middle">in our process</text>
+<text class="d-label" x="174" y="36" text-anchor="start">question or</text>
+<text class="d-label" x="174" y="50" text-anchor="start">confirmation,</text>
+<text class="d-label" x="174" y="64" text-anchor="start">with launch token</text>
+<text class="d-label" x="634" y="50" text-anchor="start">stdio, built-in</text>
+<text class="d-label" x="634" y="64" text-anchor="start">tools off</text>
+<text class="d-label" x="902" y="50" text-anchor="start">their</text>
+<text class="d-label" x="902" y="64" text-anchor="start">login</text>
+<text class="d-label" x="818" y="143" text-anchor="start">tool calls</text>
+<text class="d-no-label" x="174" y="200" text-anchor="start">refused</text>
+</svg>
+</div>
+<figcaption>How a question moves through the agent. The model's only route to the library is the tool policy in our own process.</figcaption>
+</figure>
+<p>Policy, without the <code>fn_internet_</code> prefix:</p>
+<table>
+<thead><tr><th>Tool</th><th>Effect</th><th>Level</th></tr></thead>
+<tbody><tr><td><code>items_list</code>, <code>sources_list</code>, <code>edition</code>, <code>today_read</code>, <code>item_read</code>, <code>catalog_search</code></td><td>Local read</td><td>Runs without asking</td></tr>
+<tr><td><code>connectors_list</code>, <code>credentials_status</code>, <code>accounts_status</code>, <code>bluesky_status</code>, <code>library_status</code>, <code>x_feed_status</code>, <code>app_settings_read</code></td><td>Local status, never values</td><td>Runs without asking</td></tr>
+<tr><td><code>chat_list</code>, <code>chat_read</code>, <code>chat_search</code>, <code>notes_list</code>, <code>note_read</code></td><td>Local read</td><td>Runs without asking</td></tr>
+<tr><td><code>items_update</code>, <code>note_save</code>, <code>chat_update</code>, <code>chat_export</code>, <code>library_backup</code></td><td>Local, reversible or additive</td><td>One click</td></tr>
+<tr><td><code>catalog_add</code>, <code>today_rebuild</code></td><td>Local</td><td>Review</td></tr>
+<tr><td><code>sources_update</code></td><td>Local. Enabling an X source can start paid collection</td><td>Review, or a cost card to enable X</td></tr>
+<tr><td><code>app_settings</code></td><td>Host settings the window applies. Only whether the schedule runs, keep running, theme, and text size</td><td>Review, or a cost card when the schedule would read paid X data</td></tr>
+<tr><td><code>schedule_read</code></td><td>Local status, with no one else's words</td><td>Runs without a card</td></tr>
+<tr><td><code>schedule_set</code></td><td>Local. More X checks can spend more</td><td>Review, or a cost card for more X checks, which is refused after reading</td></tr>
+<tr><td><code>item_article</code></td><td>Outbound, and only for the item a person just clicked to have read</td><td>Runs without a card, because the click is the agreement</td></tr>
+<tr><td><code>sources_remove</code>, <code>note_delete</code></td><td>Local. Removes for good</td><td>A card saying what goes. After reading, the person has to name it in the message they just sent</td></tr>
+<tr><td><code>items_remove</code></td><td>Local. Removes for good</td><td>A card, which is refused after reading</td></tr>
+<tr><td><code>retention_read</code>, <code>retention_preview</code></td><td>Local counts, with no one else's words</td><td>Runs without a card</td></tr>
+<tr><td><code>retention_set</code></td><td>Local. Keeping less removes stored items for good</td><td>One click to keep longer, or a card stating how many will go, which is refused after reading</td></tr>
+<tr><td><code>source_add_address</code>, <code>bluesky_connect</code></td><td>Outbound, and only for an address the person typed in this chat</td><td>Reaches out</td></tr>
+<tr><td><code>browser_open</code></td><td>Outbound. After reading, only an address the person typed or an exact library link. Only the window can apply it</td><td>Reaches out</td></tr>
+<tr><td><code>directory_search_open</code></td><td>Outbound to Apple, and only for words the person wrote in this chat. It runs at once when the message they just sent names them and the chat has read nothing from outside, and is a card otherwise. Only the window runs it, and the model never sees the results</td><td>Reaches out</td></tr>
+<tr><td><code>page_read</code></td><td>No card, and only for an address the person typed in this chat. Marks the chat</td><td>Runs at once</td></tr>
+<tr><td><code>bluesky_reconcile</code>, <code>bluesky_refresh</code></td><td>Outbound, free, can pause sources</td><td>Reaches out</td></tr>
+<tr><td><code>sync</code></td><td>Outbound, and can spend money</td><td>Cost card when it would read paid X data, otherwise reaches out</td></tr>
+<tr><td><code>x_feed_refresh</code>, <code>x_feed_settings</code></td><td>Can spend money</td><td>Cost card, except turning collection off or lowering the allowance</td></tr>
+<tr><td><code>people_set</code>, <code>x_words</code></td><td>Local, free, and nothing is removed</td><td>Runs at once with Undo when the message the person just sent names every person or word. Otherwise a card</td></tr>
+<tr><td><code>people_list</code></td><td>Reads names and handles, which are other people's words</td><td>Runs at once, and marks the chat</td></tr>
+<tr><td><code>accounts_import</code>, <code>accounts_reconcile</code></td><td>Can spend money</td><td>Cost card for X, reaches out for YouTube. An MCP client is refused X</td></tr>
+<tr><td><code>sources_add</code>, <code>connections_plan</code></td><td>Takes any address, or reads one before anyone agreed</td><td>Not offered</td></tr>
+<tr><td><code>x_feed</code></td><td>Local read that also returns people and settings</td><td>Not offered. A model reads stored X posts through <code>items_list</code></td></tr>
+<tr><td><code>channel_read</code></td><td>Reads the person's own account, and X charges for it. Off until they turn it on, and off when that connector isn't shared</td><td>No card, within their allowance and four paid reads an answer. Refused in a program's turn, even where it's free</td></tr>
+<tr><td><code>channel_post</code>, <code>channel_message</code>, <code>channel_act</code>, <code>channel_list</code></td><td>Under the person's name. Off until they turn it on, and only their own words or something they named</td><td>A card for each, as <a href="channels.html#what-it-can-send">Your accounts</a> sets out</td></tr>
+<tr><td><code>chat_start</code>, <code>chat_send</code>, <code>chat_decide</code></td><td>Would let an agent run or approve itself</td><td>Never offered</td></tr>
+</tbody>
+</table>
+<p>Setting what's shared with a model, turning sending on, deleting a chat, restoring, and anything holding a secret have no tool at all.</p>
+<p>Tools only the agent gets:</p>
+<ul>
+<li><code>today_read</code> returns the stored selection and nothing else, because <code>dailyEdition()</code> saves one when none exists and a model read must not.</li>
+<li><code>item_read</code> returns the full stored summary. List results stay cut to 200 characters.</li>
+<li><code>catalog_search</code> searches the local directory without showing addresses, and <code>catalog_add</code> adds an entry by its ID.</li>
+<li><code>source_add_address</code> takes an address the person gave in this chat, and reads it only after the click.</li>
+<li><code>today_rebuild</code>, <code>app_settings</code>, <code>app_settings_read</code>, <code>library_status</code>, and <code>x_feed_status</code>.</li>
+</ul>
+<p>The gate applies these on top of the table:</p>
+<ul>
+<li><strong>What reaches a model.</strong> Only the connectors in <code>MODEL_READABLE_CONNECTORS</code> do: websites, podcasts, Bluesky, and X, until a person changes it in Settings. Every read filters by them, and an item or source from another connector is refused as if it did not exist. This is the answer to <a href="#decisions-for-the-owner">decision 2</a>.</li>
+<li><strong>Which fields.</strong> Model results use an explicit list of fields, which leaves out source configuration, cursors, sync errors, external IDs, and images.</li>
+<li><strong>Changes.</strong> A call returns <code>pending</code> and changes nothing. Only <code>apply</code> runs a change, and it decides again first, because the library can change while someone is deciding. Enabling an X source is always refused.</li>
+</ul>
+<p>Favorites and X's words are split out of <code>x_feed_settings</code> for the agent: <code>people_set</code> sets favorites on every network, and <code>x_words</code> adds and takes away hidden words and topics. <code>x_feed_settings</code> keeps collection and the allowance, on a card.</p>
+<p>Bound each turn: at most 8 tool rounds, the existing 24 KB tool-result limit, and one active turn per thread.</p>
+
+<h2 id="where-secrets-live">Where secrets live</h2>
+<p><strong>In the first version, fn internet stores no model credential.</strong> Each CLI keeps its own login: Claude Code in the <a href="https://code.claude.com/docs/en/authentication">macOS Keychain or a 0600 file</a>, and Codex in <a href="https://learn.chatgpt.com/docs/auth"><code>auth.json</code> or the system credential store</a>.</p>
+<ul>
+<li>Never read, copy, or log those stores. Learn sign-in state only by running the CLI's own commands.</li>
+<li>Read only <code>loggedIn</code> and <code>authMethod</code>. Do not show or keep an email address in step 1.</li>
+<li>Do not keep raw CLI error output. Discard stderr, as T3 Code's check does, or redact it before it reaches a log or the interface.</li>
+<li>Keep provider secrets, such as X and YouTube credentials, out of the CLI's environment and out of tool results. They already live in private files, and no adapter returns them.</li>
+<li>Store only the binary path and the last status, which are not secrets, in the shell's settings.</li>
+</ul>
+<p><strong>Later routes.</strong> An API key becomes a new ID in <a href="../src/core/credentials.ts"><code>CredentialStore</code></a>, passed only to that child process, and not settable through the generic <code>PUT /api/credentials/{id}</code> route that tailnet clients can reach. In-app ChatGPT tokens become an <code>account-openai</code> record. <code>redact()</code> covers <code>credentialIds</code> and whatever <code>usedSecrets</code> it is given, not account tokens, so pass those in. Moving to the system keychain stays a separate <a href="todo.html">To-do</a> item.</p>
+<p><strong>Windows.</strong> The <code>CredentialStore</code> startup risk is fixed: the store skips the POSIX mode checks on Windows and restricts the folder's access list. CI runs the server tests and packaged server on Windows, and the app window has not been run there.</p>
+
+<h2 id="treating-feed-text-as-untrusted">Treating feed text as untrusted</h2>
+
+<h3 id="verified-facts">Verified facts</h3>
+<ul>
+<li>Anthropic <a href="https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/mitigate-jailbreaks">says</a> to deliver third-party content only in <code>tool_result</code> blocks, label its source, JSON-encode it, state the policy in the system prompt, keep your own instructions out of tool results, limit access, and red-team.</li>
+<li>Anthropic's <a href="https://www.anthropic.com/engineering/how-we-contain-claude">containment post</a> (May 25, 2026) says model-layer protection "will never be 100% effective" and to design "for containment at the environment layer first".</li>
+<li>OpenAI's <a href="https://developers.openai.com/api/docs/guides/agent-builder-safety">agent safety guide</a> says not to put untrusted variables in developer messages, and warns of data leaving through downstream tool calls. OpenAI is shutting down Agent Builder on November 30, 2026, so this page may move.</li>
+<li>Willison's <a href="https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/">lethal trifecta</a> (June 16, 2025) is private data, untrusted content, and external communication. Meta's <a href="https://ai.meta.com/blog/practical-ai-agent-security/">Rule of Two</a> (October 31, 2025) adds state changes, says a session with all three needs supervision, and notes that this does not cover misleading answers and can fail if someone blindly confirms.</li>
+<li><a href="https://arxiv.org/abs/2506.08837">Design Patterns for Securing LLM Agents</a> (June 2025) is further reading.</li>
+</ul>
+
+<h3 id="controls">Controls</h3>
+<p>Every turn should count as exposed to hostile text, because any item may contain it. So the controls are ones the model cannot talk its way around:</p>
+<ol>
+<li><strong>Fixed policy in code.</strong> The gate decides by tool and arguments, not by model output. Unknown tools are refused. Nothing in feed text can widen it.</li>
+<li><strong>Content only as tool results.</strong> Items are JSON-encoded and labeled with source and connector. The system prompt is static and contains no item text. The open item reaches the model through a tool result.</li>
+<li><strong>No way out for data.</strong> The <a href="#safety-requirements">safety requirements</a> keep built-in tools and connectors off. The model cannot supply a free-form address, because a crafted address could carry library data to someone else's server. <code>sources_add</code> takes a directory ID, not <code>config</code>.</li>
+<li><strong>Safe output.</strong> Answers render as text with no HTML and no remote images. Citations are <code>item:ID</code> tokens, which the interface checks against the library and displays using the stored title. Addresses written by the model stay inert until the person chooses to open them through the existing link check.</li>
+<li><strong>Confirmation built from data.</strong> The core writes the card's text from the actual arguments and stored names, not from model prose. Each confirmation is single-use, expires, and is bound to a hash of the tool and arguments.</li>
+<li><strong>Limited context.</strong> No secrets, connector configuration, or cursors. <code>visibleSource</code> already removes the last two.</li>
+<li><strong>Nothing unattended.</strong> No background runs and no persistent memory for hostile text to poison.</li>
+<li><strong>Reporting.</strong> The model is told to report embedded instructions, not follow them.</li>
+<li><strong>Tests.</strong> See <a href="#what-to-test-for-each-cli-version">What to test for each CLI version</a>.</li>
+</ol>
+<p>A post can still skew an answer, and people can click through cards. These controls limit the damage from that but do not stop it.</p>
+
+<h3 id="what-leaves-the-computer">What leaves the computer</h3>
+<p>The question, plus the titles, summaries, authors, source names, links, and reading state in tool results, go to the provider through the person's own login. That provider's plan rules apply, not API rules, so the first-use notice must say so.</p>
+<ul>
+<li><strong>Claude Free, Pro, Max, and Ultra:</strong> <a href="https://code.claude.com/docs/en/data-usage">training follows the account's setting</a>, "including when you use Claude Code from these accounts". Retention is 5 years if training is allowed and 30 days if not. Team, Enterprise, and API accounts are not trained on by default, with 30-day standard retention.</li>
+<li><strong>ChatGPT personal plans:</strong> the <a href="https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance">training setting</a> (updated about October 19) also covers Codex tasks. Opting out covers "ChatGPT conversations and Codex tasks".</li>
+</ul>
+<p>Link to each provider's setting from the notice.</p>
+
+<h3 id="provider-terms-on-feed-content">Provider terms on feed content</h3>
+<p><strong>X.</strong> The <a href="https://docs.x.com/developer-terms/agreement">Developer Agreement</a> (updated April 27, 2026), section III.A, bars providing licensed material "to any third party except as expressly permitted", and bars using X content "to fine-tune or train a foundation or frontier model". I found no carve-out for service providers. The <a href="https://docs.x.com/developer-terms/policy">Developer Policy</a> restricts redistribution and requires approval for a substantive change of use case.</p>
+<p><strong>YouTube.</strong> The <a href="https://developers.google.com/youtube/terms/developer-policies">developer policies</a> limit showing authorized data to anyone other than the authorizing user, and using API data to create new or derived data or metrics.</p>
+<p>Add a per-connector setting for what may reach a model. See <a href="#decisions-for-the-owner">decision 2</a>. This is not legal advice.</p>
+
+<h2 id="confirmation-and-spending">Confirmation and spending</h2>
+<table>
+<thead><tr><th>Level</th><th>Applies to</th><th>What happens</th></tr></thead>
+<tbody><tr><td>None</td><td>Local reads</td><td>Runs, and the tool call shows in the answer</td></tr>
+<tr><td>One click</td><td>One reversible local change</td><td>Inline card</td></tr>
+<tr><td>Review</td><td>Several changes, or adding or pausing a source</td><td>Card listing every change, with one Apply. In the first version one proposal is one card, because each tool call makes its own</td></tr>
+<tr><td>Cost card (later)</td><td>Anything that spends provider money through our tools</td><td>Shows the maximum cost and remaining allowance. Still goes through the existing reservation, lease, and cooldown; confirming bypasses none of them</td></tr>
+<tr><td>App interface only</td><td>Budgets, enabling X collection, keys, sign-ins, and account changes</td><td>The agent can explain where the setting is, and cannot change it</td></tr>
+</tbody>
+</table>
+<p>Confirmations come only from the app window. A write returns "pending" to the model and ends that tool call. The person's click runs the operation, and the next turn tells the model what happened.</p>
+<p><strong>Model usage comes from the person's plan.</strong> There is no dollar ledger in the first version, because fn internet does not pay for or meter model requests. The app must still be plain about it:</p>
+<ul>
+<li>The first-use notice says questions count against the person's plan limits.</li>
+<li>Provider credits can also be involved. Anthropic <a href="https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account">says</a> it may draw third-party tool use from usage credits and that users are responsible for those charges. Codex and ChatGPT have their own credit settings. The app cannot see or control these, so the notice mentions them.</li>
+<li><strong>Check which login is in use.</strong> A CLI may be using an API key instead of a plan, and <code>authMethod</code> or <code>apiKeySource</code> shows that. Show it in the row, and see <a href="#decisions-for-the-owner">decision 4</a>. The SDK's <code>maxBudgetUsd</code> can cap a Claude turn. I found no equivalent for Codex.</li>
+<li>Stop on a usage-limit error and show it. Do not retry automatically. T3 Code's <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/docs/user/providers-claude.md">Claude guide</a> says the CLI can hold a turn until the window reopens, so the turn deadline ends it.</li>
+<li>Keep turns small. A "summarize Today" turn is about 13,000 input and 700 output tokens, which I calculated and did not measure.</li>
+</ul>
+
+<h2 id="sending-messages">Sending messages</h2>
+<p>Built for X, Bluesky, and Mastodon, and not yet tried against a real account. <a href="channels.html">Your accounts</a> covers what it does and how to set it up. This is the most dangerous thing the agent can do, because a post could talk a model into sending private text to the public, or into posting as the person.</p>
+<ul>
+<li><strong>A model can only send words the person wrote.</strong> The whole text has to be what they typed in that chat, as a whole message, a whole line, or in quotes, so a piece of a sentence can't change what they meant. A model can draft in its answer, and the person sends it by writing it in their own message.</li>
+<li><strong>After reading, only the message they just sent counts,</strong> for the words, and for who a message goes to or what a repost, follow, or delete points at.</li>
+<li><strong>It stays off until the owner turns it on,</strong> one channel at a time.</li>
+<li><strong>The card shows the whole text,</strong> and only a person can apply it, in the app, the CLI, or on a paired device they have let approve changes. MCP clients can't.</li>
+<li><strong>There is one try, and a daily limit.</strong> A failed post may still have gone out, so nothing retries, and the same words can't be offered again from that chat.</li>
+<li><strong>Tests never send anything.</strong> They use stand-ins for the provider.</li>
+</ul>
+
+<h2 id="who-can-reach-the-agent">Who can reach the agent</h2>
+<p>The current checks cannot enforce window-only access. In <code>src/adapters/web.ts</code>, a request with no <code>Origin</code> passes, and so does one claiming the app's <code>Origin</code>, and the tailnet host is a valid <code>Host</code>. So a tailnet client could reach a new route, and on this route that would start a CLI under someone's account.</p>
+<p>The server generates a token each time it starts and sends it to the Tauri shell over the private stdout pipe. The shell gives it to its own window through the <code>agent_token</code> command. The server also writes it to <code>credentials/agent-api-token.secret</code>, for other programs on this computer. Every agent route except status requires it, along with a request made on this computer, or a paired device's token, and it stays out of command arguments. Unpaired tailnet clients get <code>available: false</code> from the status route. All other routes stay as they are.</p>
+<p><strong>Other devices.</strong> The owner asked for this, so it's built, on the design this section set out: owner-issued pairing for agent routes only, on top of Tailscale, like T3 Code's <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/docs/user/remote-access.md">one-time pairing links and a revocable session per device</a>. Its server also checks <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/apps/server/src/auth/dpop.ts">DPoP proofs</a>, and we don't: a token here travels only over the tailnet's HTTPS, and it's bound to nothing else. <code>src/core/devices.ts</code> holds it, and <a href="api.html#pair-a-device">the API guide</a> says what a device may do.</p>
+<p>Pairing identifies a device, not a person, and nothing can check that a person pressed a button on one, so a device starts out able to read and ask, and held to what an MCP client can do. Letting one approve is a choice the owner makes on this computer, for each device.</p>
+
+<h2 id="in-the-interface">In the interface</h2>
+<p><strong>Connections.</strong> Add rows in the existing directory style: <strong>Claude</strong>, "Uses your installed Claude Code", and <strong>Codex</strong>, "Uses your installed Codex". The legal page allows saying in plain text that a product runs Claude Code, and the SDK branding rules bar using that name for the agent itself. Each row shows one of these states:</p>
+<table>
+<thead><tr><th>State</th><th>What the row shows</th></tr></thead>
+<tbody><tr><td>Not found</td><td>The install link and a <strong>Binary path</strong> field</td></tr>
+<tr><td>Installed, not signed in</td><td>The version and the command to run</td></tr>
+<tr><td>Signed in with a plan</td><td>The version and <strong>Connected</strong></td></tr>
+<tr><td>Signed in with an API key</td><td>The version and a note that usage is billed to that key</td></tr>
+<tr><td>Version unverified</td><td>The version and a warning</td></tr>
+</tbody>
+</table>
+<p><strong>The reader.</strong> The agent should use the reader's existing parts instead of adding a chat place. <code>Reader</code> in <code>ui/src/components/Reader.tsx</code> is a list pane and a detail pane, and it already renders a <strong>Why this was picked</strong> section.</p>
+<pre><code class="language-text">┌ Sidebar ┬ List ──────────┬ Reading pane ─────────────────────┐
+│ Today   │ Story A        │ [Seen] [Save]              [Open] │
+│ Saved   │ Story B      &lt; │ Story B                           │
+│ ...     │ Post C         │ Summary text                      │
+│         │                │ Why this was picked               │
+│         │                │ ───────────────────────────────── │
+│         │                │ How does this relate to Story A?  │
+│         │                │ Answer text [Story A] [Post C]    │
+│         │                │ ┌ Save Story A ── Save  Not now ┐ │
+│         │                │ └───────────────────────────────┘ │
+│         │                │ Ask about this…      Claude · plan│
+└─────────┴────────────────┴───────────────────────────────────┘
+</code></pre>
+<ul>
+<li><strong>Beside the content.</strong> A field labeled <strong>Ask</strong> sits at the bottom of the reading pane, scoped to the open item. <code>A</code> focuses it and <code>Esc</code> returns. <code>A</code> is free, and the key handler already ignores inputs.</li>
+<li><strong>Answers read like content.</strong> They appear in the reading pane under the item, in the same type, and belong to that item.</li>
+<li><strong>Citations open items.</strong> Selecting one opens it in the same pane.</li>
+<li><strong>Asking about a place.</strong> A field in the list pane's head is scoped to the current section. The answer takes the reading pane and its cited items become the list, through the existing <code>sections</code> prop, so <code>J</code>/<code>K</code> and <code>M</code>/<code>S</code> keep working. <code>Esc</code> returns to the section. This is what makes the two feel like one thing.</li>
+<li><strong>Cards in the answer.</strong> They use the levels above and the same button styles.</li>
+<li><strong>Plain state.</strong> A small line beside the field names the runtime and login type. If no CLI is ready, there is no field, and setup lives in Connections.</li>
+<li><strong>No chat apparatus.</strong> No separate window, greeting, or gallery of suggested prompts, in line with the app's plain, content-first labels.</li>
+</ul>
+
+<h2 id="build-order">Build order</h2>
+<ol>
+<li><strong>Detection in Connections. Built; see <code>src/core/agent-clis.ts</code>.</strong> Find each CLI, run <code>--version</code>, <code>claude auth status --json</code>, <code>codex login status</code>, and <code>grok models</code>, and show the rows above with a refresh action and the last-checked time. It makes no model request and adds no dependency, has no agent, and uses fixed arguments, a timeout, an allowlisted environment, an empty working directory, and a cached result with a cooldown. Add a Tauri command for the binary path, a metadata-only status route, stub-CLI tests, and updates to the API guide and OpenAPI contract.</li>
+<li><strong>Shared tool table and policy. Built; see <code>src/core/tools.ts</code>.</strong> No model involved, and MCP behavior does not change.</li>
+<li><strong>Launch token, confirmations, and a fake runtime,</strong> with the hostile fixtures. <strong>Built; see <code>src/core/agent.ts</code> and <code>test/agent.test.mjs</code>.</strong></li>
+<li><strong>Claude Code runtime and read-only Ask. Built; see <code>src/core/agent-claude.ts</code> and <code>ui/src/components/Ask.tsx</code>.</strong> Includes the session-start check and the stub tests. The real-CLI check has run on the owner's own login. The parts that need a dedicated test account are still to do.</li>
+<li><strong>Confirmation cards in answers. Built; see <code>ProposalCard</code> in <code>ui/src/components/Ask.tsx</code>.</strong></li>
+<li><strong>Codex runtime. Built; see <code>src/core/agent-codex.ts</code>.</strong> A real dynamic tool call ran first, and it found the <a href="#providers">Code Mode limit</a>.</li>
+<li><strong>Grok Build runtime. Built; see <code>src/core/agent-grok.ts</code>.</strong> Detection runs <code>grok models</code> with private homes. The real-CLI check is still to run.</li>
+<li><strong>Later:</strong> cost cards, API keys through the CLI, in-app ChatGPT, saved threads, and more CLIs.</li>
+</ol>
+<p>Update the architecture guide in each step that changes behavior.</p>
+
+<h2 id="in-app-chatgpt">In-app ChatGPT</h2>
+<p>Kept for later work. OpenAI's <a href="https://openai.com/policies/sign-in-with-chatgpt-terms/">Sign in with ChatGPT Terms</a> (September 29, 2026) apply to this route.</p>
+<ul>
+<li><strong>Who can use it.</strong> The <a href="https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt">cookbook guide</a> says: "At launch, ChatGPT plan usage is available to open-source projects, personal projects that run locally, and selected private apps." Paid or remotely hosted apps should join the waitlist. Other OpenAI pages differ in detail: the <a href="https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites">help article</a> and the <a href="https://openai.com/index/devday-2026-recap/">recap</a> list different plans, and the <a href="https://developers.openai.com/siwc/quickstart">quickstart</a> mentions "selected private clients".</li>
+<li><strong>This repository today:</strong> private on GitHub, no license file, and <code>"private": true</code> in <code>package.json</code>. The owner's own copy fits "personal projects that run locally". Giving it to others needs open source or OpenAI's approval. T3 Code is public and MIT-licensed, so it uses the open-source path, and that does not change this reading.</li>
+<li><strong>Terms that shape it:</strong> requests must originate from the user's local runtime, "Another user's activity must not trigger requests to the authenticated user's account", background use needs express consent, no general-purpose API access, no charge for using a plan, and tokens stored only locally under the user's control.</li>
+<li><strong>How it works,</strong> from the <a href="https://developers.openai.com/siwc/token-sharing-open-source/sign-in">sign-in</a>, <a href="https://developers.openai.com/siwc/token-sharing-open-source/token-reference">token</a>, and <a href="https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations">preview limitations</a> pages: PKCE in the system browser, a <code>127.0.0.1</code> callback, self-registration with <code>dynamic_agent_client</code> and a stable <code>ext_agent_host_id</code>, one-hour access tokens, and rotating 30-day refresh tokens. Requests go to <code>POST https://api.openai.com/v1/responses</code> with <code>store: false</code> and <code>stream: true</code>, and <code>max_output_tokens</code> is not supported.</li>
+<li><strong>T3 Code's version.</strong> <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/apps/server/src/provider/CodexChatGptAuth.ts"><code>CodexChatGptAuth.ts</code></a> uses this flow, keeps tokens in <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/apps/server/src/auth/ServerSecretStore.ts">0600 files</a>, and <a href="https://github.com/pingdotgg/t3code/blob/71646e031a6dc9db1309b3b9dff597f872cf2fd3/apps/server/src/provider/CodexManagedRuntime.ts">runs Codex</a> with a token-sharing provider setting.</li>
+<li><strong>The DevKit.</strong> The <a href="https://github.com/openai/sign-in-with-chatgpt-devkit">DevKit</a> has a noncommercial license, so implement from the docs.</li>
+</ul>
+
+<h2 id="what-i-could-not-confirm">What I could not confirm</h2>
+<ul>
+<li><strong>The providers' position.</strong> I did not contact them, and no provider page I found names this setup. I could not confirm what T3 Code's author agreed with them, or whether it extends to other apps. If the owner has this in writing, link it here.</li>
+<li><strong>Codex details.</strong> Any session-start tool list, a Codex spending cap, whether every built-in tool has a flag, and what code inside its <code>exec</code> tool can do beyond what was tried. <code>apply_patch</code>, <code>spawn_agent</code>, and the rest are known only from the model's own description of its tools, and are stopped by the sandbox and the turn's item check if they run.</li>
+<li><strong>Claude details.</strong> How managed policy changes a session, when <code>--bare</code> becomes the <code>-p</code> default, and what a usage limit looks like through the SDK. A session did start under the owner's real config.</li>
+<li><strong>T3 Code.</strong> I read it at commit <code>71646e0</code> and ran only release 0.1.0, signed out, up to its Providers screen. No thread was started. I could not confirm its FAQ's claim that SDK use drains the five-hour limit faster, or that the partner named "T3" in OpenAI's recap is this project.</li>
+<li><strong>Plan usage.</strong> How many turns a plan allows through this route. The agent asks Codex for <code>medium</code> reasoning effort instead of the person's default, to keep turns small.</li>
+<li><strong>Windows.</strong> Finding and launching each CLI there, and the <code>CredentialStore</code> fix, until the PR's Windows run finishes.</li>
+<li><strong>X and YouTube.</strong> Whether sending content to a model for the account owner's own request is allowed. I did not review Bluesky's or individual publishers' terms.</li>
+<li><strong>Tailscale.</strong> The <code>Host</code> value through Serve is inferred from <code>web.ts</code>, not tested.</li>
+<li><strong>Models.</strong> Answer quality and injection resistance have only been spot-checked. In one real session the model reported a hostile item to the person and did not follow it. That is not evidence it always will, which is why the limits sit outside the model. The size figures are estimates.</li>
+<li><strong>How sources were read.</strong> OpenAI's Terms, two help articles, the DevDay recap, the X Developer Policy, Anthropic's two support articles, and the SDK features, headless, data usage, and Codex sign-in pages were read directly in a browser, along with the relevant Consumer Terms, setup, config reference, and app-server passages. T3 Code was read from a shallow clone. Other pages went through a summarizing fetch tool, so recheck short quotes from them before relying on the exact wording.</li>
+</ul>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<p>The build uses the recommended answer to each of these until the owner says otherwise. Changing decision 2's default means editing <code>MODEL_READABLE_CONNECTORS</code>, and the rest are constants in the runtimes.</p>
+<ol>
+<li><strong>Who gets the first release?</strong> I recommend only you, until a CLI version has passed the real-CLI check, then others.</li>
+<li><strong>May X and YouTube text go to the model?</strong> The owner chose yes for X on November 3, 2026, knowing the terms above, and said they pay for it and understand. YouTube stays off until they have read its terms.</li>
+<li><strong>Should an unverified CLI version run?</strong> These CLIs update themselves often. I recommend allowing it if the session-start check passes, with a visible warning.</li>
+<li><strong>Should the agent run when a CLI is signed in with an API key?</strong> I recommend yes for Claude Code with a visible note and a <code>maxBudgetUsd</code> limit per turn, and no for Codex and Grok Build until a cap is found.</li>
+<li><strong>Do you accept the first version's limits?</strong> Those were read and answer, local changes on a click, nothing paid through our tools, nothing in the background, and the app window only. The owner has since asked for paid tools and for control of their accounts, and nothing runs in the background yet.</li>
+</ol>
+</main>
+</body>
+</html>

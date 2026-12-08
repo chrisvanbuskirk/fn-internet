@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Development and pull requests · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Development and pull requests</h1>
+<p>Use short-lived work branches and PRs into <code>develop</code>. Promote an agreed integration through a separate <code>develop</code> → <code>main</code> PR. This keeps day-to-day development reviewable while <code>main</code> represents the version intended for a running host.</p>
+<figure>
+<div class="diagram" style="--min:760px">
+<svg viewBox="0 0 1080 132" role="img" aria-label="A work branch starts from develop and returns through a reviewed PR with checks. An agreed promotion PR takes develop to main, and an explicit deployment with runtime verification takes main to the serving host.">
+<defs>
+<marker id="dev-workflow-arrow" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path class="d-head" d="M0 0.5 L8 4 L0 7.5 Z"/></marker>
+<marker id="dev-workflow-no" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse"><path class="d-head-no" d="M1 1 L9 9 M9 1 L1 9"/></marker>
+</defs>
+<path class="d-edge" d="M370 66 L206 66" marker-end="url(#dev-workflow-arrow)"/>
+<path class="d-edge" d="M206 96 L370 96" marker-end="url(#dev-workflow-arrow)"/>
+<path class="d-edge" d="M500 81 L636 81" marker-end="url(#dev-workflow-arrow)"/>
+<path class="d-edge" d="M766 81 L934 81" marker-end="url(#dev-workflow-arrow)"/>
+<rect class="d-box" x="16" y="44" width="190" height="74" rx="8"/>
+<text class="d-title" x="111" y="77.5" text-anchor="middle">Feature, fix, or</text>
+<text class="d-title" x="111" y="92.5" text-anchor="middle">documentation branch</text>
+<rect class="d-box d-main" x="370" y="44" width="130" height="74" rx="8"/>
+<text class="d-title" x="435" y="85" text-anchor="middle">develop</text>
+<rect class="d-box" x="636" y="44" width="130" height="74" rx="8"/>
+<text class="d-title" x="701" y="85" text-anchor="middle">main</text>
+<rect class="d-box" x="934" y="44" width="130" height="74" rx="8"/>
+<text class="d-title" x="999" y="85" text-anchor="middle">Serving host</text>
+<text class="d-label" x="288" y="59" text-anchor="middle">start from the latest</text>
+<text class="d-label" x="288" y="115" text-anchor="middle">reviewed PR and checks</text>
+<text class="d-label" x="568" y="60" text-anchor="middle">agreed</text>
+<text class="d-label" x="568" y="74" text-anchor="middle">promotion PR</text>
+<text class="d-label" x="850" y="60" text-anchor="middle">explicit deployment and</text>
+<text class="d-label" x="850" y="74" text-anchor="middle">runtime verification</text>
+</svg>
+</div>
+<figcaption>Where work goes. Nothing moves to the next box by itself.</figcaption>
+</figure>
+
+<h2 id="branch-roles">Branch roles</h2>
+<table>
+<thead><tr><th>Branch</th><th>Purpose</th><th>How changes enter it</th></tr></thead>
+<tbody><tr><td><code>develop</code></td><td>Integration of reviewed features, fixes, and documentation</td><td>PR from a short-lived work branch</td></tr>
+<tr><td><code>main</code></td><td>Stable version intended for the installed service</td><td>Separate promotion PR from <code>develop</code></td></tr>
+<tr><td><code>codex/*</code>, <code>feature/*</code>, <code>fix/*</code>, <code>docs/*</code></td><td>One coherent change</td><td>Start from current <code>origin/develop</code>; push for a PR</td></tr>
+</tbody>
+</table>
+<p>The repository's GitHub default branch remains <code>main</code>. Specify the PR base explicitly rather than relying on GitHub or a CLI default. These instructions define the project workflow; they do not themselves configure GitHub branch protection or required reviews.</p>
+
+<h2 id="start-a-change">Start a change</h2>
+<p>Use a development checkout or worktree with an isolated library. If you run a serving checkout (for example at <code>~/GitHub/fn-internet</code>), keep it on <code>main</code> so development branches don't affect the running service. The repository is <code>chrisvanbuskirk/fn-internet</code>. <code>npm run desktop:dev</code> keeps its own library in <code>.data/dev</code>.</p>
+<p>From a development checkout:</p>
+<pre><code class="language-sh">git status --short
+git fetch origin --prune
+git switch --create codex/describe-the-change origin/develop
+npm ci
+</code></pre>
+<p>Inspect and preserve existing work before switching branches. Pick another descriptive branch name if the example already exists. A default CLI data directory can be the real personal library, and so can a release build of the app: select a temporary <code>--data-dir</code> and spare port when exercising development code.</p>
+<p>Keep each change focused. Update the guides and OpenAPI contract when behavior changes, and read <a href="../AGENTS.md">AGENTS.md</a> before agent-assisted implementation. <a href="architecture.html">Architecture</a> explains the shared-core boundaries; <a href="agent-workflows.html">agent workflows</a> explains safe library operations.</p>
+
+<h2 id="review-through-develop">Review through develop</h2>
+<p>Run the relevant validation, inspect the intended diff, commit, and push the work branch. Implementation changes require <code>npm run check</code>, plus the <a href="desktop.html#developing">shell tests</a> when <code>src-tauri/</code> changes; documentation-only changes need link and command verification against the code. Avoid live provider reads as a routine test, especially paid X requests.</p>
+<pre><code class="language-sh">npm run check
+git diff --check
+git diff
+git add PATHS_FOR_THIS_CHANGE
+git commit -m "Describe the resulting change"
+git push --set-upstream origin codex/describe-the-change
+gh pr create --draft --base develop --head codex/describe-the-change
+</code></pre>
+<p>Use a PR title and description that explain the final change to someone who did not read the chat. Include relevant checks, runtime observations, and migration or provider-cost implications. The <a href="../.github/pull_request_template.md">PR template</a> provides a short review checklist. Open a draft while a change is still being prepared, then mark it ready when it can be reviewed.</p>
+<p>CI runs the Node 24 and 26 checks (<code>npm run check</code> and <code>npm run ui:build</code>) on GitHub's <code>ubuntu-latest</code> runners on PRs targeting <code>develop</code> or <code>main</code>, unless a PR only changes Markdown files or the guides in <code>docs/</code>. When <code>src-tauri/</code> changes on a PR into <code>develop</code>, the Rust shell workflow runs <code>cargo test</code> on <code>macos-latest</code>; when <code>clients/iphone/</code> changes on a PR into <code>develop</code> or <code>main</code>, the iPhone workflow runs <code>xcodebuild test</code> on <code>macos-latest</code> too. On a PR into <code>main</code> (unless only Markdown or <code>docs/</code> changed), the Desktop workflow runs the shell tests, the interface build, the sidecar smoke test, and the key store on <code>macos-latest</code> (without repeating <code>npm test</code>, which CI already ran on Node 24 and 26). The shell tests on Linux and Windows, and the key store on Windows, Linux, and an Intel Mac, run on version tags or by hand with <code>gh workflow run desktop.yml --ref BRANCH -f hosted=true</code>. A break on Windows or Linux can go unnoticed until someone asks for those checks. Inspect the results for the current PR commit. Failed, skipped, and pending checks are different states. Merge into <code>develop</code> when review is complete and the current task authorizes that merge; creating a PR alone does not authorize a later promotion or deployment.</p>
+<p>This same path applies to routine documentation updates and bug fixes. If an urgent production fix needs a different path, agree its scope explicitly and bring the fix back into <code>develop</code> so the branches do not silently diverge.</p>
+
+<h2 id="promote-an-integrated-version">Promote an integrated version</h2>
+<p>When the user asks to promote a reviewed set of changes, open the promotion from <code>develop</code> into <code>main</code>:</p>
+<pre><code class="language-sh">git fetch origin --prune
+git log --oneline origin/main..origin/develop
+git diff --stat origin/main...origin/develop
+gh pr create --draft --base main --head develop
+</code></pre>
+<p>Review the complete promotion diff and CI results. Use a normal merge commit for this long-lived-branch promotion so the commits already integrated on <code>develop</code> remain ancestors of <code>main</code>; avoid squash or rebase promotion that leaves repeated changes in later PRs. Reconcile any independent <code>main</code> changes back into <code>develop</code> through review before subsequent feature work.</p>
+<p>After an authorized promotion, deployment is a separate action. Verify that the installed checkout is clean and on <code>main</code>, update it to the intended promoted commit, and follow the <a href="operations.html">operations runbook</a> for backups, builds, restarts, and private runtime checks. Record the exact source revision and the observed running result. GitHub Actions validates source; it does not collect personal feeds or deploy a host automatically.</p>
+
+<h2 id="editing-these-guides">Editing these guides</h2>
+<p>The guides are HTML pages in <code>docs/</code>, written by hand. There's no build step, so what's in the file is what you read. Open <code>docs/index.html</code> in a browser, because GitHub shows the source instead of the page. <code>AGENTS.md</code>, a short <code>README.md</code>, and the PR template stay Markdown, because tools look for those names.</p>
+<p><strong>Update a guide in the same PR as the change that makes it wrong.</strong> A change isn't finished until its guide matches. A PR that changes only guides starts no Actions job, so it costs nothing.</p>
+<div class="scroll"><table>
+<thead><tr><th>When you change</th><th>Update</th></tr></thead>
+<tbody>
+<tr><td>A route, who can reach it, or what it can spend, remove, or send</td><td><a href="api.html">API</a> and <code>server-assets/openapi.json</code></td></tr>
+<tr><td>What runs, the network, or what a part can reach</td><td><a href="system-map.html">System map</a> and <a href="architecture.html">Architecture</a></td></tr>
+<tr><td>A connector, or what it fetches</td><td><a href="connectors.html">Connectors</a></td></tr>
+<tr><td>Something a model can do or read</td><td><a href="prompt-injection.html">Prompt injection</a> and <a href="agent-workflows.html">Agent workflows</a></td></tr>
+<tr><td>A tool offered over MCP, or what it refuses there</td><td><a href="mcp.html">MCP server</a></td></tr>
+<tr><td>Installing, running, recovering, or a command</td><td><a href="operations.html">Operations</a> or <a href="desktop.html">Desktop app</a></td></tr>
+<tr><td>What's built or next</td><td><a href="todo.html">To-do</a>, <a href="roadmap.html">Roadmap</a>, and <a href="overview.html">Overview</a></td></tr>
+</tbody>
+</table></div>
+<p><code>test/docs.test.mjs</code> runs with <code>npm test</code>. It fails if a route is missing from the API guide or the contract, a tool offered over MCP is missing from the MCP guide, a link or anchor doesn't resolve, a page isn't in the list of guides, a page loads anything from the network, or a Markdown file appears in <code>docs/</code>. It can't tell whether what a guide says is still true, so that part is on whoever makes the change.</p>
+<h3 id="adding-a-page">Adding a page</h3>
+<p>Copy a short guide such as <code>roadmap.html</code>, keeping its head, and write inside <code>&lt;main&gt;</code>. Add a row to <code>GUIDES</code> in <code>assets/docs.js</code>, which puts it in the list on every page, and link it from <code>index.html</code>. Give each <code>h2</code> and <code>h3</code> an <code>id</code>, which also puts it in the page's outline. Add <code>class="wide"</code> to <code>&lt;body&gt;</code> if the page has a table of four or more columns or a figure.</p>
+<h3 id="what-a-page-can-use">What a page can use</h3>
+<p>Ordinary elements need no classes. Colors come only from the tokens at the top of <code>assets/docs.css</code>, which are the app's own, so both themes keep working. A page loads nothing from the network. Use placeholders such as <code>host.tailnet.ts.net</code> for real addresses and accounts.</p>
+<div class="scroll"><table>
+<thead><tr><th>To show</th><th>Use</th><th>How</th></tr></thead>
+<tbody>
+<tr><td>Who talks to whom, in order</td><td><code>figure.flow</code></td><td>Name the lanes in <code>.flow-head</code>, and set <code>--n</code> to how many. Each message is one list item, drawn from lane <code>--a</code> to lane <code>--b</code>. Add <code>reply</code> for a dashed reply, <code>person</code> for what a person does, and <code>note</code> for a remark. Wrap steps in <code>li.group</code> for a loop or a condition</td></tr>
+<tr><td>Who can reach what</td><td><code>table.matrix</code></td><td>One cell per pair. <code>key</code> carries a secret, <code>no</code> is refused, and a blank cell means no path</td></tr>
+<tr><td>How parts connect</td><td><code>.diagram</code> with an inline <code>svg</code></td><td>Use <code>d-box</code>, <code>d-zone</code>, <code>d-title</code>, <code>d-sub</code>, <code>d-label</code>, and <code>d-edge</code>, and give the <code>svg</code> an <code>aria-label</code> saying what it shows. Prefer a flow or a matrix, which take one line to change</td></tr>
+<tr><td>Wording to adopt, or a quote</td><td><code>blockquote</code></td><td>Add <code>class="finding"</code> for the one result a plan turns on, which gets an amber bar</td></tr>
+<tr><td>Screenshots</td><td><code>figure.shots</code></td><td>Each picture in its own link to the full size, with <code>alt</code> saying what it shows, then a <code>figcaption</code>. They share the row, and stack on a narrow window. Keep them synthetic</td></tr>
+<tr><td>A route</td><td>A row in <code>table.routes</code></td><td><code>span.verb</code> and the path, then what it does, a <code>chip</code> for who, and a <code>chip</code> for <code>spends</code>, <code>removes</code>, or <code>leaves</code></td></tr>
+</tbody>
+</table></div>
+<p>A message in a flow looks like this:</p>
+<pre><code class="language-html">&lt;li style="--a:2;--b:3"&gt;Store the question, take the chat's lease&lt;/li&gt;
+&lt;li class="reply" style="--a:3;--b:2"&gt;The code, shown once&lt;/li&gt;
+</code></pre>
+<p>Look at any page you change in light and dark, and at a narrow window. Serve the folder, or open the file directly.</p>
+</main>
+</body>
+</html>

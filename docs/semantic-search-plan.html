@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Search by meaning · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Search by meaning</h1>
+<p><strong>Status: a plan. Nothing in it is built.</strong> Written on November 19, 2026, from the code on <code>develop</code> at <code>2afa2a6</code>, to answer the owner's question: would a vector database make the app more interesting? No model, provider, or feed was asked anything to write it. Sizes are worked out from typical models and the to-do's figure of about 18,000 items, and speed is still to be measured.</p>
+<p><strong>Recommendation: no separate vector database.</strong> Keep vectors in the library's own SQLite file, made on this computer by a small model the person installs, and use them first so <code>library_research</code> finds passages by what they mean as well as by their words. After that, group the same story from several sources in Today, show related items, and suggest topics for the starter library. Never use them to rank Today by taste.</p>
+
+<h2 id="what-a-vector-is">What a vector is</h2>
+<p>An embedding model turns a piece of text into a list of a few hundred numbers, so texts that mean similar things get similar lists. Comparing lists finds "why we can't sleep" in a passage about caffeine and late screens, which shares none of its words. The model doesn't understand or summarize anything. It only measures closeness, and it can be wrong. A vector database is a store built to compare many such lists quickly.</p>
+
+<h2 id="what-exists-today">What exists today</h2>
+<div class="scroll"><table>
+<thead><tr><th>Area</th><th>What's built</th><th>Where</th></tr></thead>
+<tbody><tr><td>Word search</td><td>SQLite full-text indexes for items (the title, and a post's words or the feed's summary), podcast transcripts, notes, and chats. Triggers keep them in the same transaction as each change</td><td><code>src/core/schema.ts</code>, <code>src/core/store.ts</code></td></tr>
+<tr><td><code>library_research</code></td><td>One search across items, transcripts, notes, and chats. Each kind is ranked by its own index, the lists are merged by rank, saved items count for more, and one source can't fill the page. It returns passages of up to 600 characters, each saying what it came from. For the agent, and over MCP through the same gate</td><td><code>src/core/research.ts</code>, <a href="mcp.html#tool-library_research">MCP guide</a></td></tr>
+<tr><td>The person's search</td><td>The window matches the whole phrase in an item's words with <code>LIKE</code>, not the full-text index, which <a href="todo.html#server">the to-do</a> already lists, and finds an episode whose transcript has the phrase, but not where in it. Notes and chats are searched on their own pages</td><td><code>src/core/store.ts</code></td></tr>
+<tr><td>Today</td><td>A source's weight times ten plus up to ten for freshness, at most two from a source, from the 5,000 newest unread items. A link already read or already picked is skipped by its address, so a copy of one article syndicated elsewhere already folds</td><td><code>edition</code> in <code>src/core/service.ts</code></td></tr>
+<tr><td>Programs on this computer</td><td>FFmpeg and whisper-cli, with paths kept in the shell's settings and shown in Settings → Tools. Each runs in its own process, with an empty environment, a deadline, and <code>nice</code> 10</td><td><code>src/core/podcast-transcripts.ts</code>, <code>src-tauri/src/settings.rs</code></td></tr>
+<tr><td>The database</td><td><code>node:sqlite</code> in Node 24. One library file, private backups, and numbered upgrade steps</td><td><code>src/core/store.ts</code>, <code>src/core/schema.ts</code></td></tr>
+</tbody>
+</table></div>
+<blockquote class="finding"><p>Everything finds words. Nothing finds meaning, so a question has to use the words the source used, and two articles about one story look unrelated.</p></blockquote>
+
+<h2 id="why-not-a-vector-database">Why not a separate vector database</h2>
+<ul>
+<li><strong>It would be a second store.</strong> Qdrant, Chroma, or Postgres with pgvector would hold a copy of the library outside its file, its backups, and its transactions. Every rule about what goes would have to reach it too: a removed item, a removed source, or a section no longer shared with the agent must stop being found at once.</li>
+<li><strong>It would be a second service</strong> to install, start, update, and keep on loopback, for a desktop app that ships as one program. AGENTS.md asks for a concrete need before another package or service.</li>
+<li><strong>The scale doesn't need one.</strong> 18,000 items at 384 numbers each is about 28 MB, or 7 MB at one byte a number. Comparing a question with all of them is about seven million multiplications, a few milliseconds in plain JavaScript. A thousand hours of transcripts, cut into one-minute windows, is 60,000 more, about 23 MB at one byte a number.</li>
+<li><strong>SQLite can grow into it.</strong> If the library reaches hundreds of thousands of vectors, the <code>sqlite-vec</code> extension adds an index inside the same file. <code>node:sqlite</code> can load extensions, and the packaged server would sign it as it signs <a href="desktop.html#signed-builds-for-your-own-macs">the keychain addon</a>.</li>
+</ul>
+
+<h2 id="where-vectors-come-from">Where the vectors come from</h2>
+<p>This is the real decision. Every item, transcript, and question has to go through a model.</p>
+<div class="scroll"><table>
+<thead><tr><th>Option</th><th>Cost</th><th>Privacy</th><th>Fit</th></tr></thead>
+<tbody><tr><td><strong>A program the person installs</strong>, as with whisper-cli: llama.cpp's embedding program and a small model file</td><td>CPU, to be measured. A model of tens of MB to about 150 MB. No money</td><td>Nothing leaves this computer</td><td>Recommended. Its path goes in the shell's settings and Settings → Tools, and it runs in its own process with an empty environment, fixed arguments, a deadline, and <code>nice</code> 10, like whisper-cli</td></tr>
+<tr><td>ONNX Runtime as an addon in the server</td><td>The same CPU, a little faster, with no process to start</td><td>Nothing leaves this computer</td><td>Another native addon to sign inside the server, and hostile text processed in the server's own memory. Worth it only if the program is too slow</td></tr>
+<tr><td>A provider's API, with the person's key</td><td>A small charge per text</td><td>Every item, transcript, note, and chat goes to that company, and every question's words</td><td>Not recommended. The keyed providers rule needs the person's latest message to name the company, which a background index can't have</td></tr>
+</tbody>
+</table></div>
+<p>A small English model with 384 numbers a text suits a mostly English library. A multilingual one is larger and slower, and only worth it if the library holds other languages. Every vector records the model that made it, so a new model makes them again in the background, and search uses words alone until it's done.</p>
+
+<h2 id="ranked-ideas">Ranked ideas</h2>
+<div class="scroll"><table>
+<thead><tr><th>#</th><th>Idea</th><th>What it gives</th><th>Injection and privacy</th><th>The agent</th></tr></thead>
+<tbody><tr><td>1</td><td><a href="#research-by-meaning">Research by meaning</a></td><td>The agent finds passages, and moments in episodes, that don't use the question's words</td><td>Results are already strangers' words. A feed can write text that sits close to common questions</td><td><code>library_research</code>, with no new tool</td></tr>
+<tr><td>2</td><td><a href="#search-for-you">Search for you</a></td><td>One search field across items and transcripts, by words and meaning, replacing <code>LIKE</code></td><td>The words stay on this computer</td><td>Unchanged</td></tr>
+<tr><td>3</td><td><a href="#same-story">The same story, once in Today</a></td><td>Five sources on one piece of news take one place, with "Also from" naming the others</td><td>The one place meaning touches Today. It can only fold an item under another, with a reason, never raise or remove one</td><td><code>edition</code> and <code>today</code> show the fold</td></tr>
+<tr><td>4</td><td><a href="#related">Related items</a></td><td>From any item, a few close items, episode moments, and notes, across sections</td><td>Reading them counts as reading strangers' words</td><td>A new read tool, <code>library_related</code></td></tr>
+<tr><td>5</td><td><a href="#topics">Topic picks</a></td><td>The starter library suggests topics from what you read most</td><td>Suggestions only, added by a click</td><td>Feeds <code>suggest_sources</code>, which is built</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="the-ideas">The ideas</h2>
+
+<h3 id="research-by-meaning">1. Research by meaning</h3>
+<ul>
+<li><strong>What gets a vector.</strong> An item's title and the words it keeps, a post's text or the feed's summary, up to the model's limit. Transcripts in windows of about a minute, built from their passages, each with its start and end. Notes and chats come later, once items and transcripts work.</li>
+<li><strong>Two lists, one merge.</strong> The question gets its own vector from the same program. The closest windows and items come back as a second ranked list beside the word search, merged by rank as the four kinds are now. A passage found by meaning alone says so, and comes from its whole window rather than from words around a match.</li>
+<li><strong>The rules it keeps.</strong> The same filter as today: sections the agent may read, a source, saved, and a date. The same limits on passages and bytes. Nothing new reaches the network.</li>
+<li><strong>Without the program</strong>, nothing changes: no vectors, and research by words as now.</li>
+</ul>
+
+<h3 id="search-for-you">2. Search for you</h3>
+<ul>
+<li>One field in the window for items and transcripts, by words and meaning together, through a route any device that reads the library may call. A phone searches through the Mac and never holds vectors.</li>
+<li>It replaces the <code>LIKE</code> search, which is <a href="todo.html#server">a to-do item</a> of its own.</li>
+<li>A transcript result shows the passage and plays from its time, where today an episode only matches as a whole. <a href="podcast-plan.html#moments">The podcast plan</a> wants the same.</li>
+</ul>
+
+<h3 id="same-story">3. The same story, once in Today</h3>
+<ul>
+<li><strong>When Today picks</strong>, an item very close to one already picked from another source joins it, rather than taking a place of its own. Today shows the first with "Also from" and the other sources' names, and its reasons say "Grouped by meaning".</li>
+<li><strong>It extends what's there.</strong> Today already skips a second copy of the same address. This catches the same story at different addresses.</li>
+<li><strong>It stays stable.</strong> Grouping happens when a day is picked, and is stored with that day's selection, so it never changes as you read.</li>
+<li><strong>Risks.</strong> A wrong fold hides a different story behind another, so the threshold is strict, set on a test library, and a folded item stays in its section and in Everything. A feed could copy a big story's words to fold under it, which only hides that feed's item.</li>
+</ul>
+
+<h3 id="related">4. Related items</h3>
+<ul>
+<li>An item's pane shows "Related in your library": up to five close items, episode moments, and notes, from sections you can see.</li>
+<li><code>library_related</code> gives the agent the same for one item. It reads, it counts as reading strangers' words, and it goes in the tool table with the same gate as <code>library_research</code>, and in <a href="mcp.html">the MCP guide</a> if it's offered there.</li>
+</ul>
+
+<h3 id="topics">5. Topic picks</h3>
+<ul>
+<li>The <a href="todo.html#starter-library">starter library</a> plans topic picks from the directory's sections and Apple's genres. Vectors could order them by how close each is to what you read and save most.</li>
+<li>It only suggests. Each topic is a click that writes words into your message, and each source still needs its own add button.</li>
+</ul>
+
+<h3 id="not-taste">What it shouldn't do: rank by taste</h3>
+<p>Ranking Today by how close an item is to what you've liked would make Today harder to understand, because a closeness score can't say why. It would also let a feed written to look like what you read win places. Today's ranking stays weight and freshness, and meaning only folds duplicates.</p>
+
+<h2 id="the-first-pr">The first PR</h2>
+<p><strong>Research by meaning, for items and transcripts.</strong> Idea 1. Not the search field, Today, or related items.</p>
+<ol>
+<li><strong>Storage.</strong> A <code>vectors</code> table in the library: what it's for (an item or a transcript window), its start and end for a window, the model's name, a hash of the words it was made from, and the numbers as a blob, at one byte each with a scale unless measuring shows that loses too much. One schema step, with its fixture and upgrade test.</li>
+<li><strong>Removal.</strong> A trigger removes an item's vectors in the same transaction as the item, as the full-text index does. A changed text or transcript makes its vectors stale by their hash.</li>
+<li><strong>Not for phones.</strong> Vectors stay out of the change sequence and every route. Phones search through the Mac.</li>
+<li><strong>Making them.</strong> A job after each refresh, and after each stored transcript, at <code>nice</code> 10, a batch at a time, only when the program and model are set. The first run works through the whole library in the background. Search uses words for whatever isn't done.</li>
+<li><strong>The program.</strong> Its path and the model's in the shell's settings, beside FFmpeg and whisper-cli, shown in Settings → Tools, passed to the server at start, never from a request. If starting it for each question is slow, one copy stays running with a pipe, never a port.</li>
+<li><strong>Research.</strong> The second list, the merge by rank, and "found by meaning" on a passage. The tool's description, in the tool table and <a href="mcp.html#tool-library_research">the MCP guide</a>, says it searches by meaning too.</li>
+<li><strong>Tests</strong>, synthetic, with a stand-in program that turns words into fixed numbers, so results are exact: a passage found only by meaning, the merge, the section gate, a removed item that stops being found, a stale vector that isn't used, and research by words when there's no program. No real model runs in CI.</li>
+<li><strong>A by-hand check,</strong> <code>scripts/check-semantic-search.mjs</code>, on a test library of public feeds, never the real one. It reports how long a thousand items take, how long a question takes, and how the results compare with words alone.</li>
+<li><strong>Guides</strong> in the same PR: <a href="architecture.html">Architecture</a> for the table and the job, <a href="prompt-injection.html">Prompt injection</a> for results found by meaning, the MCP guide, and the to-do.</li>
+</ol>
+<p>It costs nothing in CI beyond the usual Node checks, and nothing to use beyond disk and CPU.</p>
+
+<h2 id="build-order">Build order after it</h2>
+<ol>
+<li>Search for you (2), with the <code>LIKE</code> item from the to-do.</li>
+<li>The same story, once in Today (3), after its threshold is set on a test library.</li>
+<li>Related items (4).</li>
+<li>Topic picks (5), with the starter library's.</li>
+<li>Notes and chats in research by meaning.</li>
+</ol>
+
+<h2 id="what-this-cant-do">What this can't do</h2>
+<ul>
+<li><strong>Find what the library doesn't keep.</strong> An article's whole text isn't stored, only the feed's summary, so meaning can only be found in what is. Keeping whole articles is <a href="todo.html#reading">a to-do item</a>.</li>
+<li><strong>Answer questions.</strong> It finds passages. The agent still reads them and answers.</li>
+<li><strong>Explain why two texts are close.</strong> It can only say they are, which is why it never ranks Today.</li>
+<li><strong>Work without the Mac.</strong> Phones search through it.</li>
+</ul>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<div class="scroll"><table>
+<thead><tr><th>Question</th><th>Recommended</th><th>Why</th></tr></thead>
+<tbody><tr><td>A separate vector database?</td><td>No. SQLite, with <code>sqlite-vec</code> if it grows</td><td>One file, one set of backups and rules, and the scale fits</td></tr>
+<tr><td>Where vectors are made</td><td>A program on this computer</td><td>Free, and nothing leaves the Mac</td></tr>
+<tr><td>Which model</td><td>A small English one, unless the library holds other languages</td><td>Smaller and faster</td></tr>
+<tr><td>Should the app offer the model as a download?</td><td>Yes, after the Whisper model, on a click, checked against its published checksum</td><td>As <a href="todo.html#podcasts">the to-do</a> plans for Whisper</td></tr>
+<tr><td>Keep vectors in backups?</td><td>Yes</td><td>They're tens of MB, and a restored library doesn't have to make them again</td></tr>
+<tr><td>Group the same story in Today by default?</td><td>Yes, once the threshold is set</td><td>Five places on one story is the waste it fixes, and a folded item stays in its section</td></tr>
+<tr><td>Notes and chats too?</td><td>Later</td><td>Items and transcripts are most of what's searched</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li>llama.cpp's embedding program: its output, how long it takes to start, and whether one copy can stay running on a pipe.</li>
+<li>Model sizes, and how fast a model makes vectors on the Mac Studio and on a laptop.</li>
+<li>How much one byte a number loses against four.</li>
+<li>The threshold for the same story, which needs a test library of public news feeds.</li>
+<li>Loading <code>sqlite-vec</code> through <code>node:sqlite</code> in the signed, packaged server.</li>
+<li>How many items and transcript windows the real library holds. The sizes here use the to-do's 18,000 items.</li>
+</ul>
+</main>
+</body>
+</html>

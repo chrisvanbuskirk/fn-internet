@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your accounts · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Your accounts</h1>
+<p>The agent can use your own X, Bluesky, and Mastodon accounts. Each one is off until you turn it on on its page in Connections, and no agent tool can turn one on. Turning one off stops it at once, including a card already waiting. The switch stays on if you connect a different account, though a waiting card then fails.</p>
+<p>This has only run against stand-ins so far, so nothing here has reached a real account yet.</p>
+
+<h2 id="what-it-can-do">What it can do</h2>
+<table>
+<thead><tr><th></th><th>X</th><th>Bluesky</th><th>Mastodon</th></tr></thead>
+<tbody><tr><td>Read your timeline, mentions, likes, following, and followers</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Search, and read a person's posts, a post, or a profile</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Read bookmarks</td><td>Yes</td><td>Bluesky has them, not built yet</td><td>Yes</td></tr>
+<tr><td>Read direct messages</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Post and reply</td><td>Posts yes; X rejects replies unless the author mentioned or quoted you</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Send a direct message</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Like, repost, follow, mute, block, and undo them</td><td>Repost, mute, block, and undo (including unlike and unfollow); X removed likes and follows from self-serve plans</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Bookmark a post</td><td>Yes</td><td>Bluesky has them, not built yet</td><td>Yes</td></tr>
+<tr><td>Delete your own post</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Read your lists and their posts, create and delete lists, and add or remove people</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Post a poll</td><td>Yes</td><td>Not on Bluesky</td><td>Yes</td></tr>
+<tr><td>Quote a post</td><td>Only on X's Enterprise plan</td><td>Yes</td><td>Yes, on servers with Mastodon API version 7 or later</td></tr>
+</tbody>
+</table>
+<p><strong>Not built:</strong> images and video, because the agent has no way to reach your files, and scheduling, because a post would go out with nobody clicking at that moment. Both need a decision. Instagram can come later, if its API allows it. Threads' API limits publishing to business apps, so the <a href="threads-plan.html">Threads plan</a> recommends against a channel on it.</p>
+<p>Reads run without a click, and can only reach something you named or something the chat has already read. Everything else takes a click on a card that shows what goes out, with line breaks shown as spaces and quotation marks as apostrophes. X's own rules are the same way round: its <a href="https://help.x.com/en/rules-and-policies/x-automation">automation rules</a> say signing in isn't consent to act on your account, bar automated likes, and need approval for AI reply bots.</p>
+<p>Telling the agent to do something is not enough on its own. It can draft in its answer, but it can only send words you wrote yourself. See <a href="#what-it-can-send">what it can send</a>.</p>
+
+<h2 id="set-up-x">Set up X</h2>
+<ol>
+<li>Connect X in Connections, if you haven't.</li>
+<li>On X's page in Connections, click <strong>Reconnect X with full access</strong>. X shows what you're allowing in your browser. Collecting posts never needs this, so you only see it if you choose it.</li>
+<li>Turn on <strong>Use my X account</strong>.</li>
+</ol>
+<p>If X refuses the new permissions, check that your app in the <a href="https://console.x.com/">X Developer Console</a> allows reading, writing, and direct messages. X also holds you to the use case you described there, so update it.</p>
+
+<h3 id="what-x-costs">What X costs</h3>
+<p>You pay X for every request, from your X credits. These prices come from <a href="https://docs.x.com/x-api/getting-started/pricing">X's pricing page</a>, read on November 3, 2026:</p>
+<table>
+<thead><tr><th>Request</th><th>Price</th></tr></thead>
+<tbody><tr><td>Read a post</td><td>$0.005</td></tr>
+<tr><td>Read a person</td><td>$0.010</td></tr>
+<tr><td>Read a direct message</td><td>$0.010</td></tr>
+<tr><td>Post or reply</td><td>$0.015</td></tr>
+<tr><td>Post or reply with a link</td><td>$0.20</td></tr>
+<tr><td>Direct message</td><td>$0.015</td></tr>
+<tr><td>Bookmark</td><td>$0.005</td></tr>
+<tr><td>Read a list</td><td>$0.005</td></tr>
+<tr><td>Create a list</td><td>$0.010</td></tr>
+<tr><td>Change a list</td><td>$0.005</td></tr>
+</tbody>
+</table>
+<p>X doesn't say which price a repost, mute, or block falls under. The app counts them at $0.015, the price for a user interaction, and undoing one at $0.010. X removed likes and follows from self-serve plans on April 16, 2026, so the app refuses both, and it refuses a reply to a post it read that neither mentioned your account nor quoted one of your posts; other X reply cards warn that X may refuse them. It also counts anything that looks like a link at the link price, and counts every author in a read as a person read. So the app may overestimate. X's billing console is the real record.</p>
+<p>A card states the price before you click. If X clearly refuses a post, the app gives back its reservation; a timeout or broken response keeps it, because X may have charged. Reads have no card, so these limits apply instead:</p>
+<ul>
+<li><strong>Your daily allowance.</strong> Everything the agent does on X counts against the same allowance as collecting posts. It starts at $1 a day, and you can set it on X's page in Connections, up to $100. Only this computer can raise it above $1, so MCP clients and other devices can't. It isn't a limit X enforces.</li>
+<li><strong>What a read takes.</strong> It reserves the most it could cost, then gives back what it didn't use. If X refuses a read, the reservation comes back, because X charges for what it returns. A timeout or a broken response keeps it, because X may have charged. That goes for looking up a handle too: only X saying there's no such account gives it back.</li>
+<li><strong>Four paid reads per answer,</strong> so a hostile post can't burn through the allowance. A read asks for 10 results by default, and at most 30.</li>
+<li><strong>Only a person's message can read an account.</strong> A chat turn started by an MCP client, or by a device that can only read and ask, can't read one at all, paid or free, because what comes back includes direct messages.</li>
+</ul>
+
+<h2 id="set-up-bluesky">Set up Bluesky</h2>
+<ol>
+<li>Connect your public profile in Connections, if you haven't.</li>
+<li>Make a new app password in Bluesky's settings, under App passwords. Turn on its direct message option only if you want the agent to read and send them. Save it on Bluesky's page in Connections.</li>
+<li>Turn on <strong>Use my Bluesky account</strong>.</li>
+</ol>
+<p>Bluesky isn't known to charge for any of this. Only accounts hosted by Bluesky work. Collecting public posts still uses no password. See <a href="bluesky.html">Bluesky connection</a>.</p>
+
+<h2 id="set-up-mastodon">Set up Mastodon</h2>
+<ol>
+<li>On your server, go to Preferences, then Development, then New application. Allow <code>read</code> and <code>write</code>, then copy <strong>Your access token</strong>.</li>
+<li>On Mastodon's page in Connections, enter your server's name, such as <code>mastodon.social</code>, paste the token, and click <strong>Connect</strong>. The app checks the token with that server, and remembers whose it is and how long a post can be.</li>
+<li>Turn on <strong>Use my Mastodon account</strong>. To collect from the people you follow as well, click <strong>Start collecting</strong>, which is separate. See <a href="mastodon.html">Mastodon connection</a>.</li>
+</ol>
+<p>The app signs in with this token, never your browser's session, so being signed in on the web makes no difference. Mastodon's API has no separate private messages: a direct message is a post that only mentions its recipient, so <code>@them</code> goes at the front, and the people running both servers can read it. The card says so. A reply works the same way, so the author's handle goes at the front of it. Likes, bookmarks, following, followers, and messages only show their first page.</p>
+<p>Name someone on your own server as <code>@name</code>, and anyone else as <code>@name@their.server</code> or by their profile's address. A name on another server can have dots and hyphens inside it, as on Threads. A Threads profile's address, such as <code>https://www.threads.com/@first.last</code>, means <code>@first.last@threads.net</code>, because that's the only form your server can look up. See <a href="mastodon.html#threads">People on Threads</a>.</p>
+
+<h2 id="what-it-can-send">What it can send</h2>
+<p>These hold even if the model does exactly what a hostile post tells it to. See <a href="prompt-injection.html">Prompt injection</a>.</p>
+<table>
+<thead><tr><th></th><th>In a chat that has read nothing</th><th>After reading anything</th></tr></thead>
+<tbody><tr><td>Words in a post, reply, or message</td><td>Exactly what you wrote in that chat</td><td>Exactly what you wrote in the message you just sent</td></tr>
+<tr><td>Who a message goes to</td><td>Someone you named in that chat</td><td>Someone you named in the message you just sent</td></tr>
+<tr><td>Repost, quote, follow, or delete, including deleting a list</td><td>Something you named in that chat</td><td>Something you named in the message you just sent</td></tr>
+<tr><td>Following many people at once, on Bluesky or Mastodon</td><td colspan="2">Everyone listed on the card, which names each person, so your click on it names them all. 2 to 50, never on X, and only when today's limit has room for all of them</td></tr>
+<tr><td>A poll's choices, or a list's name</td><td>Exactly what you wrote in that chat</td><td>Exactly what you wrote in the message you just sent</td></tr>
+<tr><td>What a reply answers</td><td>Something you named, or something the app has read</td><td>The same, and the card quotes what it read if it still has it</td></tr>
+<tr><td>Like, bookmark, mute, block, undoing, and adding to a list</td><td>Something you named, or something the app has read</td><td>The same, and the card quotes what it read if it still has it</td></tr>
+</tbody>
+</table>
+<p>"Exactly what you wrote" means a whole message, a whole line, what follows a colon, or something in quotes. So after reading your mentions, you can say "reply to the first one: thanks".</p>
+<p>"Named" means the whole thing. An address, or a handle with an <code>@</code> or a dot in it, counts wherever you wrote it, but not a piece of a longer address. A bare name or number counts right after a word that asks for something to be done to it, as in "block bob", "message bob: hi", "add bob to 31", or "reply to 501", or alone on its line, or alone in quotes. Words like "the first one" never name anyone, and the check is in English, so <code>@bob</code> always works. The app always uses your spelling, never the model's.</p>
+<p>"Something the app has read" only counts as what it was. A list's number can't stand in for a person, or a person's for a post. A handle that's all digits needs its <code>@</code>, because without one it's an account's ID.</p>
+<ul>
+<li><strong>A turn can raise three cards,</strong> so a post can't flood you with them. Liking a dozen posts means asking more than once, and X bars doing that in bulk anyway.</li>
+<li><strong>At most 100 clicks a day on each channel.</strong> Failed attempts count.</li>
+<li><strong>Nothing retries,</strong> because a retry could post twice. A failed send says it may or may not have gone through, and what it would have sent can't be offered again from that chat, however it's spelled. That covers every card on a channel, likes and lists included.</li>
+<li><strong>A card that costs money or goes out publicly only lasts an hour.</strong> Any card fails if it would now cost more than it said, or act as a different account. Nothing went out, so the agent can offer it again. Everything on a channel counts as public, and is labeled as under your name, except a mute or a bookmark, which only you see. That's on every channel, whether or not it costs money, and such a card still states its price.</li>
+<li><strong>It says what it knows.</strong> If the provider refuses, the card says nothing was sent. If the app can't tell, it says it may or may not have gone through.</li>
+<li><strong>At most 3,000 characters,</strong> so a card can show all of it.</li>
+<li><strong>Nothing a card can't show.</strong> Pasted text with tag characters, a soft hyphen, a line separator, or a stray joiner or variation selector is refused, because it would go out hidden. Emoji with joiners and variation selectors work, including the flags of England, Scotland, and Wales, and so do joiners between the letters of scripts that use them.</li>
+<li><strong>MCP clients can't apply these cards.</strong> Only a person can, in the app, the CLI, or on a paired device they've let approve changes.</li>
+<li><strong>Automations can propose a post only before reading anything.</strong> Because an automation's instruction is your own words, a clean run can put a post card using words from that instruction in front of you; the card waits an hour for your click and sends nothing by itself. Once the run reads anything, it cannot propose a post.</li>
+<li><strong>Tokens stay out of chats, cards, exports, and backups.</strong> The agent never sees them.</li>
+</ul>
+
+<h2 id="what-the-agent-reads-goes-to-the-company-running-it">What the agent reads goes to the company running it</h2>
+<p>X posts, direct messages included, go to the provider running your CLI when the agent reads them. Words the agent quotes in its answer are kept in that chat. If you'd rather not send a channel's text, turn it off here. X, Bluesky, and Mastodon can also be turned off under <strong>Shared with the agent</strong>, which stops reading but not sending.</p>
+<p><strong>X's terms:</strong> X's <a href="https://docs.x.com/developer-terms/agreement">Developer Agreement</a> bars providing its content to third parties unless expressly permitted, and I found no exception for a service provider running a model. Sharing X with the agent is on by default because the owner chose it, so the risk to your X developer account is yours to weigh. You're also responsible for what your account does, and X can suspend accounts for breaking its rules. This isn't legal advice.</p>
+
+<h2 id="commands">Commands</h2>
+<pre><code class="language-bash">node dist/adapters/cli.js agent sending
+</code></pre>
+<pre><code class="language-bash">node dist/adapters/cli.js agent sending --x true --bluesky true --mastodon true
+</code></pre>
+<pre><code class="language-bash">node dist/adapters/cli.js credentials set --id mastodon.accessToken --stdin
+</code></pre>
+<pre><code class="language-bash">node dist/adapters/cli.js agent sending --mastodon-server mastodon.social
+</code></pre>
+<p>The routes are in <a href="api.html">the API guide</a>. They only work on this computer, with the agent token. A paired device that can approve can apply a card that uses a channel, but no device can turn one on.</p>
+
+<h2 id="adding-a-channel">Adding a channel</h2>
+<p>A channel is a class in <code>src/core/channel-&lt;name&gt;.ts</code> that implements <code>Channel</code> from <code>channel-types.ts</code>, added to <code>CHANNELS</code> and registered in <code>channels.ts</code>. The tools, cards, and limits then apply to it without new tool definitions.</p>
+<ul>
+<li>Fixed addresses only, listed in <code>src/connectors/api-http.ts</code>, and a credential that can only go to its own provider.</li>
+<li>Refusals decide from stored state and never make a request, because they run while a model is waiting.</li>
+<li>A card fails if its largest price rises, so state the most something can cost.</li>
+<li>Never retry a write. Use <code>sendFailed</code>, which says "may or may not" unless the provider clearly refused.</li>
+<li>Never let a read make a server fetch something a model chose. The table's <code>named</code> covers a target, and anything else a read sends, such as a search, must stay on that provider.</li>
+<li><code>identity</code> says how the channel would act on a target, so what was read, and what may already have gone out, can be recognized however it's spelled.</li>
+<li>Text a provider gives as plain text goes through <code>literalText</code>, and only real HTML through <code>htmlText</code>, so a card shows what a reader sees.</li>
+<li>Test with stand-ins for every provider call.</li>
+</ul>
+</main>
+</body>
+</html>

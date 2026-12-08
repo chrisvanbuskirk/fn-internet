@@ -1,0 +1,50 @@
+import { useState } from 'react';
+import { FileText, RotateCw } from 'lucide-react';
+import { native } from '../lib/native.ts';
+import type { ServerStatus } from '../lib/types.ts';
+
+const FAILURES: Record<string, { title: string; detail: string }> = {
+  port_in_use: { title: 'Port in use', detail: 'Another program is using the server’s port. An older background copy of the fn internet server may still be running. Stop it, or choose another port.' },
+  missing_binary: { title: 'Server missing', detail: 'This copy of the app is incomplete. Reinstall it. Your library was not touched.' },
+  startup_failed: { title: 'The server could not start', detail: 'Your library was not changed. The log has the details.' },
+  crashed: { title: 'The server stopped', detail: 'Your library is safe on disk. Try again, and check the log if this keeps happening.' },
+};
+
+export function Boot({ server, onChange }: { server: ServerStatus | null; onChange(status: ServerStatus): void }) {
+  const [port, setPort] = useState(server?.port ?? 4317);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const failure = server?.state === 'failed' ? FAILURES[server.error ?? 'crashed'] ?? FAILURES.crashed! : null;
+  const act = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await work();
+      onChange(await native.serverStatus());
+    } catch (error) { setProblem(typeof error === 'string' ? error : 'That did not work. Please try again.'); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="boot" data-tauri-drag-region>
+      {!failure && <p className="boot-wait"><span className="spinner" aria-hidden="true" />Starting…</p>}
+      {failure && (
+        <div className="boot-card">
+          <h1>{failure.title}</h1>
+          <p>{failure.detail}</p>
+          {server?.error === 'port_in_use' && (
+            <form className="inline-form" onSubmit={event => { event.preventDefault(); void act(() => native.updateSettings({ port })); }}>
+              <label htmlFor="boot-port">Port</label>
+              <input id="boot-port" type="number" min={1024} max={65535} value={port} onChange={event => setPort(Number(event.currentTarget.value))} />
+              <button type="submit" className="btn btn-primary" disabled={busy}>Use this port</button>
+            </form>
+          )}
+          <div className="actions">
+            <button type="button" className="btn" disabled={busy} onClick={() => void act(() => native.restartServer())}><RotateCw size={14} />Try again</button>
+            <button type="button" className="btn" onClick={() => void native.revealLogs()}><FileText size={14} />Show log</button>
+          </div>
+          {problem && <p className="error-text" role="alert">{problem}</p>}
+        </div>
+      )}
+    </div>
+  );
+}

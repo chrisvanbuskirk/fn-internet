@@ -1,0 +1,536 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, FileCode2, FileText, Folder, FolderOpen, Globe, Hash, History, Info, Layers, Link2, PenLine, Plug, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, Minus, Plus, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
+import { agentApi } from '../lib/agent.ts';
+import { api, apiBase } from '../lib/api.ts';
+import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
+import { HomeThemes } from '../components/HomeThemes.tsx';
+import { QrCode } from '../components/QrCode.tsx';
+import { useApp, useTask } from '../lib/context.ts';
+import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
+import { moment, plural, sizeText } from '../lib/format.ts';
+import { inApp, native } from '../lib/native.ts';
+import { chooseTheme as saveTheme, storedTheme, type Theme } from '../lib/theme.ts';
+import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
+import type { AgentCliReport, AgentSharing, BackupFile, DevicePairing, Devices, HostSettings, QrLoginStart, SignInRequest, RetentionStatus, Schedules, ServerInfo, TailscaleStatus, TranscriptionTools } from '../lib/types.ts';
+import { KeepEditor } from '../components/KeepEditor.tsx';
+import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
+import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
+import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
+import { CopyValue, ExternalLink, Field, Segmented, Switch } from '../components/ui.tsx';
+
+function uptimeLabel(startedAt?: string): string | null {
+  if (!startedAt) return null;
+  const elapsed = Math.max(0, Date.now() - Date.parse(startedAt));
+  if (!Number.isFinite(elapsed)) return null;
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 1) return 'just started';
+  if (minutes < 60) return `up ${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `up ${hours}h ${minutes % 60}m`;
+  const days = Math.floor(hours / 24);
+  return `up ${days}d ${hours % 24}h`;
+}
+
+function Tailnet({ settings, info, onSettings, onPairQr }: {
+  settings: HostSettings;
+  info: ServerInfo | null;
+  onSettings(next: HostSettings): void;
+  onPairQr?: () => void;
+}) {
+  const { announce, fail } = useApp();
+  const [status, setStatus] = useState<TailscaleStatus | null>(null);
+  const [busy, run] = useTask();
+  const [consent, setConsent] = useState<string | null>(null);
+  const load = useCallback(() => native.tailscaleStatus().then(setStatus).catch(fail), [fail]);
+  useEffect(() => { void load(); }, [load]);
+  const sharing = Boolean(settings.tailscaleOrigin);
+  const ready = Boolean(status?.installed && status.connected);
+  const state = !status ? 'Checking…' : !status.installed ? 'Tailscale not installed' : !status.connected ? 'Tailscale not connected' : sharing && status.served ? 'On' : 'Off';
+  const missing = ready && sharing && !status?.served;
+  const ownerLogin = status?.userLogin ?? settings.tailscaleUserLogin ?? null;
+  const up = uptimeLabel(info?.startedAt);
+  return (
+    <Section title="Remote access" footer="Tailscale Serve gives this library a private HTTPS address. iPhones on your tailnet find it automatically or can scan a QR code below.">
+      <StatusRow aligned state={missing || status?.funnel || status?.conflict ? 'problem' : sharing && status?.served ? 'on' : 'off'}
+        hint={[ownerLogin ? `Signed in as ${ownerLogin}` : null, up ? `Server ${up}` : null].filter(Boolean).join(' · ') || undefined}>
+        {state}
+      </StatusRow>
+      {sharing && settings.tailscaleOrigin && (
+        <Row label="Remote address" icon={Link2} stacked>
+          <div className="remote-address-bar">
+            <CopyValue value={settings.tailscaleOrigin} label="remote address" />
+            {status?.served && onPairQr && (
+              <button type="button" className="btn btn-small" onClick={onPairQr}><QrIcon size={14} />Pair with QR</button>
+            )}
+          </div>
+        </Row>
+      )}
+      {sharing && (
+        <Switch
+          icon={ShieldCheck}
+          label="Limit access to your Tailscale account"
+          hint={ownerLogin ? `fn internet will verify tailnet callers are signed in as ${ownerLogin}.` : 'Verifies tailnet callers belong to your own Tailscale account.'}
+          checked={Boolean(settings.tailscaleOnlySelf)}
+          disabled={busy || (!ownerLogin && !settings.tailscaleOnlySelf)}
+          onChange={next => void run(async () => {
+            onSettings(await native.updateSettings({ tailscaleOnlySelf: next }));
+            announce(next ? 'Tailnet access limited to your Tailscale account.' : 'Any device on your tailnet can request sign-in.');
+          })}
+        />
+      )}
+      {missing && <p className="error-text">The Tailscale route is missing. Share again to restore it.</p>}
+      {status?.funnel && <p className="error-text">This route is also public through Tailscale Funnel. fn internet has no login of its own. Turn Funnel off in Tailscale.</p>}
+      {status?.conflict && <p className="error-text">Another service uses HTTPS port {settings.tailnetPort} on this computer. Nothing was changed.</p>}
+      {consent && <p className="hint">Tailscale Serve must be approved once for this tailnet. <ExternalLink url={consent}>Approve in Tailscale</ExternalLink> Then share again.</p>}
+      {status && !status.installed && <LinkRow url="https://tailscale.com/download" icon={Download}>Get Tailscale</LinkRow>}
+      {ready && !status?.conflict && (!sharing || !status?.served) && <ActionRow icon={Share2} disabled={busy} onClick={() => void run(async () => {
+        const result = await native.tailscaleEnable();
+        setStatus(result.status);
+        setConsent(result.consentUrl);
+        onSettings(await native.getSettings());
+        if (result.status.served) announce('Remote tailnet access is on.');
+      })}>{busy ? 'Working…' : 'Share on my tailnet'}</ActionRow>}
+      {sharing && <ActionRow icon={CircleStop} disabled={busy} onClick={() => void run(async () => {
+        setStatus(await native.tailscaleDisable());
+        onSettings(await native.getSettings());
+        announce('Remote tailnet access is off.');
+      })}>Stop sharing</ActionRow>}
+      <ActionRow icon={RefreshCw} disabled={busy} onClick={() => void load()}>Check again</ActionRow>
+    </Section>
+  );
+}
+
+function Schedule({ settings, info, onSettings }: { settings: HostSettings; info: ServerInfo | null; onSettings(next: HostSettings): void }) {
+  const { announce, epoch, fail } = useApp();
+  const [schedules, setSchedules] = useState<Schedules | null>(null);
+  const [busy, run] = useTask();
+  useEffect(() => { void api<Schedules>('/schedules').then(setSchedules).catch(fail); }, [epoch, fail]);
+  return (
+    <Section title="Refresh schedule" footer={<>
+      <p>This is the default. Each connection can have its own on its page in <a href="#connections">Connections</a>.</p>
+      {info?.schedule?.lastRunAt && <p className={info.schedule.lastOk ? undefined : 'error-text'}>Last run {moment(info.schedule.lastRunAt)}{info.schedule.lastOk ? '' : '. Some sources did not finish.'}</p>}
+    </>}>
+      <Switch icon={RefreshCw} label="Refresh automatically" hint="Checks due account lists, then collects whatever is due, while this computer is awake. Paused sources and X’s daily allowance still apply." checked={settings.refreshEnabled} disabled={busy}
+        onChange={next => void run(async () => { onSettings(await native.updateSettings({ refreshEnabled: next })); announce(next ? 'Scheduled refresh is on.' : 'Scheduled refresh is off.'); })} />
+      {schedules && <ScheduleEditor id="default-schedule" icon={Clock} hours={schedules.default.hours} inherited={schedules.default.hours} nextAt={settings.refreshEnabled ? info?.schedule?.nextRunAt ?? schedules.default.nextAt : null} onSave={async hours => {
+        setSchedules(await api<Schedules>('/schedules/default', { method: 'PUT', body: { hours } }));
+        onSettings({ ...settings });
+        announce('Schedule saved.');
+      }} />}
+    </Section>
+  );
+}
+
+function Storage() {
+  const { announce, epoch, fail, loadStatus } = useApp();
+  const [status, setStatus] = useState<RetentionStatus | null>(null);
+  useEffect(() => { void api<RetentionStatus>('/retention').then(setStatus).catch(fail); }, [epoch, fail]);
+  if (!status) return null;
+  const { storage, lastSweep } = status;
+  return (
+    <Section title="Storage" footer={<>
+      <p>This is the default. Each connection can have its own on its page in <a href="#connections">Connections</a>.</p>
+      <p>The library is {sizeText(storage.fileBytes)}, with {plural(storage.items, 'item')}, {storage.saved.toLocaleString()} saved.{storage.backups ? ` Backups take another ${sizeText(storage.backupBytes)}, and still hold anything removed after they were made.` : ''}</p>
+      {lastSweep && <p className={lastSweep.failed ? 'error-text' : undefined}>{lastSweep.failed ? `Couldn't clean up ${moment(lastSweep.at)}, so nothing was removed. It tries again at the next refresh.` : `Last cleaned up ${moment(lastSweep.at)}. ${lastSweep.removed ? `Removed ${plural(lastSweep.removed, 'item')}.` : 'Nothing to remove.'}`}</p>}
+    </>}>
+      <KeepEditor id="default-keep" icon={Archive} target={{ scope: 'default' }} keep={status.default.keep} inherited={status.default.keep} onSave={async (keep, removes) => {
+        const next = await api<RetentionStatus & { removed: number }>('/retention/default', { method: 'PUT', body: { keep, removes } });
+        setStatus(next);
+        await loadStatus();
+        announce(next.removed ? `Removed ${plural(next.removed, 'stored item')}.` : 'Saved.');
+      }} />
+    </Section>
+  );
+}
+
+const SHARING_NOTES: Record<string, string> = {
+  podcast: 'Includes stored transcript passages. Local transcription stays on this computer until you ask the agent to read it.',
+  x: 'X\'s developer agreement limits passing its content to others, and this sends posts to the company running the agent.',
+  youtube: 'Check YouTube\'s terms first, then turn this on if they allow it.',
+};
+
+/** Each connection's icon, as in the sidebar. The app's own glyphs are filled, so they're drawn a little smaller. */
+const CONNECTION_ICONS: Record<string, RowIcon> = {
+  rss: Globe,
+  podcast: AudioLines,
+  youtube: props => <YouTubeGlyph {...props} size={17} />,
+  x: props => <XGlyph {...props} size={14} />,
+  bluesky: props => <BlueskyGlyph {...props} size={15} />,
+  mastodon: props => <MastodonGlyph {...props} size={14} />,
+};
+
+/** Only a person can change this. The agent has no way to widen what it reads. */
+function AgentSharingGroup() {
+  const { fail } = useApp();
+  const [sharing, setSharing] = useState<AgentSharing | null>(null);
+  const [busy, run] = useTask();
+  useEffect(() => { void agentApi<AgentSharing>('/agent/sharing').then(setSharing).catch(() => setSharing(null)); }, [fail]);
+  if (!sharing) return null;
+  const change = (id: string, shared: boolean) => void run(async () => {
+    const readable = sharing.items.filter(entry => entry.id === id ? shared : entry.shared).map(entry => entry.id);
+    setSharing(await agentApi<AgentSharing>('/agent/sharing', { method: 'PATCH', body: { readable } }));
+  });
+  return (
+    <Section title="Shared with the agent" footer={<p>The agent can read text from these. What it reads goes to the company running it, through your own login. Whether it can use one of your accounts is set on that account's page in <a href="#connections">Connections</a>.</p>}>
+      {sharing.items.map(entry => <Switch key={entry.id} icon={CONNECTION_ICONS[entry.id] ?? Plug} label={entry.name} hint={SHARING_NOTES[entry.id]} checked={entry.shared} disabled={busy} onChange={next => change(entry.id, next)} />)}
+    </Section>
+  );
+}
+
+/** Only this computer can pair a device, or change what one may do. */
+function DevicesGroup({ tailnetOrigin, approvedDevice, qrTrigger }: { tailnetOrigin: string | null; approvedDevice: SignInRequest | null; qrTrigger: number }) {
+  const { announce } = useApp();
+  const [devices, setDevices] = useState<Devices | null>(null);
+  const [name, setName] = useState('');
+  const [canApprove, setCanApprove] = useState(false);
+  const [pairing, setPairing] = useState<DevicePairing | null>(null);
+  const [qr, setQr] = useState<QrLoginStart | null>(null);
+  const [qrWrite, setQrWrite] = useState(true);
+  const [qrAgent, setQrAgent] = useState(false);
+  const [qrApprove, setQrApprove] = useState(false);
+  const [lapsed, setLapsed] = useState(false);
+  const [qrLapsed, setQrLapsed] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const paired = useRef<number | null>(null);
+  const [busy, run] = useTask();
+  const load = useCallback(() => agentApi<Devices>('/agent/devices').then(next => {
+    setDevices(next);
+    setProblem(null);
+    // The server drops the code/ticket once it's used or runs out, so this notices a new device, or an expired code.
+    setPairing(shown => {
+      if (shown && !next.pairing) setLapsed(next.items.length <= (paired.current ?? 0));
+      return next.pairing ? shown : null;
+    });
+    setQr(shown => {
+      if (shown && !next.qrLogin) {
+        const connected = next.items.length > (paired.current ?? 0);
+        setQrLapsed(!connected);
+        if (connected) announce('Device paired via QR code.');
+      }
+      return next.qrLogin ? shown : null;
+    });
+    paired.current = next.items.length;
+  }), [announce]);
+  useEffect(() => { void load().catch((error: unknown) => { setDevices(null); setProblem(error instanceof Error ? error.message : 'The paired devices could not be read.'); }); }, [load]);
+  const startQr = useCallback((scopes: string[]) => void run(async () => {
+    const created = await agentApi<QrLoginStart>('/agent/devices/qr-login', { method: 'POST', body: { scopes } });
+    setQr(created);
+    setQrLapsed(false);
+    await load();
+  }), [run, load]);
+  const lastTrigger = useRef(qrTrigger);
+  useEffect(() => {
+    if (qrTrigger > lastTrigger.current && tailnetOrigin) {
+      lastTrigger.current = qrTrigger;
+      const scopes = ['library.read', ...(qrWrite ? ['library.write'] : []), ...(qrAgent ? ['agent'] : []), ...(qrAgent && qrApprove ? ['agent.approve'] : [])];
+      startQr(scopes);
+    }
+  }, [qrTrigger, tailnetOrigin, qrWrite, qrAgent, qrApprove, startQr]);
+  // An approval appears in this list once the client exchanges its code. Only watch for it while it can still arrive.
+  const listed = approvedDevice && devices?.items.some(device => device.name === approvedDevice.name && device.createdAt >= approvedDevice.createdAt);
+  const pairingUntil = pairing ? Date.parse(pairing.expiresAt) : 0;
+  const qrUntil = qr ? Date.parse(qr.expiresAt) : 0;
+  const signInUntil = approvedDevice && !listed ? Date.parse(approvedDevice.expiresAt) : 0;
+  const watchUntil = Math.max(pairingUntil, qrUntil, signInUntil);
+  useEffect(() => {
+    if (watchUntil <= Date.now()) return;
+    const timer = setInterval(() => {
+      void load().catch(() => undefined);
+      if (Date.now() >= watchUntil) clearInterval(timer);
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [load, watchUntil]);
+  if (!devices) return problem ? <Section title="Connected devices"><p className="error-text" role="alert">{problem}</p></Section> : null;
+  const approveLine = (canApprove: boolean) => canApprove ? 'It will be able to approve changes.' : 'It will be able to read and ask.';
+  const cancel = () => void run(async () => {
+    await agentApi('/agent/devices/pairing', { method: 'DELETE' });
+    setPairing(null);
+    await load();
+    setLapsed(false);
+  });
+  const cancelQr = () => void run(async () => {
+    await agentApi('/agent/devices/qr-login', { method: 'DELETE' });
+    setQr(null);
+    setQrLapsed(false);
+    await load();
+  });
+  const qrScopes = ['library.read', ...(qrWrite ? ['library.write'] : []), ...(qrAgent ? ['agent'] : []), ...(qrAgent && qrApprove ? ['agent.approve'] : [])];
+  const qrUrl = qr && tailnetOrigin ? `fninternet://pair?origin=${encodeURIComponent(tailnetOrigin)}&ticket=${encodeURIComponent(qr.ticket)}` : null;
+  return (
+    <Section title="Connected devices" footer={`Approve or pair only your own devices.${tailnetOrigin ? '' : ' Turn on Remote access above so phones and tablets can reach this computer.'}`}>
+      {qr && qrUrl && (
+        <div className="qr-panel">
+          <QrCode value={qrUrl} label="Scan with your iPhone to connect to fn internet" size={188} />
+          <div className="qr-panel-info">
+            <strong>Scan to connect your phone</strong>
+            <p className="hint">Point your iPhone Camera or tap <strong>Scan QR code</strong> in fn internet. Works once until {moment(qr.expiresAt)}.</p>
+            <div className="qr-scopes">
+              <label><input type="checkbox" checked={qrWrite} onChange={e => { const next = e.currentTarget.checked; setQrWrite(next); startQr(['library.read', ...(next ? ['library.write'] : []), ...(qrAgent ? ['agent'] : []), ...(qrAgent && qrApprove ? ['agent.approve'] : [])]); }} />Mark read &amp; saved</label>
+              <label><input type="checkbox" checked={qrAgent} onChange={e => { const next = e.currentTarget.checked; setQrAgent(next); if (!next) setQrApprove(false); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), ...(next ? ['agent'] : [])]); }} />Chat with agent</label>
+              {qrAgent && <label><input type="checkbox" checked={qrApprove} onChange={e => { const next = e.currentTarget.checked; setQrApprove(next); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), 'agent', ...(next ? ['agent.approve'] : [])]); }} />Approve cards</label>}
+            </div>
+            <CopyValue value={qrUrl} label="pairing link" />
+            <div className="actions">
+              <button type="button" className="btn btn-small" disabled={busy} onClick={() => startQr(qrScopes)}>New QR</button>
+              <button type="button" className="btn btn-small" disabled={busy} onClick={cancelQr}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {qrLapsed && !qr && <p className="hint" role="status">That QR code expired before it was scanned. Generate a new one to try again.</p>}
+      {tailnetOrigin && !qr && <ActionRow icon={QrIcon} disabled={busy} onClick={() => startQr(qrScopes)}>Pair a mobile device with QR code</ActionRow>}
+      {devices.items.map(device => (
+        <div className="form-sub" key={device.id}>
+          <Row label={<strong>{device.name}</strong>} hint={`${device.scopes ? 'Signed in' : 'Paired'} ${moment(device.createdAt)}${device.lastUsedAt ? ` · last used ${moment(device.lastUsedAt)}` : ''}`} />
+          <Switch label="Can approve changes" hint={APPROVE_HINT} checked={device.canApprove} disabled={busy} onChange={next => void run(async () => {
+            await agentApi(`/agent/devices/${encodeURIComponent(device.id)}`, { method: 'PATCH', body: { canApprove: next } });
+            await load();
+          })} />
+          <ActionRow danger label={`Remove ${device.name}`} disabled={busy} onClick={() => void run(async () => {
+            await agentApi(`/agent/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' });
+            await load();
+            announce(`${device.name} can no longer connect.`);
+          })}>Remove</ActionRow>
+        </div>
+      ))}
+      {lapsed && !pairing && <p className="hint" role="status">That code ran out, or had too many wrong guesses. Get a new one.</p>}
+      {!pairing && devices.pairing && <p className="hint">A code from earlier is still waiting, until {moment(devices.pairing.expiresAt)}. {approveLine(devices.pairing.canApprove)} Getting a new one replaces it. <button type="button" className="text-btn" disabled={busy} onClick={cancel}>Cancel it</button></p>}
+      {pairing
+        ? <>
+            <Row label={`Enter this on the device. It works once, until ${moment(pairing.expiresAt)}. ${approveLine(pairing.canApprove)}`} stacked><CopyValue value={pairing.code} label="Pairing code" /></Row>
+            <ActionRow disabled={busy} onClick={cancel}>Cancel</ActionRow>
+          </>
+        : (
+          <DisclosureRow summary="Pair with a typed code (CLI or scripts)">
+            <form className="form-sub" onSubmit={event => {
+              event.preventDefault();
+              const chosen = name.trim();
+              void run(async () => {
+                setPairing(await agentApi<DevicePairing>('/agent/devices/pairing', { method: 'POST', body: { canApprove, ...(chosen ? { name: chosen } : {}) } }));
+                setLapsed(false);
+                setName('');
+                setCanApprove(false);
+                await load();
+              });
+            }}>
+              <Field id="device-name" label="Device name"><input id="device-name" value={name} maxLength={60} autoComplete="off" placeholder="Optional" onChange={event => setName(event.currentTarget.value)} /></Field>
+              <Switch label="Can approve changes" hint={APPROVE_HINT} checked={canApprove} disabled={busy} onChange={setCanApprove} />
+              <ActionRow submit disabled={busy}>Get a pairing code</ActionRow>
+            </form>
+          </DisclosureRow>
+        )}
+    </Section>
+  );
+}
+
+function BackupGroup() {
+  const { announce } = useApp();
+  const [files, setFiles] = useState<BackupFile[] | null>(null);
+  const [busy, run] = useTask();
+  const load = useCallback(async () => setFiles((await agentApi<{ items: BackupFile[] }>('/library/backups')).items), []);
+  useEffect(() => { void load().catch(() => setFiles(null)); }, [load]);
+  if (!files) return null;
+  const latest = files.find(file => file.kind === 'library');
+  return (
+    <Section title="Backups" footer="A private copy of the whole library, chats included, in its backups folder. It leaves out keys and sign-ins, and a chat you delete stays in copies made before that.">
+      <Row icon={History} label={latest ? `Last backup ${moment(latest.createdAt)}` : 'No backups yet'} />
+      <ActionRow icon={DatabaseBackup} disabled={busy} onClick={() => void run(async () => { await agentApi('/library/backups', { method: 'POST', body: {} }); await load(); announce('Backed up.'); })}>Back up now</ActionRow>
+    </Section>
+  );
+}
+
+/** States where saved keys can't be used, or nothing could be saved, so the row's dot says so. */
+const STOPPED_KEYS = new Set(['no-store', 'locked', 'missing', 'going-back', 'unreadable']);
+
+/** Always here, whatever the state, because this is where a person looks to find out how their keys are kept. */
+function KeysGroup() {
+  const { keys, epoch, loadKeys, announce } = useApp();
+  const [busy, run] = useTask();
+  const [choosing, setChoosing] = useState(false);
+  useEffect(() => { void loadKeys().catch(() => {}); }, [epoch, loadKeys]);
+  if (!keys) return null;
+  const { tag, on, detail } = keysRow(keys);
+  return (
+    <Section title="Saved keys">
+      <StatusRow state={on ? 'on' : STOPPED_KEYS.has(keys.state) ? 'problem' : 'off'} hint={detail}>{tag}</StatusRow>
+      {keys.state === 'no-store' && (choosing
+        ? <>
+            <p className="hint">{PLAIN_FILES_WARNING}</p>
+            <div className="form-buttons">
+              <button type="button" className="btn" disabled={busy} onClick={() => setChoosing(false)}>Cancel</button>
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run(async () => {
+                try {
+                  await agentApi('/credentials/storage/private-files', { method: 'POST', body: { confirm: true } });
+                  announce('Keys you save now go in plain files.');
+                } finally {
+                  setChoosing(false);
+                  await loadKeys();
+                }
+              })}>Keep keys in plain files</button>
+            </div>
+          </>
+        : <ActionRow onClick={() => setChoosing(true)}>Use plain files instead</ActionRow>)}
+    </Section>
+  );
+}
+
+/**
+ * The programs fn internet runs on this computer, whether each was found, and where. The agent's CLIs are set up in
+ * Connections. Transcription needs FFmpeg, whisper-cli, and a Whisper model, chosen here and saved in the shell's settings.
+ */
+function ToolsSettings({ settings, onSettings }: { settings: HostSettings; onSettings(next: HostSettings): void }) {
+  const [draft, setDraft] = useState(settings.podcastTools);
+  const [tools, setTools] = useState<TranscriptionTools | null>(null);
+  const [agents, setAgents] = useState<AgentCliReport | null>(null);
+  const [busy, run] = useTask();
+  const { announce, fail, epoch } = useApp();
+  useEffect(() => {
+    void api<TranscriptionTools>('/podcast-tools').then(setTools).catch(fail);
+    void api<AgentCliReport>('/agent-clis').then(setAgents).catch(fail);
+  }, [fail, epoch, settings.podcastTools]);
+  const found = (path: string | null, install: string) => path ? <code>{path}</code> : <>Not found. Install it with <code>{install}</code>, then reopen Settings.</>;
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const download = (id: string) => run(async () => {
+    setDownloading(id);
+    try {
+      await agentApi('/podcast-tools/models/download', { method: 'POST', body: { id } });
+      setTools(await api<TranscriptionTools>('/podcast-tools'));
+      announce('Model verified and ready to choose.');
+    } finally { setDownloading(null); }
+  });
+  const chosen = draft.model ?? '';
+  const listed = tools?.models.some(model => model.path === chosen) ?? false;
+  return <Section id="tools" title="Tools" footer={<>
+      <p>FFmpeg and whisper-cli transcribe audio on this computer. Choose a model and save to use it.</p>
+      <p>Saving restarts the local server and interrupts an account sign-in in progress.</p>
+    </>} onSubmit={() => void run(async () => { onSettings(await native.updateSettings({ podcastTools: draft })); announce('Tools saved. The local server is restarting.'); })}>
+    {agents?.items.map(agent => <StatusRow key={agent.id} state={agent.installed ? agent.signedIn === false ? 'problem' : 'on' : 'off'} hint={agent.installed ? `${agent.signedIn === false ? 'Not signed in' : 'Ready'}${agent.version ? ` · ${agent.version}` : ''}` : 'Not installed'}>{agent.name}</StatusRow>)}
+    <LinkRow href="#connections" icon={Plug}>Set up the agent in Connections</LinkRow>
+    <StatusRow state={tools?.ffmpeg ? 'on' : 'off'} hint={tools ? found(tools.ffmpeg, 'brew install ffmpeg') : 'Checking…'}>FFmpeg, for transcription and silence shortening</StatusRow>
+    <StatusRow state={tools?.ffprobe ? 'on' : 'off'} hint={tools ? found(tools.ffprobe, 'brew install ffmpeg') : 'Checking…'}>ffprobe, for embedded chapters</StatusRow>
+    <StatusRow state={tools?.whisper ? 'on' : 'off'} hint={tools ? found(tools.whisper, 'brew install whisper-cpp') : 'Checking…'}>whisper-cli, for transcription</StatusRow>
+    <StatusRow state={tools?.model ? 'on' : tools?.chosenModel ? 'problem' : 'off'} hint={tools ? tools.model ? <code>{tools.model}</code> : tools.chosenModel ? 'The chosen model file is missing.' : 'No model chosen yet.' : 'Checking…'}>Whisper model</StatusRow>
+    {tools && tools.models.length > 0 && <Field id="podcast-model-choice" label="Model" hint={`Found in ${tools.modelsFolder}.`}>
+      <select id="podcast-model-choice" value={listed ? chosen : chosen ? 'other' : ''} onChange={event => { const value = event.currentTarget.value; if (value !== 'other') setDraft({ ...draft, model: value || null }); }}>
+        <option value="">None</option>
+        {tools.models.map(model => <option key={model.path} value={model.path}>{model.name} · {sizeText(model.bytes)}</option>)}
+        {chosen && !listed && <option value="other">Another file</option>}
+      </select>
+    </Field>}
+    {tools?.catalog && <DisclosureRow summary="Download a Whisper model" icon={Download}>
+      <p className="hint">Choose a model to download from Hugging Face. fn internet checks its size and SHA-256 before adding it to the model picker.</p>
+      {tools.catalog.map(model => {
+        const installed = tools.models.some(file => file.name === model.name && file.bytes === model.bytes);
+        return <ActionRow key={model.id} disabled={busy || installed} onClick={() => void download(model.id)}
+          detail={installed ? 'Installed' : downloading === model.id ? 'Downloading…' : sizeText(model.bytes)}>{model.label}</ActionRow>;
+      })}
+      {downloading && <p role="status" className="hint">Downloading and checking the model…</p>}
+    </DisclosureRow>}
+    {tools && tools.models.length === 0 && <p className="hint">You can also put a whisper.cpp model in <code>{tools.modelsFolder}</code> or enter its full path below.</p>}
+    <DisclosureRow summary="File locations">
+      <p className="hint">Leave a program blank to use the standard installation locations on this computer.</p>
+      <Field id="podcast-model" label="Whisper model file" hint="Full path to a whisper.cpp model."><input id="podcast-model" value={chosen} placeholder="/path/to/ggml-base.en.bin" onChange={event => setDraft({ ...draft, model: event.currentTarget.value || null })} /></Field>
+      <Field id="podcast-ffmpeg" label="FFmpeg"><input id="podcast-ffmpeg" value={draft.ffmpeg ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffmpeg: event.currentTarget.value || null })} /></Field>
+      <Field id="podcast-ffprobe" label="ffprobe"><input id="podcast-ffprobe" value={draft.ffprobe ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffprobe: event.currentTarget.value || null })} /></Field>
+      <Field id="podcast-whisper" label="whisper-cli"><input id="podcast-whisper" value={draft.whisper ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, whisper: event.currentTarget.value || null })} /></Field>
+    </DisclosureRow>
+    <ActionRow submit disabled={busy || JSON.stringify(draft) === JSON.stringify(settings.podcastTools)}>Save tools</ActionRow>
+  </Section>;
+}
+
+export function SettingsView({ approvedDevice }: { approvedDevice: SignInRequest | null }) {
+  const { server, epoch, status, announce, fail } = useApp();
+  const [settings, setSettings] = useState<HostSettings | null>(null);
+  const [info, setInfo] = useState<ServerInfo | null>(null);
+  const [autostart, setAutostart] = useState(false);
+  const [port, setPort] = useState<number | null>(null);
+  const [qrTrigger, setQrTrigger] = useState(0);
+  const [theme, setTheme] = useState<Theme>(storedTheme);
+  // The keys and the agent change it too, so this follows whatever is in force.
+  const [size, setSize] = useState<TextSize>(textSize);
+  useEffect(() => onTextSize(setSize), []);
+  const [busy, run] = useTask();
+  useEffect(() => {
+    void native.getSettings().then(next => { setSettings(next); setPort(next.port); }).catch(fail);
+    void native.getAutostart().then(setAutostart).catch(() => {});
+  }, [fail]);
+  useEffect(() => {
+    if (server.state === 'running') void api<ServerInfo>('/server').then(setInfo).catch(fail);
+  }, [epoch, fail, server.state, settings]);
+  const local = `${apiBase()}/api/v1`;
+  const chooseTheme = (next: Theme) => {
+    setTheme(next);
+    saveTheme(next);
+  };
+  return (
+    <div className="single form-page">
+      <div className="pane-head" data-tauri-drag-region><div className="pane-title"><h1>Settings</h1></div></div>
+      <div className="single-scroll">
+        <div className="form-column">
+          <Section title="General">
+            <Row label="Appearance" icon={SunMoon}>
+              <Segmented label="Appearance" value={theme} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={chooseTheme} />
+            </Row>
+            {inApp && (
+              <Row label="Text size" icon={AArrowUp} hint="Makes everything in the window larger or smaller. ⌘+ and ⌘− do the same from anywhere.">
+                <div className="stepper" role="group" aria-label="Text size">
+                  {size !== DEFAULT_TEXT_SIZE && <button type="button" className="text-btn" onClick={() => chooseTextSize(DEFAULT_TEXT_SIZE)}>Reset</button>}
+                  <button type="button" className="icon-btn" aria-label="Smaller text" title="Smaller (⌘−)" disabled={size === TEXT_SIZES[0]} onClick={() => chooseTextSize(stepTextSize(size, -1))}><Minus size={15} /></button>
+                  <output aria-live="polite">{size}%</output>
+                  <button type="button" className="icon-btn" aria-label="Larger text" title="Larger (⌘+)" disabled={size === TEXT_SIZES[TEXT_SIZES.length - 1]} onClick={() => chooseTextSize(stepTextSize(size, 1))}><Plus size={15} /></button>
+                </div>
+              </Row>
+            )}
+            {settings && <Switch icon={Power} label="Open at login" hint="Starts in the background after you log in, so your other devices can reach the library." checked={autostart} disabled={busy}
+              onChange={next => void run(async () => { setAutostart(await native.setAutostart(next)); })} />}
+            {settings && <Switch icon={AppWindow} label="Keep running when the window closes" hint="The server stays available. Quit from the menu bar or system tray." checked={settings.keepRunning} disabled={busy}
+              onChange={next => void run(async () => setSettings(await native.updateSettings({ keepRunning: next })))} />}
+          </Section>
+
+          <HomeThemes appearance={theme} />
+
+          {settings && <Schedule settings={settings} info={info} onSettings={setSettings} />}
+          <Storage />
+          {settings && <ToolsSettings settings={settings} onSettings={setSettings} />}
+
+          <AgentSharingGroup />
+
+          {settings && <Tailnet settings={settings} info={info} onSettings={setSettings} onPairQr={() => setQrTrigger(n => n + 1)} />}
+          <DevicesGroup tailnetOrigin={settings?.tailscaleOrigin ?? null} approvedDevice={approvedDevice} qrTrigger={qrTrigger} />
+
+          <Section title="Library" footer="Holds your database and provider keys. Include this folder in your backups.">
+            <Row label="Folder" icon={Folder} stacked><code className="path">{server.dataDir ?? 'Not known yet'}</code></Row>
+            <Row label="Sources" icon={Rss}>{status?.sourceCount ?? '—'}</Row>
+            <Row label="Items" icon={Layers}>{status?.total ?? '—'}</Row>
+            <ActionRow icon={FolderOpen} onClick={() => void native.revealDataDir().catch(fail)}>Open folder</ActionRow>
+          </Section>
+          <BackupGroup />
+          <KeysGroup />
+
+          <Section title="Server" footer={<p>Requests that change anything must send <code>X-Fn-Internet: 1</code>. It marks intent and is not a password.</p>}>
+            <StatusRow aligned state={server.state === 'running' ? 'on' : server.state === 'failed' ? 'problem' : 'off'} hint={server.state === 'running' ? uptimeLabel(info?.startedAt) ?? undefined : undefined}>{server.state === 'running' ? 'Running' : server.state === 'failed' ? 'Stopped' : 'Starting'}</StatusRow>
+            <Row label="Port" icon={Hash}>{server.port}</Row>
+            <Row label="Local API address" icon={Link2} stacked><CopyValue value={local} label="local API address" /></Row>
+            <ActionRow icon={RotateCw} disabled={busy} onClick={() => void run(async () => { await native.restartServer(); announce('Server restarted.'); })}>Restart</ActionRow>
+            <ActionRow icon={ScrollText} onClick={() => void native.revealLogs().catch(fail)}>Show log</ActionRow>
+            <LinkRow url={`${local}/openapi.json`} icon={FileCode2}>API contract</LinkRow>
+            {settings && (
+              <DisclosureRow summary="Change port" icon={PenLine}>
+                <form className="form-sub" onSubmit={event => { event.preventDefault(); if (port) void run(async () => { setSettings(await native.updateSettings({ port })); announce(`Server moved to port ${port}.`); }); }}>
+                  <Row label="Port" htmlFor="server-port" hint="Restarting cancels an account authorization in progress."><input id="server-port" type="number" min={1024} max={65535} value={port ?? ''} required onChange={event => setPort(Number(event.currentTarget.value))} /></Row>
+                  <ActionRow submit disabled={busy || port === settings.port}>Save</ActionRow>
+                </form>
+              </DisclosureRow>
+            )}
+          </Section>
+
+          <Section title="About">
+            <Row label="Version" icon={Info}>{server.version}</Row>
+            <LinkRow url={`${apiBase()}/privacy`} icon={Shield}>Privacy</LinkRow>
+            <LinkRow url={`${apiBase()}/terms`} icon={FileText}>Terms</LinkRow>
+          </Section>
+        </div>
+      </div>
+    </div>
+  );
+}

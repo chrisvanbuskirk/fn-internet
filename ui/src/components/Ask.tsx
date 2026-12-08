@@ -1,0 +1,510 @@
+import { forwardRef, Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowUp, AudioLines, Check, Copy, Plus, RefreshCw, Rss, Square } from 'lucide-react';
+import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
+import { useApp, useTask } from '../lib/context.ts';
+import { plural } from '../lib/format.ts';
+import { native } from '../lib/native.ts';
+import type { AgentRuntimeStatus, AgentScope, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
+import { api } from '../lib/api.ts';
+import { addTitle, showMatch, SUGGESTED_NAMES, suggestionNote } from '../lib/shows.ts';
+import { citationKey, citationParts, type CitationRef } from '../../../src/core/citations.ts';
+import { parseAnswerBlocks, parseAnswerInline, type AnswerInline } from '../lib/answer-markdown.ts';
+import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
+import { audioTime } from '../lib/podcasts.ts';
+import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
+import { SECTION_NAMES } from '../lib/refresh.ts';
+import { workingLabel } from '../lib/live-turn.ts';
+import { Orbit } from './Orbit.tsx';
+import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
+import { useMentions } from './Mentions.tsx';
+
+export function loginLabel({ method, plan }: AgentRuntimeStatus): string {
+  if (method === 'apiKey') return 'API key, billed to that key';
+  if (method === 'subscription') return plan ? `${plan} plan` : 'plan';
+  return 'signed in';
+}
+
+const CITED_LENGTH = 72;
+/** A long title is cut at a word, so a citation reads as part of the sentence. The whole title is in its tooltip. */
+const citedTitle = (title: string) => {
+  const words = title.replace(/\s+/g, ' ').trim();
+  if (words.length <= CITED_LENGTH) return words;
+  const cut = words.slice(0, CITED_LENGTH);
+  return `${cut.slice(0, cut.lastIndexOf(' ') > 40 ? cut.lastIndexOf(' ') : CITED_LENGTH).replace(/[\s,;:.-]+$/, '')}…`;
+};
+
+/** Only a citation the core returned becomes a link. Markdown renders text-only formatting (no HTML, links, or images). */
+export function AnswerText<T extends CitationRef & { title: string; sourceName: string; available?: boolean }>({ text, running, cited, onOpen }: {
+  text: string; running: boolean; cited: readonly T[]; onOpen(item: T): void;
+}) {
+  const player = usePodcastPlayback();
+  const { fail } = useApp();
+  const known = new Map(cited.map(item => [citationKey(item), item]));
+  const renderCitations = (raw: string, prefix: string): ReactNode =>
+    citationParts(raw).map((part, index) => {
+      if (typeof part === 'string') return part;
+      const item = known.get(citationKey(part));
+      if (!item) return running ? null : part.raw;
+      const label = citedTitle(item.title) + (item.seconds === undefined ? '' : ` · ${audioTime(item.seconds)}`);
+      if (item.seconds !== undefined && item.available === false) return <span key={`${prefix}-${index}`} title="This citation is unavailable">{label}</span>;
+      const open = () => item.seconds === undefined ? onOpen(item) : void player.openPassage(item, item.seconds).catch(fail);
+      return <span key={`${prefix}-${index}`} role="link" tabIndex={0} className="citation" title={`${item.title}\n${item.sourceName}`} onClick={open}
+        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{label}</span>;
+    });
+  const renderInline = (nodes: readonly AnswerInline[], prefix: string): ReactNode =>
+    nodes.map((node, index) => {
+      const key = `${prefix}-${index}`;
+      if (node.type === 'text') return <Fragment key={key}>{renderCitations(node.text, key)}</Fragment>;
+      if (node.type === 'code') return <code key={key}>{node.text}</code>;
+      if (node.type === 'strong') return <strong key={key}>{renderInline(node.children, key)}</strong>;
+      if (node.type === 'em') return <em key={key}>{renderInline(node.children, key)}</em>;
+      return <del key={key}>{renderInline(node.children, key)}</del>;
+    });
+  const blocks = parseAnswerBlocks(text.replace(/\n{3,}/g, '\n\n'));
+  return (
+    <div className="answer-text answer-md">
+      {blocks.map((block, index) => {
+        const key = `b-${index}`;
+        if (block.type === 'paragraph') return <p key={key}>{renderInline(parseAnswerInline(block.text), key)}</p>;
+        if (block.type === 'heading') return block.level <= 2
+          ? <h3 key={key}>{renderInline(parseAnswerInline(block.text), key)}</h3>
+          : <h4 key={key}>{renderInline(parseAnswerInline(block.text), key)}</h4>;
+        if (block.type === 'ul') return <ul key={key}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{renderInline(parseAnswerInline(item), `${key}-${j}`)}</li>)}</ul>;
+        if (block.type === 'ol') return <ol key={key}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{renderInline(parseAnswerInline(item), `${key}-${j}`)}</li>)}</ol>;
+        if (block.type === 'quote') return <blockquote key={key}>{renderInline(parseAnswerInline(block.lines.join('\n')), key)}</blockquote>;
+        if (block.type === 'code') return <pre key={key}><code>{block.text}</code></pre>;
+        return <hr key={key} />;
+      })}
+    </div>
+  );
+}
+
+/** Copies, then says so in the window's notice. Words still being fetched can be passed as a promise. */
+export function useCopy(): (words: string | Promise<string>, done?: string) => Promise<boolean> {
+  const { announce } = useApp();
+  return useCallback((words: string | Promise<string>, done = 'Copied.') => copyToClipboard(words).then(
+    () => { announce(done); return true; },
+    () => { announce('Could not copy. Select the text instead.'); return false; },
+  ), [announce]);
+}
+
+/** A small copy button under a message. It shows a check for a moment once the words are on the clipboard. */
+export function CopyButton({ label, done, words }: { label: string; done: string; words(): string }) {
+  const copy = useCopy();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button type="button" className="message-action" title={label} aria-label={label} onClick={() => void copy(words(), done).then(setCopied)}>
+      {copied ? <Check size={13} /> : <Copy size={13} />}
+    </button>
+  );
+}
+
+/** What the person asked, set apart from the answer. */
+export const Question = forwardRef<HTMLDivElement, { text: string; found?: boolean }>(function Question({ text, found = false }, ref) {
+  return (
+    <div ref={ref} className={`question${found ? ' is-found' : ''}`}>
+      <h2 className="question-text">{text}</h2>
+      <div className="message-actions"><CopyButton label="Copy question" done="Question copied." words={() => text} /></div>
+    </div>
+  );
+});
+
+/** An answer's own tools, under it. */
+export function AnswerActions({ message }: { message: CopyMessage }) {
+  return <div className="message-actions"><CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} /></div>;
+}
+
+/** An answer still showing from the stream, as words to copy. */
+export const exchangeCopy = (exchange: Exchange): CopyMessage => ({
+  role: 'assistant', text: exchange.text, error: exchange.error,
+  citations: exchange.citations,
+  cards: exchange.proposals.map(({ card, state, message }) => ({ title: card.title, changes: card.changes, state, outcome: message })),
+});
+
+const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', declined: 'Not changed.', expired: 'This ran out without being applied.' };
+
+/** A proposed change, written by the core from stored names. Nothing happens until someone clicks Apply. */
+/**
+ * What the agent wants to do, put to the person as a choice. The words are the app's own account of what happens, never
+ * the model's, so a misled model can't misdescribe what a click does.
+ */
+const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
+
+export function ProposalCard({ card, state, message, onChoose }: { card: ConfirmationCard; state: Proposal['state']; message: string | null; onChoose(decision: 'apply' | 'decline'): void }) {
+  const choose = onChoose;
+  const open = state === 'open' || state === 'working';
+  const level = LEVEL_LABEL[card.level];
+  return (
+    <div className={`proposal proposal-${card.level} is-${state}`}>
+      {level && <p className="proposal-cost-label">{level}</p>}
+      <p className="proposal-title">{card.title.replace(/[.!?]?$/, '?')}</p>
+      {card.afterReading && open && <p className="proposal-warning">The agent had read feed text when it suggested this, and that text can try to steer it. Apply this only if it's what you asked for.</p>}
+      <ul>{card.changes.map(change => <li key={change}>{change}</li>)}</ul>
+      {open ? (
+        <div className="actions">
+          <button type="button" className="reply reply-yes" disabled={state === 'working'} onClick={() => choose('apply')}>{card.level === 'cost' ? 'Yes, approve the cost' : card.level === 'send' ? 'Yes, send it' : card.level === 'removes' ? 'Yes, remove them' : 'Yes'}</button>
+          <button type="button" className="reply" disabled={state === 'working'} onClick={() => choose('decline')}>No</button>
+        </div>
+      ) : state === 'failed' ? <p className="error-text" role="alert">{message}</p> : <p className="proposal-outcome">{message ?? SETTLED[state]}</p>}
+      {state === 'applied' && card.markerUndo && <UndoAdMarkers {...card.markerUndo} />}
+    </div>
+  );
+}
+
+/** The conversation for one item or section, shown in the same type as what it is about. */
+/** Shows the agent is working, and on what. A model can go quiet for a minute, and a Stop button alone doesn't say so. */
+export function Working({ tool, className = 'working', size = 26 }: { tool: string | null; className?: string; size?: number }) {
+  return <p className={className} role="status"><Orbit size={size} /><span>{workingLabel(tool)}…</span></p>;
+}
+
+/** The replies the agent offered, as buttons, and a way to type your own. A click sends that reply as the person's answer. */
+export function Replies({ threadKey }: { threadKey: string }) {
+  const thread = useThread(threadKey);
+  const busy = useAgentBusy();
+  const offered = thread?.replies;
+  if (!offered || busy || thread.exchanges.some(exchange => exchange.running)) return null;
+  const typeOwn = () => (document.querySelector<HTMLElement>(`[data-ask-field="${CSS.escape(threadKey)}"]`) ?? document.querySelector<HTMLElement>('[data-ask-field]'))?.focus();
+  return (
+    <div className="replies" role="group" aria-label="Suggested replies">
+      {offered.replies.map(reply => <button key={reply} type="button" className="reply" onClick={() => void agentFree().then(free => { if (free) void ask(threadKey, offered.scope, reply, offered.runtime, offered.model, true); })}>{reply}</button>)}
+      <button type="button" className="reply reply-own" onClick={typeOwn}>Type my own</button>
+    </div>
+  );
+}
+
+const hostOf = (address: string) => { try { return new URL(address).hostname.replace(/^www\./, ''); } catch { return address; } };
+
+/** A search result that looks like a feed. The core checks it's one this answer found, reads it, and adds it only if it's an RSS or Atom feed. */
+function SearchFeedRow({ feed, chatId, messageId }: { feed: SearchFeed; chatId: string | null; messageId: string | undefined }) {
+  const { announce, loadSources, loadStatus, sources } = useApp();
+  const [busy, run] = useTask();
+  const [added, setAdded] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  // From the live list, so the row stays right if the source is removed afterwards.
+  const shown = added !== null && sources.some(source => source.id === added);
+  const add = () => void run(async () => {
+    if (!chatId || !messageId) return;
+    setProblem(null);
+    const outcome = await agentApi<SearchFeedAddResult>(`/agent/chats/${encodeURIComponent(chatId)}/feeds`, { method: 'POST', body: { messageId, url: feed.url } });
+    if (outcome.status === 'refused') { setProblem(outcome.message); return; }
+    setAdded(outcome.source.id);
+    await Promise.all([loadSources(), loadStatus()]);
+    announce(outcome.existing ? `${outcome.source.name} is already in your library.` : outcome.itemsCollected === undefined ? `${outcome.source.name} added.` : `${outcome.source.name} added · ${plural(outcome.itemsCollected, 'new item')}.`);
+  });
+  return (
+    <li className="dir-row">
+      <span className="tile" aria-hidden="true"><Rss size={16} /></span>
+      <div className="dir-copy"><strong title={feed.title}>{feed.title}</strong><span className={problem ? 'dir-wrap' : undefined} title={problem ? undefined : feed.url}>{problem ?? hostOf(feed.url)}</span></div>
+      <div className="dir-trailing">{shown
+        ? <span className="dir-added"><Check size={14} />Added</span>
+        : <button type="button" className="icon-btn icon-btn-large" disabled={busy || !chatId || !messageId} aria-label={`Add ${feed.title}`} title={`Add ${feed.title}`} onClick={add}>{busy ? <RefreshCw size={16} className="spinning" /> : <Plus size={18} />}</button>}</div>
+    </li>
+  );
+}
+
+/**
+ * Websites, podcasts, channels, and Bluesky people the agent named, each with an add button. What the agent gave is the
+ * model's, so nothing goes out until a click, and the button shows all of it. A podcast or channel is searched for by the
+ * very name shown, and the one with that name added, or what was found listed to choose from. A website is read at the
+ * address shown, and a Bluesky person at the handle shown, the same way as typing either in Connections. The note says
+ * who gets what.
+ *
+ * Add all first lists every name and address it will add, then presses each row's own button in turn, so each is looked up
+ * exactly as a click on it would be, one at a time. One that needs a choice stops there and shows its choices.
+ */
+export function SuggestedShows({ shows }: { shows: SuggestedShow[] }) {
+  const presses = useRef(new Map<string, () => Promise<boolean>>());
+  const [confirming, setConfirming] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [done, setDone] = useState<ReadonlySet<string>>(new Set());
+  const { announce } = useApp();
+  const keyOf = (show: SuggestedShow) => `${show.kind} ${show.address ?? show.name}`;
+  // Only what isn't in the library yet, so the list and the count say what Add all would do now.
+  const left = shows.filter(show => !done.has(keyOf(show)));
+  const addAll = async () => {
+    setConfirming(false);
+    setAdding(true);
+    let added = 0;
+    try { for (const show of left) if (await presses.current.get(keyOf(show))?.()) added += 1; }
+    finally { setAdding(false); }
+    announce(added === left.length ? `Added all ${left.length}.` : `Added ${added} of ${left.length}. The rest say why, or which to choose.`);
+  };
+  return (
+    <div className="suggested-shows">
+      <ul className="found-feeds" aria-label="Sources to add">{shows.map(show => <ShowRow key={keyOf(show)} show={show} adding={adding} onAdded={() => setDone(previous => new Set([...previous, keyOf(show)]))} press={press => { if (press) presses.current.set(keyOf(show), press); else presses.current.delete(keyOf(show)); }} />)}</ul>
+      {(left.length > 1 || adding) && !confirming && <div className="add-all"><button type="button" className="btn btn-small" disabled={adding} onClick={() => setConfirming(true)}>{adding ? <><RefreshCw size={14} className="spinning" />Adding…</> : <><Plus size={14} />Add all {left.length}</>}</button></div>}
+      {confirming && left.length > 0 && <div className="add-all-confirm" role="group" aria-label="Add all">
+        <p>Add these {left.length}, each the way its own button would?</p>
+        <ul>{left.map(show => <li key={keyOf(show)}><strong>{show.name}</strong>{show.kind === 'website' ? ` · ${show.address}` : show.kind === 'bluesky' ? ` · @${show.address}` : ` · ${SUGGESTED_NAMES[show.kind]}`}</li>)}</ul>
+        <div className="form-buttons"><button type="button" className="btn" onClick={() => setConfirming(false)}>Cancel</button><button type="button" className="btn btn-primary" onClick={() => void addAll()}>Add {left.length}</button></div>
+      </div>}
+      <p className="hint">{suggestionNote(shows.map(show => show.kind))}</p>
+    </div>
+  );
+}
+
+const KIND_ICONS = { podcast: AudioLines, youtube: YouTubeGlyph, website: Rss, bluesky: BlueskyGlyph } as const;
+
+function ShowRow({ show, adding, press, onAdded }: { show: SuggestedShow; adding: boolean; press(press: (() => Promise<boolean>) | null): void; onAdded(): void }) {
+  const { announce, loadSources, loadStatus, sources } = useApp();
+  const [busy, run] = useTask();
+  const [added, setAdded] = useState<string | null>(null);
+  const [choices, setChoices] = useState<FeedSearchResult[] | null>(null);
+  const [options, setOptions] = useState<NonNullable<ConnectionPlan['choices']> | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  // Set the moment a source is added, for Add all, which can't wait for the row to draw again.
+  const made = useRef<string | null>(null);
+  // From the live list, so the row stays right if the source is removed afterwards.
+  const shown = added !== null && sources.some(source => source.id === added);
+  const finish = async (source: { id: string; name: string }, existing: boolean) => {
+    let refreshed: { items: SyncResult[] } | null = null;
+    // A refresh already in progress is fine: the next one collects this source.
+    if (!existing) try { refreshed = await api<{ items: SyncResult[] }>('/sync', { method: 'POST', body: { sourceId: source.id } }); } catch { /* Reported on the source. */ }
+    made.current = source.id;
+    onAdded();
+    setAdded(source.id);
+    setChoices(null);
+    setOptions(null);
+    await Promise.all([loadSources(), loadStatus()]).catch(() => {});
+    announce(existing ? `${source.name} is already in your library.` : refreshed ? `${source.name} added · ${plural(refreshed.items.reduce((count, item) => count + item.inserted, 0), 'new item')}.` : `${source.name} added.`);
+  };
+  const add = async (found: FeedSearchResult) => {
+    if (found.added && found.sourceId) { made.current = found.sourceId; onAdded(); setAdded(found.sourceId); setChoices(null); announce(`${found.name} is already in your library.`); return; }
+    const outcome = await api<DirectoryAddResult>('/directory/add', { method: 'POST', body: { kind: show.kind, feedUrl: found.feedUrl } });
+    if (outcome.status === 'refused') { setProblem(outcome.message); return; }
+    await finish(outcome.source, outcome.existing);
+  };
+  // A website or person is planned as if it had been typed in Connections, and only what the button shows is sent.
+  const plan = async (input: string, kind?: string) => {
+    const found = await api<ConnectionPlan>('/connections/plan', { method: 'POST', body: { input, ...(kind ? { kind } : {}) } });
+    if (found.source && !found.requirements.some(requirement => requirement.required && !requirement.configured)) {
+      const before = new Set(sources.map(source => source.id));
+      const source = await api<PublicSource>('/sources', { method: 'POST', body: found.source });
+      await finish(source, before.has(source.id));
+    } else if (found.choices?.length) setOptions(found.choices);
+    else setProblem(found.message);
+  };
+  const lookNow = () => run(async () => {
+    setProblem(null);
+    if (show.kind === 'website' || show.kind === 'bluesky') { await plan(show.address ?? '', show.kind === 'bluesky' ? 'bluesky' : undefined); return; }
+    const found = await api<DirectorySearchResult>('/directory/search', { method: 'POST', body: { query: show.name, kind: show.kind } });
+    const next = showMatch(show.name, found.items, show.id);
+    if ('add' in next) await add(next.add);
+    else if (next.choose.length) setChoices(next.choose);
+    else setProblem(`${found.provider} has nothing called that.`);
+  });
+  const look = () => void lookNow();
+  // Add all presses this row's button, unless it's added already or waiting on a choice. True when it ends up added.
+  const waiting = Boolean(choices || options);
+  useEffect(() => {
+    press(async () => {
+      if (made.current) return true;
+      if (waiting) return false;
+      await lookNow();
+      return made.current !== null;
+    });
+    return () => press(null);
+  }); // Re-registered each render, so Add all always presses the row as it is now.
+  const pick = (found: FeedSearchResult) => void run(async () => { setProblem(null); await add(found); });
+  const choose = (option: NonNullable<ConnectionPlan['choices']>[number]) => void run(async () => { setProblem(null); setOptions(null); await plan(option.input, option.kind); });
+  const Icon = KIND_ICONS[show.kind];
+  const where = show.kind === 'website' ? show.address : show.kind === 'bluesky' ? `@${show.address}` : null;
+  return (
+    <li className="show-row">
+      <div className="dir-row">
+        <span className="tile" aria-hidden="true"><Icon size={16} /></span>
+        <div className="dir-copy"><strong title={show.name}>{show.name}</strong><span className={problem ? 'dir-wrap' : where ? 'dir-wrap dir-address' : undefined} title={where ?? undefined}>{problem ?? (choices || options ? 'Which one?' : [where, SUGGESTED_NAMES[show.kind]].filter(Boolean).join(' · '))}</span></div>
+        <div className="dir-trailing">{shown
+          ? <span className="dir-added"><Check size={14} />Added</span>
+          : !choices && !options && <button type="button" className="icon-btn icon-btn-large" disabled={busy || adding} aria-label={`Add ${show.name}`} title={addTitle(show)} onClick={look}>{busy ? <RefreshCw size={16} className="spinning" /> : <Plus size={18} />}</button>}
+        </div>
+      </div>
+      {choices && !shown && (
+        <ul className="show-choices" aria-label={`Shows called ${show.name}`}>
+          {choices.map(found => (
+            <li key={found.id} className="dir-row">
+              <div className="dir-copy"><strong title={found.name}>{found.name}</strong><span>{[found.author, found.genre].filter(Boolean).join(' · ') || ' '}</span></div>
+              <div className="dir-trailing">
+                <button type="button" className="icon-btn icon-btn-large" disabled={busy} aria-label={`Add ${found.name}${found.author ? ` by ${found.author}` : ''}`} title={`Add ${found.name}`} onClick={() => pick(found)}><Plus size={18} /></button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {options && !shown && (
+        <ul className="show-choices" aria-label={`Feeds found for ${show.name}`}>
+          {options.map(option => (
+            <li key={`${option.kind} ${option.input}`} className="dir-row">
+              <div className="dir-copy"><strong title={option.input}>{option.label}</strong><span>{SECTION_NAMES[option.kind] ?? option.kind}</span></div>
+              <div className="dir-trailing">
+                <button type="button" className="icon-btn icon-btn-large" disabled={busy} aria-label={`Add ${option.label}`} title={`Add ${option.label}`} onClick={() => choose(option)}><Plus size={18} /></button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/** Feeds an answer's web searches found, each with an add button. */
+export function SearchFeeds({ feeds, chatId, messageId }: { feeds: SearchFeed[]; chatId: string | null; messageId: string | undefined }) {
+  return <ul className="found-feeds" aria-label="Feeds the search found">{feeds.map(feed => <SearchFeedRow key={feed.url} feed={feed} chatId={chatId} messageId={messageId} />)}</ul>;
+}
+
+/** A change the agent made at once, because the person asked for it by name, with one click to take it back. The core decides what Undo does. */
+function ChangeMade({ change, onUndo }: { change: QuickChange; onUndo(): Promise<boolean> }) {
+  const { announce, loadSources, loadStatus } = useApp();
+  const [busy, run] = useTask();
+  const undo = () => void run(async () => {
+    if (!await onUndo()) return;
+    await Promise.all([loadSources(), loadStatus()]);
+    announce('Undone.');
+  });
+  return (
+    <div className="change-made">
+      <Check size={14} aria-hidden="true" />
+      <p>{change.undone ? `Undone: ${change.text}` : change.text}{change.problem && <span className="error-text" role="alert"> {change.problem}</span>}</p>
+      {!change.undone && !change.problem && <button type="button" className="btn btn-small" disabled={busy} onClick={undo}>Undo</button>}
+    </div>
+  );
+}
+
+export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: Item): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
+  const thread = useThread(threadKey);
+  const last = useRef<HTMLDivElement>(null);
+  const count = thread?.exchanges.length ?? 0;
+  const latest = thread?.exchanges.at(-1);
+  // The answer stays in view as it arrives, then is left alone.
+  useEffect(() => { if (latest?.running) last.current?.scrollIntoView({ block: 'end' }); }, [count, latest?.running, latest?.text]);
+  if (!count) return thread?.replies ? <Replies threadKey={threadKey} /> : null;
+  return (
+    <section className="answers" aria-label="Answers" aria-live="polite">
+      {thread!.exchanges.map((exchange, index) => (
+        <div key={exchange.id} className="turn" ref={index === count - 1 ? last : undefined}>
+          <Question text={exchange.question} />
+          <div className="answer">
+            {exchange.text && <AnswerText text={exchange.text} running={exchange.running} cited={exchange.citations} onOpen={onOpen} />}
+            {exchange.feeds && exchange.feeds.length > 0 && <SearchFeeds feeds={exchange.feeds} chatId={thread!.threadId} messageId={exchange.messageId} />}
+            {exchange.shows && exchange.shows.length > 0 && !exchange.running && <SuggestedShows shows={exchange.shows} />}
+            {exchange.changes?.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoChange(threadKey, exchange.id, change.id)} />)}
+            {exchange.proposals.map(({ card, state, message }) => <ProposalCard key={card.id} card={card} state={state} message={message} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
+            {exchange.running && <Working tool={exchange.tool ?? null} />}
+            {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
+            {!exchange.running && (exchange.text || exchange.proposals.length > 0) && <AnswerActions message={exchangeCopy(exchange)} />}
+          </div>
+        </div>
+      ))}
+      <Replies threadKey={threadKey} />
+    </section>
+  );
+}
+
+export function FirstUseNotice({ runtime, onDone }: { runtime: AgentRuntimeStatus; onDone(): void }) {
+  const { fail } = useApp();
+  return (
+    <div className="ask-notice">
+      <p>Your questions, and the titles, summaries, authors, source names, links, and stored podcast transcript passages the agent reads, go to {runtime.provider} through your own login. That account's data settings apply, and questions count against its plan limits or usage credits.</p>
+      <div className="actions">
+        <button type="button" className="btn btn-small" onClick={() => void native.openExternal(runtime.dataUrl).catch(fail)}>How {runtime.provider} uses data</button>
+        <button type="button" className="btn btn-small btn-primary" onClick={onDone}>OK</button>
+      </div>
+    </div>
+  );
+}
+
+/** Which model answers. It only shows when the CLI has said what it can run, and starts on whatever that CLI defaults to. */
+export function ModelMenu({ runtime, value, disabled, onChange }: { runtime: string; value: string | null; disabled?: boolean; onChange(model: string | null): void }) {
+  const models = useModels(runtime);
+  if (!models.length) return null;
+  const standard = models.find(model => model.isDefault);
+  const shown = models.some(model => model.id === value && !model.isDefault) ? value! : '';
+  return <> · <select className="ask-runtime" aria-label="Model" value={shown} disabled={disabled} onChange={event => onChange(event.currentTarget.value || null)}>
+    <option value="">{standard && !/^default\b/i.test(standard.name) ? `Default (${standard.name})` : 'Default'}</option>
+    {models.filter(model => !model.isDefault).map(model => <option key={model.id} value={model.id} title={model.description ?? undefined}>{model.name}</option>)}
+  </select></>;
+}
+
+/** Another device's answer holds the agent until it finishes. It lives on the server, so only this can stop it. */
+export function BusyElsewhere() {
+  const { fail } = useApp();
+  if (!useBusyElsewhere()) return null;
+  return <p className="ask-state" role="status">The agent is answering on another device. <button type="button" className="text-btn" onClick={() => void stopElsewhere().catch(fail)}>Stop it</button></p>;
+}
+
+/** Asks about one item or section. Without a ready agent there is no field at all. */
+export const AskField = forwardRef<HTMLInputElement, {
+  runtime: AgentRuntimeStatus;
+  choices: AgentRuntimeStatus[];
+  threadKey: string;
+  scope: AgentScope;
+  placeholder: string;
+  className: string;
+  showNotice?: boolean;
+  /**
+   * Where the item's whole article is, if it has one to fetch. Fetching it takes a person's click, for one question at a
+   * time. Left out when the library surely holds the whole article, or the first part of one too long to keep, which
+   * the agent then reads with the item and fetches nothing. It stays when the library holds only what a feed carried,
+   * because that may be an excerpt. `articleToFetch` in `ui/src/lib/links.ts` says which, from what the core marked.
+   */
+  articleHost?: string | undefined;
+  onAsked?(): void;
+  onEscape?(): void;
+}>(function AskField({ runtime, choices, threadKey, scope, placeholder, className, showNotice = false, articleHost, onAsked, onEscape }, ref) {
+  const [draft, setDraft] = useState('');
+  const [whole, setWhole] = useState(false);
+  const thread = useThread(threadKey);
+  // A choice belongs to one agent and one thread.
+  const threadModel = !thread?.runtime || thread.runtime === runtime.id ? thread?.model ?? null : null;
+  const [model, setModel] = useState<string | null>(threadModel);
+  useEffect(() => { setModel(threadModel); }, [runtime.id, threadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const noticed = useNoticeSeen(runtime.id);
+  const busy = useAgentBusy();
+  const input = useRef<HTMLInputElement | null>(null);
+  const mentions = useMentions(draft, setDraft, input);
+  // The notice shows once, beside the item. The list's field waits for it.
+  if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
+  const submit = () => {
+    const question = draft.trim();
+    if (!question || busy) return;
+    void agentFree().then(free => {
+      if (!free) return;
+      setDraft('');
+      setWhole(false);
+      onAsked?.();
+      void ask(threadKey, whole && scope.kind === 'item' ? { ...scope, wholeArticle: true } : scope, question, runtime.id, model);
+    });
+  };
+  return (
+    <form className={className} onSubmit={event => { event.preventDefault(); submit(); }}>
+      <div className="ask-row">
+        <input ref={node => { input.current = node; if (typeof ref === 'function') ref(node); else if (ref) ref.current = node; }} aria-label="Ask" data-ask-field={threadKey} placeholder={placeholder} maxLength={2000} value={draft} {...mentions.aria}
+          onChange={event => setDraft(event.currentTarget.value)} onSelect={mentions.onSelect} onBlur={mentions.onBlur} onKeyDown={event => {
+          // While people are offered, the arrows, Enter, and Escape are the list's.
+          if (mentions.onKeyDown(event)) return;
+          if (event.key !== 'Escape') return;
+          event.currentTarget.blur();
+          onEscape?.();
+        }} />
+        {mentions.list}
+        {busy
+          ? <button type="button" className="icon-btn send-btn is-stop" title="Stop" aria-label="Stop" onClick={stopAsking}><Square size={11} fill="currentColor" /></button>
+          : <button type="submit" className="icon-btn send-btn" title="Ask" aria-label="Ask" disabled={!draft.trim()}><ArrowUp size={15} /></button>}
+      </div>
+      <BusyElsewhere />
+      {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
+      <p className="ask-state">
+        {choices.length > 1
+          ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select>
+          : runtime.name}<ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} /> · {loginLabel(runtime)}
+        {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
+      </p>
+    </form>
+  );
+});

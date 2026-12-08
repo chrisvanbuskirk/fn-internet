@@ -1,0 +1,34 @@
+name: Rust shell
+
+# Runs Tauri shell unit tests on PRs into develop when src-tauri/ changes. PRs into main are covered by Desktop.
+on:
+  pull_request:
+    branches: [develop]
+    paths: ['src-tauri/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Cargo test (src-tauri)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Tauri shell unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          triple=$(rustc -vV | awk '/^host:/ { print $2 }')
+          mkdir -p src-tauri/binaries dist-ui
+          : > "src-tauri/binaries/fn-internet-server-${triple}"
+          cargo test --manifest-path src-tauri/Cargo.toml

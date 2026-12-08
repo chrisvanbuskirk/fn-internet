@@ -1,0 +1,107 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import type { HostSettings, PageState, ServerStatus, TailscaleStatus } from './types.ts';
+
+export const inApp = '__TAURI_INTERNALS__' in window;
+
+// Outside the app window (design previews in a browser) these stand in for the host, against
+// the synthetic demo server. They are never reachable from the packaged app.
+const previewUrl = (import.meta.env.VITE_API_BASE as string | undefined) ?? 'http://127.0.0.1:4399';
+let previewSettings: HostSettings = { port: 4399, tailnetPort: 8444, tailscaleOrigin: null, tailscaleOnlySelf: false, tailscaleUserLogin: null, refreshEnabled: true, refreshHours: [7, 12, 19], keepRunning: true, agentCliPaths: { claude: null, codex: null, grok: null }, podcastTools: { ffmpeg: null, ffprobe: null, whisper: null, model: null } };
+const previewTailscale = (): TailscaleStatus => ({
+  installed: true, connected: true, backendState: 'Running', hostName: 'studio.example-tailnet.ts.net', userLogin: 'owner@example.org', origin: 'https://studio.example-tailnet.ts.net:8444',
+  served: Boolean(previewSettings.tailscaleOrigin), conflict: false, funnel: false,
+});
+let previewAutostart = false;
+let previewPage: PageState = { url: null, title: null, loading: false, notice: null, error: null };
+const previewPageListeners = new Set<(page: PageState) => void>();
+const setPreviewPage = (page: PageState): PageState => {
+  previewPage = page;
+  for (const listener of previewPageListeners) listener(page);
+  return page;
+};
+
+export const native = {
+  exportPodcastClip: (id: string, revision: string, start: number, end: number): Promise<boolean> => inApp
+    ? invoke('export_podcast_clip', { request: { id, revision, start, end } })
+    : Promise.reject(new Error('Open the desktop app to export an audio clip.')),
+  serverStatus: (): Promise<ServerStatus> => inApp ? invoke('server_status') : Promise.resolve({ state: 'running', port: 4399, url: previewUrl, dataDir: '/Users/you/Library/Application Support/fn internet', error: null, version: '0.1.0' }),
+  // Required by the agent's routes. A preview runs against the synthetic demo server's fixed token.
+  agentToken: (): Promise<string | null> => inApp ? invoke('agent_token') : Promise.resolve('demo-agent-token'),
+  restartServer: (): Promise<void> => inApp ? invoke('restart_server') : Promise.resolve(),
+  getSettings: (): Promise<HostSettings> => inApp ? invoke('get_settings') : Promise.resolve(previewSettings),
+  updateSettings: async (change: Partial<Pick<HostSettings, 'port' | 'tailscaleOnlySelf' | 'refreshEnabled' | 'refreshHours' | 'keepRunning' | 'agentCliPaths' | 'podcastTools'>>): Promise<HostSettings> => {
+    if (inApp) return invoke('update_settings', { change });
+    previewSettings = { ...previewSettings, ...change, ...(change.tailscaleOnlySelf ? { tailscaleUserLogin: previewTailscale().userLogin } : {}) };
+    return previewSettings;
+  },
+  tailscaleStatus: (): Promise<TailscaleStatus> => inApp ? invoke('tailscale_status') : Promise.resolve(previewTailscale()),
+  tailscaleEnable: async (): Promise<{ status: TailscaleStatus; consentUrl: string | null }> => {
+    if (inApp) return invoke('tailscale_enable');
+    previewSettings = { ...previewSettings, tailscaleOrigin: previewTailscale().origin };
+    return { status: previewTailscale(), consentUrl: null };
+  },
+  tailscaleDisable: async (): Promise<TailscaleStatus> => {
+    if (inApp) return invoke('tailscale_disable');
+    previewSettings = { ...previewSettings, tailscaleOrigin: null };
+    return previewTailscale();
+  },
+  getAutostart: async (): Promise<boolean> => inApp ? (await invoke<{ enabled: boolean }>('get_autostart')).enabled : previewAutostart,
+  setAutostart: async (enabled: boolean): Promise<boolean> => {
+    if (inApp) return (await invoke<{ enabled: boolean }>('set_autostart', { enabled })).enabled;
+    previewAutostart = enabled;
+    return enabled;
+  },
+  homeFrame: (): Promise<{ available: boolean; address: string }> => {
+    if (inApp) return invoke('home_frame');
+    // A preview gets the frame from the demo server, with the same headers. The real server never serves it.
+    const address = new URL(previewUrl);
+    address.port = String(Number(address.port) + 1);
+    return Promise.resolve({ available: true, address: address.href });
+  },
+  /** Tells the shell this window can still run, for the page it's showing, or that no page is showing. */
+  homeBeat: (version: number | null): Promise<void> => inApp ? invoke('home_beat', { version }) : Promise.resolve(),
+  /** The version the shell replaced the window to get away from, once. */
+  homeFrozen: (): Promise<number | null> => inApp ? invoke('home_frozen') : Promise.resolve(null),
+  openExternal: (url: string): Promise<void> => {
+    if (inApp) return invoke('open_external', { url });
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return Promise.resolve();
+  },
+  browserOpen: (url: string): Promise<PageState> => inApp ? invoke('browser_open', { url }) : Promise.resolve(setPreviewPage({ url, title: null, loading: false, notice: null, error: null })),
+  browserPlace: (bounds: { x: number; y: number; width: number; height: number } | null): Promise<void> => inApp ? invoke('browser_place', { bounds }) : Promise.resolve(),
+  browserGo: (action: 'back' | 'forward' | 'reload'): Promise<void> => inApp ? invoke('browser_go', { action }) : Promise.resolve(),
+  browserClose: async (): Promise<void> => {
+    if (inApp) return invoke('browser_close');
+    setPreviewPage({ url: null, title: null, loading: false, notice: null, error: null });
+  },
+  browserState: (): Promise<PageState> => inApp ? invoke('browser_state') : Promise.resolve(previewPage),
+  onBrowserState: (handler: (page: PageState) => void): (() => void) => {
+    if (inApp) return subscribe('browser-state', handler);
+    previewPageListeners.add(handler);
+    return () => previewPageListeners.delete(handler);
+  },
+  revealDataDir: (feedExports = false): Promise<void> => inApp ? invoke('reveal_data_dir', { feedExports }) : Promise.resolve(),
+  revealLogs: (): Promise<void> => inApp ? invoke('reveal_logs') : Promise.resolve(),
+  onServerStatus: (handler: (status: ServerStatus) => void): (() => void) => subscribe('server-status', handler),
+  onTrayRefresh: (handler: () => void): (() => void) => subscribe('tray-refresh', handler),
+  onSignInReview: (handler: () => void): (() => void) => {
+    if (!inApp) return () => {};
+    const stop = getCurrentWebview().listen('review-sign-in', handler);
+    return () => { void stop.then(unlisten => unlisten()); };
+  },
+  takeSignInReview: (): Promise<string | null> => inApp ? invoke('take_sign_in_review') : Promise.resolve(null),
+  // Keeps the window's own frame and menus matching a theme chosen in Settings. Null follows the system.
+  setWindowTheme: (theme: 'light' | 'dark' | null): void => { if (inApp) void getCurrentWindow().setTheme(theme).catch(() => {}); },
+  // The app's own webview only, as a browser's zoom is. In a browser the browser's own zoom does this.
+  setZoom: (factor: number): void => { if (inApp) void getCurrentWebview().setZoom(factor).catch(() => {}); },
+  focusWindow: (): void => { if (inApp) void getCurrentWindow().setFocus(); },
+};
+
+function subscribe<T>(event: string, handler: (payload: T) => void): () => void {
+  if (!inApp) return () => {};
+  const stop = listen<T>(event, message => handler(message.payload));
+  return () => { void stop.then(unlisten => unlisten()); };
+}

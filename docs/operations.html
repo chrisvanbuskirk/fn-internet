@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operating fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Operating fn internet</h1>
+<p>The desktop app is the normal way to run fn internet: it starts the server, runs the schedule, and manages the tailnet route from its Settings page. See <a href="desktop.html">the desktop guide</a>. The LaunchAgent procedures below apply to a headless Mac (see <a href="desktop.html#moving-the-mac-studio-to-the-app">moving a headless Mac to the app</a> when switching to the desktop app). Backups, restores, credentials, and diagnostics apply to both.</p>
+<p>This runbook covers single-library macOS host operation and private Tailscale access. Commands that start collection can contact providers and consume their quota or credits. Use status and fixture tests for routine inspection; reserve forced live checks for an intended account update.</p>
+<p>The paths below show the default macOS layout. On another machine, choose its checkout, data directory, Node executable, and exact Tailscale origin explicitly. <a href="project-status.html">Project status</a> summarizes what is implemented; this guide describes operating procedures rather than proving that a particular host is running.</p>
+
+<h2 id="installation-map">Installation map</h2>
+<table>
+<thead><tr><th>Component</th><th>Default macOS location or setting</th></tr></thead>
+<tbody><tr><td>Runtime checkout</td><td><code>~/GitHub/fn-internet</code></td></tr>
+<tr><td>Node executable used by LaunchAgents</td><td><code>/opt/homebrew/bin/node</code></td></tr>
+<tr><td>Local HTTP listener</td><td><code>127.0.0.1:4317</code></td></tr>
+<tr><td>Private HTTPS origin</td><td><code>https://host.tailnet.ts.net:8444</code></td></tr>
+<tr><td>Data directory</td><td><code>~/Library/Application Support/fn internet</code></td></tr>
+<tr><td>Database</td><td><code>fn-internet.sqlite</code> inside the data directory</td></tr>
+<tr><td>Provider keys, clients, and tokens</td><td><code>credentials/</code> inside the data directory</td></tr>
+<tr><td>Web LaunchAgent</td><td><code>~/Library/LaunchAgents/com.fn-internet.web.plist</code></td></tr>
+<tr><td>Refresh LaunchAgent</td><td><code>~/Library/LaunchAgents/com.fn-internet.refresh.plist</code></td></tr>
+<tr><td>Logs</td><td><code>~/Library/Logs/fn internet/</code></td></tr>
+</tbody>
+</table>
+<p>The app was called Little Internet while it was being built, and nothing keeps that name now. A library still in a <code>Little Internet</code> folder is moved to <code>fn internet</code>, whole, the first time the app, the CLI, or the MCP server looks for it, and a database file still called <code>little-internet.sqlite</code> is renamed <code>fn-internet.sqlite</code> as it opens. If both folders exist, the new one is used and the old one is left for you to sort out. The background jobs are <code>com.fn-internet.web</code> and <code>com.fn-internet.refresh</code>, with logs in <code>~/Library/Logs/fn internet</code>. The installer stops if jobs with the old <code>com.little-internet</code> labels are still installed, and says how to remove them, because they would keep running beside the new ones on the same library. <code>LITTLE_INTERNET_DATA_DIR</code> is no longer read: use <code>FN_INTERNET_DATA_DIR</code>.</p>
+<p>SQLite uses WAL mode. The <code>-wal</code> and <code>-shm</code> files beside the database are working state, not disposable cache while processes are running. Use SQLite's backup API rather than copying only a live main database file.</p>
+<p>The library belongs to the user running the application. On macOS and Linux, provider files require an owned <code>credentials/</code> directory with mode <strong>0700</strong> and regular files with mode <strong>0600</strong>. On Windows, the application sets that directory's access list to shut out other standard accounts. A new library encrypts them when the system credential store works. A library with plain files keeps them unencrypted at rest until a person moves them. See <a href="#how-secrets-are-stored">how secrets are stored</a>. Keep backups just as private as the live library.</p>
+
+<h2 id="inspect-before-changing-anything">Inspect before changing anything</h2>
+<p>Start in the actual runtime checkout and select the library explicitly:</p>
+<pre><code class="language-sh">cd ~/GitHub/fn-internet
+export FN_INTERNET_DATA_DIR="$HOME/Library/Application Support/fn internet"
+git status --short
+git log -1 --oneline
+node --version
+node dist/adapters/cli.js accounts status
+node dist/adapters/cli.js credentials status
+curl --fail --silent --show-error http://127.0.0.1:4317/api/v1/status
+</code></pre>
+<p>CLI account/key status shows metadata, not secret values. Source and item listings contain personal library information; inspect them locally and do not attach raw output to an issue or commit. Loading a service against an older database can run its schema migration, so make the pre-upgrade backup <strong>before invoking newly built code against live data</strong>.</p>
+<p>Inspect the installed processes and schedule separately:</p>
+<pre><code class="language-sh">launchctl print "gui/$(id -u)/com.fn-internet.web"
+launchctl print "gui/$(id -u)/com.fn-internet.refresh"
+plutil -p "$HOME/Library/LaunchAgents/com.fn-internet.refresh.plist"
+tailscale serve status
+</code></pre>
+<p>Verify the LaunchAgent arguments point to this checkout, the intended data directory, and the expected Node executable. A refresh job is normally idle between runs; that alone is not a failure. Its latest exit status, account check timestamps, source refresh results, and logs describe the last run.</p>
+
+<h2 id="start-update-and-restart">Start, update, and restart</h2>
+<p>For a new checkout, install dependencies and validate the code:</p>
+<pre><code class="language-sh">npm ci
+npm run check
+</code></pre>
+<p>For an existing installation, inspect and preserve local work before updating Git. A serving checkout should track <code>main</code>; feature work is reviewed through <code>develop</code> and then a separate promotion PR to <code>main</code>. Follow the <a href="development-workflow.html">development workflow</a> and do not switch the serving checkout to an integration or feature branch as an incidental update.</p>
+<p>Review the intended promoted changes, take a private backup before a schema change, and stop other library writers when migrating. Build/test the runtime checkout; building a separate development clone does not change the running service. A merge into either branch does not automatically deploy to the Mac. The application requires Node 24 or newer.</p>
+<p>Inspect the proposed macOS setup first:</p>
+<pre><code class="language-sh">node scripts/install-macos.mjs \
+  --node /opt/homebrew/bin/node \
+  --data-dir "$FN_INTERNET_DATA_DIR" \
+  --tailscale-origin https://host.tailnet.ts.net:8444 \
+  --hours 7,12,19 \
+  --dry-run
+</code></pre>
+<p>To install or replace the two jobs, run the same command without <code>--dry-run</code>. The installer refuses a job belonging to another checkout and an unmanaged occupied port. It saves previous plist files under the data directory's <code>launchd-backups/</code>; those plist backups are <strong>not library backups</strong>. Run the installer as the library owner, without <code>sudo</code>.</p>
+<p>Both jobs run when loaded. Installing them can immediately begin account checks and feed collection. The server is kept alive after login; the refresh process exits after its work. The installer registers <code>refresh</code>, which checks due account lists before content collection. An older installation using <code>sync</code> must be reinstalled to gain those periodic account checks.</p>
+<p>For a code-only update with unchanged job arguments, after the build succeeds:</p>
+<pre><code class="language-sh">launchctl kickstart -k "gui/$(id -u)/com.fn-internet.web"
+curl --fail --silent --show-error http://127.0.0.1:4317/api/v1/status
+</code></pre>
+<p>A server restart invalidates any OAuth authorization currently in progress. Finish consent first, or start it again afterward. Existing stored authorizations are separate from the pending browser flow.</p>
+<p>Then call the private HTTPS address from an authorized device and verify expected account/source status in the app or API. Record the deployed Git revision and actual results separately from a successful build. No automatic updater currently pulls new source or reinstalls jobs.</p>
+
+<h2 id="tailscale-and-device-access">Tailscale and device access</h2>
+<p>The server always binds to loopback. In the app, <strong>Share on my tailnet</strong> does this setup. For a headless server, the web job's <code>--tailscale-origin</code> permits exactly the HTTPS origin that Serve exposes; it does not configure Tailscale itself. On a new host, inspect existing Serve routes before adding the intended port:</p>
+<pre><code class="language-sh">tailscale serve status
+tailscale serve --bg --https=8444 http://127.0.0.1:4317
+tailscale serve status
+</code></pre>
+<p>Preserve unrelated Serve routes. Do not reset all Serve configuration to repair one application. Use private <strong>Serve</strong>, with no public Funnel. Tailnet policy must allow only the people/devices that should be able to read and change this whole library.</p>
+<p>Other devices connect Tailscale and call the private HTTPS origin's <code>/api/v1</code>. Local loopback addresses on those devices refer to the device itself, not the host. There is no browser reading interface: opening the address shows only a server identity page. The native SwiftUI iPhone reader lives in <code>clients/iphone/</code>; iPadOS, Catalyst, and Android clients remain planned.</p>
+<p>Test the layers separately: a successful loopback <code>/status</code> confirms the Node service; a successful HTTPS request confirms the private route from that client. If the host sleeps or the server is stopped, Tailscale reachability alone does not keep the API available.</p>
+
+<h2 id="what-runs-on-which-schedule">What runs on which schedule</h2>
+<table>
+<thead><tr><th>Operation</th><th>Timing</th><th>Effect</th></tr></thead>
+<tbody><tr><td>Server</td><td>While the app runs, or at user login for the web job; restarted after an unexpected exit</td><td>Serves the stored library and API</td></tr>
+<tr><td>Scheduled <code>refresh</code></td><td>At job load and every hour</td><td>Checks due provider accounts, then collects whatever is due. Hours are set in the library, 07:00, 12:00, and 19:00 local time by default</td></tr>
+<tr><td>Retention clean up</td><td>Once a day, as part of a scheduled <code>refresh</code></td><td>Removes what each rule says has aged out, and compacts the library if that frees a good share of it. A failure removes nothing, and tries again at the next refresh</td></tr>
+<tr><td>YouTube account check</td><td>Eligible 24 hours after the last successful check</td><td>Reads subscriptions and reconciles managed sources</td></tr>
+<tr><td>X account check</td><td>Eligible 168 hours after the last successful check, while X is being collected and has hours on its schedule</td><td>Reads follows and reconciles managed sources, at $0.01 a person, up to half again as many people as are known and at least 200 more. Skipped with no request otherwise. Only this computer can start one or bring the schedule back</td></tr>
+<tr><td>Failed account retry</td><td>Eligible no sooner than one hour after failure</td><td>Retries at a later scheduled run, preserving the last complete baseline</td></tr>
+<tr><td>Today daily selection</td><td>Requested by a client for its calendar date</td><td>Creates or reads the stored selection; a new date is not generated by a midnight job</td></tr>
+</tbody>
+</table>
+<p>The installer uses the host's local clock; it does not pin a time zone in the plist. Changing the Mac's time zone changes the schedule. Calendar events missed during sleep coalesce into one launch on wake. This is scheduled collection, not guaranteed continuous availability or full historical backfill.</p>
+<p><code>nextCheckAt</code> is the earliest eligible automatic check. A job at 12:00 may still be too early if the previous day's successful check finished at 12:02; the next scheduled opportunity is 19:00. A failed account check does not prevent enabled content sources from refreshing, although the aggregate command reports failure.</p>
+
+<h3 id="deliberate-manual-operations">Deliberate manual operations</h3>
+<pre><code class="language-sh"># Collect enabled content only.
+node dist/adapters/cli.js sync
+
+# Run the same sequence as the scheduled job.
+node dist/adapters/cli.js refresh
+
+# Check the complete YouTube subscription list now, without fetching videos.
+node dist/adapters/cli.js accounts reconcile --provider youtube --force
+
+# Ask launchd to start the scheduled job now.
+launchctl kickstart "gui/$(id -u)/com.fn-internet.refresh"
+</code></pre>
+<p>These operations return structured per-account/per-source results. Inspect <code>ok</code>, <code>status</code>, and <code>reason</code>, not merely whether JSON was printed. HTTP reconciliation also returns an <code>error</code> result with HTTP 200 when a provider check fails; see <a href="api.html#periodic-account-checks">the API guide</a>.</p>
+<p>Forcing a check bypasses its interval and failure delay, but cannot override an active check lease. Repeatedly forcing X checks consumes paid reads without making the schedule more reliable. New X sources remain paused until deliberately enabled; existing manual source choices remain in effect.</p>
+<p>Older imported sources may have no account ownership metadata. Normal reconciliation leaves them alone. The explicit <code>--adopt-existing</code> migration requires both a provider and <code>--force</code>; it can pause adopted channels absent from the provider list. Review <a href="agent-workflows.html#periodic-account-checks">the adoption procedure</a> and the intended account before using it. It is not a routine refresh flag.</p>
+
+<h2 id="stop-and-resume-for-maintenance">Stop and resume for maintenance</h2>
+<p>Stop both jobs and prevent them restarting at the next login:</p>
+<pre><code class="language-sh">launchctl disable "gui/$(id -u)/com.fn-internet.web"
+launchctl disable "gui/$(id -u)/com.fn-internet.refresh"
+launchctl bootout "gui/$(id -u)/com.fn-internet.web"
+launchctl bootout "gui/$(id -u)/com.fn-internet.refresh"
+</code></pre>
+<p>If a job is already unloaded, <code>bootout</code> can report that it does not exist. Confirm the actual state with <code>launchctl print</code>. Stop any foreground collector and disconnect MCP clients using this library as well. Unloading LaunchAgents does not stop independently launched CLI/MCP processes.</p>
+<p>To resume, run the installer with the intended paths and origin. It enables and loads both jobs. Library files remain intact, and this does not change Tailscale Serve. A normal login is required for these user services; they are not pre-login boot daemons.</p>
+
+<h2 id="consistent-private-backups">Consistent private backups</h2>
+<p><code>node dist/adapters/cli.js backup create</code> makes a checked copy of the whole library, chats and their search index included, in <code>backups/</code> inside the data directory. It holds the <a href="connectors.html#whole-text">whole text</a> of every article the library kept, and <code>counts.texts</code> in what it prints says how many, so treat the file as you would the articles. It is safe while the app, jobs, and other writers are running, because it includes what is still in the write-ahead log. Add <code>--out FILE</code> to put it somewhere else, and it refuses to replace a file. The copy is one self-contained SQLite file with mode 0600, in a folder with mode 0700 unless you chose the location.</p>
+<p>The app also makes one by itself before an upgrade. A new version can change how the library is stored, that can't be undone, and an older version refuses to open a library a newer one has upgraded. So the first time a new version opens your library, it copies it to <code>backups/fn-internet-before-upgrade-<em>N</em>-<em>date</em>.sqlite</code>, where <em>N</em> is the version the library was at, checks the copy, and only then upgrades. If the copy can't be made, because the disk is full or the folder can't be written to, nothing is changed and the app doesn't open the library until it can. The newest three of these are kept, and older ones go as new ones arrive. Backups you make yourself are never removed. To go back, restore that file into a new folder with <code>backup restore</code> and open it with the version of the app that made it.</p>
+<p>The oldest library this version upgrades is one at schema 25. Anything older was made while the app was still being built, before its first release, and the app refuses it without changing it. Open one of those with the copy of the app that made it.</p>
+<ul>
+<li>It holds your chats and library in plain text, so store it as privately as the library. It is not encrypted.</li>
+<li>It leaves out <code>credentials/</code>, so restoring one needs keys and account authorization again, or the fuller procedure below.</li>
+<li>It leaves out <code>chrome-profile/</code>, which holds the sign-ins for <a href="#sites-you-sign-in-to">sites you sign in to</a>. A restored library lists every site as needing sign-in, with its switch for the agent off, and what was collected from them is still there to read.</li>
+<li>A chat you delete stays in the copies made before you deleted it.</li>
+<li>Nothing makes these on a schedule or removes old ones. The ones made by themselves are before the first time a retention rule removes anything, and before a removal after a month without a clean up, in case the clock is wrong.</li>
+<li><code>backup restore</code> puts the restored library back to keeping everything, so its first refresh can't remove what you restored it to get back. Choose your limits again when you're ready. A library copied by hand keeps its rules, so its first refresh applies them.</li>
+<li>Items that a retention rule removed stay in the copies made before that.</li>
+</ul>
+<p>To restore, copy it into a new folder, which leaves the current library and the backup alone, then open that folder:</p>
+<pre><code class="language-bash">node dist/adapters/cli.js backup restore --in BACKUP_FILE --to NEW_FOLDER
+</code></pre>
+<pre><code class="language-bash">node dist/adapters/cli.js --data-dir NEW_FOLDER chat list
+</code></pre>
+<p>It refuses a folder that already exists, a damaged file, and a file from a newer version. Check the restored library before you point the app at it with <code>FN_INTERNET_DATA_DIR</code>.</p>
+
+<h3 id="full-installation-with-credentials">Full installation, with credentials</h3>
+<p>Before a migration, take a database snapshot and preserve the matching credential files. For a coherent full-installation backup, use the maintenance procedure above to stop <strong>all</strong> writers first: web, refresh, foreground CLI, and MCP. This also prevents refresh-token rotation during the credential copy.</p>
+<p>The following example uses Python's SQLite backup API, checks the resulting database, copies only the credential records, and writes aggregate metadata. It does not print credentials or source lists. Store its destination outside Git and outside any publicly shared folder.</p>
+<pre><code class="language-sh">export FN_INTERNET_DATA_DIR="$HOME/Library/Application Support/fn internet"
+export FN_INTERNET_BACKUP_DIR="$HOME/Library/Application Support/fn internet Backups/$(date +%Y%m%d-%H%M%S)"
+python3 - &lt;&lt;'PY'
+import json
+import os
+import shutil
+import sqlite3
+import stat
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+os.umask(0o077)
+source = Path(os.environ["FN_INTERNET_DATA_DIR"]).expanduser().resolve(strict=True)
+destination = Path(os.environ["FN_INTERNET_BACKUP_DIR"]).expanduser()
+database = source / "fn-internet.sqlite"
+if not database.is_file():
+    raise SystemExit("Source database does not exist")
+destination.mkdir(mode=0o700, parents=True, exist_ok=False)
+with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as live:
+    with closing(sqlite3.connect(destination / database.name)) as snapshot:
+        live.backup(snapshot)
+        if snapshot.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise SystemExit("Backup integrity check failed; keep the live library unchanged")
+        metadata = {
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "schemaVersion": snapshot.execute("PRAGMA user_version").fetchone()[0],
+            "sources": snapshot.execute("SELECT count(*) FROM sources").fetchone()[0],
+            "items": snapshot.execute("SELECT count(*) FROM items").fetchone()[0],
+        }
+os.chmod(destination / database.name, 0o600)
+credentials = source / "credentials"
+if credentials.exists():
+    directory = credentials.lstat()
+    if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or stat.S_IMODE(directory.st_mode) != 0o700:
+        raise SystemExit("Inspect credential directory ownership and permissions before backing up")
+    target = destination / "credentials"
+    target.mkdir(mode=0o700)
+    for entry in [*credentials.glob("*.secret"), *credentials.glob("*.enc"), *credentials.glob("*.enc.new"), *credentials.glob("storage.json")]:
+        info = entry.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise SystemExit("Inspect credential file ownership and permissions before backing up")
+        shutil.copy2(entry, target / entry.name)
+        os.chmod(target / entry.name, 0o600)
+(destination / "snapshot.json").write_text(json.dumps(metadata, indent=2) + "\n")
+print(json.dumps({"backup": str(destination), **metadata}, indent=2))
+PY
+git rev-parse HEAD &gt; "$FN_INTERNET_BACKUP_DIR/code-revision.txt"
+</code></pre>
+<p>Run the final Git command from the runtime checkout. If it has local changes, the commit ID alone does not describe all code; preserve the reviewed patch separately with the backup. A script error means the backup is incomplete: inspect it before treating it as a recovery point. Transient credential locks are intentionally not copied.</p>
+<p>Keep the original library untouched until the backup reports success. Resume the installed jobs after the maintenance work. There is no built-in backup scheduler, retention policy, or encrypted backup service; arrange those separately if required. Copies of OAuth tokens deserve the same access restrictions as the originals, and old backups may contain secrets that have since been rotated.</p>
+
+<h2 id="restore-without-overwriting-the-current-library">Restore without overwriting the current library</h2>
+<p>Restore into a <strong>new private directory</strong> first. Keep the current data directory and selected backup intact so the operation remains reversible. Stop all writers as above, choose the exact known-good backup, and verify its <code>snapshot.json</code>, recorded revision, and database integrity.</p>
+<p>Example commands below intentionally use a new destination. Replace the timestamp with the chosen backup; do not use an existing destination:</p>
+<pre><code class="language-sh">export FN_INTERNET_BACKUP_DIR="$HOME/Library/Application Support/fn internet Backups/CHOSEN_TIMESTAMP"
+export FN_INTERNET_RESTORE_DIR="$HOME/Library/Application Support/fn internet Restored-$(date +%Y%m%d-%H%M%S)"
+python3 - &lt;&lt;'PY'
+import os
+import shutil
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+os.umask(0o077)
+backup = Path(os.environ["FN_INTERNET_BACKUP_DIR"]).expanduser().resolve(strict=True)
+restored = Path(os.environ["FN_INTERNET_RESTORE_DIR"]).expanduser()
+database = backup / "fn-internet.sqlite"
+with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as snapshot:
+    if snapshot.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+        raise SystemExit("Backup integrity check failed")
+restored.mkdir(mode=0o700, exist_ok=False)
+shutil.copy2(database, restored / database.name)
+os.chmod(restored / database.name, 0o600)
+if (backup / "credentials").exists():
+    shutil.copytree(backup / "credentials", restored / "credentials")
+print("Restored into a separate directory; original library and backup are unchanged")
+PY
+</code></pre>
+<p>This example assumes the backup was made and retained with the private permissions above. Stop on any command failure. Use the matching or a compatible newer application build. Inspect the restored library locally with an explicit <code>--data-dir</code>; this may perform its supported schema migration. Then install the jobs with <code>--data-dir "$FN_INTERNET_RESTORE_DIR"</code> and update any MCP/client process configuration to use that same directory. Do not leave different adapters pointed at different libraries by accident. Loading the jobs resumes scheduled live collection.</p>
+<p>Validate source/item totals, a saved/read sample if applicable, account status, the app, and private access. Restoring an old credential backup does not revive a revoked grant, and a rotated provider refresh token may no longer work; complete browser authorization again when necessary. Keep recovery data until the restored service is verified.</p>
+<p>Libraries from schema version 25 onward upgrade automatically through numbered transactional steps in <code>src/core/schema.ts</code> (with a pre-upgrade backup made first); libraries older than schema 25 are refused untouched. There is no database downgrade command. Rolling back across a schema change requires the matching older code <strong>and its pre-upgrade database backup</strong> in a separate directory; do not launch an older build against a newer schema or copy an old database over a live one.</p>
+
+<h2 id="credential-and-account-lifecycle">Credential and account lifecycle</h2>
+<p>Use the app's Connections page for private key/client entry, or the supported CLI stdin setters from a secure local source. Do not place values in command arguments, shell history, issue text, screenshots, source configuration, or chat. MCP has no credential or account-setup tools. <a href="account-setup.html">Account setup</a> lists exact client types, callback URLs, scopes, and provider-console steps.</p>
+<p>OAuth clients being configured, accounts being authorized, lists being imported, and content being collected are separate states. An API key is not a replacement for the YouTube user grant needed to read subscriptions. YouTube uses read-only scopes; X uses read-only scopes by default, and can request full scopes only if you explicitly enable your X account for the on-board agent (where any write still requires approving a confirmation card).</p>
+<p>When a grant expires or is revoked, open Connections and authorize again. OAuth attempts expire after ten minutes and after a server restart. The browser must stay connected to Tailscale so it can return to the exact callback origin. Google external Testing grants for the requested scope expire after seven days; the setup guide covers ongoing personal-use configuration.</p>
+<p>For client-secret rotation, create the replacement in the provider console, save the new client values in Connections, and complete consent again. Changing client configuration clears the previous local authorization. Re-saving identical configuration preserves it. Verify a targeted operation after rotation, then retire the old secret at the provider when appropriate. Revoke a grant in the provider's account controls when you want the provider to stop accepting it; stopping fn internet alone is not provider-side revocation.</p>
+<p>Account switching does not transfer prior source ownership. Old account-managed sources and stored items remain in the library. Review their enabled state and the new account's identity instead of assuming a new login isolates users. This is one person's shared library, not a multi-user service.</p>
+
+<h2 id="diagnostics">Diagnostics</h2>
+<p>Logs are <code>web.log</code>, <code>web.error.log</code>, <code>refresh.log</code>, and <code>refresh.error.log</code> under <code>~/Library/Logs/fn internet/</code>. Account and source results also expose the most recent sanitized error. Logs can contain personal source information even when credentials are redacted. Inspect locally and share only the narrow sanitized error needed to explain a problem. Never collect raw OAuth callback query strings or credential records for a bug report. Log rotation is not installed by this project.</p>
+<table>
+<thead><tr><th>Symptom</th><th>Check</th><th>Action</th></tr></thead>
+<tbody><tr><td>Loopback API unavailable</td><td>Web LaunchAgent state, executable/checkout path, error log, port ownership</td><td>Correct the specific job/build issue; do not kill an unidentified process using the port</td></tr>
+<tr><td>Loopback works, phone cannot connect</td><td>Device Tailscale connection, Serve route, tailnet access, exact HTTPS origin</td><td>Repair that layer and retain private Serve; do not enable Funnel</td></tr>
+<tr><td>Refresh job is not running</td><td>Last exit status and latest result timestamps</td><td>Idle between scheduled runs is normal; trigger one intended run if needed</td></tr>
+<tr><td>Refresh exited nonzero but some feeds updated</td><td>Aggregate <code>ok</code> and individual account/source results</td><td>Address failed entries; successful sources and existing content are retained</td></tr>
+<tr><td>New subscriptions do not appear immediately</td><td>Account <code>lastCheckedAt</code>/<code>nextCheckAt</code>, scheduled command is <code>refresh</code></td><td>Wait for the next eligible run or intentionally check now</td></tr>
+<tr><td>Account check says <code>in_progress</code></td><td>Another server/CLI/MCP check and its bounded lease</td><td>Let the active check finish; force does not bypass the lease</td></tr>
+<tr><td>A manual channel disappeared from the provider but remains enabled locally</td><td>Its ownership and whether it was explicitly adopted</td><td>Manual sources are intentionally independent; choose their local state explicitly</td></tr>
+<tr><td>A returned source stays paused</td><td>Whether it was manually paused or was a new X import</td><td>Enable only if desired; manual pause and paid-import defaults are preserved</td></tr>
+<tr><td>X has sources but no posts</td><td>Paused/enabled state, account authorization, developer credits</td><td>Select intended paid feeds before enabling collection; do not bulk-enable to diagnose</td></tr>
+<tr><td>OAuth callback is rejected</td><td>Exact callback URI including port/path, same browser, pending state, Tailscale reachability</td><td>Start a new consent attempt after correcting the mismatch</td></tr>
+<tr><td>YouTube was connected, later requires consent</td><td>Grant revocation/expiry and Google Testing status</td><td>Reauthorize and use the intended personal-use OAuth configuration</td></tr>
+<tr><td>Today does not change after collection</td><td>Existing daily selection and its date</td><td>Expected for a nonempty selection; use Everything or explicitly request a new selection</td></tr>
+<tr><td>CLI/MCP shows another library</td><td><code>--data-dir</code>, <code>FN_INTERNET_DATA_DIR</code>, and job arguments</td><td>Point each adapter to the same intended directory</td></tr>
+<tr><td>Credential permissions error</td><td>Ownership, symlink/hardlink status, directory/file mode</td><td>Correct only the intended private path; do not relax validation or recursively expose the library</td></tr>
+<tr><td>Old executable rejects database version</td><td>Code revision and snapshot schema version</td><td>Use a compatible build or a separate matching pre-upgrade restore</td></tr>
+</tbody>
+</table>
+<p>For a useful handoff, record the code revision, whether the running job was restarted, the chosen data directory, aggregate status, relevant timestamps, and the narrow failure. Distinguish a build/test pass, a successful provider read, a deployed server, a current schedule, and a reachable client. None substitutes for the others.</p>
+
+<h2 id="x-post-allowance">X post allowance</h2>
+<p>The scheduled <code>refresh</code> command now uses the single budgeted following collector once configured. The allowance starts at $1/day and the person chooses it, up to $100, fixed to America/Denver. The agent's use of the account counts against it, and follow-list and profile reads from collection are separate. Configure it deliberately; see <a href="x-feed.html">your X feed</a> and <a href="channels.html">your accounts</a>.</p>
+
+<h2 id="how-secrets-are-stored">How secrets are stored</h2>
+<p>Client secrets, OAuth tokens, API keys, the Bluesky app password, and the Mastodon token are in the library's <code>credentials/</code> folder, one file each. The folder is mode 0700 and the files 0600 on Unix, with an access list on Windows that shuts out other standard accounts.</p>
+<p><strong>A new library encrypts them.</strong> A random key is kept in the system credential store: Keychain on macOS, Credential Manager on Windows, Secret Service on Linux. Each secret is a <code>.enc</code> file, encrypted with AES-256-GCM and tied to its ID and this library. The key isn't in the library folder, so a copy of the folder or a backup of it holds nothing usable on another computer or account. On this account a copy opens with the same key, so it holds the same secrets. Nothing done in a copy can take the key from the original, and running <code>decrypt-to-files</code> and then <code>migrate</code> in a copy gives it a key of its own.</p>
+<p><strong>A library that already has plain <code>.secret</code> files keeps them until a person moves them.</strong> See <a href="#moving-an-existing-library">moving an existing library</a>. Until then they're unencrypted. Those files stop other accounts on the computer. They don't stop a program running as you, an administrator, or anyone who gets the disk without FileVault or BitLocker, and a backup that isn't encrypted holds them too.</p>
+<p>Encryption doesn't stop a program running as you on Windows or Linux, and on macOS it stops one only until it tries hard. It doesn't stop a compromised running server, or undo plain copies made earlier. The <a href="secret-storage-plan.html#4-what-it-actually-stops">secret storage plan</a> goes through this for each platform. The agent's token is always a plain file, because other programs here read it, and it changes each time the server starts.</p>
+<p><strong>Who macOS asks about.</strong> A keychain item trusts programs by their signing identifier and certificate, so each identity gets one approval.</p>
+<table>
+<thead><tr><th>Program</th><th>When macOS asks</th></tr></thead>
+<tbody><tr><td>The server in a <a href="desktop.html#signed-builds-for-your-own-macs">signed build</a></td><td>Not when it made the key. Not after a restart or a rebuild, or when the certificate is renewed under the same name. That's true for whoever starts it, on any copy of the folder</td></tr>
+<tr><td>An ad-hoc build, such as <code>npm run desktop:dev</code> or a CI installer</td><td>After every rebuild</td></tr>
+<tr><td>The CLI or MCP server under <code>node</code></td><td>Once for that <code>node</code>, and again when <code>node</code> is upgraded. Any script run by an approved <code>node</code> can then read the key too</td></tr>
+<tr><td>Anything else that asks for the key</td><td>Every time. Press Deny unless you started it and know why</td></tr>
+</tbody>
+</table>
+<p>"Always Allow" adds that program to the key's list. To take it off, find <code>com.fninternet.credentials</code> in Keychain Access, then use Get Info and Access Control.</p>
+<p><strong>It never falls back by itself.</strong> If the store is locked or missing, whatever needs a key waits, and everything else keeps collecting. A YouTube channel falls back to its public feed. Saving a key is refused, with HTTP 503. A prompt nobody answers is asked again less and less often, up to once an hour. On a computer with no store, you can choose plain files for a library with no encrypted keys, and it can't undo encryption. That means Linux with no session bus or no Secret Service, or a Windows logon with no credential set, such as over SSH. A locked keychain or a refused prompt doesn't count, so unlock it and save again. In the app, the choice appears in Settings under Saved keys, only after saving on this computer has failed for that reason. It asks the store once more first, and says what you're agreeing to. From the CLI, <code>credentials storage --private-files --confirm --data-dir PATH</code> doesn't need a failure, because you're at the command line, so it has you name the library and confirm. Neither can be reached from another device, through MCP, or by the agent.</p>
+<p><strong>The app says which it is.</strong> Settings always has a Saved keys row: encrypted and in which store, waiting for approval, locked, key missing, not encrypted, or a move or a way back that stopped. A banner appears while keys can't be used, and says what's paused. <code>credentials status</code> and <code>GET /credentials</code> report the same state under <code>keys</code>, with no values. Unlock the store or approve its prompt and it picks up by itself.</p>
+<p>A copied <code>.enc</code> file is only useful where its key is. Moved to another computer or another account, it can't be opened, so save those keys again.</p>
+
+<h3 id="moving-an-existing-library">Moving an existing library</h3>
+<p>Nothing moves by itself, because a version older than this can't read encrypted files. A server started against a library by mistake would otherwise lock out the version in use. A person starts it, and a server start only finishes a move that has already been recorded.</p>
+<ol>
+<li><p><strong>Update whatever serves this library first</strong>, so everything that reads it understands encrypted files (for example, the installed desktop app or headless checkout).</p>
+</li>
+<li><p><strong>Back up.</strong> Take a <a href="#full-installation-with-credentials">full backup with credentials</a>, and stop all writers while you do. It holds plain keys, so keep it private.</p>
+</li>
+<li><p><strong>Move, with everything else still stopped.</strong> Name the library, and use the program that will normally read the keys, because the program that makes the key can read it without asking. With the app, that's the packaged server. With LaunchAgents, it's the installed checkout's CLI, and any other checkout is refused.</p>
+<pre><code class="language-bash">fn-internet-server --migrate-credentials --confirm --data-dir PATH
+</code></pre>
+<pre><code class="language-bash">node dist/adapters/cli.js --data-dir PATH credentials migrate --confirm
+</code></pre>
+<p>This holds the library's database while it works. Anything else with the library open stops it, whatever version that is, and a job that starts meanwhile can't get in. If anything stops it, every key still reads, and running it again finishes. Locks left by a crash can make it say it's busy for up to five minutes, so wait and run it again.</p>
+</li>
+<li><p><strong>Approve the prompt if macOS asks.</strong> Any other program that reads the key needs its own approval, and any script run by an approved <code>node</code> can then read the key too.</p>
+</li>
+<li><p><strong>Check it.</strong> <code>credentials storage</code> should say <code>os-store</code>, with <code>plainCopies</code> empty and <code>temporaryFiles</code> at 0, and show each record you expect as encrypted, including <code>account-x</code>, <code>account-youtube</code>, and <code>agent-devices</code>. It holds no values. Anything under <code>unusedKeys</code> is a key a move made before it stopped and recorded it. It opens nothing here, so you can leave it, or delete it in Keychain Access, Credential Manager, or Seahorse.</p>
+<pre><code class="language-bash">node dist/adapters/cli.js --data-dir PATH credentials storage
+</code></pre>
+</li>
+<li><p><strong>Start what serves this library again, and let it collect.</strong> Check that your connections and paired devices still work. Until you've seen that, the backup from step 2 is your way back.</p>
+</li>
+<li><p><strong>Clean up.</strong> Only then, delete the backup from step 2 and older full backups, because they still hold plain keys. Deleting doesn't reach disk snapshots or Time Machine, so replace at the provider any key that was ever synced or shared.</p>
+</li>
+</ol>
+<p>If the store isn't available, the move refuses and the folder stays exactly as it was, including <code>credentials/storage.json</code>.</p>
+<p>If <code>credentials migrate</code> lists anything in <code>plainLeft</code>, it exits with an error. Those are plain files that don't match what's encrypted, perhaps a key an older version saved. They count for nothing and they're still unencrypted on disk. If you don't recognize one, or you didn't expect any, treat it as a sign something else has been writing to the folder. To keep a value, save it again, which removes the file: <code>credentials set</code> for a key, connecting again for <code>account-x</code> or <code>account-youtube</code>, and pairing again for <code>agent-devices</code>.</p>
+<p><strong>If keys read as not set up, and <code>credentials storage</code> lists them under <code>plainCopies</code> with nothing encrypted to match.</strong> That's a folder that lost its encrypted copies, say a backup taken without <code>*.enc.new</code>, or one whose <code>storage.json</code> is wrong. Nothing has been deleted. Stop everything, then move <code>credentials/storage.json</code> and any <code>*.enc</code> and <code>*.enc.new</code> out of the folder. Move them rather than delete them. Plain files are then what the library reads, and <code>credentials migrate --confirm</code> starts again with a new key. Do this only if you trust those plain files, because this is what a program trying to plant a key would want you to do.</p>
+<p>A way back that stopped is different. Keys still read, but saving is refused, and a token that's due a refresh waits, because the provider would invalidate the old one before there was anywhere to save the new one. Run <code>credentials decrypt-to-files --confirm</code> again to finish.</p>
+<table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody><tr><td><code>credentials storage</code></td><td>Shows the mode, what's encrypted, what's plain, and any key a stopped move left unused, with no values. It changes nothing and asks the store nothing</td></tr>
+<tr><td><code>credentials migrate --confirm</code></td><td>Moves plain files into encrypted ones under a new key, including where a person chose plain files before. On an encrypted library it clears plain copies that match, and temporary files a crash left, and names anything else</td></tr>
+<tr><td><code>credentials decrypt-to-files --confirm</code></td><td>Writes every key back into plain files, for going back to an older version. Stop everything else first. Anything the key can't open, or a plain file that doesn't match what's encrypted, stops it with nothing changed and exits with an error, and names them. That holds for a move that stopped too: it doesn't finish the move first. Save those keys again, or remove what you don't want, first. If it stops part way, run it again. The library stays plain until <code>credentials migrate</code>, and nothing finishes or undoes this by itself</td></tr>
+<tr><td><code>credentials rotate-key --confirm</code></td><td>Makes a new key and re-encrypts everything. Older keys stay, so a copy of this folder can't lose what it holds. If it says <code>finished</code>, it caught up files on an older key and made none, so run it again for a new one. It exits with an error if a record can't be opened, and leaves that record as it is. This doesn't undo an exposure, so replace leaked keys at the provider</td></tr>
+<tr><td><code>credentials forget --confirm --removes COUNT</code></td><td>For a key that's really gone: deletes the encrypted files nothing can open, so keys can be saved again. It says how many, counting each key once, and only goes ahead with that number. It refuses while the key is there, while the store can't say, and while <code>credentials/storage.json</code> can't be read. If that file is gone, nothing can ask the store, so it also needs <code>--settings-gone</code>, and you should put the file back instead if you have a copy. If a move or a way back had stopped part way, its plain files stay, and are named in <code>stillPlain</code>. Any other plain files stop it, because with the key gone nothing can tell a good copy from one something else put there. Add <code>--keep-plain</code> to make this a plain library that uses them, or <code>--remove-plain</code> to delete them</td></tr>
+</tbody>
+</table>
+<p>Each of the last four has to name the library with <code>--data-dir</code>, and an environment variable doesn't count. Each holds the library's database while it works, so it refuses while the app, a server, a scheduled job, a CLI command, or an MCP client has the library open, and whatever starts meanwhile can't get in. None are offered over HTTP or MCP, or to the agent. A scheduled job never runs them.</p>
+<p>Going back leaves the key in the system credential store, because a copy of the folder may still need it. It's a random key that opens nothing but copies of what's now plain. Its name is in the command's output, under service <code>com.fninternet.credentials</code>, and you can delete it in Keychain Access, Credential Manager, or Seahorse once no copy needs it.</p>
+<p>An older version ignores encrypted files, so it shows connections as not set up and devices as unpaired, and it destroys nothing. Without <code>decrypt-to-files</code> first, a key it saves isn't read when you come back, because a plain file can't override an encrypted library, so save that key again.</p>
+<p>What the app does keep them from:</p>
+<ul>
+<li>A model. The agent never gets a value, and no tool returns one.</li>
+<li>Other devices. No route returns a value, on this computer or over Tailscale. A tailnet device can replace <code>x.bearerToken</code> or <code>youtube.apiKey</code>. Only this computer can set or remove the Bluesky app password, the Mastodon token, and the Brave Search, Firecrawl, and Perplexity keys.</li>
+<li>The database and library backups, which hold none of them, and stored errors, which are redacted first.</li>
+<li>The wrong provider. Each goes only to its own fixed addresses, with no redirects, and Mastodon's goes only to the server it was checked against.</li>
+</ul>
+<p>If a secret may have been exposed, revoke it at the provider, because deleting the file doesn't. Treat any folder holding the library as private.</p>
+
+<h2 id="bluesky-public-connection">Bluesky public connection</h2>
+<p>The public Bluesky connection needs no API key, app password or copied browser session. <code>bluesky connect --actor HANDLE</code> resolves identity; <code>bluesky refresh</code> imports the full public follows and collects enabled Bluesky authors. <code>refresh</code> also checks these follows when due after 24 hours. Preserve source choices and the shared lease; profile/follow failures keep the prior baseline. <a href="bluesky.html">Operations and limits</a>.</p>
+<h2 id="sites-you-sign-in-to">Sites you sign in to</h2>
+<p><a href="connectors.html#sites">Sites you sign in to</a> are collected by the installed Google Chrome, with a profile of the app's own in <code>chrome-profile/</code> inside the data directory. That folder is private to your account, as <code>credentials/</code> is, and holds live sign-ins, so treat it as a secret: don't copy it, sync it, or put it in a backup. Removing the folder signs every site out and loses nothing else.</p>
+<ul>
+<li><strong>Chrome has to be installed</strong>, in its usual place. The app never downloads a browser, and says so when Chrome isn't there.</li>
+<li><strong>The first run may show a Keychain dialog.</strong> Chrome encrypts the profile's cookies with a key in your Keychain, as it does for your own profile, so macOS may ask to let it. The command says so before it starts Chrome.</li>
+<li><strong>It's a person's to run.</strong> <code>sites sign-in</code> and <code>sites collect</code> open Chrome on this computer. Nothing runs them on a schedule, and neither LaunchAgent does.</li>
+<li><strong>One thing at a time.</strong> Chrome locks a profile while it's open, so a second collection, or one while the sign-in window is open, is turned away. Don't open that profile in Chrome yourself.</li>
+</ul>
+<pre><code class="language-sh">node dist/adapters/cli.js --data-dir /path/to/library sites list
+node dist/adapters/cli.js --data-dir /path/to/library sites sign-in SITE_ID
+node dist/adapters/cli.js --data-dir /path/to/library sites collect SITE_ID</code></pre>
+<p>Each collection is in <strong>Automations → Recent refreshes</strong> and in collection history, as fixed codes and counts. <code>node scripts/check-site-browser.mjs --run</code> tries the browser's guard in real Chrome against a synthetic site on this computer, with a temporary profile. It opens Chrome windows and can show the Keychain dialog, so it's yours to run. On November 28, 2026 it ran on a Mac with Chrome 158 and passed all 22 of its cases, after its first run found one fault, since fixed.</p>
+
+<h2 id="podcast-files">Podcast files and backup recovery</h2>
+<p>Podcast audio lives in the private <code>podcast-media/</code> folder beside the library. SQLite holds job state, transcript text, chapters, and listening progress. Library backups include that text and state, but do not copy downloaded audio. Keep offline does not turn a cache file into a backup. A restore into a new folder preserves transcripts and progress, clears file references and jobs, and turns off download schedules and audio cleanup rules. Download wanted episodes again explicitly.</p>
+<p>For a headless host, set <code>FN_INTERNET_FFMPEG_PATH</code>, <code>FN_INTERNET_FFPROBE_PATH</code>, <code>FN_INTERNET_WHISPER_PATH</code>, <code>FN_INTERNET_WHISPER_MODEL</code>, and optionally <code>FN_INTERNET_MODELS_DIR</code> to local absolute paths before starting the server or CLI. The desktop app exposes the same host choices under Settings → Tools. A model file must already exist. Standard Mac/Linux binary locations are detected when program paths are blank; on Windows choose the executable paths explicitly. No provider credentials are used.</p>
+<pre><code>node dist/adapters/cli.js --data-dir /path/to/library podcasts show --source SOURCE_ID
+node dist/adapters/cli.js --data-dir /path/to/library podcasts download --item ITEM_ID
+node dist/adapters/cli.js --data-dir /path/to/library podcasts transcribe --item ITEM_ID
+node dist/adapters/cli.js --data-dir /path/to/library podcasts preview --source SOURCE_ID --all
+node dist/adapters/cli.js --data-dir /path/to/library podcasts remove-downloads --source SOURCE_ID --preview-token TOKEN_FROM_PREVIEW
+node dist/adapters/cli.js --data-dir /path/to/library podcasts run</code></pre>
+<p><code>podcasts run</code> only checks due podcast download schedules and previously queued jobs. It does not refresh feeds or request X. <code>podcasts configure --source ID --config JSON</code> saves the shared settings; use <code>podcasts preview</code> with the same config first and supply its <code>--preview-token</code> if files would be removed. Individual removal commands require <code>--confirm</code>. A cancelled or failed job does not retry immediately. An enabled download schedule may try it again at its next slot; removing its download prevents automatic re-download. Restarting the server resumes unfinished queued jobs after any previous lease expires.</p>
+</main>
+</body>
+</html>

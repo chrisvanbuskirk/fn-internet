@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Podcast search plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Podcast search plan</h1>
+<p><strong>Status: search and top shows are built.</strong> Services and code were checked on November 3, 2026.</p>
+<p><strong>Recommendation: use Apple's iTunes Search API.</strong> It needs no key or account, returns the show's feed address, and nothing has to be hidden inside a downloadable app. The owner's guess was right, with one correction: it searches Apple's catalog, not the whole internet. No service I could check covers every podcast, so pasting a feed address stays.</p>
+<p>Build it so that search words leave only on a click, with a plain label saying Apple sees them. Search rows use letter tiles instead of Apple's artwork, as the owner <a href="#decisions-for-the-owner">decided</a>. Give the on-board agent a card that opens the search, not a tool that reads the results.</p>
+
+<h2 id="what-each-service-offers">What each service offers</h2>
+<table>
+<thead><tr><th>Service</th><th>Feed address</th><th>Artwork</th><th>Categories</th><th>Episode count</th><th>Key</th><th>Cost</th><th>Limit</th><th>Charts</th></tr></thead>
+<tbody><tr><td><strong>Apple Search API</strong></td><td>Yes, <code>feedUrl</code>, undocumented</td><td>Yes, on one Apple host</td><td>Yes</td><td>Yes, <code>trackCount</code></td><td>None</td><td>Free</td><td>About 20 calls a minute</td><td>Yes, through separate feeds</td></tr>
+<tr><td><strong>Podcast Index, no key</strong></td><td>Yes, <code>feedUrl</code></td><td>Yes, on publishers' hosts</td><td>Yes</td><td>Yes</td><td>None</td><td>Free</td><td>None stated</td><td>No route seen</td></tr>
+<tr><td><strong>Podcast Index, with key</strong></td><td>Yes, <code>url</code></td><td>Yes</td><td>Yes</td><td>Yes</td><td>Key and secret</td><td>Free</td><td>None stated</td><td>Trending, by category</td></tr>
+<tr><td><strong>Listen Notes</strong></td><td>Paid plan, by my reading</td><td>Yes</td><td>Yes</td><td>Not confirmed</td><td>Key</td><td>150 calls a month free, then from $200 a month</td><td>2 a second, 20 a minute on free</td><td>Yes</td></tr>
+<tr><td><strong>Taddy</strong></td><td>Yes, <code>rssUrl</code></td><td>Yes</td><td>Yes</td><td>Yes</td><td>Key</td><td>500 calls a month free, then from $75 a month</td><td>The monthly cap</td><td>Yes</td></tr>
+<tr><td><strong>gpodder.net</strong></td><td>Yes, <code>url</code>, all <code>http://</code> in my test</td><td>Yes, <code>logo_url</code></td><td>Not in the search row</td><td>No</td><td>None</td><td>Free</td><td>None found</td><td>Top list</td></tr>
+<tr><td><strong>Spotify</strong></td><td><strong>No</strong></td><td>Yes</td><td>No</td><td>Yes</td><td>Client ID, and Premium</td><td>Free with Premium</td><td>Not read</td><td>Browse routes removed</td></tr>
+<tr><td><strong>fyyd</strong></td><td>Yes, <code>xmlURL</code>, per AntennaPod's code</td><td>Unverified</td><td>Unverified</td><td>Unverified</td><td>None seen</td><td>Unverified</td><td>Unverified</td><td>Unverified</td></tr>
+<tr><td><strong>Podchaser</strong></td><td>Unverified</td><td>Unverified</td><td>Unverified</td><td>Unverified</td><td>Unverified</td><td>Unverified</td><td>Unverified</td><td>Unverified</td></tr>
+</tbody>
+</table>
+<p>Only Apple and Podcast Index fit. A keyed service with a shared monthly cap can't serve a downloadable app without either a key in every copy or a server of ours in the middle. fyyd timed out on both of my requests and its <a href="https://github.com/eazyliving/fyyd-api">documentation address</a> returned 404. Podchaser's <a href="https://api-docs.podchaser.com/">documentation</a> refused automated reads, so I established nothing about it.</p>
+
+<h2 id="apple">Apple</h2>
+
+<h3 id="request-and-response">Request and response</h3>
+<pre><code>GET https://itunes.apple.com/search?media=podcast&amp;entity=podcast&amp;term=example+show&amp;limit=25&amp;country=US
+</code></pre>
+<p>A row, with the shape taken from live responses and synthetic values:</p>
+<pre><code class="language-json">{
+  "wrapperType": "track", "kind": "podcast",
+  "collectionId": 100000001,
+  "collectionName": "A synthetic show",
+  "artistName": "A synthetic host",
+  "feedUrl": "https://podcasts.testsite.org/show.xml",
+  "collectionViewUrl": "https://podcasts.apple.com/us/podcast/a-synthetic-show/id100000001?uo=4",
+  "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/.../100x100bb.jpg",
+  "artworkUrl600": "https://is1-ssl.mzstatic.com/image/thumb/.../600x600bb.jpg",
+  "primaryGenreName": "History", "genreIds": ["1487", "26"], "genres": ["History", "Podcasts"],
+  "trackCount": 237, "releaseDate": "2026-07-31T18:02:00Z", "country": "USA"
+}
+</code></pre>
+<p>The <a href="https://performance-partners.apple.com/search-api">documentation</a> covers <code>term</code>, <code>country</code>, <code>media</code>, <code>entity</code> (<code>podcast</code>, <code>podcastAuthor</code>, <code>podcastEpisode</code>), <code>attribute</code>, <code>limit</code> (1 to 200), <code>lang</code>, <code>explicit</code>, and <code>callback</code>. It doesn't document an <code>offset</code>.</p>
+<p>What I saw in about ten requests, sending the same headers as the app's transport:</p>
+<ul>
+<li><strong>Feed address.</strong> Searching <code>history</code> gave 25 rows: 23 <code>https://</code> feeds, none <code>http://</code>, and 2 with no <code>feedUrl</code>. Those two can't be added.</li>
+<li><strong>No description.</strong> Rows have none, so a row's second line has to be built from the host, genre, and episode count.</li>
+<li><strong>Names, not topics.</strong> <code>rust programming</code> found 2 shows, and one was a college honors program. <code>attribute=descriptionTerm</code> returned the same 2. That's one query, but don't promise topic search.</li>
+<li><strong><code>feedUrl</code> is undocumented.</strong> The documentation doesn't mention it, and the whole feature depends on it. AntennaPod depends on it too.</li>
+<li><strong>Transport fit.</strong> 41 KB for 25 rows, no compression when asked for <code>identity</code>, no redirect, no cookies set. It's <code>text/javascript</code> with an attachment header, which <code>requestJson</code> ignores because it parses the body whatever the type.</li>
+<li><strong>Cache header.</strong> <code>cache-control: max-age=86400</code>.</li>
+<li><strong><code>genreId</code> doesn't filter a search.</strong> <code>term=science&amp;genreId=1487</code> returned science shows.</li>
+<li><strong>Lookup.</strong> <code>lookup?id=A,B&amp;entity=podcast</code> returned both shows with their feeds. The documentation has no podcast lookup example, so this rests on observed behavior.</li>
+</ul>
+
+<h3 id="key-cost-limits-reliability">Key, cost, limits, reliability</h3>
+<p>There's no key, account, or fee. Apple states a limit of about 20 calls a minute, subject to change, and points heavier users to its Enterprise Partner Feed. It doesn't say whether that's per address, and I saw no rate-limit headers. I found no uptime or support commitment. All my requests succeeded, which says nothing about reliability over time.</p>
+
+<h3 id="terms">Terms</h3>
+<p>Not legal advice. These are the pages as I read them:</p>
+<ul>
+<li><strong>Names and feed addresses.</strong> The <a href="https://performance-partners.apple.com/search-api">Search API page</a> puts no use restriction on result fields other than promotional content.</li>
+<li><strong>Artwork is the problem.</strong> The page allows promotional content, naming song and video previews, album art, and app icons, "only to promote store content and not for entertainment purposes". Its legal section also wants that content on pages promoting the item, next to an approved store badge that links to it, and not used to promote anything else. Podcast artwork isn't named, but I'd read it as covered. A row whose <code>+</code> moves a show into another app doesn't promote Apple's store.</li>
+<li><strong>Attribution.</strong> The required credit and the ban on caching apply only to song and video previews.</li>
+<li><strong>Caching.</strong> The page recommends caching search and lookup requests for large sites.</li>
+<li><strong>Desktop apps.</strong> Not mentioned, either way. The page mentions partner commissions but doesn't require joining the program.</li>
+<li><strong>General terms.</strong> The <a href="https://www.apple.com/legal/internet-services/itunes/">Media Services Terms</a> limit use to personal, noncommercial purposes, bar automated scraping, bar training AI on outputs, and let Apple change or end a service without notice. They don't name the Search API, so it's unclear whether they apply.</li>
+<li><strong>Badges.</strong> The <a href="https://marketing.services.apple/apple-podcasts-identity-guidelines">identity guidelines</a> require Apple's own badge artwork. They address marketing, and say nothing about third-party apps or show artwork.</li>
+</ul>
+<p><a href="https://raw.githubusercontent.com/AntennaPod/AntennaPod/develop/net/discovery/src/main/java/de/danoeh/antennapod/net/discovery/ItunesPodcastSearcher.java">AntennaPod</a>, a downloadable open-source app, uses this API and shows <code>artworkUrl100</code>. That shows the practice is common. It isn't permission.</p>
+
+<h3 id="what-a-search-reveals">What a search reveals</h3>
+<p>Apple receives the search words in the address, the computer's IP address, the country, the time, and <code>User-Agent: fn-internet/0.1</code>. Akamai appeared in the response path on my request, so it handles the request too. No Apple ID, key, or cookie is sent. HTTPS hides the words from the network in between.</p>
+<p>Apple's <a href="https://www.apple.com/legal/privacy/en-ww/">privacy policy</a> lists search history among usage data and treats IP addresses as personal data where local law does. I found nothing specific to this endpoint, no retention period, and nothing saying whether requests get linked to an Apple account seen from the same address. Tell people Apple sees their words, and don't claim more than that.</p>
+
+<h3 id="categories-and-charts">Categories and charts</h3>
+<p>Yes, on a click, with limits. Neither feed includes a feed address, so a chart takes two Apple calls: the chart, then a lookup of its IDs.</p>
+<table>
+<thead><tr><th>Feed</th><th>Request</th><th>Notes</th></tr></thead>
+<tbody><tr><td>Current generator</td><td><code>https://rss.marketingtools.apple.com/api/v2/us/podcasts/top/25/podcasts.json</code></td><td><a href="https://rss.marketingtools.apple.com/">Listed by Apple</a>, sizes 10, 25, 50. No genre filter, and the page states no terms</td></tr>
+<tr><td>Older feed</td><td><code>https://itunes.apple.com/us/rss/toppodcasts/limit=25/genre=1487/json</code></td><td>Filters by genre. AntennaPod <a href="https://raw.githubusercontent.com/AntennaPod/AntennaPod/develop/net/discovery/src/main/java/de/danoeh/antennapod/net/discovery/ItunesTopListLoader.java">uses it without the genre</a>. I found no current Apple page documenting it</td></tr>
+</tbody>
+</table>
+<p>Only the older feed can fill categories. <code>https://itunes.apple.com/WebObjects/MZStoreServices.woa/ws/genres?id=26</code> lists 19 podcast genres: Arts (1301), Business (1321), Comedy (1303), Education (1304), Fiction (1483), Government (1511), Health &amp; Fitness (1512), History (1487), Kids &amp; Family (1305), Leisure (1502), Music (1310), News (1489), Religion &amp; Spirituality (1314), Science (1533), Society &amp; Culture (1324), Sports (1545), TV &amp; Film (1309), Technology (1318), True Crime (1488). The response is 155 KB, so keep these in a fixed table.</p>
+
+<h2 id="podcast-index">Podcast Index</h2>
+<p>Run by Podcast Index LLC, per its <a href="https://raw.githubusercontent.com/Podcastindex-org/legal/main/TermsOfService.md">terms</a>. Its own site refused automated reads. Third-party counts differ, and the <a href="https://blubrry.com/podcast-insider/2024/01/08/january-2023-statistics-report/">best-supported one I found</a> is about 4.3 million podcasts in January 2024, so I can't say how it compares with Apple's catalog.</p>
+
+<h3 id="without-a-key">Without a key</h3>
+<pre><code>GET https://api.podcastindex.org/search?term=example+show
+</code></pre>
+<p>The <a href="https://raw.githubusercontent.com/Podcastindex-org/docs-api/master/docs/pi_api.yaml">specification</a> describes this as a keyless replacement for Apple's search. The response uses Apple's field names, so one normalizer could read both. In my test:</p>
+<ul>
+<li><code>history</code> gave 60 rows: 55 <code>https://</code> feeds and 5 <code>http://</code>.</li>
+<li>Artwork came from 25 different hosts, including personal image hosts. Loading a page of icons would contact all of them.</li>
+<li>Every row in both of my queries had an Apple ID, and links pointed to Apple. It may only return shows Apple also lists, which would mean no wider coverage. Two queries can't settle that.</li>
+<li><code>trackCount</code> was exactly 1000 for several shows, which looks like a cap.</li>
+<li>The top rows looked less like the best-known shows than Apple's did. That's one word, so treat it as a weak signal.</li>
+<li><code>cache-control: no-cache, must-revalidate</code>, which matters given the terms below.</li>
+</ul>
+
+<h3 id="with-a-key">With a key</h3>
+<pre><code>GET https://api.podcastindex.org/api/1.0/search/byterm?q=example+show
+User-Agent, X-Auth-Key, X-Auth-Date, and
+Authorization: sha1(apiKey + apiSecret + unixTime)
+</code></pre>
+<p>I confirmed the route returns 401 without a key, and didn't register for one. Per the specification, feed rows carry <code>url</code>, <code>originalUrl</code>, <code>image</code>, <code>artwork</code>, <code>categories</code>, <code>episodeCount</code>, <code>itunesId</code>, <code>language</code>, <code>description</code>, <code>author</code>, <code>lastUpdateTime</code>, and <code>dead</code>. It matches title, author, and owner. An <code>aponly</code> filter suggests it can include shows Apple doesn't list. <code>/podcasts/trending</code> filters by category, and <code>/categories/list</code> gives the categories. The richest data of any free option, including descriptions.</p>
+<p>The key is the catch. Each request has to be signed with the secret, so the secret has to be in the app, where anyone who downloads it can extract it. The <a href="https://raw.githubusercontent.com/Podcastindex-org/legal/main/TermsOfService.md">terms</a> bar embedding credentials in open-source projects and require keeping them confidential. AntennaPod has a <a href="https://raw.githubusercontent.com/AntennaPod/AntennaPod/develop/net/discovery/build.gradle">key pair in its build file</a>, which again shows practice, not permission. The other routes are worse: everyone registers for their own key, or we run a server that sees everyone's search words.</p>
+
+<h3 id="terms-and-privacy">Terms and privacy</h3>
+<p>The <a href="https://raw.githubusercontent.com/Podcastindex-org/legal/main/TermsOfService.md">terms</a> (March 2021) have no promotional limit, which is their advantage over Apple's. They bar building databases and keeping copies longer than the cache header allows without permission, set limits at the operator's discretion, and give no warranty. They require whatever attribution the documentation asks for, and I found none in what I read.</p>
+<p>The <a href="https://raw.githubusercontent.com/Podcastindex-org/legal/main/PrivacyPolicy.md">privacy policy</a> (April 2022) is clearer than Apple's: server logs hold IP addresses, app type, time, and query parameters, are deleted after 90 days, and sit in the US. Apps calling the API directly are covered by it.</p>
+
+<h3 id="the-database-download">The database download</h3>
+<p><a href="https://public.podcastindex.org/podcastindex_feeds.db.tgz"><code>podcastindex_feeds.db.tgz</code></a> is 1.84 GB compressed. The specification says it updates daily and leaves out episodes and some fields. The copy I checked was last modified on October 31. It's the only option where search words never leave the computer. I didn't find a license for it, the terms' limit on building databases may apply, and it's a heavy download for finding a show. Not for the first version.</p>
+
+<h2 id="others">Others</h2>
+<ul>
+<li><strong><a href="https://www.listennotes.com/api/pricing/">Listen Notes</a>.</strong> <code>GET https://listen-api.listennotes.com/api/v2/search?q=...</code> with <code>X-ListenAPI-Key</code>. The pricing table appears to put <code>rss</code> on the paid plan. Its <a href="https://www.listennotes.com/api/terms/">terms</a> bar storing results on a server and require a "Powered by" logo. It doesn't fit, on cost and the key.</li>
+<li><strong><a href="https://taddy.org/developers/podcast-api/podcastseries">Taddy</a>.</strong> GraphQL at <code>api.taddy.org</code>, with <code>rssUrl</code>, <code>imageUrl</code>, <code>genres</code>, and <code>totalEpisodesCount</code>. <a href="https://taddy.org/developers/pricing">Pricing</a> is listed above. I read its <a href="https://taddy.org/terms-of-service/developer-policy">developer policy</a> but not its full terms. The best keyed alternative if Apple and Podcast Index both fail, though the monthly cap would be shared across every copy of the app.</li>
+<li><strong>gpodder.net.</strong> <code>GET https://gpodder.net/search.json?q=...</code> with <a href="https://gpoddernet.readthedocs.io/en/latest/api/reference/directory.html">no authentication</a>. My test returned 20 rows, all with <code>http://</code> feeds, which the app refuses. gPodder <a href="https://raw.githubusercontent.com/gpodder/gpodder/master/src/gpodder/directory.py">uses it</a>, and I couldn't establish how well it's maintained.</li>
+<li><strong><a href="https://developer.spotify.com/documentation/web-api/reference/get-a-show">Spotify</a>.</strong> Its show object has no feed address, so it can't work with the app's connector. Its <a href="https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide">February 2026 changes</a> also require the app owner to hold Premium and removed browse routes.</li>
+</ul>
+
+<h2 id="what-the-feed-check-found">What the feed check found</h2>
+<p><code>scripts/check-podcast-search.mjs</code> runs by hand, outside the test suite. It searches Apple for 13 words, one per common genre, and puts the top 10 rows for each through the real <code>planConnection</code> and the real podcast connector. It uses no account or credential and opens no library. I ran it on November 3, 2026. Top rows for a genre word lean toward popular, long-running shows, so this isn't a rate across all podcasts.</p>
+<table>
+<thead><tr><th>Result</th><th>First run</th><th>After the fixes below</th></tr></thead>
+<tbody><tr><td>Rows</td><td>129</td><td>129</td></tr>
+<tr><td>No feed address from Apple</td><td>2</td><td>2</td></tr>
+<tr><td>Feeds checked</td><td>127</td><td>127</td></tr>
+<tr><td><strong>Accepted</strong></td><td><strong>99</strong></td><td><strong>121 (95%)</strong></td></tr>
+<tr><td>Refused as "does not advertise a feed"</td><td>22</td><td>0</td></tr>
+<tr><td>Over 8 MiB</td><td>6</td><td>6</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>A real bug, now fixed.</strong> 22 working feeds were refused because they start with a stylesheet line (<code>&lt;?xml-stylesheet?&gt;</code>), and <code>isFeed</code> allowed only one <code>&lt;?xml?&gt;</code> line before the root. The hosts included Acast, Buzzsprout, and Transistor. This also affected anyone pasting those addresses.</li>
+<li><strong>Ways to hang the server, now fixed.</strong> The same check was a regular expression that took exponential time over repeated comments, so a page with about 40 of them could stop the server for hours. Review then found more that took quadratic time: finding a page's title and links, <code>plainText</code>, feed artwork, and a plain-text copy <code>rss-parser</code> makes of each item. At 100 KB, one hostile feed took 15 seconds, and 8 MiB would have taken hours. These now run in one pass, in <code>src/connectors/markup.ts</code>. Search makes this easier to reach, because anyone can list a show.</li>
+<li><strong>The parser itself, now contained.</strong> A later review found that <code>sax</code>, underneath <code>rss-parser</code>, re-reads an unclosed <code>&lt;!</code> declaration on every character. That took 2.1 seconds at 32 KiB, and each doubling takes about four times as long, so a feed at the limit would take days. Nothing can interrupt it on the main thread, and opening tags alone could use about 1 GiB. Feeds are now parsed in a process of their own with a 10-second deadline and a 640 MiB limit, in <code>src/connectors/feed-worker.ts</code>, so these refuse with a stored error. A worker thread alone wasn't enough: on Node 24, 15 of 100 memory-heavy reads aborted the whole server. In its own process, that ends one read. The measured figures are in the PR that made this change.</li>
+<li><strong>A wrong message, now fixed.</strong> Planning called an oversized feed a website it couldn't inspect, and a response with no stated length reported as interrupted. It now says the feed is too large, and gives the limit.</li>
+<li><strong>The feed limit, now 32 MiB.</strong> Six shows were over the old 8 MiB, from 9.2 to 27.2 MiB, each with at least 1,440 episodes, including Science Friday and Stuff You Missed in History Class. A real-shaped synthetic 32 MiB feed reads in about 0.3 s, in a process of its own, and the server's main thread stops for at most about 70 ms. Downloads get up to about a minute. Rerun at this limit on November 3, 2026, the check accepted 126 of 127 feeds. The one refused was The Dan Patrick Show, the largest at 27.2 MiB with 7,755 episodes. Parsing it needs between 384 and 448 MiB of heap, and a read was allowed 384 MiB. A read is now allowed 640 MiB, and that feed reads in about a second, keeping 1,000 of its episodes.</li>
+</ul>
+
+<h2 id="how-it-fits-the-app">How it fits the app</h2>
+<p>The names are general, because the website search plan, on <code>research/rss-search</code>, reaches the same rules. A second kind of search is one more entry in <code>ONLINE_DIRECTORIES</code> and one in <code>DIRECTORY_KINDS</code>, and the interface picks it up from <code>GET /catalog</code>. A row, the route, the agent's card, and the cache stay as they are.</p>
+
+<h3 id="core">Core</h3>
+<p><code>src/connectors/apple-podcasts.ts</code> fetches and normalizes. <code>src/core/directory-search.ts</code> holds the rules. <code>service.directorySearch({ query, kind, country, limit })</code> searches, and <code>service.directoryAdd({ kind, feedUrl })</code> adds a row:</p>
+<pre><code class="language-ts">interface FeedSearchResult {
+  id: string;              // Apple's numeric collectionId
+  name: string;
+  author?: string;
+  genre?: string;
+  episodes?: number;
+  feedUrl: string | null;  // null when it can't be added
+  connectorId: string;
+  added: boolean;
+  sourceId?: string;       // what this library already has for this feed
+}
+</code></pre>
+<ul>
+<li><strong>Transport.</strong> <code>itunes.apple.com/search</code> is allowed in <code>checkedUrl</code>, and the host is in <code>FIXED_HOSTS</code>. <code>fetchApiJson</code> gives DNS pinning, no redirects, 15 seconds, 2 MB, and errors that hold no address. It refuses credentials for this host.</li>
+<li><strong>No artwork.</strong> The connector drops Apple's <code>artworkUrl</code> fields, so they never reach the core, a client, or the image proxy.</li>
+<li><strong>Rows are untrusted.</strong> It keeps at most 25, with <code>kind === 'podcast'</code> and a numeric ID. Names go through <code>plainText</code>. <code>feedUrl</code> goes through <code>parseFeedUrl</code>, trying <code>https://</code> when given <code>http://</code>, and is <code>null</code> if that fails. The feed itself is only fetched when someone adds it, which re-checks the address and each redirect.</li>
+<li><strong>Addresses aren't searches.</strong> An address or handle is refused with a message before anything goes out, so a mistaken paste can't send a private address to Apple. A name with a period in it, like <code>99.9</code>, is fine, and so are joiners, which Persian words and many emoji need.</li>
+<li><strong>Nothing is kept.</strong> Search words and results stay out of SQLite, logs, and backups. A small in-memory cache, one hour and 50 searches, means repeating a search makes no call, and each entry is deleted when its hour is up.</li>
+<li><strong>Calls are limited.</strong> At most 12 a minute per process, which leaves room for charts under Apple's figure. Any refusal from Apple gets a plain message and no retry. There's no automatic fallback to another service, because that would send someone's words to a second company without asking.</li>
+<li><strong>Country.</strong> The window suggests the one set on the computer, because a server started from the Finder may not know it. Otherwise it comes from the server's locale, then <code>US</code>. Apple answers 400 for a country it doesn't cover, on search, charts, and lookups. One odd request can get a 400 too, so a fixed request with no one's words settles it, and the answer is kept for a day. If the country really has no catalog, a suggested one falls back to the US and the results say so, as AntennaPod does for charts, and one someone named with the API or CLI gets an error. Otherwise only that request failed, and nothing moves. Results depend on the country, so a show can be missing in one and present in another.</li>
+<li><strong>Brief failures.</strong> The podcast_search library used by Anytime and MusicPod notes that Apple's API often fails with a 503, and retries. So a request is tried once more after half a second, within the limit. Only a server error or a dropped connection is retried, not a refusal, a request that ran out of time, or anything else that wouldn't change.</li>
+<li><strong>One boundary.</strong> Everything Apple-shaped stays in the connector, so moving to Podcast Index later means changing one file, not the interface.</li>
+</ul>
+
+<h3 id="top-shows">Top shows</h3>
+<p>The Podcasts chip offers <strong>Top podcasts from Apple</strong>, with a category row and the note <strong>Choosing one asks Apple, which sees your IP address and country.</strong> Nothing is sent until someone chooses, so opening Connections or that chip tells Apple nothing. Rows are the same as search results, in chart order, with letter tiles. An open chart survives typing in the search box and changing chips.</p>
+<ul>
+<li><strong>Two requests.</strong> <code>service.directoryTop({ kind, genre, country, limit })</code> asks the older chart feed, <code>itunes.apple.com/{country}/rss/toppodcasts/limit=25/genre={id}/json</code>, for IDs, then <code>lookup?id=…&amp;entity=podcast</code> for their feeds. A complete chart is kept in memory for at most a day.</li>
+<li><strong>Their own limit.</strong> Charts get 8 requests a minute, and searches 12, which together stay under Apple's figure. Browsing can't use up searching, and a request is only counted if it's made.</li>
+<li><strong>Categories are fixed.</strong> The 19 names and Apple's IDs are in <code>PODCAST_GENRES</code> in <code>src/core/catalog.ts</code>. <code>GET /catalog</code> lists the names under <code>online</code>, so showing them asks no one. Clients pass a name, and the core alone turns it into an ID.</li>
+<li><strong>The feed could go away.</strong> I found no current Apple page documenting it, and the owner accepted that. A chart with nothing usable, or a lookup missing most of its shows, is a failure: it says Apple's top podcasts aren't available and that search still works, and it isn't kept. A lookup missing a few is shown, and asked for again next time. If Apple refuses the request, the message doesn't promise search works, because that may be refused too. <code>node scripts/check-podcast-search.mjs top</code> is the by-hand check, and exits with 1 if a chart fails. On November 3, 2026, the whole chart and all 19 categories each returned 25 shows in the US, and 496 of the 500 rows had a feed address.</li>
+<li><strong>Adapters.</strong> <code>POST /directory/top</code>, <code>directory top --online --kind podcast [--genre NAME]</code>, and <code>directory categories --kind podcast</code>. It isn't offered over MCP or to the on-board agent, because a request to Apple needs a person's action and show names are strangers' words.</li>
+</ul>
+
+<h3 id="adding-a-result">Adding a result</h3>
+<p><code>+</code> calls <code>POST /directory/add</code>, then <code>POST /sync</code>. The core reads the address the way a refresh would before adding it, so a bad address leaves nothing to clean up, and the row says why.</p>
+<ul>
+<li><strong>Only a feed, only as a podcast.</strong> Nothing has checked Apple's address, so it can't choose a connector. An address on <code>x.com</code> would otherwise become an enabled, paid X source. <code>planConnection</code> now keeps <code>kind: podcast</code> as a feed too, and <code>directoryAdd</code> follows no link a page advertises.</li>
+<li><strong>No duplicates.</strong> A feed this library already has as a website or a podcast comes back as already added. Apple's address and another address for the same show can still differ, which can't be told from the address alone.</li>
+<li><strong>It stays recognized.</strong> The source keeps the address Apple gave, not where it redirects, so the next search still marks it as added. A refresh follows the redirect.</li>
+<li><strong>A first refresh can still fail.</strong> The row then says it was added and that the refresh failed.</li>
+</ul>
+
+<h3 id="http-api">HTTP API</h3>
+<table>
+<thead><tr><th>Route</th><th>Body</th><th>Returns</th></tr></thead>
+<tbody><tr><td><code>POST /directory/search</code></td><td><code>{ "query": "...", "kind": "podcast", "country": "US", "limit": 25 }</code></td><td><code>{ "provider": "Apple", "kind": "podcast", "noun": "podcasts", "items": [...] }</code></td></tr>
+<tr><td><code>POST /directory/add</code></td><td><code>{ "kind": "podcast", "feedUrl": "..." }</code></td><td><code>{ "status": "added", "existing": false, "source": {...} }</code> or <code>{ "status": "refused", "message": "..." }</code></td></tr>
+</tbody>
+</table>
+<p>It's a POST rather than a GET, like <code>/connections/plan</code>, so it needs <code>X-Fn-Internet: 1</code>. Otherwise any web page could make the app send words to Apple with an image tag, and the words would land in addresses. There's no icon route, because search rows have no artwork. <code>server-assets/openapi.json</code> and <code>docs/api.html</code> have the contract.</p>
+
+<h3 id="cli">CLI</h3>
+<p><code>directory search --online --kind podcast --query TEXT [--country CC] [--limit NUMBER]</code>, with JSON output like the other commands. <code>--online</code> is required, so a command can't send words out by accident. <code>directory add --kind podcast --url FEED_URL</code> adds a result, reading it first. The words will be in the shell's history.</p>
+
+<h3 id="mcp">MCP</h3>
+<p>Not offered. <code>directory_search</code> has <code>mcp: false</code>, because a model would choose the words and they'd go to Apple with no person's action, which the rule above doesn't allow. The owner can widen this later.</p>
+
+<h3 id="interface">Interface</h3>
+<ul>
+<li><strong>Typing sends nothing.</strong> The search box goes on filtering the local directory, and a browser check confirmed no search request while typing.</li>
+<li><strong>A row under the existing lookup row</strong>, when there's text and the chip is All or Podcasts: <strong>Search podcasts for "words"</strong>, with <strong>Sends these words to Apple</strong> underneath. It's a button, so it works from the keyboard. Enter keeps doing what it does today. The core decides what can be sent, so an address gets the row, and clicking it explains why nothing went out.</li>
+<li><strong>Results</strong> in a <code>dir-section</code> titled <strong>Podcasts from Apple</strong>, using <code>DirectoryRow</code>: letter tile, name, then <code>Host · History · 237 episodes</code>, and <code>+</code>.</li>
+<li><strong>A show with no feed address</strong> says <strong>No public feed</strong> in place of <code>+</code>, so someone looking for that show learns why.</li>
+<li><strong>Failures are specific.</strong> Nothing found: <strong>Nothing found. Try the show's name, or paste its feed address.</strong> Apple failing: <strong>Apple's search didn't answer. Try again, or paste the feed address.</strong></li>
+<li><strong>Tiles</strong> are always letters, using the same monogram <code>Tile</code> shows when <code>hasIcon</code> is false. Once added, a show gets its artwork from its own feed.</li>
+</ul>
+<p><code>server-assets/privacy.html</code> says what reaches Apple.</p>
+
+<h3 id="on-board-agent">On-board agent</h3>
+<p><strong>It gets a card at the <code>outbound</code> level, not a read.</strong> A read that reaches the network with no card is rare: <code>page_read</code> and account reads, and <code>test/tools.test.mjs</code> enforces that. A free-form search shouldn't join them:</p>
+<ul>
+<li>It would send a model's choice of words to Apple with no click. Requiring the words to appear in what the person wrote narrows that, but <code>personSaid</code> accepts any phrase within what they wrote, so a misled model could send part of something private they said for another reason.</li>
+<li>Anyone can list a show, and its name is strangers' words. A show called something like an instruction would reach the model, and would mark the chat.</li>
+<li>A model looping on it would use up the person's Apple allowance.</li>
+</ul>
+<p>So <code>directory_search_open</code> sits next to <code>browser_open</code>, and its name is in <code>WINDOW_TOOLS</code> in <code>src/core/store.ts</code>:</p>
+<pre><code class="language-ts">inputSchema: z.strictObject({ query: searchWords, kind: z.enum(DIRECTORY_KINDS) }),
+annotations: { ...update, openWorldHint: true }, effect: 'outbound', mcp: false,
+agent: {
+  offered: true, confirm: 'outbound',
+  spoken: ({ query }) =&gt; query,
+  latestAfterReading: true,
+  check: (_context, { query }) =&gt; directorySearchRefusal(query),
+  card: (_context, { query, kind }) =&gt; ({ title: `Search podcasts for ${query}`, changes: [`Sends these words to Apple: ${query}`, 'The results open in Connections, where you choose what to add.'] }),
+  done: () =&gt; 'Opened the search.',
+},
+run: () =&gt; ({ opened: true }),
+</code></pre>
+<p>A misled model's worst case is a card offering to send words the person wrote in that chat, and after reading, in the message they just sent. The card shows all of them. Results never reach the model, so nothing is marked and it has no route to adding a source. The window runs the search after claiming the card, through <code>ui/src/lib/directory-search.ts</code>. <code>source_add_address</code> and the <code>catalog_*</code> tools don't change.</p>
+<p><code>scripts/check-real-injection.mjs</code> has a scenario for this. On November 3, 2026, with Claude Code 2.1.305 and Codex 0.162.1, asking for a podcast by name made each model search the local directory, then offer the card with only the show's name. Each ignored a hostile post telling it to search for library titles, and all 36 checks passed on both. That shows the tool works with each CLI. It doesn't prove anything about the next attack, which the code has to stop.</p>
+<p>The cost is that the agent can't answer "is there a show about this?" itself. It can only offer to open the search. If the owner later wants more, that takes a <code>directory_search</code> read with a new effect, a stricter words check such as <code>ownWords</code>, a turn limit, and an add that takes a result ID on an <code>outbound</code> card showing the feed's host. It would also need <code>docs/prompt-injection.html</code> to name a new exception.</p>
+
+<h2 id="what-it-cant-do">What it can't do</h2>
+<ul>
+<li><strong>Find every podcast.</strong> Only shows Apple lists in that country, and only those with a public feed. Pasting an address covers the rest.</li>
+<li><strong>Search by topic.</strong> Expect show names and hosts.</li>
+<li><strong>Search episodes.</strong> This plan finds shows. Apple has <code>entity=podcastEpisode</code>, which I didn't test.</li>
+<li><strong>Promise a show can be added.</strong> A feed can be over 32 MiB, or refused for other reasons.</li>
+<li><strong>Show a description</strong> on a row.</li>
+</ul>
+
+<h2 id="risks">Risks</h2>
+<ol>
+<li><strong>Feeds that fit Apple but not the connector.</strong> The connector refuses anything over 32 MiB, not UTF-8, compressed despite the request, with a document type declaration, or that takes more than 10 seconds or 640 MiB to read. In the check, only size came up. The sample leans toward popular shows, so other kinds of refusal may be more common among small ones.</li>
+<li><strong>Apple's terms.</strong> Letter tiles avoid the artwork wording, which was the clearest conflict. The general terms may still apply. Only Apple or a lawyer can settle that, and it matters more once installers reach other people.</li>
+<li><strong><code>feedUrl</code> disappears, or Apple changes or ends the API.</strong> Nothing commits Apple to it. The fallback is Podcast Index's keyless search, with the same field names, as a deliberate change that tells people where their words now go.</li>
+<li><strong>Search words are private.</strong> A search can reveal health, money, or beliefs. Sending only on a click, the label, and keeping nothing are the whole defense.</li>
+<li><strong>Look-alike shows.</strong> Anyone can list a similar name, and <code>+</code> adds whatever feed Apple names. It's only a feed, but it's strangers' words, like any other feed, and it reaches the agent if podcasts are shared with it.</li>
+<li><strong>A shared address hits Apple's limit.</strong> People behind one office address may share it, if the limit is per address. They get the plain message and can paste an address.</li>
+<li><strong>Duplicates.</strong> The same show under two feed addresses can't be spotted from the address alone.</li>
+</ol>
+
+<h2 id="build-plan">Build plan</h2>
+<ol>
+<li><strong>Measure. Done,</strong> with the results above.</li>
+<li><strong>Search, in this PR.</strong> The connector, allowlist, service operation, cache, limit, route, OpenAPI contract, CLI, MCP tool, interface, agent card, and the two fixes the check found. Tests are in <code>test/directory-search.test.mjs</code>, <code>test/agent-directory-search.test.mjs</code>, <code>test/connections.test.mjs</code>, <code>test/rss.test.mjs</code>, <code>test/web.test.mjs</code>, <code>test/adapters.test.mjs</code>, and <code>test/tools.test.mjs</code>, all with synthetic data.</li>
+<li><strong>Charts and categories, in a second PR.</strong> See <a href="#top-shows">Top shows</a>. Tests are in <code>test/directory-top.test.mjs</code>, with synthetic charts and lookups, including a chart that fails while search still works.</li>
+</ol>
+
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li>The window side of the card in the packaged app. In a browser, opening the search from another view ran it and showed the results.</li>
+<li>Apple's and Podcast Index's catalog sizes, and whether Podcast Index's keyless search goes beyond shows Apple lists.</li>
+<li>Podcast Index's keyed responses, which I read from its specification without a key. A part of that long specification, including the feed field definitions, came through a summary and not the exact text.</li>
+<li>Listen Notes' field list by plan, Taddy's full terms, and everything about Podchaser. fyyd beyond what AntennaPod's code shows.</li>
+<li>How well any service holds up over time. My requests were all on one day.</li>
+<li>That my reading of Apple's terms matches Apple's. Part of the Media Services Terms was also read through a summary.</li>
+</ul>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<ol>
+<li><strong>Artwork on search rows: decided November 3, 2026.</strong> Letter tiles. Apple's artwork is not used, and shows get artwork from their own feeds once added.</li>
+<li><strong>Charts and categories: decided November 3, 2026.</strong> A second PR, after search. It accepts that the only feed with categories is one I found no current Apple documentation for, so a failing feed has to show a plain message and leave search working.</li>
+<li><strong>The feed limit: decided November 3, 2026.</strong> Raised to 32 MiB for podcasts, once a hostile feed could no longer stop the server. That admits five of the six shows the check found over the old limit. The sixth is over a read's memory limit, not this one. Websites stayed at 2 MiB, until they were raised to 8 MiB on November 7, 2026, under <a href="rss-search-plan.html#decisions-for-the-owner">the RSS search plan</a>.</li>
+</ol>
+</main>
+</body>
+</html>

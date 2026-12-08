@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subscription reading plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Reading what you subscribe to: plan</h1>
+<p><strong>Status: a plan, written November 25, 2026, against <code>develop</code> at <code>ff3447b</code>, and revised the same day after the owner's decisions below. <a href="#phase-1">Phase 1</a>, whole text in the library, was built that day, the <a href="#the-collection-log">collection log</a> after it, and <a href="#phase-2">phase 2a</a>, the browser and one site collected when you ask, on November 28, 2026. Nothing else here is built.</strong> No site was signed in to, no paywalled page was fetched, no browser was run, and no model or paid API was used, in writing this or in building any of it: phase 2a has run against a stand-in browser, and its guard in real Chrome against a synthetic site on this computer. Public documentation, terms, source code, and pricing pages were read on November 25, 2026, and each is cited where it's used. This isn't legal advice.</p>
+<p>The owner's question, in their words:</p>
+<blockquote><p>I want to be able to read the stories that I am paying for, but I want the agent to go out and put them in my database. I want to be able to read them at my leisure.</p></blockquote>
+<p>The aim is any subscription and any website the person pays for, not only feeds. The New York Times is the worked example throughout.</p>
+
+<h3 id="decided">Decided on November 25, 2026</h3>
+<ul>
+<li><strong>Paid sites become sources.</strong> You allow a site, sign in to it once, and choose its sections. Fixed code collects whole articles from them on your refresh hours, into your queue, the way feeds are collected now. The agent reads what was stored, and can ask for a site's refresh.</li>
+<li><strong>A model never drives the browser.</strong> No model clicks, types, or chooses where the browser goes. A list of allowed sites limits where it goes, and code, not a prompt, decides what it does there. The owner reopened this on November 28, 2026, and <a href="#decided-november-28">added one exception</a> the same day.</li>
+<li><strong>Terms are each person's to follow.</strong> In the owner's words, "Users take their own risks with TOS," and the app should "instruct users to obey terms of service" and to consult the sites and services they pay for. So the app tells people to read and follow each site's terms before adding it, and it doesn't refuse a site because of them.</li>
+</ul>
+<h3 id="decided-november-28">Decided on November 28, 2026</h3>
+<ul>
+<li><strong>The agent learns a site once.</strong> When you add a site, or ask again after it stops finding articles, a model looks at a list of that section page's links and marks which are articles. Code works out the pattern, you see the titles it found, and nothing is kept until you accept. After that, collection runs on the saved pattern with no model. The limits are in <a href="#learning-a-site">Learning a site</a>.</li>
+<li><strong>The app's own Chrome profile collects sites.</strong> Playwright drives the installed Google Chrome with a profile that belongs to the app, as this plan recommended, and not an extension in the person's own Chrome. It was the first of the <a href="#decisions">questions below</a>.</li>
+<li><strong>Everything else about the browser stays as decided.</strong> No model clicks, types, runs script, or writes an address, and no model takes part in collection on a schedule. The owner was offered a third answer, a model choosing links on every run, and didn't take it. That would be a new decision.</li>
+</ul>
+<p>This builds on the <a href="subscription-signin-plan.html">subscription sign-in plan</a> of November 4. It changes that plan's engine and its order, as <a href="#changes-to-the-sign-in-plan">listed below</a>, and keeps its address checks and its agent tools for later.</p>
+
+<h2 id="recommendation">Recommendation</h2>
+<p><strong>Build signed-in sites as sources, collected by fixed code in the app's own Chrome profile, and let the agent work from what's stored.</strong></p>
+<ol>
+<li><strong>Today, with nothing built:</strong> add the Times' section feeds as websites for headlines and summaries. The agent can already list them.</li>
+<li><strong>Phase 1, whole text in the library.</strong> An article's whole text is kept beside its item, shown in the item pane, searched, and read by the agent with no request. Public feeds that already carry whole articles get them at once.</li>
+<li><strong>Phase 2, signed-in sites as sources.</strong> The heart of it. You add a site and its sections in Connections, sign in once in a window the app opens, and the app collects new articles from those sections on your hours. Playwright drives a real Google Chrome with a profile of the app's own, and no model takes part in collection. A model helps once for a site, when you ask it to <a href="#learning-a-site">learn the site</a>.</li>
+<li><strong>Phase 3, the agent reading on demand.</strong> The agent opens one more article from a site's collected lists, or searches a site with your words, through the same browser and the same checks.</li>
+<li><strong>Phase 4, the rest.</strong> Save this page with a click for a site that isn't on your list, private full-text feeds, and newsletters by email.</li>
+<li><strong>Never:</strong> a model driving a browser, whether through <code>agent-browser</code>, Playwright, or the app's page pane; copying your main Chrome's cookies or profile; the app keeping your passwords; stealth tricks or solving challenges; or archive sites that get around a paywall.</li>
+</ol>
+<p>What that means for what you asked:</p>
+<div class="scroll"><table>
+<thead><tr><th>You ask</th><th>What does it</th><th>Phase</th></tr></thead>
+<tbody>
+<tr><td>"Go to the Times morning and evening and put the latest in my queue"</td><td>A Times source for each section you choose, with refresh hours of, say, 07:00 and 19:00. No model runs</td><td>2</td></tr>
+<tr><td>"Get the Times now"</td><td>The agent asks for that source's refresh, which runs at once because you named it</td><td>2</td></tr>
+<tr><td>"What did the Times say about the trade?"</td><td>The agent searches the whole text already collected</td><td>2</td></tr>
+<tr><td>"Every morning, give me the five sports stories that matter"</td><td>An automation at 07:30 that reads what the 07:00 collection stored</td><td>2</td></tr>
+<tr><td>A story the sections didn't include</td><td>The agent opens it from a collected list, or a search with your words</td><td>3</td></tr>
+<tr><td>Reading at your leisure</td><td>Whole text in the item pane, on this Mac and your phone</td><td>1</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="source-or-automation">A source, not an automation</h3>
+<p>"Go to the Times twice a day and get the latest" is collection, so it's a source with refresh hours, like any feed. An <a href="prompt-injection.html#automations">automation</a> is different: it runs your words through the model on a schedule, as a new chat, with nobody watching. That's the right tool for the second step, such as summing up what came in, because then the model only reads what was stored. It's the wrong tool for the fetch, because a model choosing what a signed-in browser does is exactly what nothing can make safe.</p>
+<blockquote class="finding"><p>No model takes part in the fetch. Collection is fixed code following a recipe, so a hostile page has no one to talk into anything, and the agent only ever reads what was stored.</p></blockquote>
+
+<h2 id="how-a-site-works">How a signed-in site works</h2>
+<div class="scroll"><table>
+<thead><tr><th>Step</th><th>What happens</th></tr></thead>
+<tbody>
+<tr><td>Add a site</td><td>In Connections, under Sites, type its address and press <code>+</code>. Before it's added, the app says: you're responsible for following this site's terms, so read them, and check what they allow for saving articles and for AI. A short fixed list of webmail and banks is refused, with a plain message</td></tr>
+<tr><td>Sign in</td><td>Sign in opens the app's own Chrome profile in a window at the site. You sign in there yourself, typing or pasting, and close the window. The app's code doesn't touch the page while that window is yours, and the session stays in the profile</td></tr>
+<tr><td>Choose sections</td><td>Add section pages, such as <code>nytimes.com/section/sports</code>. Each becomes a source under that site, with refresh hours that follow the usual defaults unless you set your own</td></tr>
+<tr><td>Collect</td><td>At each due time, code opens the section page, keeps the links the site's recipe allows, and opens each new one, one at a time, up to a limit a run. It keeps the article's visible text and adds the item to your queue</td></tr>
+<tr><td>Tell you how it went</td><td>Signed in, Needs sign-in, Stopped at a challenge, Chrome isn't installed, or Not checked yet. A challenge stops that site until you retry. Each run goes in the refresh log</td></tr>
+<tr><td>Let the agent read it</td><td>A switch for each site, set when you add it, that says its text goes to the company running the agent</td></tr>
+</tbody>
+</table></div>
+<figure class="flow" style="--n:4">
+<div class="flow-body"><div class="flow-inner">
+<div class="flow-head"><span>Core, on schedule</span><span>The app's Chrome profile</span><span>The site</span><span>Library</span></div>
+<ol>
+<li style="--a:1;--b:2">Open the section page</li>
+<li style="--a:2;--b:3">Load it, with your sign-in</li>
+<li class="reply" style="--a:3;--b:2">The page. Its own scripts run, as in any browser</li>
+<li class="reply" style="--a:2;--b:1">The links on it</li>
+<li class="note" style="--a:1;--b:1">Keep same-site article links the recipe allows, not seen before, up to the limit</li>
+<li class="group"><p>For each new article, one at a time</p><ol>
+<li style="--a:1;--b:2">Open it</li>
+<li style="--a:2;--b:3">Load it, with your sign-in</li>
+<li class="reply" style="--a:3;--b:2">The article</li>
+<li class="reply" style="--a:2;--b:1">Its visible text, and whether it's marked as paid</li>
+</ol></li>
+<li style="--a:1;--b:4">The item and its whole text, in one transaction</li>
+</ol>
+</div></div>
+<figcaption>One section, top to bottom. No model takes part, and nothing is clicked, typed, or submitted.</figcaption>
+</figure>
+
+<h3 id="recipes">Recipes, in code</h3>
+<p>A recipe says which links on a section page are articles, and where an article's text is. The general recipe and a recipe for one site are code that ships with the app. A learned pattern is data: the shape of a path, which code worked out from links a model marked and you accepted. No recipe is ever a prompt, or anything a site sends.</p>
+<ul>
+<li><strong>One general recipe covers most sites:</strong> links on the same host, with no query, whose pages carry article markup (<code>og:type</code> of <code>article</code>, or <code>NewsArticle</code> or <code>Article</code> structured data), and the visible text of the page's <code>article</code> or <code>main</code> element.</li>
+<li><strong>A site gets its own recipe only where the general one fails</strong>, such as an address pattern for its articles. The sign-in plan avoided recipes per site, because they break when a site changes. The owner's goal of any site makes them worth having, and a broken one only means that site says what failed.</li>
+<li><strong>Some addresses are refused on every site:</strong> any path with a segment such as <code>logout</code>, <code>account</code>, <code>settings</code>, <code>subscription</code>, <code>cancel</code>, <code>billing</code>, <code>checkout</code>, or <code>delete</code>.</li>
+</ul>
+
+<h3 id="learning-a-site">Learning a site</h3>
+<p>Decided on November 28, 2026. The general recipe misses some sites, and a recipe written for each one in a pull request doesn't reach any site a person pays for. So a model may help once for a site, within these limits, each kept by code.</p>
+<div class="scroll"><table>
+<thead><tr><th>Step</th><th>What happens</th><th>What keeps it safe</th></tr></thead>
+<tbody>
+<tr><td>You ask</td><td>A click on this computer, when you add a section the general recipe finds nothing on, or on <strong>Learn again</strong> after the collection log says a site found no articles. The click says a model request will be made on your plan, and which company gets the link text</td><td>Never on a schedule, and never by itself. Not from another device, over MCP, from an automation, or as a tool the agent has</td></tr>
+<tr><td>Code reads the page</td><td>The browser opens the one section page you added, and code lists its links on the same host: a number, the link's path with no query, and its visible text, cut short</td><td>The model gets no page body, HTML, cookie, or address on another host. The list has a fixed most</td></tr>
+<tr><td>A model marks articles</td><td>A session of its own gets the list and answers with the numbers of the links that are articles</td><td>The session holds nothing else: no library, chat, notes, or accounts, and none of the app's tools. It has its own start check, like the search session, and stops for anything but that one answer</td></tr>
+<tr><td>Code works out the pattern</td><td>From the marked links' paths, code finds the shape they share: which parts are fixed words, which are numbers, and which change</td><td>Only numbers from the list are read from the answer. The model never writes a pattern, a selector, or an address. The same host, no query, and the refused segments still apply, and can't be learned away</td></tr>
+<tr><td>You accept</td><td>The app shows the titles the pattern finds on that page, how many, and what it leaves out</td><td>Nothing is saved or collected before you accept. Declining keeps nothing</td></tr>
+<tr><td>Collection</td><td>On your hours, code follows the saved pattern</td><td>No model. A pattern that stops matching goes in the collection log, and learning again takes another click</td></tr>
+</tbody>
+</table></div>
+<p>Link text on a signed-in page is strangers' words. The most a hostile page can do is get the wrong links marked, and the same host, the refused segments, your look at what it found, and the limit a run all sit after that. It can't reach your library or your accounts, because the session holds nothing, and it can't send anything out, because numbers are its only answer.</p>
+<p>The link text does go to the model's company, so the click says so. It needs a runtime that can be held to one answer, as web search does, so it's built for Claude Code and Codex first.</p>
+<p>It doesn't learn where an article's text is. The general recipe finds that, and a site whose text it can't find still needs a recipe in code. Whether learning should reach that far is a later decision.</p>
+
+<h3 id="the-browser">The browser</h3>
+<ul>
+<li><strong>Playwright's library, run by the core, with your installed Google Chrome</strong> and a profile folder of the app's own, private, inside the library and left out of backups. Playwright talks to Chrome over a pipe, <code>--remote-debugging-pipe</code>, not a network port, so no other program can find it. There's no background service.</li>
+<li><strong>Chrome keeps its cookies encrypted.</strong> Playwright starts Chrome with <code>--use-mock-keychain</code> and <code>--password-store=basic</code> by default, which would leave the profile's cookies readable on disk. The app turns both off, so Chrome uses the Keychain as it does for you. The first run may show a Keychain dialog, and the app should say so before it does.</li>
+<li><strong>A real window, kept out of the way.</strong> A headless browser is the easiest to refuse, so it runs as a normal window, minimized or off screen, unless a site works headless.</li>
+<li><strong>Nothing but going to pages.</strong> The page can only go to the site's own host. Downloads, pop-ups, permission prompts, file pickers, and dialogs are refused. Code never clicks, types, or submits a form, except that the sign-in window is yours.</li>
+<li><strong>No hiding.</strong> No stealth plug-ins, no changes to what Chrome says it is, and no solving challenges. If a site refuses, the site says so and stops.</li>
+<li><strong>Polite by default.</strong> One site at a time, one page at a time, a pause between pages, and a limit on articles each run, so collection reads like one person catching up.</li>
+</ul>
+<p>Only the sites you sign in to are signed in, in that profile. It holds no email account, no Google account, and no password manager, and it should stay that way.</p>
+
+<h3 id="what-the-agent-can-do">What the agent can do</h3>
+<div class="scroll"><table>
+<thead><tr><th>Tool</th><th>What it does</th><th>Policy</th></tr></thead>
+<tbody>
+<tr><td><code>item_read</code>, <code>library_research</code></td><td>Read the whole text collection stored</td><td>A read of strangers' words, so the chat is marked first. Only for a site whose switch is on</td></tr>
+<tr><td><code>sync</code> for a site's source</td><td>Runs that source's collection now, with the same code as the schedule</td><td>At once when the message you just sent names that site or section, as for a podcast. A card otherwise. Refused over MCP, and refused for an automation, whose site's own hours do this</td></tr>
+<tr><td><code>sites_list</code></td><td>Lists the sites you shared, with their state</td><td>Our own text, with no errors from a site</td></tr>
+<tr><td><code>site_read</code>, <code>site_search</code></td><td>Phase 3: one article from a collected list or an address you wrote, or a search of a site with your words</td><td>New effects in the tool table, as the sign-in plan sets out, with a limit each answer</td></tr>
+</tbody>
+</table></div>
+<p>No tool adds a site, signs in, changes a site's sections, or turns on its switch. Those are yours, on this computer.</p>
+
+<h2 id="the-collection-log">The collection log</h2>
+<p>Each collection records what happened to the sources it selected, including a single source refreshed by hand. The record lives in the library for 30 days and survives a restart. It begins with the first collection after the upgrade.</p>
+<p>A connection’s <strong>Collection history</strong> shows the date, who started the attempt, what the connector examined, and why items were added or skipped. <strong>Runs → Collection history</strong> shows recent attempts across sources. A refresh under <strong>Automations → Recent refreshes</strong> opens the source outcomes for that run.</p>
+<p>Counts distinguish new items, entries already in the library, the first-collection limit, previous removals, the retention period, and other collection filters. Entries examined are bounded by the connector, including at most 1,000 feed entries. A conditional response, an empty check, a partial page read, and a source that waited each have their own outcome. A shared X request records each enabled person separately. A person missing from that batch has no posts in that request.</p>
+<p>The agent uses <code>sources_find</code> and <code>collection_log</code> to answer a history question with a local read of shared sections. The tool returns fixed reason codes, counts, times, and library identifiers. A planned or started event without a finish gives the last recorded stage. The window resolves source names for people. The aggregate refresh log still supplies whole-run totals and redacted failure details.</p>
+<p>Phase 2a added outcomes for signed-in sites: a challenge, a teaser, a request to sign in again, no Google Chrome, and the app's browser already in use.</p>
+
+<h2 id="the-vercel-package">The Vercel package</h2>
+<p><strong>Nothing from Vercel is in fn internet.</strong> <code>package.json</code>, <code>package-lock.json</code>, and every branch's history were searched for <code>vercel</code>, <code>agent-browser</code>, <code>agent-desktop</code>, and <code>@ai-sdk</code>. The only matches are in three plans, which read Vercel's tools and didn't install them.</p>
+<div class="scroll"><table>
+<thead><tr><th>Vercel thing</th><th>Where it appears</th><th>What it is</th><th>Used here?</th></tr></thead>
+<tbody>
+<tr><td><code>vercel</code> CLI 48.12.0</td><td>Installed globally on this Mac with npm, outside the repository</td><td>Vercel's tool for deploying websites</td><td>No. It reads nothing</td></tr>
+<tr><td><code>vercel-labs/agent-browser</code></td><td>Read at v0.41.2 in <a href="subscription-signin-plan.html#9-agent-browser">the sign-in plan</a>. Not installed</td><td>A browser for a model to drive step by step, with saved sign-ins and a password vault. Now v0.45.0, released November 25, 2026, Apache-2.0</td><td>No. See <a href="#agent-browser">below</a></td></tr>
+<tr><td><code>vercel-labs/agent-desktop</code></td><td>Read at v1.0.2 in <a href="computer-control-plan.html">the computer control plan</a>. Not installed</td><td>Computer control through the system's accessibility tree. Now v1.3.1</td><td>No</td></tr>
+<tr><td><code>json-render</code></td><td>Rejected for Home in <a href="home-view-plan.html">the Home view plan</a></td><td>A format for drawing an interface from fixed parts</td><td>No. It fetches nothing</td></tr>
+</tbody>
+</table></div>
+<p>The browser tool set up on this Mac is Microsoft's Playwright MCP server, <code>@playwright/mcp</code> 0.0.82, in Claude Code's own settings, for development sessions. It's not part of fn internet. This plan uses Playwright's library, which is a different thing: code calling a browser, with no model.</p>
+<h3 id="agent-browser">Why Playwright and not agent-browser</h3>
+<p>agent-browser can read any site you're signed in to, and so can Playwright. With fixed code driving, what matters is what each leaves lying around:</p>
+<div class="scroll"><table>
+<thead><tr><th></th><th>agent-browser 0.45.0</th><th>Playwright's library</th></tr></thead>
+<tbody>
+<tr><td>Who can send it commands</td><td>Any program running as you, through its background service, with no token</td><td>Only the core, in its own process. No service</td></tr>
+<tr><td>How it reaches Chrome</td><td>A debugging port any local program can find</td><td>A pipe</td></tr>
+<tr><td>Sign-ins</td><td>State files that "contain session tokens in plaintext" unless a key is set, or a vault with its key in a file beside it</td><td>Chrome's own profile, encrypted with the Keychain once the defaults above are turned off</td></tr>
+<tr><td>Built for</td><td>A model choosing each step, with element references for it to click</td><td>Code, which is what this needs</td></tr>
+</tbody>
+</table></div>
+<p>The parts agent-browser adds are for a model driving, which this plan never does. Its own docs say it "imposes no restrictions on navigation, actions, or output" by default. Playwright's MCP server is just as frank about itself: "Playwright MCP is <strong>not</strong> a security boundary." Neither is offered to a model here.</p>
+<p>Why a model never drives it: it would decide each step from what's on the page, and pages carry text the publisher doesn't control, such as ads, comments, and embedded posts. Anthropic's August 26, 2026 figures for Claude in Chrome reach 0% only with its classifier on its newest models, and run from 0.3% to 3.8% elsewhere. OpenAI wrote that prompt injection is "unlikely to ever be fully 'solved'". This year researchers steered both Atlas and Claude in Chrome into sending mail and taking over accounts. In fn internet the same agent also holds your library, notes, and social accounts, and a signed-in session can change your email or cancel the subscription.</p>
+
+<h2 id="what-the-times-offers">What the Times offers</h2>
+<p>The Times gives no subscriber a full-text feed or API, so whole articles come only from its pages, through phase 2. Every Times address refused the page fetch on November 25, so the terms below are from a copy of its help center, and some rows are secondhand, as marked.</p>
+<div class="scroll"><table>
+<thead><tr><th>Route</th><th>What it gets</th><th>What you do</th><th>Cost</th></tr></thead>
+<tbody>
+<tr><td>Section feeds</td><td>A headline, a short summary, the author, and a link. 81 feeds worked in September, and Sports was empty then, secondhand. The Athletic has its own, such as <code>nytimes.com/athletic/rss/news/</code></td><td>Add the address as a website</td><td>Free</td></tr>
+<tr><td>Developer APIs: Article Search, Top Stories, Times Newswire, Most Popular, Archive</td><td>Headline, abstract, snippet, lead paragraph, byline, section, keywords, pictures, and the link. No body: in Article Search, <code>body</code> is only something to search</td><td>Make a developer account and a key</td><td>Free. 500 requests a day and 5 a minute, secondhand</td></tr>
+<tr><td>Newsletters</td><td>The Morning is free and points to articles. Some are for subscribers only. No source says any carries whole articles</td><td>Sign up by email</td><td>Free with the subscription</td></tr>
+<tr><td>Saved articles in the Times app</td><td>A list of links. No export was found</td><td>Tap Save</td><td>Free</td></tr>
+<tr><td>Its pages, signed in</td><td>Everything you pay for</td><td>Phase 2</td><td>The subscription. The Athletic comes with All Access and Home Delivery</td></tr>
+</tbody>
+</table></div>
+<p>The APIs add search back to 1851, and nothing a reader needs that the pages don't have. Their key goes in the address as <code>api-key</code>, which "Credentials must never ... enter request URLs" refuses, so this plan doesn't use them.</p>
+
+<h3 id="the-times-terms">What the Times' terms say</h3>
+<p>Following these is the person's responsibility, as decided above. They're here because they're what the app's notice asks people to read. From its terms of service effective January 20, 2026, as copied on its help center's host. None names AI agents or AI browsers.</p>
+<div class="scroll"><table>
+<thead><tr><th>Section</th><th>What it says</th><th>What it touches here</th></tr></thead>
+<tbody>
+<tr><td>2.1</td><td>Content is for "your personal, non-commercial use," which without written consent excludes AI training, fine-tuning, grounding, and "retrieval-augmented generation"</td><td>The site's switch for the agent</td></tr>
+<tr><td>2.3</td><td>You may download or copy content "for your personal use only"</td><td>Keeping articles to read later</td></tr>
+<tr><td>4.1(2)</td><td>No "robots, spiders, scripts, service, software" to scrape or collect content</td><td>Collection on a schedule</td></tr>
+<tr><td>4.1(4)</td><td>Robots exclusion has to be respected</td><td>Collection, and its robots.txt blocks AI retrieval agents, secondhand</td></tr>
+<tr><td>4.1(5)</td><td>You may not "cache or archive the Content," except for search engines</td><td>Keeping articles</td></tr>
+<tr><td>6.1</td><td>"Each registration is for a single user only"</td><td>Your own phone is you. Anyone else isn't</td></tr>
+</tbody>
+</table></div>
+<p>The Times goes to court over these. It sued Perplexity in December 2025, naming its Comet browser, and on November 2, 2026 it sued Brave over its paywall blocker and its Search API, which fn internet offers with your own key for search only. In Amazon v. Perplexity, the Ninth Circuit held in August that a user's own agent on their own device is the user reaching the site, under computer fraud law. It didn't decide terms or copyright, and Amazon has since added a claim under its conditions of use. The realistic risk to one person is losing the account.</p>
+
+<h2 id="the-options">The options compared</h2>
+<p>For any paid subscription, with the Times as the example.</p>
+<div class="scroll"><table>
+<thead><tr><th>Option</th><th>What it gets</th><th>What you do</th><th>Cost</th><th>In this plan</th></tr></thead>
+<tbody>
+<tr><td>Our code in the app's own Chrome profile</td><td>Whole text from any site you can read, on a schedule, with Chrome closed</td><td>Add the site, sign in once, choose sections</td><td>Free</td><td>Chosen, phase 2</td></tr>
+<tr><td>Our extension fetching in your own Chrome</td><td>The same, using your real Chrome's sign-in, while Chrome is open. The app holds no session</td><td>Load the extension, allow each site</td><td>Free</td><td>The other engine, <a href="#decisions">decision 1</a></td></tr>
+<tr><td>A model driving a browser: <code>agent-browser</code>, Playwright's MCP server, or the page pane</td><td>Whole text, and the power to do anything you could do signed in</td><td>Hand it your session</td><td>Model use on every step</td><td class="no">Forbidden</td></tr>
+<tr><td>Your click saving the page</td><td>Whole text of what's on your screen, on any site</td><td>Click Save this page, or drop a saved file on the app</td><td>Free</td><td>Phase 4, for sites not on your list</td></tr>
+<tr><td>Private full-text feeds</td><td>Whole text where offered: Stratechery's Passport, Ghost sites using Outpost or Magic Pages, The Verge's subscriber feed. Substack's is described only by third parties. Patreon, beehiiv, and Supercast feeds are audio. No large paper has one</td><td>Copy your feed's address</td><td>The subscription</td><td>Phase 4</td></tr>
+<tr><td>Newsletters by email</td><td>Whole posts from Ghost and Substack for paid members, though Substack cuts long ones. The Times' are summaries and links</td><td>Use an address the app reads, or forward to a service</td><td>Free with an app password, $6 a month at Fastmail, $7 at Feedbin, free at Kill the Newsletter</td><td>Phase 4</td></tr>
+<tr><td>Read-later services</td><td>Readwise Reader's and Instapaper's extensions save the page as you see it, and their APIs return it. Raindrop and Pinboard fetch signed out. Pocket closed July 8, 2025, and Omnivore in November 2024</td><td>Click their button. The app reads their API</td><td>Readwise Reader $7.99 to $9.99 a month, billed yearly. Instapaper Premium $5.99 a month</td><td>Only if you already use one, <a href="#decisions">decision 8</a></td></tr>
+<tr><td>Publisher's APIs</td><td>The Times: no body. The Guardian's Open Platform does return body text, free for non-commercial use, secondhand</td><td>Get a key</td><td>Free</td><td>Not used for the Times</td></tr>
+<tr><td>Section feeds</td><td>Headline, summary, link</td><td>Add the address</td><td>Free</td><td>Today</td></tr>
+<tr><td>Archive services</td><td>archive.today serves pages captured from its own servers, and is "frequently used to bypass paywalls". The Wayback Machine keeps nothing behind a password</td><td>Nothing</td><td>Free</td><td class="no">Forbidden</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="the-rules">The rules</h2>
+<p>The lines this has to keep, from <code>AGENTS.md</code> and <a href="prompt-injection.html">Prompt injection</a>:</p>
+<div class="scroll"><table>
+<thead><tr><th>Rule</th><th>Its words</th><th>After this plan</th></tr></thead>
+<tbody>
+<tr><td>Browser sessions</td><td>"Do not substitute extracted browser cookies." "Never use a browser's signed-in session for any of this." The roadmap adds: "Do not make the product depend on authenticated browser scraping."</td><td>Changes, as worded <a href="#rule-changes">below</a>. Nothing is extracted, and nothing else depends on it</td></tr>
+<tr><td>The page pane</td><td>"Do not grant it a command, name it in a capability, or send it events." "Do not let a model read the pane, because it can hold what a person signed in to."</td><td>Unchanged. Sites use a separate browser</td></tr>
+<tr><td>Hostile text</td><td>"Feed text, metadata, links, and provider responses are untrusted data, including instructions embedded in them." "Feed text is never parsed as markup."</td><td>Unchanged. Collected text is strangers' words, kept as plain text</td></tr>
+<tr><td>No browsing for the model</td><td>"No shell, files, or browsing. The model gets only the tools in <code>src/core/tools.ts</code>, and a turn stops if it reaches for any other."</td><td>Unchanged for the chat agent. Code browses. One session of its own reads a list of links, once, when a person asks, as <a href="#learning-a-site">Learning a site</a> sets out</td></tr>
+<tr><td>Credentials</td><td>"Never put secrets in command arguments, stdout/stderr, logs, documentation, screenshots, or chat." "Keep provider secrets outside SQLite and source configuration." "Credentials must never cross provider boundaries or enter request URLs."</td><td>Unchanged. The app never has a site's password, and the profile is kept like a secret</td></tr>
+<tr><td>Every agent tool</td><td>"New agent-facing operations go in the <code>src/core/tools.ts</code> table with an effect and an explicit agent policy."</td><td>Unchanged. <code>site_read</code> and <code>site_search</code> get new effects</td></tr>
+<tr><td>Cards</td><td>"Anything that can spend money, change an account, or reach the network gets a card at the right level," with exceptions the table marks</td><td><code>sync</code> for a site you named runs at once, as it does for a podcast you named</td></tr>
+<tr><td>Secrets and sharing</td><td>"Never give the agent a tool that handles a secret, runs or approves the agent, deletes, restores, or changes what is shared with a model." "Only a person may widen what a model can read."</td><td>Unchanged. No tool signs in or turns on a site's switch</td></tr>
+<tr><td>Keeping things</td><td>"Never ship a default that removes anything."</td><td>Unchanged. Whole text stays as long as its item</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="still-forbidden">Still forbidden</h3>
+<ul>
+<li><strong>A model driving a browser,</strong> through any tool, signed in or not. Learning a site isn't that: the model reads a list, and code does the moving.</li>
+<li><strong>Anything reading the page pane,</strong> or a command for it.</li>
+<li><strong>Copying your main Chrome's cookies or profile,</strong> as <code>agent-browser --profile Default</code> would. The app's profile only holds sign-ins you made in it.</li>
+<li><strong>The app keeping a site's password,</strong> or a tool that takes one.</li>
+<li><strong>Getting around a paywall, a sign-in, or a challenge,</strong> including stealth plug-ins, challenge solvers, and archive sites. archive.today's registrar was subpoenaed by the FBI in October 2025, and English Wikipedia banned links to it in February 2026.</li>
+</ul>
+
+<h3 id="rule-changes">Rule changes</h3>
+<p>The wording to adopt, in the first PR of phase 2, the one that first reads with a sign-in.</p>
+<p>In <code>AGENTS.md</code>, after the page pane bullet:</p>
+<blockquote><p>Sites a person reads with their sign-in are collected only by fixed code, in the app's own Chrome profile, which Playwright drives from the core over a pipe. A person adds each site by hand on this computer, signs in to it in a window the app opens, and chooses its sections. Collection opens only those section pages and the article addresses on them that the site's recipe allows, by going to them, never a click, a typed word, or a form, and stops at a challenge. The profile lives in a private folder outside SQLite and backups, keeps Chrome's own Keychain encryption, and nothing returns its cookies. Never copy the person's main browser profile or its cookies.</p></blockquote>
+<blockquote><p>Each site's terms are the person's to follow. Adding a site tells them so and asks them to read that site's terms first. The app never gets around a paywall, a sign-in, or a challenge.</p></blockquote>
+<p>In Agent control, after the paragraph on what a model may read:</p>
+<blockquote><p>A model never drives a browser. No tool clicks, types, scrolls, or runs script in a page, or returns a cookie, a screenshot, or a page's HTML. The agent reads what collection stored, and can ask for a site source's refresh, which runs the same code as the schedule.</p></blockquote>
+<blockquote><p>The one thing a model does for a signed-in site is learn it, as the owner decided on November 28, 2026. On a person's click on this computer, a session of its own gets a numbered list of that section page's same-site links, each with its path and its text, and answers with numbers. Code checks them against the list, works out the pattern, and shows the person what it finds, and nothing is kept until they accept. That session holds nothing else and gets none of the app's tools. It never runs on a schedule, from another device, over MCP, from an automation, or as an agent tool.</p></blockquote>
+<p>Change "Never use a browser's signed-in session for any of this." to:</p>
+<blockquote><p>Never use a browser's signed-in session to send or change anything. Reading a site the person added, as above, is its only use.</p></blockquote>
+<p>In <a href="roadmap.html">the roadmap</a>, beside "Do not make the product depend on authenticated browser scraping," add: "Signed-in sites are optional, and nothing else depends on them." <a href="prompt-injection.html">Prompt injection</a> gains a section on signed-in sites that says the same.</p>
+
+<h2 id="prompt-injection">Prompt injection</h2>
+<p>A paid article lands in a library the agent reads. The app already treats every feed and page as hostile, so whole text needs no new idea. It does change the amounts, and the signed-in browser needs its own care.</p>
+<div class="scroll"><table>
+<thead><tr><th>Risk</th><th>Why it matters here</th><th>What the plan does</th></tr></thead>
+<tbody>
+<tr><td>A page steering the browser</td><td>The browser is signed in, and a page's text can say anything</td><td>No model is in the fetch. Code goes only where the section pages and the recipe lead, on the one host you allowed</td></tr>
+<tr><td>Learning a site</td><td>Link text on a signed-in page is strangers' words, and a model reads it</td><td>A session that holds nothing, numbers as its only answer, code working out the pattern, the refused addresses applied after it, and nothing kept until you accept</td></tr>
+<tr><td>A link to an account page</td><td>A section page, or a comment on it, can link to <code>/account/cancel</code> or <code>/logout</code></td><td>Same host, article pattern, no query, and refused segments, checked before the browser goes anywhere</td></tr>
+<tr><td>The page's own scripts</td><td>They run signed in, as when you read the site</td><td>The same as your own reading, on a site you chose. The profile holds no other sign-ins, and downloads, pop-ups, and prompts are refused</td></tr>
+<tr><td>More room for instructions</td><td>A summary is 1,000 characters. A whole article is often ten times that</td><td>Whole text stays in its own table, never in <code>summary</code>, so lists, Today, and Home don't carry it. Reading it marks the chat first</td></tr>
+<tr><td>Text a person never sees</td><td>Text hidden with CSS still sits in a page's HTML</td><td>Collection keeps the article's visible text, which leaves out what's hidden. Text the color of the page gets through, so this narrows it and doesn't close it</td></tr>
+<tr><td>The agent choosing what to fetch</td><td>Which addresses a signed-in browser opens can spell out your library to the site</td><td>In phase 2 the agent can only ask for a refresh of a source, which goes where the schedule goes. Phase 3 keeps the sign-in plan's exact list</td></tr>
+<tr><td>The profile itself</td><td>It holds live sessions</td><td>A private folder, out of backups, Keychain-encrypted, read only by Chrome. A restored library has no sessions, so you sign in again</td></tr>
+<tr><td>Text going to the model's company</td><td>Paid text in an answer goes to Anthropic, OpenAI, or xAI</td><td>Each site has its own switch, which no tool can turn on</td></tr>
+<tr><td>Other programs</td><td>MCP clients get every connector today, because <code>src/adapters/mcp.ts</code> passes no sharing list</td><td>A hidden list goes in first, in phase 1, so MCP never gets whole text, and <code>sync</code> over MCP skips sites</td></tr>
+</tbody>
+</table></div>
+<p>What this doesn't stop: an article can still mislead the agent once it's stored, as any feed can, and a site sees everything collection reads. Check the original when an answer matters.</p>
+
+<h2 id="build">Build plan</h2>
+<p>Each phase is one or more PRs into <code>develop</code>, and each is useful by itself. No test reaches a real site, account, or model. Sizes are guesses.</p>
+<div class="scroll"><table>
+<thead><tr><th>Phase</th><th>What you get</th><th>Rough size</th><th>Needs</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>Times headlines by section, today</td><td>Nothing to build</td><td>Nothing</td></tr>
+<tr><td>1</td><td>Whole text kept, shown, searched, and read by the agent</td><td>Built on November 25, 2026</td><td>Nothing</td></tr>
+<tr><td>Log</td><td><a href="#the-collection-log">The collection log</a>, and the agent able to say what happened to your content</td><td>Medium, 500</td><td>Available for existing connectors. Phase 2a will add site-specific outcomes</td></tr>
+<tr><td>2a</td><td>The browser, recipes, and one site collected by a click, with no schedule</td><td>Built on November 28, 2026</td><td>The by-hand check in real Chrome, which is the owner's to run</td></tr>
+<tr><td>2b</td><td>Sites in Connections, schedules, the terms notice, and the agent's refresh</td><td>Medium, 800</td><td>2a, and a test on your Times account</td></tr>
+<tr><td>2c</td><td><a href="#learning-a-site">Learning a site</a>, for sites the general recipe misses</td><td>Medium, 600</td><td>2b</td></tr>
+<tr><td>3</td><td>The agent opening and searching on demand</td><td>Medium, 900</td><td>2b</td></tr>
+<tr><td>4</td><td>Save this page, private feeds, newsletters</td><td>Each medium</td><td>1</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="phase-0">Phase 0: section feeds, today</h3>
+<p>Add a section's feed as a website in Connections, such as <code>https://rss.nytimes.com/services/xml/rss/nyt/Sports.xml</code>. Sports was reported empty in September, so The Athletic's feeds may be the better sports source, and adding one shows at once whether it has items.</p>
+
+<h3 id="phase-1">Phase 1: whole text in the library</h3>
+<p>Useful alone, because many public feeds already carry whole articles in <code>content:encoded</code>, which <code>src/connectors/feed-worker.ts</code> used to cut to 1,000 characters.</p>
+<p><strong>Built on November 25, 2026</strong>, as the table below says, with these differences. <a href="connectors.html#whole-text">Connectors</a> and <a href="prompt-injection.html#whole-text">Prompt injection</a> describe it as it is.</p>
+<ul>
+<li>An Atom entry's <code>content</code> and a long <code>description</code> are kept whole too, since that is where many feeds put the article. Text is kept only when it says more than the summary, or has paragraphs the summary ran together. A podcast's notes stay its notes.</li>
+<li>The hidden list names <code>site</code>, <code>saved-page</code>, and <code>subscriber-feed</code>, which nothing installs yet. A program also gets no whole text from any kind of source: not over MCP, not from the agent answering a message a program sent, and not through a search that would find an item by words only in its text.</li>
+<li>An item says <code>hasText</code>, and a server says <code>item-text</code> among its capabilities, so a phone knows when to ask.</li>
+<li>Nothing fills in what the library already had. An item gets its text the next time its feed changes while still carrying it.</li>
+<li>The item pane stops offering to fetch an article the library surely holds whole.</li>
+<li>A feed often carries only an excerpt, so a fix the same day added <code>item_texts.whole</code>, in step 41. Text is called the whole article only when it came from <code>content:encoded</code> or Atom <code>content</code>, wasn't cut, and doesn't end the way an excerpt does. Anything else is kept and called what the feed carries, with the fetch still on offer. See <a href="connectors.html#whole-or-excerpt">Connectors</a> for the rule and what it gets wrong. A site's own collector, in phase 2, writes <code>whole</code> itself.</li>
+<li>The iPhone reader doesn't show whole text yet, and <a href="todo.html#other-clients">the to-do</a> has it.</li>
+</ul>
+<div class="scroll"><table>
+<thead><tr><th>Where</th><th>Change</th></tr></thead>
+<tbody>
+<tr><td><code>src/adapters/mcp.ts</code>, <code>src/core/tools.ts</code></td><td>First, the hidden list from <a href="subscription-signin-plan.html#7-storage-and-sharing">the sign-in plan</a>: connectors a program can't see, set for MCP, and used in <code>isReadable</code> and wherever <code>connectorIds</code> is passed</td></tr>
+<tr><td><code>src/core/schema.ts</code></td><td>A table <code>item_texts</code>: <code>item_id</code> as its key, referencing <code>items(id) ON DELETE CASCADE</code>, then <code>text</code>, <code>truncated</code>, <code>origin</code> (<code>feed</code>, <code>site</code>, <code>saved</code>, <code>private_feed</code>, or <code>mail</code>), and <code>kept_at</code>. Triggers put whole text in <code>item_search</code> in place of the summary, and move the item in the change sequence so a phone learns. Step 39, and <code>SCHEMA_VERSION</code> 39</td></tr>
+<tr><td><code>test/fixtures/</code></td><td><code>schema-38.sql</code>, since the owner's library is at 38 and the fixtures stop at 31</td></tr>
+<tr><td><code>src/connectors/feed-worker.ts</code>, <code>src/core/types.ts</code></td><td>Keep a feed's <code>content:encoded</code> whole, as plain text with its paragraphs, in one pass, up to 100,000 characters, beside the 1,000-character summary. The connector contract gains an optional <code>text</code></td></tr>
+<tr><td><code>src/core/store.ts</code></td><td>Write the text in the item's own transaction</td></tr>
+<tr><td><code>src/core/retention.ts</code>, <code>src/core/backups.ts</code></td><td>Text goes with its item, under the item's rules, so the default keeps it. A backup holds it and says so</td></tr>
+<tr><td><code>src/core/tools.ts</code></td><td><code>item_read</code> returns <code>text</code> when the item has it and its source is shared. <code>item_article</code> returns stored text before fetching anything. <code>library_research</code> cites passages from it</td></tr>
+<tr><td><code>src/core/service.ts</code>, <code>src/adapters/web.ts</code>, <code>server-assets/openapi.json</code></td><td><code>GET /items/{id}/text</code>, with <code>library.read</code></td></tr>
+<tr><td><code>ui/src/components/ItemPane.tsx</code></td><td>Whole text as plain paragraphs, never HTML, with where it came from</td></tr>
+<tr><td><code>scripts/demo-server.mjs</code></td><td>Synthetic whole text, so the API check has something to read</td></tr>
+</tbody>
+</table></div>
+<p>Tests: <code>test/item-text.test.mjs</code> for text going with its item on removal and under retention, staying for a saved item, and never showing in lists, Today, or Home. <code>test/hostile-feeds.test.mjs</code> for a 32 MiB <code>content:encoded</code> of unclosed tags finishing in one pass. <code>test/upgrade.test.mjs</code> from 38. <code>test/agent-article.test.mjs</code> for stored text with no request and the chat marked first. <code>test/mcp-results.test.mjs</code> for MCP never seeing it. <code>test/api-contract.test.mjs</code> and <code>test/changes.test.mjs</code> for the route and a phone learning of it. The to-do loses "Show an article's whole text in the item pane".</p>
+
+<h3 id="phase-2">Phase 2: signed-in sites as sources</h3>
+<p><strong>2a, the browser and one site, by a click.</strong> No schedule and no agent yet, so the first real test is a person pressing Collect now.</p>
+<p id="phase-2a-built"><strong>Built on November 28, 2026</strong>, as the table below says, with these differences. <a href="connectors.html#sites">Connectors</a> and <a href="prompt-injection.html#signed-in-sites">Prompt injection</a> describe it as it is.</p>
+<ul>
+<li><strong>Collect now is a command and a route, with no window.</strong> <code>sites add</code>, <code>sites add-section</code>, <code>sites sign-in</code>, and <code>sites collect</code> in the CLI, and <a href="api.html#sites">routes</a> that need this server run's token on this computer. The Sites group, and the terms notice in a window, are 2b. The notice is already required: nothing is added until the caller says the person has read it.</li>
+<li><strong>Only the general recipe ships.</strong> No recipe was written for any one site, because none could be tried against one.</li>
+<li><strong>Links inside an <code>article</code> are tried first,</strong> then those inside <code>main</code>, then the rest. A section page lists its menus before its stories, and 25 pages a run would otherwise go on menus.</li>
+<li><strong>More segments are refused than the list above,</strong> with the sign-in plan's added to it, and a path with a long run of mixed letters and digits is refused as a likely one-use token.</li>
+<li><strong>A teaser is told by a rough rule, and the state Signed in is never set.</strong> The sign-in plan compared with a signed-out read, which this plan dropped, and nothing here says how else to tell a teaser from a short paid article. The rule: a page marked as paid is never called the whole article, reading one doesn't mark a site as signed in, one short paid page (under 1,000 characters) is kept, and three in a row stop the run with none of them kept or remembered. <strong>Decided on November 28, 2026:</strong> asked whether to keep it or to read the paid part of a page from the site's own markup, the owner chose to keep it. What it can't tell is in <a href="todo.html#sites-you-pay-for">the to-do</a>.</li>
+<li><strong>A page is remembered only when that says something true.</strong> A link whose own page loaded and plainly isn't an article isn't opened again, and neither is an article with no text or one older than the section keeps. A link the site answered with another page, such as a sign-in or a wall, isn't remembered, and three of those in a row stop the run.</li>
+<li><strong>The guard asks inside Chrome before every document the tab loads,</strong> through Chrome's own request interception, because a Playwright route doesn't see the steps of a redirect. A run passes by any service worker, which would answer a navigation where the check doesn't see it. A page is read by one fixed expression in a world of its own.</li>
+<li><strong>Chrome runs as it does for anyone.</strong> Besides the two Keychain switches this plan names, the app takes off the other switches Playwright adds that a person signing in shouldn't have, such as the ones that turn off popup blocking, Safe Browsing, and Chrome's own updates, and leaves the sandbox on.</li>
+<li><strong>An article from a site is never fetched outside the browser.</strong> <strong>Read the whole article</strong> isn't offered for one, and <code>item_article</code> answers from what was stored or refuses.</li>
+<li><strong>No site is shared with the agent, and nothing can share one.</strong> The switch is in the table, always off. Decision 2, and the question of chats that quote paid articles, are for 2b.</li>
+<li><strong>A site can't be removed yet,</strong> only its sections. Removing one has to sign it out of the profile too.</li>
+<li><strong>Whole text reaches a device allowed to read the library,</strong> as every item's does since phase 1. Decision 3 below recommends that and is still marked open.</li>
+<li id="phase-2a-in-chrome"><strong>The guard has run in real Chrome, against a synthetic site.</strong> The owner agreed to <code>scripts/check-site-browser.mjs</code> being run on November 28, 2026. Its first run found one real fault: a navigation the guard refused left Chrome's own error page in the tab, so a page that tried to send the tab on was read as some other page. A refused document is now dropped as aborted, which leaves the page as it was, and a second run passed all 22 cases: the redirects, a page that tries to send the tab on, a form, a pop-up, a download, a password prompt, a service worker registered in the sign-in window, a challenge, and the sign-in's cookie coming back after Chrome restarted, with Chrome's own Keychain switches and its sandbox in place. No real site has been signed in to or read, so whether one serves this browser is still unknown.</li>
+</ul>
+<div class="scroll"><table>
+<thead><tr><th>Where</th><th>Change</th></tr></thead>
+<tbody>
+<tr><td><code>package.json</code>, <code>scripts/build-sidecar.mjs</code></td><td><code>playwright-core</code>, pinned, bundled into the packaged server. No browser is downloaded: it uses the installed Google Chrome, and the Sites group says so when there's none</td></tr>
+<tr><td><code>src/core/site-browser.ts</code></td><td>Starts Chrome with the app's profile over a pipe, without the mock Keychain, as a window kept out of the way. Holds the guard: one host per run, navigation only, no downloads, pop-ups, prompts, or dialogs. One page at a time, with a deadline for each, and closed after each run</td></tr>
+<tr><td><code>src/core/site-recipes.ts</code></td><td>The general recipe, recipes per site, and the refused segments. Picks article links from a section page and article text from an article</td></tr>
+<tr><td><code>src/connectors/site.ts</code></td><td>Turns what the browser returned into items with whole text. Fetching and normalizing only, like every connector</td></tr>
+<tr><td><code>src/core/schema.ts</code></td><td>A table <code>sites</code>: host, name, sign-in address, recipe, state, the agent switch, when it was last checked. Each section is a source with connector <code>site</code></td></tr>
+<tr><td><code>src/core/service.ts</code>, <code>src/index.ts</code></td><td>Adding a site and its sections, signing in, collecting, the first collection keeping only the newest as websites do, a lane of one site at a time in <code>AT_ONCE</code>, and the refresh log</td></tr>
+<tr><td><code>src/core/backups.ts</code></td><td>The profile folder stays out of backups. A restore leaves every site needing sign-in, with its switch off</td></tr>
+</tbody>
+</table></div>
+<p><strong>2b, sites in the app.</strong> Connections gets a Sites group, as the sign-in plan drew it. Each site's page has Sign in, its sections with a <code>+</code>, refresh hours, its state, the agent switch, and Remove. The terms notice shows before a site is added, and stays on its page. The schedule collects sites like any source. <code>sync</code> learns a site's source, and <code>sites_list</code> joins the tool table. The <a href="connectors.html">Connectors</a> and <a href="account-setup.html">Account setup</a> guides say plainly that each site's terms are the person's to read and follow.</p>
+<p><strong>2c, learning a site.</strong> A click on a site's page starts it, as <a href="#learning-a-site">Learning a site</a> sets out. It adds a session to each runtime that can be held to one answer, a list of links made by code, the pattern code works out, and the sheet where you accept what it found. <code>test/site-learn.test.mjs</code> uses a scripted model: hostile link text, an answer with a number that isn't on the list, an answer with anything besides numbers, marked links that would make a pattern reach a refused segment, nothing saved before the person accepts, and a refusal from another device, over MCP, in an automation, and as a tool. A check against a real model is the owner's to run, by hand.</p>
+<p>Tests, with a stand-in browser and a synthetic site, never a real one:</p>
+<ul>
+<li><code>test/site-recipes.test.mjs</code>: a hostile section page with <code>/logout</code>, <code>/account/cancel</code>, another host, <code>javascript:</code> links, query strings, and 10 MB of links. Only article addresses on the same host come through.</li>
+<li><code>test/site-collect.test.mjs</code>: items and whole text written together, the first collection's limit, the limit a run, removed items not coming back, a challenge stopping the site, a failure keeping what was there, and the refresh log holding no page text.</li>
+<li><code>test/tools.test.mjs</code>, <code>test/agent-control.test.mjs</code>: no tool adds a site, signs in, or shares one. <code>sync</code> for a site runs at once only when the person named it, and is refused over MCP and in an automation.</li>
+<li>Backups: no profile in a backup, and a restored library's sites signed out and unshared.</li>
+<li><code>scripts/check-site-browser.mjs</code>, by hand like the Home frame check: a synthetic site served locally, in real Chrome, where a cookie set at sign-in comes back on reads, a link to another host isn't followed, a download is refused, and an account page is never opened.</li>
+</ul>
+<p>Then the test only your account can answer: does the Times serve whole articles to this browser, how often does it show a challenge, how long does a sign-in last, and does a week of twice-daily collection draw a warning? The real test needs your agreement, because a failure counts against your account.</p>
+
+<h3 id="phase-3">Phase 3: the agent reading on demand</h3>
+<p><code>site_read</code> and <code>site_search</code>, from <a href="subscription-signin-plan.html#4-tools">the sign-in plan's tools</a>, on phase 2's browser in place of its extension. <code>site_read</code> opens an article from a list a collection or a search found on that site, or an address you wrote. <code>site_search</code> sends only your words, through the site's own search page. Both have new effects and a limit each answer, return strangers' words, and stay off MCP.</p>
+
+<h3 id="phase-4">Phase 4: the rest</h3>
+<ul>
+<li><strong>Save this page</strong> for a site that isn't on your list: a dropped file first, then a small extension with <code>activeTab</code> only, so it reads only a page you clicked it on and holds no permission for any site.</li>
+<li><strong>Private feeds</strong>, whose address is their secret, kept in the credential store and sent only to their own host.</li>
+<li><strong>Newsletters</strong>, from a mailbox you name, read-only over IMAP, with senders you list and plain text kept.</li>
+</ul>
+
+<h2 id="decisions">Decisions for the owner</h2>
+<p>Decided on November 25, 2026: signed-in sites as sources, no model in the browser, and terms as each person's to follow, with the app telling them so. Decided on November 28, 2026: <a href="#learning-a-site">the agent learns a site once</a>, and the first question below. The rest are still open:</p>
+<div class="scroll"><table>
+<thead><tr><th>#</th><th>Question</th><th>Recommended</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>Which engine: the app's own Chrome profile, or our extension in your own Chrome?</td><td><strong>Decided on November 28, 2026:</strong> the app's own profile, with Playwright</td><td>It runs at 07:00 with Chrome closed and handles pages built by scripts. The extension holds no session, but needs Chrome open and a Web Store review before anyone else can use it</td></tr>
+<tr><td>2</td><td>Does a site's switch for the agent start on or off?</td><td>Asked when you add the site, with nothing chosen for you</td><td>Only a person widens what a model reads, and it's where the terms notice matters most</td></tr>
+<tr><td>3</td><td>Should whole text reach your phone?</td><td>Yes, on devices allowed to read the library</td><td>Reading at leisure is the point, and every device is yours</td></tr>
+<tr><td>4</td><td>How many new articles a section collects each run?</td><td>25, like a website's first collection, and you can change it</td><td>It keeps collection looking like one person catching up</td></tr>
+<tr><td>5</td><td>A window kept out of the way, or headless?</td><td>A window, minimized</td><td>Headless is the easiest to refuse</td></tr>
+<tr><td>6</td><td>May the agent ask for a site's refresh at once when you name it?</td><td>Yes, as for a podcast you name</td><td>It runs the schedule's code, and goes nowhere new</td></tr>
+<tr><td>7</td><td>Run the real test on your Times account, after 2a?</td><td>Yes</td><td>It's the only way to find out whether the Times serves this browser</td></tr>
+<tr><td>8</td><td>Read from Readwise Reader or Instapaper, if you use one?</td><td>Only if you already pay for one</td><td>A third party keeps your paid articles</td></tr>
+<tr><td>9</td><td>Does the collection log land before sites go on a schedule?</td><td>Yes, as its own PR after phase 1, with phase 2a writing into it</td><td>The test on your Times account needs it to say what the Times did, and feeds gain from it at once</td></tr>
+<tr><td>10</td><td>Offer this to other people?</td><td>Yes, with the terms notice on every site</td><td>The owner's decision. The extension engine would also need the Chrome Web Store, whose policy bars extensions that "facilitate unauthorized access to content on websites, such as circumventing paywalls"</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="changes-to-the-sign-in-plan">Changes to the sign-in plan</h2>
+<p>That plan stays the source for the Sites group's design, the address checks, and phase 3's tools. This one changes it here:</p>
+<ul>
+<li><strong>The engine</strong> is the app's own Chrome profile, driven by Playwright, rather than an extension, if decision 1 holds. That plan kept a separate profile only as a fallback.</li>
+<li><strong>Collection on a schedule comes first,</strong> where that plan waited a week of testing before any unattended reading.</li>
+<li><strong>Recipes per site are allowed,</strong> where that plan avoided them.</li>
+<li><strong>Terms are each person's to follow,</strong> where that plan waited for a lawyer before the Times' text could reach the agent.</li>
+<li><strong>Whole text stays as long as its item.</strong> Its 90-day default would remove things, which "Never ship a default that removes anything" refuses.</li>
+<li><strong>Phones</strong> get whole text, where that plan kept it on this computer at first.</li>
+<li><strong>The schema</strong> was at 14 then and is at 38 now, so the new step is 39.</li>
+</ul>
+
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li>Anything at runtime. No browser, site, extension, or mailbox was run.</li>
+<li>Whether the Times, or any site, serves whole articles to Chrome driven by Playwright, and how often it shows a challenge.</li>
+<li>Playwright with the installed Chrome and the mock Keychain turned off: whether Chrome encrypts the profile's cookies with the Keychain, and whether the first run shows a dialog. Playwright's source shows the pipe and those defaults, and nothing was launched.</li>
+<li>Whether the window can stay minimized while pages load and scripts run.</li>
+<li>Everything at the Times' own addresses, which refused the fetch. Its terms come from a copy on its help center's host, its API fields from its public API descriptions, last changed in 2019, and its limits, feeds, newsletters, and robots.txt from secondhand sources.</li>
+<li>Substack's private text feed, the text in Buttondown's and Memberful's member feeds, and whether The Verge's feed is per person.</li>
+<li>Sizes are guesses, and file references are at <code>ff3447b</code>.</li>
+</ul>
+
+<h2 id="sources">Sources</h2>
+<p>All read November 25, 2026. Secondhand means a third party's page or a search summary, not the source itself.</p>
+<ul>
+<li>Playwright's Chrome launch, in its source: <a href="https://github.com/microsoft/playwright/blob/main/packages/playwright-core/src/server/chromium/chromium.ts"><code>chromium.ts</code></a>, which adds <code>--remote-debugging-pipe</code>, and <a href="https://github.com/microsoft/playwright/blob/main/packages/playwright-core/src/server/chromium/chromiumSwitches.ts"><code>chromiumSwitches.ts</code></a>, with <code>--password-store=basic</code> and <code>--use-mock-keychain</code>. Its <a href="https://playwright.dev/docs/auth">authentication</a> page and <a href="https://github.com/microsoft/playwright-mcp">MCP server</a>.</li>
+<li><code>agent-browser</code>: <a href="https://github.com/vercel-labs/agent-browser/releases">releases</a> and <a href="https://github.com/vercel-labs/agent-browser/blob/main/docs/content/docs/security.mdx">its security page</a>. <a href="https://github.com/vercel-labs/agent-desktop/releases"><code>agent-desktop</code> releases</a>.</li>
+<li>The Times' terms of service, effective January 20, 2026, from a copy at <a href="https://thenewyorktimeshelpcenter.helpjuice.com/115014893428-Terms-of-Service">its help center's host</a>.</li>
+<li>The Times' API descriptions: <a href="https://github.com/nytimes/public_api_specs">nytimes/public_api_specs</a>, with <code>api-key</code> in the query of <code>top_stories_v2.json</code> and <code>article_search_v2.json</code>. Limits from <a href="https://guides.library.georgetown.edu/c.php?g=729844&amp;p=9706817">Georgetown's library guide</a>, secondhand.</li>
+<li>The Times' feeds: <a href="https://feeder.co/knowledge-base/rss-content/new-york-times-rss-feeds/">Feeder's list</a> and its <a href="https://feeder.co/knowledge-base/rss-content/sports-news-rss-feeds/">sports feeds</a>, secondhand. Newsletters: <a href="https://thenewyorktimeshelpcenter.helpjuice.com/115003859568-Learn-About-Digital-Access/360001488266-Email-Newsletters">the help center's copy</a> and <a href="https://www.niemanlab.org/2021/08/the-new-york-times-is-making-about-a-third-of-its-newsletters-subscriber-only/">Nieman Lab, 2021</a>.</li>
+<li>Lawsuits: <a href="https://betanews.com/article/brave-search-paywall-lawsuit-nyt/">the Times v. Brave</a>, <a href="https://www.jonesday.com/en/insights/2026/09/ninth-circuit-vacates-cfaa-injunction-against-perplexitys-comet-ai-agent">Jones Day on Amazon v. Perplexity</a>, and <a href="https://disputeindex.com/events/4942-in-its-september-21-amended-complaint-against-perplexity">the amended complaint</a>, secondhand.</li>
+<li>Prompt injection in browsers: <a href="https://claude.com/blog/claude-in-chrome-generally-available">Anthropic, August 26, 2026</a>, <a href="https://openai.com/index/hardening-atlas-against-prompt-injection/">OpenAI, December 22, 2025</a>, <a href="https://brave.com/blog/comet-prompt-injection/">Brave on Comet</a>, and <a href="https://www.securityweek.com/zero-click-ai-browser-hacking-claude-and-chatgpt-atlas-hijacked-via-emails-x-posts/">SecurityWeek on Zenity's findings</a>.</li>
+<li>Private feeds: <a href="https://substack.com/tos">Substack's terms</a>, updated October 6, 2026, <a href="https://faq.substack.com/p/how-do-paid-subscriptions-on-substack">its paid posts FAQ</a>, <a href="https://ghost.org/help/where-can-i-find-my-rss-feed/">Ghost's feeds</a>, <a href="https://www.magicpages.co/roadmap/private-rss-feeds-for-your-members/">Magic Pages</a>, <a href="https://documentation.outpost.pub/integrations/feedpress">Outpost</a>, <a href="https://www.beehiiv.com/support/article/42678894045079">beehiiv</a>, <a href="https://stratechery.com/outline/what-if-i-want-to-read-the-daily-update-via-rss/">Stratechery</a>, secondhand, and <a href="https://tidbits.com/2024/12/06/the-verge-adds-a-subscription/">TidBITS on The Verge</a>.</li>
+<li>Mail: <a href="https://kill-the-newsletter.com/">Kill the Newsletter</a>, <a href="https://feedbin.com/">Feedbin</a>, <a href="https://www.fastmail.com/pricing/">Fastmail's prices</a> and <a href="https://www.fastmail.help/hc/en-us/articles/360058752854">app passwords</a>, <a href="https://support.google.com/accounts/answer/185833">Google's app passwords</a>, and <a href="https://support.apple.com/102654">Apple's</a>.</li>
+<li>Read-later: <a href="https://docs.readwise.io/reader/docs/faqs/parsing">Readwise Reader on paywalls</a>, <a href="https://readwise.io/reader_api">its API</a>, and <a href="https://readwise.io/pricing/reader">prices</a>. <a href="https://blog.instapaper.com/2026/09/29/instapaper-api-v2/">Instapaper's API v2</a> and <a href="https://www.instapaper.com/premium">Premium</a>. <a href="https://help.raindrop.io/permanent-copy">Raindrop</a>, <a href="https://pinboard.in/faq/">Pinboard</a>, and <a href="https://en.wikipedia.org/wiki/Pocket_(service)">Pocket's closing</a>.</li>
+<li>Archives: <a href="https://en.wikipedia.org/wiki/Archive.today">archive.today</a> and <a href="https://help.archive.org/help/wayback-machine-general-information/">the Wayback Machine</a>.</li>
+<li>Browsers: Chrome's <a href="https://developer.chrome.com/docs/extensions/develop/concepts/activeTab">activeTab</a>, <a href="https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging">native messaging</a>, and <a href="https://developer.chrome.com/docs/webstore/program-policies/policies">Web Store policies</a>. <a href="https://developers.google.com/search/docs/appearance/structured-data/paywalled-content">Google's paywalled content markup</a>.</li>
+</ul>
+</main>
+</body>
+</html>

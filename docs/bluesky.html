@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Public Bluesky connection · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body>
+<main>
+<h1>Public Bluesky connection</h1>
+<p>Bluesky follows and public posts can be read through its public AppView API without an API key, app password, OAuth client or browser session. fn internet resolves a handle to its stable DID, stores that public connection, imports its public follows and collects posts from those people. The connection does not authenticate as the owner, grant write access, or provide private messages, saved-feed preferences, blocks or mutes from their signed-in account.</p>
+<p>This is a maintained API connection. Chrome can identify the handle during setup, but collection never scrapes Chrome or copies its cookies. The fixed public endpoints are <code>app.bsky.actor.getProfile</code>, <code>app.bsky.graph.getFollows</code>, <code>app.bsky.feed.getAuthorFeed</code>, <code>app.bsky.feed.getPostThread</code> for <a href="#conversations">conversations</a>, and <code>app.bsky.graph.searchStarterPacks</code>, <code>app.bsky.graph.getStarterPack</code>, and <code>app.bsky.graph.getList</code> for starter packs, at <code>https://public.api.bsky.app</code>. <a href="https://bsky.network/docs/api/app-bsky-feed-get-author-feed">API routing and public reads</a>, <a href="https://github.com/bluesky-social/atproto/blob/main/lexicons/app/bsky/graph/getFollows.json">follow-list schema</a>.</p>
+
+<h2 id="setup-and-maintenance">Setup and maintenance</h2>
+<p>In Connections, open Bluesky, enter your handle, and choose <strong>Connect Bluesky</strong>. <code>@name</code> or <code>name</code> means <code>name.bsky.social</code>, and a <code>bsky.app</code> profile address works too. This resolves the profile, checks the full public following list and collects posts. The Bluesky space shows the connected handle, current managed/included counts and latest check. <strong>Check follows now</strong> checks membership only; <strong>Collect Bluesky posts</strong> checks membership when due and refreshes Bluesky sources only. It never fetches paid X content. Source controls keep individual Include/Pause, name and priority choices under your control.</p>
+<pre><code class="language-sh">node dist/adapters/cli.js bluesky connect --actor name.bsky.social
+node dist/adapters/cli.js bluesky refresh
+node dist/adapters/cli.js bluesky status
+node dist/adapters/cli.js bluesky reconcile --force
+</code></pre>
+<p>Connecting through the CLI resolves and stores the public profile; <code>refresh</code> performs the first full import and collection. No secret input is involved. Scheduled <code>refresh</code> checks connected Bluesky follows when at least 24 hours have passed since the last successful list check, then collects enabled content on the existing morning/noon/evening schedule. Errors back off for one hour; an explicit check bypasses the delay but not the shared lease.</p>
+<p>Each full check reads up to 100 pages/5,000 follows within 120 seconds, validates the subject DID on every page, and rejects duplicate identities, repeated cursors and malformed responses. It requires a terminal page before applying changes. Public profile counts can differ from publicly enumerable accounts because of visibility, unavailable accounts or stale counts; pagination completion, not a displayed total, determines completion.</p>
+<p>New managed Bluesky sources start enabled and use stable DID configurations, so a handle rename does not create another author or lose reading state. Missing managed sources are paused without deleting posts. Refollowing resumes only a source automatically paused after being included; manual pauses stay paused. Existing matching manual sources remain manual. Connecting another public profile pauses the prior profile's managed sources, preserves their content and invalidates in-flight membership checks. Sources owned by another connection are not silently reassigned.</p>
+<p>The content connector reads up to 3 pages of 30 recent author-feed entries per source (stopping once 20 kept posts are found), without pinned entries. A repost is kept unless it's of someone you already follow, and a reply is kept if it answers someone you follow or continues the person's own thread. It keeps links, pictures, video previews, link cards, quoted posts, and counts. See <a href="connectors.html#what-a-social-post-keeps">what a social post keeps</a>. Collection is a bounded recent archive with possible gaps, not a full historical mirror. The Bluesky section and Everything retain previously collected items, including historical items from paused sources. Publisher media is delivered through the existing private image endpoint.</p>
+
+<h2 id="conversations">Conversations</h2>
+<p>Open a Bluesky post and choose <strong>Load conversation</strong> to see the posts before it and its replies. Nothing is read until then: drawing a post never makes a request, and neither does asking what's already been read.</p>
+<ul>
+<li><strong>One bounded read.</strong> A load asks the same keyless public view for that one post's thread, by the post's own ID, for at most 10 earlier posts and two levels of replies. The app keeps at most 40 posts and gives up after 30 seconds. Words and links in a post never cause another request.</li>
+<li><strong>In memory, for 15 minutes.</strong> A conversation is never written to the library. Loading one doesn't add a source, mark anything seen, change Today, or bring back a removed post. A post you removed shows as <em>Removed from your library</em>, without its words.</li>
+<li><strong>What it says, and what it doesn't.</strong> A post Bluesky won't show, because it was deleted or someone blocked someone, shows as <em>Unavailable</em>, with no reason the app can't know. The notes under it say when earlier posts go back further, when some replies aren't shown, and when Bluesky returned none. It never says a conversation is complete. It's the public view, so it can differ from what you see signed in.</li>
+<li><strong>Posts already in your library</strong> say so, with their Seen and Saved state, and open beside the list.</li>
+<li><strong>Pictures by name.</strong> Each post in a conversation has a <code>ref</code>, and its pictures come from <code>/thread-posts/{ref}/images/{slot}</code>, so a post can't choose what the app fetches.</li>
+<li><strong>Watch for 2 hours.</strong> On the computer running fn internet, with <strong>Refresh automatically</strong> on, a loaded conversation can be read again every 15 minutes for two hours, and it says how many replies arrived since you last loaded it. At most five at once. Watches are kept in memory, so quitting ends them, and after sleep there's one catch-up, not one for every missed turn. <strong>Stop watching</strong> ends one.</li>
+<li><strong>Two asks, one read.</strong> Two requests for one post share one read, asking again within 30 seconds gets what was just read, and at most four conversations load at once. A failed load keeps what was read before.</li>
+</ul>
+<p>Mastodon posts have <a href="mastodon.html#conversations">conversations</a> too. They aren't built for X, because X charges for every post it returns. See <a href="social-gaps.html#conversations">Social gaps</a>.</p>
+<pre><code class="language-sh">node dist/adapters/cli.js items thread ITEM_ID --load
+</code></pre>
+
+<h2 id="app-and-agent-endpoints">App and agent endpoints</h2>
+<p>All routes use the same private <code>/api/v1</code> host/origin and mutation protections as the rest of the app. Tailscale devices share one library; this adds no public listener or app login.</p>
+<table>
+<thead><tr><th>Route</th><th>Behavior</th></tr></thead>
+<tbody><tr><td><code>GET /bluesky/connection</code></td><td>Local-only public identity, <code>mode: public</code>, current follow/included counts, last/next check and error</td></tr>
+<tr><td><code>PUT /bluesky/connection</code> with <code>{ "actor": "name.bsky.social" }</code></td><td>Resolve and save a public profile; no import or post fetch yet. <code>actor</code> is a handle, a DID, <code>@name</code> or <code>name</code> for <code>name.bsky.social</code>, or a <code>bsky.app</code> profile address</td></tr>
+<tr><td><code>POST /bluesky/reconcile</code> with <code>{}</code></td><td>Force one complete membership check; returns <code>ok</code>, <code>skipped</code> or <code>error</code> status</td></tr>
+<tr><td><code>POST /bluesky/refresh</code> with <code>{}</code></td><td>Due membership check, then enabled Bluesky content only; aggregate counts and up to 10 source errors</td></tr>
+<tr><td><code>GET /items?connectorId=bluesky&amp;limit=20&amp;offset=0</code></td><td>Paginated stored posts; existing read/save and image routes apply</td></tr>
+<tr><td><code>GET /items/{id}/thread</code></td><td>The conversation as far as it's been read. Never fetches</td></tr>
+<tr><td><code>POST /items/{id}/thread</code> with <code>{}</code></td><td>Read the conversation from Bluesky, within the limits above</td></tr>
+<tr><td><code>GET /bluesky/starter-packs/search</code></td><td>Search public Bluesky starter packs by query</td></tr>
+<tr><td><code>GET /bluesky/starter-packs/members</code></td><td>List members of a public Bluesky starter pack by URI</td></tr>
+</tbody>
+</table>
+<p>PUT/POST require <code>Content-Type: application/json</code> and <code>X-Fn-Internet: 1</code>. HTTP 200 can contain a failed/skipped result: inspect <code>status</code> or <code>ok</code>. Refresh returns HTTP 409 if a web refresh is already in progress. No endpoint returns browser sessions, credentials or opaque provider cursors.</p>
+<p>The on-board agent and CLI manage the Bluesky follow connection (<code>bluesky_status</code>, <code>bluesky_connect</code>, <code>bluesky_reconcile</code>, <code>bluesky_refresh</code>) and starter-pack discovery (<code>bluesky_starter_packs</code>, <code>bluesky_starter_pack</code>). External MCP clients use the item and source tools (<code>fn_internet_items_list</code>, <code>fn_internet_sources_list</code>, <code>fn_internet_library_research</code>, <code>fn_internet_sync</code>) with Bluesky content. The account OAuth commands and cards remain specific to X and YouTube; Bluesky's public connection is deliberately identified separately.</p>
+<p>No provider secrets are needed or stored for this connection. Tests and previews use synthetic profiles and posts; personal follows and snapshots stay outside Git.</p>
+
+<h2 id="posting-and-following">Posting and following</h2>
+<p>The agent can also read, post, reply, follow, and send direct messages from your account, but only if you set that up. See <a href="channels.html">Your accounts</a>. That is the only part that uses an app password. Collecting public posts still uses no key.</p>
+</main>
+</body>
+</html>

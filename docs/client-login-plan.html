@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client login plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Client login plan</h1>
+<p><strong>Status: two of four steps are built.</strong> A device can sign in, and every request from another device needs its token, allowed what the route does. Retiring the older pairing tokens and teaching the checker to sign in are still to come. Written on November 10, 2026, after an audit of the API for the phone and tablet clients to come. The standards are described from the specifications as the author knows them, and step 1 was built the same way, so read each one again before a client ships against it. <a href="api.html#sign-in-a-device">The API guide</a> says what exists now.</p>
+<p><strong>Recommendation: OAuth 2.0 for native apps, with the Mac as the place you say yes.</strong> A client opens the server's sign-in address, the app on the Mac shows which device is asking and for what, and you approve it there. There are no passwords and no accounts, because the library belongs to one person. The client gets a short-lived access token and a refresh token, both of which you can take back in Settings.</p>
+<p>Being on your tailnet stops being enough. Tailscale stays as the outer wall that decides who can reach the server at all, and login decides which device it is and what it may do.</p>
+
+<h2 id="what-exists-today">What exists today</h2>
+<div class="scroll"><table>
+<thead><tr><th>Who is asking</th><th>How the server knows</th><th>What it gets</th></tr></thead>
+<tbody><tr><td>The app's own window</td><td>The request comes from this computer, by its exact address and origin</td><td>Everything</td></tr>
+<tr><td>A program on this computer</td><td>The agent token, new each time the server starts, in a private file</td><td>Everything, the agent included</td></tr>
+<tr><td>A paired device</td><td>A device token that starts with <code>fnd_</code>, got by typing a ten-letter code from the Mac</td><td>The agent's chats, and cards if you allowed it to approve</td></tr>
+<tr><td>Anything else on the tailnet</td><td>It doesn't. Reaching the server is the whole check</td><td>80 routes the <a href="api.html">API guide</a> marks <strong>Anyone</strong>: every item, source, and person, reading state, Home, schedules, and retention</td></tr>
+</tbody>
+</table></div>
+<p>The last row is what this plan closes. Pairing already does most of what login needs: it's started on the Mac, it names a device, only a hash is kept, and removing a device takes effect on its next request. See <code>src/core/devices.ts</code>. What it lacks is a standard shape that a phone's own sign-in library can drive, tokens that expire, and any say over the library routes.</p>
+
+<h2 id="the-rule-that-changes">The rule that changes</h2>
+<div class="scroll"><table>
+<thead><tr><th>Today</th><th>After</th></tr></thead>
+<tbody><tr><td>A request from another device needs nothing for the library, and a device token for the agent</td><td>A request from another device needs an access token for everything but the sign-in routes and the server's name</td></tr>
+<tr><td>One kind of device token, which never expires</td><td>An access token good for an hour, and a refresh token that is replaced each time it's used</td></tr>
+<tr><td>A device either can approve cards or can't</td><td>A device has scopes: read, change, use the agent, approve</td></tr>
+<tr><td>Pairing with a typed code</td><td>The same approval on the Mac, reached through a standard sign-in. The typed code stays for a program that has no browser</td></tr>
+</tbody>
+</table></div>
+<p>What doesn't change: the app's own window and the agent token on this computer work as they do now, and everything the guides say only this computer can do stays that way whatever a token says. Every admitted client still shares one library and one reading state. A token says which device, never which person.</p>
+
+<h2 id="the-flow">The flow</h2>
+<p>Authorization code with PKCE, which is what Apple's and Android's own sign-in libraries speak. The client has no secret, because a secret inside an app anyone can download isn't one.</p>
+<ol>
+<li><strong>Find your library.</strong> The <a href="api.html#iphone-reader">iPhone reader</a> listens for a sharing host on Tailscale and checks its identity at <code>/api/v1/server</code>. Tap <strong>Connect</strong> next to the Mac you want. The client verifies <code>/.well-known/oauth-authorization-server</code> at that HTTPS origin. Android discovery remains planned.</li>
+<li><strong>The client asks.</strong> It opens <code>/oauth/authorize</code> in the system browser with its client ID, the scopes it wants, a redirect address, a random <code>state</code>, and a PKCE challenge, which is the hash of a secret it keeps to itself.</li>
+<li><strong>The page waits.</strong> The server shows one small fixed page: the device's name, what it asked for, a four-letter check code, and "Approve this on the Mac running fn internet." It shows nothing from the library. This is a page for sign-in, as the provider callback pages are, and it isn't a website for reading.</li>
+<li><strong>You approve on the Mac.</strong> Click <strong>Sign-in</strong> in the menu bar, then <strong>Review Device Sign-in</strong>. The window opens with that request in a sheet. In an open window you can also choose <strong>Review</strong> on the line at the top. Compare the four letters with your device, check the permissions and choose <strong>Approve</strong> or <strong>Decline</strong>. A request expires in five minutes, and only one can wait at a time.</li>
+<li><strong>The page goes back to the app.</strong> Once approved, it redirects to the client's redirect address with a code that works once, for a minute.</li>
+<li><strong>The client swaps the code.</strong> It posts the code and the PKCE secret to <code>/oauth/token</code>. The server checks the secret against the challenge from step 2, so a code stolen on the way back is useless without it, and returns an access token and a refresh token.</li>
+<li><strong>The library opens.</strong> The client remembers the chosen server and calls the API with its access token. On later launches it reconnects and refreshes its tokens as needed. If access was revoked, it asks to sign in again.</li>
+</ol>
+
+<h2 id="routes">Routes</h2>
+<div class="scroll"><table>
+<thead><tr><th>Route</th><th>What it does</th><th>Who can call it</th></tr></thead>
+<tbody><tr><td><code>GET /.well-known/oauth-authorization-server</code></td><td>Says where the other routes are, which scopes exist, and that PKCE with S256 is required</td><td>Anyone who can reach the server</td></tr>
+<tr><td><code>GET /oauth/authorize</code></td><td>Starts a request and returns the waiting page</td><td>Anyone who can reach the server</td></tr>
+<tr><td><code>GET /oauth/authorize/wait</code></td><td>The waiting page, which has no script and loads itself again every few seconds. It shows waiting, sends the browser on once you've decided, or says the request expired</td><td>The browser that started the request, by a cookie that only that request has</td></tr>
+<tr><td><code>GET /api/v1/agent/devices/requests</code>, <code>POST /api/v1/agent/devices/requests/{id}</code></td><td>The Mac's list of what's waiting, and Approve or Decline</td><td>This computer, with the agent token</td></tr>
+<tr><td><code>POST /oauth/token</code></td><td>Swaps a code, or a refresh token, for tokens</td><td>Anyone who can reach the server, with the code and its PKCE secret, or a refresh token</td></tr>
+<tr><td><code>POST /oauth/revoke</code></td><td>A device gives up its own tokens, as when you sign out on the phone</td><td>The device holding the token</td></tr>
+</tbody>
+</table></div>
+<p>The sign-in routes sit beside <code>/api/v1</code>, not inside it, because sign-in libraries expect them at the server's root. The Mac's list and its answer are with the other device routes, because they need this computer and its token like the rest. The existing device routes keep listing, renaming, and removing devices, and a device signed in this way appears there like any other.</p>
+
+<h2 id="tokens">Tokens</h2>
+<div class="scroll"><table>
+<thead><tr><th>Token</th><th>Lasts</th><th>Kept as</th><th>Notes</th></tr></thead>
+<tbody><tr><td>Authorization code</td><td>One minute, one use</td><td>In memory</td><td>A restart loses it, as it does a provider sign-in that's part way through. Using one twice revokes what the first use got</td></tr>
+<tr><td>Access token</td><td>One hour</td><td>A hash, in the credentials folder</td><td>Opaque and random. Read fresh on each request, so removing a device works at once</td></tr>
+<tr><td>Refresh token</td><td>Until the device is removed, or 90 days unused</td><td>A hash, in the credentials folder</td><td>Replaced on every use. An old one turning up again means it was copied, so the device is signed out and has to be approved again</td></tr>
+</tbody>
+</table></div>
+<p>They live where device tokens live now, outside the library, so a backup can't bring back a device you removed. No token is a JWT: nothing here needs to be checked by anyone but this server, and an opaque token can be taken back at once.</p>
+
+<h2 id="scopes">Scopes</h2>
+<div class="scroll"><table>
+<thead><tr><th>Scope</th><th>In plain words, on the approval</th><th>Routes</th></tr></thead>
+<tbody><tr><td><code>library.read</code></td><td>Read your library</td><td>Every GET the API guide marks Anyone today</td></tr>
+<tr><td><code>library.write</code></td><td>Mark things read and saved, and change sources, schedules, and Home</td><td>Every change the guide marks Anyone today, with the same limits on what only this computer can do</td></tr>
+<tr><td><code>agent</code></td><td>Chat with the agent</td><td>What a paired device that can't approve has now. Its messages count as a program's</td></tr>
+<tr><td><code>agent.approve</code></td><td>Apply the agent's cards for you</td><td>What a paired device that can approve has now</td></tr>
+</tbody>
+</table></div>
+<p>A client asks for what it needs, and you can approve fewer than it asked for. <code>agent.approve</code> is never on by default, as now.</p>
+
+<h2 id="clients-and-redirect-addresses">Clients and redirect addresses</h2>
+<p>A redirect address is where the code is sent, so a wrong one hands the code to someone else. The server keeps a short fixed table of client IDs and the exact redirect addresses each may use, and refuses anything that isn't an exact match.</p>
+<div class="scroll"><table>
+<thead><tr><th>Client</th><th>Redirect</th></tr></thead>
+<tbody><tr><td>The iOS and iPadOS app, <code>fn-internet-ios</code></td><td><code>fninternet://oauth/callback</code>, a link scheme of the app's own</td></tr>
+<tr><td>The Android app, <code>fn-internet-android</code></td><td>The same</td></tr>
+<tr><td>A program on a computer, such as a command-line client</td><td><code>http://127.0.0.1</code> on a port it picks, which the specification allows for native apps</td></tr>
+</tbody>
+</table></div>
+<p>A link only one app can claim, by the platform's rules, needs a public website to vouch for the app, and a server on a tailnet has none. So the apps use a link scheme of their own, which another app on the same phone could also claim. PKCE is what answers that: a code is useless without the secret the app that started the sign-in kept.</p>
+<p>There's no open registration. A new client is a line in that table, in a pull request.</p>
+
+<h2 id="what-stays-on-this-computer">What stays on this computer, whatever a token says</h2>
+<ul>
+<li>Approving a device, changing what one may do, and removing one.</li>
+<li>Sharing and sending settings, export, import, backups, and mentions.</li>
+<li>Reading X follows, bringing back X's follow check, and raising X's allowance above $1.</li>
+<li>Keeping less, removing a source or an item, and podcast downloads and storage.</li>
+<li>Automations, and anything else the guides mark for this computer.</li>
+</ul>
+<p>Scopes can only narrow what a device could already do. They never open one of these.</p>
+
+<h2 id="what-could-go-wrong">What could go wrong, and what answers it</h2>
+<div class="scroll"><table>
+<thead><tr><th>Risk</th><th>Answer</th></tr></thead>
+<tbody><tr><td>Another device on the tailnet starts a request and hopes you approve it by habit</td><td>The Mac shows the device's name, the scopes, and a check code that has to match the one on the device in your hand. One request waits at a time, for five minutes</td></tr>
+<tr><td>Something intercepts the code on its way back to the app</td><td>PKCE. The code is useless without the secret the app never sent</td></tr>
+<tr><td>A page tricks your browser into approving</td><td>Approval isn't in the browser. It's a click in the app's own window, on this computer, with the agent token</td></tr>
+<tr><td>A refresh token is copied off a phone</td><td>Each use replaces it. The copy and the original can't both keep working, and a reuse signs the device out. The one exception is a reuse within a minute of the swap, before the device used its new tokens, which is what a lost answer looks like: it gets a new pair, and the one it never received stops working</td></tr>
+<tr><td>A lost phone</td><td>Remove the device in Settings. Its next request is refused</td></tr>
+<tr><td>A model is talked into something through a device</td><td>Unchanged. A device without <code>agent.approve</code> counts as a program, and the tool gate's limits don't depend on tokens</td></tr>
+<tr><td>Someone guesses the check code</td><td>It isn't a secret and proves nothing by itself. It only lets you see that the request on the Mac is the one on your device</td></tr>
+<tr><td>The sign-in page becomes a way to read the library</td><td>It holds a name, scopes, and a code. Nothing from the library is ever on it</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="build-order">Build order</h2>
+<p>Four pull requests, each of which leaves the app working.</p>
+<ol>
+<li><strong>The sign-in server. Built.</strong> The server publishes its identity and OAuth metadata and handles authorization, the waiting page, the Mac review, token exchange, refresh, and revocation. Finding servers on the tailnet from a store-installed app is planned client work.</li>
+<li><strong>Scopes on every route. Built.</strong> One gate at the front of the server: a request from another device needs a token with the right scope, and the app's window and this computer's token pass as now. The API guide's <strong>Anyone</strong> column becomes the scope each route needs. This is the breaking change.</li>
+<li><strong>Old device tokens.</strong> The typed code stays for programs with no browser, and gives the same kind of tokens. <code>fnd_</code> tokens are retired, with a note in the app to sign those devices in again.</li>
+<li><strong>The contract and the checker.</strong> The OpenAPI contract declares the security scheme and each route's scope, and <code>npm run api:check</code> learns to sign in to a test server, then checks that every route refuses a request with no token, the wrong scope, or an expired one.</li>
+</ol>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<div class="scroll"><table>
+<thead><tr><th>Question</th><th>Recommended</th><th>Why</th></tr></thead>
+<tbody><tr><td>Does a device on the tailnet with no token get anything?</td><td>Only the server's name and the sign-in routes</td><td>Otherwise login protects nothing that matters</td></tr>
+<tr><td>How long does an access token last?</td><td>One hour</td><td>Short enough that a copied one soon stops, long enough that a phone isn't refreshing constantly</td></tr>
+<tr><td>Does a refresh token expire if a device isn't used?</td><td>After 90 days</td><td>A tablet in a drawer shouldn't hold a key forever</td></tr>
+<tr><td>Keep the typed pairing code?</td><td>Yes, for programs with no browser</td><td>A script on another computer has no sign-in sheet to show</td></tr>
+<tr><td>Should approving need Touch ID or your Mac password?</td><td>Not at first</td><td>The Mac is already unlocked and in front of you. It's a small addition later if you want it</td></tr>
+<tr><td>May the Mac's own browser be a client?</td><td>No</td><td>There's no website, and the app's window already has everything</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="standards">Standards this follows</h2>
+<ul>
+<li><strong>RFC 6749</strong>, OAuth 2.0: the authorization code grant and refresh tokens.</li>
+<li><strong>RFC 7636</strong>, PKCE, with S256 only.</li>
+<li><strong>RFC 8252</strong>, OAuth for native apps: the system browser, app-claimed and loopback redirects, and no client secret.</li>
+<li><strong>RFC 8414</strong>, server metadata at the well-known address.</li>
+<li><strong>RFC 6750</strong>, bearer tokens in the <code>Authorization</code> header, never in an address.</li>
+<li><strong>RFC 7009</strong>, token revocation.</li>
+<li>The OAuth 2.1 draft's stricter choices: PKCE always, exact redirect matching, and refresh tokens that rotate for clients with no secret.</li>
+</ul>
+<p>What it leaves out on purpose: OpenID Connect, because there's no person to describe, only a device; open client registration; and the device authorization grant, which the typed code already covers.</p>
+</main>
+</body>
+</html>

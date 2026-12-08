@@ -1,0 +1,66 @@
+name: iPhone
+
+# Compiles and tests the iOS client whenever clients/iphone/ changes.
+on:
+  pull_request:
+    branches: [main, develop]
+    paths: ['clients/iphone/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iphone-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: iPhone tests (Xcode)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run iPhone unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sim_id=$(python3 - <<'PY'
+          import json, re, subprocess, sys
+          data = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '-j']))
+          candidates = []
+          for runtime, devices in data.get('devices', {}).items():
+            m = re.search(r'SimRuntime\.iOS-(\d+)-(\d+)', runtime)
+            if not m: continue
+            version = (int(m.group(1)), int(m.group(2)))
+            if version < (26, 0): continue
+            for device in devices:
+              if not device.get('isAvailable', True): continue
+              name = device.get('name', '')
+              if not name.startswith('iPhone'): continue
+              # Prefer a standard numbered iPhone simulator over custom or specialized ones.
+              stock = bool(re.fullmatch(r'iPhone \d+(?: Pro| Pro Max| Plus|e)?', name))
+              candidates.append((version, stock, name, device['udid']))
+          if not candidates:
+            sys.exit('No available iOS 26+ iPhone simulator found on runner.')
+          candidates.sort(key=lambda row: (row[0], row[1], row[2]), reverse=True)
+          print(candidates[0][3])
+          PY
+          )
+          echo "Using iPhone simulator: $sim_id"
+          xcodebuild test \
+            -project clients/iphone/FnInternet.xcodeproj \
+            -scheme FnInternet \
+            -destination "platform=iOS Simulator,id=$sim_id" \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Build for Mac Catalyst
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project clients/iphone/FnInternet.xcodeproj \
+            -scheme FnInternet \
+            -destination "generic/platform=macOS,variant=Mac Catalyst" \
+            CODE_SIGNING_ALLOWED=NO

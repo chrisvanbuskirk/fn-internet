@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body>
+<main>
+<h1>fn internet</h1>
+<p>A content and agent application: the websites, videos, podcasts, and people you choose, in one app, with an on-board agent, running your own Claude Code, Codex, or Grok Build, that reads your library with you and proposes changes you can apply. fn internet gives each connection its own place, keeps your reading state on your machine, and builds a finite daily selection with understandable ranking.</p>
+<p>It is a <strong>desktop app for macOS, Windows, and Linux with a server built in</strong>. Open it and your content is there. Leave it running and your other devices can use the same library over your private tailnet through a versioned HTTP API. It also includes a connector system, CLI, and MCP server. There is no website. The <a href="api.html#iphone-reader">iPhone development build</a> reads the same library over Tailscale. iPadOS and Android clients are planned.</p>
+<p>Start with the <a href="index.html">documentation guide</a> for the full project map. <a href="todo.html">To-do</a> tracks what is next. <a href="desktop.html">The desktop app</a> explains how the app and server fit together, and the <a href="operations.html">operations runbook</a> covers private device access, scheduling, upgrades, backups, recovery, and diagnostics. <a href="project-status.html">Project status and history</a> records what has been implemented. Coding agents should read <a href="../AGENTS.md">AGENTS.md</a>.</p>
+<p>Development starts from <code>develop</code>: use a short-lived branch and open its PR against <code>develop</code>. Reviewed integration work is promoted through a separate <code>develop</code> → <code>main</code> PR. See <a href="development-workflow.html">the development workflow</a> before changing a running installation.</p>
+
+<h2 id="what-works">What works</h2>
+<ul>
+<li>A desktop app with a built-in server, a menu bar or tray presence, optional start at login, and light and dark themes. It reads like a mail app: sidebar, item list, and reading pane, with keyboard shortcuts.</li>
+<li>A directory for adding content: search or browse websites, podcasts, and YouTube channels by category and add them in one click, find any podcast through Apple's search, connect accounts, or paste any address.</li>
+<li>Seven registered connectors: website RSS/Atom, podcast RSS, YouTube, X, Bluesky, Mastodon, and signed-in sites.</li>
+<li>Local SQLite storage for sources, normalized items, full-text search (FTS5), sync state, and read/save preferences.</li>
+<li>Everyday reading tools: Mark all read across Today, sections, or filtered views; Save any public web address to read later without adding a feed; collapsible website folders and nested OPML import/export.</li>
+<li>Real thumbnails and podcast artwork, delivered through a bounded image proxy with graceful fallbacks.</li>
+<li>A personal internet with named website sections, separate YouTube/X/Bluesky/Mastodon/Podcasts spaces, Saved, and Connections. Everything is an optional combined archive.</li>
+<li>A daily selection that stays stable across reloads, with an explicit New selection action.</li>
+<li>Mentions of your Mastodon account, read on a click on this computer, kept apart from the library, with Read and Done.</li>
+<li>People: everyone you follow on X, Bluesky, and Mastodon in one list, with their pictures, favorites and pauses that only change this app, and the conversation around a Bluesky or Mastodon post on a click. A person's posts open with their picture and handle, and a button to their page on that network.</li>
+<li>A versioned <code>/api/v1</code> API and OpenAPI contract for your other apps, with one-click private sharing through Tailscale Serve.</li>
+<li>A built-in refresh schedule, morning, noon, and evening by default, that each connection can change, with catch-up after sleep.</li>
+<li>An agent that can read and analyze your library, and add, change, and remove things in it, with each change waiting for your click.</li>
+<li>Chats from your other devices over the API, once you pair each one, with you choosing whether it can approve changes.</li>
+<li>Limits on how long things stay in your library, for the whole library or each connection. It keeps everything until you choose otherwise, and saved items always stay.</li>
+<li>A JSON CLI for adding sources, syncing, browsing, and building an edition.</li>
+<li>An MCP server exposing 18 curated read, search, notes, feed-management, and chat tools over stdio.</li>
+<li>Connection planning from URLs or handles, feed discovery, provider-key setup, and status that agents can inspect without reading stored secrets.</li>
+<li>X and YouTube account authorization with token refresh, bounded imports, and periodic follow/subscription checks. It is read-only unless you give the agent <a href="channels.html">your X account</a>. New X sources start paused; new YouTube channels join scheduled refresh.</li>
+<li><a href="connectors.html#sites">Sites you sign in to</a>, such as a paper you subscribe to: add one, sign in to it in the app's own Chrome profile, and collect whole articles from its sections when you ask, from the command line or local HTTP API. Fixed code does the reading and no model takes part. Each site's terms are yours to follow. It isn't on a schedule or in Connections yet, and it has only run against a synthetic site.</li>
+<li>An initial edition ranked by source weight and freshness, with source caps, unread filtering, duplicate-link suppression, and explanations.</li>
+<li>Strict TypeScript, Rust and fixture-based tests, and GitHub Actions checks on Node 24 and 26.</li>
+</ul>
+
+<h2 id="run-the-app">Run the app</h2>
+<p>Requires Rust, Node.js 24 or newer, and the <a href="https://tauri.app/start/prerequisites/">Tauri prerequisites</a> for your platform.</p>
+<pre><code class="language-sh">git clone https://github.com/chrisvanbuskirk/fn-internet.git
+cd fn-internet
+npm ci
+npm run desktop:dev
+</code></pre>
+<p>This development window keeps its own private library in <code>.data/dev</code>. Build an installer with <code>npm run desktop:build</code>; see <a href="desktop.html">the desktop guide</a> for what each platform produces and how to work on the interface.</p>
+<p>In Connections, browse the directory and add what you want, or paste a website, channel, profile, or podcast address, then inspect the proposed source and any key requirements. Your connected agent can do the same through the CLI or MCP. Source controls support renaming, priority, pause/resume, and individual refresh. Items support read and saved state; opening an original in your browser marks it seen. Today keeps the different parts of your internet separate; Everything provides a combined archive.</p>
+<p>Podcast RSS imports episode descriptions and publisher links, with a validated audio enclosure fallback. An episode plays in the app once it has been downloaded, at the speed you choose, and remembers where you stopped. It does not synchronize YouTube Music. YouTube supports channel uploads and public playlists using account authorization or a Data API key; channel IDs can also use public RSS where available. X reads selected accounts using account authorization or an app bearer token and paid API reads. Bluesky public accounts need no key. The connected X space supports a bounded following timeline and your own local ranking; <a href="x-feed.html">X feed controls and budget</a> describe its limits. YouTube Music account synchronization is not implemented. See <a href="connectors.html">connector capabilities</a> and <a href="youtube-music.html">YouTube Music research</a>.</p>
+<p>For your own X follows or YouTube subscriptions, use each account's page in Connections. Each provider needs a one-time OAuth <strong>Client ID and Client secret</strong>, followed by approval on its own authorization screen in your browser. <a href="account-setup.html">Exact account setup</a> includes callback URLs, scopes, and provider-console steps. A configured client is not an authorized account; an authorized account is not an imported library.</p>
+<p>Single-page imports add at most 50 source proposals and preserve existing source preferences and read/save state. Continue with the returned cursor for another page. New X sources are <strong>paused</strong> so a large following list does not immediately start paid post collection; use the X space to start a budgeted collector and choose your people. New YouTube sources are enabled. Importing does not fetch content immediately.</p>
+<p>Scheduled refresh also checks authorized YouTube subscriptions when the last successful check is at least <strong>24 hours</strong> old, and X follows after <strong>seven days</strong>. The X check only runs while X is being collected and has hours on its schedule. A complete check adds newly followed sources and pauses account-managed sources you no longer follow, preserving their items and read/save state. Manual sources and manual pause choices stay under your control. Connections shows the last check and any error, with an action to check now. These checks read account lists; they never follow, unfollow, subscribe, or unsubscribe for you.</p>
+<p>Today stores up to 20 items, at most three per source, for your local calendar date, giving each active section a fair share from its own candidate pool (weighing freshness by kind—longer for weekly podcasts and websites than for social posts—and explaining picks in plain words). Reloading or refreshing sources preserves that selection, with one exception. If the day's selection was picked before anything had been collected that day, as it is when you open the app in the morning, the first refresh of everything that brings something in picks again, once. What you already read or saved keeps its place, and the rest comes from the new ranking. After that the selection stays put for the day, so Home and Today show what the morning's refresh brought and don't shuffle later. <strong>New selection</strong> explicitly replaces it using the current unread library. Read/save changes remain visible without replacing items. Pausing a source hides its selected items; resuming restores them. Everything and Saved provide access outside the daily selection. Filtering Today by section or unread only hides part of it.</p>
+<p>An empty selection fills when imported stories become available. A nonempty selection remains finite after every story is read; later arrivals do not refill it automatically.</p>
+<p>Home shows that same selection on a page of its own, in a locked frame with no network. Ten themes ship with the app, shown as they'd look in Settings, and choosing one makes the app open to it. Remix one to have the agent change it. Reads, saves, and refreshes don't move anything on the page. Ask the agent to change it in words, and it does, at once, with Undo. Only macOS has Home so far. See <a href="desktop.html#homes-frame">Home's frame</a>.</p>
+<p>The app uses system fonts and local assets, with no remote fonts or trackers. Home's frame carries six open fonts inside it. Directory artwork comes from each publisher, through the server's bounded image proxy. The host must stay awake to serve your other devices.</p>
+
+<h2 id="private-access-with-tailscale">Private access with Tailscale</h2>
+<p>Use the same library from authorized devices on your tailnet. On the app's Settings page, choose <strong>Share on my tailnet</strong>. The app configures Tailscale Serve and shows the private HTTPS address for your other apps. The server continues to bind only to loopback, and fn internet never enables public Funnel.</p>
+<p>Every authorized client shares this one library and its read/save state. There are no application accounts or per-user permissions; restrict the tailnet policy to the people and devices that should control it.</p>
+<p>Clients should use <code>/api/v1</code>; the contract is available at <code>/api/v1/openapi.json</code>. See <a href="api.html">the API guide</a> for endpoint shapes, headers, pagination, and native-client examples.</p>
+
+<h2 id="running-without-the-app">Running without the app</h2>
+<p>A headless host can run the same server directly, including its schedule:</p>
+<pre><code class="language-sh">npm run build
+npm start -- --port 4317 --refresh-hours 7,12,19 --tailscale-origin https://your-host.your-tailnet.ts.net:8444
+</code></pre>
+<p>It serves the API only. Configure Serve yourself with <code>tailscale serve --bg --https=8444 http://127.0.0.1:4317</code>. On macOS, <code>scripts/install-macos.mjs</code> installs equivalent login services; see the <a href="operations.html">operations runbook</a>. Do not run these alongside the app on one library and port.</p>
+
+<h2 id="cli-and-data">CLI and data</h2>
+<p>The same library can also be managed from the CLI:</p>
+<pre><code class="language-sh">npm run cli -- connectors list
+npm run cli -- sources add --connector rss --name Mediaite --url https://www.mediaite.com/feed/
+npm run cli -- sync
+npm run cli -- edition --limit 20 --per-source 2
+</code></pre>
+<p>CLI operations return JSON. For clean machine-readable stdout, invoke the built entry point directly:</p>
+<pre><code class="language-sh">node dist/adapters/cli.js sources list
+node dist/adapters/cli.js items list --unread true --limit 20
+node dist/adapters/cli.js --help
+</code></pre>
+<p>The application stores <code>fn-internet.sqlite</code> outside the repository. Defaults are <code>~/Library/Application Support/fn internet</code> on macOS, <code>${XDG_DATA_HOME:-~/.local/share}/fn-internet</code> on Linux, and <code>%LOCALAPPDATA%\fn internet</code> on Windows. A library still in a folder from when the app was called Little Internet is moved to this one the first time it's looked for. Set <code>FN_INTERNET_DATA_DIR</code> or pass <code>--data-dir</code> to choose one explicitly. The app uses the same defaults. Use the same directory for the app, CLI, and MCP server when they should share a library.</p>
+<pre><code class="language-sh">export FN_INTERNET_DATA_DIR="$HOME/Library/Application Support/fn internet"
+node dist/adapters/cli.js sources list
+</code></pre>
+<p>Sources are opt-in. The example above adds Mediaite only when you run it; a new database starts empty. A populated local library is installation data, not repository content. Account checks use only accounts you have authorized; browser history is not imported.</p>
+
+<h2 id="work-with-an-agent">Work with an agent</h2>
+<p>The agent workflow is: plan a connection, inspect its requirements, add the selected source, refresh, and check the result. A stored key means configured, not provider-verified, and <code>credentials test --id brave.apiKey</code> asks a provider whether its key works, for free. Add keys once in Connections; agents can inspect status and use the connector without retrieving the stored value. CLI setup also accepts a key from stdin through <code>credentials set --id ID --stdin</code>; never put a key in command arguments, source JSON, or a chat message. <code>credentials status</code> lists the known IDs.</p>
+<p>For account imports, inspect <code>accounts status</code>, configure OAuth credentials through the Connections form or <code>accounts configure --provider x|youtube --stdin</code>, and complete consent in the browser. The CLI configuration input is a JSON object containing <code>clientId</code> and <code>clientSecret</code>, supplied by a secure local pipe. <code>accounts import --provider x|youtube [--cursor TOKEN]</code> then imports one page. Account setup and imports stay in the app and the CLI rather than over MCP. See <a href="agent-workflows.html">agent workflows</a>.</p>
+<p>Use <code>accounts reconcile --provider youtube --force</code> for a complete account check now, or <code>refresh</code> for due account checks followed by content collection. Existing manual/unowned sources are not automatically adopted. The explicit one-time migration <code>accounts reconcile --provider youtube --force --adopt-existing</code> brings existing channel sources under account management; absent adopted channels can then be paused. Review <a href="agent-workflows.html#periodic-account-checks">migration behavior</a> before using it.</p>
+<p>Credentials are stored under the library's <code>credentials/</code> directory in files with mode 0600 and a directory with mode 0700, outside SQLite and Git. A new library encrypts them, with a key in the system credential store. A library with plain files keeps them <strong>unencrypted at rest</strong> until you <a href="operations.html#moving-an-existing-library">move them</a>, and so does one on a computer with no store. There is no stored-secret read endpoint or MCP tool. A program running as your account can still reach them. See <a href="operations.html#how-secrets-are-stored">how secrets are stored</a>.</p>
+<p>Build once, then configure your MCP client to launch the server directly. Replace both paths with absolute paths for your machine:</p>
+<pre><code class="language-json">{
+  "mcpServers": {
+    "fn-internet": {
+      "command": "node",
+      "args": ["/absolute/path/fn-internet/dist/adapters/mcp.js"],
+      "env": {
+        "FN_INTERNET_DATA_DIR": "/absolute/path/private-data/fn-internet"
+      }
+    }
+  }
+}
+</code></pre>
+<p>The MCP server writes protocol messages to stdout. Launch it with <code>node</code>, not <code>npm run</code>, in client configuration. It starts only when the client launches it and exposes no HTTP listener.</p>
+<p>See <a href="mcp.html">the MCP server</a> for every tool, <a href="agent-workflows.html">agent workflows</a> for examples, and <a href="architecture.html">architecture</a> for the shared service boundary.</p>
+<p><a href="https://openclaw.ai/">OpenClaw</a> and <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a> are references for the idea of an assistant managing personal connections. fn internet does not depend on, install, or embed either framework; a compatible agent uses its CLI, MCP tools, or HTTP API.</p>
+
+<h2 id="development">Development</h2>
+<pre><code class="language-sh">npm run check
+cargo test --manifest-path src-tauri/Cargo.toml
+</code></pre>
+<p>See <a href="desktop.html#developing">the desktop guide</a> for the app. Tests use synthetic fixtures and temporary databases. Adding a connector means implementing the contract, registering it explicitly, and covering normalization and failure behavior. See <a href="connectors.html">the connector guide</a>.</p>
+<p>The repository contains source code and synthetic examples. Keep browsing history, account tokens, feed databases, and personal exports outside Git. The data directory and <code>.gitignore</code> support that separation; neither makes accidentally staged personal files safe to publish.</p>
+
+<h2 id="next">Next</h2>
+<p>Version 1 focuses on a real iPhone and iPad app, final fixes and CLI/agent tool freeze, and a Mac release other people can install. Paid-site collection, search by meaning, later clients, Windows and Linux, and smaller things wait for version 2. Periodic account checks and scheduled feed refreshes are implemented; they do not automatically replace a daily selection. Provider credentials, permissions, quotas, and live refresh results determine which configured sources are usable. See <a href="roadmap.html">the roadmap</a> for how they fit together and the <a href="todo.html">to-do</a> for the working list.</p>
+
+<h2 id="your-x-your-algorithm">Your X, your algorithm</h2>
+<p>The connected X space offers For you, Latest and People, with favorite authors, chosen topics, muted terms and explanations. Collection uses one bounded following request with a persistent daily allowance you choose, starting at $1 for posts, shared by the app, scheduler, CLI and agents. Follow-list/profile charges are separate. <a href="x-feed.html">Set it up and understand the limits</a>.</p>
+
+<h2 id="your-mastodon-people">Your Mastodon people</h2>
+<p>Connect your account with an access token and click <strong>Start collecting</strong> to collect public posts from the people you follow, through your own server. Followers-only posts and direct messages stay there. See <a href="mastodon.html">Mastodon connection</a>.</p>
+
+<h2 id="people">People</h2>
+<p>People, under Social in the sidebar, lists everyone you follow on X, Bluesky, and Mastodon, by name. Search names and handles, show favorites, or narrow it to one network or to who's paused. A name opens their posts. The star makes someone a favorite, and <strong>Pause</strong> stops collecting their posts. Both change only this app, never who your account follows, and a favorite costs nothing. X's ranking uses the same favorites. What People doesn't do yet is in <a href="social-gaps.html#people">Social gaps</a>.</p>
+
+<h2 id="mentions">Mentions</h2>
+<p>Mentions, under Social in the sidebar, shows who mentioned or replied to your Mastodon account. Click <strong>Refresh</strong> to read new ones. It's on the computer running fn internet only, public and unlisted posts only, and Read and Done change nothing on Mastodon. See <a href="mastodon.html#mentions">Mastodon mentions</a>.</p>
+
+<h2 id="your-bluesky-people">Your Bluesky people</h2>
+<p>Connect a public Bluesky handle through its API without a password or key. fn internet maintains the full public following list with daily checks and collects enabled author feeds on the existing schedule. The Bluesky space and Connections show its identity, source counts, check status and collection controls. The app, CLI, and private client endpoints use the same core, while MCP reads stored posts through <code>items_list</code> and <code>library_research</code>. <a href="bluesky.html">Setup, contracts and limits</a>.</p>
+</main>
+</body>
+</html>

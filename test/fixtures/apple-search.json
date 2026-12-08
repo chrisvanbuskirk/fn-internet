@@ -1,0 +1,14 @@
+{
+  "resultCount": 9,
+  "results": [
+    { "wrapperType": "track", "kind": "podcast", "collectionId": 100000001, "collectionName": "A synthetic show", "artistName": "A synthetic host", "feedUrl": "https://podcasts.testsite.org/one.xml", "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/one/100x100bb.jpg", "artworkUrl600": "https://is1-ssl.mzstatic.com/image/thumb/one/600x600bb.jpg", "collectionViewUrl": "https://podcasts.apple.com/us/podcast/a-synthetic-show/id100000001?uo=4", "primaryGenreName": "History", "genreIds": ["1487", "26"], "genres": ["History", "Podcasts"], "trackCount": 237, "country": "USA" },
+    { "wrapperType": "track", "kind": "podcast", "collectionId": 100000002, "collectionName": "No public feed", "artistName": "Only one app", "primaryGenreName": "Comedy", "trackCount": 12 },
+    { "wrapperType": "track", "kind": "podcast", "collectionId": 100000003, "collectionName": "Plain HTTP", "feedUrl": "http://podcasts.testsite.org/three.xml", "trackCount": 3 },
+    { "wrapperType": "track", "kind": "podcast", "collectionId": 100000004, "collectionName": "Private host", "feedUrl": "https://printer.local/feed.xml" },
+    { "wrapperType": "track", "kind": "podcast", "collectionId": 100000005, "collectionName": "Password in the address", "feedUrl": "https://name:secret@podcasts.testsite.org/five.xml" },
+    { "wrapperType": "track", "kind": "podcast", "collectionId": 100000006, "collectionName": "<b>Marked up</b> \u0007name", "artistName": "<script>alert(1)</script>Host", "feedUrl": "javascript:alert(1)", "trackCount": "many" },
+    { "wrapperType": "track", "kind": "podcast", "collectionId": 100000001, "collectionName": "The same show again", "feedUrl": "https://podcasts.testsite.org/again.xml" },
+    { "wrapperType": "track", "kind": "podcast-episode", "collectionId": 100000008, "collectionName": "An episode", "feedUrl": "https://podcasts.testsite.org/eight.xml" },
+    { "wrapperType": "track", "kind": "podcast", "collectionId": "100000009", "collectionName": "An odd ID", "feedUrl": "https://podcasts.testsite.org/nine.xml" }
+  ]
+}

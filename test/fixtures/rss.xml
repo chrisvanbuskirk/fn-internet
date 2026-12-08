@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Reader fixture</title><link>https://news.testsite.org/</link><description>Fixture</description>
+    <item>
+      <guid isPermaLink="false">story-1</guid>
+      <title>Real &amp; useful</title>
+      <link>https://news.testsite.org/first</link>
+      <description><![CDATA[<p>Hello <strong>reader</strong> &amp; friends.</p><script>bad()</script>]]></description>
+      <dc:creator>Example Writer</dc:creator>
+      <pubDate>Sun, 01 Nov 2026 08:00:00 GMT</pubDate>
+    </item>
+    <item><guid>story-1</guid><title>Duplicate</title><link>https://news.testsite.org/first</link></item>
+    <item><title>Unsafe URL</title><link>javascript:alert(1)</link></item>
+    <item><title>Credential URL</title><link>https://name:secret@news.testsite.org/private</link></item>
+    <item><link>https://news.testsite.org/no-title</link></item>
+    <item><title>Relative article</title><link>/relative</link><pubDate>invalid</pubDate></item>
+  </channel>
+</rss>

@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Threads plan · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body class="wide">
+<main>
+<h1>Threads plan</h1>
+<p><strong>Status: steps 1 to 3 of the <a href="#build-plan">build plan</a> are built. Nothing on Meta's API is.</strong> Meta's pages and the code were checked on November 7, 2026, against <code>develop</code> at <code>9b0a764</code>. See <a href="#what-has-shipped">what has shipped</a>.</p>
+<p><strong>Recommendation: don't build on Meta's Threads API. Follow Threads people through the Mastodon connection, which already collects them, and make that easier with three small changes.</strong></p>
+<ol>
+<li><strong>Meta's API can't be a reader.</strong> It has no follow list and no home feed. Reading anyone else's posts needs <code>threads_profile_discovery</code>, which needs App Review, Business Verification, and a published app. Meta allows it only for competitor analysis in a business app, and every Threads permission says that using it "in a consumer app is strictly prohibited".</li>
+<li><strong>Mastodon already works.</strong> A Threads profile that has turned on fediverse sharing is a remote account, <code>@name@threads.net</code>. Follow it from your Mastodon account, and the next follow check adds it like anyone else. Its new posts, pictures, link cards, and replies arrive through your own server. It's free, and there's nothing new to maintain. The catch is that sharing is opt-in, isn't offered in Europe, and Meta now treats it as maintenance work. Many Threads profiles will never arrive this way.</li>
+<li><strong>Posting as you isn't worth Meta's API either.</strong> Meta's API would work for the app's own developer, added as a tester, without review. It needs your own Meta app and its secret, an HTTPS callback, and a token renewed at least every 60 days. The same rule against consumer apps applies, and the channel couldn't like, follow, or read your timeline. If posting to Threads matters, Threads' <a href="#web-intents">web intent</a> opens Threads' own composer with your words, and you post there. It needs no key. Whether to offer it is <a href="#decisions-for-the-owner">a decision for the owner</a>.</li>
+</ol>
+
+<h2 id="what-has-shipped">What has shipped</h2>
+<p>The research below describes the code at <code>9b0a764</code>. Since then:</p>
+<ul>
+<li><strong>PR 113 built steps 1 to 3.</strong> <a href="mastodon.html#threads">People on Threads</a> in the Mastodon guide says how to follow someone, what arrives and what doesn't, and how to tell whether your server blocks <code>threads.net</code>. A Threads address or handle pasted into Connections gets a plain answer and reads nothing. The Mastodon channel takes dotted and hyphenated names on other servers, and reads a Threads profile's address as <code>name@threads.net</code>. It differs from the plan in a few small ways:
+<ul>
+<li>The answer in Connections names the handle when the address or handle gives a usable one, as in <code>@first.last@threads.net</code>, and says <code>@name@threads.net</code> otherwise. It's the same whichever kind is chosen, so a Threads address is never read as a podcast or an X account.</li>
+<li>A Threads profile's address may keep the query Threads adds when it copies one, such as <code>?xmt=…</code>. No other server's page may have one. A <code>www.threads.net</code> address means <code>threads.net</code> too.</li>
+<li>A name is still at most 30 characters, and a name on your own server still can't have dots or hyphens, because Mastodon doesn't allow them there.</li>
+</ul>
+Everything was tried against stand-ins only. Nobody followed a real Threads profile from the app, and nothing reached Threads or a real Mastodon server.</li>
+</ul>
+
+<h2 id="build-plan">Build plan</h2>
+<p>Each step is small, adds no provider, and makes no paid request. Steps 1 to 3 could be one PR.</p>
+<ol>
+<li><strong>Say how, in the Mastodon guide.</strong> Add a Threads section to <a href="mastodon.html">Mastodon connection</a>: follow <code>@name@threads.net</code> from Mastodon, what arrives, and what doesn't, from <a href="#whats-missing">what's missing</a> below. Include how to tell whether your server blocks <code>threads.net</code>.</li>
+<li><strong>Recognize a Threads address in Connections.</strong> In <code>planConnection</code> (<code>src/core/connections.ts</code>), an exact host of <code>threads.com</code>, <code>www.threads.com</code>, <code>threads.net</code>, or <code>www.threads.net</code>, or a handle ending in <code>@threads.net</code>, returns a plain message and makes no request. The message says Threads isn't collected directly, and that a profile that shares to the fediverse can be followed as <code>@name@threads.net</code> from Mastodon. Today a pasted Threads address goes to website feed discovery, which reads up to nine addresses on Meta's site and finds nothing.
+<p>Tests, in <code>test/connections.test.mjs</code>: each host and the handle give the message and call no fetcher. A post address gives the same message. <code>threads.com.testsite.org</code> and <code>notthreads.com</code> stay ordinary sites.</p></li>
+<li><strong>Let the Mastodon channel take Threads handles.</strong> <code>mastodonPerson</code> in <code>src/core/channel-mastodon.ts</code> takes only letters, digits, and underscores before the <code>@</code>. Threads usernames can have dots, so the agent can't follow <code>@first.last@threads.net</code> today. Allow dots and hyphens inside a remote handle's name, as Mastodon does. Read a <code>threads.com</code> or <code>threads.net</code> profile address as <code>name@threads.net</code>, because <code>threads.com</code> answers no WebFinger lookup. Nothing else changes: the person still names the account, and a follow is still a send card.
+<p>Tests, in <code>test/agent-channels.test.mjs</code>, beside the existing <code>mastodonPerson</code> cases: a dotted remote handle parses and resolves through the stand-in search, a <code>www.threads.com/@first.last</code> address becomes <code>first.last@threads.net</code>, a handle that starts or ends with a dot is refused, and the named check still needs the whole handle in the person's words. Update <a href="channels.html">Your accounts</a>.</p></li>
+<li><strong>Optional: label Threads people.</strong> People shows <code>@name@threads.net · Mastodon</code> today. A Threads label taken from the handle's host would make them easier to find. It changes no collection. See <a href="#decisions-for-the-owner">decision 4</a>.</li>
+<li><strong>Only if the owner decides to: post on Threads through a web intent.</strong> See <a href="#web-intents">web intents</a> and <a href="#decisions-for-the-owner">decision 2</a>.</li>
+</ol>
+
+<h2 id="how-this-was-checked">How this was checked</h2>
+<ul>
+<li><strong>Meta's developer documentation.</strong> I read the Markdown copies Meta publishes under <code>developers.facebook.com/documentation/threads/</code>, listed in its <code>llms.txt</code>, and the permissions reference. The old <code>/docs/threads</code> pages now point there. None of the Threads pages shows a date.</li>
+<li><strong>Meta's Platform Terms and Developer Policies,</strong> both dated February 3, 2026. Both refuse automated reads, so I read them through a summary. See <a href="#not-verified">Not verified</a>.</li>
+<li><strong>Meta's help pages on fediverse sharing.</strong> I read them through the <code>facebook.com/help/instagram/</code> mirror, because <code>help.instagram.com</code> refused automated reads. They're undated. I also read Meta's engineering and news posts, Mastodon's developer blog, and press reports.</li>
+<li><strong>A few reads of public endpoints, with no account or token:</strong> Threads' WebFinger, the public API on <code>mastodon.social</code> for one Threads profile's posts, and the public block lists of a few servers. Nothing used anyone's account, nothing reached a library, and nothing spent.</li>
+<li><strong>The code:</strong> <code>src/connectors/mastodon.ts</code>, <code>src/core/channel-mastodon.ts</code>, <code>src/core/connections.ts</code>, and <code>namedIn</code> in <code>src/core/tools.ts</code>.</li>
+</ul>
+
+<h2 id="metas-threads-api">Meta's Threads API</h2>
+
+<h3 id="what-it-can-read">What it can read</h3>
+<div class="scroll"><table>
+<thead><tr><th>What</th><th>Endpoint</th><th>Permission</th><th>Without App Review</th><th>After review</th></tr></thead>
+<tbody><tr><td>Your own profile</td><td><code>GET /me</code></td><td><code>threads_basic</code></td><td>Yes, as a tester</td><td>Yes</td></tr>
+<tr><td>Your own posts and replies</td><td><code>GET /{user-id}/threads</code>, <code>/replies</code></td><td><code>threads_basic</code></td><td>Yes, as a tester</td><td>Yes</td></tr>
+<tr><td>Someone else's profile and posts, by exact username</td><td><code>GET /profile_lookup</code>, <code>/profile_posts</code></td><td><code>threads_profile_discovery</code></td><td>Only <code>@meta</code>, <code>@threads</code>, <code>@instagram</code>, and <code>@facebook</code></td><td>Public profiles with at least 100 followers, 1,000 requests in a rolling 24 hours</td></tr>
+<tr><td>Who you follow, or your followers</td><td>None</td><td></td><td>No</td><td>No</td></tr>
+<tr><td>Your home or For You feed</td><td>None</td><td></td><td>No</td><td>No</td></tr>
+<tr><td>Keyword or tag search</td><td><code>GET /keyword_search</code></td><td><code>threads_keyword_search</code></td><td>Only your own posts</td><td>Public posts, 2,200 queries in a rolling 24 hours, counted across apps</td></tr>
+<tr><td>Replies to a post</td><td><code>/{media-id}/replies</code>, <code>/conversation</code></td><td><code>threads_read_replies</code></td><td>For your own posts</td><td>For your own posts</td></tr>
+<tr><td>Mentions of you</td><td><code>/{user-id}/mentions</code></td><td><code>threads_manage_mentions</code></td><td>Only mentions by your app's testers</td><td>Public mentions</td></tr>
+<tr><td>Webhooks</td><td>Replies, deletes, mentions, publishing</td><td>The matching permission</td><td>No</td><td>Also needs a published app and a verified business</td></tr>
+</tbody>
+</table></div>
+<p>A post comes with its text, images, video, carousels, audio, reposts, quotes, link attachments, polls, topic tags, text attachments of up to 10,000 characters, and alt text. Sources: <a href="https://developers.facebook.com/documentation/threads/threads-profiles">Profiles</a>, <a href="https://developers.facebook.com/documentation/threads/retrieve-and-discover-posts/retrieve-posts">Retrieve posts</a>, <a href="https://developers.facebook.com/documentation/threads/keyword-search">Keyword search</a>, <a href="https://developers.facebook.com/documentation/threads/threads-mentions">Mentions</a>, <a href="https://developers.facebook.com/documentation/threads/webhooks">Webhooks</a>, and the <a href="https://developers.facebook.com/documentation/threads/changelog">changelog</a>, which lowered profile discovery's limit from 1,000 followers to 100 on November 20, 2025.</p>
+
+<h3 id="app-review-and-allowed-use">App Review and allowed use</h3>
+<p>An app used only by people with a role on it needs no App Review. The developer adds themselves as a Threads Tester and accepts the invitation in Threads, under Account Settings, then Website permissions. Anyone else needs each permission approved through App Review and the app published. Advanced Access needs Business Verification. Sources: <a href="https://developers.facebook.com/documentation/threads/get-started">Get started</a>, <a href="https://developers.facebook.com/docs/permissions">Permissions reference</a>.</p>
+<p>Review isn't the real obstacle. Meta's permissions reference describes each Threads permission as for a business app, and gives its allowed use:</p>
+<div class="scroll"><table>
+<thead><tr><th>Permission</th><th>What Meta allows it for</th></tr></thead>
+<tbody><tr><td><code>threads_basic</code></td><td>Showing a person their own Threads posts in a business app, visible only to them, to manage their presence on Threads</td></tr>
+<tr><td><code>threads_profile_discovery</code></td><td>Finding public profiles and their public posts, for competitor analysis</td></tr>
+<tr><td><code>threads_keyword_search</code></td><td>Helping a person manage their social media presence</td></tr>
+<tr><td><code>threads_content_publish</code></td><td>Letting a business app's user publish to their own profile, to manage their presence</td></tr>
+</tbody>
+</table></div>
+<p>Each entry adds that using the permission in a consumer app is prohibited. The <a href="https://developers.facebook.com/documentation/threads/overview">API overview</a> says the same thing another way: the API is for publishing on a person's behalf, and for showing those posts only to the person who wrote them. A reader that collects other people's posts for its owner is what these rule out.</p>
+
+<h3 id="posting">Posting</h3>
+<ul>
+<li>A post is made as a container, then published. Text is up to 500 characters with at most five links. Images and video have to be at a public address. Carousels hold 2 to 20 items. Polls, quotes, reposts, replies, and deleting your own posts are all there.</li>
+<li>Without review, an app can only post for its testers. Each profile can make 250 posts, 1,000 replies, and 100 deletes in a rolling 24 hours.</li>
+<li>A reply needs <code>threads_manage_replies</code>, and only works under a post you own, unless the app also has keyword search or mentions. Without review, those only see your own posts and your testers' mentions.</li>
+<li>The documentation has no page for liking, following, muting, blocking, bookmarks, lists, or direct messages.</li>
+</ul>
+<p>Sources: <a href="https://developers.facebook.com/documentation/threads/posts">Posts</a>, <a href="https://developers.facebook.com/documentation/threads/overview">Overview</a>, <a href="https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies/create-replies">Create replies</a>, and the page list in <a href="https://developers.facebook.com/documentation/threads/llms.txt">llms.txt</a>.</p>
+
+<h3 id="limits-cost-and-tokens">Limits, cost, and tokens</h3>
+<ul>
+<li><strong>Rate limit:</strong> 4,800 calls per day for each impression, counting at least 10 impressions. That's at least 48,000 calls a day for each app and person, far more than one person needs.</li>
+<li><strong>Cost:</strong> Meta's pages state no price, and I found no paid tier. I couldn't confirm from Meta that it's free.</li>
+<li><strong>Sign-in:</strong> the person signs in at <code>threads.com/oauth/authorize</code>. The code lasts an hour and works once. Exchanging it at <code>graph.threads.com/oauth/access_token</code> needs the app's secret, and PKCE isn't mentioned.</li>
+<li><strong>Tokens:</strong> a short-lived token lasts an hour. A long-lived one lasts 60 days, and getting one needs the secret too, which Meta says belongs in server-side code. Refreshing needs no secret, and works once a token is a day old and before it expires. A token that lapses can't be recovered. A grant from a public profile lasts 90 days unless a refresh extends it. Sources: <a href="https://developers.facebook.com/documentation/threads/get-started/get-access-tokens-and-permissions">Access tokens</a>, <a href="https://developers.facebook.com/documentation/threads/get-started/long-lived-tokens">Long-lived tokens</a>.</li>
+<li><strong>Callback:</strong> it has to match exactly. Meta's <a href="https://github.com/fbsamples/threads_api">sample app</a> says localhost isn't supported and only HTTPS works. Here that means the HTTPS tailnet address, as <a href="account-setup.html">Account setup</a> uses for YouTube.</li>
+<li><strong>Publishing an app</strong> needs a privacy policy, a data deletion callback, and a deauthorize callback. Source: <a href="https://developers.facebook.com/documentation/threads/get-started/create-an-app">Create an app</a>.</li>
+</ul>
+
+<h3 id="terms">Terms</h3>
+<ul>
+<li>The <a href="https://developers.facebook.com/terms">Platform Terms</a> allow processing Platform Data only for the purposes the documentation permits, which brings in the allowed uses above. Data goes once it's no longer needed, and on a person's request. There's no fixed retention period.</li>
+<li>Sharing Platform Data is allowed when the person expressly directs it, or with a service provider that agrees in writing. Sending posts to Claude or Codex comes closest to the person directing it, since they run that CLI on their own plan. I found no clause about AI or models. As with <a href="channels.html#what-the-agent-reads-goes-to-the-company-running-it">X's terms</a>, this is unsettled, and the risk falls on the developer's Meta account.</li>
+<li>The <a href="https://developers.facebook.com/devpolicy">Developer Policies</a> require consent before publishing or acting for someone, which a card gives.</li>
+<li>I found no developer terms specific to Threads. This isn't legal advice.</li>
+</ul>
+
+<h2 id="through-mastodon">Through Mastodon</h2>
+<figure class="flow" style="--n:4">
+<div class="flow-body"><div class="flow-inner">
+<div class="flow-head"><span>Person</span><span>fn internet</span><span>Your Mastodon server</span><span>Threads</span></div>
+<ol>
+<li class="note" style="--a:4;--b:4">The Threads profile turns on fediverse sharing</li>
+<li class="person" style="--a:1;--b:3">Follow <code>@name@threads.net</code>, in any Mastodon app or on a card from the agent</li>
+<li style="--a:3;--b:4">Follow, signed by your server</li>
+<li class="reply" style="--a:4;--b:3">Each new shared post, as it's made</li>
+<li style="--a:2;--b:3">Follow check: <code>GET /api/v1/accounts/{id}/following</code>, with your token</li>
+<li class="reply" style="--a:3;--b:2">The Threads account, with a number on your server</li>
+<li style="--a:2;--b:3">Refresh: <code>GET /api/v1/accounts/{id}/statuses</code></li>
+<li class="reply" style="--a:3;--b:2">What your server has received since the follow</li>
+</ol>
+</div></div>
+<figcaption>fn internet only ever talks to your own server. Your token never reaches Meta, and Meta never learns about the app.</figcaption>
+</figure>
+
+<h3 id="what-already-works">What already works</h3>
+<p>Who can share: a public Threads profile of someone 18 or older, outside Meta's European Region, which turns it on in Threads' settings. Meta still calls the feature a beta. The European Region covers the EU, Iceland, Norway, Switzerland, and others, but not the UK. The handle is still <code>@name@threads.net</code>, even though Threads' website moved to <code>threads.com</code>. Threads' WebFinger answers on <code>threads.net</code>, and <code>threads.com</code> returns 404. Sources: Meta's help pages on <a href="https://www.facebook.com/help/instagram/760878905943039">turning on sharing</a> and <a href="https://www.facebook.com/help/instagram/1786494975158796">the European Region</a>.</p>
+<p>Checked against the code, and the public reads described <a href="#how-this-was-checked">above</a>:</p>
+<ul>
+<li><strong>The follow check.</strong> <code>mastodonFollows</code> reads <code>/api/v1/accounts/{id}/following</code> on your server. A Threads account there is a remote account with your server's number for it and <code>acct</code> set to <code>name@threads.net</code>, so it becomes a source like anyone else. Nothing in the check or the connector looks at the host.</li>
+<li><strong>Collection.</strong> The connector reads <code>/api/v1/accounts/{id}/statuses</code> on your server, with your token. Threads posts arrive as <code>public</code>, so <code>SHOWN</code> keeps them. Replies follow the same home-timeline rule as anyone else's, and reposts arrive as boosts.</li>
+<li><strong>Pictures and video.</strong> The connector uses <code>preview_url</code>, which is your server's own copy. Threads' original media addresses are Instagram links that expire, and the connector never uses <code>remote_url</code>, so those links expiring breaks nothing.</li>
+<li><strong>Long posts.</strong> A text attachment arrives merged into the post's text. One of about 5,400 characters was seen whole. The connector takes up to 200,000 characters of a post's HTML.</li>
+<li><strong>Conversations.</strong> <em>Load conversation</em> reads <code>/context</code> through your server. A test read on <code>mastodon.social</code> returned 15 public replies from <code>threads.net</code>. Mastodon 4.5 and later fetch missing replies in the background, so loading again can show more.</li>
+<li><strong>Everything else.</strong> People shows <code>@name@threads.net · Mastodon</code>. Favorites, pauses, schedules, retention, Today, Everything, Home, and the agent's reading of Mastodon all work as they do for anyone else.</li>
+<li><strong>Cost.</strong> Nothing. No new credential, and no new request type.</li>
+</ul>
+
+<h3 id="whats-missing">What's missing</h3>
+<div class="scroll"><table>
+<thead><tr><th>Gap</th><th>Why</th><th>Can the app close it?</th></tr></thead>
+<tbody><tr><td>Profiles that haven't turned sharing on</td><td>Sharing is opt-in and in beta. It's limited to public adult profiles, and not offered in Europe</td><td>No. Only Meta's API could, and its terms rule this use out</td></tr>
+<tr><td>Who you follow on Threads</td><td>The API has no follow list, and Threads keeps following lists private over ActivityPub</td><td>No. Follow each person from Mastodon</td></tr>
+<tr><td>Posts from before the follow</td><td>A server only has what it received after someone there followed. <code>mastodon.social</code>, which has followed one profile since December 2023, held 365 of its 2,238 posts</td><td>No. First collection keeps 20 anyway</td></tr>
+<tr><td>Polls, posts that limit who can reply or quote, and posts with copyrighted audio</td><td>Threads doesn't share them</td><td>No</td></tr>
+<tr><td>Replies from people who don't share</td><td>Threads doesn't share them</td><td>No. The notes under a conversation already say replies can be missing</td></tr>
+<tr><td>Quote posts</td><td>They arrive as a line starting <code>RE:</code> with a link card, not as a quote, because Threads and Mastodon use different quote standards</td><td>Could later be shown as a quote. It reads fine as it is</td></tr>
+<tr><td>More than four pictures</td><td>Mastodon keeps at most four attachments of a remote post, and the app shows four</td><td>No</td></tr>
+<tr><td>Like counts</td><td>The counts are what your server knows, mostly likes from the fediverse</td><td>No</td></tr>
+<tr><td>Edits</td><td>Meta says edits may not reach other servers. A post waits 15 minutes before it's shared, so edits in that time are included</td><td>No</td></tr>
+<tr><td>Servers that block <code>threads.net</code></td><td>Many do. <code>mastodon.social</code> doesn't</td><td>No. It's the server's choice. See below</td></tr>
+</tbody>
+</table></div>
+<p>Sources: Meta's help pages on <a href="https://www.facebook.com/help/instagram/1217144552251333">what's shared</a> and <a href="https://www.facebook.com/help/instagram/169559812696339">how sharing works</a>, Meta's <a href="https://engineering.fb.com/2024/03/21/networking-traffic/threads-has-entered-the-fediverse/">engineering post</a>, Mastodon's <a href="https://blog.joinmastodon.org/2025/10/mastodon-4-5-for-devs/">4.5 notes</a>, and <a href="https://arxiv.org/html/2502.17926v2">a study of Threads' federation</a>.</p>
+
+<h3 id="checking-your-server">Checking your server</h3>
+<p>Your server's About page lists the servers it moderates, and <code>GET /api/v1/instance/domain_blocks</code> is public unless the admin hides it. If searching for <code>@name@threads.net</code> on your server finds nothing, that suggests a block. Of the public lists I could read, <code>mastodon.social</code>, <code>mastodon.online</code>, <code>techhub.social</code>, and <code>mstdn.jp</code> don't block it, and <code>infosec.exchange</code> limits it. <code>mstdn.social</code>, <code>mas.to</code>, <code>universeodon.com</code>, <code>mastodon.art</code>, <code>kolektiva.social</code>, and <code>mastodon.scot</code> suspend it. I found no reliable figure for how common blocks are. See <a href="https://docs.joinmastodon.org/methods/instance/">Mastodon's instance methods</a> and <a href="https://docs.joinmastodon.org/admin/moderation/">moderation</a>.</p>
+
+<h3 id="metas-direction">Meta's direction</h3>
+<p>In June 2025 Meta added a fediverse feed in Threads and search by full handle. In December 2025 the head of Threads described fediverse support as something being maintained rather than grown. That comes from <a href="https://connectedplaces.online/reports/fediverse-report-147/">a report of an interview</a>, not the interview itself. I found no statement from Meta in 2026. If Meta turns sharing off, followed Threads sources stop getting new posts and keep what they have, as with any server that goes quiet. The app would have nothing Threads-specific to take out.</p>
+
+<h2 id="fit-with-the-apps-rules">Fit with the app's rules</h2>
+<div class="scroll"><table>
+<thead><tr><th>Option</th><th>What it needs</th><th>Fits the app's rules?</th><th>Fits Meta's terms?</th></tr></thead>
+<tbody><tr><td><strong>A connector on Meta's API</strong></td><td>Profile discovery with App Review, Business Verification, a published app with a privacy policy and deletion callbacks, and an app secret held by the server. With no follow list, each person would be added by hand by exact username and read at every refresh, and discovery allows 1,000 requests a day</td><td>Mostly. The token would go only to <code>graph.threads.com</code> through a fixed table, and posts would be strangers' words, checked in <code>src/core/posts.ts</code>. It would be the first connector that can't reconcile a follow list</td><td>No. Its allowed use is competitor analysis, and consumer apps are barred</td></tr>
+<tr><td><strong>A channel on Meta's API</strong></td><td>The person's own Meta app in development mode, with them as a Threads Tester. The app secret would be saved as a credential, the HTTPS tailnet callback registered, and the token refreshed before 60 days and the grant before 90. Then a <code>channel-threads.ts</code> with posting, replies in your own threads, quotes, reposts, polls, and deleting</td><td>Yes. Send cards with the person's exact words, fixed addresses, no retries, off until turned on. Meta charges nothing, so cards would say so</td><td>Unclear at best. Publishing is also limited to business apps</td></tr>
+<tr><td><strong>Following through Mastodon</strong></td><td>Nothing new</td><td>Yes, already. The token stays with the person's own server, and only <code>public</code> and <code>unlisted</code> posts are kept</td><td>Yes. It's Threads' own sharing, which each author turned on</td></tr>
+<tr id="web-intents"><td><strong>A Threads web intent</strong></td><td><code>open_external</code> to <code>https://www.threads.com/intent/post</code> with <code>text</code>, and <code>reply_post_shortcode</code> or <code>quote_post_shortcode</code> taken from a Threads post's address in the library</td><td>Yes, as an outbound card. The words go to Meta in the address when the browser opens it, before the person posts, so they must be the person's exact words, as with any send. The person posts on Threads in their own browser, and the app never sees or uses that session</td><td>Yes. It's Meta's <a href="https://developers.facebook.com/documentation/threads/threads-web-intents">documented way</a> for a site to start a post</td></tr>
+</tbody>
+</table></div>
+<p>Replying to a Threads post through the Mastodon channel already works. On Threads, only the post's author sees replies from the fediverse, according to <a href="https://www.facebook.com/help/instagram/771310471063900">Meta's help page</a>.</p>
+
+<h2 id="what-the-owner-would-gain">What the owner would gain</h2>
+<div class="scroll"><table>
+<thead><tr><th>Option</th><th>Gain</th><th>Work</th><th>Upkeep</th></tr></thead>
+<tbody><tr><td><strong>Mastodon, with build steps 1 to 3</strong></td><td>Threads people who share, in the same sections, People, conversations, and Home, for nothing</td><td>Small: a guide section, one branch in <code>planConnection</code>, one pattern in <code>mastodonPerson</code>, and their tests</td><td>None beyond Mastodon's own</td></tr>
+<tr><td><strong>A connector on Meta's API</strong></td><td>Little more than Mastodon gives. Public profiles that don't share, if they have 100 followers, added by exact name, within 1,000 lookups a day</td><td>Large: OAuth with a secret, App Review, Business Verification, a published app, and a connector with no follow list</td><td>Review, a yearly data-use checkup if Meta asks for one, API versions, and tokens. The terms rule it out anyway</td></tr>
+<tr><td><strong>A channel on Meta's API</strong></td><td>Posting as the owner, and replying in their own threads. No likes, follows, or messages</td><td>Medium: OAuth with a secret through the tailnet callback, token refresh, a channel class, cards, and tests</td><td>A token every 60 days, a grant every 90, and API versions, with the terms risk on top</td></tr>
+<tr><td><strong>A web intent</strong></td><td>Starting a post, reply, or quote on Threads in the owner's own words, finished on Threads</td><td>Small: one card that opens a fixed address, and tests</td><td>Low: one documented address</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li><strong>The exact wording of Meta's Platform Terms</strong> on sharing, retention, and service providers. Both pages refused automated reads, so these come from a summary.</li>
+<li><strong>That the Threads API is free.</strong> No price is stated anywhere I read.</li>
+<li><strong>Whether a tester-only app in development mode counts as a consumer app</strong> under Meta's rule. Only Meta can say.</li>
+<li><strong>That localhost callbacks are refused.</strong> This comes from Meta's sample app, not the main documentation.</li>
+<li><strong>Whether the owner's own Mastodon server federates with <code>threads.net</code>.</strong> I didn't ask it.</li>
+<li><strong>How a server that limits <code>threads.net</code>, rather than suspending it, shows those posts</strong> to its own people.</li>
+<li><strong>Long text attachments.</strong> A 2025 report said they weren't shared. The one example I saw arrived whole.</li>
+<li><strong>Meta's maintenance remark</strong>, which is secondhand.</li>
+<li><strong>What a web intent does with long or unusual text.</strong> I didn't try it.</li>
+<li><strong>A real follow from fn internet.</strong> No account followed anyone for this. The Mastodon path is checked against the code and public reads only.</li>
+</ul>
+
+<h2 id="decisions-for-the-owner">Decisions for the owner</h2>
+<ol>
+<li><strong>Build steps 1 to 3?</strong> I recommend yes. They cost nothing to run, and make the path that already works easy to find.</li>
+<li><strong>Offer posting on Threads through a web intent?</strong> I recommend waiting until the owner wants to post to Threads from here. If yes, it's an outbound card with the person's exact words that opens a fixed Threads address, and Threads does the posting. It hands a page to the person's browser, so it isn't the app using a signed-in session, but it's worth saying plainly in <a href="channels.html">Your accounts</a>.</li>
+<li><strong>A channel on Meta's API?</strong> I recommend no, unless Meta says a personal tool may publish. The rule against consumer apps covers publishing too.</li>
+<li><strong>Label Threads people in People?</strong> Optional, and cheap. It doesn't change what's collected.</li>
+</ol>
+</main>
+</body>
+</html>
