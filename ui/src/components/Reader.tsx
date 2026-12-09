@@ -66,8 +66,8 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   /** Lets someone ask about this whole section. Left out where its text is not shared with the agent. */
   ask?: { section: string; label: string } | undefined;
 }) {
-  const { announce, fail, loadStatus, loadSources, rememberedItem, rememberItem, openedItem, settingsOpen, sourceSettingsOpen, openSignal } = useApp();
-  const modalOpen = settingsOpen || sourceSettingsOpen;
+  const { announce, fail, loadStatus, loadSources, rememberedItem, rememberItem, openedItem, settingsOpen, connectionsOpen, sourceSettingsOpen, openSignal } = useApp();
+  const modalOpen = settingsOpen || connectionsOpen || sourceSettingsOpen;
   const agent = useAgentStatus();
   const { runtime, ready: runtimes } = useChosenRuntime(agent);
   const placeKey = ask ? `section:${ask.section}` : null;

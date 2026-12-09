@@ -1248,6 +1248,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         method(req, ['GET']);
         const values = query(url, ['query', 'limit', 'offset', 'after']);
         json(res, 200, service.searchPodcastTranscripts({ query: values.query, limit: integer(values.limit, 'limit', 1, 20), offset: integer(values.offset, 'offset', 0, Number.MAX_SAFE_INTEGER), after: values.after }));
+      } else if (path === '/api/podcasts/jobs') {
+        method(req, ['GET']); query(url, []);
+        json(res, 200, service.podcasts.jobs());
       } else if (path === '/api/podcasts/queue') {
         query(url, []); method(req, ['GET', 'PATCH']);
         if (req.method === 'GET') json(res, 200, service.podcasts.upNext());

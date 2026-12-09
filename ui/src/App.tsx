@@ -5,6 +5,8 @@ import { keysBanner, keysMayChange } from './lib/keys.ts';
 import { AppContext, type AppContextValue, type Route, type SidePanel } from './lib/context.ts';
 import { routeFromHash } from './lib/routes.ts';
 import { settingsSectionFromHash, type SettingsSection } from './lib/settings-nav.ts';
+import { connectionsSectionFromHash, sourceSettingsIdFromHash, type ConnectionsSection } from './lib/connections-nav.ts';
+import { DIRECTORY_SEARCH_EVENT } from './lib/directory-search.ts';
 import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
 import { inApp, native } from './lib/native.ts';
 import { chooseTextSize, stepTextSize, textSize, textSizeKey } from './lib/text-size.ts';
@@ -28,28 +30,32 @@ import { AgentView } from './views/Agent.tsx';
 import { AutomationsView } from './views/Automations.tsx';
 import { BrowserView } from './views/Browser.tsx';
 import { XFeed } from './views/XFeed.tsx';
-import { Connections } from './views/Connections.tsx';
 import { ConnectionDetail } from './views/ConnectionDetail.tsx';
+import { ConnectionsModal } from './components/ConnectionsModal.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { SourceSettingsSheet } from './components/SourceSettingsSheet.tsx';
 import { PeopleView } from './views/People.tsx';
 import { MentionsView } from './views/Mentions.tsx';
 
 const parseRoute = () => routeFromHash(location.hash);
-const isOverlayHash = (hash: string) => settingsSectionFromHash(hash) !== null;
+const isOverlayHash = (hash: string) => settingsSectionFromHash(hash) !== null || connectionsSectionFromHash(hash) !== null || sourceSettingsIdFromHash(hash) !== null;
 
 export function App() {
   const [server, setServer] = useState<ServerStatus | null>(null);
   const [epoch, setEpoch] = useState(0);
   const [openSignal, setOpenSignal] = useState(0);
-  const initialOverlay = settingsSectionFromHash(location.hash);
+  const initialSettingsOverlay = settingsSectionFromHash(location.hash);
+  const initialConnectionsOverlay = initialSettingsOverlay ? null : connectionsSectionFromHash(location.hash);
+  const initialSourceOverlay = initialSettingsOverlay || initialConnectionsOverlay ? null : sourceSettingsIdFromHash(location.hash);
+  const initialOverlay = initialSettingsOverlay !== null || initialConnectionsOverlay !== null || initialSourceOverlay !== null;
   const initialContentHash = initialOverlay ? 'today' : ((location.hash.startsWith('#') ? location.hash.slice(1) : location.hash).trim() || 'today');
   const [route, setRoute] = useState<Route>(() => (initialOverlay ? { view: 'today', sourceId: null } : parseRoute()));
-  const [settingsModal, setSettingsModal] = useState<{ section: SettingsSection; anchor?: string; nonce: number } | null>(() => (initialOverlay ? { section: initialOverlay, nonce: 0 } : null));
-  const lastSettingsSection = useRef<SettingsSection>(initialOverlay ?? 'general');
+  const [settingsModal, setSettingsModal] = useState<{ section: SettingsSection; anchor?: string; nonce: number } | null>(() => (initialSettingsOverlay ? { section: initialSettingsOverlay, nonce: 0 } : null));
+  const [connectionsModal, setConnectionsModal] = useState<ConnectionsSection | null>(() => initialConnectionsOverlay);
+  const lastSettingsSection = useRef<SettingsSection>(initialSettingsOverlay ?? 'general');
   const lastContentHash = useRef<string>(initialContentHash);
   const scrollNonce = useRef(0);
-  const [sourceSettingsId, setSourceSettingsId] = useState<string | null>(null);
+  const [sourceSettingsId, setSourceSettingsId] = useState<string | null>(() => initialSourceOverlay);
   const shellRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
@@ -127,6 +133,7 @@ export function App() {
     captureFocus();
     const next = section ?? lastSettingsSection.current;
     lastSettingsSection.current = next;
+    setConnectionsModal(null);
     setSourceSettingsId(null);
     scrollNonce.current += 1;
     setSettingsModal({ section: next, anchor, nonce: scrollNonce.current });
@@ -140,6 +147,20 @@ export function App() {
     }
   }, []);
 
+  const openConnections = useCallback((section: ConnectionsSection = 'all') => {
+    captureFocus();
+    setSettingsModal(null);
+    setSourceSettingsId(null);
+    setConnectionsModal(section);
+  }, [captureFocus]);
+
+  const closeConnections = useCallback(() => {
+    setConnectionsModal(null);
+    if (isOverlayHash(location.hash)) {
+      location.replace(`#${lastContentHash.current || 'today'}`);
+    }
+  }, []);
+
   const openSourceSettings = useCallback((sourceId: string) => {
     captureFocus();
     setSourceSettingsId(sourceId);
@@ -147,6 +168,9 @@ export function App() {
 
   const closeSourceSettings = useCallback(() => {
     setSourceSettingsId(null);
+    if (sourceSettingsIdFromHash(location.hash) !== null) {
+      location.replace(`#${lastContentHash.current || 'today'}`);
+    }
   }, []);
 
   const announce = useCallback((message: string) => {
@@ -306,7 +330,9 @@ export function App() {
 
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsModal !== null;
-  const modalOpen = settingsModal !== null || sourceSettingsId !== null;
+  const connectionsOpenRef = useRef(false);
+  connectionsOpenRef.current = connectionsModal !== null;
+  const modalOpen = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null;
 
   // Make the background shell inert while a modal sheet is open, and restore focus when all modals close.
   useEffect(() => {
@@ -321,24 +347,43 @@ export function App() {
 
   useEffect(() => {
     const onHash = () => {
-      const overlay = settingsSectionFromHash(location.hash);
-      if (overlay) {
+      const settingsOverlay = settingsSectionFromHash(location.hash);
+      if (settingsOverlay) {
         captureFocus();
-        lastSettingsSection.current = overlay;
+        lastSettingsSection.current = settingsOverlay;
+        setConnectionsModal(null);
         setSourceSettingsId(null);
         scrollNonce.current += 1;
-        setSettingsModal({ section: overlay, nonce: scrollNonce.current });
+        setSettingsModal({ section: settingsOverlay, nonce: scrollNonce.current });
+        setError(null);
+        return;
+      }
+      const connectionsOverlay = connectionsSectionFromHash(location.hash);
+      if (connectionsOverlay) {
+        captureFocus();
+        setSettingsModal(null);
+        setSourceSettingsId(null);
+        setConnectionsModal(connectionsOverlay);
+        setError(null);
+        return;
+      }
+      const sourceOverlay = sourceSettingsIdFromHash(location.hash);
+      if (sourceOverlay) {
+        captureFocus();
+        setSourceSettingsId(sourceOverlay);
         setError(null);
         return;
       }
       const clean = (location.hash.startsWith('#') ? location.hash.slice(1) : location.hash).trim() || 'today';
       lastContentHash.current = clean;
       setSettingsModal(null);
+      setConnectionsModal(null);
       setSourceSettingsId(null);
       moveTrail(visit(trail.current, location.hash));
       setRoute(parseRoute());
       setError(null);
     };
+    const onDirectorySearch = () => { openConnections('all'); };
     const onFocus = () => { if (server?.state === 'running') { void loadStatus().catch(() => {}); void loadKeys().catch(() => {}); } };
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
@@ -348,23 +393,31 @@ export function App() {
       const size = inApp ? textSizeKey(event.key) : null;
       if (size) { event.preventDefault(); chooseTextSize(stepTextSize(textSize(), size)); }
       if (event.key === '[' || event.key === ']') { event.preventDefault(); step(event.key === '[' ? -1 : 1); }
+      if (event.key === '4') { event.preventDefault(); if (connectionsOpenRef.current) closeConnections(); else openConnections(); return; }
       if (event.key === '5') { event.preventDefault(); openSettings(); return; }
       const place = ['today', 'everything', 'saved', 'connections', 'settings', 'agent', 'browser'][Number(event.key) - 1];
-      if (place) { event.preventDefault(); setSettingsModal(null); setSourceSettingsId(null); location.hash = place; return; }
-      if (event.key === '0') { event.preventDefault(); setSettingsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
+      if (place) { event.preventDefault(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
+      if (event.key === '0') { event.preventDefault(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
     };
     window.addEventListener('hashchange', onHash);
+    window.addEventListener(DIRECTORY_SEARCH_EVENT, onDirectorySearch);
     window.addEventListener('focus', onFocus);
     window.addEventListener('keydown', onKey);
-    return () => { window.removeEventListener('hashchange', onHash); window.removeEventListener('focus', onFocus); window.removeEventListener('keydown', onKey); };
-  }, [captureFocus, closeSettings, loadKeys, loadStatus, moveTrail, openSettings, server?.state, step]);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener(DIRECTORY_SEARCH_EVENT, onDirectorySearch);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [captureFocus, closeConnections, closeSettings, loadKeys, loadStatus, moveTrail, openConnections, openSettings, server?.state, step]);
 
   const refreshing = refreshingLocally || Boolean(status?.syncing);
   const settingsOpen = settingsModal !== null;
+  const connectionsOpen = connectionsModal !== null;
   const sourceSettingsOpen = sourceSettingsId !== null;
   const value = useMemo<AppContextValue | null>(() => server && {
-    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, sourceSettingsOpen, openSettings, closeSettings, openSourceSettings, closeSourceSettings, bumpEpoch, openSignal,
-  }, [announce, bumpEpoch, canGoBack, canGoForward, closeSettings, closeSourceSettings, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, openSettings, openSignal, openSourceSettings, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
+    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, openSettings, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, bumpEpoch, openSignal,
+  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, openConnections, openSettings, openSignal, openSourceSettings, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
 
   if (!server || !value) return <Boot server={null} onChange={setServer} />;
   // First start or a failure only takes over the window until a library is available.
@@ -412,7 +465,6 @@ export function App() {
             {route.view === 'agent' && <AgentView />}
             {route.view === 'automations' && <AutomationsView />}
             {route.view === 'browser' && <BrowserView />}
-            {route.view === 'connections' && <Connections />}
             {route.view === 'connection' && <ConnectionDetail />}
             {route.view === 'people' && <PeopleView />}
             {route.view === 'mentions' && <MentionsView />}
@@ -427,6 +479,14 @@ export function App() {
       </div>
       {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
       <PodcastExcerpt />
+      {connectionsModal && (
+        <ConnectionsModal
+          section={connectionsModal}
+          topModal={!sourceSettingsId}
+          onSelect={setConnectionsModal}
+          onClose={closeConnections}
+        />
+      )}
       {settingsModal && (
         <SettingsModal
           section={settingsModal.section}

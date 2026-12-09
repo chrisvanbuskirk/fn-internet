@@ -18,7 +18,7 @@ import { XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
 import { CollectionHistory } from '../components/CollectionHistory.tsx';
 import { KeepEditor, storedText } from '../components/KeepEditor.tsx';
 import { Face } from '../components/Post.tsx';
-import { ApiKey } from './Connections.tsx';
+import { ApiKey } from '../components/AgentProviders.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from '../components/form.tsx';
 import { CopyValue, Empty, Field, SearchBox, Switch } from '../components/ui.tsx';
@@ -397,7 +397,7 @@ export function SectionOverview({ section, one, many, empty, action, stopped }: 
   );
 }
 
-function SourceOverview({ source }: { source: PublicSource }) {
+export function SourceOverview({ source }: { source: PublicSource }) {
   const { epoch, fail, sources } = useApp();
   const [schedule, setSchedule] = useState<SourceSchedule | null>(null);
   const [retention, setRetention] = useState<SourceRetention | null>(null);
@@ -464,7 +464,7 @@ export function SectionRefresh({ section, bare, onSaved }: { section: SectionSch
   return bare ? editor : <Section title="Refresh">{editor}</Section>;
 }
 
-function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
+export function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
   const { announce, epoch, fail, loadSources, openSettings } = useApp();
   const [schedule, setSchedule] = useState<SourceSchedule | null>(null);
   const path = `/sources/${encodeURIComponent(sourceId)}/schedule`;
@@ -504,7 +504,7 @@ export function SectionKeep({ section }: { section: SectionSchedule['id'] }) {
   );
 }
 
-function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
+export function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
   const { announce, bumpEpoch, epoch, fail, loadSources, loadStatus, openSettings } = useApp();
   const [retention, setRetention] = useState<SourceRetention | null>(null);
   const path = `/sources/${encodeURIComponent(sourceId)}/retention`;
@@ -540,7 +540,7 @@ export function CollectNow({ section }: { section: 'rss' | 'podcast' | 'youtube'
 }
 
 /** Asks first, because this takes what it collected with it. */
-function SourceRemove({ sourceId, name, back, onRemoved }: { sourceId: string; name: string; back: string; onRemoved?(): void }) {
+export function SourceRemove({ sourceId, name, back, onRemoved }: { sourceId: string; name: string; back: string; onRemoved?(): void }) {
   const { announce, fail, loadSources, loadStatus, navigate } = useApp();
   const [removal, setRemoval] = useState<SourceRemoval | null>(null);
   const [busy, run] = useTask();
@@ -838,13 +838,13 @@ function YouTubeTakeoutImport() {
 }
 
 export function YouTubePage({ embedded }: { embedded?: boolean } = {}) {
-  const { bumpEpoch, sources, closeSettings, navigate } = useApp();
+  const { bumpEpoch, sources, openConnections } = useApp();
   const [account, load] = useAccount('youtube');
   const onChanged = useCallback(async () => { await load(); bumpEpoch(); }, [bumpEpoch, load]);
   const has = sources.some(source => source.connectorId === 'youtube');
   return (
     <DetailPage title="YouTube" embedded={embedded} status={account?.connected ? `Connected as ${account.account?.name ?? 'your account'}` : has ? 'Public channel feeds' : 'Not connected'} actions={has ? <><ReadLink hash="youtube" /><CollectNow section="youtube" /></> : undefined}>
-      <SectionOverview section="youtube" one="channel" empty="No channels yet. Import subscriptions.csv from Google Takeout below, connect your account, or add a channel from Connections." action={<ActionRow onClick={() => { closeSettings(); navigate('connections'); }}>Add a channel</ActionRow>} />
+      <SectionOverview section="youtube" one="channel" empty="No channels yet. Import subscriptions.csv from Google Takeout below, connect your account, or add a channel from Connections." action={<ActionRow onClick={() => openConnections('youtube')}>Add a channel</ActionRow>} />
       {has && <>
         <Latest path="/items?connectorId=youtube&limit=3" read="youtube" />
         <SectionRefresh section="youtube" />

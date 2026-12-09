@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useState } from 'react';
 import type { KeysStatus, PublicSource, ServerStatus, Status } from './types.ts';
 import type { SettingsSection } from './settings-nav.ts';
+import type { ConnectionsSection } from './connections-nav.ts';
 
 export type View = 'home' | 'today' | 'source' | 'youtube' | 'podcasts' | 'x' | 'bluesky' | 'mastodon' | 'everything' | 'saved' | 'agent' | 'automations' | 'browser' | 'connections' | 'connection' | 'settings' | 'people' | 'mentions';
 export interface Route { view: View; transcripts?: boolean; collectionHistory?: boolean; sourceId: string | null; chatId?: string | null; automationId?: string | null; refreshId?: string | null; connectionId?: string | null; from?: string | null; settingsSection?: SettingsSection | null }
@@ -51,12 +52,18 @@ export interface AppContextValue {
   homeFrame: { available: boolean; address: string } | null;
   /** Whether the unified Settings modal sheet is open. */
   settingsOpen: boolean;
+  /** Whether the unified Connections modal sheet is open. */
+  connectionsOpen: boolean;
   /** Whether a per-source Settings modal sheet is open. */
   sourceSettingsOpen: boolean;
   /** Opens the unified Settings modal sheet, optionally targeting a section and anchor. */
   openSettings(section?: SettingsSection, anchor?: string): void;
   /** Closes the unified Settings modal sheet without disturbing the underlying view. */
   closeSettings(): void;
+  /** Opens the unified Connections modal sheet, optionally targeting a category or pane. */
+  openConnections(section?: ConnectionsSection): void;
+  /** Closes the unified Connections modal sheet without disturbing the underlying view. */
+  closeConnections(): void;
   /** Opens a focused per-source settings modal sheet over the current view. */
   openSourceSettings(sourceId: string): void;
   /** Closes the per-source settings modal sheet. */

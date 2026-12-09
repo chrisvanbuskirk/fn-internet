@@ -167,7 +167,7 @@ function PodcastToolsSection({ settings, onSettings }: { settings: HostSettings;
 }
 
 export function PodcastsPane({ host }: { host: HostState }) {
-  const { sources, closeSettings, navigate } = useApp();
+  const { sources, closeSettings, navigate, openConnections } = useApp();
   const count = sources.filter(source => source.connectorId === 'podcast').length;
   return (
     <div className="settings-embedded">
@@ -189,7 +189,7 @@ export function PodcastsPane({ host }: { host: HostState }) {
           section="podcast"
           one="show"
           empty="No shows yet. Add podcasts from Connections to configure per-show schedules and downloads."
-          action={<ActionRow onClick={() => { closeSettings(); navigate('connections'); }}>Add a show</ActionRow>}
+          action={<ActionRow onClick={() => openConnections('podcasts')}>Add a show</ActionRow>}
         />
         {count > 0 && (
           <>

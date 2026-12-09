@@ -17041,6 +17041,65 @@
         ]
       }
     },
+    "/podcasts/jobs": {
+      "get": {
+        "operationId": "podcastListJobs",
+        "summary": "List queued, running, paused, and failed podcast download and transcription jobs",
+        "description": "Available to admitted library clients.",
+        "responses": {
+          "200": {
+            "description": "Active, paused, and failed jobs across all shows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "$ref": "#/components/schemas/PodcastJob"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid query, 405 method, 500 failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
+            ]
+          }
+        ]
+      }
+    },
     "/podcasts/sources/{id}/transcribe-downloads": {
       "post": {
         "operationId": "transcribePodcastDownloads",
@@ -19320,6 +19379,10 @@
               "local",
               "elevenlabs"
             ]
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "True when an automatic job is waiting because automatic refresh is off."
           }
         },
         "required": [

@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Play, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { episodePath, usePodcastPlayback } from '../lib/podcast-playback.tsx';
-import { audioTime, chapterCredit, elevenLabsEstimate, transcriptTiming, usesPublisher, type PodcastEpisode } from '../lib/podcasts.ts';
+import { audioTime, chapterCredit, elevenLabsEstimate, transcriptTiming, usesPublisher, type PodcastEpisode, type PodcastJob } from '../lib/podcasts.ts';
 import { currentPassage, transcriptTimeline } from '../lib/transcript-timeline.ts';
 import { PlayingPassages } from './PlayingPassages.tsx';
 import { PodcastAdBreaks } from './PodcastAdBreaks.tsx';
@@ -45,8 +45,8 @@ export function NowPlaying() {
   </aside>;
 
   const count = p.queue?.items.length ?? 0;
-  return <aside className="now-playing" aria-label="Now Playing">
-    <div className="now-playing-top"><h2>Now Playing</h2><button type="button" className="icon-btn" aria-label="Close Now Playing" onClick={close}><X size={15} /></button></div>
+  return <aside className="now-playing" aria-label={p.track ? 'Now Playing' : 'Podcast Queue'}>
+    <div className="now-playing-top"><h2>{p.track ? 'Now Playing' : 'Queue'}</h2><button type="button" className="icon-btn" aria-label="Close queue" onClick={close}><X size={15} /></button></div>
     <div className="segmented now-playing-tabs" role="group" aria-label="Show">
       {TABS.map(([id, label]) => <button key={id} type="button" aria-pressed={panel === id} disabled={id !== 'queue' && !p.track} onClick={() => setPanel(id)}>
         {label}{id === 'queue' && count > 0 && <span className="tab-count">{count}</span>}</button>)}
@@ -61,17 +61,44 @@ export function NowPlaying() {
 
 function UpNext() {
   const p = usePodcastPlayback();
-  const { fail } = useApp();
+  const { epoch, fail } = useApp();
   const [busy, run] = useTask();
+  const [jobs, setJobs] = useState<PodcastJob[]>([]);
+  const loadJobs = useCallback(() => api<{ items: PodcastJob[] }>('/podcasts/jobs').then(res => setJobs(res.items)), []);
+  useEffect(() => { void loadJobs().catch(() => {}); }, [loadJobs, epoch, p.queue?.revision]);
+  const activeRunning = jobs.some(job => !job.paused && (job.state === 'queued' || job.state === 'running'));
+  useEffect(() => {
+    if (!activeRunning) return;
+    const timer = setInterval(() => {
+      void loadJobs().catch(() => {});
+      void p.refreshQueue().catch(() => {});
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [activeRunning, loadJobs, p]);
+
   const rows = p.queue?.items ?? [];
   const edit = (id: string, position?: number) => void run(() => p.change(position === undefined ? { action: 'remove', id } : { action: 'move', id, position }));
-  return <>
+  const startJob = (job: PodcastJob) => void run(async () => {
+    const endpoint = job.kind === 'download' ? 'download' : 'transcribe';
+    const body = job.kind === 'transcript' && (job.provider === 'local' || job.provider === 'elevenlabs') ? { provider: job.provider } : {};
+    await api(`${episodePath(job.itemId)}/${endpoint}`, { method: 'POST', body });
+    await Promise.all([loadJobs(), p.refreshQueue()]);
+    window.dispatchEvent(new Event('podcast-playback-changed'));
+  });
+  const cancelJob = (job: PodcastJob) => void run(async () => {
+    await api(`${episodePath(job.itemId)}/cancel`, { method: 'POST', body: {} });
+    await Promise.all([loadJobs(), p.refreshQueue()]);
+    window.dispatchEvent(new Event('podcast-playback-changed'));
+  });
+
+  return <div className="now-playing-scroll">
     {p.waiting && <p className="hint" role="status">Waiting for the next download.</p>}
     {rows.length ? <ol className="playing-queue">{rows.map((row, i) => <li key={row.id}>
       <button type="button" className="queue-episode" disabled={!row.downloaded} onClick={() => void p.play(row).catch(fail)} aria-label={`Play ${row.title}`}>
-        <Play size={13} /><span><strong>{row.title}</strong><small>{row.sourceName}</small></span></button>
-      {!row.downloaded && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void run(async () => {
-        await api(`${episodePath(row.id)}/download`, { method: 'POST', body: {} }); await p.refreshQueue();
+        <Play size={13} /><span><strong>{row.title}</strong><small>{row.sourceName}{!row.downloaded && row.downloading ? ' · Downloading…' : ''}</small></span></button>
+      {!row.downloaded && !row.downloading && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void run(async () => {
+        await api(`${episodePath(row.id)}/download`, { method: 'POST', body: {} });
+        await Promise.all([p.refreshQueue(), loadJobs()]);
       })}>Download</button>}
       <span className="queue-moves">
         <button type="button" className="icon-btn" disabled={busy || !i} aria-label={`Move ${row.title} up`} onClick={() => edit(row.id, i)}><ArrowUp size={14} /></button>
@@ -79,7 +106,36 @@ function UpNext() {
         <button type="button" className="icon-btn" disabled={busy} aria-label={`Remove ${row.title} from Up Next`} onClick={() => edit(row.id)}><X size={14} /></button>
       </span>
     </li>)}</ol> : <p className="hint">Up Next is empty. Add an episode from its page.</p>}
-  </>;
+    {jobs.length > 0 && (
+      <section className="queue-jobs" aria-label="Downloads and transcription queue">
+        <h3 className="queue-jobs-heading">Downloads &amp; jobs ({jobs.length})</h3>
+        <ul className="queue-jobs-list">
+          {jobs.map(job => (
+            <li key={`${job.itemId}-${job.kind}`} className="queue-job-item">
+              <strong className="queue-job-title">{job.title}</strong>
+              {job.state === 'error' ? (
+                <>
+                  <p className="error-text">{job.error || 'Job failed.'}</p>
+                  <div className="actions">
+                    {!job.localDownloadOnly && <button type="button" className="btn btn-small" disabled={busy} onClick={() => startJob(job)}>Retry</button>}
+                    <button type="button" className="btn btn-small" disabled={busy} onClick={() => cancelJob(job)}>Dismiss</button>
+                  </div>
+                </>
+              ) : (
+                <PodcastJobStatus
+                  job={job}
+                  compact
+                  busy={busy}
+                  onStartNow={job.paused ? () => startJob(job) : undefined}
+                  onCancel={() => cancelJob(job)}
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
+  </div>;
 }
 
 function Transcript() {

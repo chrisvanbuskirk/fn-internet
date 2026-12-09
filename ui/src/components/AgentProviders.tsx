@@ -6,9 +6,15 @@ import { useApp, useTask } from '../lib/context.ts';
 import { dateText, moment } from '../lib/format.ts';
 import { plainNote } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
-import type { AgentCliReport, AgentCliStatus, HostSettings, KeyCheck, KeyProvider } from '../lib/types.ts';
+import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider } from '../lib/types.ts';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
 import { CopyValue, Field } from './ui.tsx';
+
+const ACCOUNT_LABEL: Record<AgentCliStatus['id'], string> = {
+  claude: 'Claude account',
+  codex: 'ChatGPT account',
+  grok: 'Grok account',
+};
 
 function toolSummary(tool: AgentCliStatus, apiKeySaved = false): string {
   if (tool.problem === 'not_found') return 'Not installed';
@@ -20,7 +26,7 @@ function toolSummary(tool: AgentCliStatus, apiKeySaved = false): string {
   if (apiKeySaved) return `Using Anthropic API key${version}${update}`;
   if (tool.signedIn === false) return `Not signed in${version}`;
   if (tool.signedIn === null) return `Sign-in could not be read${version}`;
-  const how = tool.method === 'apiKey' ? 'API key' : tool.plan ? `${tool.plan[0]!.toUpperCase()}${tool.plan.slice(1)} plan` : tool.method === 'subscription' ? 'Subscription' : '';
+  const how = tool.method === 'apiKey' ? 'API key' : tool.plan ? `${tool.plan[0]!.toUpperCase()}${tool.plan.slice(1)} plan` : tool.method === 'subscription' ? ACCOUNT_LABEL[tool.id] : '';
   return `Signed in${how ? ` · ${how}` : ''}${version}${update}`;
 }
 
@@ -115,7 +121,7 @@ function ToolCard({ tool, checkedAt, busy, onRefresh, anthropicKey, onOpenAnthro
       }
     >
       <div className="form-sub">
-        <StatusRow state={state}>{toolSummary(tool, keyed)}</StatusRow>
+        {(!tool.signedIn && !keyed || Boolean(tool.problem)) && <StatusRow state={state}>{toolSummary(tool, keyed)}</StatusRow>}
         {tool.problem === 'not_found' && <p className="hint">Install {tool.name}, sign in from a terminal, and come back. If it is already installed somewhere unusual, choose the program below.</p>}
         {tool.problem === 'not_found' && <LinkRow url={tool.installUrl}>Install {tool.name}</LinkRow>}
         {tool.installed && !tool.signedIn && !tool.problem && <p className="hint">Run this in a terminal, then come back. fn internet never sees your login.</p>}
@@ -331,5 +337,33 @@ export function ApiProvidersPanel() {
         <ProviderKeyCard key={provider.id} provider={provider} onChanged={load} />
       ))}
     </Section>
+  );
+}
+
+/** Connector API key disclosure used inside account panes (e.g. YouTube Data API key). */
+export function ApiKey({ requirement, onSaved }: { requirement: ConnectorInfo['credentials'][number]; onSaved(): Promise<void> }) {
+  const { announce, keys } = useApp();
+  const [secret, setSecret] = useState('');
+  const [busy, run] = useTask();
+  const id = `credential-${requirement.id}`;
+  return (
+    <DisclosureRow summary={<>{requirement.label}{requirement.configured && <span className="tag tag-on"><Check size={11} />Saved</span>}</>}>
+      {requirement.description && <p className="hint">{requirement.description}</p>}
+      <form className="form-sub" onSubmit={event => {
+        event.preventDefault();
+        const value = secret.trim();
+        if (!value) return;
+        void run(async () => {
+          await api(`/credentials/${encodeURIComponent(requirement.id)}`, { method: 'PUT', body: { secret: value } });
+          setSecret('');
+          await onSaved();
+          announce(`${requirement.label} saved.`);
+        });
+      }}>
+        <Field id={id} label={requirement.configured ? 'Replacement key' : 'Key'} hint={`Saved on this computer. Never displayed again.${plainNote(keys)}`}><input id={id} type="password" value={secret} required minLength={8} maxLength={8192} autoComplete="new-password" onChange={event => setSecret(event.currentTarget.value)} /></Field>
+        <ActionRow submit disabled={busy}>Save key</ActionRow>
+        <LinkRow url={requirement.setupUrl}>Get a key</LinkRow>
+      </form>
+    </DisclosureRow>
   );
 }

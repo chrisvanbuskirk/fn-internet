@@ -129,7 +129,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
     box.focus();
     box.setSelectionRange(box.value.length, box.value.length);
   }, [noticed, runtime?.ready]);
-  if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? 'Set up an agent in Connections to chat.' : 'The agent is not available here.'}</p>;
+  if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? 'Set up an agent in Settings to chat.' : 'The agent is not available here.'}</p>;
   if (!runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat uses {runtime.name}, which is not ready. {runtime.problem}</p>;
   if (!noticed) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} /></div>;
   const send = () => {

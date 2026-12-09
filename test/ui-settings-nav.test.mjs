@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SETTINGS_ENTRIES, SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, settingsItem, settingsSectionFromHash } from '../ui/src/lib/settings-nav.ts';
+import { connectionsSectionFromHash, sourceSettingsIdFromHash } from '../ui/src/lib/connections-nav.ts';
 import { routeFromHash } from '../ui/src/lib/routes.ts';
 
 test('settings groups and items cover every section without duplicates and every section is searchable', () => {
@@ -138,4 +139,35 @@ test('searchSettings returns precise multi-word matches without cross-entry keyw
   assert.equal(port[0]?.section, 'server');
 
   assert.deepEqual(searchSettings('xyznonexistentsetting123'), []);
+});
+
+test('connectionsSectionFromHash resolves #connections and sub-paths while ignoring other views', () => {
+  const cases = [
+    ['#connections', 'all'],
+    ['connections', 'all'],
+    ['  #CONNECTIONS  ', 'all'],
+    ['#connections/', 'all'],
+    ['#connections/add', 'add'],
+    ['#connections/connected', 'connected'],
+    ['#connections/opml', 'opml'],
+    ['#connections/podcasts', 'podcasts'],
+    ['#connections/youtube', 'youtube'],
+    ['#connections/news?foo=bar', 'news'],
+    ['#connections/a/b', 'all'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(connectionsSectionFromHash(input), expected, `expected ${input} -> ${expected}`);
+  }
+  for (const other of ['', '#', '   ', '#today', '#settings', '#connection/websites', '#connection/source/rss-1']) {
+    assert.equal(connectionsSectionFromHash(other), null, `expected ${other} -> null`);
+  }
+});
+
+test('sourceSettingsIdFromHash resolves #connection/source/<id> and ignores other hashes', () => {
+  assert.equal(sourceSettingsIdFromHash('#connection/source/rss-1'), 'rss-1');
+  assert.equal(sourceSettingsIdFromHash('#connection/source/a%20b?from=youtube'), 'a b');
+  assert.equal(sourceSettingsIdFromHash('  #CONNECTION/SOURCE/pod-42/  '), 'pod-42');
+  for (const other of ['', '#', '#today', '#connections', '#connection/websites', '#connection/source/', '#connection/source/a/b', '#connection/source/%E0%A4%A']) {
+    assert.equal(sourceSettingsIdFromHash(other), null, `expected ${other} -> null`);
+  }
 });

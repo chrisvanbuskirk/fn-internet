@@ -6,7 +6,7 @@ import { groupWebsitesByFolder, loadCollapsed, loadCollapsedFolders, saveCollaps
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx';
 
 export function Sidebar() {
-  const { route, status, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, openSettings } = useApp();
+  const { route, status, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections } = useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [collapsedFolders, setCollapsedFolders] = useState(loadCollapsedFolders);
   const toggle = (group: SideGroup) => setCollapsed(current => {
@@ -114,7 +114,10 @@ export function Sidebar() {
       </div>
       <div className="side-foot">
         <nav aria-label="Setup">
-          {item('connections', 'Connections', <Link2 size={16} />)}
+          <button type="button" className={`side-action-link${connectionsOpen ? ' is-active' : ''}`} aria-haspopup="dialog" aria-expanded={connectionsOpen} title="Connections (⌘4)" onClick={() => openConnections()}>
+            <span className="side-icon"><Link2 size={16} /></span>
+            <span className="side-label">Connections</span>
+          </button>
           <button type="button" className={`side-action-link${settingsOpen ? ' is-active' : ''}`} aria-haspopup="dialog" aria-expanded={settingsOpen} title="Settings (⌘,)" onClick={() => openSettings()}>
             <span className="side-icon"><Settings size={16} /></span>
             <span className="side-label">Settings</span>

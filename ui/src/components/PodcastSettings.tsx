@@ -11,7 +11,7 @@ import { RelatedPodcasts } from './RelatedPodcasts.tsx';
 import { PlaybackSettings } from './PlaybackSettings.tsx';
 import { Switch } from './ui.tsx';
 
-export function PodcastSettings({ sourceId }: { sourceId: string }) {
+export function PodcastSettings({ sourceId, includeExtras = true }: { sourceId: string; includeExtras?: boolean }) {
   const { fail, announce, epoch, openSettings } = useApp();
   const [status, setStatus] = useState<PodcastStatus | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
@@ -84,7 +84,7 @@ export function PodcastSettings({ sourceId }: { sourceId: string }) {
       {removal && <div className="form-buttons"><button type="button" className="btn" onClick={() => setRemoval(null)}>Cancel</button><button type="button" className="btn btn-remove" disabled={busy || !removal.removes} onClick={() => void run(async () => { try { await api(`${path}/remove-downloads`, { method: 'POST', body: { token: removal.token } }); setRemoval(null); await load(); announce('Downloads removed.'); } catch (error) { setRemoval(await api<DownloadPreview>(`${path}/preview`, { method: 'POST', body: { all: true } })); throw error; } })}>Remove {plural(removal.removes, 'download')}</button></div>}
       {status.jobs.some(job => ['queued', 'running', 'error'].includes(job.state)) && <div className="podcast-jobs"><h3>Downloads and transcription</h3><ul>{status.jobs.filter(job => ['queued', 'running', 'error'].includes(job.state)).map(job => <li key={`${job.itemId}-${job.kind}`}><div className="podcast-job-info"><span><strong>{job.title}</strong> · {job.kind === 'download' ? 'Audio download' : job.provider === 'elevenlabs' ? 'ElevenLabs transcript' : job.localDownloadOnly ? 'Local transcript' : 'Transcript'}{job.state === 'error' ? ` · error${job.error ? ` · ${job.error}` : ''}` : ''}</span>{['queued', 'running'].includes(job.state) && <PodcastJobStatus job={job} compact />}</div><div className="actions">{job.state === 'error' && !job.localDownloadOnly && <button className="btn btn-small" disabled={busy} onClick={() => void run(async () => { await api(`/podcasts/episodes/${encodeURIComponent(job.itemId)}/${job.kind === 'download' ? 'download' : 'transcribe'}`, { method: 'POST', body: job.kind === 'transcript' && (job.provider === 'local' || job.provider === 'elevenlabs') ? { provider: job.provider } : {} }); await load(); })}>Retry</button>}<button className="btn btn-small" disabled={busy || job.state === 'error'} onClick={() => void run(async () => { await api(`/podcasts/episodes/${encodeURIComponent(job.itemId)}/cancel`, { method: 'POST', body: {} }); await load(); })}>Cancel</button></div></li>)}</ul></div>}
     </Section>
-    <PlaybackSettings key={sourceId} sourceId={sourceId} />
-    <RelatedPodcasts key={`related-${sourceId}`} sourceId={sourceId} showEmpty />
+    {includeExtras && <PlaybackSettings key={sourceId} sourceId={sourceId} />}
+    {includeExtras && <RelatedPodcasts key={`related-${sourceId}`} sourceId={sourceId} showEmpty />}
   </>;
 }

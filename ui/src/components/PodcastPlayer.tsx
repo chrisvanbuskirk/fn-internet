@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, CircleCheck, Download, Ellipsis, ListPlus, Pause, Pin, Play, Scissors, Settings2, Trash2 } from 'lucide-react';
+import { Check, CircleCheck, Download, Ellipsis, ListMusic, ListPlus, Pause, Pin, Play, Scissors, Settings2, Trash2 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from './Menu.tsx';
 import { useApp, useTask } from '../lib/context.ts';
@@ -77,7 +77,9 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
     if (saved?.itemId === item.id) setState(current => current && { ...current, ...saved });
   }, [saved, item.id]);
   const activeJobs = useMemo(() => state?.jobs.filter(job => ['queued', 'running'].includes(job.state)) ?? [], [state?.jobs]);
-  const working = activeJobs.length > 0;
+  const runningJobs = useMemo(() => activeJobs.filter(job => !job.paused), [activeJobs]);
+  const working = runningJobs.length > 0;
+  const activeDownload = activeJobs.find(job => job.kind === 'download');
   const pending = working || state?.chapterScanPending || state?.chapterGenerating || state?.playback?.silenceState === 'pending';
   useEffect(() => { if (!pending) return; const timer = setInterval(() => void reload().catch(fail), 1500); return () => clearInterval(timer); }, [pending, reload, fail]);
   const action = (name: string, body: unknown = {}) => run(async () => {
@@ -125,20 +127,30 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
       SEPARATOR,
     ] : []),
     { label: state.completed ? 'Mark unfinished' : 'Mark finished', icon: <CircleCheck size={14} />, disabled: busy, onSelect: () => void run(async () => setState(await player.markCompleted(item.id, state, !state.completed))) },
-    { label: 'Show settings', icon: <Settings2 size={14} />, onSelect: () => openSourceSettings(item.sourceId) },
     ...(state.downloaded ? [SEPARATOR, { label: 'Remove download…', icon: <Trash2 size={14} />, danger: true, disabled: busy, onSelect: () => setRemove('download') }] : []),
   ];
+  const queueCount = player.queue?.items.length ?? 0;
+  const downloadLabel = activeDownload && !activeDownload.paused
+    ? (activeDownload.state === 'running' ? 'Downloading…' : 'Queued…')
+    : activeDownload?.paused ? 'Download now' : 'Download to listen';
   return <section className="podcast-player stack" aria-label="Podcast player">
     <div className="episode-actions">
       {state.downloaded
         ? <button type="button" className="btn btn-primary episode-play" onClick={() => startAt !== undefined ? void player.openPassage(item, startAt).catch(fail) : active ? player.toggle() : void player.play(item).catch(fail)}>
           {playing ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}{primary}</button>
-        : <button type="button" className="btn btn-primary" disabled={busy || working || !state.available} onClick={() => void action('download')}><Download size={14} />Download to listen</button>}
+        : <button type="button" className="btn btn-primary" disabled={busy || working || !state.available} onClick={() => void action('download')}><Download size={14} />{downloadLabel}</button>}
       <button type="button" className="btn" aria-pressed={Boolean(queued)} disabled={busy || !player.queue || (!queued && !state.available && !state.downloaded)}
         title={queued ? 'Remove from Up Next' : state.downloaded ? 'Add to Up Next' : 'Download it and add it to Up Next'} onClick={() => void run(async () => {
           await player.change({ id: item.id, action: queued ? 'remove' : 'add' }); await reload();
           announce(queued ? 'Removed from Up Next.' : 'Added to Up Next.');
         })}>{queued ? <><Check size={14} />In Up Next</> : <><ListPlus size={14} />Up Next</>}</button>
+      <button type="button" className="btn" aria-expanded={player.panel === 'queue'} title="Show Up Next and download queue"
+        onClick={() => player.setPanel(player.panel === 'queue' ? null : 'queue')}>
+        <ListMusic size={14} />Queue{queueCount > 0 && <span className="btn-count">{queueCount}</span>}
+      </button>
+      <button type="button" className="btn" title="Show settings" onClick={() => openSourceSettings(item.sourceId)}>
+        <Settings2 size={14} />Show settings
+      </button>
       <button type="button" className="icon-btn" title="More" aria-label="More episode actions" aria-haspopup="menu" aria-expanded={Boolean(menu)}
         onClick={event => setMenu({ x: 0, y: 0, under: event.currentTarget.getBoundingClientRect() })}><Ellipsis size={16} /></button>
     </div>
@@ -148,7 +160,15 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
       : state.available ? 'Downloads the episode to this computer for playback and offline listening.' : 'No audio link stored. Use Collect now on this show’s settings page to update older episodes.'}</p>
     {state.playback?.silenceState === 'pending' && <p className="hint" role="status">Finding pauses in this download…</p>}
     {state.playback?.silenceState === 'failed' && <p className="hint">This download could not be analyzed for silences. It plays at the selected speed.</p>}
-    {activeJobs.map(job => <PodcastJobStatus key={job.kind} job={job} busy={busy} onCancel={() => void action('cancel')} />)}
+    {activeJobs.map(job => (
+      <PodcastJobStatus
+        key={job.kind}
+        job={job}
+        busy={busy}
+        onStartNow={job.paused ? () => void action(job.kind === 'download' ? 'download' : 'transcribe') : undefined}
+        onCancel={() => void action('cancel')}
+      />
+    ))}
     {state.jobs.filter(job => job.state === 'error').map(job => <p className="error-text" role="alert" key={job.kind}>{job.error}</p>)}
     {remove && <div className="keep-warning" role="alert"><p>{remove === 'download' ? `Remove this ${sizeText(state.bytes)} audio file, including its offline protection? Your episode, transcript, and listening position stay. Automatic downloads will not bring this file back.` : 'Remove this transcript? A library backup is made first. Audio and listening position stay.'}</p><div className="actions"><button className="btn btn-remove" disabled={busy} onClick={() => { void action(`remove-${remove}`); }}>Remove {remove}</button><button className="btn" onClick={() => setRemove(null)}>Cancel</button></div></div>}
     {state.chapterGenerating && !state.chapters.length && <p className="hint job-status-text" role="status"><span className="job-spinner" aria-hidden="true" />Creating chapters with the agent…</p>}
