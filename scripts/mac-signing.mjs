@@ -31,9 +31,9 @@ export function signingIdentity(value) {
   return identity.toUpperCase();
 }
 
-/** Signs one file. `entitlements` are for a program, not for a library it loads. */
-export function signFile(path, { identity, identifier, entitlements = false }) {
-  execFileSync('codesign', ['--force', '--sign', identity, '--options', 'runtime', '--timestamp=none', '--identifier', identifier, ...(entitlements ? ['--entitlements', ENTITLEMENTS] : []), path], { stdio: 'inherit' });
+/** Signs one file. `entitlements` are for a program, not for a library it loads. Pass `timestamp: true` (or APPLE_SIGNING_TIMESTAMP=1) for Developer ID notarization. */
+export function signFile(path, { identity, identifier, entitlements = false, timestamp = process.env.APPLE_SIGNING_TIMESTAMP === '1' }) {
+  execFileSync('codesign', ['--force', '--sign', identity, '--options', 'runtime', timestamp ? '--timestamp' : '--timestamp=none', '--identifier', identifier, ...(entitlements ? ['--entitlements', ENTITLEMENTS] : []), path], { stdio: 'inherit' });
 }
 
 /** What's wrong with a signature, from what `codesign` reports. Nothing here reads the file. */
