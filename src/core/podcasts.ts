@@ -349,7 +349,7 @@ export class PodcastLibrary {
     const detail = { ...state, available: Boolean(podcastAudio(item.podcast)), downloaded,
       audioRevision: downloaded && file ? hashed(file) : null,
       chapters, chapterSource, chapterScanPending: downloaded && !embedded && Boolean(ffprobeExecutable(this.tools)),
-      chapterGenerating: this.chapterTasks.has(id),
+      chapterGenerating: !this.closed && this.chapterTasks.has(id),
       canGenerateChapters: Boolean(this.chapterGenerator),
       reviewedMarkers: markers.batches, adBreaks: podcastAdBreaks(chapterSource === 'agent' ? [] : chapters, local, length, markers.batches.flatMap(b => b.ranges)), playback: this.episodePlayback(item, downloaded ? file : null),
       transcriptSource: this.publisherFirst(item) ? 'publisher' as const : 'local' as const,
@@ -788,7 +788,6 @@ export class PodcastLibrary {
   close() {
     this.clipping?.abort();
     for (const task of this.chapterTasks.values()) task.controller.abort();
-    this.chapterTasks.clear();
     if (this.closed) return;
     if (this.probing) { this.store.podcasts.finishChapterFile(this.probing.token, null); this.probing.controller.abort(); }
     if (this.scanning) { this.store.podcasts.releaseSilences(this.scanning.token); this.scanning.controller.abort(); }

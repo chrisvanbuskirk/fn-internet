@@ -5,11 +5,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import sea from 'node:sea';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
-import { createAgent, createService, defaultDataDir, type InternetService, type Source } from '../index.js';
+import { createAgent, createService, defaultDataDir, type InternetService } from '../index.js';
 import { AccountError } from '../core/accounts.js';
 import { CredentialDamaged, CredentialStore, CredentialsUnavailable, PlainFilesNotOffered, PrivateLockBusy } from '../core/credentials.js';
 import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError, SiteBusy, SiteTermsUnread } from '../core/service.js';
@@ -1414,7 +1414,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         json(res, 200, service.scheduleSetSection(section, hours));
       } else if (/^\/api\/sources\/[^/]+\/schedule$/.test(path)) {
         method(req, ['GET', 'PUT']); query(url, []);
-        const id = path.slice('/api/sources/'.length, -'/schedule'.length);
+        const id = decodeURIComponent(path.slice('/api/sources/'.length, -'/schedule'.length));
         json(res, 200, req.method === 'GET' ? service.sourceScheduleRead(id) : service.sourceScheduleSet(id, z.object({ hours: z.array(z.number()).nullable() }).strict().parse(await readJson(req)).hours));
       } else if (path === '/api/retention') {
         method(req, ['GET']); query(url, []);
@@ -1430,15 +1430,15 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         json(res, 200, await service.retentionSet(change, input.removes));
       } else if (/^\/api\/sources\/[^/]+\/removal$/.test(path)) {
         method(req, ['GET']); query(url, []);
-        json(res, 200, service.sourceRemovalPreview(path.slice('/api/sources/'.length, -'/removal'.length)));
+        json(res, 200, service.sourceRemovalPreview(decodeURIComponent(path.slice('/api/sources/'.length, -'/removal'.length))));
       } else if (/^\/api\/sources\/[^/]+\/remove$/.test(path)) {
         method(req, ['POST']); query(url, []);
         const input = z.object({ removes: z.number().int().min(0).optional() }).strict().parse(await readJson(req));
         if (!onThisComputer(url, req, tailOrigin)) throw new HttpError(403, 'Removing a source can only be done on this computer.', 'this_computer_only');
-        json(res, 200, await service.sourceRemove(path.slice('/api/sources/'.length, -'/remove'.length), input.removes));
+        json(res, 200, await service.sourceRemove(decodeURIComponent(path.slice('/api/sources/'.length, -'/remove'.length)), input.removes));
       } else if (/^\/api\/sources\/[^/]+\/retention$/.test(path)) {
         method(req, ['GET', 'PUT']); query(url, []);
-        const id = path.slice('/api/sources/'.length, -'/retention'.length);
+        const id = decodeURIComponent(path.slice('/api/sources/'.length, -'/retention'.length));
         if (req.method === 'GET') json(res, 200, service.sourceRetentionRead(id));
         else {
           const input = keepBody.parse(await readJson(req));
@@ -1539,12 +1539,12 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         method(req, ['POST']); query(url, []);
         z.object({}).strict().parse(await readJson(req));
         if (!onThisComputer(url, req, tailOrigin)) throw new HttpError(403, 'Removing an item can only be done on this computer.', 'this_computer_only');
-        json(res, 200, await service.itemRemove(path.slice('/api/items/'.length, -'/remove'.length)));
+        json(res, 200, await service.itemRemove(decodeURIComponent(path.slice('/api/items/'.length, -'/remove'.length))));
       } else if (/^\/api\/items\/[^/]+$/.test(path)) {
         method(req, ['GET', 'PATCH']); query(url, []);
-        const id = path.slice('/api/items/'.length);
+        const id = decodeURIComponent(path.slice('/api/items/'.length));
         if (req.method === 'GET') {
-          json(res, 200, service.itemRead(decodeURIComponent(id)));
+          json(res, 200, service.itemRead(id));
           return;
         }
         const input = z.object({ read: z.boolean().optional(), saved: z.boolean().optional(), at: z.string().max(40).optional() }).strict().parse(await readJson(req));
@@ -1757,7 +1757,7 @@ async function main(args: string[]): Promise<void> {
   };
   // Development builds change identity every time, so they'd need approving every time. This never undoes encryption.
   if (values['dev-plain-credentials'] && ['new', 'private-file'].includes(service.credentialMode())) {
-    try { service.credentialUsePrivateFiles(); }
+    try { await service.credentialUsePrivateFiles(); }
     catch { /* It has encrypted files, so it isn't this flag's to change. */ }
   }
   await service.credentialsReady(CREDENTIALS_WAIT_MS);

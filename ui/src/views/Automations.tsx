@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MAX_DIGEST_SHOWS, PODCAST_DIGEST_STARTER } from '../../../src/core/podcast-digest.ts';
 import { Archive, AudioLines, CalendarClock, CalendarDays, CircleAlert, CircleCheck, Clock, Download, House, Inbox, MessageSquare, MessageSquareText, Play, Plus, Power, RefreshCw, Rss, Tag, Timer, Trash2 } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
@@ -293,12 +293,14 @@ function AutomationPage({ id }: { id: string }) {
   const [draft, setDraft] = useState<Draft>(newDigest ? DIGEST : BLANK);
   const [deleting, setDeleting] = useState(false);
   const [busy, run] = useTask();
+  const dirtyRef = useRef(false);
+  useEffect(() => { dirtyRef.current = false; }, [id]);
   const load = useCallback(async () => {
     const [read, list] = await Promise.all([agentApi<{ automation: Automation; runs: Page<AgentChat> }>(`/agent/automations/${encodeURIComponent(id)}?limit=20`), agentApi<AutomationList>('/agent/automations')]);
     setAutomation(read.automation);
     setRuns(read.runs);
     setScheduled(list.scheduled);
-    setDraft(draftOf(read.automation));
+    if (!dirtyRef.current) setDraft(draftOf(read.automation));
   }, [id]);
   useEffect(() => {
     if (creating) void agentApi<AutomationList>('/agent/automations').then(list => setScheduled(list.scheduled)).catch(fail);
@@ -314,8 +316,12 @@ function AutomationPage({ id }: { id: string }) {
 
   const saved = automation ? draftOf(automation) : newDigest ? DIGEST : BLANK;
   const changed = JSON.stringify(draft) !== JSON.stringify(saved);
+  dirtyRef.current = automation !== null && changed;
   const complete = draft.name.trim() && draft.instruction.trim() && draft.hours.length && draft.days.length && (!draft.podcastShows || draft.podcastShows.length);
-  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft(current => ({ ...current, [key]: value }));
+  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
+    dirtyRef.current = true;
+    setDraft(current => ({ ...current, [key]: value }));
+  };
   const toggle = (key: 'hours' | 'days', value: number) => set(key, draft[key].includes(value) ? draft[key].filter(entry => entry !== value) : [...draft[key], value].sort((a, b) => a - b));
   const save = () => void run(async () => {
     if (creating) {
@@ -325,7 +331,10 @@ function AutomationPage({ id }: { id: string }) {
       return;
     }
     const change = Object.fromEntries(Object.entries(draft).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(saved[key as keyof Draft])));
-    setAutomation(await agentApi<Automation>(`/agent/automations/${encodeURIComponent(id)}`, { method: 'PATCH', body: change }));
+    const updated = await agentApi<Automation>(`/agent/automations/${encodeURIComponent(id)}`, { method: 'PATCH', body: change });
+    dirtyRef.current = false;
+    setAutomation(updated);
+    setDraft(draftOf(updated));
     announce('Saved.');
   });
   const runNow = () => void run(async () => {
@@ -379,7 +388,7 @@ function AutomationPage({ id }: { id: string }) {
 
           {(creating || changed) && (
             <div className="form-buttons">
-              {creating ? <a className="btn" href="#automations">Cancel</a> : <button type="button" className="btn" disabled={busy} onClick={() => setDraft(saved)}>Cancel</button>}
+              {creating ? <a className="btn" href="#automations">Cancel</a> : <button type="button" className="btn" disabled={busy} onClick={() => { dirtyRef.current = false; setDraft(saved); }}>Cancel</button>}
               <button type="button" className="btn btn-primary" disabled={busy || !complete} onClick={save}>{creating ? 'Add automation' : 'Save'}</button>
             </div>
           )}

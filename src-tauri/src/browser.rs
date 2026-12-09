@@ -36,6 +36,7 @@ pub struct PageState {
     error: Option<PageError>,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LoadOutcome {
     Ignore,
@@ -43,6 +44,7 @@ enum LoadOutcome {
     Error(PageError),
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const PAGE_STOPPED: PageError = PageError {
     kind: "load",
     title: "Page stopped",
@@ -50,6 +52,7 @@ const PAGE_STOPPED: PageError = PageError {
 };
 
 /// Map WebKit / NSURL errors to plain messages without forwarding raw OS or remote text.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn classify_load_error(domain: &str, code: isize) -> LoadOutcome {
     if domain == "NSURLErrorDomain" && code == -999 {
         return LoadOutcome::Ignore;
@@ -159,6 +162,8 @@ pub enum PaneAction {
 pub struct Pane {
     page: Mutex<PageState>,
     bounds: Mutex<Option<PaneBounds>>,
+    /// Serializes `open` so concurrent `browser_open` calls cannot race `add_child` for `PANE`.
+    opening: Mutex<()>,
 }
 
 fn is_public_v4(ip: Ipv4Addr) -> bool {
@@ -230,6 +235,7 @@ fn publish(app: &AppHandle, change: impl FnOnce(&mut PageState)) {
     let _ = app.emit_to(EventTarget::webview_window(APP_WEBVIEW), STATE_EVENT, state);
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn record_load_failure(app: &AppHandle, domain: &str, code: isize, failing_url: Option<String>) {
     match classify_load_error(domain, code) {
         LoadOutcome::Ignore => {}
@@ -249,6 +255,7 @@ fn record_load_failure(app: &AppHandle, domain: &str, code: isize, failing_url: 
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn record_page_stopped(app: &AppHandle) {
     publish(app, |page| {
         page.loading = false;
@@ -573,8 +580,34 @@ fn apply_bounds(app: &AppHandle) -> Result<(), String> {
     placed.map_err(|_| "Could not show the page.".to_string())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ErrorNavAction {
+    RestorePrevious(String),
+    Reopen(String),
+    Delegate,
+}
+
+/// Decides how Back/Forward/Reload behave while an error overlay is shown.
+/// Never wipes the error speculatively before history navigation, because empty history is a no-op
+/// and real navigation clears `page.error` on `didStartProvisionalNavigation` / `PageLoadEvent::Started`.
+fn plan_error_navigation(action: PaneAction, current_url: Option<&str>, webview_url: Option<String>) -> ErrorNavAction {
+    match action {
+        PaneAction::Reload => match current_url {
+            Some(url) => ErrorNavAction::Reopen(url.to_string()),
+            None => ErrorNavAction::Delegate,
+        },
+        PaneAction::Back => match webview_url {
+            Some(previous) if current_url != Some(previous.as_str()) => ErrorNavAction::RestorePrevious(previous),
+            _ => ErrorNavAction::Delegate,
+        },
+        PaneAction::Forward => ErrorNavAction::Delegate,
+    }
+}
+
 pub fn open(app: &AppHandle, value: &str) -> Result<PageState, String> {
     let url = page_address(value)?;
+    let pane = app.state::<Pane>();
+    let _opening = pane.opening.lock().unwrap();
     publish(app, |page| {
         page.url = Some(url.to_string());
         page.title = None;
@@ -582,17 +615,24 @@ pub fn open(app: &AppHandle, value: &str) -> Result<PageState, String> {
         page.notice = None;
         page.error = None;
     });
-    if let Some(webview) = app.get_webview(PANE) {
-        webview.navigate(url).map_err(|_| "Could not open that page.".to_string())?;
-    } else {
-        let window = app.get_window(APP_WEBVIEW).ok_or("The app window is not open.")?;
-        let webview = window
-            .add_child(pane_builder(app), LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0))
-            .map_err(|_| "Could not open that page.".to_string())?;
-        macos::attach_error_delegate(app, &webview);
-        webview.navigate(url).map_err(|_| "Could not open that page.".to_string())?;
+    let outcome: Result<(), String> = (|| {
+        if let Some(webview) = app.get_webview(PANE) {
+            webview.navigate(url).map_err(|_| "Could not open that page.".to_string())?;
+        } else {
+            let window = app.get_window(APP_WEBVIEW).ok_or("The app window is not open.")?;
+            let webview = window
+                .add_child(pane_builder(app), LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0))
+                .map_err(|_| "Could not open that page.".to_string())?;
+            macos::attach_error_delegate(app, &webview);
+            webview.navigate(url).map_err(|_| "Could not open that page.".to_string())?;
+        }
+        apply_bounds(app)?;
+        Ok(())
+    })();
+    if let Err(error) = outcome {
+        publish(app, |page| page.loading = false);
+        return Err(error);
     }
-    apply_bounds(app)?;
     Ok(state(app))
 }
 
@@ -616,30 +656,18 @@ pub fn go(app: &AppHandle, action: PaneAction) -> Result<(), String> {
     let Some(webview) = app.get_webview(PANE) else { return Ok(()) };
     let current = state(app);
     if current.error.is_some() {
-        match action {
-            PaneAction::Reload => {
-                if let Some(url) = current.url {
-                    return open(app, &url).map(|_| ());
-                }
+        let webview_url = webview.url().ok().filter(is_public_page).map(|u| u.to_string());
+        match plan_error_navigation(action, current.url.as_deref(), webview_url) {
+            ErrorNavAction::Reopen(url) => return open(app, &url).map(|_| ()),
+            ErrorNavAction::RestorePrevious(previous) => {
+                publish(app, |page| {
+                    page.url = Some(previous);
+                    page.loading = false;
+                    page.error = None;
+                });
+                return apply_bounds(app);
             }
-            PaneAction::Back => {
-                if let Some(previous) = webview.url().ok().filter(is_public_page).map(|u| u.to_string()) {
-                    if current.url.as_deref() != Some(previous.as_str()) {
-                        publish(app, |page| {
-                            page.url = Some(previous);
-                            page.loading = false;
-                            page.error = None;
-                        });
-                        return apply_bounds(app);
-                    }
-                }
-                publish(app, |page| page.error = None);
-                apply_bounds(app)?;
-            }
-            PaneAction::Forward => {
-                publish(app, |page| page.error = None);
-                apply_bounds(app)?;
-            }
+            ErrorNavAction::Delegate => {}
         }
     }
     let done = match action {
@@ -740,5 +768,34 @@ mod tests {
         };
         assert_eq!(fallback.kind, "load");
         assert_eq!(fallback.detail, "This page could not be loaded.");
+    }
+
+    #[test]
+    fn error_navigation_preserves_error_on_empty_history_and_restores_previous_good_page() {
+        // Reload with a failed URL reopens it.
+        assert_eq!(
+            plan_error_navigation(PaneAction::Reload, Some("https://bad.example/"), None),
+            ErrorNavAction::Reopen("https://bad.example/".into())
+        );
+        // Back after a provisional failure reveals the still-loaded previous good page.
+        assert_eq!(
+            plan_error_navigation(PaneAction::Back, Some("https://bad.example/"), Some("https://good.example/".into())),
+            ErrorNavAction::RestorePrevious("https://good.example/".into())
+        );
+        // Back when there is no previous public page (empty history) delegates without wiping error.
+        assert_eq!(
+            plan_error_navigation(PaneAction::Back, Some("https://bad.example/"), None),
+            ErrorNavAction::Delegate
+        );
+        // Back when webview is still on the same URL (e.g. content process terminated) delegates to history.back().
+        assert_eq!(
+            plan_error_navigation(PaneAction::Back, Some("https://bad.example/"), Some("https://bad.example/".into())),
+            ErrorNavAction::Delegate
+        );
+        // Forward always delegates without wiping error speculatively.
+        assert_eq!(
+            plan_error_navigation(PaneAction::Forward, Some("https://bad.example/"), Some("https://good.example/".into())),
+            ErrorNavAction::Delegate
+        );
     }
 }

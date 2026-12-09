@@ -28,7 +28,7 @@ export const isGrokModel = (id: unknown): id is string => typeof id === 'string'
 const START_TIMEOUT_MS = 30_000;
 const HOOK_TIMEOUT_S = 600;
 const TOOLS_READY_MS = 15_000;
-const MODELS_TIMEOUT_MS = 15_000;
+const EXIT_TIMEOUT_MS = 3_000;
 const MAX_LINE_CHARS = 4 * 1024 * 1024;
 const MAX_MODEL_TURNS = 8;
 // A run's folder this old belongs to a run that ended without removing it, such as when a server stopped.
@@ -138,15 +138,24 @@ const methodOf = (method: unknown) => String(method ?? '').replace(/^_/, '');
 class GrokClient {
   private next = 1;
   private readonly waiting = new Map<number, { resolve(value: Json): void; reject(error: Error & { code?: unknown }): void }>();
+  private resolveExited!: () => void;
+  private exitTimer: ReturnType<typeof setTimeout> | null = null;
+  private killTimer: ReturnType<typeof setTimeout> | null = null;
+  private hasExited = false;
   closed = false;
-  /** Settles once the program has ended, or after a few seconds if it won't. */
+  /** Settles once the program has ended, or after a few seconds once closed if it won't. */
   readonly exited: Promise<void>;
 
-  constructor(private readonly child: ChildProcessWithoutNullStreams, private readonly onMessage: (message: Json) => void, private readonly onExit: () => void) {
+  constructor(private readonly child: ChildProcessWithoutNullStreams, private readonly onMessage: (message: Json) => void, private readonly onExit: () => void, private readonly exitTimeoutMs = EXIT_TIMEOUT_MS) {
     this.exited = new Promise(resolve => {
-      child.once('exit', () => resolve());
-      child.once('error', () => resolve());
-      setTimeout(resolve, 3_000).unref();
+      this.resolveExited = () => {
+        if (this.exitTimer) { clearTimeout(this.exitTimer); this.exitTimer = null; }
+        if (this.killTimer) { clearTimeout(this.killTimer); this.killTimer = null; }
+        resolve();
+      };
+      const finish = () => { this.hasExited = true; this.resolveExited(); };
+      child.once('exit', finish);
+      child.once('error', finish);
     });
     createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', line => {
       if (line.length > MAX_LINE_CHARS) return;
@@ -192,10 +201,15 @@ class GrokClient {
    * after this is answered, and every tool call waits on an answer, so nothing runs in between.
    */
   close(): void {
+    if (!this.hasExited && !this.exitTimer) {
+      this.exitTimer = setTimeout(this.resolveExited, this.exitTimeoutMs);
+      this.exitTimer.unref();
+    }
     if (this.closed) return;
     this.closed = true;
     this.child.stdin.end();
-    setTimeout(() => this.child.kill(), 200).unref();
+    this.killTimer = setTimeout(() => this.child.kill(), 200);
+    this.killTimer.unref();
   }
 }
 
@@ -211,9 +225,11 @@ export class GrokRuntime implements AgentRuntime {
   private readonly version: string;
   private readonly spawn: GrokSpawn;
   private readonly toolsReadyMs: number;
+  private readonly exitTimeoutMs: number;
 
-  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'>; workDirectory: string; appVersion?: string; spawn?: GrokSpawn; toolsReadyMs?: number }) {
+  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'>; workDirectory: string; appVersion?: string; spawn?: GrokSpawn; toolsReadyMs?: number; exitTimeoutMs?: number }) {
     this.toolsReadyMs = options.toolsReadyMs ?? TOOLS_READY_MS;
+    this.exitTimeoutMs = options.exitTimeoutMs ?? EXIT_TIMEOUT_MS;
     this.detector = options.detector;
     this.workDirectory = options.workDirectory;
     this.version = options.appVersion ?? 'dev';
@@ -260,7 +276,7 @@ export class GrokRuntime implements AgentRuntime {
 
   private open(launch: Launch, homes: { home: string; grokHome: string; authPath: string }, model: string | null | undefined, onMessage: (message: Json) => void, onExit: () => void): GrokClient {
     const child = this.spawn(launch.path, grokArguments(model), { cwd: this.workDirectory, env: grokEnvironment(launch.environment, homes, homes.authPath), stdio: ['pipe', 'pipe', 'ignore'] });
-    return new GrokClient(child, onMessage, onExit);
+    return new GrokClient(child, onMessage, onExit, this.exitTimeoutMs);
   }
 
   private async initialize(client: GrokClient): Promise<Json> {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
 import { inboxImage } from '../lib/api.ts';
@@ -25,15 +25,47 @@ export function MentionsView() {
   const [refused, setRefused] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
+  const loadSeq = useRef(0);
   const load = useCallback(async (after?: string) => {
+    if (after && loadingMoreRef.current) return;
+    const seq = after ? loadSeq.current : ++loadSeq.current;
+    if (after) {
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+    } else {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
     const params = new URLSearchParams({ show, limit: '30', ...(after ? { after } : {}) });
     try {
       const next = await agentApi<InboxPage>(`/inbox?${params}`);
+      if (loadSeq.current !== seq) return;
       setRefused(null);
-      setPage(current => after && current ? { ...next, items: [...current.items, ...next.items] } : next);
-    } catch (error) { setRefused(error instanceof Error ? error.message : 'Mentions could not be read.'); }
-  }, [show]);
-  useEffect(() => { void load(); }, [epoch, load]);
+      setPage(current => {
+        if (!after || !current) return next;
+        const seen = new Set(current.items.map(row => row.id));
+        return { ...next, items: [...current.items, ...next.items.filter(row => !seen.has(row.id))] };
+      });
+    } catch (error) {
+      if (loadSeq.current !== seq) return;
+      if (after) fail(error);
+      else setRefused(error instanceof Error ? error.message : 'Mentions could not be read.');
+    } finally {
+      if (after && loadSeq.current === seq) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [fail, show]);
+  useEffect(() => {
+    void load();
+    return () => {
+      loadSeq.current += 1;
+      loadingMoreRef.current = false;
+    };
+  }, [epoch, load]);
   const refresh = async () => {
     setRefreshing(true);
     try {
@@ -70,7 +102,9 @@ export function MentionsView() {
         {account && <div className="actions"><button type="button" className="btn btn-small" disabled={refreshing} onClick={() => void refresh()}><RefreshCw size={13} className={refreshing ? 'spinning' : ''} />{refreshing ? 'Refreshing' : 'Refresh'}</button></div>}
       </div>
       <div className="single-scroll"><div className="form-column">
-        {refused && <Empty title="Mentions are on the computer running fn internet" detail="They come from your own Mastodon account, so no other device can read them." />}
+        {refused && (refused === 'Mentions are only on the computer running fn internet.'
+          ? <Empty title="Mentions are on the computer running fn internet" detail="They come from your own Mastodon account, so no other device can read them." />
+          : <Empty title="Mentions could not be read" detail={refused} />)}
         {!refused && page && !account && <Empty title="Mastodon isn't connected" detail="Connect your account on Mastodon's page in Connections, then refresh here to read who mentioned you.">
           <button type="button" className="btn btn-primary" onClick={() => navigate('connection/mastodon')}>Open Connections</button>
         </Empty>}
@@ -92,7 +126,7 @@ export function MentionsView() {
               </li>
             ))}
           </Section>}
-          {page.nextAfter && <p className="people-more"><button type="button" className="btn btn-small" onClick={() => void load(page.nextAfter!)}>Show more</button></p>}
+          {page.nextAfter && <p className="people-more"><button type="button" className="btn btn-small" disabled={loadingMore} onClick={() => void load(page.nextAfter!)}>{loadingMore ? 'Loading…' : 'Show more'}</button></p>}
         </>}
       </div></div>
     </div>

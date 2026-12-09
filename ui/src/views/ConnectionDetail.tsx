@@ -180,7 +180,7 @@ function AccountCard({ account, onChanged, children }: { account: Account; onCha
       {/* X bills for every person returned, and a page can't show who you stopped following, so X only has the whole check. */}
       {account.connected && canRead && account.provider !== 'x' && (
         <DisclosureRow summary="Import one page" open={Boolean(progress?.nextCursor)}>
-          <p className="hint">Adds up to 50 {provider.noun}, without removing anyone you no longer follow.{cost ? ` This costs at most ${moneyMicros(cost.perPersonMicros * 50)}.` : ''}</p>
+          <p className="hint">Adds up to 50 {provider.noun}, without removing anyone you no longer follow.</p>
           <ActionRow disabled={membershipBusy} onClick={() => void importPage()}>{progress?.nextCursor ? 'Import next page' : 'Import a page'}</ActionRow>
           {progress && <p className="hint" role="status">{progress.added} added · {progress.existing} already here{progress.nextCursor ? ' · more available' : ' · done'}</p>}
         </DisclosureRow>
@@ -899,12 +899,12 @@ function MastodonPage() {
     try { setAccount(await api<MastodonStatus>('/mastodon/connection')); } catch (error) { fail(error); }
   }, [fail]);
   useEffect(() => { void loadAccount(); }, [loadAccount, epoch]);
-  const [server, setServer] = useState('');
+  const [server, setServer] = useState<string | null>(null);
   const [token, setToken] = useState('');
   const [missing, setMissing] = useState<string | null>(null);
   const [busy, run] = useTask();
   const mastodon = sending?.mastodon;
-  const chosen = server || mastodon?.instance || '';
+  const chosen = server ?? mastodon?.instance ?? '';
   const connected = Boolean(account?.connected);
   const has = sources.some(source => source.connectorId === 'mastodon');
   const form = mastodon && (
@@ -919,6 +919,7 @@ function MastodonPage() {
       setToken('');
       try {
         setSending(await agentApi<AgentSending>('/agent/sending/mastodon', { method: 'POST', body: { instance: chosen.trim() } }));
+        setServer(null);
         announce('Mastodon connected.');
       } finally {
         // Saving a token disconnects the account until it's checked, and connecting another pauses this one's people.

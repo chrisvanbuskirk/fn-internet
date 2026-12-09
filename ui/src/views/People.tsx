@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Star } from 'lucide-react';
 import { api, sourceAvatar } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
@@ -32,6 +32,8 @@ export function PeopleView() {
   const [words, setWords] = useState('');
   const [page, setPage] = useState<PeoplePage | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadSeq = useRef(0);
   const filters = useCallback((after?: string) => {
     const params = new URLSearchParams({ limit: '50' });
     if (which === 'favorites') params.set('favorite', 'true');
@@ -43,12 +45,31 @@ export function PeopleView() {
   }, [network, state, which, words]);
   useEffect(() => {
     let current = true;
-    const timer = setTimeout(() => { void api<PeoplePage>(filters()).then(value => { if (current) setPage(value); }).catch(fail); }, words ? 200 : 0);
+    const seq = ++loadSeq.current;
+    setLoadingMore(false);
+    const timer = setTimeout(() => {
+      void api<PeoplePage>(filters()).then(value => {
+        if (current && loadSeq.current === seq) setPage(value);
+      }).catch(error => { if (current && loadSeq.current === seq) fail(error); });
+    }, words ? 200 : 0);
     return () => { current = false; clearTimeout(timer); };
   }, [epoch, fail, filters, words]);
   const more = () => {
-    if (!page?.nextAfter) return;
-    void api<PeoplePage>(filters(page.nextAfter)).then(next => setPage({ ...next, items: [...page.items, ...next.items] })).catch(fail);
+    if (!page?.nextAfter || loadingMore) return;
+    const seq = loadSeq.current;
+    setLoadingMore(true);
+    void api<PeoplePage>(filters(page.nextAfter)).then(next => {
+      if (loadSeq.current !== seq) return;
+      setPage(current => {
+        if (!current) return next;
+        const seen = new Set(current.items.map(row => row.id));
+        return { ...next, items: [...current.items, ...next.items.filter(row => !seen.has(row.id))] };
+      });
+    }).catch(error => {
+      if (loadSeq.current === seq) fail(error);
+    }).finally(() => {
+      if (loadSeq.current === seq) setLoadingMore(false);
+    });
   };
   const replace = (person: Person) => setPage(current => current && { ...current, items: current.items.map(row => row.id === person.id ? person : row) });
   const act = async (person: Person, work: () => Promise<void>) => {
@@ -98,7 +119,7 @@ export function PeopleView() {
             </li>
           ))}
         </Section>}
-        {page?.nextAfter && <p className="people-more"><button type="button" className="btn btn-small" onClick={more}>Show more</button></p>}
+        {page?.nextAfter && <p className="people-more"><button type="button" className="btn btn-small" disabled={loadingMore} onClick={more}>{loadingMore ? 'Loading…' : 'Show more'}</button></p>}
       </div></div>
     </div>
   );

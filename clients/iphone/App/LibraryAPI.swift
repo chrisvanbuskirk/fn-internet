@@ -204,11 +204,12 @@ struct LibraryItem: Codable, Hashable, Identifiable, Sendable {
         return Self.parseISO(raw)
     }
 
+    private static let isoWithFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let isoStandard = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     private static func parseISO(_ raw: String) -> Date? {
-        let withFrac = ISO8601DateFormatter()
-        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFrac.date(from: raw) { return date }
-        return ISO8601DateFormatter().date(from: raw)
+        if let date = try? isoWithFractional.parse(raw) { return date }
+        return try? isoStandard.parse(raw)
     }
 }
 
@@ -256,7 +257,6 @@ struct ItemText: Codable, Equatable, Sendable {
 /// One change to an item. A value sets the state: it doesn't toggle it.
 enum ItemChange: Codable, Equatable, Sendable {
     case read(Bool), saved(Bool)
-    var body: Data { body(at: nil) }
     func body(at timestamp: Date?) -> Data {
         let field: String
         let value: Bool

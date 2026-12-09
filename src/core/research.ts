@@ -320,7 +320,7 @@ export function researchLibrary(store: Store, input: ResearchInput, options: Res
         if (options.readable && !options.readable.includes(item.connectorId)) { hidden = true; break; }
         if (cites.length < MAX_CITED) cites.push(id);
       }
-      if (hidden) continue;
+      if (hidden) { matched.chats = Math.max(0, matched.chats - 1); continue; }
       const shown = window(message.text, needles);
       candidates.push({ kind: 'chats', rank: rank++, covered: covered(shown.matches), saved: false, group: `chat:${message.chatId}`, date: message.createdAt, key: `chat:${message.messageId}`,
         passage: { kind: 'chat', chatId: message.chatId, chat: clipped(message.chatTitle, TITLE_CHARS), messageId: message.messageId, role: message.role, date: message.createdAt.slice(0, 10), cites, text: shown.text } });

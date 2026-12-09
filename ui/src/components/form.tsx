@@ -7,13 +7,13 @@ import { safeLink } from '../lib/links.ts';
  * Every direct child of a group is a row, and gets a hairline above it, so a child that renders nothing
  * should be left out rather than rendered empty. With `onSubmit`, the group is the form, and with `list`, a list whose rows are items.
  */
-export function Section({ title, aside, footer, id, list, onSubmit, noValidate, children }: { title?: ReactNode; aside?: ReactNode; footer?: ReactNode; id?: string; list?: boolean; onSubmit?(event: FormEvent<HTMLFormElement>): void; noValidate?: boolean; children?: ReactNode }) {
+export function Section({ title, aside, footer, id, list, onSubmit, children }: { title?: ReactNode; aside?: ReactNode; footer?: ReactNode; id?: string; list?: boolean; onSubmit?(event: FormEvent<HTMLFormElement>): void; children?: ReactNode }) {
   const titleId = useId();
   const footId = useId();
   const rows = Children.toArray(children);
   const named = { 'aria-labelledby': title ? titleId : undefined, 'aria-describedby': footer ? footId : undefined };
   const group = !rows.length ? null : onSubmit
-    ? <form className="form-group" {...named} noValidate={noValidate} onSubmit={event => { event.preventDefault(); onSubmit(event); }}>{rows}</form>
+    ? <form className="form-group" {...named} onSubmit={event => { event.preventDefault(); onSubmit(event); }}>{rows}</form>
     : list ? <ul className="form-group" {...named}>{rows}</ul>
     : <div className="form-group" role={title ? 'group' : undefined} {...named}>{rows}</div>;
   return (

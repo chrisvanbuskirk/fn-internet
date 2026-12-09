@@ -42,7 +42,7 @@ mkdirSync(work);
 const service = new InternetService(join(dir, 'library'), Object.keys(STORIES).map(connector));
 service.pageFetcher = async () => { throw new Error('Nothing should be read.'); };
 
-try {
+run: try {
   for (const id of Object.keys(STORIES)) {
     const source = service.sourceAdd({ connectorId: id, name: `Synthetic ${id}`, config: {} });
     await service.sync(source.id);
@@ -55,7 +55,7 @@ try {
   const status = await runtime.status();
   process.stdout.write(`${status.name} ${status.version}, ${status.method}${status.plan ? `, ${status.plan}` : ''}\n`);
   check('it is installed and signed in', status.ready, status.problem ?? '');
-  if (!status.ready) process.exit(1);
+  if (!status.ready) break run;
   const agent = new Agent(service, { runtimes: [runtime] });
   const say = async input => {
     const started = Date.now();

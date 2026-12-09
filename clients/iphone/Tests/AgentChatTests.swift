@@ -255,4 +255,157 @@ struct AgentChatTests {
         let undoEvent = AgentStreamEvent.decode(line: #"{"type":"undo","undo":{"id":"u-1","text":"Added NPR"}}"#)
         #expect(undoEvent == .undo(AgentUndoAction(id: "u-1", text: "Added NPR")))
     }
+
+    @Test func agentProposalRoundTripsWindowChangeFlag() throws {
+        let withChange = AgentProposal(
+            id: "p1", chatId: "c1", messageId: "m1", digest: "d1",
+            level: "review", title: "Home", changes: ["Update Home"],
+            hasWindowChange: true
+        )
+        let withoutChange = AgentProposal(
+            id: "p2", chatId: "c1", messageId: "m1", digest: "d2",
+            level: "review", title: "Save", changes: ["Save item"],
+            hasWindowChange: false
+        )
+        let decodedWith = try JSONDecoder().decode(AgentProposal.self, from: JSONEncoder().encode(withChange))
+        let decodedWithout = try JSONDecoder().decode(AgentProposal.self, from: JSONEncoder().encode(withoutChange))
+        #expect(decodedWith.hasWindowChange == true)
+        #expect(decodedWithout.hasWindowChange == false)
+    }
+
+    @MainActor @Test func switchingChatMidStreamPreventsStaleChunksAndTrailingReadFromOverwritingNewChat() async throws {
+        actor StreamSwitchHTTP: HTTPClient {
+            private var streamContinuation: CheckedContinuation<Void, Never>?
+            private var streamReleased = false
+            private var chunkSent = false
+            var firstChunkDelivered: Bool { chunkSent }
+
+            func releaseStream() {
+                streamReleased = true
+                streamContinuation?.resume()
+                streamContinuation = nil
+            }
+
+            func send(_ request: URLRequest, limit: Int) async throws -> HTTPReply {
+                switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
+                case ("GET", "/api/v1/edition"):
+                    return response(200, #"{"items":[]}"#)
+                case ("POST", "/api/v1/agent/chats"):
+                    return response(201, #"{"id":"chat-1","title":"Chat One","named":false,"runtime":"claude","model":null,"archived":false,"messageCount":0,"createdAt":"2026-12-07T00:00:00Z","updatedAt":"2026-12-07T00:00:00Z"}"#)
+                case ("GET", "/api/v1/agent/chats/chat-1"):
+                    return response(200, """
+                    {"chat":{"id":"chat-1","title":"Chat One Settled","named":false,"runtime":"claude","model":null,"archived":false,"messageCount":2,"createdAt":"2026-12-07T00:00:00Z","updatedAt":"2026-12-07T00:01:00Z"},"messages":{"items":[{"id":"m1","chatId":"chat-1","seq":1,"role":"assistant","text":"Stale chat 1","citations":[],"tools":[],"complete":true,"readUntrusted":false,"createdAt":"2026-12-07T00:00:00Z","proposals":[]}]}}
+                    """)
+                case ("GET", "/api/v1/agent/chats/chat-2"):
+                    return response(200, """
+                    {"chat":{"id":"chat-2","title":"Chat Two","named":true,"runtime":"claude","model":null,"archived":false,"messageCount":1,"createdAt":"2026-12-07T00:00:00Z","updatedAt":"2026-12-07T00:02:00Z"},"messages":{"items":[{"id":"m2","chatId":"chat-2","seq":1,"role":"assistant","text":"Fresh chat 2","citations":[],"tools":[],"complete":true,"readUntrusted":false,"createdAt":"2026-12-07T00:02:00Z","proposals":[]}]}}
+                    """)
+                default:
+                    return response(200, "{}")
+                }
+            }
+
+            func streamLines(_ request: URLRequest, onLine: @Sendable (String) async -> Void) async throws -> HTTPReply {
+                await onLine(#"{"type":"text","text":"First chunk"}"#)
+                chunkSent = true
+                if !streamReleased {
+                    await withCheckedContinuation { streamContinuation = $0 }
+                }
+                await onLine(#"{"type":"text","text":" stale late chunk"}"#)
+                await onLine(#"{"type":"done"}"#)
+                return HTTPReply(status: 200, body: Data())
+            }
+        }
+
+        let store = MemoryStore()
+        store.stored = try grant("agent-access", "agent-refresh", scope: "library.read library.write agent agent.approve")
+        let http = StreamSwitchHTTP()
+        let library = LibraryModel(api: .init(http: http), store: store)
+        await library.restore()
+
+        let chatModel = AgentChatModel()
+        chatModel.attach(library: library)
+
+        let sendTask = Task { await chatModel.send(question: "Question for chat 1") }
+        #expect(await eventually { await http.firstChunkDelivered && chatModel.messages.last?.text == "First chunk" })
+
+        let chat2 = AgentChat(id: "chat-2", title: "Chat Two", named: true, runtime: "claude", model: nil, archived: false, messageCount: 1, createdAt: "", updatedAt: "")
+        await chatModel.openChat(chat2)
+        #expect(chatModel.activeChat?.id == "chat-2")
+        #expect(chatModel.messages.map(\.text) == ["Fresh chat 2"])
+
+        await http.releaseStream()
+        await sendTask.value
+
+        #expect(chatModel.activeChat?.id == "chat-2")
+        #expect(chatModel.messages.map(\.text) == ["Fresh chat 2"])
+        #expect(!chatModel.isStreaming)
+        #expect(chatModel.errorMessage == nil)
+    }
+
+    @MainActor @Test func openChatIgnoresStaleResponseAndResetClearsInFlightFlags() async throws {
+        let store = MemoryStore()
+        store.stored = try grant("agent-access", "agent-refresh", scope: "library.read library.write agent agent.approve")
+
+        let http = HeldHTTP(holding: { req in
+            req.url?.path == "/api/v1/agent/chats/chat-a" || req.url?.path == "/api/v1/agent/chats" || req.url?.path == "/api/v1/agent/undo/undo-1"
+        }, answer: { req, _ in
+            switch req.url?.path {
+            case "/api/v1/edition":
+                return response(200, #"{"items":[]}"#)
+            case "/api/v1/agent/chats/chat-a":
+                return response(200, """
+                {"chat":{"id":"chat-a","title":"Chat A","named":true,"runtime":"claude","model":null,"archived":false,"messageCount":1,"createdAt":"","updatedAt":""},"messages":{"items":[{"id":"msg-a","chatId":"chat-a","seq":1,"role":"assistant","text":"From A","citations":[],"tools":[],"complete":true,"readUntrusted":false,"createdAt":"","proposals":[]}]}}
+                """)
+            case "/api/v1/agent/chats/chat-b":
+                return response(200, """
+                {"chat":{"id":"chat-b","title":"Chat B","named":true,"runtime":"claude","model":null,"archived":false,"messageCount":1,"createdAt":"","updatedAt":""},"messages":{"items":[{"id":"msg-b","chatId":"chat-b","seq":1,"role":"assistant","text":"From B","citations":[],"tools":[],"complete":true,"readUntrusted":false,"createdAt":"","proposals":[]}]}}
+                """)
+            case "/api/v1/agent/chats":
+                return response(200, #"{"items":[{"id":"chat-a","title":"Chat A","named":true,"runtime":"claude","model":null,"archived":false,"messageCount":1,"createdAt":"","updatedAt":""}],"nextAfter":null}"#)
+            case "/api/v1/agent/undo/undo-1":
+                return response(200, #"{"undone":true}"#)
+            default:
+                return response(200, #"{"items":[]}"#)
+            }
+        })
+
+        let library = LibraryModel(api: .init(http: http), store: store)
+        await library.restore()
+
+        let chatModel = AgentChatModel()
+        chatModel.attach(library: library)
+
+        let chatA = AgentChat(id: "chat-a", title: "Chat A", named: true, runtime: "claude", model: nil, archived: false, messageCount: 1, createdAt: "", updatedAt: "")
+        let chatB = AgentChat(id: "chat-b", title: "Chat B", named: true, runtime: "claude", model: nil, archived: false, messageCount: 1, createdAt: "", updatedAt: "")
+
+        let openATask = Task { await chatModel.openChat(chatA) }
+        #expect(await eventually { await http.waiting == 1 })
+
+        await chatModel.openChat(chatB)
+        #expect(chatModel.activeChat?.id == "chat-b")
+        #expect(chatModel.messages.map(\.id) == ["msg-b"])
+
+        // Start loadChats and undo, then call reset() while both are in flight.
+        let loadChatsTask = Task { await chatModel.loadChats() }
+        let undoTask = Task { await chatModel.undo(AgentUndoAction(id: "undo-1", text: "Added feed")) }
+        #expect(await eventually { chatModel.isLoadingChats && chatModel.undoingIDs.contains("undo-1") })
+
+        chatModel.reset()
+        #expect(!chatModel.isLoadingChats)
+        #expect(!chatModel.isLoadingMessages)
+        #expect(chatModel.undoingIDs.isEmpty)
+        #expect(chatModel.activeChat == nil)
+        #expect(chatModel.messages.isEmpty)
+
+        await http.release()
+        await openATask.value
+        await loadChatsTask.value
+        await undoTask.value
+
+        #expect(chatModel.activeChat == nil)
+        #expect(chatModel.chats.isEmpty)
+        #expect(!chatModel.isLoadingChats)
+        #expect(!chatModel.isLoadingMessages)
+    }
 }

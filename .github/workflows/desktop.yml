@@ -25,7 +25,7 @@ permissions:
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   NODE_VERSION: 26
@@ -133,8 +133,11 @@ jobs:
       - name: Use Secret Service
         if: runner.os == 'Linux'
         run: dbus-run-session -- bash -c 'printf "synthetic-ci-unlock\n" | gnome-keyring-daemon --unlock --components=secrets > /dev/null && node scripts/check-keystore.mjs'
-      - name: Use the system store
-        if: runner.os != 'Linux'
+      - name: Use the system store (macOS)
+        if: runner.os == 'macOS'
+        run: python3 scripts/with-test-keychain.py node scripts/check-keystore.mjs
+      - name: Use the system store (Windows)
+        if: runner.os == 'Windows'
         run: node scripts/check-keystore.mjs
 
   bundle:
@@ -173,9 +176,21 @@ jobs:
           APPLE_API_KEY_B64: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
           set -euo pipefail
-          if [ -z "${APPLE_CERTIFICATE}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD}" ]; then
+          if [ "${IS_RELEASE_TAG}" = "true" ]; then
+            missing=()
+            if [ -z "${APPLE_CERTIFICATE}" ]; then missing+=(APPLE_CERTIFICATE); fi
+            if [ -z "${APPLE_CERTIFICATE_PASSWORD}" ]; then missing+=(APPLE_CERTIFICATE_PASSWORD); fi
+            if [ -z "${APPLE_API_KEY_B64}" ]; then missing+=(APPLE_API_KEY); fi
+            if [ -z "${APPLE_API_KEY_ID}" ]; then missing+=(APPLE_API_KEY_ID); fi
+            if [ -z "${APPLE_API_ISSUER}" ]; then missing+=(APPLE_API_ISSUER); fi
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo "Tagged release requires macOS signing and notarization secrets: ${missing[*]}" >&2
+              exit 1
+            fi
+          elif [ -z "${APPLE_CERTIFICATE}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD}" ]; then
             echo "No macOS signing certificate configured; building ad-hoc unsigned installer."
             exit 0
           fi
@@ -247,8 +262,9 @@ jobs:
                 --wait
               xcrun stapler staple "${dmg}"
               xcrun stapler validate "${dmg}"
-              spctl -a -vvv -t open --context context:primary-stamp "${dmg}"
+              spctl -a -vvv -t exec "${APP}"
             fi
+            codesign --verify --verbose=2 "${dmg}"
           done
       - name: Clean up temporary macOS signing files
         if: always() && runner.os == 'macOS'

@@ -33,5 +33,9 @@ export class VoiceBoost {
     ++this.revision;
     this.source?.disconnect();
     if (this.context) void this.context.close().catch(() => {});
+    this.context = null;
+    this.source = null;
+    this.gain = null;
+    this.enabled = false;
   }
 }

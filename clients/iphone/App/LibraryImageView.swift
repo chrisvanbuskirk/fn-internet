@@ -23,8 +23,11 @@ struct LibraryImageView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: path) {
+            image = nil
             failed = false
-            if let data = await library.imageData(for: path), let decoded = UIImage(data: data) {
+            let data = await library.imageData(for: path)
+            guard !Task.isCancelled else { return }
+            if let data, let decoded = UIImage(data: data) {
                 image = decoded
             } else {
                 failed = true
@@ -58,8 +61,11 @@ struct AvatarImageView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .task(id: path) {
+            image = nil
             guard let path else { return }
-            if let data = await library.imageData(for: path), let decoded = UIImage(data: data) {
+            let data = await library.imageData(for: path)
+            guard !Task.isCancelled else { return }
+            if let data, let decoded = UIImage(data: data) {
                 image = decoded
             }
         }

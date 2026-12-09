@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MediaPlayer
 import Testing
@@ -159,5 +160,134 @@ struct PodcastPlayerTests {
         #expect(patch.value(forHTTPHeaderField: "Idempotency-Key")?.isEmpty == false)
         #expect(sent(patch).contains(#""position":420"#))
         #expect(sent(patch).contains(#""at":"\#(ISO8601DateFormatter().string(from: t2))""#))
+    }
+
+    private static func writeTempAudio(directory: URL, itemId: String) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let digest = SHA256.hash(data: Data(itemId.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = directory.appending(path: "\(digest).wav")
+        try SkipBumper.buildChimeWAV().write(to: file)
+    }
+
+    @MainActor @Test func stopPersistsPositionAndOutroTrimFinishesOnce() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "fn-pod-player-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Self.writeTempAudio(directory: dir, itemId: "ep-stop")
+        try Self.writeTempAudio(directory: dir, itemId: "ep-outro")
+
+        let store = MemoryStore()
+        store.stored = try grant("pod-access", "pod-refresh", scope: "library.read library.write")
+
+        let http = HeldHTTP(holding: { req in
+            req.httpMethod == "PATCH" && req.url?.path == "/api/v1/podcasts/episodes/ep-outro/progress"
+        }, answer: { req, _ in
+            switch (req.httpMethod ?? "GET", req.url?.path ?? "") {
+            case ("GET", "/api/v1/edition"):
+                return response(200, #"{"items":[]}"#)
+            case ("GET", "/api/v1/podcasts/episodes/ep-stop"):
+                return response(200, #"{"itemId":"ep-stop","position":0,"duration":600,"completed":false,"downloaded":true,"available":true,"chapters":[],"adBreaks":[]}"#)
+            case ("GET", "/api/v1/podcasts/episodes/ep-outro"):
+                return response(200, #"{"itemId":"ep-outro","position":0,"duration":600,"completed":false,"downloaded":true,"available":true,"chapters":[],"adBreaks":[],"playback":{"sourceId":"show-1","settings":{"speed":1.0,"introSeconds":0,"outroSeconds":30,"shortenSilences":false,"voiceBoost":false,"skipSponsors":false}}}"#)
+            case ("GET", "/api/v1/podcasts/queue"):
+                return response(200, #"{"items":[],"revision":"r1"}"#)
+            case ("PATCH", "/api/v1/podcasts/episodes/ep-stop/progress"), ("PATCH", "/api/v1/podcasts/episodes/ep-outro/progress"):
+                return response(200, #"{"position":245,"duration":600,"completed":false}"#)
+            default:
+                return response(404, "{}")
+            }
+        })
+
+        let library = LibraryModel(api: .init(http: http), store: store)
+        await library.restore()
+
+        let player = PodcastPlayer(audioStore: PodcastAudioStore(directory: dir))
+        player.attach(library: library)
+
+        // 1. stop() captures item & currentTime before clearing so progress is saved.
+        let stopItem = LibraryItem(id: "ep-stop", title: "Stop Ep", sourceName: "Show", summary: nil, author: nil, publishedAt: nil, url: nil, connectorId: "podcast")
+        await player.play(item: stopItem)
+        player.handleTick(seconds: 245)
+        player.stop()
+        #expect(player.currentItem == nil && player.currentTime == 0)
+        #expect(await eventually {
+            let reqs = await http.requests
+            return reqs.contains { $0.httpMethod == "PATCH" && $0.url?.path == "/api/v1/podcasts/episodes/ep-stop/progress" && sent($0).contains(#""position":245"#) }
+        })
+
+        // 2. Outro trim pauses playback and triggers completion save only once across rapid ticks.
+        let outroItem = LibraryItem(id: "ep-outro", title: "Outro Ep", sourceName: "Show", summary: nil, author: nil, publishedAt: nil, url: nil, connectorId: "podcast")
+        await player.play(item: outroItem)
+        player.handleTick(seconds: 575)
+        #expect(!player.isPlaying)
+        player.handleTick(seconds: 576)
+        player.handleTick(seconds: 577)
+
+        #expect(await eventually { await http.waiting == 1 })
+        await http.release()
+        // Allow any stray tasks a chance to run if the guard were missing.
+        try? await Task.sleep(for: .milliseconds(50))
+
+        let outroPatches = await http.requests.filter {
+            $0.httpMethod == "PATCH" && $0.url?.path == "/api/v1/podcasts/episodes/ep-outro/progress" && sent($0).contains(#""completed":true"#)
+        }
+        #expect(outroPatches.count == 1)
+    }
+
+    @MainActor @Test func playFastSeeksLoadedEpisodeAndSupersedesStaleEpisodeLoad() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "fn-pod-switch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Self.writeTempAudio(directory: dir, itemId: "ep-slow")
+        try Self.writeTempAudio(directory: dir, itemId: "ep-fast")
+
+        let store = MemoryStore()
+        store.stored = try grant("pod-access", "pod-refresh", scope: "library.read library.write")
+
+        let http = HeldHTTP(holding: { req in
+            req.url?.path == "/api/v1/podcasts/episodes/ep-slow"
+        }, answer: { req, _ in
+            switch (req.httpMethod ?? "GET", req.url?.path ?? "") {
+            case ("GET", "/api/v1/edition"):
+                return response(200, #"{"items":[]}"#)
+            case ("GET", "/api/v1/podcasts/episodes/ep-slow"):
+                return response(200, #"{"itemId":"ep-slow","position":0,"duration":600,"completed":false,"downloaded":true,"available":true,"chapters":[],"adBreaks":[]}"#)
+            case ("GET", "/api/v1/podcasts/episodes/ep-fast"):
+                return response(200, #"{"itemId":"ep-fast","position":0,"duration":600,"completed":false,"downloaded":true,"available":true,"chapters":[],"adBreaks":[]}"#)
+            case ("GET", "/api/v1/podcasts/queue"):
+                return response(200, #"{"items":[],"revision":"r1"}"#)
+            case ("PATCH", _):
+                return response(200, #"{"position":120,"duration":600,"completed":false}"#)
+            default:
+                return response(404, "{}")
+            }
+        })
+
+        let library = LibraryModel(api: .init(http: http), store: store)
+        await library.restore()
+
+        let player = PodcastPlayer(audioStore: PodcastAudioStore(directory: dir))
+        player.attach(library: library)
+
+        let slowItem = LibraryItem(id: "ep-slow", title: "Slow Ep", sourceName: "Show", summary: nil, author: nil, publishedAt: nil, url: nil, connectorId: "podcast")
+        let fastItem = LibraryItem(id: "ep-fast", title: "Fast Ep", sourceName: "Show", summary: nil, author: nil, publishedAt: nil, url: nil, connectorId: "podcast")
+
+        // 1. Start loading ep-slow, switch to ep-fast before ep-slow returns -> ep-fast wins.
+        let slowTask = Task { await player.play(item: slowItem) }
+        #expect(await eventually { await http.waiting == 1 })
+
+        await player.play(item: fastItem)
+        #expect(player.currentItem?.id == "ep-fast")
+
+        await http.release()
+        await slowTask.value
+        #expect(player.currentItem?.id == "ep-fast")
+
+        // 2. Fast seek within already-loaded ep-fast does not re-fetch episode metadata.
+        let episodeFetchesBefore = await http.requests.filter { $0.url?.path == "/api/v1/podcasts/episodes/ep-fast" }.count
+        await player.play(item: fastItem, startAt: 120)
+        let episodeFetchesAfter = await http.requests.filter { $0.url?.path == "/api/v1/podcasts/episodes/ep-fast" }.count
+        #expect(episodeFetchesAfter == episodeFetchesBefore)
+        #expect(player.currentTime == 120)
+        #expect(player.isPlaying)
+        player.stop()
     }
 }
