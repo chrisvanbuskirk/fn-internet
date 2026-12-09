@@ -1,5 +1,7 @@
 import Foundation
+#if !targetEnvironment(macCatalyst)
 import MarketplaceKit
+#endif
 import Testing
 @testable import FnInternet
 
@@ -13,6 +15,7 @@ struct AppBuildInfoTests {
         #expect(info.bundleID == Bundle.main.bundleIdentifier)
     }
 
+    #if !targetEnvironment(macCatalyst)
     @Test func installSourceUsesTheDistributorReportedByIOS() {
         #expect(AppBuildInfo.sourceName(for: .testFlight) == "TestFlight")
         #expect(AppBuildInfo.sourceName(for: .appStore) == "App Store")
@@ -21,4 +24,5 @@ struct AppBuildInfoTests {
         #expect(AppBuildInfo.sourceName(for: .other) == "Other")
         #expect(AppBuildInfo.sourceName(for: nil) == "Unavailable")
     }
+    #endif
 }

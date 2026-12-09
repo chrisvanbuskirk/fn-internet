@@ -49,23 +49,6 @@ actor PodcastAudioStore {
         }
     }
 
-    func totalBytes() -> Int64 {
-        guard let entries = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]) else {
-            return 0
-        }
-        var sum: Int64 = 0
-        for url in entries {
-            if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
-                sum += Int64(size)
-            }
-        }
-        return sum
-    }
-
-    func clearAll() {
-        try? FileManager.default.removeItem(at: directory)
-    }
-
     private static func fileExtension(mime: String?, url: URL) -> String {
         switch mime?.lowercased() {
         case "audio/mp4", "audio/x-m4a", "audio/m4a": return "m4a"
@@ -85,16 +68,18 @@ actor PodcastAudioStore {
 final class PodcastPlayer {
     static let speedOptions: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
-    private let audioStore = PodcastAudioStore()
+    private let audioStore: PodcastAudioStore
     private let bumper = SkipBumper()
     private var player: AVPlayer?
     private var timeObserver: Any?
-    private var endObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var endObserver: NSObjectProtocol?
     private weak var library: LibraryModel?
     private var lastSavedAt: Date = .distantPast
     private var lastSkippedBreakEnd: Double = -1
     private var nowPlayingArtwork: MPMediaItemArtwork?
     private var remoteCommandsConfigured = false
+    private var playRequestID = UUID()
+    private var finishingEpisode = false
 
     private(set) var currentItem: LibraryItem?
     private(set) var episode: PodcastEpisode?
@@ -119,7 +104,15 @@ final class PodcastPlayer {
         return min(1, max(0, currentTime / duration))
     }
 
-    init() {}
+    init(audioStore: PodcastAudioStore = PodcastAudioStore()) {
+        self.audioStore = audioStore
+    }
+
+    deinit {
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+    }
 
     func attach(library: LibraryModel) {
         self.library = library
@@ -128,12 +121,31 @@ final class PodcastPlayer {
 
     func play(item: LibraryItem, startAt overrideSeconds: Double? = nil) async {
         guard let library else { return }
-        if currentItem?.id == item.id, let player, overrideSeconds == nil {
-            togglePlayPause()
+        if currentItem?.id == item.id, player != nil {
+            if let overrideSeconds {
+                await seek(to: overrideSeconds)
+                if !isPlaying { resume() }
+            } else {
+                togglePlayPause()
+            }
             return
         }
-        // Save progress of any previous episode before switching.
-        await persistProgress(completed: false, force: true)
+
+        let requestID = UUID()
+        playRequestID = requestID
+        finishingEpisode = false
+
+        // Save progress of any previous loaded episode before switching.
+        if let previousItemId = currentItem?.id, previousItemId != item.id, player != nil {
+            await persistProgress(
+                itemId: previousItemId,
+                position: currentTime,
+                duration: duration,
+                completed: false,
+                force: true
+            )
+            guard playRequestID == requestID else { return }
+        }
 
         isLoading = true
         errorMessage = nil
@@ -145,6 +157,7 @@ final class PodcastPlayer {
 
         do {
             let localFile = await audioStore.existingFile(for: item.id)
+            guard playRequestID == requestID else { return }
             let detail: PodcastEpisode?
             if localFile != nil {
                 localDownloadedIDs.insert(item.id)
@@ -153,6 +166,7 @@ final class PodcastPlayer {
             } else {
                 detail = try await library.podcastEpisode(id: item.id)
             }
+            guard playRequestID == requestID else { return }
 
             episode = detail
             duration = max(detail?.duration ?? 0, detail?.details?.durationSeconds ?? 0)
@@ -164,6 +178,7 @@ final class PodcastPlayer {
                 mediaURL = localFile
             } else {
                 let link = try await library.podcastPlayLink(id: item.id)
+                guard playRequestID == requestID else { return }
                 guard let url = link.resolvedURL else { throw ReaderError.unavailable }
                 mediaURL = url
             }
@@ -184,6 +199,7 @@ final class PodcastPlayer {
 
             if startPosition > 0 {
                 await seek(to: startPosition)
+                guard playRequestID == requestID else { return }
             }
             resume()
             isLoading = false
@@ -192,6 +208,7 @@ final class PodcastPlayer {
             Task { await loadArtwork(for: item) }
             Task { await refreshQueue() }
         } catch {
+            guard playRequestID == requestID else { return }
             isLoading = false
             errorMessage = (error as? ReaderError)?.errorDescription ?? "Could not start playback for this episode."
         }
@@ -232,7 +249,12 @@ final class PodcastPlayer {
     }
 
     func stop() {
-        Task { await persistProgress(completed: false, force: true) }
+        let savedItemId = currentItem?.id
+        let savedPosition = currentTime
+        let savedDuration = duration
+        playRequestID = UUID()
+        finishingEpisode = false
+        isLoading = false
         tearDownPlayer()
         currentItem = nil
         episode = nil
@@ -243,6 +265,17 @@ final class PodcastPlayer {
         skipNotice = nil
         nowPlayingArtwork = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if let savedItemId {
+            Task {
+                await persistProgress(
+                    itemId: savedItemId,
+                    position: savedPosition,
+                    duration: savedDuration,
+                    completed: false,
+                    force: true
+                )
+            }
+        }
     }
 
     func seek(to seconds: Double) async {
@@ -352,7 +385,7 @@ final class PodcastPlayer {
         player = nil
     }
 
-    private func handleTick(seconds: Double) {
+    func handleTick(seconds: Double) {
         currentTime = seconds
         if let itemDuration = player?.currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
             let changed = abs(itemDuration - duration) > 1.0
@@ -361,9 +394,14 @@ final class PodcastPlayer {
         }
 
         // Check outro trim.
-        if let outro = episode?.playback?.settings.outroSeconds, outro > 0, duration > Double(outro) + 10,
+        if !finishingEpisode,
+           let outro = episode?.playback?.settings.outroSeconds, outro > 0, duration > Double(outro) + 10,
            seconds >= duration - Double(outro) {
-            Task { await handleEpisodeFinished() }
+            finishingEpisode = true
+            player?.pause()
+            isPlaying = false
+            let finishedItemId = currentItem?.id
+            Task { await completeFinishedEpisode(expectedItemId: finishedItemId) }
             return
         }
 
@@ -392,11 +430,25 @@ final class PodcastPlayer {
     }
 
     private func handleEpisodeFinished() async {
+        guard !finishingEpisode else { return }
+        finishingEpisode = true
+        player?.pause()
         isPlaying = false
+        await completeFinishedEpisode(expectedItemId: currentItem?.id)
+    }
+
+    private func completeFinishedEpisode(expectedItemId: String?) async {
+        defer {
+            if currentItem?.id == expectedItemId {
+                finishingEpisode = false
+            }
+        }
+        guard let currentId = expectedItemId, currentItem?.id == currentId else { return }
         await persistProgress(completed: true, force: true)
-        if let currentId = currentItem?.id,
-           let idx = queue.firstIndex(where: { $0.id == currentId }),
+        guard currentItem?.id == currentId else { return }
+        if let idx = queue.firstIndex(where: { $0.id == currentId }),
            idx + 1 < queue.count {
+            finishingEpisode = false
             await playQueueEntry(queue[idx + 1])
         } else {
             updateNowPlayingInfo()
@@ -404,12 +456,23 @@ final class PodcastPlayer {
     }
 
     private func persistProgress(completed: Bool, force: Bool) async {
-        guard let library, let item = currentItem else { return }
+        guard let item = currentItem else { return }
+        await persistProgress(
+            itemId: item.id,
+            position: completed ? duration : currentTime,
+            duration: duration,
+            completed: completed,
+            force: force
+        )
+    }
+
+    private func persistProgress(itemId: String, position: Double, duration: Double, completed: Bool, force: Bool) async {
+        guard let library else { return }
         if !force && Date().timeIntervalSince(lastSavedAt) < 12 { return }
         lastSavedAt = Date()
         await library.savePodcastProgress(
-            id: item.id,
-            position: completed ? duration : currentTime,
+            id: itemId,
+            position: position,
             duration: duration,
             completed: completed
         )
