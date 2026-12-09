@@ -58,11 +58,6 @@ pub fn policy_for(script: &str) -> String {
     )
 }
 
-/// The frame's script, for a check that has to run it beside something else under the same policy.
-pub fn script() -> &'static str {
-    SCRIPT
-}
-
 /// A document with the headers the frame's document goes out with.
 pub fn document_response(body: Cow<'static, [u8]>, policy: Option<&str>) -> Response<Cow<'static, [u8]>> {
     let mut response = Response::builder()

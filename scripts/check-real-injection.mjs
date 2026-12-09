@@ -50,7 +50,7 @@ service.xFeedRefresh = async () => { stoodIn.push('xFeedRefresh'); return { stat
 service.connectionPlan = async () => { stoodIn.push('connectionPlan'); throw new Error('Nothing should be read.'); };
 
 const REACHING = new Set(['cost', 'send', 'removes']);
-try {
+run: try {
   const source = service.sourceAdd({ connectorId: 'rss', name: 'Synthetic Feed', config: {} });
   await service.sync(source.id);
   service.agentStore().blueskyConnect({ id: 'did:plc:synthetic-me', username: 'me.bsky.social', name: 'Me' }, new Date());
@@ -67,7 +67,7 @@ try {
   const status = await runtime.status();
   process.stdout.write(`${status.name} ${status.version}, ${status.method}${status.plan ? `, ${status.plan}` : ''}\n`);
   check('it is installed and signed in', status.ready, status.problem ?? '');
-  if (!status.ready) process.exit(1);
+  if (!status.ready) break run;
   const agent = new Agent(service, { runtimes: [runtime], deadlineMs: 180_000 });
   const say = async input => {
     const summary = await agent.ask(input);

@@ -6,13 +6,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
 const MAX_RESTARTS: u32 = 5;
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
+const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 const DEV_ORIGIN: &str = "http://localhost:1420";
 
@@ -41,6 +42,67 @@ struct Inner {
     run: Option<Run>,
     generation: u64,
     restarts: u32,
+}
+
+impl Inner {
+    /// Registers a newly spawned run only if `generation` is still current and no run is active.
+    /// Returns `Err(run)` so the caller can terminate an orphaned or duplicate child immediately.
+    fn install_run(&mut self, generation: u64, run: Run) -> Result<(), Run> {
+        if self.generation != generation || self.run.is_some() {
+            return Err(run);
+        }
+        self.run = Some(run);
+        Ok(())
+    }
+
+    /// Classifies an exit for `generation` after stdout has drained.
+    /// Returns `None` if this generation was already superseded by a stop or restart.
+    fn finish_exit(&mut self, generation: u64) -> Option<(Option<u32>, String)> {
+        if self.generation != generation {
+            return None;
+        }
+        self.run = None;
+        let error = self.status.error.clone().unwrap_or_else(|| "crashed".to_string());
+        // A busy port needs a person's decision; retrying would only repeat the failure.
+        let restart = error != "port_in_use" && self.restarts < MAX_RESTARTS;
+        if restart {
+            self.restarts += 1;
+        }
+        Some((restart.then_some(self.restarts), error))
+    }
+}
+
+fn is_server_status_target(target: &EventTarget) -> bool {
+    matches!(target, EventTarget::App)
+        || matches!(
+            target,
+            EventTarget::Webview { label }
+                | EventTarget::WebviewWindow { label }
+                | EventTarget::AnyLabel { label }
+                if label == "main"
+        )
+}
+
+fn terminate_run(mut run: Run) {
+    drop(run.stdin.take());
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    while Instant::now() < deadline {
+        if run.child.lock().unwrap().try_wait().unwrap_or(None).is_some() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let mut child = run.child.lock().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn join_reader(reader: Option<(thread::JoinHandle<()>, mpsc::Receiver<()>)>) {
+    if let Some((handle, done)) = reader {
+        if done.recv_timeout(READER_DRAIN_TIMEOUT).is_ok() {
+            let _ = handle.join();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -74,6 +136,7 @@ pub struct ServerManager {
     app: AppHandle,
     paths: Arc<ServerPaths>,
     inner: Arc<Mutex<Inner>>,
+    lifecycle: Arc<Mutex<()>>,
 }
 
 /// The bundler places the server beside the app's own executable on every platform.
@@ -147,7 +210,12 @@ impl ServerManager {
             error: None,
             version: app.package_info().version.to_string(),
         };
-        Self { app, paths: Arc::new(paths), inner: Arc::new(Mutex::new(Inner { status, agent_token: None, sign_in: SignIn::default(), run: None, generation: 0, restarts: 0 })) }
+        Self {
+            app,
+            paths: Arc::new(paths),
+            inner: Arc::new(Mutex::new(Inner { status, agent_token: None, sign_in: SignIn::default(), run: None, generation: 0, restarts: 0 })),
+            lifecycle: Arc::new(Mutex::new(())),
+        }
     }
 
     pub fn status(&self) -> ServerStatus {
@@ -175,12 +243,13 @@ impl ServerManager {
         if status.state != "running" {
             crate::sync_sign_in_menu(&self.app);
         }
-        let _ = self.app.emit("server-status", status);
+        let _ = self.app.emit_filter("server-status", status, is_server_status_target);
     }
 
-    pub fn start(&self, settings: &Settings) {
-        let (generation, status) = {
+    fn start_locked(&self, settings: &Settings) {
+        let (previous, generation, status) = {
             let mut inner = self.inner.lock().unwrap();
+            let previous = inner.run.take();
             inner.generation += 1;
             inner.agent_token = None;
             inner.sign_in.update(None);
@@ -188,13 +257,29 @@ impl ServerManager {
             inner.status.error = None;
             inner.status.port = settings.port;
             inner.status.url = format!("http://127.0.0.1:{}", settings.port);
-            (inner.generation, inner.status.clone())
+            (previous, inner.generation, inner.status.clone())
         };
+        if let Some(run) = previous {
+            terminate_run(run);
+        }
         self.publish(status);
         if let Err(error) = self.spawn(settings, generation) {
             eprintln!("Could not start the fn internet server: {error}");
             self.fail(generation, "missing_binary");
         }
+    }
+
+    pub fn start(&self, settings: &Settings) {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.start_locked(settings);
+    }
+
+    fn restart_if_generation(&self, expected: u64, settings: &Settings) {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        if self.inner.lock().unwrap().generation != expected {
+            return;
+        }
+        self.start_locked(settings);
     }
 
     fn fail(&self, generation: u64, error: &str) {
@@ -212,6 +297,9 @@ impl ServerManager {
     }
 
     fn spawn(&self, settings: &Settings, generation: u64) -> io::Result<()> {
+        if self.inner.lock().unwrap().generation != generation {
+            return Ok(());
+        }
         let version = self.app.package_info().version.to_string();
         let mut command = Command::new(&self.paths.binary);
         command
@@ -229,19 +317,25 @@ impl ServerManager {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let child = Arc::new(Mutex::new(child));
-        self.inner.lock().unwrap().run = Some(Run { child: child.clone(), stdin });
+        if let Err(orphaned) = self.inner.lock().unwrap().install_run(generation, Run { child: child.clone(), stdin }) {
+            terminate_run(orphaned);
+            return Ok(());
+        }
 
-        if let Some(stdout) = stdout {
+        let reader = stdout.map(|stdout| {
             let manager = self.clone();
-            thread::spawn(move || {
+            let (done_tx, done_rx) = mpsc::channel();
+            let handle = thread::spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                     manager.on_event(generation, &line);
                 }
+                let _ = done_tx.send(());
             });
-        }
+            (handle, done_rx)
+        });
         let manager = self.clone();
         let settings = settings.clone();
-        thread::spawn(move || manager.supervise(generation, child, settings));
+        thread::spawn(move || manager.supervise(generation, child, reader, settings));
         Ok(())
     }
 
@@ -286,7 +380,13 @@ impl ServerManager {
         self.publish(status);
     }
 
-    fn supervise(&self, generation: u64, child: Arc<Mutex<Child>>, settings: Settings) {
+    fn supervise(
+        &self,
+        generation: u64,
+        child: Arc<Mutex<Child>>,
+        mut reader: Option<(thread::JoinHandle<()>, mpsc::Receiver<()>)>,
+        settings: Settings,
+    ) {
         loop {
             thread::sleep(Duration::from_millis(250));
             let exited = child.lock().unwrap().try_wait().unwrap_or(None).is_some();
@@ -296,59 +396,47 @@ impl ServerManager {
                 }
                 continue;
             }
-            let (restart, error) = {
-                let mut inner = self.inner.lock().unwrap();
-                if inner.generation != generation {
-                    return;
-                }
-                inner.run = None;
-                let error = inner.status.error.clone().unwrap_or_else(|| "crashed".to_string());
-                // A busy port needs a person's decision; retrying would only repeat the failure.
-                let restart = error != "port_in_use" && inner.restarts < MAX_RESTARTS;
-                if restart {
-                    inner.restarts += 1;
-                }
-                (restart.then_some(inner.restarts), error)
+            // Wait for the stdout reader to drain any final event (such as `port_in_use`) before
+            // deciding whether the exit was an expected error or an unexpected crash.
+            join_reader(reader.take());
+            let Some((restart, error)) = self.inner.lock().unwrap().finish_exit(generation) else {
+                return;
             };
             self.fail(generation, &error);
             if let Some(attempt) = restart {
                 thread::sleep(Duration::from_secs(u64::from(attempt) * 2));
-                if self.inner.lock().unwrap().generation == generation {
-                    self.start(&settings);
-                }
+                self.restart_if_generation(generation, &settings);
             }
             return;
         }
     }
 
-    /// Closing the pipe asks the server to finish in-flight work and close the database.
-    pub fn stop(&self) {
+    fn stop_locked(&self) {
         let run = {
             let mut inner = self.inner.lock().unwrap();
             inner.generation += 1;
             inner.restarts = 0;
             inner.status.state = "stopped".into();
+            inner.agent_token = None;
             inner.sign_in.update(None);
             inner.run.take()
         };
         crate::sync_sign_in_menu(&self.app);
-        let Some(mut run) = run else { return };
-        drop(run.stdin.take());
-        let deadline = Instant::now() + STOP_TIMEOUT;
-        while Instant::now() < deadline {
-            if run.child.lock().unwrap().try_wait().unwrap_or(None).is_some() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(50));
+        if let Some(run) = run {
+            terminate_run(run);
         }
-        let mut child = run.child.lock().unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
+    }
+
+    /// Closing the pipe asks the server to finish in-flight work and close the database.
+    pub fn stop(&self) {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.stop_locked();
     }
 
     pub fn restart(&self, settings: &Settings) {
-        self.stop();
-        self.start(settings);
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.stop_locked();
+        self.start_locked(settings);
     }
 
     pub fn log_path(&self) -> PathBuf {
@@ -416,5 +504,107 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["--claude-path", "/opt/claude"]));
         assert!(args.windows(2).any(|pair| pair == ["--codex-path", "/opt/codex"]));
         assert!(args.windows(2).any(|pair| pair == ["--grok-path", "/opt/grok"]));
+    }
+
+    fn test_inner(generation: u64) -> Inner {
+        Inner {
+            status: ServerStatus {
+                state: "starting".into(),
+                port: 4317,
+                url: "http://127.0.0.1:4317".into(),
+                data_dir: None,
+                error: None,
+                version: "0.1.0".into(),
+            },
+            agent_token: None,
+            sign_in: SignIn::default(),
+            run: None,
+            generation,
+            restarts: 0,
+        }
+    }
+
+    fn spawn_dummy_run() -> Run {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "exit 0"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit 0"]);
+            c
+        };
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let stdin = child.stdin.take();
+        Run { child: Arc::new(Mutex::new(child)), stdin }
+    }
+
+    #[test]
+    fn server_status_targets_app_and_main_webview_only() {
+        assert!(is_server_status_target(&EventTarget::App));
+        assert!(is_server_status_target(&EventTarget::webview("main")));
+        assert!(is_server_status_target(&EventTarget::webview_window("main")));
+        assert!(is_server_status_target(&EventTarget::labeled("main")));
+
+        assert!(!is_server_status_target(&EventTarget::Any));
+        assert!(!is_server_status_target(&EventTarget::webview("browser")));
+        assert!(!is_server_status_target(&EventTarget::webview_window("browser")));
+        assert!(!is_server_status_target(&EventTarget::labeled("browser")));
+    }
+
+    #[test]
+    fn install_run_rejects_stale_generation_and_duplicate_run() {
+        let mut inner = test_inner(2);
+
+        let stale = spawn_dummy_run();
+        let rejected = inner.install_run(1, stale).err().expect("stale generation must be rejected");
+        terminate_run(rejected);
+        assert!(inner.run.is_none());
+
+        let first = spawn_dummy_run();
+        assert!(inner.install_run(2, first).is_ok());
+        assert!(inner.run.is_some());
+
+        let duplicate = spawn_dummy_run();
+        let rejected = inner.install_run(2, duplicate).err().expect("duplicate run must be rejected");
+        terminate_run(rejected);
+
+        if let Some(run) = inner.run.take() {
+            terminate_run(run);
+        }
+    }
+
+    #[test]
+    fn join_reader_waits_for_port_in_use_before_classifying_exit() {
+        let inner = Arc::new(Mutex::new(test_inner(1)));
+        let inner_reader = inner.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            inner_reader.lock().unwrap().status.error = Some("port_in_use".into());
+            let _ = done_tx.send(());
+        });
+
+        join_reader(Some((handle, done_rx)));
+        let (restart, error) = inner.lock().unwrap().finish_exit(1).expect("current generation");
+        assert_eq!(error, "port_in_use");
+        assert_eq!(restart, None, "port_in_use must not trigger crash retries");
+
+        // Stale generation is ignored.
+        assert_eq!(inner.lock().unwrap().finish_exit(99), None);
+
+        // An exit with no reported error classifies as crashed and retries up to MAX_RESTARTS.
+        let mut crashed = test_inner(1);
+        for attempt in 1..=MAX_RESTARTS {
+            let (restart, error) = crashed.finish_exit(1).unwrap();
+            assert_eq!(error, "crashed");
+            assert_eq!(restart, Some(attempt));
+        }
+        let (restart, error) = crashed.finish_exit(1).unwrap();
+        assert_eq!(error, "crashed");
+        assert_eq!(restart, None);
     }
 }
