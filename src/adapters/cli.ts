@@ -457,16 +457,16 @@ export async function runCli(args: string[]): Promise<unknown> {
       case 'credentials status': return service.credentialStatus();
       case 'credentials storage': {
         if (values['private-files'] !== true) return service.credentialStorage();
-        return service.credentialUsePrivateFiles();
+        return await service.credentialUsePrivateFiles();
       }
       case 'accounts status': return service.accountStatus();
       case 'bluesky status':return service.blueskyStatus();
-      case 'bluesky connect':return service.blueskyConnect(required(values.actor,'--actor'));
+      case 'bluesky connect':return await service.blueskyConnect(required(values.actor,'--actor'));
       case 'bluesky reconcile':{const result=await service.blueskyReconcile({force:values.force});return {ok:result.status!=='error',...result};}
-      case 'bluesky refresh':return service.blueskyRefresh('cli');
+      case 'bluesky refresh':return await service.blueskyRefresh('cli');
       case 'mastodon status':return service.mastodonStatus();
       case 'mastodon reconcile':{const result=await service.mastodonReconcile({force:values.force});return {ok:result.status!=='error',...result};}
-      case 'mastodon refresh':return service.mastodonRefresh('cli');
+      case 'mastodon refresh':return await service.mastodonRefresh('cli');
       case 'x status': return service.xFeed();
       case 'x configure': {
         const current = service.xFeed().settings;
@@ -515,12 +515,12 @@ export async function runCli(args: string[]): Promise<unknown> {
         const providers = service.providerStatus().items;
         const provider = providers.find(entry => entry.credentialId === id);
         if (!provider) throw new Error(`Only provider keys can be tested: ${providers.map(entry => entry.credentialId).join(', ')}.`);
-        return service.providerKeyTest(provider.id);
+        return await service.providerKeyTest(provider.id);
       }
       case 'connections plan': {
         const kind = values.kind;
         if (kind !== undefined && !['rss', 'podcast', 'youtube', 'x', 'bluesky'].includes(kind)) throw new Error('Kind must be rss, podcast, youtube, x, or bluesky.');
-        return service.connectionPlan({ input: required(values.input, '--input'), kind: kind as 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | undefined });
+        return await service.connectionPlan({ input: required(values.input, '--input'), kind: kind as 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | undefined });
       }
       case 'directory search': {
         if (values.online !== true) throw new Error('Add --online to send these words out. --kind podcast sends them to Apple.');

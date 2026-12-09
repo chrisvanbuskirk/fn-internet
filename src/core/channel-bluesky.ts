@@ -34,13 +34,18 @@ const LIST_NAME_CHARS = 64;
 // Enough to find one person on a very long list, and no more.
 const LIST_PAGES = 5;
 
+function decodeSegment(value: string): string | null {
+  try { return decodeURIComponent(value); } catch { return null; }
+}
+
 /** A list's at:// address, or its address on bsky.app. */
 export function blueskyListAddress(target: string): { actor: string; rkey: string } | null {
   const text = target.trim();
   const uri = /^at:\/\/([^/]+)\/app\.bsky\.graph\.list\/([A-Za-z0-9._:~-]+)$/.exec(text);
   const page = /^(?:https?:\/\/)?(?:www\.)?bsky\.app\/profile\/([^/?#]+)\/lists\/([A-Za-z0-9._:~-]+)(?:[?#].*)?$/i.exec(text);
   const [actor, rkey] = (uri ?? page)?.slice(1) ?? [];
-  return actor && rkey && blueskyActor.safeParse(decodeURIComponent(actor)).success ? { actor: decodeURIComponent(actor), rkey } : null;
+  const decoded = actor ? decodeSegment(actor) : null;
+  return decoded && rkey && blueskyActor.safeParse(decoded).success ? { actor: decoded, rkey } : null;
 }
 
 /** A post's at:// address, or its address on bsky.app. */
@@ -49,15 +54,16 @@ export function blueskyPostAddress(target: string): { actor: string; rkey: strin
   const uri = /^at:\/\/([^/]+)\/app\.bsky\.feed\.post\/([A-Za-z0-9._:~-]+)$/.exec(text);
   const page = /^(?:https?:\/\/)?(?:www\.)?bsky\.app\/profile\/([^/?#]+)\/post\/([A-Za-z0-9._:~-]+)(?:[?#].*)?$/i.exec(text);
   const [actor, rkey] = (uri ?? page)?.slice(1) ?? [];
-  return actor && rkey && blueskyActor.safeParse(decodeURIComponent(actor)).success ? { actor: decodeURIComponent(actor), rkey } : null;
+  const decoded = actor ? decodeSegment(actor) : null;
+  return decoded && rkey && blueskyActor.safeParse(decoded).success ? { actor: decoded, rkey } : null;
 }
 
 /** A handle, a DID, or the address of a profile. */
 export function blueskyPerson(target: string): string | null {
   const text = target.trim().replace(/^@/, '');
   const page = /^(?:https?:\/\/)?(?:www\.)?bsky\.app\/profile\/([^/?#]+)\/?$/i.exec(text)?.[1];
-  const actor = page ? decodeURIComponent(page) : text;
-  return blueskyActor.safeParse(actor).success ? actor : null;
+  const actor = page ? decodeSegment(page) : text;
+  return actor && blueskyActor.safeParse(actor).success ? actor : null;
 }
 
 export class BlueskyChannel implements Channel {
