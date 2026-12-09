@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarClock, RefreshCcw, Undo2, X } from 'lucide-react';
+import { RefreshCcw, SlidersHorizontal, Undo2, X } from 'lucide-react';
 import { FILL_MY_LIBRARY, refreshCited, setComposerDraft, useAgentStatus, useChosenRuntime, useThread } from '../lib/agent.ts';
 import { api, itemImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
@@ -12,7 +12,6 @@ import { native } from '../lib/native.ts';
 import { storedTheme } from '../lib/theme.ts';
 import type { HomeMore, HomeSchedule as Schedule, HomeVersion, HomeView, Item, ServerInfo } from '../lib/types.ts';
 import { Answers, AskField, Working } from '../components/Ask.tsx';
-import { HomeSchedule } from '../components/HomeSchedule.tsx';
 import { Detail } from '../components/ItemPane.tsx';
 import { Empty } from '../components/ui.tsx';
 
@@ -41,14 +40,13 @@ const effectiveTheme = (): 'light' | 'dark' => {
  * core returned, and takes only five messages back, for items on this page. See docs/desktop.html#homes-frame.
  */
 export function Home() {
-  const { epoch, fail, announce, homeFrame, loadStatus, navigate } = useApp();
+  const { epoch, fail, announce, homeFrame, loadStatus, navigate, openSettings } = useApp();
   const [view, setView] = useState<HomeView | null>(null);
   const [versions, setVersions] = useState<HomeVersion[]>([]);
   const [open, setOpen] = useState<Item | null>(null);
   // A count, because the frame comes and goes with a page that can't be shown, and each new one has to be drawn in.
   const [frameLoads, setFrameLoads] = useState(0);
   const [tryAgain, setTryAgain] = useState(false);
-  const [planning, setPlanning] = useState(false);
   const [busy, run] = useTask();
   const frame = useRef<HTMLIFrameElement>(null);
   const drawn = useRef('');
@@ -170,7 +168,7 @@ export function Home() {
   const onKey = useCallback((key: string, command: boolean) => {
     if (command) { window.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey: true })); return; }
     const item = openRef.current;
-    if (key === 'Escape') { setOpen(null); setPlanning(false); }
+    if (key === 'Escape') { setOpen(null); }
     else if (item && key === 'm') toggle(item, 'read');
     else if (item && key === 's') toggle(item, 'saved');
     else if (item && key === 'o') openWith(item, openPage);
@@ -290,7 +288,7 @@ export function Home() {
         )}
         <button type="button" className="icon-btn" disabled={busy} title="Pick today's items again, for Home and Today" aria-label="Refill" onClick={() => void change('/home/refill')}><RefreshCcw size={15} /></button>
         <button type="button" className="icon-btn" disabled={busy || !view.canUndo} title={view.designs.length > 1 ? `Undo the last change to ${view.design.name}` : 'Undo'} aria-label="Undo" onClick={() => void change('/home/undo')}><Undo2 size={15} /></button>
-        <button type="button" className="icon-btn" aria-pressed={planning} title="Designs and schedule" aria-label="Designs and schedule" onClick={() => { setOpen(null); setPlanning(was => !was); }}><CalendarClock size={15} /></button>
+        <button type="button" className="btn btn-small" title="Home themes and schedule" onClick={() => openSettings('home')}><SlidersHorizontal size={13} />Settings</button>
       </div>
       <div className="home-body">
         {asking && <Working tool={thread?.exchanges.at(-1)?.tool ?? null} className="home-working" size={40} />}
@@ -313,12 +311,6 @@ export function Home() {
           <Empty title="Nothing here yet" detail="Add websites, shows, channels, or people, and they'll appear on this page. Or tell the agent what you like, and it will find some for you."><div className="empty-actions"><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => navigate('connections')}>Add content</button></div></Empty>
         ) : (
           <iframe key={view.design.id} ref={frame} className={`home-frame${cardWaiting ? ' is-waiting' : ''}`} title="Home page" sandbox="allow-scripts" src={homeFrame.address} onLoad={() => { drawn.current = ''; setFrameLoads(count => count + 1); }} />
-        )}
-        {!open && planning && (
-          <section className="detail-pane home-pane" aria-label="Designs and schedule">
-            <div className="detail-bar"><strong>Designs and schedule</strong><span className="spacer" /><button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={() => setPlanning(false)}><X size={14} /></button></div>
-            <div className="detail-scroll home-plan"><div className="form-column"><HomeSchedule starters={view.starters} onChanged={reload} /></div></div>
-          </section>
         )}
         {open && (
           <section className="detail-pane home-pane" aria-label="Selected item">

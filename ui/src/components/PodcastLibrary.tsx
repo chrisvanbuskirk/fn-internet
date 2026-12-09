@@ -54,7 +54,7 @@ export function PodcastLibrarySettings() {
           <option value="local-only" disabled={!library.transcription.available}>Transcribe every download on this computer</option>
         </select>
       </Row>
-      {!library.transcription.available && <p className="hint">Transcribing here needs FFmpeg, whisper-cli, and a Whisper model, chosen in <a href="#settings">Settings</a>. Publisher transcripts work without them.</p>}
+      {!library.transcription.available && <p className="hint">Transcribing here needs FFmpeg, whisper-cli, and a Whisper model under <a href="#settings/podcasts" onClick={event => { event.preventDefault(); document.getElementById('settings-podcasts-tools')?.scrollIntoView({ behavior: 'smooth' }); }}>Local transcription &amp; audio tools below</a>. Publisher transcripts work without them.</p>}
       <Switch
         label="Create chapters with the agent after transcription"
         hint="Runs only when an episode has no publisher or embedded chapters. Off by default because it uses your agent model (~$0.01–$0.03 per episode on an API key)."

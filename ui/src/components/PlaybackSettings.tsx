@@ -13,7 +13,7 @@ const sponsorHint = 'Skip sponsor chapters from the downloaded file and ad break
 
 export function PlaybackSettings({ sourceId }: { sourceId?: string }) {
   const path = playbackPath(sourceId), id = useId();
-  const { fail, announce, epoch } = useApp();
+  const { fail, announce, epoch, openSettings } = useApp();
   const [state, setState] = useState<ShowPlayback | null>(null);
   const [draft, setDraft] = useState<Draft>({});
   const [busy, run] = useTask();
@@ -43,7 +43,7 @@ export function PlaybackSettings({ sourceId }: { sourceId?: string }) {
   const sponsorOverride = draft.skipSponsors === undefined ? state.overrides.skipSponsors : draft.skipSponsors;
   return <Section title={title} onSubmit={() => { if (changed && !busy) void save(patch); }} footer={<>
     <p>{sourceId ? 'This show inherits each playback default until you change it here.' : 'These preferences apply to shows that follow the defaults.'}</p>
-    {!state.ffmpeg && <p>Choose FFmpeg in <a href="#settings">Settings</a> to find silences in downloaded audio.</p>}
+    {!state.ffmpeg && <p>Choose FFmpeg in <a href="#settings/podcasts" onClick={event => { event.preventDefault(); openSettings('podcasts', 'settings-podcasts-tools'); }}>Settings → Podcasts</a> to find silences in downloaded audio.</p>}
   </>}>
     <Row label="Playback speed" htmlFor={id + '-speed'}><select id={id + '-speed'} disabled={busy} value={speed} onChange={e => setDraft({ ...draft, speed: e.currentTarget.value })}>
       {[...new Set([...PLAYBACK_SPEEDS, state.settings.speed])].sort((a, b) => a - b).map(rate => <option key={rate} value={rate}>{rate}×</option>)}

@@ -1,4 +1,5 @@
 import type { Route, View } from './context.ts';
+import { settingsSectionFromHash } from './settings-nav.ts';
 
 const VIEWS = new Set<View>(['home', 'today', 'youtube', 'podcasts', 'x', 'bluesky', 'mastodon', 'everything', 'saved', 'agent', 'automations', 'browser', 'connections', 'settings', 'people', 'mentions']);
 const CONNECTIONS = new Set(['x', 'youtube', 'bluesky', 'mastodon', 'podcasts', 'websites']);
@@ -10,6 +11,9 @@ const decoded = (value: string) => {
 /** Where an address in the window's location points. Anything it doesn't know opens a page that always exists. */
 export function routeFromHash(value: string): Route {
   const hash = value.startsWith('#') ? value.slice(1) : value;
+  if (hash === 'settings' || hash.startsWith('settings/')) {
+    return { view: 'settings', sourceId: null, settingsSection: settingsSectionFromHash(hash) ?? 'general' };
+  }
   if (hash === 'podcasts/transcripts') return { view: 'podcasts', sourceId: null, transcripts: true };
   if (hash.startsWith('source/') && hash.length > 7) return { view: 'source', sourceId: decoded(hash.slice(7)) };
   if (hash.startsWith('agent/') && hash.length > 6) return { view: 'agent', sourceId: null, chatId: decoded(hash.slice(6)) };

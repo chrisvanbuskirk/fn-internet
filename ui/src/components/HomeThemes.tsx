@@ -95,7 +95,7 @@ function ThemeCard({ starter, address, appearance, current, busy, onUse, onRemix
 
 /** Themes for Home, in Settings. Using one is the same as choosing it on Home, and remixing takes you there to ask for changes. */
 export function HomeThemes({ appearance }: { appearance: Theme }) {
-  const { homeFrame, epoch, fail, announce, navigate } = useApp();
+  const { homeFrame, epoch, fail, announce, navigate, closeSettings } = useApp();
   const [view, setView] = useState<HomeView | null>(null);
   const [busy, run] = useTask();
   const load = useCallback(() => { void api<HomeView>('/home').then(setView).catch(fail); }, [fail]);
@@ -116,7 +116,7 @@ export function HomeThemes({ appearance }: { appearance: Theme }) {
           {view.starters.map(starter => (
             <ThemeCard key={starter.id} starter={starter} address={homeFrame.address} appearance={appearance} current={starter.id === current && view.chosen} busy={busy}
               onUse={() => void run(async () => { await use(starter); announce(`Home uses ${starter.name} now.`); })}
-              onRemix={() => void run(async () => { await use(starter); askOnHome(); navigate('home'); })} />
+              onRemix={() => void run(async () => { await use(starter); askOnHome(); closeSettings(); navigate('home'); })} />
           ))}
         </div>
       </Section>

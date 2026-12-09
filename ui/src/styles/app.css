@@ -203,11 +203,11 @@ main { flex: 1; min-height: 0 }
 .side-folder-items { display: grid; gap: 1px }
 .side-folder-items a { padding-left: 20px }
 .side-folder.is-collapsed .side-folder-items a:not([aria-current="page"]) { display: none }
-.sidebar nav a { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 9px; border-radius: 8px; font-size: 13px; color: var(--text); cursor: default }
-.sidebar nav a:hover { background: var(--hover) }
-.sidebar nav a[aria-current="page"] { background: var(--active); font-weight: 500 }
+.sidebar nav a, .sidebar nav .side-action-link { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 13px; color: var(--text); text-align: left; cursor: default }
+.sidebar nav a:hover, .sidebar nav .side-action-link:hover { background: var(--hover) }
+.sidebar nav a[aria-current="page"], .sidebar nav .side-action-link[aria-current="page"] { background: var(--active); font-weight: 500 }
 .side-icon { display: grid; place-items: center; flex: none; width: 18px; color: var(--text-2) }
-.sidebar nav a[aria-current="page"] .side-icon { color: var(--text) }
+.sidebar nav a[aria-current="page"] .side-icon, .sidebar nav .side-action-link[aria-current="page"] .side-icon { color: var(--text) }
 .side-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .side-count { color: var(--text-3); font-size: 11.5px; font-variant-numeric: tabular-nums }
 .side-monogram { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 4px; background: var(--active); color: var(--text-2); font-size: 8px; font-weight: 700 }
@@ -595,7 +595,7 @@ a.person-name:hover strong { text-decoration: underline }
 .device-problem { flex-basis: 100%; margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--error-soft); color: var(--error); font-size: 12.5px }
 .banner-error { background: var(--error-soft); color: var(--error) }
 .banner-warn { background: var(--warn-soft) }
-.banner-link { flex: none; color: inherit; font-weight: 500; text-decoration: underline }
+.banner-link { flex: none; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 500; text-decoration: underline; cursor: pointer }
 .toast { position: fixed; z-index: 50; left: 50%; bottom: 18px; max-width: 60vw; padding: 7px 13px; border-radius: 8px; background: #2a2a2d; color: #fff; box-shadow: 0 8px 24px rgba(0, 0, 0, .28); font-size: 12.5px; opacity: 0; pointer-events: none; transform: translate(-50%, 6px); transition: opacity .15s, transform .15s }
 .toast.is-visible { opacity: 1; transform: translate(-50%, 0) }
 /* Above the player, so a message never covers its buttons. */
@@ -1086,3 +1086,64 @@ a.form-item:focus-visible { outline-offset: -3px; border-radius: 9px }
 .podcast-related { margin-block: 16px }
 .podcast-related h3 { margin-bottom: 6px }
 .podcast-related .dir-address { white-space: normal; overflow-wrap: anywhere }
+
+/* Unified Settings modal sheet: left category rail + instant search + focused detail pane. */
+.settings-backdrop { padding: 24px }
+.settings-modal { display: grid; grid-template-columns: 236px minmax(0, 1fr); flex-direction: row; width: min(100%, 960px); height: min(100%, 720px); max-height: 100%; border-radius: 16px; background: var(--sunk) }
+.settings-nav { display: flex; flex-direction: column; min-height: 0; background: var(--side); border-right: 1px solid var(--line) }
+.settings-nav-head { flex: none; display: grid; gap: 10px; padding: 16px 12px 12px }
+.settings-nav-head h2 { padding-inline: 6px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em }
+.settings-search .search input { height: 30px; background: var(--bg); font-size: 12.5px }
+.settings-nav-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 10px 14px }
+.settings-nav-group + .settings-nav-group { margin-top: 14px }
+.settings-nav-label { margin: 0 0 4px; padding: 0 8px; color: var(--text-3); font-size: 11px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase }
+.settings-nav-item { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: default }
+.settings-nav-item:hover { background: var(--hover) }
+.settings-nav-item.is-active { background: var(--active); font-weight: 550 }
+.settings-nav-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 18px; color: var(--text-2) }
+.settings-nav-item.is-active .settings-nav-icon { color: var(--text) }
+.settings-nav-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.settings-nav-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3) }
+.settings-nav-dot.is-on { background: var(--ok) }
+.settings-nav-dot.is-problem { background: var(--error) }
+.settings-nav-dot.is-accent { background: var(--tint) }
+
+.settings-search-results { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0 }
+.settings-hit { display: grid; gap: 2px; width: 100%; padding: 8px 9px; border: 0; border-radius: 9px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: default }
+.settings-hit:hover, .settings-hit.is-selected { background: var(--active) }
+.settings-hit-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
+.settings-hit-top strong { font-size: 12.5px; font-weight: 550; line-height: 1.3 }
+.settings-hit-section { flex: none; color: var(--text-3); font-size: 11px }
+.settings-hit-desc { color: var(--text-2); font-size: 11.5px; line-height: 1.35 }
+.settings-search-empty { padding: 10px 8px }
+
+.settings-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sunk) }
+.settings-pane-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 18px 13px 26px; border-bottom: 1px solid var(--line); background: var(--bg) }
+.settings-pane-title { min-width: 0 }
+.settings-pane-title h3 { font-size: 15.5px; font-weight: 600; line-height: 1.25 }
+.settings-pane-title p { margin-top: 2px; color: var(--text-2); font-size: 12px }
+.settings-pane-body { flex: 1; min-height: 0; overflow-y: auto }
+.settings-pane-column { width: min(100%, 660px); margin: 0 auto; padding: 18px 26px 42px }
+.settings-pane-column .form-section + .form-section { margin-top: 22px }
+.settings-embedded > * + * { margin-top: 22px }
+.settings-inline-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 4px 0 }
+.settings-inline-head .actions { display: flex; flex-wrap: wrap; gap: 6px }
+
+.settings-provider-summary { flex: 1; display: flex; align-items: center; gap: 11px; min-width: 0 }
+.settings-provider-summary .tile { width: 30px; height: 30px; border-radius: 8px }
+.settings-provider-copy { flex: 1; display: grid; gap: 1px; min-width: 0 }
+.settings-provider-copy strong { font-size: 13px; font-weight: 550; line-height: 1.3 }
+.settings-provider-copy .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.settings-pill { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px; font-size: 11.5px; font-weight: 500; background: var(--hover); color: var(--text-2) }
+.settings-pill.is-on { color: var(--ok) }
+.settings-pill.is-problem { color: var(--error) }
+
+/* Per-source settings sheet stacks cleanly above the Settings modal when opened from an account's child list. */
+.sheet-backdrop:has(.settings-source-sheet) { z-index: 45 }
+.settings-source-sheet { width: min(100%, 700px); max-height: min(90vh, 780px) }
+
+@media (max-width: 760px) {
+  .settings-modal { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) }
+  .settings-nav { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--line) }
+  .settings-pane-column { padding-inline: 16px }
+}

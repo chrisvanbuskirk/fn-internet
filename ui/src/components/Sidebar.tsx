@@ -6,7 +6,7 @@ import { groupWebsitesByFolder, loadCollapsed, loadCollapsedFolders, saveCollaps
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx';
 
 export function Sidebar() {
-  const { route, status, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame } = useApp();
+  const { route, status, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, openSettings } = useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [collapsedFolders, setCollapsedFolders] = useState(loadCollapsedFolders);
   const toggle = (group: SideGroup) => setCollapsed(current => {
@@ -115,7 +115,10 @@ export function Sidebar() {
       <div className="side-foot">
         <nav aria-label="Setup">
           {item('connections', 'Connections', <Link2 size={16} />)}
-          {item('settings', 'Settings', <Settings size={16} />)}
+          <button type="button" className="side-action-link" aria-current={settingsOpen ? 'page' : undefined} title="Settings (⌘,)" onClick={() => openSettings()}>
+            <span className="side-icon"><Settings size={16} /></span>
+            <span className="side-label">Settings</span>
+          </button>
         </nav>
         <p className="side-status" title={server.state === 'running' ? `Server running on port ${server.port}` : `Server ${server.state}`}>
           <span className={`dot dot-${server.state}`} aria-hidden="true" />

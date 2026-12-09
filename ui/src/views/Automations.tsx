@@ -140,7 +140,7 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
       {refresh.length > 0 && (
         <Section title="Refresh" footer={footer(0)}>
           {refresh.map(item => item.kind === 'refresh' ? (
-            <LinkRow key="refresh" icon={RefreshCw} href="#settings" detail={nextText(item.nextAt)}>
+            <LinkRow key="refresh" icon={RefreshCw} href="#settings/library" detail={nextText(item.nextAt)}>
               <span className="form-link-title">Default</span>
               <span className="hint">{hoursText(item.hours)}</span>
             </LinkRow>
@@ -179,7 +179,7 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
       )}
       {cleanup.map(item => (
         <Section key="cleanup" title="Clean up" footer={footer(3)}>
-          <LinkRow icon={Archive} href="#settings" detail={nextText(item.nextAt)}>
+          <LinkRow icon={Archive} href="#settings/library" detail={nextText(item.nextAt)}>
             <span className="form-link-title">Keep rules</span>
             <span className="hint">Once a day, with the first refresh{item.lastAt ? ` · Last ${moment(item.lastAt)}` : ''}</span>
           </LinkRow>
@@ -188,7 +188,7 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
       {home.length > 0 && (
         <Section title="Home designs" footer="Each design shows from its time until the next, on the computer’s clock, whether or not anything refreshes. It asks no model.">
           {home.map(item => (
-            <LinkRow key={item.at} icon={CalendarClock} href="#settings" detail={item.showing ? 'Showing now' : nextText(item.nextAt)}>
+            <LinkRow key={item.at} icon={CalendarClock} href="#settings/home" detail={item.showing ? 'Showing now' : nextText(item.nextAt)}>
               <span className="form-link-title">{item.name}</span>
               <span className="hint">Every day from {clockText(item.at)}</span>
             </LinkRow>
@@ -278,7 +278,7 @@ function DigestShows({ selected, onChange }: { selected: string[]; onChange(ids:
     {missing.map(id => <Row key={id} htmlFor={`digest-show-${id}`} label="Show no longer in your subscriptions">
       <input id={`digest-show-${id}`} type="checkbox" checked onChange={() => toggle(id)} />
     </Row>)}
-    {!shows.length && <LinkRow icon={Plus} href="#connection/podcasts">Add a podcast in Connections</LinkRow>}
+    {!shows.length && <LinkRow icon={Plus} href="#connections">Add a podcast in Connections</LinkRow>}
     {shows.length > 0 && !visible.length && <Row label="No matching shows" />}
   </Section>;
 }

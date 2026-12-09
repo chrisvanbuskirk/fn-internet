@@ -4,6 +4,7 @@ import { api, setApiBase } from './lib/api.ts';
 import { keysBanner, keysMayChange } from './lib/keys.ts';
 import { AppContext, type AppContextValue, type Route, type SidePanel } from './lib/context.ts';
 import { routeFromHash } from './lib/routes.ts';
+import { settingsSectionFromHash, type SettingsSection } from './lib/settings-nav.ts';
 import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
 import { inApp, native } from './lib/native.ts';
 import { chooseTextSize, stepTextSize, textSize, textSizeKey } from './lib/text-size.ts';
@@ -29,16 +30,23 @@ import { BrowserView } from './views/Browser.tsx';
 import { XFeed } from './views/XFeed.tsx';
 import { Connections } from './views/Connections.tsx';
 import { ConnectionDetail } from './views/ConnectionDetail.tsx';
-import { SettingsView } from './views/Settings.tsx';
+import { SettingsModal } from './components/SettingsModal.tsx';
+import { SourceSettingsSheet } from './components/SourceSettingsSheet.tsx';
 import { PeopleView } from './views/People.tsx';
 import { MentionsView } from './views/Mentions.tsx';
 
 const parseRoute = () => routeFromHash(location.hash);
+const isOverlayHash = (hash: string) => settingsSectionFromHash(hash) !== null;
 
 export function App() {
   const [server, setServer] = useState<ServerStatus | null>(null);
   const [epoch, setEpoch] = useState(0);
-  const [route, setRoute] = useState<Route>(parseRoute);
+  const initialOverlay = settingsSectionFromHash(location.hash);
+  const [route, setRoute] = useState<Route>(() => (initialOverlay ? { view: 'today', sourceId: null } : parseRoute()));
+  const [settingsModal, setSettingsModal] = useState<{ section: SettingsSection; anchor?: string } | null>(() => (initialOverlay ? { section: initialOverlay } : null));
+  const lastSettingsSection = useRef<SettingsSection>(initialOverlay ?? 'general');
+  const lastContentHash = useRef<string>(initialOverlay ? 'today' : (location.hash.startsWith('#') ? location.hash.slice(1) : location.hash) || 'today');
+  const [sourceSettingsId, setSourceSettingsId] = useState<string | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [sources, setSources] = useState<PublicSource[]>([]);
   // A refresh's message links to its place in the log, which has what the message leaves out.
@@ -93,6 +101,24 @@ export function App() {
   const rememberedItem = useCallback(() => currentEntry(trail.current).item, []);
   const rememberItem = useCallback((id: string) => { trail.current = remember(trail.current, id); }, []);
   const openedItem = useCallback(() => opened(trail.current), []);
+
+  const openSettings = useCallback((section?: SettingsSection, anchor?: string) => {
+    const next = section ?? lastSettingsSection.current;
+    lastSettingsSection.current = next;
+    setSourceSettingsId(null);
+    setSettingsModal({ section: next, anchor });
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsModal(null);
+    if (isOverlayHash(location.hash)) {
+      navigate(lastContentHash.current || 'today', { replace: true });
+    }
+  }, [navigate]);
+
+  const openSourceSettings = useCallback((sourceId: string) => {
+    setSourceSettingsId(sourceId);
+  }, []);
 
   const announce = useCallback((message: string) => {
     clearTimeout(noticeTimer.current);
@@ -249,16 +275,36 @@ export function App() {
     return () => clearInterval(timer);
   }, [keysUnsettled, loadKeys]);
 
+  const settingsOpenRef = useRef(false);
+  settingsOpenRef.current = settingsModal !== null;
+
   useEffect(() => {
-    const onHash = () => { moveTrail(visit(trail.current, location.hash)); setRoute(parseRoute()); setError(null); };
+    const onHash = () => {
+      const overlay = settingsSectionFromHash(location.hash);
+      if (overlay) {
+        lastSettingsSection.current = overlay;
+        setSettingsModal({ section: overlay });
+        setError(null);
+        return;
+      }
+      const clean = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash;
+      if (clean) lastContentHash.current = clean;
+      setSettingsModal(null);
+      setSourceSettingsId(null);
+      moveTrail(visit(trail.current, location.hash));
+      setRoute(parseRoute());
+      setError(null);
+    };
     const onFocus = () => { if (server?.state === 'running') { void loadStatus().catch(() => {}); void loadKeys().catch(() => {}); } };
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (event.key === ',') { event.preventDefault(); if (settingsOpenRef.current) closeSettings(); else openSettings(); return; }
       if (event.key === 'r') { event.preventDefault(); void refreshRef.current(); }
       // In a browser these are the browser's own, and it does the same thing with them.
       const size = inApp ? textSizeKey(event.key) : null;
       if (size) { event.preventDefault(); chooseTextSize(stepTextSize(textSize(), size)); }
       if (event.key === '[' || event.key === ']') { event.preventDefault(); step(event.key === '[' ? -1 : 1); }
+      if (event.key === '5') { event.preventDefault(); openSettings(); return; }
       const place = ['today', 'everything', 'saved', 'connections', 'settings', 'agent', 'browser'][Number(event.key) - 1];
       if (place) { event.preventDefault(); location.hash = place; }
       if (event.key === '0') { event.preventDefault(); location.hash = 'home'; }
@@ -267,12 +313,13 @@ export function App() {
     window.addEventListener('focus', onFocus);
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('hashchange', onHash); window.removeEventListener('focus', onFocus); window.removeEventListener('keydown', onKey); };
-  }, [loadKeys, loadStatus, moveTrail, server?.state, step]);
+  }, [closeSettings, loadKeys, loadStatus, moveTrail, openSettings, server?.state, step]);
 
   const refreshing = refreshingLocally || Boolean(status?.syncing);
+  const settingsOpen = settingsModal !== null;
   const value = useMemo<AppContextValue | null>(() => server && {
-    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame,
-  }, [announce, canGoBack, canGoForward, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, sources, status]);
+    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, openSettings, closeSettings, openSourceSettings,
+  }, [announce, canGoBack, canGoForward, closeSettings, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, openSettings, openSourceSettings, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sources, status]);
 
   if (!server || !value) return <Boot server={null} onChange={setServer} />;
   // First start or a failure only takes over the window until a library is available.
@@ -303,14 +350,14 @@ export function App() {
               {update.status === 'available' && (
                 <>
                   <button type="button" className="btn btn-small" onClick={() => void native.installUpdate().catch(fail)}>Install and restart</button>
-                  <a className="banner-link" href="#settings">Settings</a>
+                  <button type="button" className="banner-link" onClick={() => openSettings('about')}>Settings</button>
                   <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDismissedUpdate(update.version)}><Close size={14} /></button>
                 </>
               )}
             </div>
           )}
-          {server.state !== 'running' && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{server.state === 'failed' ? 'The server stopped. Open Settings to restart it.' : 'The server is restarting…'}</span></div>}
-          {keysProblem && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{keysProblem}</span><a className="banner-link" href="#settings">Settings</a></div>}
+          {server.state !== 'running' && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{server.state === 'failed' ? 'The server stopped. Open Settings to restart it.' : 'The server is restarting…'}</span>{server.state === 'failed' && <button type="button" className="banner-link" onClick={() => openSettings('server')}>Settings</button>}</div>}
+          {keysProblem && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{keysProblem}</span><button type="button" className="banner-link" onClick={() => openSettings('server', 'settings-keys')}>Settings</button></div>}
           {error && <div className="banner banner-error" role="alert"><AlertCircle size={15} /><span>{error.message}</span>{error.details && <a className="banner-link" href={`#${error.details}`}>Details</a>}<button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setError(null)}><Close size={14} /></button></div>}
           {notice && route.view === 'browser' && <div className="banner" role="status"><span>{notice}</span></div>}
           <main key={route.view === 'source' ? `source-${route.sourceId}` : route.view === 'automations' ? `automations-${route.automationId ?? ''}-${route.refreshId ?? ''}` : route.view === 'connection' ? `connection-${route.connectionId}-${route.sourceId}` : route.view}>
@@ -323,7 +370,6 @@ export function App() {
             {route.view === 'browser' && <BrowserView />}
             {route.view === 'connections' && <Connections />}
             {route.view === 'connection' && <ConnectionDetail />}
-            {route.view === 'settings' && <SettingsView approvedDevice={approvedDevice} />}
             {route.view === 'people' && <PeopleView />}
             {route.view === 'mentions' && <MentionsView />}
           </main>
@@ -336,6 +382,21 @@ export function App() {
         {/* Across the bottom of the whole window, under the sidebar, the page, and any column on the right. */}
         <PodcastBar />
       </div>
+      {settingsModal && (
+        <SettingsModal
+          section={settingsModal.section}
+          anchor={settingsModal.anchor}
+          approvedDevice={approvedDevice}
+          onSelect={(section, anchor) => { lastSettingsSection.current = section; setSettingsModal({ section, anchor }); }}
+          onClose={closeSettings}
+        />
+      )}
+      {sourceSettingsId && (
+        <SourceSettingsSheet
+          sourceId={sourceSettingsId}
+          onClose={() => setSourceSettingsId(null)}
+        />
+      )}
       {/* A page would cover it in the Browser view, so a notice shows above the page there instead. */}
       <div className={`toast${notice && route.view !== 'browser' ? ' is-visible' : ''}`} role="status" aria-live="polite" aria-atomic="true">{notice}</div>
     </PlaybackProvider></AppContext.Provider>

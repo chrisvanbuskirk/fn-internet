@@ -54,7 +54,7 @@ function SpeakerNamesEditor({ ids, saved, busy, onSave }: {
 }
 
 export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number }) {
-  const { fail, announce } = useApp();
+  const { fail, announce, openSourceSettings } = useApp();
   const [state, setState] = useState<PodcastEpisode | null>(null);
   const [busy, run] = useTask();
   const [remove, setRemove] = useState<'download' | 'transcript' | null>(null);
@@ -125,7 +125,7 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
       SEPARATOR,
     ] : []),
     { label: state.completed ? 'Mark unfinished' : 'Mark finished', icon: <CircleCheck size={14} />, disabled: busy, onSelect: () => void run(async () => setState(await player.markCompleted(item.id, state, !state.completed))) },
-    { label: 'Show settings', icon: <Settings2 size={14} />, onSelect: () => { location.hash = `connection/source/${encodeURIComponent(item.sourceId)}`; } },
+    { label: 'Show settings', icon: <Settings2 size={14} />, onSelect: () => openSourceSettings(item.sourceId) },
     ...(state.downloaded ? [SEPARATOR, { label: 'Remove download…', icon: <Trash2 size={14} />, danger: true, disabled: busy, onSelect: () => setRemove('download') }] : []),
   ];
   return <section className="podcast-player stack" aria-label="Podcast player">
