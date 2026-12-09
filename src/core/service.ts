@@ -1,7 +1,7 @@
 import { collectionCounts, collectionQuery, collectionRun } from './collection-log.js';
 import { canonicalUrl, selectEditionItems } from './edition.js';
 export { canonicalUrl };
-import type { CollectionReason, CollectionRun, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import type { CollectionReason, CollectionRun, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { createBackup, listBackups } from './backups.js';
 import { DeviceAccess } from './devices.js';
-import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, searchTerms, Store } from './store.js';
+import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
 import { ImageCache, KeptImages } from './images.js';
 import type { QueueChange } from './podcast-types.js';
@@ -106,6 +106,20 @@ const pagination = z.object({
   offset: z.number().int().min(0).max(1_000_000).default(0),
 }).strict();
 const noteInput = z.object({ id: z.string().min(1).max(200).optional(), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(12_000) }).strict();
+const onboardingStatusSchema = z.enum(['pending', 'in_progress', 'completed', 'skipped']);
+const onboardingSocialSchema = z.enum(['bluesky', 'mastodon', 'x']);
+const onboardingStepSchema = z.enum(['agent', 'websites', 'podcasts', 'youtube', 'social-pick', 'social-bluesky', 'social-mastodon', 'social-x', 'agent-chat', 'launch']);
+const onboardingStateSchema = z.object({
+  status: onboardingStatusSchema,
+  step: onboardingStepSchema.nullable(),
+  selectedSocial: z.array(onboardingSocialSchema).max(3),
+  completedAt: z.iso.datetime({ offset: true }).nullable(),
+}).strict();
+const onboardingUpdateSchema = z.object({
+  status: onboardingStatusSchema.optional(),
+  step: onboardingStepSchema.nullable().optional(),
+  selectedSocial: z.array(onboardingSocialSchema).max(3).optional(),
+}).strict();
 /** Single-line folder label; whitespace or empty clears the folder to null. */
 const folderName = z.string().transform(value => value.replace(/\s+/g, ' ').trim())
   .refine(value => value.length <= 60, 'Folder name must be 60 characters or fewer.')
@@ -432,6 +446,38 @@ export class InternetService {
   close(): void { void this.sitesStop(); this.podcasts.close(); this.store.close(); }
 
   status(): LibraryStatus { return { ...this.store.status(), collecting: this.collecting() }; }
+
+  onboardingGet(onThisComputer: boolean): OnboardingView {
+    const raw = this.store.settingGet(ONBOARDING_STATE);
+    const parsed = onboardingStateSchema.safeParse(raw);
+    const state: OnboardingState = parsed.success
+      ? parsed.data
+      : { status: 'completed', step: null, selectedSocial: [], completedAt: null };
+    const counts = this.store.status();
+    const shouldShow = onThisComputer && (
+      state.status === 'in_progress'
+      || (state.status === 'pending' && counts.sourceCount === 0 && counts.total === 0)
+    );
+    return { state, shouldShow };
+  }
+
+  onboardingUpdate(input: unknown): OnboardingView {
+    const patch = onboardingUpdateSchema.parse(input);
+    const current = this.onboardingGet(true).state;
+    const status = patch.status ?? current.status;
+    const selectedSocial = patch.selectedSocial !== undefined
+      ? (['bluesky', 'mastodon', 'x'] as const).filter(id => patch.selectedSocial!.includes(id))
+      : current.selectedSocial;
+    const step: OnboardingStepId | null = patch.step !== undefined ? patch.step : current.step;
+    const completedAt = patch.status === 'completed'
+      ? (current.status === 'completed' && current.completedAt ? current.completedAt : new Date(this.now()).toISOString())
+      : patch.status !== undefined
+        ? null
+        : current.completedAt;
+    const next: OnboardingState = { status, step, selectedSocial, completedAt };
+    this.store.settingSet(ONBOARDING_STATE, next);
+    return this.onboardingGet(true);
+  }
 
   /** Which sections are bringing in new items: something there is on, and whatever it needs is connected. */
   private collecting(): string[] {

@@ -45,33 +45,39 @@ export interface HostState {
 }
 
 export function GeneralPane({ host }: { host: HostState }) {
+  const { openOnboarding } = useApp();
   const [size, setSize] = useState<TextSize>(textSize);
   useEffect(() => onTextSize(setSize), []);
   const [busy, run] = useTask();
   return (
-    <Section id="settings-general">
-      <Row label="Appearance" icon={SunMoon}>
-        <Segmented label="Appearance" value={host.theme} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={host.chooseTheme} />
-      </Row>
-      {inApp && (
-        <Row label="Text size" icon={AArrowUp} hint="Makes everything in the window larger or smaller. ⌘+ and ⌘− do the same from anywhere.">
-          <div className="stepper" role="group" aria-label="Text size">
-            {size !== DEFAULT_TEXT_SIZE && <button type="button" className="text-btn" onClick={() => chooseTextSize(DEFAULT_TEXT_SIZE)}>Reset</button>}
-            <button type="button" className="icon-btn" aria-label="Smaller text" title="Smaller (⌘−)" disabled={size === TEXT_SIZES[0]} onClick={() => chooseTextSize(stepTextSize(size, -1))}><Minus size={15} /></button>
-            <output aria-live="polite">{size}%</output>
-            <button type="button" className="icon-btn" aria-label="Larger text" title="Larger (⌘+)" disabled={size === TEXT_SIZES[TEXT_SIZES.length - 1]} onClick={() => chooseTextSize(stepTextSize(size, 1))}><Plus size={15} /></button>
-          </div>
+    <div className="settings-embedded">
+      <Section id="settings-general">
+        <Row label="Appearance" icon={SunMoon}>
+          <Segmented label="Appearance" value={host.theme} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={host.chooseTheme} />
         </Row>
-      )}
-      {host.settings && (
-        <Switch icon={Power} label="Open at login" hint="Starts in the background after you log in, so your other devices can reach the library." checked={host.autostart} disabled={busy}
-          onChange={next => void run(async () => { host.setAutostart(await native.setAutostart(next)); })} />
-      )}
-      {host.settings && (
-        <Switch icon={AppWindow} label="Keep running when the window closes" hint="The server stays available. Quit from the menu bar or system tray." checked={host.settings.keepRunning} disabled={busy}
-          onChange={next => void run(async () => host.setSettings(await native.updateSettings({ keepRunning: next })))} />
-      )}
-    </Section>
+        {inApp && (
+          <Row label="Text size" icon={AArrowUp} hint="Makes everything in the window larger or smaller. ⌘+ and ⌘− do the same from anywhere.">
+            <div className="stepper" role="group" aria-label="Text size">
+              {size !== DEFAULT_TEXT_SIZE && <button type="button" className="text-btn" onClick={() => chooseTextSize(DEFAULT_TEXT_SIZE)}>Reset</button>}
+              <button type="button" className="icon-btn" aria-label="Smaller text" title="Smaller (⌘−)" disabled={size === TEXT_SIZES[0]} onClick={() => chooseTextSize(stepTextSize(size, -1))}><Minus size={15} /></button>
+              <output aria-live="polite">{size}%</output>
+              <button type="button" className="icon-btn" aria-label="Larger text" title="Larger (⌘+)" disabled={size === TEXT_SIZES[TEXT_SIZES.length - 1]} onClick={() => chooseTextSize(stepTextSize(size, 1))}><Plus size={15} /></button>
+            </div>
+          </Row>
+        )}
+        {host.settings && (
+          <Switch icon={Power} label="Open at login" hint="Starts in the background after you log in, so your other devices can reach the library." checked={host.autostart} disabled={busy}
+            onChange={next => void run(async () => { host.setAutostart(await native.setAutostart(next)); })} />
+        )}
+        {host.settings && (
+          <Switch icon={AppWindow} label="Keep running when the window closes" hint="The server stays available. Quit from the menu bar or system tray." checked={host.settings.keepRunning} disabled={busy}
+            onChange={next => void run(async () => host.setSettings(await native.updateSettings({ keepRunning: next })))} />
+        )}
+      </Section>
+      <Section id="settings-setup" title="Setup guide" footer="Walk through agent CLIs, OPML and YouTube imports, social accounts, and Home themes again.">
+        <ActionRow onClick={openOnboarding}>Run setup guide</ActionRow>
+      </Section>
+    </div>
   );
 }
 

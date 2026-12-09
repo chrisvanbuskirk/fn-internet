@@ -130,7 +130,7 @@
 <h4 id="release-left">Left to build, in order</h4>
 <ol>
 <li><strong>Developer ID signing and notarization</strong> for the Mac app. It needs a certificate only the owner can create.</li>
-<li><strong>A first run with no terminal.</strong> The app checks each step and says what to do next, in plain words.</li>
+<li><strong>A first run with no terminal.</strong> The guided setup flow (agent CLI probe, Websites/Podcasts OPML, YouTube Takeout CSV, branched social setup, optional agent discovery chat, and Home theme picker) is built; installing or signing into an agent CLI still uses a terminal if the person wants an agent.</li>
 <li><strong>Automatic updates</strong>, from signed installers built in CI.</li>
 <li><strong>Real checks of the agent</strong>, which are the owner's to run because they use real plans and test accounts: Claude Code and Codex against real models, more injection attempts, and real posts on Bluesky and Mastodon.</li>
 <li><strong>The settings check for agent CLIs</strong>, so an update that adds a setting is caught before it runs. See the <a href="cli-upkeep-plan.html">CLI upkeep plan</a>.</li>

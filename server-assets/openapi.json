@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.67.0",
+    "version": "1.68.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -8980,11 +8980,55 @@
         ]
       }
     },
-    "/agent-clis/refresh": {
-      "post": {
-        "operationId": "refreshAgentClis",
-        "summary": "Check installed agent CLIs again",
-        "description": "Only for requests made on the host computer; others receive 403. Request body must be {}. Clients cannot choose a program or its arguments. Within ten seconds of the last check, this returns that result without running anything. It also reads npm's public registry for each installed CLI, at most every ten minutes for each, with no credentials, and installs nothing.",
+    "/onboarding": {
+      "get": {
+        "operationId": "getOnboarding",
+        "summary": "Read first-run setup state and whether the setup guide should open",
+        "description": "Available to admitted clients. shouldShow is true only on the host computer when setup is in progress, or pending on a newly created library with no live sources.",
+        "responses": {
+          "200": {
+            "description": "Current onboarding state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid query, 405 method, 500 failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "updateOnboarding",
+        "summary": "Update first-run setup progress or completion state",
+        "description": "Only for requests made on the host computer; others receive 403.",
         "parameters": [
           {
             "name": "X-Fn-Internet",
@@ -9014,7 +9058,104 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmptyObject"
+                "$ref": "#/components/schemas/OnboardingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated onboarding state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not made on the host computer, or the mutation marker is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 405 method, 409 busy, 422 key_reused, 500 failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.write"
+            ]
+          }
+        ]
+      }
+    },
+    "/agent-clis/refresh": {
+      "post": {
+        "operationId": "refreshAgentClis",
+        "summary": "Check installed agent CLIs again",
+        "description": "Only for requests made on the host computer; others receive 403. Request body is {}, {checkReleases: true}, or {checkReleases: false}. Clients cannot choose a program or its arguments. Within ten seconds of the last check, this returns that result without running anything. Unless checkReleases is false, it also reads npm's public registry for each installed CLI, at most every ten minutes for each, with no credentials, and installs nothing.",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Required mutation marker; not authentication."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7e]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "checkReleases": {
+                    "type": "boolean",
+                    "description": "Defaults to true. Set to false to re-check local CLI sign-in without querying npm."
+                  }
+                }
               }
             }
           }
@@ -9042,6 +9183,16 @@
           },
           "403": {
             "description": "Not made on the host computer, or the mutation marker is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 405 method, 409 busy, 422 key_reused, 500 failure.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29262,6 +29413,127 @@
           "items",
           "run"
         ]
+      },
+      "OnboardingState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "step",
+          "selectedSocial",
+          "completedAt"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed",
+              "skipped"
+            ]
+          },
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "agent",
+              "websites",
+              "podcasts",
+              "youtube",
+              "social-pick",
+              "social-bluesky",
+              "social-mastodon",
+              "social-x",
+              "agent-chat",
+              "launch",
+              null
+            ]
+          },
+          "selectedSocial": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "string",
+              "enum": [
+                "bluesky",
+                "mastodon",
+                "x"
+              ]
+            }
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "OnboardingUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed",
+              "skipped"
+            ]
+          },
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "agent",
+              "websites",
+              "podcasts",
+              "youtube",
+              "social-pick",
+              "social-bluesky",
+              "social-mastodon",
+              "social-x",
+              "agent-chat",
+              "launch",
+              null
+            ]
+          },
+          "selectedSocial": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "string",
+              "enum": [
+                "bluesky",
+                "mastodon",
+                "x"
+              ]
+            }
+          }
+        }
+      },
+      "OnboardingView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "shouldShow"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/OnboardingState"
+          },
+          "shouldShow": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "securitySchemes": {

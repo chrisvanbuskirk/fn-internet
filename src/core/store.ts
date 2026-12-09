@@ -36,6 +36,8 @@ export const THEME_STEPS_KEPT = 5;
 const FORMER_LIBRARY_FILE = 'little-internet.sqlite';
 /** The design Home had before there were several. It can't be removed, so Home always has one to show. */
 export const HOME_FIRST_DESIGN = 'home';
+/** First-run setup state. Seeded only when creating a brand-new database (`version === 0`). */
+export const ONBOARDING_STATE = 'onboarding.state';
 /** How long the refresh log keeps a refresh, the most refreshes it keeps, and the most failures it keeps for one. */
 export const REFRESH_LOG_DAYS = 30;
 /**
@@ -253,7 +255,7 @@ export function keepEverything(path: string): void {
   const db = new DatabaseSync(path);
   try {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
-    if (tables.has('library_settings')) db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'podcast.%' OR key = ?").run(LIBRARY_ID);
+    if (tables.has('library_settings')) db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'podcast.%' OR key IN (?, ?)").run(LIBRARY_ID, ONBOARDING_STATE);
     if (tables.has('podcast_release_alerts')) db.exec('DELETE FROM podcast_release_alerts');
     if (tables.has('podcast_jobs')) db.exec('DELETE FROM podcast_jobs');
     if (tables.has('podcast_episodes')) db.exec('UPDATE podcast_episodes SET file = NULL, bytes = 0, mime = NULL, downloaded_at = NULL');
@@ -402,8 +404,9 @@ export class Store {
       try {
         this.db.exec(SCHEMA);
         this.db.prepare('INSERT INTO home_designs(page_id, name, created_at) VALUES (?, ?, ?)').run(HOME_FIRST_DESIGN, 'Home page', new Date().toISOString());
-        // Only newly created libraries opt in when local transcription is set up.
+        // Only newly created libraries opt in when local transcription is set up, and start onboarding pending.
         this.settingSet(PODCAST_DEFAULTS, { transcripts: 'prefer-local' });
+        this.settingSet(ONBOARDING_STATE, { status: 'pending', step: null, selectedSocial: [], completedAt: null });
         this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
       } catch (error) { this.db.exec('ROLLBACK'); this.db.close(); throw error; }
     }

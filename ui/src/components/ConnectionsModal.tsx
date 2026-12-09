@@ -293,7 +293,7 @@ function DirectoryRow({ tile, name, description, trailing, wrap = false, onOpen 
   );
 }
 
-function CatalogRow({ entry, onAdded }: { entry: CatalogEntry; onAdded(): Promise<void> }) {
+export function CatalogRow({ entry, onAdded }: { entry: CatalogEntry; onAdded(): Promise<void> }) {
   const { announce, loadStatus, loadSources, openSourceSettings, sources } = useApp();
   const [busy, run] = useTask();
   const existing = entry.added ? sources.find(source => source.connectorId === entry.connectorId && source.name === entry.name) : undefined;
@@ -311,7 +311,7 @@ function CatalogRow({ entry, onAdded }: { entry: CatalogEntry; onAdded(): Promis
   );
 }
 
-function FoundRow({ feed, kind, sourceId, onAdded }: { feed: FeedSearchResult; kind: DirectorySearchChange['kind']; sourceId: string | undefined; onAdded(feedId: string, sourceId: string): Promise<void> }) {
+export function FoundRow({ feed, kind, sourceId, onAdded }: { feed: FeedSearchResult; kind: DirectorySearchChange['kind']; sourceId: string | undefined; onAdded(feedId: string, sourceId: string): Promise<void> }) {
   const { announce, openSourceSettings, sources } = useApp();
   const [busy, run] = useTask();
   const [problem, setProblem] = useState<string | null>(null);
@@ -339,9 +339,9 @@ function FoundRow({ feed, kind, sourceId, onAdded }: { feed: FeedSearchResult; k
   );
 }
 
-interface ChartState { genre: string | null; result: DirectoryTopResult | null; error: string | null; loading: boolean }
+export interface ChartState { genre: string | null; result: DirectoryTopResult | null; error: string | null; loading: boolean }
 
-function TopShows({ directory, chart, onChoose, sourceFor, onAdded }: { directory: OnlineDirectory; chart: ChartState | null; onChoose(genre: string | null): void; sourceFor(feed: FeedSearchResult): string | undefined; onAdded(feedId: string, sourceId: string): Promise<void> }) {
+export function TopShows({ directory, chart, onChoose, sourceFor, onAdded }: { directory: OnlineDirectory; chart: ChartState | null; onChoose(genre: string | null): void; sourceFor(feed: FeedSearchResult): string | undefined; onAdded(feedId: string, sourceId: string): Promise<void> }) {
   return (
     <section className="dir-section">
       <h2>Top {directory.noun} from {directory.provider}</h2>

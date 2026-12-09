@@ -989,3 +989,29 @@ export interface YouTubeChannelImportResult {
   existing: number;
   items: YouTubeChannelImportItem[];
 }
+
+export type OnboardingStatus = 'pending' | 'in_progress' | 'completed' | 'skipped';
+export type OnboardingSocial = 'bluesky' | 'mastodon' | 'x';
+export type OnboardingStepId =
+  | 'agent'
+  | 'websites'
+  | 'podcasts'
+  | 'youtube'
+  | 'social-pick'
+  | 'social-bluesky'
+  | 'social-mastodon'
+  | 'social-x'
+  | 'agent-chat'
+  | 'launch';
+
+export interface OnboardingState {
+  status: OnboardingStatus;
+  step: OnboardingStepId | null;
+  selectedSocial: OnboardingSocial[];
+  completedAt: string | null;
+}
+
+export interface OnboardingView {
+  state: OnboardingState;
+  shouldShow: boolean;
+}

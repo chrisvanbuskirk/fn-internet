@@ -77,10 +77,10 @@ export function Picker({ value, options, onChange, label }: { value: string; opt
   );
 }
 
-export function Segmented<const T extends string>({ value, options, onChange, label }: { value: T; options: readonly (readonly [T, string])[]; onChange(value: T): void; label: string }) {
+export function Segmented<const T extends string>({ value, options, onChange, label, disabled = false }: { value: T; options: readonly (readonly [T, string])[]; onChange(value: T): void; label: string; disabled?: boolean }) {
   return (
     <div className="segmented" role="group" aria-label={label}>
-      {options.map(([key, text]) => <button key={key} type="button" aria-pressed={value === key} onClick={() => onChange(key)}>{text}</button>)}
+      {options.map(([key, text]) => <button key={key} type="button" aria-pressed={value === key} disabled={disabled && value !== key} onClick={() => onChange(key)}>{text}</button>)}
     </div>
   );
 }

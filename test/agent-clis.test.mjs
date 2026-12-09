@@ -337,7 +337,11 @@ test('npm is asked about releases only when a person on this computer clicks Che
   const read = await call('/agent-clis');
   assert.equal(read.data.items[0].installedBy, 'npm');
   assert.deepEqual(checks, [], 'reading the report never asks npm');
-  const refreshed = await call('/agent-clis/refresh', { method: 'POST', body: {} });
+  const silent = await call('/agent-clis/refresh', { method: 'POST', body: { checkReleases: false } });
+  assert.equal(silent.status, 200);
+  assert.deepEqual(checks, [], 'focus re-probe with checkReleases: false never asks npm');
+  assert.equal((await call('/agent-clis/refresh', { method: 'POST', body: { checkReleases: 'yes' } })).status, 400);
+  const refreshed = await call('/agent-clis/refresh', { method: 'POST', body: { checkReleases: true } });
   assert.deepEqual(checks, [['codex']]);
   assert.deepEqual(refreshed.data.items.map(item => item.releases?.checkedAt ?? null), [report.checkedAt, null]);
   assert.equal((await call('/agent-clis/refresh', { method: 'POST', headers: { host: tailHost }, body: {} })).status, 403);
