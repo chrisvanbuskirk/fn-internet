@@ -40,8 +40,8 @@ const effectiveTheme = (): 'light' | 'dark' => {
  * core returned, and takes only five messages back, for items on this page. See docs/desktop.html#homes-frame.
  */
 export function Home() {
-  const { epoch, fail, announce, homeFrame, loadStatus, navigate, openConnections, openSettings, settingsOpen, connectionsOpen, sourceSettingsOpen } = useApp();
-  const modalOpen = settingsOpen || connectionsOpen || sourceSettingsOpen;
+  const { epoch, fail, announce, homeFrame, loadStatus, navigate, openConnections, openOnboarding, openSettings, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen } = useApp();
+  const modalOpen = settingsOpen || connectionsOpen || sourceSettingsOpen || onboardingOpen;
   const [view, setView] = useState<HomeView | null>(null);
   const [versions, setVersions] = useState<HomeVersion[]>([]);
   const [open, setOpen] = useState<Item | null>(null);
@@ -319,7 +319,7 @@ export function Home() {
             </div>
           </Empty>
         ) : view.items.length === 0 ? (
-          <Empty title="Nothing here yet" detail="Add websites, shows, channels, or people, and they'll appear on this page. Or tell the agent what you like, and it will find some for you."><div className="empty-actions"><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button></div></Empty>
+          <Empty title="Nothing here yet" detail={runtime ? 'Add websites, shows, channels, or people, and they will appear on this page. Or tell the agent what you like.' : 'Add websites, shows, channels, or people, and they will appear on this page.'}><div className="empty-actions">{runtime ? <><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button><button type="button" className="btn" onClick={openOnboarding}>Setup guide</button></> : <><button type="button" className="btn btn-primary" onClick={openOnboarding}>Setup guide</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button></>}</div></Empty>
         ) : (
           <iframe key={view.design.id} ref={frame} className={`home-frame${cardWaiting ? ' is-waiting' : ''}`} title="Home page" sandbox="allow-scripts" src={homeFrame.address} onLoad={() => { drawn.current = ''; setFrameLoads(count => count + 1); }} />
         )}

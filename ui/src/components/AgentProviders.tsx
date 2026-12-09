@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Asterisk, AudioLines, Check, CircleSlash2, Compass, Flame, KeyRound, Languages, RefreshCw, Search, Speech, SquareTerminal } from 'lucide-react';
 import { refreshAgentStatus } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
@@ -16,7 +16,7 @@ const ACCOUNT_LABEL: Record<AgentCliStatus['id'], string> = {
   grok: 'Grok account',
 };
 
-function toolSummary(tool: AgentCliStatus, apiKeySaved = false): string {
+export function toolSummary(tool: AgentCliStatus, apiKeySaved = false): string {
   if (tool.problem === 'not_found') return 'Not installed';
   if (tool.problem === 'configured_missing') return 'The chosen program was not found';
   if (tool.problem === 'not_runnable') return 'Installed, but it would not run';
@@ -59,7 +59,7 @@ function ToolVersions({ tool }: { tool: AgentCliStatus }) {
   );
 }
 
-function ToolTile({ id }: { id: AgentCliStatus['id'] }) {
+export function ToolTile({ id }: { id: AgentCliStatus['id'] }) {
   if (id === 'claude') return <span className="tile tile-glyph tile-claude" aria-hidden="true"><Asterisk size={18} /></span>;
   if (id === 'grok') return <span className="tile tile-glyph tile-grok" aria-hidden="true"><CircleSlash2 size={17} /></span>;
   return <span className="tile tile-glyph tile-codex" aria-hidden="true"><SquareTerminal size={17} /></span>;
@@ -160,14 +160,9 @@ export function AgentClisPanel() {
   const [report, setReport] = useState<AgentCliReport | null>(null);
   const [keyProviders, setKeyProviders] = useState<KeyProvider[]>([]);
   const [checking, check] = useTask();
-
-  const load = useCallback(async () => {
-    if (server.state !== 'running') return;
-    await Promise.all([
-      api<AgentCliReport>('/agent-clis').then(setReport).catch(fail),
-      api<{ items: KeyProvider[] }>('/providers').then(rows => setKeyProviders(rows.items)).catch(() => {}),
-    ]);
-  }, [fail, server.state]);
+  const reportRef = useRef<AgentCliReport | null>(null);
+  const reprobingRef = useRef(false);
+  reportRef.current = report;
 
   const refresh = useCallback(() => check(async () => {
     setReport(await api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: {} }));
@@ -182,18 +177,18 @@ export function AgentClisPanel() {
       api<{ items: KeyProvider[] }>('/providers').then(rows => { if (active) setKeyProviders(rows.items); }).catch(() => {}),
     ]);
     const onFocus = () => {
-      setReport(current => {
-        if (current?.available && current.items.some(tool => !tool.signedIn)) {
-          void api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: {} })
-            .then(next => { if (active) { setReport(next); refreshAgentStatus(); } })
-            .catch(() => {});
-        }
-        return current;
-      });
+      const current = reportRef.current;
+      if (reprobingRef.current || !current?.available) return;
+      if (!current.items.some(tool => tool.installed && !tool.signedIn && !tool.problem)) return;
+      reprobingRef.current = true;
+      void api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: { checkReleases: false } })
+        .then(next => { if (active) { setReport(next); refreshAgentStatus(); } })
+        .catch(() => {})
+        .finally(() => { reprobingRef.current = false; });
     };
     window.addEventListener('focus', onFocus);
     return () => { active = false; window.removeEventListener('focus', onFocus); };
-  }, [epoch, fail, load, server.state]);
+  }, [epoch, fail, server.state]);
 
   const anthropicKey = keyProviders.find(provider => provider.id === 'anthropic');
 

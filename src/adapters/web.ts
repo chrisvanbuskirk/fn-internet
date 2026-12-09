@@ -39,7 +39,7 @@ import { refuseIfServedElsewhere } from './installed-jobs.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.67.0';
+export const CONTRACT_VERSION = '1.68.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -735,6 +735,14 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       } else if (path === '/api/server') {
         method(req, ['GET']); query(url, []);
         json(res, 200, { name: 'fn-internet', version: options.version ?? null, apiVersion: 'v1', contractVersion: CONTRACT_VERSION, capabilities: CAPABILITIES, tailscaleOrigin: tailOrigin?.origin ?? null, tailscaleUserLocked: Boolean(tailUser), startedAt, schedule: scheduler?.status() ?? null });
+      } else if (path === '/api/onboarding') {
+        method(req, ['GET', 'PATCH']); query(url, []);
+        if (req.method === 'GET') {
+          json(res, 200, service.onboardingGet(here));
+        } else {
+          if (!here) throw new HttpError(403, 'Setup state can only be updated on this computer.', 'this_computer_only');
+          json(res, 200, service.onboardingUpdate(await readJson(req)));
+        }
       } else if (path === '/api/agent-clis' || path === '/api/agent-clis/refresh') {
         // These run programs under the host's own login and show local paths, so tailnet clients get neither.
         const detector = onThisComputer(url, req, tailOrigin) ? options.agentClis : undefined;
@@ -744,11 +752,12 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, detector ? withUpkeep(await detector.status(), releases) : { available: false, checkedAt: null, items: [] });
         } else {
           method(req, ['POST']); query(url, []);
-          z.object({}).strict().parse(await readJson(req));
+          const { checkReleases = true } = z.strictObject({ checkReleases: z.boolean().optional() }).parse(await readJson(req));
           if (!detector) throw new HttpError(403, 'Agent tools can only be checked in the app on this computer.', 'this_computer_only');
           const report = await detector.refresh();
           // A click is the person asking, so npm is asked too, at most every ten minutes for each CLI.
-          await releases?.check(installedClis(report));
+          // Silent focus re-probes pass checkReleases: false so npm is never queried without an explicit click.
+          if (checkReleases) await releases?.check(installedClis(report));
           json(res, 200, withUpkeep(report, releases));
         }
       } else if (path === '/api/podcast-tools/models/download') {

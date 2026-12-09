@@ -5,14 +5,22 @@ import { inApp, native } from '../lib/native.ts';
 import { readOpmlFile, type OpmlFile } from '../lib/opml.ts';
 import { Field } from './ui.tsx';
 
-export function FeedSubscriptions({ onChanged }: { onChanged(): Promise<void> }) {
+export function OpmlImporter({
+  onChanged,
+  id = 'opml-file',
+  heading = 'Import subscriptions',
+  hint,
+}: {
+  onChanged(): Promise<void>;
+  id?: string;
+  heading?: string | null;
+  hint?: string;
+}) {
   const [file, setFile] = useState<OpmlFile | null>(null);
-  const [busy, setBusy] = useState<'reading' | 'importing' | 'exporting' | null>(null);
+  const [busy, setBusy] = useState<'reading' | 'importing' | null>(null);
   const [error, setError] = useState('');
   const [progress, setProgress] = useState(0);
   const [results, setResults] = useState<{ label: string; result: FeedImportResult }[] | null>(null);
-  const [kind, setKind] = useState<'all' | SubscriptionKind>('all');
-  const [saved, setSaved] = useState<{ name: string; count: number } | null>(null);
   const stop = useRef(false);
   useEffect(() => () => { stop.current = true; }, []);
 
@@ -49,17 +57,11 @@ export function FeedSubscriptions({ onChanged }: { onChanged(): Promise<void> })
     }
   }
 
-  async function exportFeeds() {
-    setBusy('exporting'); setError(''); setSaved(null);
-    try { setSaved(await agentApi('/library/subscriptions/export', { method: 'POST', body: { kind } })); }
-    catch (e) { setError((e as Error).message); }
-    finally { setBusy(null); }
-  }
-
-  return <div className="feed-transfer">
+  return (
     <section>
-      <h3>Import subscriptions</h3>
-      <Field id="opml-file" label="OPML file"><input id="opml-file" type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml" disabled={busy !== null} onChange={event => void choose(event.currentTarget.files?.[0])} /></Field>
+      {heading && <h3>{heading}</h3>}
+      {hint && <p className="hint">{hint}</p>}
+      <Field id={id} label="OPML file"><input id={id} type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml" disabled={busy !== null} onChange={event => void choose(event.currentTarget.files?.[0])} /></Field>
       {file && <>
         <p className="hint">{file.feeds.length} feed{file.feeds.length === 1 ? '' : 's'} to check{file.repeated ? ` · ${file.repeated} repeated in the file` : ''}. Each new feed is checked before it is added.</p>
         <div className="actions"><button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void importFeeds()}>Import feeds</button>
@@ -70,13 +72,32 @@ export function FeedSubscriptions({ onChanged }: { onChanged(): Promise<void> })
         <p role="status">{results.filter(row => row.result.status === 'added').length} added · {results.filter(row => row.result.status === 'existing').length} already in the library · {results.filter(row => row.result.status === 'skipped').length} skipped{file && results.length < file.feeds.length ? ` · ${file.feeds.length - results.length} unchecked` : ''}</p>
         {!!results.length && <details><summary>Feed results</summary><ul>{results.map(({ label, result }, index) => <li key={index}>{result.status === 'skipped' ? `${label} — ${result.message}` : `${result.name} — ${result.status === 'added' ? 'added' : 'already in the library'} (${result.connectorId === 'rss' ? 'website' : 'podcast'})`}</li>)}</ul></details>}
       </>}
+      {error && <p role="alert">{error}</p>}
     </section>
+  );
+}
+
+export function FeedSubscriptions({ onChanged }: { onChanged(): Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [kind, setKind] = useState<'all' | SubscriptionKind>('all');
+  const [saved, setSaved] = useState<{ name: string; count: number } | null>(null);
+
+  async function exportFeeds() {
+    setBusy(true); setError(''); setSaved(null);
+    try { setSaved(await agentApi('/library/subscriptions/export', { method: 'POST', body: { kind } })); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="feed-transfer">
+    <OpmlImporter onChanged={onChanged} />
     <section>
       <h3>Export subscriptions</h3>
-      <Field id="opml-kind" label="Include"><select id="opml-kind" value={kind} disabled={busy !== null} onChange={event => { setKind(event.currentTarget.value as typeof kind); setSaved(null); }}>
+      <Field id="opml-kind" label="Include"><select id="opml-kind" value={kind} disabled={busy} onChange={event => { setKind(event.currentTarget.value as typeof kind); setSaved(null); }}>
         <option value="all">Websites and podcasts</option><option value="rss">Websites only</option><option value="podcast">Podcasts only</option>
       </select></Field>
-      <div className="actions"><button type="button" className="btn" disabled={busy !== null} onClick={() => void exportFeeds()}>Export OPML</button>
+      <div className="actions"><button type="button" className="btn" disabled={busy} onClick={() => void exportFeeds()}>Export OPML</button>
         {saved && inApp && <button type="button" className="btn" onClick={() => void native.revealDataDir(true).catch(e => setError(e.message))}>Open exports folder</button>}</div>
       {saved && <p role="status">{saved.count} subscription{saved.count === 1 ? '' : 's'} saved in the library’s exports folder as {saved.name}.</p>}
     </section>

@@ -1170,10 +1170,53 @@ html[data-platform="mac"] .settings-backdrop { padding-top: 40px }
 .source-modal-copy h1 { padding-inline: 0; font-size: 14.5px; font-weight: 600; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .source-modal-copy p { margin-top: 1px; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
+/* First-run onboarding modal matching Settings and Connections two-pane architecture. */
+.onboarding-modal { width: min(100%, 1040px); height: min(100%, 760px); grid-template-columns: 248px minmax(0, 1fr) }
+.onboarding-nav-sub { padding-inline: 6px; margin-top: -6px }
+.onboarding-step-done { color: var(--ok) }
+.onboarding-step-counter { flex: none; font-size: 12px; font-variant-numeric: tabular-nums }
+.onboarding-rail-foot { flex: none; display: grid; gap: 10px; padding: 12px 14px 14px; border-top: 1px solid var(--line) }
+.onboarding-tally { display: grid; gap: 3px }
+.onboarding-tally .settings-nav-label { margin: 0; padding: 0 }
+.onboarding-skip-all { justify-self: start; font-size: 12px; color: var(--text-2) }
+.onboarding-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 22px; border-top: 1px solid var(--line); background: var(--bg) }
+.onboarding-foot-right { display: flex; align-items: center; gap: 8px }
+.onboarding-mode-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+.onboarding-filter-row { display: grid; gap: 10px }
+.onboarding-narrow { width: min(100%, 660px) }
+.onboarding-narrow .form-section + .form-section { margin-top: 20px }
+.onboarding-hints-list { margin: 0 0 12px; padding-left: 34px; list-style: disc; display: grid; gap: 5px; font-size: 12.5px; color: var(--text-2); line-height: 1.45 }
+.onboarding-cli-card { display: grid; gap: 10px; padding: 12px 14px }
+.onboarding-cli-head { display: flex; align-items: center; gap: 11px; min-width: 0 }
+.onboarding-cli-head .tile { width: 30px; height: 30px; border-radius: 8px; flex: none }
+.onboarding-cli-body { display: grid; gap: 8px; padding-left: 41px }
+.onboarding-social-grid { display: grid; gap: 8px; padding: 12px 14px }
+.onboarding-social-card { display: grid; gap: 6px; width: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; text-align: left; cursor: default }
+.onboarding-social-card:hover { background: var(--hover) }
+.onboarding-social-card.is-selected { border-color: var(--tint); background: var(--active) }
+.onboarding-social-head { display: flex; align-items: center; gap: 10px }
+.onboarding-social-head .tile { width: 30px; height: 30px; border-radius: 8px; flex: none }
+.onboarding-social-title { flex: 1; display: grid; gap: 1px; min-width: 0 }
+.onboarding-social-title strong { font-size: 13.5px; font-weight: 550 }
+.onboarding-social-desc { font-size: 12px; line-height: 1.4 }
+.onboarding-check { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 50%; color: var(--bg) }
+.onboarding-check.is-checked { border-color: var(--tint); background: var(--tint); color: var(--accent-text) }
+.settings-pane-body.is-chat { display: flex; flex-direction: column; overflow: hidden }
+.onboarding-chat-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 14px 22px 16px; gap: 12px }
+.onboarding-chat-meta { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line) }
+.onboarding-chat-runtime { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px }
+.onboarding-chat-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px }
+.onboarding-chat-empty { display: grid; gap: 12px; padding-top: 8px }
+.onboarding-topic-chips { display: flex; flex-wrap: wrap; gap: 6px }
+.onboarding-chat-composer { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg) }
+.onboarding-chat-composer:focus-within { border-color: var(--tint); box-shadow: 0 0 0 2px var(--tint) }
+.onboarding-chat-composer textarea { flex: 1; min-height: 44px; max-height: 120px; resize: vertical; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; outline: none; user-select: text; -webkit-user-select: text }
+
 @media (max-width: 760px) {
-  .settings-modal { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) }
+  .settings-modal, .onboarding-modal { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) }
   .settings-nav { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--line) }
   .settings-pane-head { padding-inline: 16px }
   .settings-pane-column, .connections-pane-column { padding-inline: 16px }
   .connections-grid { grid-template-columns: minmax(0, 1fr) }
+  .onboarding-cli-body { padding-left: 0 }
 }

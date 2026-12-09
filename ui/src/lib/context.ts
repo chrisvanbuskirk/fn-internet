@@ -56,6 +56,8 @@ export interface AppContextValue {
   connectionsOpen: boolean;
   /** Whether a per-source Settings modal sheet is open. */
   sourceSettingsOpen: boolean;
+  /** Whether the first-run setup guide modal is open. */
+  onboardingOpen: boolean;
   /** Opens the unified Settings modal sheet, optionally targeting a section and anchor. */
   openSettings(section?: SettingsSection, anchor?: string): void;
   /** Closes the unified Settings modal sheet without disturbing the underlying view. */
@@ -68,6 +70,8 @@ export interface AppContextValue {
   openSourceSettings(sourceId: string): void;
   /** Closes the per-source settings modal sheet. */
   closeSourceSettings(): void;
+  /** Opens the guided library setup flow from anywhere on this computer. */
+  openOnboarding(): void;
   /** Signals mounted views to reload after an in-place Settings/account/retention change. */
   bumpEpoch(): void;
   /** Increments when navigating to a specific item on the already-active hash. */

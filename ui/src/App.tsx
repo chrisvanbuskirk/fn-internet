@@ -16,7 +16,7 @@ import { PodcastBar } from './components/PodcastBar.tsx';
 import { PodcastExcerpt } from './components/PodcastExcerpt.tsx';
 import { onTurnEnded } from './lib/live-turn.ts';
 import { libraryMoved, refreshFor, syncMessage, type Seen } from './lib/refresh.ts';
-import type { HomeView, KeysStatus, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
+import type { HomeView, KeysStatus, OnboardingState, OnboardingView, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
 import { DeviceSignIn } from './components/DeviceSignIn.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { RefreshPanel } from './components/RefreshPanel.tsx';
@@ -32,6 +32,7 @@ import { BrowserView } from './views/Browser.tsx';
 import { XFeed } from './views/XFeed.tsx';
 import { ConnectionDetail } from './views/ConnectionDetail.tsx';
 import { ConnectionsModal } from './components/ConnectionsModal.tsx';
+import { OnboardingModal } from './components/OnboardingModal.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { SourceSettingsSheet } from './components/SourceSettingsSheet.tsx';
 import { PeopleView } from './views/People.tsx';
@@ -56,6 +57,15 @@ export function App() {
   const lastContentHash = useRef<string>(initialContentHash);
   const scrollNonce = useRef(0);
   const [sourceSettingsId, setSourceSettingsId] = useState<string | null>(() => initialSourceOverlay);
+  const [onboardingState, setOnboardingState] = useState<OnboardingState | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const onboardingOpenRef = useRef(false);
+  onboardingOpenRef.current = onboardingOpen;
+  const resumeOnboardingRef = useRef(false);
+  const ignoreHashCloseRef = useRef(false);
+  const onboardingReqRef = useRef(0);
+  const anyOtherModalRef = useRef(false);
+  anyOtherModalRef.current = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null;
   const shellRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
@@ -129,30 +139,98 @@ export function App() {
     }
   }, []);
 
-  const openSettings = useCallback((section?: SettingsSection, anchor?: string) => {
+  const persistOnboarding = useCallback((patch: Partial<Pick<OnboardingState, 'status' | 'step' | 'selectedSocial'>>) => {
+    const seq = ++onboardingReqRef.current;
+    setOnboardingState(current => ({
+      status: patch.status ?? current?.status ?? 'in_progress',
+      step: patch.step !== undefined ? patch.step : (current?.step ?? null),
+      selectedSocial: patch.selectedSocial ?? current?.selectedSocial ?? [],
+      completedAt: patch.status === 'completed'
+        ? (current?.status === 'completed' && current.completedAt ? current.completedAt : new Date().toISOString())
+        : patch.status !== undefined ? null : (current?.completedAt ?? null),
+    }));
+    void api<OnboardingView>('/onboarding', { method: 'PATCH', body: patch })
+      .then(view => { if (seq === onboardingReqRef.current) setOnboardingState(view.state); })
+      .catch(() => {});
+  }, []);
+
+  const dismissOnboardingIfOpen = useCallback(() => {
+    resumeOnboardingRef.current = false;
+    if (onboardingOpenRef.current) {
+      setOnboardingOpen(false);
+      persistOnboarding({ status: 'skipped' });
+    }
+  }, [persistOnboarding]);
+
+  const openSettings = useCallback((section?: SettingsSection, anchor?: string, preserveOnboarding = false) => {
     captureFocus();
+    if (!preserveOnboarding) dismissOnboardingIfOpen();
     const next = section ?? lastSettingsSection.current;
     lastSettingsSection.current = next;
     setConnectionsModal(null);
     setSourceSettingsId(null);
     scrollNonce.current += 1;
     setSettingsModal({ section: next, anchor, nonce: scrollNonce.current });
-  }, [captureFocus]);
+  }, [captureFocus, dismissOnboardingIfOpen]);
 
   const closeSettings = useCallback(() => {
     setSettingsModal(null);
+    const resuming = resumeOnboardingRef.current;
+    if (resuming) {
+      resumeOnboardingRef.current = false;
+      setOnboardingOpen(true);
+    }
     if (isOverlayHash(location.hash)) {
+      if (resuming) ignoreHashCloseRef.current = true;
       // Restore the underlying content hash without mutating the trail or wiping rememberedItem.
       location.replace(`#${lastContentHash.current || 'today'}`);
     }
   }, []);
 
+  const openOnboarding = useCallback(() => {
+    captureFocus();
+    resumeOnboardingRef.current = false;
+    setSettingsModal(null);
+    setConnectionsModal(null);
+    setSourceSettingsId(null);
+    if (isOverlayHash(location.hash)) {
+      ignoreHashCloseRef.current = true;
+      location.replace(`#${lastContentHash.current || 'today'}`);
+    }
+    setOnboardingOpen(true);
+    persistOnboarding({ status: 'in_progress', step: 'agent' });
+  }, [captureFocus, persistOnboarding]);
+
+  const suspendOnboardingToSettings = useCallback((section: SettingsSection) => {
+    resumeOnboardingRef.current = true;
+    setOnboardingOpen(false);
+    openSettings(section, undefined, true);
+  }, [openSettings]);
+
+  const completeOnboarding = useCallback((destination?: { hash: string; item?: string }) => {
+    resumeOnboardingRef.current = false;
+    setOnboardingOpen(false);
+    persistOnboarding({ status: 'completed', step: 'launch' });
+    if (destination) {
+      navigate(destination.hash, destination.item !== undefined ? { item: destination.item } : undefined);
+    } else {
+      navigate(homeFrame?.available ? 'home' : 'today');
+    }
+  }, [homeFrame?.available, navigate, persistOnboarding]);
+
+  const skipOnboarding = useCallback(() => {
+    resumeOnboardingRef.current = false;
+    setOnboardingOpen(false);
+    persistOnboarding({ status: 'skipped' });
+  }, [persistOnboarding]);
+
   const openConnections = useCallback((section: ConnectionsSection = 'all') => {
     captureFocus();
+    dismissOnboardingIfOpen();
     setSettingsModal(null);
     setSourceSettingsId(null);
     setConnectionsModal(section);
-  }, [captureFocus]);
+  }, [captureFocus, dismissOnboardingIfOpen]);
 
   const closeConnections = useCallback(() => {
     setConnectionsModal(null);
@@ -306,7 +384,10 @@ export function App() {
     openedHome.current = true;
     if (location.hash.length > 1) return;
     void api<HomeView>('/home').then(home => {
-      if (home.chosen && !home.problem && !home.unfinished && location.hash.length <= 1) navigate('home', { replace: true });
+      if (home.chosen && !home.problem && !home.unfinished && location.hash.length <= 1) {
+        if (onboardingOpenRef.current) ignoreHashCloseRef.current = true;
+        navigate('home', { replace: true });
+      }
     }).catch(() => {});
   }, [homeFrame, navigate, server?.state]);
 
@@ -332,7 +413,25 @@ export function App() {
   settingsOpenRef.current = settingsModal !== null;
   const connectionsOpenRef = useRef(false);
   connectionsOpenRef.current = connectionsModal !== null;
-  const modalOpen = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null;
+  const modalOpen = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null || onboardingOpen;
+
+  // Check once per server run whether this fresh local library should open the first-run setup guide.
+  useEffect(() => {
+    if (server?.state !== 'running') return;
+    let active = true;
+    const seq = ++onboardingReqRef.current;
+    void api<OnboardingView>('/onboarding')
+      .then(view => {
+        if (!active || seq !== onboardingReqRef.current) return;
+        setOnboardingState(view.state);
+        if (view.shouldShow && !anyOtherModalRef.current && !resumeOnboardingRef.current) {
+          captureFocus();
+          setOnboardingOpen(true);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [captureFocus, server?.state, server?.url]);
 
   // Make the background shell inert while a modal sheet is open, and restore focus when all modals close.
   useEffect(() => {
@@ -350,6 +449,7 @@ export function App() {
       const settingsOverlay = settingsSectionFromHash(location.hash);
       if (settingsOverlay) {
         captureFocus();
+        dismissOnboardingIfOpen();
         lastSettingsSection.current = settingsOverlay;
         setConnectionsModal(null);
         setSourceSettingsId(null);
@@ -361,6 +461,7 @@ export function App() {
       const connectionsOverlay = connectionsSectionFromHash(location.hash);
       if (connectionsOverlay) {
         captureFocus();
+        dismissOnboardingIfOpen();
         setSettingsModal(null);
         setSourceSettingsId(null);
         setConnectionsModal(connectionsOverlay);
@@ -376,6 +477,11 @@ export function App() {
       }
       const clean = (location.hash.startsWith('#') ? location.hash.slice(1) : location.hash).trim() || 'today';
       lastContentHash.current = clean;
+      if (ignoreHashCloseRef.current) {
+        ignoreHashCloseRef.current = false;
+      } else {
+        dismissOnboardingIfOpen();
+      }
       setSettingsModal(null);
       setConnectionsModal(null);
       setSourceSettingsId(null);
@@ -392,12 +498,12 @@ export function App() {
       // In a browser these are the browser's own, and it does the same thing with them.
       const size = inApp ? textSizeKey(event.key) : null;
       if (size) { event.preventDefault(); chooseTextSize(stepTextSize(textSize(), size)); }
-      if (event.key === '[' || event.key === ']') { event.preventDefault(); step(event.key === '[' ? -1 : 1); }
+      if (event.key === '[' || event.key === ']') { event.preventDefault(); dismissOnboardingIfOpen(); step(event.key === '[' ? -1 : 1); }
       if (event.key === '4') { event.preventDefault(); if (connectionsOpenRef.current) closeConnections(); else openConnections(); return; }
       if (event.key === '5') { event.preventDefault(); openSettings(); return; }
       const place = ['today', 'everything', 'saved', 'connections', 'settings', 'agent', 'browser'][Number(event.key) - 1];
-      if (place) { event.preventDefault(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
-      if (event.key === '0') { event.preventDefault(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
+      if (place) { event.preventDefault(); dismissOnboardingIfOpen(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
+      if (event.key === '0') { event.preventDefault(); dismissOnboardingIfOpen(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
     };
     window.addEventListener('hashchange', onHash);
     window.addEventListener(DIRECTORY_SEARCH_EVENT, onDirectorySearch);
@@ -409,15 +515,15 @@ export function App() {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('keydown', onKey);
     };
-  }, [captureFocus, closeConnections, closeSettings, loadKeys, loadStatus, moveTrail, openConnections, openSettings, server?.state, step]);
+  }, [captureFocus, closeConnections, closeSettings, dismissOnboardingIfOpen, loadKeys, loadStatus, moveTrail, openConnections, openSettings, server?.state, step]);
 
   const refreshing = refreshingLocally || Boolean(status?.syncing);
   const settingsOpen = settingsModal !== null;
   const connectionsOpen = connectionsModal !== null;
   const sourceSettingsOpen = sourceSettingsId !== null;
   const value = useMemo<AppContextValue | null>(() => server && {
-    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, openSettings, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, bumpEpoch, openSignal,
-  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, openConnections, openSettings, openSignal, openSourceSettings, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
+    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSettings, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, openOnboarding, bumpEpoch, openSignal,
+  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, onboardingOpen, openConnections, openOnboarding, openSettings, openSignal, openSourceSettings, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
 
   if (!server || !value) return <Boot server={null} onChange={setServer} />;
   // First start or a failure only takes over the window until a library is available.
@@ -479,6 +585,16 @@ export function App() {
       </div>
       {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
       <PodcastExcerpt />
+      {onboardingOpen && onboardingState && (
+        <OnboardingModal
+          initialState={onboardingState}
+          topModal={!sourceSettingsId}
+          onPersist={persistOnboarding}
+          onSuspendToSettings={suspendOnboardingToSettings}
+          onComplete={completeOnboarding}
+          onSkip={skipOnboarding}
+        />
+      )}
       {connectionsModal && (
         <ConnectionsModal
           section={connectionsModal}

@@ -778,7 +778,7 @@ function chunkChannels(channels: ParsedYouTubeCsv['channels']): ParsedYouTubeCsv
   return batches;
 }
 
-function YouTubeTakeoutImport() {
+export function YouTubeTakeoutImport({ onChanged }: { onChanged?(): Promise<void> } = {}) {
   const { announce, loadSources, loadStatus } = useApp();
   const [parsed, setParsed] = useState<ParsedYouTubeCsv | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -813,11 +813,11 @@ function YouTubeTakeoutImport() {
       }
       setOutcome({ added, existing });
       setParsed(null);
-      if (added > 0) await Promise.all([loadSources(), loadStatus()]);
+      if (added > 0) await Promise.all([loadSources(), loadStatus(), onChanged?.()]);
       announce(added ? `${plural(added, 'YouTube channel')} added.` : 'Every channel in that file is already in your library.');
     } catch (caught) {
       setError((caught as Error).message);
-      if (added > 0) await Promise.all([loadSources(), loadStatus()]);
+      if (added > 0) await Promise.all([loadSources(), loadStatus(), onChanged?.()]);
     }
   });
 

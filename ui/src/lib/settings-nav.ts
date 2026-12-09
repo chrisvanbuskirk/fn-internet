@@ -171,6 +171,7 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: 'general', label: 'Appearance', description: 'System, Light, or Dark theme', keywords: ['appearance', 'dark mode', 'light mode', 'color', 'theme', 'system'], anchor: 'settings-general' },
   { section: 'general', label: 'Text size', description: 'Zoom everything in the window (⌘+ / ⌘−)', keywords: ['font', 'text size', 'scale', 'zoom', 'bigger', 'smaller', 'readability'], anchor: 'settings-general' },
   { section: 'general', label: 'Open at login & Keep running', description: 'Background startup and menu bar / tray behavior', keywords: ['autostart', 'startup', 'launch', 'login', 'close window', 'background', 'tray', 'menu bar'], anchor: 'settings-general' },
+  { section: 'general', label: 'Setup guide', description: 'Run the guided setup for agent CLIs, OPML, YouTube, social accounts, and Home', keywords: ['setup', 'onboarding', 'guide', 'first run', 'wizard', 'import', 'opml', 'takeout'], anchor: 'settings-setup' },
 
   // Home
   { section: 'home', label: 'Home themes', description: 'Choose or remix a starter Home design', keywords: ['home', 'theme', 'themes', 'layout', 'newspaper', 'starter', 'page', 'remix'], anchor: 'settings-home' },
