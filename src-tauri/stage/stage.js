@@ -25,7 +25,7 @@
   // The shortcuts the window does something with on Home, because a key pressed in a frame never reaches it. Anything
   // else, like the arrows, stays here and scrolls the page.
   const KEYS = new Set(['m', 's', 'o', 'Escape']);
-  const COMMAND_KEYS = /^[r[\]0-9]$/;
+  const COMMAND_KEYS = /^[r[\]0-9,]$/;
   const THEMES = new Set(['light', 'dark']);
 
   const tell = message => parent.postMessage(message, '*');

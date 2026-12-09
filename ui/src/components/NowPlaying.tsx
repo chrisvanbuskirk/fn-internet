@@ -115,7 +115,7 @@ function Transcript() {
   </>;
   if (activeJob) return <PodcastJobStatus job={activeJob} busy={busy} onCancel={cancel} />;
   if (!usesPublisher(track.detail) && !track.detail.transcription.available && !canElevenLabs) {
-    return <p className="hint">Set up local transcription in Settings, or add an ElevenLabs key in Connections.</p>;
+    return <p className="hint">Set up local transcription in Settings → Podcasts, or add an ElevenLabs key in Settings → API Providers.</p>;
   }
   return <div className="stack">
     {failed?.error && <p className="error-text" role="alert">{failed.error}</p>}

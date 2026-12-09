@@ -15,7 +15,15 @@ export function applyTheme(theme: Theme): void {
   native.setWindowTheme(theme === 'system' ? null : theme);
 }
 
+const listeners = new Set<(theme: Theme) => void>();
+
+export function onThemeChange(listener: (theme: Theme) => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 export function chooseTheme(theme: Theme): void {
   applyTheme(theme);
   try { localStorage.setItem('li-theme', theme); } catch { /* A remembered theme is only a convenience. */ }
+  for (const listener of listeners) listener(theme);
 }

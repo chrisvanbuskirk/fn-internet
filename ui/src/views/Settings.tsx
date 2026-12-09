@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, FileCode2, FileText, Folder, FolderOpen, Globe, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
-import { agentApi } from '../lib/agent.ts';
+import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
@@ -19,7 +19,7 @@ import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
 import { CopyValue, ExternalLink, Field, Segmented, Switch } from '../components/ui.tsx';
-import { BlueskyPage, ChildList, CollectNow, MastodonPage, SectionKeep, SectionOverview, SectionRefresh, XPage, YouTubePage } from './ConnectionDetail.tsx';
+import { BlueskyPage, ChildList, CollectNow, Latest, MastodonPage, SectionKeep, SectionOverview, SectionRefresh, XPage, YouTubePage } from './ConnectionDetail.tsx';
 
 function uptimeLabel(startedAt?: string): string | null {
   if (!startedAt) return null;
@@ -49,7 +49,7 @@ export function GeneralPane({ host }: { host: HostState }) {
   useEffect(() => onTextSize(setSize), []);
   const [busy, run] = useTask();
   return (
-    <Section id="settings-general" title="General">
+    <Section id="settings-general">
       <Row label="Appearance" icon={SunMoon}>
         <Segmented label="Appearance" value={host.theme} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={host.chooseTheme} />
       </Row>
@@ -76,9 +76,16 @@ export function GeneralPane({ host }: { host: HostState }) {
 }
 
 export function HomePane({ theme }: { theme: Theme }) {
+  const { homeFrame } = useApp();
   return (
-    <div id="settings-home">
-      <HomeThemes appearance={theme} />
+    <div id="settings-home" className="settings-embedded">
+      {!homeFrame?.available ? (
+        <Section>
+          <p className="hint">{homeFrame === null ? 'Checking Home availability…' : 'Home is currently available on macOS.'}</p>
+        </Section>
+      ) : (
+        <HomeThemes appearance={theme} />
+      )}
     </div>
   );
 }
@@ -88,11 +95,14 @@ function PodcastToolsSection({ settings, onSettings }: { settings: HostSettings;
   const [draft, setDraft] = useState(settings.podcastTools);
   const [tools, setTools] = useState<TranscriptionTools | null>(null);
   const [busy, run] = useTask();
-  const { announce, fail, epoch } = useApp();
+  const { announce, fail, epoch, server } = useApp();
   useEffect(() => { setDraft(settings.podcastTools); }, [settings.podcastTools]);
   useEffect(() => {
-    void api<TranscriptionTools>('/podcast-tools').then(setTools).catch(fail);
-  }, [fail, epoch, settings.podcastTools]);
+    if (server.state !== 'running') return;
+    let active = true;
+    void api<TranscriptionTools>('/podcast-tools').then(next => { if (active) setTools(next); }).catch(error => { if (active) fail(error); });
+    return () => { active = false; };
+  }, [fail, epoch, server.state, settings.podcastTools]);
   const found = (path: string | null, install: string) => path ? <code>{path}</code> : <>Not found. Install it with <code>{install}</code>, then reopen Settings.</>;
   const [downloading, setDownloading] = useState<string | null>(null);
   const download = (id: string) => run(async () => {
@@ -183,6 +193,7 @@ export function PodcastsPane({ host }: { host: HostState }) {
         />
         {count > 0 && (
           <>
+            <Latest path="/items?connectorId=podcast&limit=3" read="podcasts" />
             <SectionRefresh section="podcast" />
             <SectionKeep section="podcast" />
             <ChildList title="Shows" connectorId="podcast" parent="podcasts" empty="" embedded />
@@ -194,10 +205,15 @@ export function PodcastsPane({ host }: { host: HostState }) {
 }
 
 function ScheduleSection({ settings, info, onSettings }: { settings: HostSettings; info: ServerInfo | null; onSettings(next: HostSettings): void }) {
-  const { announce, epoch, fail } = useApp();
+  const { announce, epoch, fail, server } = useApp();
   const [schedules, setSchedules] = useState<Schedules | null>(null);
   const [busy, run] = useTask();
-  useEffect(() => { void api<Schedules>('/schedules').then(setSchedules).catch(fail); }, [epoch, fail]);
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void api<Schedules>('/schedules').then(next => { if (active) setSchedules(next); }).catch(error => { if (active) fail(error); });
+    return () => { active = false; };
+  }, [epoch, fail, server.state]);
   return (
     <Section id="settings-refresh" title="Refresh schedule" footer={<>
       <p>This is the default. Individual sources can override their schedule from their own Settings button.</p>
@@ -215,10 +231,15 @@ function ScheduleSection({ settings, info, onSettings }: { settings: HostSetting
 }
 
 function StorageSection() {
-  const { announce, epoch, fail, loadStatus } = useApp();
+  const { announce, bumpEpoch, epoch, fail, loadStatus, server } = useApp();
   const [status, setStatus] = useState<RetentionStatus | null>(null);
-  useEffect(() => { void api<RetentionStatus>('/retention').then(setStatus).catch(fail); }, [epoch, fail]);
-  if (!status) return null;
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void api<RetentionStatus>('/retention').then(next => { if (active) setStatus(next); }).catch(error => { if (active) fail(error); });
+    return () => { active = false; };
+  }, [epoch, fail, server.state]);
+  if (!status) return <Section id="settings-storage" title="Storage"><p className="hint">{server.state !== 'running' ? 'Waiting for the local server…' : 'Loading storage rules…'}</p></Section>;
   const { storage, lastSweep } = status;
   return (
     <Section id="settings-storage" title="Storage" footer={<>
@@ -230,6 +251,7 @@ function StorageSection() {
         const next = await api<RetentionStatus & { removed: number }>('/retention/default', { method: 'PUT', body: { keep, removes } });
         setStatus(next);
         await loadStatus();
+        if (next.removed) bumpEpoch();
         announce(next.removed ? `Removed ${plural(next.removed, 'stored item')}.` : 'Saved.');
       }} />
     </Section>
@@ -237,12 +259,19 @@ function StorageSection() {
 }
 
 function BackupSection() {
-  const { announce } = useApp();
+  const { announce, epoch, server } = useApp();
   const [files, setFiles] = useState<BackupFile[] | null>(null);
   const [busy, run] = useTask();
   const load = useCallback(async () => setFiles((await agentApi<{ items: BackupFile[] }>('/library/backups')).items), []);
-  useEffect(() => { void load().catch(() => setFiles(null)); }, [load]);
-  if (!files) return null;
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void agentApi<{ items: BackupFile[] }>('/library/backups')
+      .then(result => { if (active) setFiles(result.items); })
+      .catch(() => { if (active) setFiles(null); });
+    return () => { active = false; };
+  }, [epoch, server.state]);
+  if (!files) return <div id="settings-backups" />;
   const latest = files.find(file => file.kind === 'library');
   return (
     <Section id="settings-backups" title="Backups" footer="A private copy of the whole library, chats included, in its backups folder. It leaves out keys and sign-ins, and a chat you delete stays in copies made before that.">
@@ -285,14 +314,22 @@ const CONNECTION_ICONS: Record<string, RowIcon> = {
 };
 
 function AgentSharingSection() {
-  const { fail } = useApp();
+  const { epoch, server } = useApp();
   const [sharing, setSharing] = useState<AgentSharing | null>(null);
   const [busy, run] = useTask();
-  useEffect(() => { void agentApi<AgentSharing>('/agent/sharing').then(setSharing).catch(() => setSharing(null)); }, [fail]);
-  if (!sharing) return null;
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void agentApi<AgentSharing>('/agent/sharing')
+      .then(next => { if (active) setSharing(next); })
+      .catch(() => { if (active) setSharing(null); });
+    return () => { active = false; };
+  }, [epoch, server.state]);
+  if (!sharing) return <div id="settings-agent-sharing" />;
   const change = (id: string, shared: boolean) => void run(async () => {
     const readable = sharing.items.filter(entry => entry.id === id ? shared : entry.shared).map(entry => entry.id);
     setSharing(await agentApi<AgentSharing>('/agent/sharing', { method: 'PATCH', body: { readable } }));
+    refreshAgentStatus();
   });
   return (
     <Section id="settings-agent-sharing" title="Shared with the agent" footer={<p>The agent can read text from these. What it reads goes to the company running it, through your own login. Whether it can use one of your accounts is set on that account's pane in the left sidebar.</p>}>
@@ -388,7 +425,7 @@ function TailnetSection({ settings, info, onSettings, onPairQr }: {
 }
 
 function DevicesSection({ tailnetOrigin, approvedDevice, qrTrigger }: { tailnetOrigin: string | null; approvedDevice: SignInRequest | null; qrTrigger: number }) {
-  const { announce } = useApp();
+  const { announce, epoch, server } = useApp();
   const [devices, setDevices] = useState<Devices | null>(null);
   const [name, setName] = useState('');
   const [canApprove, setCanApprove] = useState(false);
@@ -419,7 +456,16 @@ function DevicesSection({ tailnetOrigin, approvedDevice, qrTrigger }: { tailnetO
     });
     paired.current = next.items.length;
   }), [announce]);
-  useEffect(() => { void load().catch((error: unknown) => { setDevices(null); setProblem(error instanceof Error ? error.message : 'The paired devices could not be read.'); }); }, [load]);
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void load().catch((error: unknown) => {
+      if (!active) return;
+      setDevices(null);
+      setProblem(error instanceof Error ? error.message : 'The paired devices could not be read.');
+    });
+    return () => { active = false; };
+  }, [epoch, load, server.state]);
   const startQr = useCallback((scopes: string[]) => void run(async () => {
     const created = await agentApi<QrLoginStart>('/agent/devices/qr-login', { method: 'POST', body: { scopes } });
     setQr(created);
@@ -435,19 +481,19 @@ function DevicesSection({ tailnetOrigin, approvedDevice, qrTrigger }: { tailnetO
     }
   }, [qrTrigger, tailnetOrigin, qrWrite, qrAgent, qrApprove, startQr]);
   const listed = approvedDevice && devices?.items.some(device => device.name === approvedDevice.name && device.createdAt >= approvedDevice.createdAt);
-  const pairingUntil = pairing ? Date.parse(pairing.expiresAt) : 0;
-  const qrUntil = qr ? Date.parse(qr.expiresAt) : 0;
+  const pairingUntil = pairing ? Date.parse(pairing.expiresAt) : devices?.pairing ? Date.parse(devices.pairing.expiresAt) : 0;
+  const qrUntil = qr ? Date.parse(qr.expiresAt) : devices?.qrLogin ? Date.parse(devices.qrLogin.expiresAt) : 0;
   const signInUntil = approvedDevice && !listed ? Date.parse(approvedDevice.expiresAt) : 0;
   const watchUntil = Math.max(pairingUntil, qrUntil, signInUntil);
   useEffect(() => {
-    if (watchUntil <= Date.now()) return;
+    if (server.state !== 'running' || watchUntil <= Date.now()) return;
     const timer = setInterval(() => {
       void load().catch(() => undefined);
       if (Date.now() >= watchUntil) clearInterval(timer);
     }, 2500);
     return () => clearInterval(timer);
-  }, [load, watchUntil]);
-  if (!devices) return problem ? <Section id="settings-devices" title="Connected devices"><p className="error-text" role="alert">{problem}</p></Section> : null;
+  }, [load, server.state, watchUntil]);
+  if (!devices) return <Section id="settings-devices" title="Connected devices">{problem ? <p className="error-text" role="alert">{problem}</p> : <p className="hint">{server.state !== 'running' ? 'Waiting for the local server…' : 'Loading connected devices…'}</p>}</Section>;
   const approveLine = (approve: boolean) => approve ? 'It will be able to approve changes.' : 'It will be able to read and ask.';
   const cancel = () => void run(async () => {
     await agentApi('/agent/devices/pairing', { method: 'DELETE' });
@@ -485,6 +531,7 @@ function DevicesSection({ tailnetOrigin, approvedDevice, qrTrigger }: { tailnetO
         </div>
       )}
       {qrLapsed && !qr && <p className="hint" role="status">That QR code expired before it was scanned. Generate a new one to try again.</p>}
+      {!qr && devices.qrLogin && <p className="hint">A QR pairing link from earlier is still waiting, until {moment(devices.qrLogin.expiresAt)}. Generating a new one replaces it. <button type="button" className="text-btn" disabled={busy} onClick={cancelQr}>Cancel it</button></p>}
       {tailnetOrigin && !qr && <ActionRow icon={QrIcon} disabled={busy} onClick={() => startQr(qrScopes)}>Pair a mobile device with QR code</ActionRow>}
       {devices.items.map(device => (
         <div className="form-sub" key={device.id}>

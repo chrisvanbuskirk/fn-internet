@@ -178,7 +178,7 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
             ? 'Transcribe on this computer. The audio downloads first if needed.'
             : canElevenLabs
               ? 'Transcribe with ElevenLabs, or set up local transcription in Settings.'
-              : 'Set up local transcription in Settings, or add an ElevenLabs key in Connections.'}</p>
+              : 'Set up local transcription in Settings → Podcasts, or add an ElevenLabs key in Settings → API Providers.'}</p>
         <div className="actions">
           {(usesPublisher(state) || state.transcription.available || !canElevenLabs) && <button className="btn" disabled={busy || working || (!usesPublisher(state) && !state.transcription.available)} onClick={() => void action('transcribe')}>{usesPublisher(state) ? 'Get transcript' : 'Transcribe on this computer'}</button>}
           {canElevenLabs && <button className="btn" disabled={busy || working} onClick={() => void action('transcribe', { provider: 'elevenlabs' })}>Transcribe with ElevenLabs ({elevenCost})</button>}

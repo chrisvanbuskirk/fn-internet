@@ -126,6 +126,7 @@ const clockText = (at: string) => {
 
 /** What the app's schedule does by itself besides automations. Each row opens the place it's set, because this only shows them. */
 function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
+  const { openSourceSettings } = useApp();
   const of = <K extends ScheduledJob['kind']>(kind: K) => items.filter((item): item is Extract<ScheduledJob, { kind: K }> => item.kind === kind);
   const refresh = [...of('refresh'), ...of('section'), ...of('source')];
   const downloads = of('downloads');
@@ -150,7 +151,7 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
               <span className="hint">{item.from === 'default' ? 'Same as default' : hoursText(item.hours)}</span>
             </LinkRow>
           ) : (
-            <LinkRow key={`source:${item.sourceId}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#connection/source/${encodeURIComponent(item.sourceId)}?from=${CONNECTION[item.section] ?? 'websites'}`} detail={nextText(item.nextAt)}>
+            <LinkRow key={`source:${item.sourceId}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#connection/source/${encodeURIComponent(item.sourceId)}?from=${CONNECTION[item.section] ?? 'websites'}`} onClick={event => { event.preventDefault(); openSourceSettings(item.sourceId); }} detail={nextText(item.nextAt)}>
               <span className="form-link-title">{item.name}</span>
               <span className="hint">{hoursText(item.hours)}</span>
             </LinkRow>
@@ -160,7 +161,7 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
       {downloads.length > 0 && (
         <Section title="Podcast downloads" footer={footer(1)}>
           {downloads.map(item => (
-            <LinkRow key={item.sourceId} icon={Download} href={`#connection/source/${encodeURIComponent(item.sourceId)}?from=podcasts`} detail={nextText(item.nextAt)}>
+            <LinkRow key={item.sourceId} icon={Download} href={`#connection/source/${encodeURIComponent(item.sourceId)}?from=podcasts`} onClick={event => { event.preventDefault(); openSourceSettings(item.sourceId); }} detail={nextText(item.nextAt)}>
               <span className="form-link-title">{item.name}</span>
               <span className="hint">{hoursText(item.hours)}</span>
             </LinkRow>
@@ -203,7 +204,7 @@ const FEW = 10;
 
 /** One refresh from the log: what it set out to do, what it brought, and what failed, grouped by cause. */
 function RefreshPage({ id }: { id: string }) {
-  const { epoch, fail } = useApp();
+  const { epoch, fail, openSourceSettings } = useApp();
   const [detail, setDetail] = useState<RefreshRunDetail | null>(null);
   const [gone, setGone] = useState(false);
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
@@ -242,7 +243,7 @@ function RefreshPage({ id }: { id: string }) {
               <Section key={`${group.kind}:${group.section}:${group.error}`} title={group.kind === 'follows' ? 'Account checks' : SECTION_NAMES[group.section] ?? group.section}>
                 <StatusRow aligned state="problem" hint={group.error}>{groupTitle(group)}</StatusRow>
                 {shown.map(failure => (
-                  <LinkRow key={failure.sourceId} icon={SECTION_ICONS[group.section] ?? Clock} href={`#connection/source/${encodeURIComponent(failure.sourceId!)}?from=${CONNECTION[group.section] ?? 'websites'}`}>{failure.name}</LinkRow>
+                  <LinkRow key={failure.sourceId} icon={SECTION_ICONS[group.section] ?? Clock} href={`#connection/source/${encodeURIComponent(failure.sourceId!)}?from=${CONNECTION[group.section] ?? 'websites'}`} onClick={event => { event.preventDefault(); openSourceSettings(failure.sourceId!); }}>{failure.name}</LinkRow>
                 ))}
                 {shown.length < linked.length && <ActionRow onClick={() => setOpen(current => new Set([...current, index]))}>Show all {linked.length.toLocaleString()}</ActionRow>}
               </Section>

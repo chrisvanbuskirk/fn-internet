@@ -51,12 +51,20 @@ export interface AppContextValue {
   homeFrame: { available: boolean; address: string } | null;
   /** Whether the unified Settings modal sheet is open. */
   settingsOpen: boolean;
+  /** Whether a per-source Settings modal sheet is open. */
+  sourceSettingsOpen: boolean;
   /** Opens the unified Settings modal sheet, optionally targeting a section and anchor. */
   openSettings(section?: SettingsSection, anchor?: string): void;
   /** Closes the unified Settings modal sheet without disturbing the underlying view. */
   closeSettings(): void;
   /** Opens a focused per-source settings modal sheet over the current view. */
   openSourceSettings(sourceId: string): void;
+  /** Closes the per-source settings modal sheet. */
+  closeSourceSettings(): void;
+  /** Signals mounted views to reload after an in-place Settings/account/retention change. */
+  bumpEpoch(): void;
+  /** Increments when navigating to a specific item on the already-active hash. */
+  openSignal: number;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

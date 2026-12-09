@@ -95,32 +95,39 @@ function ThemeCard({ starter, address, appearance, current, busy, onUse, onRemix
 
 /** Themes for Home, in Settings. Using one is the same as choosing it on Home, and remixing takes you there to ask for changes. */
 export function HomeThemes({ appearance }: { appearance: Theme }) {
-  const { homeFrame, epoch, fail, announce, navigate, closeSettings } = useApp();
+  const { homeFrame, epoch, fail, announce, navigate, closeSettings, bumpEpoch, server } = useApp();
   const [view, setView] = useState<HomeView | null>(null);
   const [busy, run] = useTask();
-  const load = useCallback(() => { void api<HomeView>('/home').then(setView).catch(fail); }, [fail]);
+  const load = useCallback(() => {
+    if (server.state !== 'running') return;
+    void api<HomeView>('/home').then(setView).catch(fail);
+  }, [fail, server.state]);
   useEffect(load, [epoch, load]);
-  if (!homeFrame?.available || !view) return null;
+  if (!homeFrame?.available) return null;
+  if (!view) return <Section><p className="hint">{server.state !== 'running' ? 'Waiting for the local server…' : 'Loading Home themes…'}</p></Section>;
 
   const current = view.author === 'starter' ? view.starters.find(starter => starter.name === view.label)?.id ?? null : null;
   const use = async (starter: Starter) => {
     if (starter.id !== current || !view.chosen) setView(await api<HomeView>('/home/use', { method: 'POST', body: { starter: starter.id } }));
+    bumpEpoch();
   };
   // With several designs, a theme goes on the one showing, which the schedule chose.
   const which = view.designs.length > 1 ? ` It goes on ${view.design.name}, the design showing now.` : '';
   return (
     <>
-      <Section title="Home" footer={(current ? 'Pick a theme for Home. Remix one to have the agent change it the way you ask, and Undo on Home goes back.'
+      <Section title="Themes" footer={(current ? 'Pick a theme for Home. Remix one to have the agent change it the way you ask, and Undo on Home goes back.'
         : 'Home is showing a page the agent or you wrote. Picking a theme keeps that page in Home\'s versions, so Undo brings it back.') + which}>
         <div className="themes">
           {view.starters.map(starter => (
             <ThemeCard key={starter.id} starter={starter} address={homeFrame.address} appearance={appearance} current={starter.id === current && view.chosen} busy={busy}
               onUse={() => void run(async () => { await use(starter); announce(`Home uses ${starter.name} now.`); })}
-              onRemix={() => void run(async () => { await use(starter); askOnHome(); closeSettings(); navigate('home'); })} />
+              onRemix={() => void run(async () => { await use(starter); closeSettings(); navigate('home'); askOnHome(); })} />
           ))}
         </div>
       </Section>
-      <HomeSchedule starters={view.starters} onChanged={load} />
+      <div id="settings-home-schedule">
+        <HomeSchedule starters={view.starters} onChanged={() => { load(); bumpEpoch(); }} />
+      </div>
     </>
   );
 }

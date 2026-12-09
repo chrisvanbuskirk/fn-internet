@@ -41,12 +41,17 @@ const isOverlayHash = (hash: string) => settingsSectionFromHash(hash) !== null;
 export function App() {
   const [server, setServer] = useState<ServerStatus | null>(null);
   const [epoch, setEpoch] = useState(0);
+  const [openSignal, setOpenSignal] = useState(0);
   const initialOverlay = settingsSectionFromHash(location.hash);
+  const initialContentHash = initialOverlay ? 'today' : ((location.hash.startsWith('#') ? location.hash.slice(1) : location.hash).trim() || 'today');
   const [route, setRoute] = useState<Route>(() => (initialOverlay ? { view: 'today', sourceId: null } : parseRoute()));
-  const [settingsModal, setSettingsModal] = useState<{ section: SettingsSection; anchor?: string } | null>(() => (initialOverlay ? { section: initialOverlay } : null));
+  const [settingsModal, setSettingsModal] = useState<{ section: SettingsSection; anchor?: string; nonce: number } | null>(() => (initialOverlay ? { section: initialOverlay, nonce: 0 } : null));
   const lastSettingsSection = useRef<SettingsSection>(initialOverlay ?? 'general');
-  const lastContentHash = useRef<string>(initialOverlay ? 'today' : (location.hash.startsWith('#') ? location.hash.slice(1) : location.hash) || 'today');
+  const lastContentHash = useRef<string>(initialContentHash);
+  const scrollNonce = useRef(0);
   const [sourceSettingsId, setSourceSettingsId] = useState<string | null>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [sources, setSources] = useState<PublicSource[]>([]);
   // A refresh's message links to its place in the log, which has what the message leaves out.
@@ -68,7 +73,7 @@ export function App() {
   const following = useRef<number | null>(null);
   const followLabel = useRef<string | undefined>(undefined);
   // Where the arrows go. It's only for this window, and starts again when the app does.
-  const trail = useRef<Trail>(startTrail(location.hash));
+  const trail = useRef<Trail>(startTrail(`#${initialContentHash}`));
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [homeFrame, setHomeFrame] = useState<{ available: boolean; address: string } | null>(null);
@@ -87,14 +92,20 @@ export function App() {
     location.replace(`#${currentEntry(next).hash}`);
   }, [moveTrail]);
   const navigate = useCallback((hash: string, options?: { replace?: boolean; item?: string }) => {
+    const clean = hash.startsWith('#') ? hash.slice(1) : hash;
     if (options?.item !== undefined && !options.replace) {
       moveTrail(openAt(trail.current, hash, options.item));
-      location.hash = hash;
+      const current = (location.hash.startsWith('#') ? location.hash.slice(1) : location.hash) || 'today';
+      if (current === clean) {
+        setOpenSignal(n => n + 1);
+      } else {
+        location.hash = clean;
+      }
       return;
     }
-    if (!options?.replace) { location.hash = hash; return; }
-    moveTrail(replaceVisit(trail.current, hash));
-    location.replace(`#${hash}`);
+    if (!options?.replace) { location.hash = clean; return; }
+    moveTrail(replaceVisit(trail.current, clean));
+    location.replace(`#${clean}`);
   }, [moveTrail]);
   const goBack = useCallback(() => step(-1), [step]);
   const goForward = useCallback(() => step(1), [step]);
@@ -102,22 +113,40 @@ export function App() {
   const rememberItem = useCallback((id: string) => { trail.current = remember(trail.current, id); }, []);
   const openedItem = useCallback(() => opened(trail.current), []);
 
+  const bumpEpoch = useCallback(() => {
+    setEpoch(value => value + 1);
+  }, []);
+
+  const captureFocus = useCallback(() => {
+    if (!returnFocusRef.current && document.activeElement instanceof HTMLElement && shellRef.current?.contains(document.activeElement)) {
+      returnFocusRef.current = document.activeElement;
+    }
+  }, []);
+
   const openSettings = useCallback((section?: SettingsSection, anchor?: string) => {
+    captureFocus();
     const next = section ?? lastSettingsSection.current;
     lastSettingsSection.current = next;
     setSourceSettingsId(null);
-    setSettingsModal({ section: next, anchor });
-  }, []);
+    scrollNonce.current += 1;
+    setSettingsModal({ section: next, anchor, nonce: scrollNonce.current });
+  }, [captureFocus]);
 
   const closeSettings = useCallback(() => {
     setSettingsModal(null);
     if (isOverlayHash(location.hash)) {
-      navigate(lastContentHash.current || 'today', { replace: true });
+      // Restore the underlying content hash without mutating the trail or wiping rememberedItem.
+      location.replace(`#${lastContentHash.current || 'today'}`);
     }
-  }, [navigate]);
+  }, []);
 
   const openSourceSettings = useCallback((sourceId: string) => {
+    captureFocus();
     setSourceSettingsId(sourceId);
+  }, [captureFocus]);
+
+  const closeSourceSettings = useCallback(() => {
+    setSourceSettingsId(null);
   }, []);
 
   const announce = useCallback((message: string) => {
@@ -277,18 +306,33 @@ export function App() {
 
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsModal !== null;
+  const modalOpen = settingsModal !== null || sourceSettingsId !== null;
+
+  // Make the background shell inert while a modal sheet is open, and restore focus when all modals close.
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (shell) shell.inert = modalOpen;
+    if (!modalOpen && returnFocusRef.current) {
+      const prev = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (prev.isConnected) prev.focus();
+    }
+  }, [modalOpen]);
 
   useEffect(() => {
     const onHash = () => {
       const overlay = settingsSectionFromHash(location.hash);
       if (overlay) {
+        captureFocus();
         lastSettingsSection.current = overlay;
-        setSettingsModal({ section: overlay });
+        setSourceSettingsId(null);
+        scrollNonce.current += 1;
+        setSettingsModal({ section: overlay, nonce: scrollNonce.current });
         setError(null);
         return;
       }
-      const clean = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash;
-      if (clean) lastContentHash.current = clean;
+      const clean = (location.hash.startsWith('#') ? location.hash.slice(1) : location.hash).trim() || 'today';
+      lastContentHash.current = clean;
       setSettingsModal(null);
       setSourceSettingsId(null);
       moveTrail(visit(trail.current, location.hash));
@@ -306,20 +350,21 @@ export function App() {
       if (event.key === '[' || event.key === ']') { event.preventDefault(); step(event.key === '[' ? -1 : 1); }
       if (event.key === '5') { event.preventDefault(); openSettings(); return; }
       const place = ['today', 'everything', 'saved', 'connections', 'settings', 'agent', 'browser'][Number(event.key) - 1];
-      if (place) { event.preventDefault(); location.hash = place; }
-      if (event.key === '0') { event.preventDefault(); location.hash = 'home'; }
+      if (place) { event.preventDefault(); setSettingsModal(null); setSourceSettingsId(null); location.hash = place; return; }
+      if (event.key === '0') { event.preventDefault(); setSettingsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
     };
     window.addEventListener('hashchange', onHash);
     window.addEventListener('focus', onFocus);
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('hashchange', onHash); window.removeEventListener('focus', onFocus); window.removeEventListener('keydown', onKey); };
-  }, [closeSettings, loadKeys, loadStatus, moveTrail, openSettings, server?.state, step]);
+  }, [captureFocus, closeSettings, loadKeys, loadStatus, moveTrail, openSettings, server?.state, step]);
 
   const refreshing = refreshingLocally || Boolean(status?.syncing);
   const settingsOpen = settingsModal !== null;
+  const sourceSettingsOpen = sourceSettingsId !== null;
   const value = useMemo<AppContextValue | null>(() => server && {
-    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, openSettings, closeSettings, openSourceSettings,
-  }, [announce, canGoBack, canGoForward, closeSettings, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, openSettings, openSourceSettings, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sources, status]);
+    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, sourceSettingsOpen, openSettings, closeSettings, openSourceSettings, closeSourceSettings, bumpEpoch, openSignal,
+  }, [announce, bumpEpoch, canGoBack, canGoForward, closeSettings, closeSourceSettings, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, openSettings, openSignal, openSourceSettings, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
 
   if (!server || !value) return <Boot server={null} onChange={setServer} />;
   // First start or a failure only takes over the window until a library is available.
@@ -334,10 +379,9 @@ export function App() {
 
   return (
     <AppContext.Provider value={value}><PlaybackProvider key={server.url}>
-      <div className={`shell${panel ? ' has-panel' : ''}`}>
+      <div ref={shellRef} className={`shell${panel ? ' has-panel' : ''}`}>
         <Sidebar />
         <div className="content">
-          {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
           {showUpdateBanner && update && (
             <div className="banner" role="status">
               <span>
@@ -373,7 +417,6 @@ export function App() {
             {route.view === 'people' && <PeopleView />}
             {route.view === 'mentions' && <MentionsView />}
           </main>
-          <PodcastExcerpt />
         </div>
         {/* A column of its own, so opening or closing it moves nothing over the page and covers nothing. */}
         {panel === 'refresh' && <RefreshPanel onClose={() => showPanel(null)} />}
@@ -382,19 +425,27 @@ export function App() {
         {/* Across the bottom of the whole window, under the sidebar, the page, and any column on the right. */}
         <PodcastBar />
       </div>
+      {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
+      <PodcastExcerpt />
       {settingsModal && (
         <SettingsModal
           section={settingsModal.section}
           anchor={settingsModal.anchor}
+          scrollNonce={settingsModal.nonce}
+          topModal={!sourceSettingsId}
           approvedDevice={approvedDevice}
-          onSelect={(section, anchor) => { lastSettingsSection.current = section; setSettingsModal({ section, anchor }); }}
+          onSelect={(section, anchor) => {
+            lastSettingsSection.current = section;
+            scrollNonce.current += 1;
+            setSettingsModal({ section, anchor, nonce: scrollNonce.current });
+          }}
           onClose={closeSettings}
         />
       )}
       {sourceSettingsId && (
         <SourceSettingsSheet
           sourceId={sourceSettingsId}
-          onClose={() => setSourceSettingsId(null)}
+          onClose={closeSourceSettings}
         />
       )}
       {/* A page would cover it in the Browser view, so a notice shows above the page there instead. */}

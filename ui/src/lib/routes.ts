@@ -10,8 +10,10 @@ const decoded = (value: string) => {
 
 /** Where an address in the window's location points. Anything it doesn't know opens a page that always exists. */
 export function routeFromHash(value: string): Route {
-  const hash = value.startsWith('#') ? value.slice(1) : value;
-  if (hash === 'settings' || hash.startsWith('settings/')) {
+  const trimmed = value.trim();
+  const hash = (trimmed.startsWith('#') ? trimmed.slice(1) : trimmed).trim();
+  const lower = hash.toLowerCase();
+  if (lower === 'settings' || lower.startsWith('settings/')) {
     return { view: 'settings', sourceId: null, settingsSection: settingsSectionFromHash(hash) ?? 'general' };
   }
   if (hash === 'podcasts/transcripts') return { view: 'podcasts', sourceId: null, transcripts: true };

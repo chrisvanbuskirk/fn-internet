@@ -2,7 +2,6 @@ import { MAX_YOUTUBE_CSV_BYTES, MAX_YOUTUBE_IMPORT_BATCH, parseYouTubeSubscripti
 import type { YouTubeChannelImportResult } from '../../../src/core/types.ts';
 import { PodcastSettings } from '../components/PodcastSettings.tsx';
 import { StarterPacks } from '../components/StarterPacks.tsx';
-import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Archive, BookOpen, ChevronLeft, ChevronRight, Clock, Pause, Play, RefreshCw, Star } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
@@ -419,7 +418,7 @@ function SourceOverview({ source }: { source: PublicSource }) {
 }
 
 /** The newest things a connection brought in. A page with no section to read links to each one's source. */
-function Latest({ path, read, onNavigate }: { path: string; read?: string; onNavigate?(): void }) {
+export function Latest({ path, read, onNavigate }: { path: string; read?: string; onNavigate?(): void }) {
   const { epoch, fail, navigate, closeSettings, sources } = useApp();
   const [items, setItems] = useState<Item[]>([]);
   useEffect(() => { void api<Page<Item>>(path).then(page => setItems(page.items)).catch(fail); }, [epoch, fail, path, sources]);
@@ -487,7 +486,7 @@ function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNavigate?
 const removedText = (removed: number) => removed ? `Removed ${plural(removed, 'stored item')}.` : 'Saved.';
 
 export function SectionKeep({ section }: { section: SectionSchedule['id'] }) {
-  const { announce, epoch, fail, loadSources, loadStatus } = useApp();
+  const { announce, bumpEpoch, epoch, fail, loadSources, loadStatus } = useApp();
   const [status, setStatus] = useState<RetentionStatus | null>(null);
   useEffect(() => { void api<RetentionStatus>('/retention').then(setStatus).catch(fail); }, [epoch, fail]);
   const row = status?.sections.find(entry => entry.id === section);
@@ -498,6 +497,7 @@ export function SectionKeep({ section }: { section: SectionSchedule['id'] }) {
         const next = await api<RetentionStatus & { removed: number }>(`/retention/sections/${section}`, { method: 'PUT', body: { keep, removes } });
         setStatus(next);
         await Promise.all([loadStatus(), loadSources()]);
+        if (next.removed) bumpEpoch();
         announce(removedText(next.removed));
       }} />
     </Section>
@@ -505,7 +505,7 @@ export function SectionKeep({ section }: { section: SectionSchedule['id'] }) {
 }
 
 function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
-  const { announce, epoch, fail, loadSources, loadStatus, openSettings } = useApp();
+  const { announce, bumpEpoch, epoch, fail, loadSources, loadStatus, openSettings } = useApp();
   const [retention, setRetention] = useState<SourceRetention | null>(null);
   const path = `/sources/${encodeURIComponent(sourceId)}/retention`;
   useEffect(() => { void api<SourceRetention>(path).then(setRetention).catch(fail); }, [epoch, fail, path]);
@@ -521,6 +521,7 @@ function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavigate?():
             const next = await api<SourceRetention & { removed: number }>(path, { method: 'PUT', body: { keep, removes } });
             setRetention(next);
             await Promise.all([loadStatus(), loadSources()]);
+            if (next.removed) bumpEpoch();
             announce(removedText(next.removed));
           }} />}
     </Section>
@@ -560,7 +561,7 @@ function SourceRemove({ sourceId, name, back, onRemoved }: { sourceId: string; n
               await Promise.all([loadSources(), loadStatus()]);
               announce(`Removed ${name}, and ${plural(removed, 'stored item')}.`);
               if (onRemoved) onRemoved();
-              else navigate(back);
+              else navigate(back, { replace: true });
             } catch (error) { await look(); throw error; }
           })}>Remove {name}</button>
         </div>
@@ -676,7 +677,7 @@ function Person({ person, favorite, favorites, onSave, onChanged, embedded }: { 
 }
 
 export function XPage({ embedded }: { embedded?: boolean } = {}) {
-  const { announce, loadStatus, loadSources } = useApp();
+  const { announce, bumpEpoch, loadStatus, loadSources } = useApp();
   const { data: page, reload } = usePage<XFeedPage>('/x/feed?limit=1');
   const [account, loadAccount] = useAccount('x');
   const [peopleQuery, setPeopleQuery] = useState('');
@@ -687,9 +688,10 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
     await api('/x/feed/settings', { method: 'PUT', body: { ...page!.settings, ...changes } });
     // Stopping collection also stops the follow check that the account section describes.
     await Promise.all([reload(), loadStatus(), loadAccount()]);
+    bumpEpoch();
     announce(message);
   };
-  const onChanged = async () => { await Promise.all([loadAccount(), reload()]); };
+  const onChanged = async () => { await Promise.all([loadAccount(), reload()]); bumpEpoch(); };
   const connected = Boolean(page?.account.connected);
   const active = page?.people.filter(person => person.enabled).length ?? 0;
   const hasPeople = Boolean(page?.people.length);
@@ -836,8 +838,9 @@ function YouTubeTakeoutImport() {
 }
 
 export function YouTubePage({ embedded }: { embedded?: boolean } = {}) {
-  const { sources, closeSettings, navigate } = useApp();
+  const { bumpEpoch, sources, closeSettings, navigate } = useApp();
   const [account, load] = useAccount('youtube');
+  const onChanged = useCallback(async () => { await load(); bumpEpoch(); }, [bumpEpoch, load]);
   const has = sources.some(source => source.connectorId === 'youtube');
   return (
     <DetailPage title="YouTube" embedded={embedded} status={account?.connected ? `Connected as ${account.account?.name ?? 'your account'}` : has ? 'Public channel feeds' : 'Not connected'} actions={has ? <><ReadLink hash="youtube" /><CollectNow section="youtube" /></> : undefined}>
@@ -849,21 +852,22 @@ export function YouTubePage({ embedded }: { embedded?: boolean } = {}) {
         <ChildList title="Channels" connectorId="youtube" parent="youtube" empty="" embedded={embedded} />
       </>}
       {account?.onThisComputer !== false && <YouTubeTakeoutImport />}
-      {account && <AccountCard account={account} onChanged={load}>{!account.connected && <KeyInstead id="youtube.apiKey" />}</AccountCard>}
+      {account && <AccountCard account={account} onChanged={onChanged}>{!account.connected && <KeyInstead id="youtube.apiKey" />}</AccountCard>}
     </DetailPage>
   );
 }
 
 export function BlueskyPage({ embedded }: { embedded?: boolean } = {}) {
-  const { epoch, fail, sources } = useApp();
+  const { bumpEpoch, epoch, fail, sources } = useApp();
   const [account, setAccount] = useState<BlueskyStatus | null>(null);
   const load = useCallback(async () => {
     try { setAccount(await api<BlueskyStatus>('/bluesky/connection')); } catch (error) { fail(error); }
   }, [fail]);
+  const onChanged = useCallback(async () => { await load(); bumpEpoch(); }, [bumpEpoch, load]);
   useEffect(() => { void load(); }, [load, epoch]);
   const connected = Boolean(account?.connected);
   const has = sources.some(source => source.connectorId === 'bluesky');
-  const accountGroup = account && <BlueskyCard account={account} onChanged={load} />;
+  const accountGroup = account && <BlueskyCard account={account} onChanged={onChanged} />;
   return (
     <DetailPage title="Bluesky" embedded={embedded} status={connected ? `@${account?.account?.username}` : 'Not connected'} actions={has ? <><ReadLink hash="bluesky" /><CollectNow section="bluesky" /></> : undefined}>
       {account && !connected && !has && <Overview state="off" headline="Not connected. Enter your Bluesky handle below to collect from the people you follow. No password or key is needed." />}
@@ -912,12 +916,13 @@ function MastodonFollows({ account, onChanged }: { account: MastodonStatus; onCh
 }
 
 export function MastodonPage({ embedded }: { embedded?: boolean } = {}) {
-  const { announce, keys, epoch, fail, loadSources, loadStatus, sources } = useApp();
+  const { announce, bumpEpoch, keys, epoch, fail, loadSources, loadStatus, sources } = useApp();
   const { sending, setSending, load } = useSending();
   const [account, setAccount] = useState<MastodonStatus | null>(null);
   const loadAccount = useCallback(async () => {
     try { setAccount(await api<MastodonStatus>('/mastodon/connection')); } catch (error) { fail(error); }
   }, [fail]);
+  const onChanged = useCallback(async () => { await loadAccount(); bumpEpoch(); }, [bumpEpoch, loadAccount]);
   useEffect(() => { void loadAccount(); }, [loadAccount, epoch]);
   const [server, setServer] = useState<string | null>(null);
   const [token, setToken] = useState('');
@@ -944,6 +949,7 @@ export function MastodonPage({ embedded }: { embedded?: boolean } = {}) {
       } finally {
         // Saving a token disconnects the account until it's checked, and connecting another pauses this one's people.
         await Promise.all([load(), loadAccount(), loadSources(), loadStatus()]);
+        bumpEpoch();
       }
     }); }}>
       <Field id="mastodon-server" label="Mastodon server" hint="The name of your server, such as mastodon.social.">
@@ -954,12 +960,12 @@ export function MastodonPage({ embedded }: { embedded?: boolean } = {}) {
       </Field>
       {missing && <p className="error-text" role="alert">{missing}</p>}
       <ActionRow submit disabled={busy}>{busy ? 'Connecting…' : 'Connect'}</ActionRow>
-      {mastodon.accessToken && <ActionRow danger disabled={busy} onClick={() => void run(async () => { await api('/credentials/mastodon.accessToken', { method: 'DELETE' }); await Promise.all([load(), loadAccount(), loadStatus()]); announce('Access token removed.'); })}>Remove token</ActionRow>}
+      {mastodon.accessToken && <ActionRow danger disabled={busy} onClick={() => void run(async () => { await api('/credentials/mastodon.accessToken', { method: 'DELETE' }); await Promise.all([load(), loadAccount(), loadStatus()]); bumpEpoch(); announce('Access token removed.'); })}>Remove token</ActionRow>}
     </form>
   );
   const accountGroup = (connected || form) && (
     <Section title="Account" footer={connected && account ? 'Collecting reads public posts through your server. Followers-only posts and direct messages stay there.' : undefined}>
-      {connected && account && <MastodonFollows account={account} onChanged={loadAccount} />}
+      {connected && account && <MastodonFollows account={account} onChanged={onChanged} />}
       {form && (connected ? <DisclosureRow summary="Change account or token">{form}</DisclosureRow> : form)}
     </Section>
   );
@@ -1032,7 +1038,7 @@ export function SourcePage({ source, back, embedded, onRemoved, onNavigate }: { 
   );
 }
 
-function SectionPage({ title, section, read, parent, noun, empty }: { title: string; section: 'rss' | 'podcast'; read: string; parent: string; noun: string; empty: string }) {
+function SectionPage({ title, section, read, parent, noun, empty }: { title: string; section: 'rss'; read: string; parent: string; noun: string; empty: string }) {
   const { sources } = useApp();
   const count = sources.filter(source => source.connectorId === section).length;
   return (
@@ -1041,7 +1047,6 @@ function SectionPage({ title, section, read, parent, noun, empty }: { title: str
       {count > 0 && <>
         <Latest path={`/items?connectorId=${section}&limit=3`} read={read || undefined} />
         <SectionRefresh section={section} />
-        {section === 'podcast' && <PodcastLibrarySettings />}
         <SectionKeep section={section} />
         <ChildList title={title} connectorId={section} parent={parent} empty="" />
       </>}
@@ -1049,17 +1054,12 @@ function SectionPage({ title, section, read, parent, noun, empty }: { title: str
   );
 }
 
-/** One connection's settings, opened from its row in Connections or the gear on its reading page. */
+/** Standalone detail view for Websites section and direct source links; accounts and Podcasts live in SettingsModal. */
 export function ConnectionDetail() {
   const { route, sources } = useApp();
-  if (route.connectionId === 'x') return <XPage />;
-  if (route.connectionId === 'youtube') return <YouTubePage />;
-  if (route.connectionId === 'bluesky') return <BlueskyPage />;
-  if (route.connectionId === 'mastodon') return <MastodonPage />;
-  if (route.connectionId === 'podcasts') return <SectionPage title="Podcasts" section="podcast" read="podcasts" parent="podcasts" noun="show" empty="No shows yet." />;
   if (route.connectionId === 'websites') return <SectionPage title="Websites" section="rss" read="" parent="websites" noun="website" empty="No websites yet." />;
   const source = sources.find(row => row.id === route.sourceId);
-  const back = route.from ? `connection/${route.from}` : 'connections';
+  const back = route.from === 'websites' ? 'connection/websites' : 'connections';
   if (!source) return <DetailPage title="Connection" status=" " back={back}><Empty title="This connection isn't here" detail="It may have been removed." /></DetailPage>;
   return <SourcePage key={source.id} source={source} back={back} />;
 }

@@ -58,8 +58,12 @@ export function picturesIn(nodes: readonly HomePageNode[], found: Set<string> = 
 }
 
 // Remix in Settings uses a theme and then opens Home ready for a request, so this waits there to be picked up once.
+export const HOME_ASK_EVENT = 'fn-home-ask';
 let askWhenHomeOpens = false;
-export const askOnHome = () => { askWhenHomeOpens = true; };
+export const askOnHome = () => {
+  askWhenHomeOpens = true;
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(HOME_ASK_EVENT));
+};
 export const takeAskOnHome = () => {
   const asked = askWhenHomeOpens;
   askWhenHomeOpens = false;

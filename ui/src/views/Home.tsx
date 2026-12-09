@@ -6,10 +6,10 @@ import { openPage } from '../lib/browser.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { ago } from '../lib/format.ts';
 import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
-import { moreWait, picturesIn, readFrameMessage, takeAskOnHome, type MoreState } from '../lib/home-frame.ts';
+import { HOME_ASK_EVENT, moreWait, picturesIn, readFrameMessage, takeAskOnHome, type MoreState } from '../lib/home-frame.ts';
 import { clockOf, useHomeSwitch } from '../lib/home-schedule.ts';
 import { native } from '../lib/native.ts';
-import { storedTheme } from '../lib/theme.ts';
+import { onThemeChange, storedTheme } from '../lib/theme.ts';
 import type { HomeMore, HomeSchedule as Schedule, HomeVersion, HomeView, Item, ServerInfo } from '../lib/types.ts';
 import { Answers, AskField, Working } from '../components/Ask.tsx';
 import { Detail } from '../components/ItemPane.tsx';
@@ -40,7 +40,8 @@ const effectiveTheme = (): 'light' | 'dark' => {
  * core returned, and takes only five messages back, for items on this page. See docs/desktop.html#homes-frame.
  */
 export function Home() {
-  const { epoch, fail, announce, homeFrame, loadStatus, navigate, openSettings } = useApp();
+  const { epoch, fail, announce, homeFrame, loadStatus, navigate, openSettings, settingsOpen, sourceSettingsOpen } = useApp();
+  const modalOpen = settingsOpen || sourceSettingsOpen;
   const [view, setView] = useState<HomeView | null>(null);
   const [versions, setVersions] = useState<HomeVersion[]>([]);
   const [open, setOpen] = useState<Item | null>(null);
@@ -66,8 +67,15 @@ export function Home() {
   const cardWaiting = Boolean(thread?.exchanges.some(exchange => exchange.proposals.some(proposal => proposal.state === 'open')));
   const wasAsking = useRef(false);
   const askField = useRef<HTMLInputElement>(null);
-  // Remix in Settings comes here to ask for changes, so the field is ready for them.
+  // Remix in Settings comes here to ask for changes, so the field is ready for them (both on mount and when already on Home).
   useEffect(() => { if (runtime && takeAskOnHome()) askField.current?.focus(); }, [runtime]);
+  useEffect(() => {
+    const onAsk = () => {
+      if (runtime && takeAskOnHome()) requestAnimationFrame(() => askField.current?.focus());
+    };
+    window.addEventListener(HOME_ASK_EVENT, onAsk);
+    return () => window.removeEventListener(HOME_ASK_EVENT, onAsk);
+  }, [runtime]);
 
   const post = useCallback((message: Record<string, unknown>) => { frame.current?.contentWindow?.postMessage(message, '*'); }, []);
   const load = useCallback(async () => {
@@ -167,12 +175,13 @@ export function Home() {
 
   const onKey = useCallback((key: string, command: boolean) => {
     if (command) { window.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey: true })); return; }
+    if (modalOpen) return;
     const item = openRef.current;
     if (key === 'Escape') { setOpen(null); }
     else if (item && key === 'm') toggle(item, 'read');
     else if (item && key === 's') toggle(item, 'saved');
     else if (item && key === 'o') openWith(item, openPage);
-  }, [openWith, toggle]);
+  }, [modalOpen, openWith, toggle]);
 
   /** The next batch for a page that keeps going. The core says what, from what's kept for the day, and the frame adds it. */
   const loadMore = useCallback(async (state: MoreRun) => {
@@ -240,19 +249,21 @@ export function Home() {
 
   // While the keyboard is in the window and not the frame.
   useEffect(() => {
+    if (modalOpen) return;
     const keydown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || ['INPUT', 'SELECT', 'TEXTAREA'].includes((event.target as HTMLElement).tagName)) return;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || ['INPUT', 'SELECT', 'TEXTAREA'].includes((event.target as HTMLElement).tagName)) return;
       if (['Escape', 'm', 's', 'o'].includes(event.key)) onKey(event.key, false);
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [onKey]);
+  }, [modalOpen, onKey]);
 
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)');
     const follow = () => post({ type: 'theme', theme: effectiveTheme() });
     media.addEventListener('change', follow);
-    return () => media.removeEventListener('change', follow);
+    const stopTheme = onThemeChange(follow);
+    return () => { media.removeEventListener('change', follow); stopTheme(); };
   }, [post]);
 
   useEffect(() => { if (homeFrame && !homeFrame.available) navigate('today', { replace: true }); }, [homeFrame, navigate]);

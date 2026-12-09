@@ -1,4 +1,4 @@
-import { useEffect, useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { SlidersHorizontal, X as Close } from 'lucide-react';
 import { useApp } from '../lib/context.ts';
 import { SourcePage } from '../views/ConnectionDetail.tsx';
@@ -10,18 +10,22 @@ import { SourcePage } from '../views/ConnectionDetail.tsx';
 export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; onClose(): void }) {
   const { sources, route, navigate } = useApp();
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const source = sources.find(row => row.id === sourceId) ?? null;
 
   useEffect(() => {
+    dialogRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
+      if (event.defaultPrevented || event.key !== 'Escape') return;
+      if (document.querySelector('dialog[open], [role="menu"]')) return;
+      event.preventDefault();
+      onClose();
     };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
   const handleRemoved = () => {
@@ -32,8 +36,8 @@ export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; o
   };
 
   return (
-    <div className="sheet-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="sheet is-form settings-source-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div className="sheet-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <div ref={dialogRef} tabIndex={-1} className="sheet is-form settings-source-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="sheet-head">
           <SlidersHorizontal size={16} aria-hidden="true" />
           <h2 id={titleId}>{source ? `${source.name} settings` : 'Source settings'}</h2>

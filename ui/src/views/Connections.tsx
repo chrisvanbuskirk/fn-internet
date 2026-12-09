@@ -72,7 +72,7 @@ function AddSource({ connectors, onConnected, kind, initialInput, onDone }: { co
           {plan.choices && plan.choices.length > 0 && <div className="actions">{plan.choices.map(choice => <button key={choice.input} type="button" className="btn" disabled={planning} onClick={() => void prepare(choice.input, choice.kind)}>{choice.label}</button>)}</div>}
           {plan.source && <>
             <div className="plan-source"><span className={`avatar tone-${tone(plan.source.name)}`} aria-hidden="true">{monogram(plan.source.name)}</span><div><strong>{plan.source.name}</strong><span className="hint">{NAMES[plan.source.connectorId] ?? plan.source.connectorId}</span></div></div>
-            {missing.map(requirement => <p key={requirement.id} className="hint">Needs {requirement.label}. <ExternalLink url={requirement.setupUrl}>Get a key</ExternalLink> Then add it on its page in Connections.</p>)}
+            {missing.map(requirement => <p key={requirement.id} className="hint">Needs {requirement.label}. <ExternalLink url={requirement.setupUrl}>Get a key</ExternalLink> Then add it in Settings.</p>)}
             <div className="actions"><button type="button" className="btn btn-primary" disabled={missing.length > 0 || connecting} onClick={() => void connect()}>{connecting ? 'Adding…' : 'Add'}</button></div>
           </>}
         </div>
@@ -201,8 +201,7 @@ function SourceRows({ title, connectorId, section, matches }: { title: string; c
   );
 }
 
-/** `form` is for a sheet that holds settings, drawn as a grouped form. */
-function Sheet({ title, icon, form, onClose, children }: { title: string; icon?: ReactNode; form?: boolean; onClose(): void; children: ReactNode }) {
+function Sheet({ title, icon, onClose, children }: { title: string; icon?: ReactNode; onClose(): void; children: ReactNode }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -210,7 +209,7 @@ function Sheet({ title, icon, form, onClose, children }: { title: string; icon?:
   }, [onClose]);
   return (
     <div className="sheet-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className={`sheet${form ? ' is-form' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <header className="sheet-head">
           {icon}
           <h2>{title}</h2>
@@ -319,8 +318,7 @@ export function Connections() {
   const { epoch, fail, sources, loadStatus, loadSources, openSettings } = useApp();
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
-  // Someone with connections mostly comes here to look after them.
-  const [tab, setTab] = useState<'discover' | 'connected'>(() => sources.length ? 'connected' : 'discover');
+  const [tab, setTab] = useState<'discover' | 'connected'>(() => sources.some(source => source.connectorId === 'podcast' || source.connectorId === 'rss') ? 'connected' : 'discover');
   const [chip, setChip] = useState('all');
   const [query, setQuery] = useState('');
   const [modal, setModal] = useState<Modal | null>(null);

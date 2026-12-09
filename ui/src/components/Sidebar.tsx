@@ -115,7 +115,7 @@ export function Sidebar() {
       <div className="side-foot">
         <nav aria-label="Setup">
           {item('connections', 'Connections', <Link2 size={16} />)}
-          <button type="button" className="side-action-link" aria-current={settingsOpen ? 'page' : undefined} title="Settings (⌘,)" onClick={() => openSettings()}>
+          <button type="button" className={`side-action-link${settingsOpen ? ' is-active' : ''}`} aria-haspopup="dialog" aria-expanded={settingsOpen} title="Settings (⌘,)" onClick={() => openSettings()}>
             <span className="side-icon"><Settings size={16} /></span>
             <span className="side-label">Settings</span>
           </button>

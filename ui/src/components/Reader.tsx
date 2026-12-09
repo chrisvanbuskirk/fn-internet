@@ -66,7 +66,8 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   /** Lets someone ask about this whole section. Left out where its text is not shared with the agent. */
   ask?: { section: string; label: string } | undefined;
 }) {
-  const { announce, fail, loadStatus, loadSources, rememberedItem, rememberItem, openedItem } = useApp();
+  const { announce, fail, loadStatus, loadSources, rememberedItem, rememberItem, openedItem, settingsOpen, sourceSettingsOpen, openSignal } = useApp();
+  const modalOpen = settingsOpen || sourceSettingsOpen;
   const agent = useAgentStatus();
   const { runtime, ready: runtimes } = useChosenRuntime(agent);
   const placeKey = ask ? `section:${ask.section}` : null;
@@ -83,6 +84,11 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   const items = shown.flatMap(section => section.items);
   // Stepping back opens what was open. Arriving any other way has no item, so the first one opens.
   const [selectedId, setSelectedId] = useState<string | null>(() => rememberedItem());
+  useEffect(() => {
+    if (!openSignal) return;
+    const opened = openedItem();
+    if (opened) setSelectedId(opened);
+  }, [openSignal, openedItem]);
   const lastIndex = useRef(0);
   const index = items.findIndex(item => item.id === selectedId);
   if (index >= 0) lastIndex.current = index;
@@ -186,8 +192,9 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   const openListed = useCallback((id: string) => { void api<Item>(`/items/${encodeURIComponent(id)}`).then(openCited).catch(fail); }, [fail, openCited]);
 
   useEffect(() => {
+    if (modalOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement;
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return;
       const position = listed ? items.indexOf(listed) : -1;
@@ -215,7 +222,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [choose, citedOpen, items, listed, moveBeside, open, placeOpen, selected, toggle]);
+  }, [choose, citedOpen, items, listed, modalOpen, moveBeside, open, placeOpen, selected, toggle]);
 
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {

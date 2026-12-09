@@ -75,8 +75,14 @@ async function agentHeaders(): Promise<Record<string, string>> {
 }
 
 const UNAVAILABLE: AgentStatus = { available: false, busy: false, readable: [], runtimes: [] };
+const AGENT_STATUS_EVENT = 'fn-agent-status-changed';
 
-/** The agent's state, checked when a reader opens and when the window comes back into focus. */
+/** Notifies mounted views that agent CLIs or agent sharing changed inside Settings. */
+export function refreshAgentStatus(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(AGENT_STATUS_EVENT));
+}
+
+/** The agent's state, checked when a reader opens, when Settings changes it, and when the window comes back into focus. */
 export function useAgentStatus(): AgentStatus {
   const [status, setStatus] = useState(UNAVAILABLE);
   useEffect(() => {
@@ -89,7 +95,12 @@ export function useAgentStatus(): AgentStatus {
     };
     void load();
     window.addEventListener('focus', load);
-    return () => { current = false; window.removeEventListener('focus', load); };
+    window.addEventListener(AGENT_STATUS_EVENT, load);
+    return () => {
+      current = false;
+      window.removeEventListener('focus', load);
+      window.removeEventListener(AGENT_STATUS_EVENT, load);
+    };
   }, []);
   return status;
 }

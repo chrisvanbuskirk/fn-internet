@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AudioLines, Bot, HardDrive, House, Info, KeyRound, Laptop, Server, Sliders, X as Close } from 'lucide-react';
+import { AudioLines, Bot, HardDrive, House, Info, KeyRound, Laptop, Search, Server, Sliders, X as Close } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { keysBanner } from '../lib/keys.ts';
@@ -7,7 +7,6 @@ import { native } from '../lib/native.ts';
 import { SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, settingsItem, type SettingsSection } from '../lib/settings-nav.ts';
 import type { Account, BlueskyStatus, MastodonStatus, SignInRequest, UpdateState } from '../lib/types.ts';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx';
-import { SearchBox } from './ui.tsx';
 import { AboutPane, AccountBlueskyPane, AccountMastodonPane, AccountXPane, AccountYouTubePane, AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
 
 function navIcon(id: SettingsSection): ReactNode {
@@ -35,31 +34,49 @@ interface AccountDots {
   mastodon: boolean;
 }
 
+const DOT_LABELS: Record<'on' | 'problem' | 'accent', string> = {
+  on: 'Connected',
+  problem: 'Needs attention',
+  accent: 'Update available',
+};
+
 /**
  * One unified Settings modal sheet: left-hand category rail + instant cross-settings search + focused right-hand detail pane.
  */
 export function SettingsModal({
   section,
   anchor,
+  scrollNonce,
+  topModal,
   approvedDevice,
   onSelect,
   onClose,
 }: {
   section: SettingsSection;
   anchor?: string | undefined;
+  scrollNonce: number;
+  topModal: boolean;
   approvedDevice: SignInRequest | null;
   onSelect(section: SettingsSection, anchor?: string): void;
   onClose(): void;
 }) {
-  const { server, keys, epoch } = useApp();
+  const { server, keys, epoch, sources } = useApp();
   const host = useHostState();
   const titleId = useId();
+  const listboxId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const searchWrapRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [selectedHit, setSelectedHit] = useState(0);
   const [dots, setDots] = useState<AccountDots>({ x: false, youtube: false, bluesky: false, mastodon: false });
   const [updateAvailable, setUpdateAvailable] = useState(false);
+
+  // Move focus into the dialog on initial mount so Home's iframe or Reader never retains keyboard focus behind it.
+  useEffect(() => {
+    dialogRef.current?.focus();
+  }, []);
 
   // Subtle status indicators in the left rail (connected accounts & available app update).
   useEffect(() => {
@@ -79,7 +96,7 @@ export function SettingsModal({
       });
     });
     return () => { active = false; };
-  }, [epoch, server.state, section]);
+  }, [epoch, server.state, section, sources]);
 
   useEffect(() => {
     let active = true;
@@ -89,47 +106,80 @@ export function SettingsModal({
     return () => { active = false; stop(); };
   }, []);
 
-  // Scroll right pane to top or requested anchor when section/anchor changes.
+  // Scroll right pane to top or requested anchor, waiting briefly for async-mounted sections to appear.
   useEffect(() => {
     const container = bodyRef.current;
     if (!container) return;
-    if (anchor) {
-      const target = container.querySelector<HTMLElement>(`#${CSS.escape(anchor)}`);
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
+    if (!anchor) {
+      container.scrollTo({ top: 0 });
+      return;
     }
-    container.scrollTo({ top: 0 });
-  }, [section, anchor]);
+    const selector = `#${CSS.escape(anchor)}`;
+    const scrollToTarget = (behavior: ScrollBehavior) => {
+      const target = container.querySelector<HTMLElement>(selector);
+      if (!target) return false;
+      target.scrollIntoView({ behavior, block: 'start' });
+      return true;
+    };
+    const foundNow = scrollToTarget('smooth');
+    // Async sections (e.g. PodcastLibrarySettings expanding above PodcastToolsSection, or fetched Storage/Backups/Devices)
+    // may mount or resize right after opening; re-align until settled unless the user scrolls manually.
+    let cancelled = false;
+    const cancel = () => { cancelled = true; observer.disconnect(); clearTimeout(timeout); };
+    const observer = new MutationObserver(() => {
+      if (cancelled) return;
+      if (scrollToTarget(foundNow ? 'auto' : 'smooth') && !foundNow) {
+        // Keep watching briefly for sibling layout shifts, then stop automatically.
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    container.addEventListener('wheel', cancel, { passive: true, once: true });
+    container.addEventListener('pointerdown', cancel, { passive: true, once: true });
+    const timeout = window.setTimeout(cancel, 1500);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      clearTimeout(timeout);
+      container.removeEventListener('wheel', cancel);
+      container.removeEventListener('pointerdown', cancel);
+    };
+  }, [section, anchor, scrollNonce]);
 
   const hits = useMemo(() => searchSettings(query), [query]);
   const searching = query.trim().length > 0;
   useEffect(() => { setSelectedHit(0); }, [query]);
 
-  // Escape clears search first, otherwise closes the modal; ⌘F focuses the settings search input.
+  // Keep keyboard-selected search result scrolled into view.
   useEffect(() => {
+    if (!searching) return;
+    const active = listRef.current?.querySelector<HTMLElement>(`[data-hit-index="${selectedHit}"]`);
+    active?.scrollIntoView({ block: 'nearest' });
+  }, [searching, selectedHit]);
+
+  // Bubble-phase Escape & ⌘F only when SettingsModal is the topmost modal (and no <dialog> or menu is open above it).
+  useEffect(() => {
+    if (!topModal) return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f') {
-        const input = searchWrapRef.current?.querySelector<HTMLInputElement>('input');
+        const input = searchInputRef.current;
         if (input) {
           event.preventDefault();
-          event.stopPropagation();
           input.focus();
           input.select();
         }
         return;
       }
       if (event.key === 'Escape') {
+        if (document.querySelector('dialog[open], [role="menu"]')) return;
         event.preventDefault();
-        event.stopPropagation();
-        if (query.trim()) setQuery('');
+        if (query.length > 0) setQuery('');
         else onClose();
       }
     };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose, query]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose, query, topModal]);
 
   const current = settingsItem(section);
   const serverProblem = server.state === 'failed' || Boolean(keys && keysBanner(keys));
@@ -151,49 +201,67 @@ export function SettingsModal({
     setQuery('');
   };
 
+  const activeDescendant = searching && hits[selectedHit] ? `${listboxId}-hit-${selectedHit}` : undefined;
+
   return (
-    <div className="sheet-backdrop settings-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="sheet settings-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div className="sheet-backdrop settings-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <div ref={dialogRef} tabIndex={-1} className="sheet settings-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <aside className="settings-nav" aria-label="Settings sections">
           <div className="settings-nav-head">
-            <h2 id={titleId}>Settings</h2>
-            <div
-              ref={searchWrapRef}
-              className="settings-search"
-              onKeyDown={event => {
-                if (!searching || !hits.length) return;
-                if (event.key === 'ArrowDown') { event.preventDefault(); setSelectedHit(index => (index + 1) % hits.length); }
-                else if (event.key === 'ArrowUp') { event.preventDefault(); setSelectedHit(index => (index - 1 + hits.length) % hits.length); }
-                else if (event.key === 'Enter') { event.preventDefault(); openHit(selectedHit); }
-              }}
-            >
-              <SearchBox value={query} onChange={setQuery} placeholder="Search settings" />
+            <h1 id={titleId}>Settings</h1>
+            <div className="settings-search">
+              <div className="search">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  role="combobox"
+                  aria-label="Search settings"
+                  aria-expanded={searching}
+                  aria-controls={listboxId}
+                  aria-activedescendant={activeDescendant}
+                  aria-autocomplete="list"
+                  value={query}
+                  placeholder="Search settings"
+                  onChange={event => setQuery(event.currentTarget.value)}
+                  onKeyDown={event => {
+                    if (!searching || !hits.length) return;
+                    if (event.key === 'ArrowDown') { event.preventDefault(); setSelectedHit(index => (index + 1) % hits.length); }
+                    else if (event.key === 'ArrowUp') { event.preventDefault(); setSelectedHit(index => (index - 1 + hits.length) % hits.length); }
+                    else if (event.key === 'Enter') { event.preventDefault(); openHit(selectedHit); }
+                  }}
+                />
+                {query && <button type="button" className="icon-btn" aria-label="Clear search" onClick={() => setQuery('')}><Close size={13} /></button>}
+              </div>
             </div>
           </div>
 
           <div className="settings-nav-scroll">
             {searching ? (
               hits.length > 0 ? (
-                <ul className="settings-search-results" role="listbox" aria-label="Matching settings">
+                <div ref={listRef} id={listboxId} className="settings-search-results" role="listbox" aria-label="Matching settings">
                   {hits.map((hit, index) => (
-                    <li key={`${hit.section}-${hit.label}`} role="option" aria-selected={index === selectedHit}>
-                      <button
-                        type="button"
-                        className={`settings-hit${index === selectedHit ? ' is-selected' : ''}`}
-                        onMouseEnter={() => setSelectedHit(index)}
-                        onClick={() => openHit(index)}
-                      >
-                        <span className="settings-hit-top">
-                          <strong>{hit.label}</strong>
-                          <span className="settings-hit-section">{hit.sectionLabel}</span>
-                        </span>
-                        <span className="settings-hit-desc">{hit.description}</span>
-                      </button>
-                    </li>
+                    <button
+                      key={`${hit.section}-${hit.label}`}
+                      id={`${listboxId}-hit-${index}`}
+                      data-hit-index={index}
+                      type="button"
+                      role="option"
+                      aria-selected={index === selectedHit}
+                      className={`settings-hit${index === selectedHit ? ' is-selected' : ''}`}
+                      onMouseEnter={() => setSelectedHit(index)}
+                      onClick={() => openHit(index)}
+                    >
+                      <span className="settings-hit-top">
+                        <strong>{hit.label}</strong>
+                        <span className="settings-hit-section">{hit.sectionLabel}</span>
+                      </span>
+                      <span className="settings-hit-desc">{hit.description}</span>
+                    </button>
                   ))}
-                </ul>
+                </div>
               ) : (
-                <p className="hint settings-search-empty">No settings match “{query.trim()}”.</p>
+                <p id={listboxId} role="status" className="hint settings-search-empty">No settings match “{query.trim()}”.</p>
               )
             ) : (
               SETTINGS_GROUPS.map(group => (
@@ -201,12 +269,15 @@ export function SettingsModal({
                   <p className="settings-nav-label">{group.label}</p>
                   {SETTINGS_ITEMS.filter(item => item.group === group.id).map(item => {
                     const dot = badgeState(item.id);
+                    const dotLabel = dot ? DOT_LABELS[dot] : null;
                     return (
                       <button
                         key={item.id}
                         type="button"
                         className={`settings-nav-item${item.id === section ? ' is-active' : ''}`}
                         aria-current={item.id === section ? 'page' : undefined}
+                        aria-label={dotLabel ? `${item.label} (${dotLabel})` : undefined}
+                        title={dotLabel ? `${item.label} · ${dotLabel}` : item.label}
                         onClick={() => onSelect(item.id)}
                       >
                         <span className="settings-nav-icon" aria-hidden="true">{navIcon(item.id)}</span>
@@ -224,7 +295,7 @@ export function SettingsModal({
         <section className="settings-pane" aria-label={current.label}>
           <header className="settings-pane-head">
             <div className="settings-pane-title">
-              <h3>{current.label}</h3>
+              <h2>{current.label}</h2>
               <p>{current.subtitle}</p>
             </div>
             <button type="button" className="icon-btn" aria-label="Close settings" title="Close (Esc)" onClick={onClose}><Close size={16} /></button>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Asterisk, AudioLines, Check, CircleSlash2, Compass, Flame, KeyRound, Languages, RefreshCw, Search, Speech, SquareTerminal } from 'lucide-react';
+import { refreshAgentStatus } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { dateText, moment } from '../lib/format.ts';
@@ -149,33 +150,44 @@ function ToolCard({ tool, checkedAt, busy, onRefresh, anthropicKey, onOpenAnthro
 
 /** Agent CLI runtimes (Claude Code, Codex, Grok Build) rendered inline inside Settings → Agent. */
 export function AgentClisPanel() {
-  const { epoch, fail, openSettings } = useApp();
+  const { epoch, fail, openSettings, server } = useApp();
   const [report, setReport] = useState<AgentCliReport | null>(null);
   const [keyProviders, setKeyProviders] = useState<KeyProvider[]>([]);
   const [checking, check] = useTask();
 
   const load = useCallback(async () => {
+    if (server.state !== 'running') return;
     await Promise.all([
       api<AgentCliReport>('/agent-clis').then(setReport).catch(fail),
       api<{ items: KeyProvider[] }>('/providers').then(rows => setKeyProviders(rows.items)).catch(() => {}),
     ]);
-  }, [fail]);
+  }, [fail, server.state]);
 
   const refresh = useCallback(() => check(async () => {
     setReport(await api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: {} }));
+    refreshAgentStatus();
   }), [check]);
 
   useEffect(() => {
-    void load();
+    if (server.state !== 'running') return;
+    let active = true;
+    void Promise.all([
+      api<AgentCliReport>('/agent-clis').then(next => { if (active) setReport(next); }).catch(fail),
+      api<{ items: KeyProvider[] }>('/providers').then(rows => { if (active) setKeyProviders(rows.items); }).catch(() => {}),
+    ]);
     const onFocus = () => {
       setReport(current => {
-        if (current?.items.some(tool => !tool.signedIn)) void api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: {} }).then(setReport).catch(() => {});
+        if (current?.available && current.items.some(tool => !tool.signedIn)) {
+          void api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: {} })
+            .then(next => { if (active) { setReport(next); refreshAgentStatus(); } })
+            .catch(() => {});
+        }
         return current;
       });
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [epoch, load]);
+    return () => { active = false; window.removeEventListener('focus', onFocus); };
+  }, [epoch, fail, load, server.state]);
 
   const anthropicKey = keyProviders.find(provider => provider.id === 'anthropic');
 
@@ -183,17 +195,18 @@ export function AgentClisPanel() {
     <Section
       id="settings-agent-clis"
       title="Agent CLIs"
-      aside={
+      aside={report?.available ? (
         <div className="dir-head-tools">
-          {report?.checkedAt && <span className="hint">Checked {moment(report.checkedAt)}</span>}
+          {report.checkedAt && <span className="hint">Checked {moment(report.checkedAt)}</span>}
           <button type="button" className="icon-btn" disabled={checking} title="Check again" aria-label="Check agent tools again" onClick={() => void refresh()}>
             <RefreshCw size={14} className={checking ? 'spinning' : ''} />
           </button>
         </div>
-      }
+      ) : undefined}
       footer="Claude Code, Codex, and Grok Build run the on-board agent with their own sign-in (or an Anthropic API key for Claude Code). fn internet never handles your provider login."
     >
-      {!report && <p className="hint">Checking installed agent CLIs…</p>}
+      {server.state !== 'running' && <p className="hint">Waiting for the local server…</p>}
+      {server.state === 'running' && !report && <p className="hint">Checking installed agent CLIs…</p>}
       {report && !report.available && <p className="hint">Agent CLIs can only be inspected and configured on the computer running fn internet.</p>}
       {report?.available && report.items.map(tool => (
         <ToolCard
@@ -222,6 +235,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
   const remove = () => void run(async () => {
     await api(path, { method: 'DELETE' });
     await onChanged();
+    refreshAgentStatus();
     announce(`${provider.name} key removed.`);
   });
 
@@ -264,6 +278,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
               await api(path, { method: 'PUT', body: { secret: value } });
               setSecret('');
               await onChanged();
+              refreshAgentStatus();
               announce(`${provider.name} key saved.`);
             });
           }}>
@@ -282,28 +297,37 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
 
 /** API key providers rendered inline inside Settings → API Providers. */
 export function ApiProvidersPanel() {
-  const { epoch, fail } = useApp();
+  const { epoch, fail, server } = useApp();
   const [providers, setProviders] = useState<KeyProvider[] | null>(null);
-  const [agentsAvailable, setAgentsAvailable] = useState<boolean>(true);
+  const [agentsAvailable, setAgentsAvailable] = useState<boolean | null>(null);
 
   const load = useCallback(async () => {
+    if (server.state !== 'running') return;
     await Promise.all([
       api<{ items: KeyProvider[] }>('/providers').then(rows => setProviders(rows.items)).catch(fail),
-      api<AgentCliReport>('/agent-clis').then(report => setAgentsAvailable(report.available)).catch(() => {}),
+      api<AgentCliReport>('/agent-clis').then(report => setAgentsAvailable(report.available)).catch(() => setAgentsAvailable(false)),
     ]);
-  }, [fail]);
+  }, [fail, server.state]);
 
-  useEffect(() => { void load(); }, [epoch, load]);
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void Promise.all([
+      api<{ items: KeyProvider[] }>('/providers').then(rows => { if (active) setProviders(rows.items); }).catch(fail),
+      api<AgentCliReport>('/agent-clis').then(report => { if (active) setAgentsAvailable(report.available); }).catch(() => { if (active) setAgentsAvailable(false); }),
+    ]);
+    return () => { active = false; };
+  }, [epoch, fail, server.state]);
 
   return (
     <Section
       id="settings-providers"
-      title="API Providers"
       footer="Optional API keys for web search, page reading, speech, or using Claude Code with an Anthropic key. Saved keys never leave this computer except in requests to that company."
     >
-      {!providers && <p className="hint">Loading providers…</p>}
-      {providers && !agentsAvailable && <p className="hint">Provider keys can only be managed on the computer running fn internet.</p>}
-      {providers && agentsAvailable && providers.map(provider => (
+      {server.state !== 'running' && <p className="hint">Waiting for the local server…</p>}
+      {server.state === 'running' && (providers === null || agentsAvailable === null) && <p className="hint">Loading providers…</p>}
+      {agentsAvailable === false && <p className="hint">Provider keys can only be managed on the computer running fn internet.</p>}
+      {providers && agentsAvailable === true && providers.map(provider => (
         <ProviderKeyCard key={provider.id} provider={provider} onChanged={load} />
       ))}
     </Section>
