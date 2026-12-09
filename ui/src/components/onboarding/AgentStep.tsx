@@ -9,12 +9,8 @@ import type { AgentCliReport, AgentCliStatus, AgentStatus, KeyProvider } from '.
 import { ToolTile, toolSummary } from '../AgentProviders.tsx';
 import { ActionRow, LinkRow, Row, Section } from '../form.tsx';
 import { CopyValue } from '../ui.tsx';
+import { RUNTIME_FOR_CLI } from '../../lib/onboarding.ts';
 
-const RUNTIME_ID: Record<AgentCliStatus['id'], string> = {
-  claude: 'claude-code',
-  codex: 'codex',
-  grok: 'grok',
-};
 
 export function AgentStep({
   agentStatus,
@@ -46,12 +42,12 @@ export function AgentStep({
       api<AgentCliReport>('/agent-clis').then(next => { if (active) setReport(next); }).catch(fail),
       api<{ items: KeyProvider[] }>('/providers').then(rows => { if (active) setKeyProviders(rows.items); }).catch(() => {}),
     ]);
-    // Silent focus re-probe checks local CLI sign-in only (checkReleases: false never queries npm),
-    // and only when an installed CLI is still waiting to be signed in.
+    // Silent focus re-probe checks local CLI sign-in only (checkReleases: false never queries npm), whenever a CLI
+    // isn't signed in yet, including one not installed yet, since people install and sign in from a terminal.
     const onFocus = () => {
       const current = reportRef.current;
       if (reprobingRef.current || !current?.available) return;
-      if (!current.items.some(tool => tool.installed && !tool.signedIn && !tool.problem)) return;
+      if (!current.items.some(tool => !tool.signedIn)) return;
       reprobingRef.current = true;
       void api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: { checkReleases: false } })
         .then(next => { if (active) { setReport(next); refreshAgentStatus(); } })
@@ -83,7 +79,7 @@ export function AgentStep({
         {report && !report.available && <p className="hint">Agent tools can only be checked on the computer running fn internet.</p>}
         {report?.available && report.items.map(tool => {
           const keyed = tool.id === 'claude' && tool.installed && !tool.problem && Boolean(anthropicKey?.configured);
-          const runtimeId = RUNTIME_ID[tool.id];
+          const runtimeId = RUNTIME_FOR_CLI[tool.id];
           const runtime = agentStatus.runtimes.find(entry => entry.id === runtimeId);
           const blocked = Boolean(tool.broken || (runtime && !runtime.ready && (tool.signedIn || keyed)));
           const ready = runtime ? runtime.ready : Boolean((tool.signedIn || keyed) && !tool.broken);

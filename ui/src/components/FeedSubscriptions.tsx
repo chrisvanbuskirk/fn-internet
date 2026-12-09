@@ -10,11 +10,20 @@ export function OpmlImporter({
   id = 'opml-file',
   heading = 'Import subscriptions',
   hint,
+  blocked = false,
+  onImporting,
 }: {
   onChanged(): Promise<void>;
   id?: string;
   heading?: string | null;
   hint?: string;
+  /** Something else that mustn't overlap an import, such as an export, is running. */
+  blocked?: boolean;
+  /**
+   * Told when an import starts and ends. The import stops if this goes away, so whatever holds it should keep it
+   * on screen meanwhile.
+   */
+  onImporting?(importing: boolean): void;
 }) {
   const [file, setFile] = useState<OpmlFile | null>(null);
   const [busy, setBusy] = useState<'reading' | 'importing' | null>(null);
@@ -22,7 +31,14 @@ export function OpmlImporter({
   const [progress, setProgress] = useState(0);
   const [results, setResults] = useState<{ label: string; result: FeedImportResult }[] | null>(null);
   const stop = useRef(false);
+  const tell = useRef(onImporting);
+  tell.current = onImporting;
   useEffect(() => () => { stop.current = true; }, []);
+  const importing = busy === 'importing';
+  useEffect(() => {
+    tell.current?.(importing);
+    return () => { if (importing) tell.current?.(false); };
+  }, [importing]);
 
   async function choose(input: File | undefined) {
     setFile(null); setResults(null); setError(''); setProgress(0);
@@ -34,7 +50,7 @@ export function OpmlImporter({
   }
 
   async function importFeeds() {
-    if (!file || busy) return;
+    if (!file || busy || blocked) return;
     stop.current = false;
     setBusy('importing'); setError(''); setProgress(0); setResults(null);
     const done: { label: string; result: FeedImportResult }[] = [];
@@ -61,10 +77,10 @@ export function OpmlImporter({
     <section>
       {heading && <h3>{heading}</h3>}
       {hint && <p className="hint">{hint}</p>}
-      <Field id={id} label="OPML file"><input id={id} type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml" disabled={busy !== null} onChange={event => void choose(event.currentTarget.files?.[0])} /></Field>
+      <Field id={id} label="OPML file"><input id={id} type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml" disabled={busy !== null || blocked} onChange={event => void choose(event.currentTarget.files?.[0])} /></Field>
       {file && <>
         <p className="hint">{file.feeds.length} feed{file.feeds.length === 1 ? '' : 's'} to check{file.repeated ? ` · ${file.repeated} repeated in the file` : ''}. Each new feed is checked before it is added.</p>
-        <div className="actions"><button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void importFeeds()}>Import feeds</button>
+        <div className="actions"><button type="button" className="btn btn-primary" disabled={busy !== null || blocked} onClick={() => void importFeeds()}>Import feeds</button>
           {busy === 'importing' && <button type="button" className="btn" onClick={() => { stop.current = true; }}>Stop after this feed</button>}</div>
       </>}
       {busy === 'importing' && file && <p role="status">Checking feed {Math.min(progress + 1, file.feeds.length)} of {file.feeds.length}…</p>}
@@ -79,6 +95,8 @@ export function OpmlImporter({
 
 export function FeedSubscriptions({ onChanged }: { onChanged(): Promise<void> }) {
   const [busy, setBusy] = useState(false);
+  // An export while feeds are still being added would save half the list and look complete.
+  const [importing, setImporting] = useState(false);
   const [error, setError] = useState('');
   const [kind, setKind] = useState<'all' | SubscriptionKind>('all');
   const [saved, setSaved] = useState<{ name: string; count: number } | null>(null);
@@ -91,13 +109,13 @@ export function FeedSubscriptions({ onChanged }: { onChanged(): Promise<void> })
   }
 
   return <div className="feed-transfer">
-    <OpmlImporter onChanged={onChanged} />
+    <OpmlImporter onChanged={onChanged} blocked={busy} onImporting={setImporting} />
     <section>
       <h3>Export subscriptions</h3>
-      <Field id="opml-kind" label="Include"><select id="opml-kind" value={kind} disabled={busy} onChange={event => { setKind(event.currentTarget.value as typeof kind); setSaved(null); }}>
+      <Field id="opml-kind" label="Include"><select id="opml-kind" value={kind} disabled={busy || importing} onChange={event => { setKind(event.currentTarget.value as typeof kind); setSaved(null); }}>
         <option value="all">Websites and podcasts</option><option value="rss">Websites only</option><option value="podcast">Podcasts only</option>
       </select></Field>
-      <div className="actions"><button type="button" className="btn" disabled={busy} onClick={() => void exportFeeds()}>Export OPML</button>
+      <div className="actions"><button type="button" className="btn" disabled={busy || importing} onClick={() => void exportFeeds()}>Export OPML</button>
         {saved && inApp && <button type="button" className="btn" onClick={() => void native.revealDataDir(true).catch(e => setError(e.message))}>Open exports folder</button>}</div>
       {saved && <p role="status">{saved.count} subscription{saved.count === 1 ? '' : 's'} saved in the library’s exports folder as {saved.name}.</p>}
     </section>

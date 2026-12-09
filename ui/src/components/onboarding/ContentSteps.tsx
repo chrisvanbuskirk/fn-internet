@@ -16,6 +16,13 @@ import { ActionRow, Section } from '../form.tsx';
 import { ExternalLink, Field, SearchBox, Segmented, Switch } from '../ui.tsx';
 import { YouTubeTakeoutImport } from '../../views/ConnectionDetail.tsx';
 
+/** Whether a file import on this step is running, told to the setup window as well, which holds still meanwhile. */
+function useImporting(tell: (importing: boolean) => void): [boolean, (importing: boolean) => void] {
+  const [importing, setImporting] = useState(false);
+  const change = useCallback((next: boolean) => { setImporting(next); tell(next); }, [tell]);
+  return [importing, change];
+}
+
 const WEBSITE_SECTION_IDS = new Set(['news', 'technology', 'science', 'business', 'culture']);
 
 function AddressLookup({
@@ -131,11 +138,14 @@ export function WebsitesStep({
   catalog,
   connectors,
   onChanged,
+  onImporting,
 }: {
   catalog: Catalog | null;
   connectors: ConnectorInfo[];
   onChanged(): Promise<void>;
+  onImporting(importing: boolean): void;
 }) {
+  const [importing, setImporting] = useImporting(onImporting);
   const [mode, setMode] = useState<'opml' | 'directory' | 'address'>('directory');
   const [category, setCategory] = useState('all');
   const [query, setQuery] = useState('');
@@ -159,6 +169,7 @@ export function WebsitesStep({
         <Segmented<'directory' | 'opml' | 'address'>
           label="How to add websites"
           value={mode}
+          disabled={importing}
           options={[['directory', 'Directory'], ['opml', 'Import OPML'], ['address', 'Add by address']]}
           onChange={setMode}
         />
@@ -171,6 +182,7 @@ export function WebsitesStep({
               <OpmlImporter
                 id="onboarding-websites-opml"
                 heading={null}
+                onImporting={setImporting}
                 hint="Choose an .opml or .xml export from NetNewsWire, Feedly, Reeder, Inoreader, or Miniflux. Any podcast feeds in the file are added to Podcasts automatically."
                 onChanged={onChanged}
               />
@@ -223,12 +235,15 @@ export function PodcastsStep({
   catalog,
   connectors,
   onChanged,
+  onImporting,
 }: {
   catalog: Catalog | null;
   connectors: ConnectorInfo[];
   onChanged(): Promise<void>;
+  onImporting(importing: boolean): void;
 }) {
   const { announce, fail, server } = useApp();
+  const [importing, setImporting] = useImporting(onImporting);
   const [mode, setMode] = useState<'directory' | 'opml' | 'address'>('directory');
   const [query, setQuery] = useState('');
   const [found, setFound] = useState<{ query: string; result: DirectorySearchResult | null; error: string | null } | null>(null);
@@ -303,6 +318,7 @@ export function PodcastsStep({
         <Segmented<'directory' | 'opml' | 'address'>
           label="How to add podcasts"
           value={mode}
+          disabled={importing}
           options={[['directory', 'Directory & charts'], ['opml', 'Import OPML'], ['address', 'Add feed']]}
           onChange={setMode}
         />
@@ -318,7 +334,7 @@ export function PodcastsStep({
                 <li><strong>Castro, AntennaPod, Downcast:</strong> Settings → Export OPML.</li>
                 <li><strong>Apple Podcasts:</strong> Does not export OPML natively; use Directory &amp; charts to search shows by name.</li>
               </ul>
-              <OpmlImporter id="onboarding-podcasts-opml" heading={null} onChanged={onChanged} />
+              <OpmlImporter id="onboarding-podcasts-opml" heading={null} onChanged={onChanged} onImporting={setImporting} />
             </div>
           </Section>
         </div>
@@ -388,7 +404,8 @@ export function PodcastsStep({
                 try {
                   const updated = await api<PodcastLibrary>('/podcasts/library', {
                     method: 'PUT',
-                    body: { defaults: { ...library.defaults, newEpisodes: next } },
+                    // Only this one choice, so defaults changed elsewhere since this step opened are kept.
+                    body: { defaults: { newEpisodes: next } },
                   });
                   setLibrary(updated);
                   announce(next ? 'Automatic downloads for new episodes enabled.' : 'Automatic downloads for new episodes turned off.');

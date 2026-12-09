@@ -179,7 +179,9 @@ export function AgentClisPanel() {
     const onFocus = () => {
       const current = reportRef.current;
       if (reprobingRef.current || !current?.available) return;
-      if (!current.items.some(tool => tool.installed && !tool.signedIn && !tool.problem)) return;
+      // Any tool not yet signed in, including one not installed yet, since people install and sign in from a
+      // terminal and come back. This runs the fixed status commands only, and never asks npm.
+      if (!current.items.some(tool => !tool.signedIn)) return;
       reprobingRef.current = true;
       void api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: { checkReleases: false } })
         .then(next => { if (active) { setReport(next); refreshAgentStatus(); } })

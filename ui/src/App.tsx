@@ -33,6 +33,7 @@ import { XFeed } from './views/XFeed.tsx';
 import { ConnectionDetail } from './views/ConnectionDetail.tsx';
 import { ConnectionsModal } from './components/ConnectionsModal.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
+import { OnboardingSaver, type OnboardingPatch } from './lib/onboarding.ts';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { SourceSettingsSheet } from './components/SourceSettingsSheet.tsx';
 import { PeopleView } from './views/People.tsx';
@@ -59,11 +60,24 @@ export function App() {
   const [sourceSettingsId, setSourceSettingsId] = useState<string | null>(() => initialSourceOverlay);
   const [onboardingState, setOnboardingState] = useState<OnboardingState | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  // Setup set aside while Settings or Connections, opened from it, is showing. It comes back when the last of them
+  // closes, however they close. Only Skip setup and the last step's button end setup.
+  const [onboardingSuspended, setOnboardingSuspended] = useState(false);
   const onboardingOpenRef = useRef(false);
   onboardingOpenRef.current = onboardingOpen;
-  const resumeOnboardingRef = useRef(false);
-  const ignoreHashCloseRef = useRef(false);
-  const onboardingReqRef = useRef(0);
+  const onboardingSuspendedRef = useRef(false);
+  onboardingSuspendedRef.current = onboardingSuspended;
+  // Once setup has shown in this window, or ended, what this window knows is newer than the server's answer, so a
+  // server restart never opens it again by itself.
+  const onboardingShownRef = useRef(false);
+  const onboardingFailRef = useRef<(error: unknown) => void>(() => {});
+  const [onboardingSaver] = useState(() => new OnboardingSaver(
+    patch => api<OnboardingView>('/onboarding', { method: 'PATCH', body: patch }).then(view => view.state),
+    {
+      onSaved: setOnboardingState,
+      onGiveUp: () => onboardingFailRef.current(new Error('Your setup progress could not be saved, so setup may open again next time.')),
+    },
+  ));
   const anyOtherModalRef = useRef(false);
   anyOtherModalRef.current = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null;
   const shellRef = useRef<HTMLDivElement>(null);
@@ -139,8 +153,7 @@ export function App() {
     }
   }, []);
 
-  const persistOnboarding = useCallback((patch: Partial<Pick<OnboardingState, 'status' | 'step' | 'selectedSocial'>>) => {
-    const seq = ++onboardingReqRef.current;
+  const persistOnboarding = useCallback((patch: OnboardingPatch) => {
     setOnboardingState(current => ({
       status: patch.status ?? current?.status ?? 'in_progress',
       step: patch.step !== undefined ? patch.step : (current?.step ?? null),
@@ -149,88 +162,94 @@ export function App() {
         ? (current?.status === 'completed' && current.completedAt ? current.completedAt : new Date().toISOString())
         : patch.status !== undefined ? null : (current?.completedAt ?? null),
     }));
-    void api<OnboardingView>('/onboarding', { method: 'PATCH', body: patch })
-      .then(view => { if (seq === onboardingReqRef.current) setOnboardingState(view.state); })
-      .catch(() => {});
+    void onboardingSaver.save(patch);
+  }, [onboardingSaver]);
+
+  // Settings or Connections opened from setup, by a button, a link, the agent, or the address, sets it aside rather
+  // than ending it. The refs change at once, because one action can arrive here twice before React renders.
+  const suspendOnboardingIfOpen = useCallback(() => {
+    if (!onboardingOpenRef.current) return;
+    onboardingOpenRef.current = false;
+    onboardingSuspendedRef.current = true;
+    setOnboardingOpen(false);
+    setOnboardingSuspended(true);
   }, []);
 
-  const dismissOnboardingIfOpen = useCallback(() => {
-    resumeOnboardingRef.current = false;
-    if (onboardingOpenRef.current) {
-      setOnboardingOpen(false);
-      persistOnboarding({ status: 'skipped' });
-    }
-  }, [persistOnboarding]);
-
-  const openSettings = useCallback((section?: SettingsSection, anchor?: string, preserveOnboarding = false) => {
+  const openSettings = useCallback((section?: SettingsSection, anchor?: string) => {
     captureFocus();
-    if (!preserveOnboarding) dismissOnboardingIfOpen();
+    suspendOnboardingIfOpen();
     const next = section ?? lastSettingsSection.current;
     lastSettingsSection.current = next;
     setConnectionsModal(null);
     setSourceSettingsId(null);
     scrollNonce.current += 1;
     setSettingsModal({ section: next, anchor, nonce: scrollNonce.current });
-  }, [captureFocus, dismissOnboardingIfOpen]);
+  }, [captureFocus, suspendOnboardingIfOpen]);
 
   const closeSettings = useCallback(() => {
     setSettingsModal(null);
-    const resuming = resumeOnboardingRef.current;
-    if (resuming) {
-      resumeOnboardingRef.current = false;
-      setOnboardingOpen(true);
-    }
-    if (isOverlayHash(location.hash)) {
-      if (resuming) ignoreHashCloseRef.current = true;
-      // Restore the underlying content hash without mutating the trail or wiping rememberedItem.
-      location.replace(`#${lastContentHash.current || 'today'}`);
-    }
+    // Restore the underlying content hash without mutating the trail or wiping rememberedItem.
+    if (isOverlayHash(location.hash)) location.replace(`#${lastContentHash.current || 'today'}`);
   }, []);
 
+  // Setup set aside comes back once nothing it was set aside for is showing.
+  useEffect(() => {
+    if (!onboardingSuspended || settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null) return;
+    onboardingSuspendedRef.current = false;
+    onboardingOpenRef.current = true;
+    setOnboardingSuspended(false);
+    setOnboardingOpen(true);
+  }, [connectionsModal, onboardingSuspended, settingsModal, sourceSettingsId]);
+
+  const onboardingStatus = onboardingState?.status;
   const openOnboarding = useCallback(() => {
     captureFocus();
-    resumeOnboardingRef.current = false;
+    onboardingShownRef.current = true;
+    onboardingSuspendedRef.current = false;
+    onboardingOpenRef.current = true;
+    setOnboardingSuspended(false);
     setSettingsModal(null);
     setConnectionsModal(null);
     setSourceSettingsId(null);
-    if (isOverlayHash(location.hash)) {
-      ignoreHashCloseRef.current = true;
-      location.replace(`#${lastContentHash.current || 'today'}`);
-    }
+    if (isOverlayHash(location.hash)) location.replace(`#${lastContentHash.current || 'today'}`);
     setOnboardingOpen(true);
-    persistOnboarding({ status: 'in_progress', step: 'agent' });
-  }, [captureFocus, persistOnboarding]);
+    // Setup left part-way picks up at the same step. Setup that was finished or skipped starts from the top.
+    persistOnboarding(onboardingStatus === 'in_progress' ? { status: 'in_progress' } : { status: 'in_progress', step: 'agent' });
+  }, [captureFocus, onboardingStatus, persistOnboarding]);
 
-  const suspendOnboardingToSettings = useCallback((section: SettingsSection) => {
-    resumeOnboardingRef.current = true;
+  const closeOnboarding = useCallback(() => {
+    onboardingShownRef.current = true;
+    onboardingOpenRef.current = false;
+    onboardingSuspendedRef.current = false;
     setOnboardingOpen(false);
-    openSettings(section, undefined, true);
-  }, [openSettings]);
+    setOnboardingSuspended(false);
+  }, []);
 
-  const completeOnboarding = useCallback((destination?: { hash: string; item?: string }) => {
-    resumeOnboardingRef.current = false;
-    setOnboardingOpen(false);
+  const completeOnboarding = useCallback(() => {
+    closeOnboarding();
     persistOnboarding({ status: 'completed', step: 'launch' });
-    if (destination) {
-      navigate(destination.hash, destination.item !== undefined ? { item: destination.item } : undefined);
-    } else {
-      navigate(homeFrame?.available ? 'home' : 'today');
-    }
-  }, [homeFrame?.available, navigate, persistOnboarding]);
+    navigate(homeFrame?.available ? 'home' : 'today');
+  }, [closeOnboarding, homeFrame?.available, navigate, persistOnboarding]);
 
   const skipOnboarding = useCallback(() => {
-    resumeOnboardingRef.current = false;
-    setOnboardingOpen(false);
+    closeOnboarding();
     persistOnboarding({ status: 'skipped' });
-  }, [persistOnboarding]);
+  }, [closeOnboarding, persistOnboarding]);
+
+  // An item cited in setup's chat, or a reading link on a page shown in setup, opens with setup set aside, still in
+  // progress. The Setup guide in Settings, or the next launch, picks it up at the same step.
+  const setAsideOnboarding = useCallback((destination?: { hash: string; item?: string }) => {
+    closeOnboarding();
+    if (destination) navigate(destination.hash, destination.item !== undefined ? { item: destination.item } : undefined);
+  }, [closeOnboarding, navigate]);
 
   const openConnections = useCallback((section: ConnectionsSection = 'all') => {
     captureFocus();
-    dismissOnboardingIfOpen();
+    suspendOnboardingIfOpen();
     setSettingsModal(null);
     setSourceSettingsId(null);
     setConnectionsModal(section);
-  }, [captureFocus, dismissOnboardingIfOpen]);
+  }, [captureFocus, suspendOnboardingIfOpen]);
 
   const closeConnections = useCallback(() => {
     setConnectionsModal(null);
@@ -260,6 +279,7 @@ export function App() {
     if ((value as Error | undefined)?.name === 'AbortError') return;
     setError({ message: value instanceof Error ? value.message : typeof value === 'string' ? value : 'Something went wrong. Please try again.' });
   }, []);
+  onboardingFailRef.current = fail;
 
   const loadSources = useCallback(async () => {
     const rows: PublicSource[] = [];
@@ -384,10 +404,7 @@ export function App() {
     openedHome.current = true;
     if (location.hash.length > 1) return;
     void api<HomeView>('/home').then(home => {
-      if (home.chosen && !home.problem && !home.unfinished && location.hash.length <= 1) {
-        if (onboardingOpenRef.current) ignoreHashCloseRef.current = true;
-        navigate('home', { replace: true });
-      }
+      if (home.chosen && !home.problem && !home.unfinished && location.hash.length <= 1) navigate('home', { replace: true });
     }).catch(() => {});
   }, [homeFrame, navigate, server?.state]);
 
@@ -413,25 +430,33 @@ export function App() {
   settingsOpenRef.current = settingsModal !== null;
   const connectionsOpenRef = useRef(false);
   connectionsOpenRef.current = connectionsModal !== null;
-  const modalOpen = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null || onboardingOpen;
+  // Set-aside setup counts as open, so the shell doesn't wake for the moment between Settings closing and setup returning.
+  const modalOpen = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null || onboardingOpen || onboardingSuspended;
 
-  // Check once per server run whether this fresh local library should open the first-run setup guide.
+  // Whether this library's setup should open, asked when the server is running. Once setup has shown in this window
+  // or ended, the window's own state is newer, so a later answer, after a restart, changes nothing.
   useEffect(() => {
     if (server?.state !== 'running') return;
     let active = true;
-    const seq = ++onboardingReqRef.current;
     void api<OnboardingView>('/onboarding')
       .then(view => {
-        if (!active || seq !== onboardingReqRef.current) return;
+        if (!active || onboardingShownRef.current || onboardingSaver.busy) return;
         setOnboardingState(view.state);
-        if (view.shouldShow && !anyOtherModalRef.current && !resumeOnboardingRef.current) {
-          captureFocus();
+        if (!view.shouldShow) return;
+        onboardingShownRef.current = true;
+        captureFocus();
+        // Opened at an address for Settings or Connections, setup waits until that closes.
+        if (anyOtherModalRef.current) {
+          onboardingSuspendedRef.current = true;
+          setOnboardingSuspended(true);
+        } else {
+          onboardingOpenRef.current = true;
           setOnboardingOpen(true);
         }
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [captureFocus, server?.state, server?.url]);
+  }, [captureFocus, onboardingSaver, server?.state, server?.url]);
 
   // Make the background shell inert while a modal sheet is open, and restore focus when all modals close.
   useEffect(() => {
@@ -449,7 +474,7 @@ export function App() {
       const settingsOverlay = settingsSectionFromHash(location.hash);
       if (settingsOverlay) {
         captureFocus();
-        dismissOnboardingIfOpen();
+        suspendOnboardingIfOpen();
         lastSettingsSection.current = settingsOverlay;
         setConnectionsModal(null);
         setSourceSettingsId(null);
@@ -461,7 +486,7 @@ export function App() {
       const connectionsOverlay = connectionsSectionFromHash(location.hash);
       if (connectionsOverlay) {
         captureFocus();
-        dismissOnboardingIfOpen();
+        suspendOnboardingIfOpen();
         setSettingsModal(null);
         setSourceSettingsId(null);
         setConnectionsModal(connectionsOverlay);
@@ -477,11 +502,7 @@ export function App() {
       }
       const clean = (location.hash.startsWith('#') ? location.hash.slice(1) : location.hash).trim() || 'today';
       lastContentHash.current = clean;
-      if (ignoreHashCloseRef.current) {
-        ignoreHashCloseRef.current = false;
-      } else {
-        dismissOnboardingIfOpen();
-      }
+      // The page under setup can change, as it does when Home opens at launch, and setup stays where it is.
       setSettingsModal(null);
       setConnectionsModal(null);
       setSourceSettingsId(null);
@@ -493,17 +514,24 @@ export function App() {
     const onFocus = () => { if (server?.state === 'running') { void loadStatus().catch(() => {}); void loadKeys().catch(() => {}); } };
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      // While setup is showing it's the whole task: only text size works, and the app's other shortcuts do nothing.
+      if (onboardingOpenRef.current) {
+        const size = inApp ? textSizeKey(event.key) : null;
+        if (size) { event.preventDefault(); chooseTextSize(stepTextSize(textSize(), size)); return; }
+        if (/^[,r[\]0-7]$/.test(event.key)) event.preventDefault();
+        return;
+      }
       if (event.key === ',') { event.preventDefault(); if (settingsOpenRef.current) closeSettings(); else openSettings(); return; }
       if (event.key === 'r') { event.preventDefault(); void refreshRef.current(); }
       // In a browser these are the browser's own, and it does the same thing with them.
       const size = inApp ? textSizeKey(event.key) : null;
       if (size) { event.preventDefault(); chooseTextSize(stepTextSize(textSize(), size)); }
-      if (event.key === '[' || event.key === ']') { event.preventDefault(); dismissOnboardingIfOpen(); step(event.key === '[' ? -1 : 1); }
+      if (event.key === '[' || event.key === ']') { event.preventDefault(); step(event.key === '[' ? -1 : 1); }
       if (event.key === '4') { event.preventDefault(); if (connectionsOpenRef.current) closeConnections(); else openConnections(); return; }
       if (event.key === '5') { event.preventDefault(); openSettings(); return; }
       const place = ['today', 'everything', 'saved', 'connections', 'settings', 'agent', 'browser'][Number(event.key) - 1];
-      if (place) { event.preventDefault(); dismissOnboardingIfOpen(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
-      if (event.key === '0') { event.preventDefault(); dismissOnboardingIfOpen(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
+      if (place) { event.preventDefault(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
+      if (event.key === '0') { event.preventDefault(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
     };
     window.addEventListener('hashchange', onHash);
     window.addEventListener(DIRECTORY_SEARCH_EVENT, onDirectorySearch);
@@ -515,7 +543,7 @@ export function App() {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('keydown', onKey);
     };
-  }, [captureFocus, closeConnections, closeSettings, dismissOnboardingIfOpen, loadKeys, loadStatus, moveTrail, openConnections, openSettings, server?.state, step]);
+  }, [captureFocus, closeConnections, closeSettings, loadKeys, loadStatus, moveTrail, openConnections, openSettings, server?.state, step, suspendOnboardingIfOpen]);
 
   const refreshing = refreshingLocally || Boolean(status?.syncing);
   const settingsOpen = settingsModal !== null;
@@ -588,10 +616,10 @@ export function App() {
       {onboardingOpen && onboardingState && (
         <OnboardingModal
           initialState={onboardingState}
-          topModal={!sourceSettingsId}
           onPersist={persistOnboarding}
-          onSuspendToSettings={suspendOnboardingToSettings}
+          onSuspendToSettings={openSettings}
           onComplete={completeOnboarding}
+          onSetAside={setAsideOnboarding}
           onSkip={skipOnboarding}
         />
       )}

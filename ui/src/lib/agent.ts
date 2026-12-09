@@ -75,6 +75,13 @@ async function agentHeaders(): Promise<Record<string, string>> {
 }
 
 const UNAVAILABLE: AgentStatus = { available: false, busy: false, readable: [], runtimes: [] };
+/** What `useAgentStatus` gives before its first answer: the same as unavailable, but a separate object. */
+const UNCHECKED: AgentStatus = { ...UNAVAILABLE };
+
+/** Whether the server has answered yet, so a view can wait rather than show one choice and swap it for another. */
+export function agentStatusChecked(status: AgentStatus): boolean {
+  return status !== UNCHECKED;
+}
 const AGENT_STATUS_EVENT = 'fn-agent-status-changed';
 
 /** Notifies mounted views that agent CLIs or agent sharing changed inside Settings. */
@@ -84,13 +91,15 @@ export function refreshAgentStatus(): void {
 
 /** The agent's state, checked when a reader opens, when Settings changes it, and when the window comes back into focus. */
 export function useAgentStatus(): AgentStatus {
-  const [status, setStatus] = useState(UNAVAILABLE);
+  const [status, setStatus] = useState(UNCHECKED);
   useEffect(() => {
     let current = true;
     const load = async () => {
       try {
         const response = await fetch(`${apiBase()}/api/v1/agent/status`, { credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json', ...await agentHeaders() } });
         if (response.ok && current) setStatus(await response.json() as AgentStatus);
+        // A refusal on the first look still counts as an answer, and a later one keeps what was known.
+        else if (current) setStatus(previous => previous === UNCHECKED ? UNAVAILABLE : previous);
       } catch { if (current) setStatus(UNAVAILABLE); }
     };
     void load();

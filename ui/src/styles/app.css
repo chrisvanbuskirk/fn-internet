@@ -346,6 +346,8 @@ main { flex: 1; min-height: 0 }
 .empty p { max-width: 280px; color: var(--text-2); font-size: 12.5px }
 .empty .btn { margin-top: 8px }
 .empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px }
+/* Holds the row's place while its buttons wait for the agent's status, so nothing moves when they appear. */
+.empty-actions:empty { min-height: 30px }
 
 /* Single-column pages */
 .single { display: flex; flex-direction: column; height: 100%; min-height: 0 }
@@ -1181,6 +1183,8 @@ html[data-platform="mac"] .settings-backdrop { padding-top: 40px }
 .onboarding-skip-all { justify-self: start; font-size: 12px; color: var(--text-2) }
 .onboarding-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 22px; border-top: 1px solid var(--line); background: var(--bg) }
 .onboarding-foot-right { display: flex; align-items: center; gap: 8px }
+.onboarding-foot-note { flex: 1; min-width: 0; margin: 0; text-align: center }
+.onboarding-skip-all:disabled { opacity: .5; cursor: default }
 .onboarding-mode-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
 .onboarding-filter-row { display: grid; gap: 10px }
 .onboarding-narrow { width: min(100%, 660px) }

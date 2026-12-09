@@ -84,21 +84,24 @@ export function SocialPickStep({
 export function SocialNetworkStep({
   network,
   onSuspendToSettings,
+  onSetAside,
 }: {
   network: OnboardingSocial;
   onSuspendToSettings(section: SettingsSection): void;
+  /** Sets setup aside, still in progress, before a reading link opens a place in the app under it. */
+  onSetAside(): void;
 }) {
   if (network === 'bluesky') {
     return (
       <div className="settings-pane-column">
-        <BlueskyPage embedded />
+        <BlueskyPage embedded onNavigate={onSetAside} />
       </div>
     );
   }
   if (network === 'mastodon') {
     return (
       <div className="settings-pane-column">
-        <MastodonPage embedded />
+        <MastodonPage embedded onNavigate={onSetAside} />
       </div>
     );
   }

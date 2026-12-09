@@ -9,7 +9,7 @@ import { useApp } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import {
   clampOnboardingStep, nextOnboardingStep, ONBOARDING_SOCIAL_ORDER, onboardingSteps,
-  prevOnboardingStep, stepMeta,
+  prevOnboardingStep, stepMeta, type OnboardingPatch,
 } from '../lib/onboarding.ts';
 import type { SettingsSection } from '../lib/settings-nav.ts';
 import type {
@@ -40,20 +40,23 @@ function stepIcon(id: OnboardingStepId) {
 /**
  * First-run setup guide rendered in the same two-pane modal style as Settings and Connections.
  * Persists step and social selections to `library_settings` via `PATCH /api/onboarding`.
+ * Only Skip setup and the last step's button end it. Escape and the app's shortcuts do nothing here, and opening
+ * Settings sets it aside until Settings closes.
  */
 export function OnboardingModal({
   initialState,
-  topModal,
   onPersist,
   onSuspendToSettings,
   onComplete,
+  onSetAside,
   onSkip,
 }: {
   initialState: OnboardingState;
-  topModal: boolean;
-  onPersist(patch: Partial<Pick<OnboardingState, 'status' | 'step' | 'selectedSocial'>>): void;
+  onPersist(patch: OnboardingPatch): void;
   onSuspendToSettings(section: SettingsSection): void;
-  onComplete(destination?: { hash: string; item?: string }): void;
+  onComplete(): void;
+  /** Sets setup aside, still in progress, and opens a place in the app if one is given. */
+  onSetAside(destination?: { hash: string; item?: string }): void;
   onSkip(): void;
 }) {
   const { epoch, fail, homeFrame, loadSources, loadStatus, server, sources } = useApp();
@@ -68,6 +71,8 @@ export function OnboardingModal({
   const [visited, setVisited] = useState<ReadonlySet<OnboardingStepId>>(() => new Set([initialState.step ?? 'agent']));
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
+  // A file import stops if its step goes away, so setup holds still until it ends or is stopped.
+  const [importing, setImporting] = useState(false);
 
   // Sync server-persisted selections if initialState settles after mount.
   const initialSocialKey = initialState.selectedSocial.join(',');
@@ -88,19 +93,6 @@ export function OnboardingModal({
   useEffect(() => {
     dialogRef.current?.focus();
   }, []);
-
-  // Bubble-phase Escape closes setup (skipping) only when no SourceSettingsSheet, <dialog>, or menu sits above it.
-  useEffect(() => {
-    if (!topModal) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key !== 'Escape') return;
-      if (document.querySelector('dialog[open], [role="menu"]')) return;
-      event.preventDefault();
-      onSkip();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onSkip, topModal]);
 
   // Mark onboarding in_progress once opened so adding sources mid-flow keeps the guide open.
   const markedStarted = useRef(false);
@@ -131,6 +123,7 @@ export function OnboardingModal({
   }, [loadCatalog, loadSources, loadStatus]);
 
   const goTo = useCallback((target: OnboardingStepId) => {
+    if (importing) return;
     setStep(target);
     setVisited(prevSet => {
       const copy = new Set(prevSet);
@@ -139,7 +132,7 @@ export function OnboardingModal({
       return copy;
     });
     onPersist({ status: 'in_progress', step: target });
-  }, [activeStep, onPersist]);
+  }, [activeStep, importing, onPersist]);
 
   const toggleSocial = useCallback((network: OnboardingSocial) => {
     const has = selectedSocial.includes(network);
@@ -151,8 +144,9 @@ export function OnboardingModal({
   }, [onPersist, selectedSocial]);
 
   const openCitedItem = useCallback((item: Item) => {
-    onComplete({ hash: `source/${encodeURIComponent(item.sourceId)}`, item: item.id });
-  }, [onComplete]);
+    onSetAside({ hash: `source/${encodeURIComponent(item.sourceId)}`, item: item.id });
+  }, [onSetAside]);
+  const setAsideHere = useCallback(() => onSetAside(), [onSetAside]);
 
   const websitesCount = sources.filter(s => s.connectorId === 'rss').length;
   const podcastsCount = sources.filter(s => s.connectorId === 'podcast').length;
@@ -194,6 +188,7 @@ export function OnboardingModal({
                     type="button"
                     className={`settings-nav-item${isCurrent ? ' is-active' : ''}`}
                     aria-current={isCurrent ? 'step' : undefined}
+                    disabled={importing && !isCurrent}
                     onClick={() => goTo(entry.id)}
                   >
                     <span className="settings-nav-icon" aria-hidden="true">
@@ -220,7 +215,7 @@ export function OnboardingModal({
                     ].filter(Boolean).join(' · ')}
               </p>
             </div>
-            <button type="button" className="text-btn onboarding-skip-all" onClick={onSkip}>
+            <button type="button" className="text-btn onboarding-skip-all" disabled={importing} onClick={onSkip}>
               Skip setup
             </button>
           </div>
@@ -245,10 +240,10 @@ export function OnboardingModal({
               />
             )}
             {activeStep === 'websites' && (
-              <WebsitesStep catalog={catalog} connectors={connectors} onChanged={onContentChanged} />
+              <WebsitesStep catalog={catalog} connectors={connectors} onChanged={onContentChanged} onImporting={setImporting} />
             )}
             {activeStep === 'podcasts' && (
-              <PodcastsStep catalog={catalog} connectors={connectors} onChanged={onContentChanged} />
+              <PodcastsStep catalog={catalog} connectors={connectors} onChanged={onContentChanged} onImporting={setImporting} />
             )}
             {activeStep === 'youtube' && (
               <YouTubeStep
@@ -262,13 +257,13 @@ export function OnboardingModal({
               <SocialPickStep selected={selectedSocial} onToggle={toggleSocial} />
             )}
             {activeStep === 'social-bluesky' && (
-              <SocialNetworkStep network="bluesky" onSuspendToSettings={onSuspendToSettings} />
+              <SocialNetworkStep network="bluesky" onSuspendToSettings={onSuspendToSettings} onSetAside={setAsideHere} />
             )}
             {activeStep === 'social-mastodon' && (
-              <SocialNetworkStep network="mastodon" onSuspendToSettings={onSuspendToSettings} />
+              <SocialNetworkStep network="mastodon" onSuspendToSettings={onSuspendToSettings} onSetAside={setAsideHere} />
             )}
             {activeStep === 'social-x' && (
-              <SocialNetworkStep network="x" onSuspendToSettings={onSuspendToSettings} />
+              <SocialNetworkStep network="x" onSuspendToSettings={onSuspendToSettings} onSetAside={setAsideHere} />
             )}
             {activeStep === 'agent-chat' && (
               <AgentChatStep agentStatus={agentStatus} catalog={catalog} onOpenItem={openCitedItem} />
@@ -281,20 +276,22 @@ export function OnboardingModal({
           <footer className="onboarding-foot">
             <div>
               {prev && (
-                <button type="button" className="btn" onClick={() => goTo(prev)}>
+                <button type="button" className="btn" disabled={importing} onClick={() => goTo(prev)}>
                   <ArrowLeft size={14} />Back
                 </button>
               )}
             </div>
+            {importing && <p className="hint onboarding-foot-note" role="status">Importing. Wait for it to finish, or stop it.</p>}
             <div className="onboarding-foot-right">
               {next && (
-                <button type="button" className="btn" onClick={() => goTo(next)}>
+                <button type="button" className="btn" disabled={importing} onClick={() => goTo(next)}>
                   Skip step
                 </button>
               )}
               <button
                 type="button"
                 className="btn btn-primary"
+                disabled={importing}
                 onClick={() => {
                   if (next) goTo(next);
                   else onComplete();

@@ -1,4 +1,87 @@
-import type { Catalog, OnboardingSocial, OnboardingStepId } from './types.ts';
+import type { AgentCliStatus, Catalog, OnboardingSocial, OnboardingState, OnboardingStepId } from './types.ts';
+
+/**
+ * The agent runtime each detected CLI runs as, by the core's runtime IDs (`readonly id` in `src/core/agent-*.ts`).
+ * `test/ui-onboarding.test.mjs` checks these against the core, because choosing an ID no runtime has falls back to
+ * another agent without saying so.
+ */
+export const RUNTIME_FOR_CLI: Readonly<Record<AgentCliStatus['id'], string>> = {
+  claude: 'claude-code',
+  codex: 'codex',
+  grok: 'grok-build',
+};
+
+export type OnboardingPatch = Partial<Pick<OnboardingState, 'status' | 'step' | 'selectedSocial'>>;
+
+/**
+ * Saves setup progress one request at a time, in the order it was made. Changes made while a request is out are
+ * merged and sent next, a failed request is sent again with the newer changes on top, and a server that restarts,
+ * as turning scheduled refresh on or off makes it, gets the change once it's back. Without this, a later write
+ * could land first, or a lost `completed` or `skipped` would bring setup back on the next launch.
+ */
+export interface OnboardingSaverOptions {
+  /** The server's answer, given only when nothing newer is waiting, so it never undoes a later change. */
+  onSaved?(state: OnboardingState): void;
+  /** Called once when a change still hasn't been saved after every retry. */
+  onGiveUp?(error: unknown): void;
+  wait?(ms: number): Promise<void>;
+  retries?: number;
+}
+
+export class OnboardingSaver {
+  private pending: OnboardingPatch | null = null;
+  private running = false;
+  private failures = 0;
+  private readonly send: (patch: OnboardingPatch) => Promise<OnboardingState>;
+  private readonly options: OnboardingSaverOptions;
+
+  constructor(send: (patch: OnboardingPatch) => Promise<OnboardingState>, options: OnboardingSaverOptions = {}) {
+    this.send = send;
+    this.options = options;
+  }
+
+  /** Whether a change hasn't reached the server yet. */
+  get busy(): boolean {
+    return this.running || this.pending !== null;
+  }
+
+  save(patch: OnboardingPatch): Promise<void> {
+    this.pending = { ...this.pending, ...patch };
+    return this.drain();
+  }
+
+  private async drain(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    const wait = this.options.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+    const retries = this.options.retries ?? 8;
+    try {
+      while (this.pending) {
+        const patch = this.pending;
+        this.pending = null;
+        try {
+          const state = await this.send(patch);
+          this.failures = 0;
+          if (!(this.pending as OnboardingPatch | null)) this.options.onSaved?.(state);
+        } catch (error) {
+          // Changes made while this one was out are newer, so they go on top. The cast undoes TypeScript's
+          // narrowing from the line above, which doesn't see `save` running during the await.
+          this.pending = { ...patch, ...(this.pending as OnboardingPatch | null) };
+          this.failures += 1;
+          if (this.failures > retries) {
+            this.pending = null;
+            this.failures = 0;
+            this.options.onGiveUp?.(error);
+            return;
+          }
+          await wait(Math.min(30_000, 500 * 2 ** (this.failures - 1)));
+        }
+      }
+    } finally {
+      this.running = false;
+    }
+  }
+}
 
 export interface OnboardingStepMeta {
   id: OnboardingStepId;
@@ -133,19 +216,18 @@ export function onboardingTopicsFromCatalog(catalog: Catalog | null | undefined)
 }
 
 /**
- * Appends a clicked topic label into the composer draft as plain words without
- * duplicating topics already present or overwriting what the person typed.
+ * Appends a clicked topic to the composer draft as plain words. A topic already clicked is left alone, judged by the
+ * list of clicked topics rather than by searching the draft, so "Culture" still goes in after "Society & Culture", and
+ * what the person typed is never taken for a click. A draft that ends a sentence gets the topic as a list item rather
+ * than after a stray comma.
  */
-export function appendTopicWord(draft: string, topic: string, prefix: string): string {
+export function appendTopicWord(draft: string, topic: string, prefix: string, picked: readonly string[] = []): string {
   const word = topic.trim();
   if (!word) return draft;
+  if (picked.some(entry => entry.trim().toLowerCase() === word.toLowerCase())) return draft;
   const trimmed = draft.trimEnd();
   if (!trimmed) return `${prefix}${word}`;
-  const lowerBody = trimmed.toLowerCase();
-  const escaped = word.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (new RegExp(`(^|[,\\s])${escaped}($|[,\\s.])`, 'i').test(lowerBody)) return draft;
-  const trimmedPrefix = prefix.trimEnd();
-  if (lowerBody === trimmedPrefix.toLowerCase()) return `${trimmed} ${word}`;
-  const separator = /[,:;]$/.test(trimmed) ? ' ' : ', ';
-  return `${trimmed}${separator}${word}`;
+  if (trimmed.toLowerCase() === prefix.trimEnd().toLowerCase()) return `${trimmed} ${word}`;
+  if (/[,:;]$/.test(trimmed)) return `${trimmed} ${word}`;
+  return `${trimmed.replace(/[.!?]+$/, '')}, ${word}`;
 }

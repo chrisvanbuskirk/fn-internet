@@ -29,6 +29,8 @@ export function AgentChatStep({
   const seen = useNoticeSeen(runtime?.id ?? '');
   const [model, setModel] = useState<string | null>(null);
   const [draft, setDraft] = useState(FILL_MY_LIBRARY);
+  // Topics clicked into the current draft, so a pill is judged by its own clicks and never by the words typed.
+  const [picked, setPicked] = useState<string[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
 
@@ -47,11 +49,13 @@ export function AgentChatStep({
     if (!runtime || !seen || !text || busy || busyElsewhere) return;
     if (!(await agentFree())) return;
     setDraft('');
+    setPicked([]);
     void ask(THREAD_KEY, null, text, runtime.id, model);
   };
 
   const pickTopic = (topic: string) => {
-    setDraft(current => appendTopicWord(current, topic, FILL_MY_LIBRARY));
+    setDraft(current => appendTopicWord(current, topic, FILL_MY_LIBRARY, picked));
+    if (!picked.includes(topic)) setPicked(current => [...current, topic]);
     textareaRef.current?.focus();
   };
 
@@ -96,7 +100,7 @@ export function AgentChatStep({
             {topics.length > 0 && (
               <div className="chips onboarding-topic-chips" role="group" aria-label="Topics to add to your message">
                 {topics.map(topic => (
-                  <button key={topic} type="button" onClick={() => pickTopic(topic)}>{topic}</button>
+                  <button key={topic} type="button" aria-pressed={picked.includes(topic)} onClick={() => pickTopic(topic)}>{topic}</button>
                 ))}
               </div>
             )}
@@ -131,7 +135,7 @@ export function AgentChatStep({
             placeholder={FILL_MY_LIBRARY}
             value={draft}
             disabled={busy || busyElsewhere}
-            onChange={event => setDraft(event.currentTarget.value)}
+            onChange={event => { const next = event.currentTarget.value; setDraft(next); if (!next.trim()) setPicked([]); }}
             onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();

@@ -857,7 +857,8 @@ export function YouTubePage({ embedded }: { embedded?: boolean } = {}) {
   );
 }
 
-export function BlueskyPage({ embedded }: { embedded?: boolean } = {}) {
+/** `onNavigate` runs before a reading link opens a place in the app, as setup uses to set itself aside. */
+export function BlueskyPage({ embedded, onNavigate }: { embedded?: boolean; onNavigate?(): void } = {}) {
   const { bumpEpoch, epoch, fail, sources } = useApp();
   const [account, setAccount] = useState<BlueskyStatus | null>(null);
   const load = useCallback(async () => {
@@ -869,11 +870,11 @@ export function BlueskyPage({ embedded }: { embedded?: boolean } = {}) {
   const has = sources.some(source => source.connectorId === 'bluesky');
   const accountGroup = account && <BlueskyCard account={account} onChanged={onChanged} />;
   return (
-    <DetailPage title="Bluesky" embedded={embedded} status={connected ? `@${account?.account?.username}` : 'Not connected'} actions={has ? <><ReadLink hash="bluesky" /><CollectNow section="bluesky" /></> : undefined}>
+    <DetailPage title="Bluesky" embedded={embedded} status={connected ? `@${account?.account?.username}` : 'Not connected'} actions={has ? <><ReadLink hash="bluesky" onNavigate={onNavigate} /><CollectNow section="bluesky" /></> : undefined}>
       {account && !connected && !has && <Overview state="off" headline="Not connected. Enter your Bluesky handle below to collect from the people you follow. No password or key is needed." />}
       {(connected || has) && <SectionOverview section="bluesky" one="person" many="people" empty="Connected, but nobody is here to collect from yet. Under Account below, check who you follow." />}
       {has && <>
-        <Latest path="/items?connectorId=bluesky&limit=3" read="bluesky" />
+        <Latest path="/items?connectorId=bluesky&limit=3" read="bluesky" onNavigate={onNavigate} />
         <SectionRefresh section="bluesky" />
         <SectionKeep section="bluesky" />
         <ChildList title="People" connectorId="bluesky" parent="bluesky" empty="" embedded={embedded} />
@@ -915,7 +916,7 @@ function MastodonFollows({ account, onChanged }: { account: MastodonStatus; onCh
   );
 }
 
-export function MastodonPage({ embedded }: { embedded?: boolean } = {}) {
+export function MastodonPage({ embedded, onNavigate }: { embedded?: boolean; onNavigate?(): void } = {}) {
   const { announce, bumpEpoch, keys, epoch, fail, loadSources, loadStatus, sources } = useApp();
   const { sending, setSending, load } = useSending();
   const [account, setAccount] = useState<MastodonStatus | null>(null);
@@ -970,11 +971,11 @@ export function MastodonPage({ embedded }: { embedded?: boolean } = {}) {
     </Section>
   );
   return (
-    <DetailPage title="Mastodon" embedded={embedded} status={connected ? `@${account?.account?.username}` : 'Not connected'} actions={has ? <><ReadLink hash="mastodon" />{connected && <CollectNow section="mastodon" />}</> : undefined}>
+    <DetailPage title="Mastodon" embedded={embedded} status={connected ? `@${account?.account?.username}` : 'Not connected'} actions={has ? <><ReadLink hash="mastodon" onNavigate={onNavigate} />{connected && <CollectNow section="mastodon" />}</> : undefined}>
       {account && !connected && !has && <Overview state="off" headline={sending ? 'Not connected. Add your access token below to collect from the people you follow.' : 'Not connected. This can only be set up on the computer running fn internet.'} />}
       {(connected || has) && <SectionOverview section="mastodon" one="person" many="people" stopped={connected ? undefined : sending ? 'Not connected, so nothing new is being collected. Connect again below.' : 'Not connected, so nothing new is being collected. This can only be set up on the computer running fn internet.'} empty={account?.reconciliation.lastCheckedAt ? "Connected, but you don't follow anyone yet." : 'Connected, but nobody is here to collect from yet. Start collecting below.'} />}
       {has && <>
-        <Latest path="/items?connectorId=mastodon&limit=3" read="mastodon" />
+        <Latest path="/items?connectorId=mastodon&limit=3" read="mastodon" onNavigate={onNavigate} />
         <SectionRefresh section="mastodon" />
         <SectionKeep section="mastodon" />
         <ChildList title="People" connectorId="mastodon" parent="mastodon" empty="" embedded={embedded} />
