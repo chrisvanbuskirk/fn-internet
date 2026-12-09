@@ -50,6 +50,22 @@ export interface SettingsSearchHit {
   anchor?: string;
 }
 
+export interface SearchableSource {
+  id: string;
+  name: string;
+  connectorId: string;
+  enabled: boolean;
+  folder?: string | null;
+  lastError?: string | null;
+}
+
+export interface SourceSearchHit {
+  sourceId: string;
+  label: string;
+  kindLabel: string;
+  description: string;
+}
+
 export const SETTINGS_GROUPS: readonly SettingsNavGroup[] = [
   { id: 'app', label: 'App' },
   { id: 'agent-accounts', label: 'Agent & Accounts' },
@@ -291,4 +307,45 @@ export function searchSettings(query: string): SettingsSearchHit[] {
   }
   scored.sort((a, b) => b.score - a.score || a.hit.label.localeCompare(b.hit.label));
   return scored.map(row => row.hit);
+}
+
+const SOURCE_KIND_LABELS: Record<string, string> = {
+  rss: 'Website',
+  podcast: 'Podcast',
+  youtube: 'YouTube',
+  x: 'X',
+  bluesky: 'Bluesky',
+  mastodon: 'Mastodon',
+};
+
+/** Searches individual websites, podcasts, channels, and social accounts for Settings search. */
+export function searchSourceSettings(query: string, sources: readonly SearchableSource[], limit = 12): SourceSearchHit[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length || !sources.length) return [];
+  const scored: Array<{ score: number; hit: SourceSearchHit }> = [];
+  for (const source of sources) {
+    const kindLabel = SOURCE_KIND_LABELS[source.connectorId] ?? source.connectorId;
+    const nameLower = source.name.toLowerCase();
+    const folderLower = (source.folder ?? '').trim().toLowerCase();
+    const kindLower = kindLabel.toLowerCase();
+    const statusWord = source.enabled ? '' : 'paused';
+    const haystack = [nameLower, folderLower, kindLower, statusWord].filter(Boolean).join(' ');
+    if (!words.every(word => haystack.includes(word))) continue;
+    let score = 0;
+    for (const word of words) {
+      if (nameLower === word) score += 100;
+      else if (nameLower.startsWith(word)) score += 65;
+      else if (nameLower.includes(word)) score += 40;
+      else if (folderLower && folderLower.includes(word)) score += 25;
+      else score += 10;
+    }
+    const parts = [source.folder?.trim() || null, !source.enabled ? 'Paused' : null, source.lastError ? 'Error' : null].filter(Boolean);
+    const description = parts.length ? `${parts.join(' · ')} · Source settings` : `${kindLabel} settings`;
+    scored.push({
+      score,
+      hit: { sourceId: source.id, label: source.name, kindLabel, description },
+    });
+  }
+  scored.sort((a, b) => b.score - a.score || a.hit.label.localeCompare(b.hit.label));
+  return scored.slice(0, limit).map(row => row.hit);
 }

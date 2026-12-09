@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SETTINGS_ENTRIES, SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, settingsItem, settingsSectionFromHash } from '../ui/src/lib/settings-nav.ts';
+import { SETTINGS_ENTRIES, SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, searchSourceSettings, settingsItem, settingsSectionFromHash } from '../ui/src/lib/settings-nav.ts';
 import { connectionsSectionFromHash, sourceSettingsIdFromHash } from '../ui/src/lib/connections-nav.ts';
 import { routeFromHash } from '../ui/src/lib/routes.ts';
 
@@ -170,4 +170,20 @@ test('sourceSettingsIdFromHash resolves #connection/source/<id> and ignores othe
   for (const other of ['', '#', '#today', '#connections', '#connection/websites', '#connection/source/', '#connection/source/a/b', '#connection/source/%E0%A4%A']) {
     assert.equal(sourceSettingsIdFromHash(other), null, `expected ${other} -> null`);
   }
+});
+
+test('searchSourceSettings finds individual content sources by name, folder, kind, and paused state', () => {
+  const sample = [
+    { id: 'pod-1', name: 'Hard Fork', connectorId: 'podcast', enabled: true, folder: null },
+    { id: 'rss-1', name: 'Stratechery', connectorId: 'rss', enabled: true, folder: 'Tech' },
+    { id: 'yt-1', name: 'Veritasium', connectorId: 'youtube', enabled: false, folder: null },
+    { id: 'x-1', name: 'NASA', connectorId: 'x', enabled: true, folder: null },
+  ];
+  assert.deepEqual(searchSourceSettings('   ', sample), []);
+  assert.deepEqual(searchSourceSettings('hard fork', sample).map(hit => hit.sourceId), ['pod-1']);
+  assert.equal(searchSourceSettings('hard fork', sample)[0].kindLabel, 'Podcast');
+  assert.deepEqual(searchSourceSettings('tech website', sample).map(hit => hit.sourceId), ['rss-1']);
+  assert.deepEqual(searchSourceSettings('paused youtube', sample).map(hit => hit.sourceId), ['yt-1']);
+  assert.match(searchSourceSettings('veritasium', sample)[0].description, /Paused/);
+  assert.equal(searchSourceSettings('a', sample, 2).length, 2);
 });

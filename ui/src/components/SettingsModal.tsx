@@ -4,7 +4,7 @@ import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { keysBanner } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
-import { SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, settingsItem, type SettingsSection } from '../lib/settings-nav.ts';
+import { SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, searchSourceSettings, settingsItem, type SettingsSection } from '../lib/settings-nav.ts';
 import type { Account, BlueskyStatus, MastodonStatus, SignInRequest, UpdateState } from '../lib/types.ts';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { AboutPane, AccountBlueskyPane, AccountMastodonPane, AccountXPane, AccountYouTubePane, AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
@@ -60,7 +60,7 @@ export function SettingsModal({
   onSelect(section: SettingsSection, anchor?: string): void;
   onClose(): void;
 }) {
-  const { server, keys, epoch, sources } = useApp();
+  const { server, keys, epoch, sources, openSourceSettings } = useApp();
   const host = useHostState();
   const titleId = useId();
   const listboxId = useId();
@@ -145,7 +145,15 @@ export function SettingsModal({
     };
   }, [section, anchor, scrollNonce]);
 
-  const hits = useMemo(() => searchSettings(query), [query]);
+  const settingHits = useMemo(() => searchSettings(query), [query]);
+  const sourceHits = useMemo(() => searchSourceSettings(query, sources), [query, sources]);
+  const allHits = useMemo(
+    () => [
+      ...settingHits.map(hit => ({ kind: 'setting' as const, hit })),
+      ...sourceHits.map(hit => ({ kind: 'source' as const, hit })),
+    ],
+    [settingHits, sourceHits],
+  );
   const searching = query.trim().length > 0;
   useEffect(() => { setSelectedHit(0); }, [query]);
 
@@ -195,13 +203,17 @@ export function SettingsModal({
   };
 
   const openHit = (hitIndex: number) => {
-    const hit = hits[hitIndex];
-    if (!hit) return;
-    onSelect(hit.section, hit.anchor);
-    setQuery('');
+    const entry = allHits[hitIndex];
+    if (!entry) return;
+    if (entry.kind === 'setting') {
+      onSelect(entry.hit.section, entry.hit.anchor);
+      setQuery('');
+    } else {
+      openSourceSettings(entry.hit.sourceId);
+    }
   };
 
-  const activeDescendant = searching && hits[selectedHit] ? `${listboxId}-hit-${selectedHit}` : undefined;
+  const activeDescendant = searching && allHits[selectedHit] ? `${listboxId}-hit-${selectedHit}` : undefined;
 
   return (
     <div className="sheet-backdrop settings-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
@@ -216,18 +228,18 @@ export function SettingsModal({
                   ref={searchInputRef}
                   type="search"
                   role="combobox"
-                  aria-label="Search settings"
+                  aria-label="Search settings and sources"
                   aria-expanded={searching}
                   aria-controls={listboxId}
                   aria-activedescendant={activeDescendant}
                   aria-autocomplete="list"
                   value={query}
-                  placeholder="Search settings"
+                  placeholder="Search settings or sources"
                   onChange={event => setQuery(event.currentTarget.value)}
                   onKeyDown={event => {
-                    if (!searching || !hits.length) return;
-                    if (event.key === 'ArrowDown') { event.preventDefault(); setSelectedHit(index => (index + 1) % hits.length); }
-                    else if (event.key === 'ArrowUp') { event.preventDefault(); setSelectedHit(index => (index - 1 + hits.length) % hits.length); }
+                    if (!searching || !allHits.length) return;
+                    if (event.key === 'ArrowDown') { event.preventDefault(); setSelectedHit(index => (index + 1) % allHits.length); }
+                    else if (event.key === 'ArrowUp') { event.preventDefault(); setSelectedHit(index => (index - 1 + allHits.length) % allHits.length); }
                     else if (event.key === 'Enter') { event.preventDefault(); openHit(selectedHit); }
                   }}
                 />
@@ -238,11 +250,11 @@ export function SettingsModal({
 
           <div className="settings-nav-scroll">
             {searching ? (
-              hits.length > 0 ? (
-                <div ref={listRef} id={listboxId} className="settings-search-results" role="listbox" aria-label="Matching settings">
-                  {hits.map((hit, index) => (
+              allHits.length > 0 ? (
+                <div ref={listRef} id={listboxId} className="settings-search-results" role="listbox" aria-label="Matching settings and sources">
+                  {settingHits.map((hit, index) => (
                     <button
-                      key={`${hit.section}-${hit.label}`}
+                      key={`setting-${hit.section}-${hit.label}`}
                       id={`${listboxId}-hit-${index}`}
                       data-hit-index={index}
                       type="button"
@@ -259,9 +271,36 @@ export function SettingsModal({
                       <span className="settings-hit-desc">{hit.description}</span>
                     </button>
                   ))}
+                  {sourceHits.length > 0 && (
+                    <>
+                      <p className="settings-nav-label settings-search-subhead" aria-hidden="true">Content sources</p>
+                      {sourceHits.map((hit, offset) => {
+                        const index = settingHits.length + offset;
+                        return (
+                          <button
+                            key={`source-${hit.sourceId}`}
+                            id={`${listboxId}-hit-${index}`}
+                            data-hit-index={index}
+                            type="button"
+                            role="option"
+                            aria-selected={index === selectedHit}
+                            className={`settings-hit${index === selectedHit ? ' is-selected' : ''}`}
+                            onMouseEnter={() => setSelectedHit(index)}
+                            onClick={() => openHit(index)}
+                          >
+                            <span className="settings-hit-top">
+                              <strong>{hit.label}</strong>
+                              <span className="settings-hit-section">{hit.kindLabel}</span>
+                            </span>
+                            <span className="settings-hit-desc">{hit.description}</span>
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
                 </div>
               ) : (
-                <p id={listboxId} role="status" className="hint settings-search-empty">No settings match “{query.trim()}”.</p>
+                <p id={listboxId} role="status" className="hint settings-search-empty">No settings or sources match “{query.trim()}”.</p>
               )
             ) : (
               SETTINGS_GROUPS.map(group => (
