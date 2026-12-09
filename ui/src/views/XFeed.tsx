@@ -41,7 +41,11 @@ export function XFeed() {
 
   const onChange = useCallback((updated: Item, stay = false) => setData(current => {
     if (!current) return current;
-    if (unreadOnly && updated.read && !stay) return { ...current, items: current.items.filter(item => item.id !== updated.id), total: Math.max(0, current.total - 1) };
+    if (unreadOnly && updated.read && !stay) {
+      const items = current.items.filter(item => item.id !== updated.id);
+      if (items.length === current.items.length) return current;
+      return { ...current, items, total: Math.max(0, current.total - 1), nextOffset: current.nextOffset === null ? null : Math.max(0, current.nextOffset - 1) };
+    }
     return { ...current, items: current.items.map(item => item.id === updated.id ? { ...item, ...updated } : item) };
   }), [setData, unreadOnly]);
   const hasUnread = Boolean(page && (unreadOnly ? page.total > 0 : page.items.some(item => !item.read) || page.nextOffset !== null));

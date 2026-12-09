@@ -240,6 +240,8 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       buffered = lines.pop()!;
       for (const line of lines) if (line) onEvent(JSON.parse(line) as AgentEvent);
     }
+    buffered += decoder.decode();
+    for (const line of buffered.split('\n')) if (line) onEvent(JSON.parse(line) as AgentEvent);
   } catch (error) {
     if (!controller.signal.aborted) update(exchange => ({ ...exchange, error: error instanceof Error ? error.message : 'The agent stopped unexpectedly.' }));
   } finally {
