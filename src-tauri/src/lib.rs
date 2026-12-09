@@ -6,6 +6,7 @@ mod podcast_clip;
 mod settings;
 pub mod stage;
 mod tailscale;
+mod updater;
 mod web_process;
 
 use browser::{PageState, Pane, PaneAction, PaneBounds};
@@ -37,6 +38,7 @@ pub struct AppState {
     /// The window is being replaced, so the moment with no window isn't the app closing.
     replacing_window: AtomicBool,
     home_watch: Mutex<home_watch::HomeWatch>,
+    pub updater: updater::UpdaterState,
 }
 
 impl AppState {
@@ -331,6 +333,21 @@ fn reveal_logs(app: AppHandle) -> Result<(), String> {
     app.opener().reveal_item_in_dir(log).map_err(|_| "Could not open the log folder.".to_string())
 }
 
+#[tauri::command]
+fn update_status(app: AppHandle) -> updater::UpdateState {
+    app.state::<AppState>().updater.snapshot()
+}
+
+#[tauri::command]
+async fn check_for_update(app: AppHandle, silent: Option<bool>) -> updater::UpdateState {
+    updater::check(&app, silent.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    updater::install(&app).await
+}
+
 fn tray_label(status: &ServerStatus) -> String {
     match status.state.as_str() {
         "running" => format!("Server running on port {}", status.port),
@@ -437,6 +454,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![BACKGROUND_ARG])))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol(stage::SCHEME, |context, request| stage::respond(context.webview_label(), request.uri().path()))
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -453,7 +471,8 @@ pub fn run() {
             let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log }, &settings);
             server.start(&settings);
             app.manage(Pane::default());
-            app.manage(AppState { server, saved: Mutex::new(saved), overrides, settings_path, tray_ready: AtomicBool::new(false), home_watch: Mutex::new(home_watch::HomeWatch::default()), replacing_window: AtomicBool::new(false) });
+            let app_version = app.package_info().version.to_string();
+            app.manage(AppState { server, saved: Mutex::new(saved), overrides, settings_path, tray_ready: AtomicBool::new(false), home_watch: Mutex::new(home_watch::HomeWatch::default()), replacing_window: AtomicBool::new(false), updater: updater::UpdaterState::new(app_version) });
             let notices_app = handle.clone();
             handle.notification().on_action(move |action| {
                 if opens_podcasts(action) {
@@ -537,6 +556,9 @@ pub fn run() {
             home_frame,
             home_beat,
             home_frozen,
+            update_status,
+            check_for_update,
+            install_update,
         ])
         .build(tauri::generate_context!())
         .expect("fn internet could not start");

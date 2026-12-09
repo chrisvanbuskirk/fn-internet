@@ -24,6 +24,9 @@ const COMMANDS: &[&str] = &[
     "home_frame",
     "home_beat",
     "home_frozen",
+    "update_status",
+    "check_for_update",
+    "install_update",
 ];
 
 fn main() {
