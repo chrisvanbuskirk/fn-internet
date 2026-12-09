@@ -13,7 +13,7 @@ type Mode = 'ranked' | 'latest';
 const MODES = [['latest', 'Latest'], ['ranked', 'For you']] as const;
 
 export function XFeed() {
-  const { navigate, announce, fail, loadStatus } = useApp();
+  const { announce, fail, loadStatus, openSettings } = useApp();
   const [collecting, setCollecting] = useState(false);
   const [marking, markAll] = useTask();
   // Newest first is what the list says it is. For you is there once favorites or topics give it something to rank by.
@@ -69,14 +69,14 @@ export function XFeed() {
         <button type="button" className="icon-btn" disabled={collecting || Boolean(stopped)} title={stopped ?? (collecting ? 'Collecting…' : 'Collect X now, within today’s allowance')} aria-label="Collect X now" onClick={() => void collect()}>
           <RefreshCw size={15} className={collecting ? 'spinning' : ''} />
         </button>
-        <a className="icon-btn" href="#connection/x" title="X settings" aria-label="X settings"><SlidersHorizontal size={15} /></a>
+        <button type="button" className="btn btn-small" title="X settings" onClick={() => openSettings('account-x')}><SlidersHorizontal size={13} />Settings</button>
       </div>
     </>
   );
 
   if (!page) return <Reader head={head} sections={[]} onChange={onChange} />;
   if (!page.account.connected) {
-    return <Reader head={head} sections={[]} onChange={onChange} empty={<Empty title="X is not connected" detail="Connect your account to read the people you follow."><button type="button" className="btn btn-primary" onClick={() => navigate('connection/x')}>Set up X</button></Empty>} />;
+    return <Reader head={head} sections={[]} onChange={onChange} empty={<Empty title="X is not connected" detail="Connect your account to read the people you follow."><button type="button" className="btn btn-primary" onClick={() => openSettings('account-x')}>Set up X</button></Empty>} />;
   }
 
   const banner = (
@@ -94,7 +94,7 @@ export function XFeed() {
       {!page.settings.enabled && (
         <div className="strip strip-accent">
           <p><strong>Post collection is off.</strong></p>
-          <div className="actions"><button type="button" className="btn btn-primary btn-small" onClick={() => navigate('connection/x')}>Set up collection</button></div>
+          <div className="actions"><button type="button" className="btn btn-primary btn-small" onClick={() => openSettings('account-x')}>Set up collection</button></div>
         </div>
       )}
     </>

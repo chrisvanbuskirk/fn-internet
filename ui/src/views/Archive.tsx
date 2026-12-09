@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCheck, SlidersHorizontal } from 'lucide-react';
+import { CheckCheck, ListMusic, SlidersHorizontal } from 'lucide-react';
 import { api, sourceAvatar } from '../lib/api.ts';
 import { useApp, useTask, type View } from '../lib/context.ts';
+import type { SettingsSection } from '../lib/settings-nav.ts';
 import { plural } from '../lib/format.ts';
 import { native } from '../lib/native.ts';
 import { usePage } from '../lib/usePage.ts';
@@ -26,7 +27,7 @@ const SECTIONS: Partial<Record<View, { title: string; connector?: string; noun: 
 
 export function Archive() {
   const playback = usePodcastPlayback();
-  const { route, sources, status, navigate, epoch, fail, announce, loadStatus } = useApp();
+  const { route, sources, status, epoch, fail, announce, loadStatus, openConnections, openSettings, openSourceSettings } = useApp();
   const [marking, markAll] = useTask();
   const [savingUrl, runSaveUrl] = useTask();
   const [saveAddress, setSaveAddress] = useState('');
@@ -73,7 +74,14 @@ export function Archive() {
   const title = section?.title ?? source?.name ?? page?.items[0]?.sourceName ?? 'Website';
   const filtering = Boolean(query || unreadOnly || (mixed && only !== 'all'));
   const canConnect = view !== 'saved' && view !== 'everything';
-  const settingsHash = view === 'source' && route.sourceId ? `connection/source/${encodeURIComponent(route.sourceId)}` : view === 'youtube' || view === 'bluesky' || view === 'mastodon' ? `connection/${view}` : view === 'podcasts' ? 'connection/podcasts' : null;
+  const sectionSettings: SettingsSection | null =
+    view === 'podcasts' ? 'podcasts'
+    : view === 'youtube' ? 'account-youtube'
+    : view === 'bluesky' ? 'account-bluesky'
+    : view === 'mastodon' ? 'account-mastodon'
+    : null;
+  const sourceSettingsId = view === 'source' && route.sourceId ? route.sourceId : null;
+  const settingsLabel = source?.connectorId === 'podcast' ? 'Show settings' : 'Settings';
   const connector = section?.connector ?? source?.connectorId;
   // What this list can collect on its own. Everything and Saved mix sections, so the sidebar's refresh covers them, and X
   // is one shared request for everyone, so a person on X is collected from X's own list.
@@ -122,10 +130,23 @@ export function Archive() {
         </div>
         <div className="actions">
           {person?.profileUrl && <button type="button" className="btn btn-small" title={person.profileUrl} onClick={() => void native.openExternal(person.profileUrl!).catch(fail)}>Open on {NETWORKS[person.network]}</button>}
-          {view === 'podcasts' && <button className="btn btn-small" aria-expanded={playback.panel === 'queue'} onClick={() => playback.setPanel(playback.panel === 'queue' ? null : 'queue')}>Up Next</button>}
+          {(view === 'podcasts' || source?.connectorId === 'podcast') && (
+            <button type="button" className="btn btn-small" aria-expanded={playback.panel === 'queue'} onClick={() => playback.setPanel(playback.panel === 'queue' ? null : 'queue')}>
+              <ListMusic size={13} />Queue{(playback.queue?.items.length ?? 0) > 0 && <span className="btn-count">{playback.queue!.items.length}</span>}
+            </button>
+          )}
           {hasUnread && <button type="button" className="icon-btn" disabled={marking} title="Mark all read" aria-label="Mark all read" onClick={markAllRead}><CheckCheck size={15} /></button>}
           {collects && <CollectButton what={collects} label={title} />}
-          {settingsHash && <a className="icon-btn" href={`#${settingsHash}`} title={`${title} settings`} aria-label={`${title} settings`}><SlidersHorizontal size={15} /></a>}
+          {sourceSettingsId && (
+            <button type="button" className="btn btn-small" title={`${title} settings`} onClick={() => openSourceSettings(sourceSettingsId)}>
+              <SlidersHorizontal size={13} />{settingsLabel}
+            </button>
+          )}
+          {sectionSettings && (
+            <button type="button" className="btn btn-small" title={`${title} settings`} onClick={() => openSettings(sectionSettings)}>
+              <SlidersHorizontal size={13} />Settings
+            </button>
+          )}
         </div>
       </>}
       banner={<>
@@ -156,7 +177,7 @@ export function Archive() {
       empty={page ? (filtering
         ? <Empty title="No matches" detail={mixed ? 'Try a different search, or show all sections and all items.' : 'Try a different search or show all items.'} />
         : <Empty title={`No ${noun}s yet`} detail={section?.empty ?? 'Refresh this source to collect its latest items.'}>
-            {canConnect && <button type="button" className="btn btn-primary" onClick={() => navigate('connections')}>Open Connections</button>}
+            {canConnect && <button type="button" className="btn btn-primary" onClick={() => openConnections(view === 'podcasts' ? 'podcasts' : view === 'youtube' ? 'youtube' : 'all')}>Open Connections</button>}
           </Empty>) : null}
       foot={loadingMore ? <p className="list-end">Loading…</p> : null}
       onEndReached={page?.nextAfter ? () => void loadMore() : undefined}

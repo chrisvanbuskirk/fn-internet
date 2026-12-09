@@ -71,7 +71,7 @@ function ExcerptSheet({ target, close }: { target: ExcerptTarget; close(): void 
         <p className="hint">Use minutes and seconds. Choose up to 10 minutes{duration ? ` within ${excerptTime(duration)}` : ''}.</p>
         <button className="btn btn-primary" disabled={busy || !validRange || !detail.transcription.ffmpeg} onClick={() => void work(async () =>
           await native.exportPodcastClip(item.id, revision, begin!, end!) ? 'Audio clip exported.' : 'Export canceled.')}>Export audio clip…</button>
-        {!detail.transcription.ffmpeg && <p className="hint">Set up FFmpeg in Settings → Tools to export a clip.</p>}
+        {!detail.transcription.ffmpeg && <p className="hint">Set up FFmpeg in Settings → Podcasts to export a clip.</p>}
       </fieldset>}
       {quote && !revision && <p className="hint">Download this episode to export an audio clip.</p>}
       <p className="hint excerpt-status" role="status">{busy ? 'Working…' : message}</p>

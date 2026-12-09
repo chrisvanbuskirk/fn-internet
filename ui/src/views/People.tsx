@@ -102,7 +102,7 @@ export function PeopleView() {
         </div>
         {page && !page.items.length && (filtered
           ? <Empty title="Nobody matches" detail="Try another name, or show everyone." />
-          : <Empty title="Nobody here yet" detail="Connect X, Bluesky, or Mastodon in Connections to bring in the people you follow." />)}
+          : <Empty title="Nobody here yet" detail="Connect X, Bluesky, or Mastodon in Settings to bring in the people you follow." />)}
         {page && page.items.length > 0 && <Section list footer="A favorite and a pause only change this app. Neither changes who your account follows. You can also ask the agent, such as “make @someone a favorite” or “quiet these three”.">
           {page.items.map(person => (
             <li key={person.id} className={`form-item has-face${person.collecting ? '' : ' is-paused'}`}>

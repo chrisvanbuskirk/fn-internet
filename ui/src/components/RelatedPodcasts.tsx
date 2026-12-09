@@ -6,7 +6,7 @@ import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 
 export function RelatedPodcasts({ sourceId, showEmpty = false }: { sourceId: string; showEmpty?: boolean }) {
-  const { announce, epoch, fail, loadSources } = useApp();
+  const { announce, epoch, fail, loadSources, closeSettings, closeSourceSettings, navigate } = useApp();
   const [rows, setRows] = useState<RelatedShow[] | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [busy, run] = useTask();
@@ -31,7 +31,7 @@ export function RelatedPodcasts({ sourceId, showEmpty = false }: { sourceId: str
       <span className="dir-copy"><strong>{row.name}</strong><span className="dir-wrap">{reasons.join(' · ')}</span>
         {row.publisher && !row.sourceId && <span className="dir-address">{row.site}</span>}
       </span>
-      {row.sourceId ? <a className="text-btn" href={`#source/${encodeURIComponent(row.sourceId)}`} aria-label={`Open ${row.name}`}>Open</a>
+      {row.sourceId ? <a className="text-btn" href={`#source/${encodeURIComponent(row.sourceId)}`} aria-label={`Open ${row.name}`} onClick={event => { event.preventDefault(); closeSourceSettings(); closeSettings(); navigate(`source/${encodeURIComponent(row.sourceId!)}`); }}>Open</a>
         : <button type="button" className="icon-btn" aria-label={`Add ${row.name}`} title={`Add ${row.name}`} disabled={busy} onClick={() => void add(row)}><Plus size={17} /></button>}
     </li>;
   });

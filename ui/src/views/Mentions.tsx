@@ -19,7 +19,7 @@ const SHOW: readonly (readonly [Show, string])[] = [['open', 'Open'], ['unread',
  * and Read and Done change nothing on Mastodon.
  */
 export function MentionsView() {
-  const { announce, epoch, fail, navigate } = useApp();
+  const { announce, epoch, fail, openSettings } = useApp();
   const [show, setShow] = useState<Show>('open');
   const [page, setPage] = useState<InboxPage | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
@@ -105,8 +105,8 @@ export function MentionsView() {
         {refused && (refused === 'Mentions are only on the computer running fn internet.'
           ? <Empty title="Mentions are on the computer running fn internet" detail="They come from your own Mastodon account, so no other device can read them." />
           : <Empty title="Mentions could not be read" detail={refused} />)}
-        {!refused && page && !account && <Empty title="Mastodon isn't connected" detail="Connect your account on Mastodon's page in Connections, then refresh here to read who mentioned you.">
-          <button type="button" className="btn btn-primary" onClick={() => navigate('connection/mastodon')}>Open Connections</button>
+        {!refused && page && !account && <Empty title="Mastodon isn't connected" detail="Connect your Mastodon account in Settings, then refresh here to read who mentioned you.">
+          <button type="button" className="btn btn-primary" onClick={() => openSettings('account-mastodon')}>Open Mastodon settings</button>
         </Empty>}
         {!refused && account && <>
           <div className="people-tools"><Segmented<Show> label="Which mentions" value={show} onChange={setShow} options={SHOW} />{page.unread > 0 && <span className="hint">{page.unread} unread</span>}</div>
