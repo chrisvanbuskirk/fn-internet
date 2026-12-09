@@ -1,5 +1,7 @@
 # fn internet
 
+> **Early alpha — active solo development.** Interfaces, storage, and packaging are still evolving. External pull requests and issue reports are not open yet until the first stable release.
+
 **fn internet** is a local-first content and agent application: the websites, podcasts, YouTube channels, and social accounts you choose, in one desktop app with a built-in personal server and an on-board agent powered by your own **Claude Code**, **Codex**, or **Grok Build**.
 
 Everything lives in a single SQLite library on your computer—no SaaS middleman, no remote trackers, and no opaque engagement algorithm. Keep the app running on a home Mac or headless host to read, listen, and chat with your library from your iPhone, iPad, or another Mac over your private Tailscale tailnet.
