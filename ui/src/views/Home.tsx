@@ -13,7 +13,7 @@ import { storedTheme } from '../lib/theme.ts';
 import type { HomeMore, HomeSchedule as Schedule, HomeVersion, HomeView, Item, ServerInfo } from '../lib/types.ts';
 import { Answers, AskField, Working } from '../components/Ask.tsx';
 import { HomeSchedule } from '../components/HomeSchedule.tsx';
-import { Detail, kindOf } from '../components/ItemPane.tsx';
+import { Detail } from '../components/ItemPane.tsx';
 import { Empty } from '../components/ui.tsx';
 
 const MAX_PICTURES = 40;
@@ -182,21 +182,28 @@ export function Home() {
     state.timer = undefined;
     if (!shown || moreRef.current !== state) return;
     state.inFlight = true;
-    const batch = await api<HomeMore>(`/home/more?version=${shown.version}&date=${encodeURIComponent(shown.date)}&after=${state.next}`);
-    if (moreRef.current !== state) return;
-    if (batch.stale) {
-      // Another design, version, or day is in force now, so this one starts again from the top.
-      moreRef.current = null;
-      drawn.current = '';
-      await load();
-      return;
+    try {
+      const batch = await api<HomeMore>(`/home/more?version=${shown.version}&date=${encodeURIComponent(shown.date)}&after=${state.next}`);
+      if (moreRef.current !== state) return;
+      if (batch.stale) {
+        // Another design, version, or day is in force now, so this one starts again from the top.
+        moreRef.current = null;
+        drawn.current = '';
+        await load();
+        return;
+      }
+      // First, so a batch that freezes the window is on record before it can, as a page's first draw is.
+      await api('/home/render-report', { method: 'POST', body: { version: shown.version, state: 'started' } });
+      if (moreRef.current !== state) return;
+      Object.assign(state, { next: batch.next, last: batch.last, batches: state.batches + 1, at: Date.now() });
+      state.items.push(...batch.items);
+      state.pictures = [...picturesIn(batch.tree)].slice(0, MORE_PICTURES);
+      post({ type: 'append', tree: batch.tree, turn: state.turn, last: batch.last });
+    } catch (error) {
+      state.inFlight = false;
+      state.at = Date.now();
+      throw error;
     }
-    Object.assign(state, { next: batch.next, last: batch.last, batches: state.batches + 1, at: Date.now() });
-    state.items.push(...batch.items);
-    state.pictures = [...picturesIn(batch.tree)].slice(0, MORE_PICTURES);
-    // First, so a batch that freezes the window is on record before it can, as a page's first draw is.
-    await api('/home/render-report', { method: 'POST', body: { version: shown.version, state: 'started' } });
-    if (moreRef.current === state) post({ type: 'append', tree: batch.tree, turn: state.turn, last: batch.last });
   }, [load, post]);
 
   // The frame is hostile, so only what readFrameMessage lets through, and only from it.

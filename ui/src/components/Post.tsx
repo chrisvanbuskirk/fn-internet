@@ -98,13 +98,13 @@ function QuotedPost({ pictures, post, large, revealed, onLink }: { pictures: Pic
       {quote.at && <time dateTime={quote.at}>{ago(quote.at)}</time>}
     </span>
     {quote.warning && <span className="post-warning"><EyeOff size={12} />Content warning: {quote.warning}</span>}
-    {!wordsHidden && quote.text && <span className={large ? 'post-quote-text is-full' : 'post-quote-text'}><Words text={quote.text} links={quote.links} onLink={large ? onLink : undefined} /></span>}
+    {!wordsHidden && quote.text && <span className={large ? 'post-quote-text is-full' : 'post-quote-text'}><Words text={quote.text} links={quote.links} onLink={onLink} /></span>}
     {mediaHidden
       ? !wordsHidden && quote.media.length > 0 && <span className="post-warning"><EyeOff size={12} />Sensitive media</span>
       : <Media pictures={pictures} media={quote.media} slot="quote-media" large={large} />}
+    {onLink && href && <a className="post-quote-open" href={href} onClick={event => { event.preventDefault(); onLink(href); }}>Open quoted post</a>}
   </>;
-  if (large && onLink && href) return <div className="post-quote">{body}<a className="post-quote-open" href={href} onClick={event => { event.preventDefault(); onLink(href); }}>Open quoted post</a></div>;
-  return <span className="post-quote">{body}</span>;
+  return large ? <div className="post-quote">{body}</div> : <span className="post-quote">{body}</span>;
 }
 
 function Counts({ counts }: { counts: NonNullable<PostDetails['counts']> }) {
@@ -201,7 +201,8 @@ export function PostInThread({ post, at, pictures, onLink }: { post: PostDetails
   const [revealed, setRevealed] = useState(false);
   const hidden = !revealed && Boolean(post.warning);
   const mediaHidden = !revealed && (Boolean(post.warning) || Boolean(post.sensitive));
-  const hasPictures = post.media.length > 0 || Boolean(post.card?.image) || Boolean(post.quote?.media.length);
+  const hasPictures = post.media.length > 0 || Boolean(post.card?.image);
+  const quoteHidden = !revealed && Boolean(post.quote && (post.quote.warning || post.quote.sensitive || (post.sensitive && post.quote.media.length)));
   const quotes = safeLink(post.quotesUrl);
   const author = post.author;
   return (
@@ -215,10 +216,10 @@ export function PostInThread({ post, at, pictures, onLink }: { post: PostDetails
       {post.warning && <span className="post-warning"><EyeOff size={12} />Content warning: {post.warning}</span>}
       {!hidden && post.text && <span className="row-body post-words"><Words text={post.text} links={post.links} onLink={onLink} /></span>}
       {!hidden && mediaHidden && hasPictures && <span className="post-warning"><EyeOff size={12} />Sensitive media</span>}
-      {(hidden || (mediaHidden && hasPictures)) && <span><button type="button" className="btn btn-small" onClick={() => setRevealed(true)}>{hidden ? 'Show post' : 'Show what is hidden'}</button></span>}
+      {(hidden || (mediaHidden && hasPictures) || quoteHidden) && <span><button type="button" className="btn btn-small" onClick={() => setRevealed(true)}>{hidden ? 'Show post' : 'Show what is hidden'}</button></span>}
       {!hidden && <>
         {!mediaHidden && <Media pictures={pictures} media={post.media} slot="media" />}
-        {post.quote && <QuotedPost pictures={pictures} post={post} revealed={revealed} />}
+        {post.quote && <QuotedPost pictures={pictures} post={post} revealed={revealed} onLink={onLink} />}
         {quotes && !post.quote && <a className="post-quote post-quote-only" href={quotes} onClick={event => { event.preventDefault(); onLink(quotes); }}><Quote size={12} />Open quoted post</a>}
         {post.card && <Card pictures={pictures} card={post.card} hideImage={mediaHidden} onLink={onLink} />}
       </>}

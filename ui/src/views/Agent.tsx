@@ -216,28 +216,35 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const threadKey = `chat:${chatId}`;
   const thread = useThread(threadKey);
   const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
-  const load = useCallback(async () => {
-    const found = await loadChat(chatId);
+  const apply = useCallback((found: { chat: AgentChat | null; messages: ChatMessage[] }) => {
     setChat(found.chat);
     setMessages(found.messages);
     if (found.chat) seedThread(threadKey, found.chat.id, found.chat.runtime);
     return found.messages;
-  }, [chatId, threadKey]);
+  }, [threadKey]);
+  const load = useCallback(async () => apply(await loadChat(chatId)), [apply, chatId]);
   useEffect(() => {
+    let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    void load().then(rows => {
-      // What's on screen is the stored record once a turn has finished.
-      if (running) return;
-      clearExchanges(threadKey);
-      if (rows.some(message => !message.complete)) timer = setTimeout(() => void load().catch(() => {}), 800);
-    }).catch(error => {
-      if (error instanceof Error && error.message === 'Chat not found.') navigate('agent', { replace: true });
-      else fail(error);
-    });
-    return () => clearTimeout(timer);
+    const poll = (initial: boolean) => {
+      void loadChat(chatId).then(found => {
+        if (!active) return;
+        const rows = apply(found);
+        // What's on screen is the stored record once a turn has finished.
+        if (running) return;
+        clearExchanges(threadKey);
+        if (rows.some(message => !message.complete)) timer = setTimeout(() => poll(false), 800);
+      }).catch(error => {
+        if (!active) return;
+        if (error instanceof Error && error.message === 'Chat not found.') navigate('agent', { replace: true });
+        else if (initial) fail(error);
+      });
+    };
+    poll(true);
+    return () => { active = false; clearTimeout(timer); };
   // A running turn reloads when it ends, by way of `reload`.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatId, epoch, reload, running]);
+  }, [apply, chatId, epoch, reload, running, threadKey]);
   const decided = () => {
     void load().catch(fail);
     void loadStatus().catch(() => {});
@@ -331,14 +338,24 @@ export function AgentView() {
   const trimmed = query.trim();
   const changed = () => setReload(value => value + 1);
 
-  const loadList = useCallback(async () => {
-    if (tab === 'notes') {
-      setNotes((await api<Page<Note>>(`/notes?limit=100${trimmed ? `&query=${encodeURIComponent(trimmed)}` : ''}`)).items);
-      return;
-    }
-    setChats((await agentApi<Page<AgentChat>>(`/agent/chats?limit=100&archived=${tab === 'archived'}`)).items);
-  }, [tab, trimmed]);
-  useEffect(() => { void loadList().catch(fail); }, [epoch, fail, loadList, reload]);
+  useEffect(() => {
+    if (tab === 'notes') return;
+    let current = true;
+    void agentApi<Page<AgentChat>>(`/agent/chats?limit=100&archived=${tab === 'archived'}`)
+      .then(page => { if (current) setChats(page.items); })
+      .catch(error => { if (current) fail(error); });
+    return () => { current = false; };
+  }, [epoch, fail, reload, tab]);
+  useEffect(() => {
+    if (tab !== 'notes') return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void api<Page<Note>>(`/notes?limit=100${trimmed ? `&query=${encodeURIComponent(trimmed)}` : ''}`)
+        .then(page => { if (current) setNotes(page.items); })
+        .catch(error => { if (current) fail(error); });
+    }, trimmed ? 180 : 0);
+    return () => { current = false; clearTimeout(timer); };
+  }, [epoch, fail, reload, tab, trimmed]);
   useEffect(() => {
     if (tab === 'notes' || !trimmed) { setHits(null); return; }
     let current = true;
@@ -349,7 +366,7 @@ export function AgentView() {
         .catch(() => { if (current) setHits([]); });
     }, 180);
     return () => { current = false; clearTimeout(timer); };
-  }, [reload, tab, trimmed]);
+  }, [epoch, reload, tab, trimmed]);
 
   const send = (question: string, runtime: string, model: string | null) => {
     void (async () => {
@@ -444,7 +461,7 @@ export function AgentView() {
           {!onNotes && !hits && !chats.length && <Empty title={tab === 'archived' ? 'No archived chats' : 'No chats yet'} />}
         </div>
       </section>
-      {note ? <NoteView note={note} onDeleted={() => { setNote(null); changed(); }} /> : chatId
+      {note ? <NoteView key={note.id} note={note} onDeleted={() => { setNote(null); changed(); }} /> : chatId
         ? <Conversation key={chatId} chatId={chatId} foundMessage={found} status={status} reload={reload} editing={editing} actions={actions} onMenu={(chat, place) => openMenu(chat, place, 'bar')} onSend={send} />
         : (
           <section className="detail-pane" aria-label="New chat">
