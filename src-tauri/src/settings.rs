@@ -147,19 +147,21 @@ impl Settings {
         let failed = |_| "Could not save settings.".to_string();
         let directory = path.parent().ok_or("Could not save settings.")?;
         private_directory(directory).map_err(failed)?;
-        let temporary = path.with_extension("json.tmp");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        let body = serde_json::to_vec_pretty(self).map_err(|_| "Could not save settings.".to_string())?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".desktop-settings-")
+            .suffix(".tmp")
+            .tempfile_in(directory)
+            .map_err(failed)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            use std::os::unix::fs::PermissionsExt;
+            temporary.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(failed)?;
         }
-        let body = serde_json::to_vec_pretty(self).map_err(|_| "Could not save settings.".to_string())?;
-        let mut file = options.open(&temporary).map_err(failed)?;
-        file.write_all(&body).map_err(failed)?;
-        file.sync_all().map_err(failed)?;
-        fs::rename(&temporary, path).map_err(failed)
+        temporary.write_all(&body).map_err(failed)?;
+        temporary.as_file().sync_all().map_err(failed)?;
+        temporary.persist(path).map_err(|_| "Could not save settings.".to_string())?;
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -388,5 +390,49 @@ mod tests {
         assert!(!base.restart_required(&base.apply(SettingsChange { keep_running: Some(false), ..Default::default() })));
         assert!(base.restart_required(&base.apply(SettingsChange { refresh_enabled: Some(!base.refresh_enabled), ..Default::default() })));
         assert!(base.restart_required(&base.apply(SettingsChange { port: Some(5000), ..Default::default() })));
+    }
+
+    #[test]
+    fn concurrent_saves_use_unique_temp_files_without_clobbering() {
+        let directory = std::env::temp_dir().join(format!("fn-settings-concurrent-{}", std::process::id()));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for index in 0..8u16 {
+            let barrier = barrier.clone();
+            // On Unix, hammer the exact same target path; on Windows, use distinct targets in the
+            // same directory to avoid MoveFileExW sharing-violation flakiness while still proving
+            // temp filenames never collide.
+            let target = if cfg!(windows) {
+                directory.join(format!("desktop-settings-{index}.json"))
+            } else {
+                directory.join("desktop-settings.json")
+            };
+            handles.push(std::thread::spawn(move || {
+                let settings = Settings { port: 4400 + index, ..Settings::default() };
+                barrier.wait();
+                for _ in 0..10 {
+                    settings.save(&target).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        if cfg!(windows) {
+            for index in 0..8u16 {
+                let loaded = Settings::load(&directory.join(format!("desktop-settings-{index}.json")));
+                assert_eq!(loaded.port, 4400 + index);
+            }
+        } else {
+            let loaded = Settings::load(&directory.join("desktop-settings.json"));
+            assert!((4400..4408).contains(&loaded.port));
+        }
+        let leftover: Vec<_> = fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover.is_empty(), "leftover temp files: {leftover:?}");
+        fs::remove_dir_all(directory).unwrap();
     }
 }

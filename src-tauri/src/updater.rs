@@ -55,9 +55,7 @@ impl UpdaterState {
 
     fn set(&self, app: &AppHandle, next: UpdateState) -> UpdateState {
         *self.status.lock().unwrap() = next.clone();
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.emit("update-status", &next);
-        }
+        let _ = app.emit_to(tauri::EventTarget::webview("main"), "update-status", &next);
         next
     }
 }

@@ -32,6 +32,8 @@ pub struct AppState {
     pub server: ServerManager,
     /// What's saved. This launch's overrides stay out of it, because the real app reads the same file.
     saved: Mutex<Settings>,
+    /// Serializes settings and Tailscale mutations so concurrent edits never overwrite each other.
+    settings_edit: Mutex<()>,
     overrides: Overrides,
     settings_path: PathBuf,
     tray_ready: AtomicBool,
@@ -224,6 +226,7 @@ fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
 async fn update_settings(app: AppHandle, change: SettingsChange) -> Result<Settings, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        let _edit = state.settings_edit.lock().unwrap();
         let current = state.current();
         let saved = state.saved();
         let mut to_save = state.overrides.apply(&saved, change)?;
@@ -265,6 +268,7 @@ async fn tailscale_status(app: AppHandle) -> Result<TailscaleStatus, String> {
 async fn tailscale_enable(app: AppHandle) -> Result<EnableResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        let _edit = state.settings_edit.lock().unwrap();
         let current = state.current();
         let result = tailscale::enable(current.tailnet_port, current.port)?;
         if result.status.served {
@@ -287,6 +291,7 @@ async fn tailscale_enable(app: AppHandle) -> Result<EnableResult, String> {
 async fn tailscale_disable(app: AppHandle) -> Result<TailscaleStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        let _edit = state.settings_edit.lock().unwrap();
         let current = state.current();
         let status = tailscale::disable(current.tailnet_port, current.port)?;
         state.store(Settings { tailscale_origin: None, ..state.saved() })?;
@@ -413,7 +418,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => show_main(app),
             "without-home" => open_without_home(app),
             "refresh" => {
-                let _ = app.emit("tray-refresh", ());
+                let _ = app.emit_to(tauri::EventTarget::webview("main"), "tray-refresh", ());
             }
             "quit" => app.exit(0),
             _ => {}
@@ -472,12 +477,15 @@ pub fn run() {
             server.start(&settings);
             app.manage(Pane::default());
             let app_version = app.package_info().version.to_string();
-            app.manage(AppState { server, saved: Mutex::new(saved), overrides, settings_path, tray_ready: AtomicBool::new(false), home_watch: Mutex::new(home_watch::HomeWatch::default()), replacing_window: AtomicBool::new(false), updater: updater::UpdaterState::new(app_version) });
+            app.manage(AppState { server, saved: Mutex::new(saved), settings_edit: Mutex::new(()), overrides, settings_path, tray_ready: AtomicBool::new(false), home_watch: Mutex::new(home_watch::HomeWatch::default()), replacing_window: AtomicBool::new(false), updater: updater::UpdaterState::new(app_version) });
             let notices_app = handle.clone();
             handle.notification().on_action(move |action| {
                 if opens_podcasts(action) {
                     let app = notices_app.clone();
                     let _ = notices_app.run_on_main_thread(move || {
+                        if app.state::<AppState>().replacing_window.load(Ordering::SeqCst) {
+                            return;
+                        }
                         if app.get_webview_window("main").is_none() {
                             let _ = make_main_window(&app, Some("podcasts"));
                         }
