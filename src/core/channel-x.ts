@@ -356,14 +356,32 @@ export class XChannel implements Channel {
     }
   }
 
+  private async resolvePerson(target: string, token: string, me: string, days: string[], price: number): Promise<{ id: string; lookedUp: number }> {
+    const person = xPerson(target);
+    try {
+      const id = await this.personId(target, token);
+      return { id, lookedUp: person && 'handle' in person ? X_PRICES.readUser : 0 };
+    } catch (error) {
+      if (error instanceof Error && (error.message === NO_SUCH_ACCOUNT || error.message === 'That is not an X handle.')) {
+        this.host.store.releaseXSpend(me, days, price);
+      }
+      throw error;
+    }
+  }
+
   async act(input: ChannelActInput): Promise<ChannelSent> {
     const { action, target } = input;
     if (!this.actions.has(action)) throw new Error(this.unsupportedAction(action));
     const postId = POST_ACTIONS.has(action) ? xPostId(target) : null;
     if (POST_ACTIONS.has(action) && !postId) throw new Error(NEVER_SENT('X'));
-    const { me, token } = await this.begin(this.actPrice(input));
-    const personId = POST_ACTIONS.has(action) ? '' : await this.personId(target, token);
-    if (personId === me) throw new Error('That is your own account.');
+    const price = this.actPrice(input);
+    const { me, token, days } = await this.begin(price);
+    const resolved = POST_ACTIONS.has(action) ? { id: '', lookedUp: 0 } : await this.resolvePerson(target, token, me, days, price);
+    if (!POST_ACTIONS.has(action) && resolved.id === me) {
+      this.host.store.releaseXSpend(me, days, price - resolved.lookedUp);
+      throw new Error('That is your own account.');
+    }
+    const personId = resolved.id;
     const routes: Partial<Record<ChannelAction, { method: 'POST' | 'DELETE'; path: string; body?: Record<string, string> }>> = {
       unlike: { method: 'DELETE', path: `/users/${me}/likes/${postId}` },
       repost: { method: 'POST', path: `/users/${me}/retweets`, body: { tweet_id: postId! } }, unrepost: { method: 'DELETE', path: `/users/${me}/retweets/${postId}` },
@@ -377,13 +395,18 @@ export class XChannel implements Channel {
     try {
       accepted.parse(await this.host.write(`${BASE}${route.path}`, route.body, { signal: AbortSignal.timeout(15_000), bearerToken: token, method: route.method }));
       return {};
-    } catch (error) { throw sendFailed('X', error); }
+    } catch (error) {
+      if (providerRefused(error)) this.host.store.releaseXSpend(me, days, price - resolved.lookedUp);
+      throw sendFailed('X', error);
+    }
   }
 
   async list(input: ChannelListInput): Promise<ChannelSent> {
     const { action, name, list, person } = input;
-    const { token } = await this.begin(this.listPrice(input));
-    const personId = person ? await this.personId(person, token) : '';
+    const price = this.listPrice(input);
+    const { me, token, days } = await this.begin(price);
+    const resolved = person ? await this.resolvePerson(person, token, me, days, price) : { id: '', lookedUp: 0 };
+    const personId = resolved.id;
     const routes = {
       create: { method: 'POST', path: '/lists', body: { name } },
       delete: { method: 'DELETE', path: `/lists/${list}`, body: undefined },
@@ -394,16 +417,26 @@ export class XChannel implements Channel {
     try {
       const response = accepted.parse(await this.host.write(`${BASE}${route.path}`, route.body, { signal: AbortSignal.timeout(15_000), bearerToken: token, method: route.method }));
       return typeof response.data.id === 'string' ? { id: response.data.id } : {};
-    } catch (error) { throw sendFailed('X', error); }
+    } catch (error) {
+      if (providerRefused(error)) this.host.store.releaseXSpend(me, days, price - resolved.lookedUp);
+      throw sendFailed('X', error);
+    }
   }
 
   async message(to: string, text: string): Promise<ChannelSent> {
-    const { me, token } = await this.begin(this.messagePrice(to));
-    const personId = await this.personId(to, token);
-    if (personId === me) throw new Error('That is your own account.');
+    const price = this.messagePrice(to);
+    const { me, token, days } = await this.begin(price);
+    const { id: personId, lookedUp } = await this.resolvePerson(to, token, me, days, price);
+    if (personId === me) {
+      this.host.store.releaseXSpend(me, days, price - lookedUp);
+      throw new Error('That is your own account.');
+    }
     try {
       accepted.parse(await this.host.write(`${BASE}/dm_conversations/with/${personId}/messages`, { text }, { signal: AbortSignal.timeout(15_000), bearerToken: token }));
       return {};
-    } catch (error) { throw sendFailed('X', error); }
+    } catch (error) {
+      if (providerRefused(error)) this.host.store.releaseXSpend(me, days, price - lookedUp);
+      throw sendFailed('X', error);
+    }
   }
 }

@@ -256,6 +256,7 @@ export class ClientLogin {
       const askedRaw = (form.get('scope') ?? '').split(/\s+/).filter(Boolean);
       const allowed = askedRaw.length ? waiting.scopes.filter(scope => askedRaw.includes(scope)) : [...waiting.scopes];
       if (!allowed.length) throw new LoginTokenError('invalid_scope', 'This QR code does not grant any permissions this app requested.');
+      if (allowed.includes('agent.approve') && !allowed.includes('agent')) throw new LoginTokenError('invalid_scope', 'Applying the agent\'s cards needs chatting with the agent too.');
       const named = deviceName.safeParse(form.get('device_name') ?? '');
       const name = waiting.name ?? (named.success ? named.data : client.name);
       const signed = await this.devices().signIn({ name, clientId, scopes: allowed });

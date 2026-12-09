@@ -24,7 +24,7 @@ import { pageContents } from './pages.js';
 import { fetchApiJson, fetchKeyedJson, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, type ApiFetcher, type KeyedFetcher, type ProviderWriter } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
-import { postDetails, postImage, postWords, type PostImageSlot } from './posts.js';
+import { postImage, postWords, type PostImageSlot } from './posts.js';
 import { blueskyProfile, blueskyFollows, blueskyPackUri, blueskyStarterPack, blueskyStarterPackSearch, type BlueskyStarterPack, type PublicBlueskyIdentity } from '../connectors/bluesky-graph.js';
 import { blueskyActor, blueskyActorFromInput } from '../connectors/bluesky.js';
 import { ChannelAccess } from './channels.js';
@@ -39,7 +39,7 @@ import { exportFeedSubscriptions } from './opml.js';
 import { MAX_YOUTUBE_IMPORT_BATCH, YOUTUBE_CHANNEL_ID } from './youtube-csv.js';
 import { checkFoundFeed, checkSubscriptionFeed } from './connections.js';
 import { incomingItem } from './items.js';
-import { CredentialDamaged, CredentialStore, CredentialsUnavailable, credentialId, type CredentialForget, type ForgetAgreement } from './credentials.js';
+import { CredentialDamaged, CredentialStore, CredentialsUnavailable, credentialId, type CredentialForget } from './credentials.js';
 import { showCredits } from './podcast-discovery.js';
 import { planConnection } from './connections.js';
 import { KEY_PROVIDERS } from './providers.js';
@@ -709,15 +709,6 @@ export class InternetService {
   credentialResumeMigration(waitMs?: number) { return this.credentials.resumeMigration(waitMs); }
   /** What's on disk: encrypted, plain, or both. It opens nothing. */
   credentialStorage() { return this.credentials.storage(); }
-  /** For going back to an older version. Only a person on this computer, with everything else stopped. */
-  credentialDecryptToFiles(waitMs?: number) { return this.credentials.decryptToFiles(waitMs); }
-  credentialRotateKey(waitMs?: number) { return this.credentials.rotateKey(waitMs); }
-  /** For a library whose key is gone. What it held has to be saved or signed in to again. */
-  async credentialForget(agreed?: ForgetAgreement, waitMs?: number) {
-    const result = await this.credentials.forget(agreed, waitMs);
-    this.afterForgetting(result);
-    return result;
-  }
   /** A token that has gone can't be checked against anything, so its record of which server it belongs to goes too. */
   afterForgetting(result: CredentialForget): void {
     if (result.forgotten.includes('mastodon.accessToken') || result.plainRemoved.includes('mastodon.accessToken')) this.channels.forgetMastodon();
@@ -971,11 +962,7 @@ export class InternetService {
 
   async blueskyRefresh(by: RefreshStartedBy = 'app'){
     const account=await this.blueskyReconcile();
-    const results:SyncResult[]=[];
-    const run = collectionRun(by, 'bluesky', this.now());
-    const sources = this.store.enabledSources().filter(source => source.connectorId === 'bluesky');
-    this.store.atomically(() => this.store.collection.plan(run, sources));
-    for (const source of sources) results.push(...await this.collect([source], false, run, null, true));
+    const results=await this.collect(oldestFirst(this.collectable().filter(source=>source.connectorId==='bluesky')),false,collectionRun(by,'bluesky',this.now()));
     const errors=results.filter(result=>result.status==='error');
     return {ok:account.status!=='error'&&!errors.length,account,sources:results.length,fetched:results.reduce((sum,result)=>sum+result.fetched,0),inserted:results.reduce((sum,result)=>sum+result.inserted,0),failedSources:errors.length,errors:errors.slice(0,10).map(({sourceId,error})=>({sourceId,error}))};
   }

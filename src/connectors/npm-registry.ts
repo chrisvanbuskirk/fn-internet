@@ -121,17 +121,19 @@ export const fetchNpmPackage: NpmPackageFetcher = async (name, etag, parentSigna
       let compressed = 0;
       let bytes = 0;
       let failed = false;
+      let gunzip: ReturnType<typeof createGunzip> | null = null;
       const fail = (error: Error) => {
         if (failed) return;
         failed = true;
         reject(error);
+        if (gunzip) { res.unpipe(gunzip); gunzip.destroy(); }
         res.destroy();
       };
       res.on('data', (chunk: Buffer) => {
         compressed += chunk.length;
         if (compressed > MAX_COMPRESSED_BYTES && encoding === 'gzip') fail(new Error('npm answered with more than the app reads.'));
       });
-      const body = encoding === 'gzip' ? res.pipe(createGunzip()) : res;
+      const body = encoding === 'gzip' ? res.pipe(gunzip = createGunzip()) : res;
       body.on('data', (chunk: Buffer) => {
         bytes += chunk.length;
         if (bytes > MAX_BYTES) { fail(new Error('npm answered with more than the app reads.')); return; }
