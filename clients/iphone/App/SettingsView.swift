@@ -4,7 +4,6 @@ import SwiftUI
 struct SettingsView: View {
     let library: LibraryModel
     @Bindable var preferences: AppPreferences
-    var dismissable: Bool = true
     @Environment(\.dismiss) private var dismiss
     @Environment(\.webAuthenticationSession) private var webSession
     @State private var confirmSignOut = false
@@ -26,10 +25,8 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if dismissable {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { dismiss() }
-                    }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
             .task { installSource = await AppBuildInfo.installationSource() }
@@ -83,7 +80,7 @@ struct SettingsView: View {
                         Button("Sign out", role: .destructive) {
                             Task {
                                 await library.signOut()
-                                if dismissable { dismiss() }
+                                dismiss()
                             }
                         }
                     }

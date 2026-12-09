@@ -6,6 +6,7 @@ struct SaveURLSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var urlText = ""
     @State private var titleText = ""
+    @State private var clipboardURL: String?
     @State private var saving = false
     @State private var errorMessage: String?
 
@@ -20,9 +21,7 @@ struct SaveURLSheet: View {
                         .submitLabel(.done)
                         .onSubmit { save() }
                         .disabled(saving)
-                    if let paste = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       LibraryItem.safeWebURL(paste) != nil,
-                       paste != urlText {
+                    if let paste = clipboardURL, paste != urlText {
                         Button {
                             urlText = paste
                         } label: {
@@ -49,6 +48,14 @@ struct SaveURLSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .onAppear {
+                if let paste = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   LibraryItem.safeWebURL(paste) != nil {
+                    clipboardURL = paste
+                } else {
+                    clipboardURL = nil
+                }
+            }
             .navigationTitle("Save link")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

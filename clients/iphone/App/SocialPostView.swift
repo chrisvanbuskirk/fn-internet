@@ -306,10 +306,10 @@ struct SocialThreadSection: View {
                 if !node.replies.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(node.replies) { reply in
-                            threadNodeView(reply, depth: min(depth + 1, 3))
+                            threadNodeView(reply, depth: depth + 1)
                         }
                     }
-                    .padding(.leading, 14)
+                    .padding(.leading, depth < 3 ? 14 : 0)
                 }
             }
         )

@@ -344,9 +344,15 @@ struct YouTubeEmbedWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            if navigationAction.navigationType == .linkActivated,
-               let host = url.host?.lowercased(), !Self.allowedHosts.contains(host) {
-                UIApplication.shared.open(url)
+            if navigationAction.navigationType == .linkActivated {
+                if let host = url.host?.lowercased(), Self.allowedHosts.contains(host),
+                   let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" {
+                    decisionHandler(.allow)
+                    return
+                }
+                if let safe = LibraryItem.safeWebURL(url.absoluteString) {
+                    UIApplication.shared.open(safe)
+                }
                 decisionHandler(.cancel)
                 return
             }

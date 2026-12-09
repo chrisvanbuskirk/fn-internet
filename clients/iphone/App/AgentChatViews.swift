@@ -7,7 +7,6 @@ struct AgentChatSheet: View {
     let player: PodcastPlayer
     @Bindable var agent: AgentChatModel
     var initialItem: LibraryItem? = nil
-    var dismissable: Bool = true
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.webAuthenticationSession) private var webSession
@@ -30,10 +29,8 @@ struct AgentChatSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
-                if dismissable {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { dismiss() }
-                    }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
                 }
                 if library.canUseAgent {
                     ToolbarItemGroup(placement: .topBarTrailing) {
@@ -369,7 +366,7 @@ struct AgentChatSheet: View {
                 )
             }
             await player.play(item: item, startAt: seconds)
-            if dismissable { dismiss() }
+            dismiss()
             player.showingNowPlaying = true
         } else {
             do {

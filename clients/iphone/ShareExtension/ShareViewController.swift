@@ -86,12 +86,22 @@ private struct ShareSaveClient {
             .init(name: "client_id", value: SignIn.client)
         ]
         request.httpBody = Data((parts.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
-        let reply = try await http.send(request, limit: 32768)
-        guard reply.status == 200, let tokens = try? JSONDecoder().decode(DeviceTokens.self, from: reply.body) else {
+        let reply: HTTPReply
+        do {
+            reply = try await http.send(request, limit: 32768)
+        } catch {
+            // If the response dropped after server-side refresh rotation, retry once within REFRESH_GRACE_MS.
+            reply = try await http.send(request, limit: 32768)
+        }
+        struct Problem: Decodable { let error: String }
+        if reply.status == 401 || (reply.status == 400 && (try? JSONDecoder().decode(Problem.self, from: reply.body))?.error == "invalid_grant") {
             throw ShareError.notSignedIn
         }
+        guard reply.status == 200, let tokens = try? JSONDecoder().decode(DeviceTokens.self, from: reply.body) else {
+            throw ShareError.failed
+        }
         let fresh = try Grant(origin: origin, tokens: tokens)
-        try? store.save(fresh)
+        try store.save(fresh)
         return fresh
     }
 }
@@ -117,6 +127,7 @@ private enum ShareError: LocalizedError {
 @MainActor
 private struct ShareSheetView: View {
     let context: NSExtensionContext?
+    let http: any HTTPClient
     let onFinish: () -> Void
 
     @State private var phase: Phase = .extracting
@@ -209,12 +220,13 @@ private struct ShareSheetView: View {
     }
 
     private func performSave() async {
-        guard let url = sharedURL else { return }
+        guard let url = sharedURL, phase != .saving else { return }
         phase = .saving
         do {
-            let result = try await ShareSaveClient().save(url: url, title: sharedTitle)
+            let result = try await ShareSaveClient(http: http).save(url: url, title: sharedTitle)
             phase = .saved(serverName: result.serverName, alreadySaved: result.alreadySaved)
             try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
             onFinish()
         } catch {
             phase = .failed((error as? LocalizedError)?.errorDescription ?? ShareError.failed.localizedDescription)
@@ -280,10 +292,13 @@ private struct ShareSheetView: View {
 
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
+    private let http = PrivateHTTP()
+    private var completed = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        let root = ShareSheetView(context: extensionContext) { [weak self] in
-            self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+        let root = ShareSheetView(context: extensionContext, http: http) { [weak self] in
+            self?.finishExtension()
         }
         let host = UIHostingController(rootView: root)
         addChild(host)
@@ -296,5 +311,12 @@ final class ShareViewController: UIViewController {
             host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         host.didMove(toParent: self)
+    }
+
+    private func finishExtension() {
+        guard !completed else { return }
+        completed = true
+        http.invalidate()
+        extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
     }
 }

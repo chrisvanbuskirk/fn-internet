@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 @testable import FnInternet
 
@@ -177,5 +178,128 @@ struct ClientTests {
         #expect(requests[2].url?.query()?.contains("after=p1") == true)
         #expect(requests[2].url?.query()?.contains("connectorId=rss") == true)
         #expect(requests.last?.url?.path == "/oauth/revoke" && store.stored == nil)
+    }
+
+    @Test func keychainSavePreservesExistingGrantOnWriteFailureAndCleansLegacyAfterSuccess() throws {
+        final class FakeKeychainBackend: KeychainBackend {
+            let defaultGroup = "TEAM.com.fninternet.reader.shared"
+            var items: [String: Data] = [:]
+            var failAdd: OSStatus?
+            var failUpdate: OSStatus?
+            var addCount = 0
+            var updateCount = 0
+            var deleteCount = 0
+
+            func copyMatching(_ query: [String: Any]) -> (OSStatus, Any?) {
+                if let group = query[kSecAttrAccessGroup as String] as? String {
+                    guard let data = items[group] else { return (errSecItemNotFound, nil) }
+                    return (errSecSuccess, [kSecAttrAccessGroup as String: group, kSecValueData as String: data])
+                }
+                if (query[kSecMatchLimit as String] as? String) == (kSecMatchLimitAll as String) {
+                    if items.isEmpty { return (errSecItemNotFound, nil) }
+                    let entries: [[String: Any]] = items.map { group, data in
+                        [kSecAttrAccessGroup as String: group, kSecValueData as String: data]
+                    }
+                    return (errSecSuccess, entries)
+                }
+                guard let (group, data) = items.first(where: { $0.key == defaultGroup }) ?? items.first else {
+                    return (errSecItemNotFound, nil)
+                }
+                return (errSecSuccess, [kSecAttrAccessGroup as String: group, kSecValueData as String: data])
+            }
+
+            func add(_ query: [String: Any]) -> (OSStatus, Any?) {
+                addCount += 1
+                let group = (query[kSecAttrAccessGroup as String] as? String) ?? defaultGroup
+                if items[group] != nil { return (errSecDuplicateItem, nil) }
+                if let failAdd { return (failAdd, nil) }
+                guard let data = query[kSecValueData as String] as? Data else { return (errSecParam, nil) }
+                items[group] = data
+                return (errSecSuccess, [kSecAttrAccessGroup as String: group])
+            }
+
+            func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
+                updateCount += 1
+                if let failUpdate { return failUpdate }
+                guard let data = attributes[kSecValueData as String] as? Data else { return errSecParam }
+                if let group = query[kSecAttrAccessGroup as String] as? String {
+                    guard items[group] != nil else { return errSecItemNotFound }
+                    items[group] = data
+                    return errSecSuccess
+                }
+                guard !items.isEmpty else { return errSecItemNotFound }
+                for group in items.keys { items[group] = data }
+                return errSecSuccess
+            }
+
+            func delete(_ query: [String: Any]) -> OSStatus {
+                deleteCount += 1
+                if let group = query[kSecAttrAccessGroup as String] as? String {
+                    return items.removeValue(forKey: group) != nil ? errSecSuccess : errSecItemNotFound
+                }
+                let had = !items.isEmpty
+                items.removeAll()
+                return had ? errSecSuccess : errSecItemNotFound
+            }
+        }
+
+        let oldGrant = try grant("old-access", "old-refresh")
+        let newGrant = try grant("new-access", "new-refresh")
+
+        // 1. Update failure in default group leaves prior grant intact without deleting it.
+        let updateFailBackend = FakeKeychainBackend()
+        let updateFailStore = PhoneKeychain(backend: updateFailBackend)
+        try updateFailStore.save(oldGrant)
+        updateFailBackend.failUpdate = errSecInteractionNotAllowed
+        #expect(throws: ReaderError.storage) { try updateFailStore.save(newGrant) }
+        #expect(updateFailBackend.deleteCount == 0)
+        #expect(try updateFailStore.load()?.refresh == "old-refresh")
+
+        // 2. Successful update in place replaces grant without deleting.
+        updateFailBackend.failUpdate = nil
+        try updateFailStore.save(newGrant)
+        #expect(updateFailBackend.deleteCount == 0)
+        #expect(try updateFailStore.load()?.refresh == "new-refresh")
+
+        // 3. Add failure when only a legacy-group item exists preserves the legacy grant.
+        let legacyBackend = FakeKeychainBackend()
+        let legacyGroup = "TEAM.com.fninternet.reader"
+        legacyBackend.items[legacyGroup] = try JSONEncoder().encode(oldGrant)
+        let legacyStore = PhoneKeychain(backend: legacyBackend)
+        legacyBackend.failAdd = errSecInteractionNotAllowed
+        #expect(throws: ReaderError.storage) { try legacyStore.save(newGrant) }
+        #expect(legacyBackend.deleteCount == 0)
+        #expect(legacyBackend.items[legacyGroup] != nil)
+
+        // 4. Successful save migrates into shared group first, then cleans up legacy group.
+        legacyBackend.failAdd = nil
+        try legacyStore.save(newGrant)
+        #expect(legacyBackend.items[legacyBackend.defaultGroup] != nil)
+        #expect(legacyBackend.items[legacyGroup] == nil)
+        #expect(try legacyStore.load()?.refresh == "new-refresh")
+    }
+
+    @Test @MainActor func tailnetDiscoveryUpdatesCallbackClosureOnRestart() {
+        let discovery = TailnetDiscovery()
+        var firstCalls = 0
+        var secondCalls = 0
+        _ = discovery.update { _, _ in firstCalls += 1 }
+        _ = discovery.update { _, _ in secondCalls += 1 }
+        discovery.deliverHint(origin, peer: "100.64.2.3")
+        #expect(firstCalls == 0 && secondCalls == 1)
+        discovery.stop()
+        discovery.deliverHint(origin, peer: "100.64.2.3")
+        #expect(secondCalls == 1)
+    }
+
+    @Test func libraryItemDisplayDateParsesFractionalStandardAndOffsetISO() {
+        let frac = LibraryItem(id: "1", title: "A", sourceName: "S", summary: nil, author: nil, publishedAt: "2026-12-07T10:15:30.250Z", url: nil)
+        let std = LibraryItem(id: "2", title: "B", sourceName: "S", summary: nil, author: nil, publishedAt: "2026-12-07T10:15:30Z", url: nil)
+        let offset = LibraryItem(id: "3", title: "C", sourceName: "S", summary: nil, author: nil, publishedAt: "2026-12-07T12:15:30+02:00", url: nil)
+        let bad = LibraryItem(id: "4", title: "D", sourceName: "S", summary: nil, author: nil, publishedAt: "not-a-date", url: nil)
+        #expect(frac.displayDate != nil)
+        #expect(std.displayDate != nil)
+        #expect(offset.displayDate == std.displayDate)
+        #expect(bad.displayDate == nil)
     }
 }

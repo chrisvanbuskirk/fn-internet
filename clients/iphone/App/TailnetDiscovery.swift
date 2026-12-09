@@ -6,6 +6,7 @@ import Foundation
 final class TailnetDiscovery {
     static let port: UInt16 = 4318
     private var sockets: [String: DispatchSourceRead] = [:]
+    private var onHint: (@MainActor (ServerOrigin, String) -> Void)?
 
     static func isOverlay(_ address: String) -> Bool {
         var v4 = in_addr()
@@ -60,6 +61,7 @@ final class TailnetDiscovery {
 
     @discardableResult
     func update(onHint: @escaping @MainActor (ServerOrigin, String) -> Void) -> Bool {
+        self.onHint = onHint
         let addresses = Self.interfaces()
         for key in sockets.keys.filter({ addresses[$0] == nil }) { sockets.removeValue(forKey: key)?.cancel() }
         for (key, data) in addresses where sockets[key] == nil {
@@ -80,7 +82,7 @@ final class TailnetDiscovery {
             }
             guard bound == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { close(fd); continue }
             let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
-            source.setEventHandler {
+            source.setEventHandler { [weak self] in
                 var sender = sockaddr_storage()
                 var size = socklen_t(MemoryLayout<sockaddr_storage>.size)
                 var bytes = [UInt8](repeating: 0, count: 201)
@@ -92,7 +94,9 @@ final class TailnetDiscovery {
                         return Self.numeric(UnsafePointer(remote))
                     }
                 }
-                if let peer, let server = Self.announcement(Data(bytes), from: peer) { onHint(server, peer) }
+                if let peer, let server = Self.announcement(Data(bytes), from: peer) {
+                    self?.deliverHint(server, peer: peer)
+                }
             }
             source.setCancelHandler { close(fd) }
             sockets[key] = source
@@ -101,7 +105,12 @@ final class TailnetDiscovery {
         return !sockets.isEmpty
     }
 
+    func deliverHint(_ server: ServerOrigin, peer: String) {
+        onHint?(server, peer)
+    }
+
     func stop() {
+        onHint = nil
         for socket in sockets.values { socket.cancel() }
         sockets.removeAll()
     }

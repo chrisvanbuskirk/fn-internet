@@ -41,7 +41,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
-struct PrivateHTTP: HTTPClient {
+final class PrivateHTTP: HTTPClient {
     private let session: URLSession
     private let streamSession: URLSession
 
@@ -65,6 +65,16 @@ struct PrivateHTTP: HTTPClient {
         streamConfig.timeoutIntervalForRequest = 300
         streamConfig.timeoutIntervalForResource = 600
         streamSession = URLSession(configuration: streamConfig, delegate: NoRedirects(), delegateQueue: nil)
+    }
+
+    func invalidate() {
+        session.finishTasksAndInvalidate()
+        streamSession.finishTasksAndInvalidate()
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+        streamSession.finishTasksAndInvalidate()
     }
 
     func send(_ request: URLRequest, limit: Int) async throws -> HTTPReply {

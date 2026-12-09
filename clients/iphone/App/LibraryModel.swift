@@ -42,6 +42,7 @@ final class LibraryModel {
     private(set) var ready = false
     private(set) var busy = false
     private(set) var syncing = false
+    private var flushing = false
     private(set) var offline = false
     private(set) var lastSyncedAt: Date?
     private(set) var pendingChangeCount = 0
@@ -670,8 +671,7 @@ final class LibraryModel {
         syncing = true
         defer { syncing = false }
         let began = session
-        var current = ensureSnapshot(origin: origin)
-        var cursor = current.cursor
+        var cursor = ensureSnapshot(origin: origin).cursor
         var pages = 0
         var needsReload = false
         do {
@@ -679,16 +679,18 @@ final class LibraryModel {
                 pages += 1
                 let feed = try await authorized { try await api.changes(since: cursor, origin: $0, access: $1) }
                 guard session == began else { return }
+                var latest = ensureSnapshot(origin: origin)
                 if feed.reset {
-                    current.collections.removeAll()
-                    current.texts.removeAll()
-                    current.textOrder.removeAll()
-                    current.cursor = feed.cursor
+                    latest.collections.removeAll()
+                    latest.texts.removeAll()
+                    latest.textOrder.removeAll()
+                    latest.cursor = feed.cursor
+                    snapshot = latest
                     needsReload = true
                     break
                 }
                 for updated in feed.items {
-                    current.apply(updated)
+                    latest.apply(updated)
                     if let idx = items.firstIndex(where: { $0.id == updated.id }) {
                         var merged = items[idx]
                         merged.read = updated.read ?? merged.read
@@ -700,16 +702,18 @@ final class LibraryModel {
                     }
                 }
                 for removed in feed.gone where removed.kind == "item" {
-                    current.removeItem(id: removed.id)
+                    latest.removeItem(id: removed.id)
                     items.removeAll { $0.id == removed.id }
                 }
                 cursor = feed.cursor
-                current.cursor = feed.cursor
+                latest.cursor = feed.cursor
+                snapshot = latest
                 if !feed.more { break }
             }
-            current.syncedAt = Date()
-            snapshot = current
-            lastSyncedAt = current.syncedAt
+            var latest = ensureSnapshot(origin: origin)
+            latest.syncedAt = Date()
+            snapshot = latest
+            lastSyncedAt = latest.syncedAt
             offline = false
             saveSnapshot()
             if needsReload && !busy { await read(collection) }
@@ -722,38 +726,35 @@ final class LibraryModel {
 
     /// Replays queued offline read/save changes and podcast playback progress with their original `at` timestamps and idempotency keys.
     func flushPendingChanges() async {
-        guard cache.persistsOffline, canChange, let current = snapshot,
+        guard cache.persistsOffline, canChange, !flushing, let current = snapshot,
               (!current.pendingChanges.isEmpty || !current.pendingPodcastProgress.isEmpty) else { return }
+        flushing = true
+        defer { flushing = false }
         let began = session
-        var remaining: [PendingItemChange] = []
+        var resolvedChangeKeys: Set<String> = []
         var failedNetwork = false
         for pending in current.pendingChanges {
             guard session == began else { return }
-            if failedNetwork {
-                remaining.append(pending)
-                continue
-            }
+            if failedNetwork { break }
             do {
                 let answer = try await authorized { try await api.change(pending.id, pending.change, key: pending.key, at: pending.at, origin: $0, access: $1) }
                 guard session == began else { return }
+                resolvedChangeKeys.insert(pending.key)
                 applyUpdatedItem(id: pending.id, read: answer.read, saved: answer.saved)
             } catch let error as ReaderError where Self.endsSignIn.contains(error) {
                 show(error)
                 return
             } catch ReaderError.gone, ReaderError.readOnly, ReaderError.macOnly, ReaderError.refused {
                 // Terminal server rejection for this queued item; drop it rather than retrying forever.
+                resolvedChangeKeys.insert(pending.key)
             } catch {
                 failedNetwork = true
-                remaining.append(pending)
             }
         }
-        var remainingPodcast: [PendingPodcastProgress] = []
+        var resolvedPodcastKeys: Set<String> = []
         for pending in current.pendingPodcastProgress {
             guard session == began else { return }
-            if failedNetwork {
-                remainingPodcast.append(pending)
-                continue
-            }
+            if failedNetwork { break }
             do {
                 try await authorized {
                     try await api.savePodcastProgress(
@@ -768,19 +769,24 @@ final class LibraryModel {
                     )
                 }
                 guard session == began else { return }
+                resolvedPodcastKeys.insert(pending.key)
             } catch let error as ReaderError where Self.endsSignIn.contains(error) {
                 show(error)
                 return
             } catch ReaderError.gone, ReaderError.readOnly, ReaderError.macOnly, ReaderError.refused {
                 // Terminal server rejection; drop it rather than retrying forever.
+                resolvedPodcastKeys.insert(pending.key)
             } catch {
                 failedNetwork = true
-                remainingPodcast.append(pending)
             }
         }
         guard session == began, var updated = snapshot else { return }
-        updated.pendingChanges = remaining
-        updated.pendingPodcastProgress = remainingPodcast
+        if !resolvedChangeKeys.isEmpty {
+            updated.pendingChanges.removeAll { resolvedChangeKeys.contains($0.key) }
+        }
+        if !resolvedPodcastKeys.isEmpty {
+            updated.pendingPodcastProgress.removeAll { resolvedPodcastKeys.contains($0.key) }
+        }
         snapshot = updated
         saveSnapshot()
     }

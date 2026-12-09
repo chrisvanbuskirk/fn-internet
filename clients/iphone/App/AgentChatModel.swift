@@ -5,6 +5,9 @@ import Observation
 final class AgentChatModel {
     private weak var library: LibraryModel?
     private var streamTask: Task<Void, Never>?
+    private var activeSendID: UUID?
+    private var openChatID: UUID?
+    private var chatsEpoch = 0
 
     private(set) var status: AgentStatus?
     private(set) var models: [AgentModel] = []
@@ -30,6 +33,9 @@ final class AgentChatModel {
     func reset() {
         streamTask?.cancel()
         streamTask = nil
+        activeSendID = nil
+        openChatID = nil
+        chatsEpoch += 1
         status = nil
         models = []
         modelsRuntime = nil
@@ -40,8 +46,11 @@ final class AgentChatModel {
         messages = []
         suggestedReplies = []
         activeTool = nil
+        isLoadingChats = false
+        isLoadingMessages = false
         isStreaming = false
         decidingProposalIDs = []
+        undoingIDs = []
         errorMessage = nil
     }
 
@@ -77,17 +86,36 @@ final class AgentChatModel {
 
     func loadChats() async {
         guard let library, library.canUseAgent else { return }
+        let epoch = chatsEpoch
         isLoadingChats = true
-        defer { isLoadingChats = false }
+        defer {
+            if chatsEpoch == epoch {
+                isLoadingChats = false
+            }
+        }
         do {
-            chats = try await library.agentChats(archived: false)
+            let fetched = try await library.agentChats(archived: false)
+            guard chatsEpoch == epoch else { return }
+            chats = fetched
         } catch {
+            guard chatsEpoch == epoch else { return }
             errorMessage = (error as? ReaderError)?.errorDescription ?? "Could not load chats."
         }
     }
 
     func openChat(_ chat: AgentChat) async {
         guard let library, library.canUseAgent else { return }
+        streamTask?.cancel()
+        streamTask = nil
+        activeSendID = nil
+        isStreaming = false
+        activeTool = nil
+
+        let requestID = UUID()
+        openChatID = requestID
+        if activeChat?.id != chat.id {
+            messages = []
+        }
         activeChat = chat
         if let rt = chat.runtime {
             selectedRuntime = rt
@@ -99,12 +127,18 @@ final class AgentChatModel {
         suggestedReplies = []
         errorMessage = nil
         isLoadingMessages = true
-        defer { isLoadingMessages = false }
+        defer {
+            if openChatID == requestID {
+                isLoadingMessages = false
+            }
+        }
         do {
             let detail = try await library.readAgentChat(id: chat.id)
+            guard openChatID == requestID, activeChat?.id == chat.id else { return }
             activeChat = detail.chat
             messages = detail.messages.items
         } catch {
+            guard openChatID == requestID, activeChat?.id == chat.id else { return }
             errorMessage = (error as? ReaderError)?.errorDescription ?? "Could not open this chat."
         }
     }
@@ -112,6 +146,9 @@ final class AgentChatModel {
     func startNewChat() {
         streamTask?.cancel()
         streamTask = nil
+        activeSendID = nil
+        openChatID = nil
+        isLoadingMessages = false
         isStreaming = false
         activeTool = nil
         activeChat = nil
@@ -151,33 +188,66 @@ final class AgentChatModel {
         let question = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
 
+        streamTask?.cancel()
+        let sendID = UUID()
+        activeSendID = sendID
+        openChatID = nil
+        isLoadingMessages = false
         errorMessage = nil
         suggestedReplies = []
         activeTool = nil
         isStreaming = true
 
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runSend(sendID: sendID, library: library, question: question, scope: scope, suggested: suggested)
+        }
+        streamTask = task
+        await task.value
+    }
+
+    private func runSend(
+        sendID: UUID,
+        library: LibraryModel,
+        question: String,
+        scope: AgentRequestScope?,
+        suggested: Bool
+    ) async {
+        defer {
+            if activeSendID == sendID {
+                activeSendID = nil
+                streamTask = nil
+                isStreaming = false
+                activeTool = nil
+            }
+        }
+
+        var assistantID: String?
         do {
             let chat: AgentChat
             if let existing = activeChat {
                 chat = existing
             } else {
                 let created = try await library.createAgentChat(runtime: selectedRuntime)
+                guard !Task.isCancelled, activeSendID == sendID else { return }
                 activeChat = created
                 chats.insert(created, at: 0)
                 chat = created
             }
 
+            let chatId = chat.id
             let userID = "local-user-\(UUID().uuidString)"
-            let assistantID = "local-assistant-\(UUID().uuidString)"
+            let localAssistantID = "local-assistant-\(UUID().uuidString)"
+            assistantID = localAssistantID
             let nextSeq = (messages.last?.seq ?? 0) + 1
-            messages.append(AgentMessage(id: userID, chatId: chat.id, seq: nextSeq, role: "user", text: question))
-            messages.append(AgentMessage(id: assistantID, chatId: chat.id, seq: nextSeq + 1, role: "assistant", text: "", complete: false))
+            messages.append(AgentMessage(id: userID, chatId: chatId, seq: nextSeq, role: "user", text: question))
+            messages.append(AgentMessage(id: localAssistantID, chatId: chatId, seq: nextSeq + 1, role: "assistant", text: "", complete: false))
 
             let chosenRuntime = chat.runtime ?? selectedRuntime
             let chosenModel = selectedModel
 
             try await library.streamAgentMessage(
-                chatId: chat.id,
+                chatId: chatId,
                 question: question,
                 scope: scope,
                 runtime: chosenRuntime,
@@ -185,17 +255,20 @@ final class AgentChatModel {
                 suggested: suggested
             ) { [weak self] event in
                 await MainActor.run {
-                    self?.applyStreamEvent(event, assistantLocalID: assistantID)
+                    guard let self, self.activeSendID == sendID, self.activeChat?.id == chatId else { return }
+                    self.applyStreamEvent(event, assistantLocalID: localAssistantID)
                 }
             }
 
+            guard !Task.isCancelled, activeSendID == sendID, activeChat?.id == chatId else { return }
             isStreaming = false
             activeTool = nil
 
             // Reload settled chat + chat list so titles, server message IDs, and citations are canonical,
             // preserving any ephemeral stream-only undo actions attached to the last assistant message.
             let liveUndos = messages.last(where: { $0.role == "assistant" })?.undos ?? []
-            if let detail = try? await library.readAgentChat(id: chat.id) {
+            if let detail = try? await library.readAgentChat(id: chatId) {
+                guard !Task.isCancelled, activeSendID == sendID, activeChat?.id == chatId else { return }
                 activeChat = detail.chat
                 var settled = detail.messages.items
                 if !liveUndos.isEmpty, let lastAssistant = settled.lastIndex(where: { $0.role == "assistant" }) {
@@ -209,13 +282,13 @@ final class AgentChatModel {
                 }
             }
         } catch is CancellationError {
-            isStreaming = false
-            activeTool = nil
+            return
         } catch {
+            guard !Task.isCancelled, activeSendID == sendID else { return }
             isStreaming = false
             activeTool = nil
             errorMessage = (error as? ReaderError)?.errorDescription ?? "Could not send message to the agent."
-            if let idx = messages.lastIndex(where: { $0.role == "assistant" && !$0.complete }) {
+            if let idx = messages.lastIndex(where: { (assistantID != nil && $0.id == assistantID) || ($0.role == "assistant" && !$0.complete) }) {
                 messages[idx].complete = true
                 if messages[idx].text.isEmpty {
                     messages[idx].error = errorMessage

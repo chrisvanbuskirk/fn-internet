@@ -154,7 +154,11 @@ struct AgentProposal: Codable, Hashable, Identifiable, Sendable {
         try c.encode(level, forKey: .level)
         try c.encode(title, forKey: .title)
         try c.encode(changes, forKey: .changes)
-        if !hasWindowChange { try c.encodeNil(forKey: .windowChange) }
+        if hasWindowChange {
+            try c.encode(true, forKey: .windowChange)
+        } else {
+            try c.encodeNil(forKey: .windowChange)
+        }
         try c.encode(afterReading, forKey: .afterReading)
         try c.encode(status, forKey: .status)
         try c.encodeIfPresent(outcome, forKey: .outcome)
@@ -520,7 +524,6 @@ struct ProposalOutcome: Codable, Hashable, Sendable {
 
 enum AgentRequestScope: Encodable, Equatable, Sendable {
     case item(String)
-    case section(String)
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -528,13 +531,10 @@ enum AgentRequestScope: Encodable, Equatable, Sendable {
         case .item(let id):
             try c.encode("item", forKey: .kind)
             try c.encode(id, forKey: .itemId)
-        case .section(let section):
-            try c.encode("section", forKey: .kind)
-            try c.encode(section, forKey: .section)
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, itemId, section }
+    private enum CodingKeys: String, CodingKey { case kind, itemId }
 }
 
 enum AgentStreamEvent: Equatable, Sendable {
