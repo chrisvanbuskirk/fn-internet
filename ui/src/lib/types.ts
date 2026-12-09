@@ -66,6 +66,15 @@ export interface ServerStatus {
   error: 'port_in_use' | 'startup_failed' | 'missing_binary' | 'crashed' | null;
   version: string;
 }
+export interface UpdateState {
+  status: 'idle' | 'checking' | 'up_to_date' | 'available' | 'downloading' | 'installing' | 'error';
+  currentVersion: string;
+  version: string | null;
+  notes: string | null;
+  downloaded: number;
+  total: number | null;
+  error: string | null;
+}
 export interface HostSettings {
   port: number;
   tailnetPort: number;

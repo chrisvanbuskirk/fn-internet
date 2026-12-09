@@ -13,7 +13,7 @@ import { PodcastBar } from './components/PodcastBar.tsx';
 import { PodcastExcerpt } from './components/PodcastExcerpt.tsx';
 import { onTurnEnded } from './lib/live-turn.ts';
 import { libraryMoved, refreshFor, syncMessage, type Seen } from './lib/refresh.ts';
-import type { HomeView, KeysStatus, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse } from './lib/types.ts';
+import type { HomeView, KeysStatus, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
 import { DeviceSignIn } from './components/DeviceSignIn.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { RefreshPanel } from './components/RefreshPanel.tsx';
@@ -47,6 +47,9 @@ export function App() {
   const [keys, setKeys] = useState<KeysStatus | null>(null);
   const [refreshingLocally, setRefreshingLocally] = useState(false);
   const [approvedDevice, setApprovedDevice] = useState<SignInRequest | null>(null);
+  const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
+  const checkedUpdate = useRef(false);
   const [panel, showPanel] = useState<SidePanel | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -196,8 +199,18 @@ export function App() {
     const stop = native.onServerStatus(apply);
     void native.serverStatus().then(apply);
     const stopTray = native.onTrayRefresh(() => void refreshRef.current());
-    return () => { current = false; stop(); stopTray(); };
+    const stopUpdate = native.onUpdateStatus(setUpdate);
+    void native.updateStatus().then(setUpdate).catch(() => {});
+    return () => { current = false; stop(); stopTray(); stopUpdate(); };
   }, []);
+
+  // Quietly check for a signed app update once shortly after the desktop app starts.
+  useEffect(() => {
+    if (!inApp || server?.state !== 'running' || checkedUpdate.current) return;
+    checkedUpdate.current = true;
+    const timer = setTimeout(() => { void native.checkForUpdate(true).then(setUpdate).catch(() => {}); }, 4000);
+    return () => clearTimeout(timer);
+  }, [server?.state]);
 
   useEffect(() => {
     if (server?.state !== 'running') return;
@@ -265,6 +278,12 @@ export function App() {
   // First start or a failure only takes over the window until a library is available.
   if (server.state !== 'running' && epoch === 0) return <Boot server={server} onChange={setServer} />;
   const keysProblem = server.state === 'running' && keys ? keysBanner(keys) : null;
+  const updatePct = update?.total && update.total > 0 ? Math.min(100, Math.round((update.downloaded / update.total) * 100)) : null;
+  const showUpdateBanner = inApp && update && (
+    (update.status === 'available' && update.version && update.version !== dismissedUpdate)
+    || update.status === 'downloading'
+    || update.status === 'installing'
+  );
 
   return (
     <AppContext.Provider value={value}><PlaybackProvider key={server.url}>
@@ -272,6 +291,24 @@ export function App() {
         <Sidebar />
         <div className="content">
           {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
+          {showUpdateBanner && update && (
+            <div className="banner" role="status">
+              <span>
+                {update.status === 'downloading'
+                  ? `Downloading fn internet ${update.version ?? ''}…${updatePct !== null ? ` ${updatePct}%` : ''}`
+                  : update.status === 'installing'
+                    ? `Installing fn internet ${update.version ?? ''}…`
+                    : `fn internet ${update.version} is available.`}
+              </span>
+              {update.status === 'available' && (
+                <>
+                  <button type="button" className="btn btn-small" onClick={() => void native.installUpdate().catch(fail)}>Install and restart</button>
+                  <a className="banner-link" href="#settings">Settings</a>
+                  <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDismissedUpdate(update.version)}><Close size={14} /></button>
+                </>
+              )}
+            </div>
+          )}
           {server.state !== 'running' && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{server.state === 'failed' ? 'The server stopped. Open Settings to restart it.' : 'The server is restarting…'}</span></div>}
           {keysProblem && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{keysProblem}</span><a className="banner-link" href="#settings">Settings</a></div>}
           {error && <div className="banner banner-error" role="alert"><AlertCircle size={15} /><span>{error.message}</span>{error.details && <a className="banner-link" href={`#${error.details}`}>Details</a>}<button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setError(null)}><Close size={14} /></button></div>}

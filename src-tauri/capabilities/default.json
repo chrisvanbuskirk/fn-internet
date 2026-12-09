@@ -31,6 +31,9 @@
     "allow-browser-state",
     "allow-home-frame",
     "allow-home-beat",
-    "allow-home-frozen"
+    "allow-home-frozen",
+    "allow-update-status",
+    "allow-check-for-update",
+    "allow-install-update"
   ]
 }
