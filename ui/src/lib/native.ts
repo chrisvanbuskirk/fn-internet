@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import type { HostSettings, PageState, ServerStatus, TailscaleStatus } from './types.ts';
+import type { HostSettings, PageState, ServerStatus, TailscaleStatus, UpdateState } from './types.ts';
 
 export const inApp = '__TAURI_INTERNALS__' in window;
 
@@ -85,6 +85,14 @@ export const native = {
   },
   revealDataDir: (feedExports = false): Promise<void> => inApp ? invoke('reveal_data_dir', { feedExports }) : Promise.resolve(),
   revealLogs: (): Promise<void> => inApp ? invoke('reveal_logs') : Promise.resolve(),
+  updateStatus: (): Promise<UpdateState> => inApp
+    ? invoke('update_status')
+    : Promise.resolve({ status: 'idle', currentVersion: '0.1.0', version: null, notes: null, downloaded: 0, total: null, error: null }),
+  checkForUpdate: (silent = false): Promise<UpdateState> => inApp
+    ? invoke('check_for_update', { silent })
+    : Promise.resolve({ status: silent ? 'idle' : 'up_to_date', currentVersion: '0.1.0', version: null, notes: null, downloaded: 0, total: null, error: null }),
+  installUpdate: (): Promise<void> => inApp ? invoke('install_update') : Promise.resolve(),
+  onUpdateStatus: (handler: (state: UpdateState) => void): (() => void) => subscribe('update-status', handler),
   onServerStatus: (handler: (status: ServerStatus) => void): (() => void) => subscribe('server-status', handler),
   onTrayRefresh: (handler: () => void): (() => void) => subscribe('tray-refresh', handler),
   onSignInReview: (handler: () => void): (() => void) => {

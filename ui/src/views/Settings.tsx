@@ -11,7 +11,7 @@ import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
 import { chooseTheme as saveTheme, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
-import type { AgentCliReport, AgentSharing, BackupFile, DevicePairing, Devices, HostSettings, QrLoginStart, SignInRequest, RetentionStatus, Schedules, ServerInfo, TailscaleStatus, TranscriptionTools } from '../lib/types.ts';
+import type { AgentCliReport, AgentSharing, BackupFile, DevicePairing, Devices, HostSettings, QrLoginStart, SignInRequest, RetentionStatus, Schedules, ServerInfo, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
@@ -438,6 +438,76 @@ function ToolsSettings({ settings, onSettings }: { settings: HostSettings; onSet
   </Section>;
 }
 
+function UpdateGroup({ version }: { version: string }) {
+  const { announce, fail } = useApp();
+  const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!inApp) return;
+    let active = true;
+    const stop = native.onUpdateStatus(next => { if (active) setUpdate(next); });
+    void native.updateStatus().then(next => { if (active) setUpdate(next); }).catch(() => {});
+    return () => { active = false; stop(); };
+  }, []);
+
+  const check = () => {
+    if (busy) return;
+    setBusy(true);
+    void native.checkForUpdate(false).then(next => {
+      setUpdate(next);
+      if (next.status === 'up_to_date') announce('fn internet is up to date.');
+    }).catch(fail).finally(() => setBusy(false));
+  };
+
+  const install = () => {
+    if (busy) return;
+    setBusy(true);
+    void native.installUpdate().catch(error => {
+      fail(error);
+      setBusy(false);
+    });
+  };
+
+  const pct = update?.total && update.total > 0 ? Math.min(100, Math.round((update.downloaded / update.total) * 100)) : null;
+  const working = busy || update?.status === 'checking' || update?.status === 'downloading' || update?.status === 'installing';
+  const summary = !update || update.status === 'idle'
+    ? 'Checks GitHub Releases for signed updates.'
+    : update.status === 'checking'
+      ? 'Checking for updates…'
+      : update.status === 'up_to_date'
+        ? 'You have the latest version.'
+        : update.status === 'available'
+          ? `Version ${update.version} is ready to install.`
+          : update.status === 'downloading'
+            ? `Downloading version ${update.version ?? ''}…${pct !== null ? ` ${pct}%` : ''}`
+            : update.status === 'installing'
+              ? `Installing version ${update.version ?? ''} and restarting…`
+              : update.error ?? 'Could not check for updates.';
+
+  return (
+    <Section title="About" footer={inApp ? 'Updates are verified with an embedded signing key before anything is installed.' : undefined}>
+      <Row label="Version" icon={Info}>{version}</Row>
+      {inApp && (
+        <>
+          <Row label="Updates" icon={RefreshCw} hint={summary}>
+            {update?.status === 'available'
+              ? <button type="button" className="btn btn-small" disabled={working} onClick={install}>Install and restart</button>
+              : <button type="button" className="btn btn-small" disabled={working} onClick={check}>{update?.status === 'checking' ? 'Checking…' : 'Check for updates'}</button>}
+          </Row>
+          {update?.status === 'available' && update.notes && (
+            <Row label={`What's new in ${update.version}`} icon={Download} stacked>
+              <p className="hint" style={{ whiteSpace: 'pre-wrap' }}>{update.notes}</p>
+            </Row>
+          )}
+        </>
+      )}
+      <LinkRow url={`${apiBase()}/privacy`} icon={Shield}>Privacy</LinkRow>
+      <LinkRow url={`${apiBase()}/terms`} icon={FileText}>Terms</LinkRow>
+    </Section>
+  );
+}
+
 export function SettingsView({ approvedDevice }: { approvedDevice: SignInRequest | null }) {
   const { server, epoch, status, announce, fail } = useApp();
   const [settings, setSettings] = useState<HostSettings | null>(null);
@@ -524,11 +594,7 @@ export function SettingsView({ approvedDevice }: { approvedDevice: SignInRequest
             )}
           </Section>
 
-          <Section title="About">
-            <Row label="Version" icon={Info}>{server.version}</Row>
-            <LinkRow url={`${apiBase()}/privacy`} icon={Shield}>Privacy</LinkRow>
-            <LinkRow url={`${apiBase()}/terms`} icon={FileText}>Terms</LinkRow>
-          </Section>
+          <UpdateGroup version={server.version} />
         </div>
       </div>
     </div>
