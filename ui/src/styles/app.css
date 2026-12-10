@@ -218,7 +218,9 @@ main { flex: 1; min-height: 0 }
 .side-count { color: var(--text-3); font-size: 11.5px; font-variant-numeric: tabular-nums }
 .side-monogram { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 4px; background: var(--active); color: var(--text-2); font-size: 8px; font-weight: 700 }
 .side-foot { flex: none; padding: 8px; border-top: 1px solid var(--line) }
-.side-status { display: flex; align-items: center; gap: 7px; padding: 7px 8px 2px; color: var(--text-3); font-size: 11.5px; white-space: nowrap; overflow: hidden }
+.side-status-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding-top: 5px }
+.side-status { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; padding: 2px 0 2px 8px; color: var(--text-3); font-size: 11.5px; white-space: nowrap; overflow: hidden }
+.side-theme-btn { flex: none; width: 24px; height: 24px; color: var(--text-2) }
 
 .pane-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; padding: 7px 8px 7px 14px; border-bottom: 1px solid var(--line) }
 .pane-title { min-width: 0; pointer-events: none }
@@ -632,7 +634,8 @@ html[data-platform="mac"] .side-top { padding-left: 76px }
   .sidebar nav.is-collapsed a:not([aria-current="page"]),
   .side-folder.is-collapsed .side-folder-items a:not([aria-current="page"]) { display: flex }
   .sidebar nav a, .sidebar nav .side-action-link { justify-content: center; padding: 0 }
-  .side-status { justify-content: center; padding: 7px 0 2px }
+  .side-status-row { flex-direction: column; align-items: center; gap: 2px }
+  .side-status { justify-content: center; padding: 4px 0 2px }
   .side-top { flex-direction: column; justify-content: center; height: 90px; padding: 28px 0 0 }
   .side-actions .icon-btn { width: 24px }
   .side-history .icon-btn { width: 24px }

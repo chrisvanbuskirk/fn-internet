@@ -1,8 +1,9 @@
-import { ArrowLeft, ArrowRight, AudioLines, Bookmark, History, CalendarClock, CalendarDays, ChevronDown, Folder, Globe, House, Layers, Link2, MessageSquare, RefreshCw, Settings, Users, AtSign } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { ArrowLeft, ArrowRight, AudioLines, Bookmark, History, CalendarClock, CalendarDays, ChevronDown, Folder, Globe, House, Layers, Link2, MessageSquare, Moon, RefreshCw, Settings, Sun, Users, AtSign } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../lib/context.ts';
 import { monogram, refreshedText } from '../lib/format.ts';
 import { groupWebsitesByFolder, loadCollapsed, loadCollapsedFolders, saveCollapsed, saveCollapsedFolders, toggleFolder, toggleGroup, type SideGroup } from '../lib/side-groups.ts';
+import { chooseTheme, effectiveTheme, onThemeChange, oppositeTheme, storedTheme, systemPrefersDark, type Theme } from '../lib/theme.ts';
 import { YouTubeGlyph } from './glyphs.tsx';
 import { isNetwork } from '../lib/people.ts';
 
@@ -10,6 +11,18 @@ export function Sidebar() {
   const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections } = useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [collapsedFolders, setCollapsedFolders] = useState(loadCollapsedFolders);
+  const [theme, setTheme] = useState<Theme>(storedTheme);
+  const [systemDark, setSystemDark] = useState(systemPrefersDark);
+  useEffect(() => {
+    const stopTheme = onThemeChange(setTheme);
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return stopTheme;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    media.addEventListener('change', onSystemChange);
+    return () => { stopTheme(); media.removeEventListener('change', onSystemChange); };
+  }, []);
+  const isDark = effectiveTheme(theme, systemDark) === 'dark';
+  const toggleTheme = () => chooseTheme(oppositeTheme(theme, systemDark));
   const toggle = (group: SideGroup) => setCollapsed(current => {
     const next = toggleGroup(current, group);
     saveCollapsed(next);
@@ -124,10 +137,21 @@ export function Sidebar() {
             <span className="side-label">Settings</span>
           </button>
         </nav>
-        <p className="side-status" title={server.state === 'running' ? `Server running on port ${server.port}` : `Server ${server.state}`}>
-          <span className={`dot dot-${server.state}`} aria-hidden="true" />
-          <span>{server.state === 'running' ? (refreshing ? 'Refreshing…' : refreshedText(status?.lastSyncedAt)) : server.state === 'failed' ? 'Server stopped' : 'Server starting…'}</span>
-        </p>
+        <div className="side-status-row">
+          <p className="side-status" title={server.state === 'running' ? `Server running on port ${server.port}` : `Server ${server.state}`}>
+            <span className={`dot dot-${server.state}`} aria-hidden="true" />
+            <span>{server.state === 'running' ? (refreshing ? 'Refreshing…' : refreshedText(status?.lastSyncedAt)) : server.state === 'failed' ? 'Server stopped' : 'Server starting…'}</span>
+          </p>
+          <button
+            type="button"
+            className="icon-btn side-theme-btn"
+            title={isDark ? 'Switch to light appearance' : 'Switch to dark appearance'}
+            aria-label={isDark ? 'Switch to light appearance' : 'Switch to dark appearance'}
+            onClick={toggleTheme}
+          >
+            {isDark ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+        </div>
       </div>
     </aside>
   );
