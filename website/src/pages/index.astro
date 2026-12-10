@@ -57,6 +57,9 @@ const features = [
   title="fn internet: the websites, podcasts, videos, and people you choose, in one app"
   description="fn internet is an open-source desktop reader with an agent built in. It keeps what you follow in a library on your own computer and picks a short selection each day."
   image={card.src}
+  imageWidth={1200}
+  imageHeight={750}
+  imageAlt="fn internet with a website open: the sidebar lists Home, Today, Everything, Saved, People, YouTube, Podcasts, and websites beside an article."
 >
   <section class="hero">
     <div class="wrap">
@@ -71,8 +74,9 @@ const features = [
     <div class="wrap hero-shot">
       <div class="shot-bar">
         <span>The app, with its author’s own library</span>
-        <div class="theme" role="group" aria-label="Show the app in" data-theme-group="shown">
-          <button type="button" data-theme-set="light" aria-pressed="true">Light</button>
+        <div class="theme" role="group" aria-label="Theme" data-theme-group="chosen">
+          <button type="button" data-theme-set="auto" aria-pressed="true">Auto</button>
+          <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
           <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
         </div>
       </div>
@@ -127,7 +131,7 @@ const features = [
         </li>
         <li>
           <h3>It doesn’t trust what it reads</h3>
-          <p>Feeds, posts, and transcripts are strangers’ words, and may try to give orders. The limits are enforced in code, not in a prompt. <a href="/docs/prompt-injection.html">How that works</a></p>
+          <p>Feeds, posts, and transcripts are strangers’ words, and may try to give orders. The limits are enforced in code, not in a prompt. <a href="/docs/prompt-injection">How that works</a></p>
         </li>
       </ul>
     </div>
@@ -152,7 +156,7 @@ const features = [
         </li>
         <li>
           <h3>Open to your own programs</h3>
-          <p>A command line that speaks JSON, a local MCP server, and an HTTP API with an OpenAPI contract all sit on the same core. <a href="/docs/api.html">The API</a> · <a href="/docs/mcp.html">MCP</a></p>
+          <p>A command line that speaks JSON, a local MCP server, and an HTTP API with an OpenAPI contract all sit on the same core. <a href="/docs/api">The API</a> · <a href="/docs/mcp">MCP</a></p>
         </li>
       </ul>
     </div>
@@ -165,12 +169,13 @@ const features = [
         <p class="sub">fn internet is in early alpha, built by one person, and changing quickly. There are no installers yet, so for now you build it from source. Issues and pull requests open with the first stable release.</p>
         <div class="actions">
           <a class="btn btn-primary" href={GITHUB}>View on GitHub</a>
-          <a class="btn" href="/docs/overview.html">Start with the overview</a>
+          <a class="btn" href="/docs/overview">Start with the overview</a>
         </div>
       </div>
       <div class="code">
         <button type="button" class="copy" data-copy>Copy</button>
-        <pre><code>git clone https://github.com/chrisvanbuskirk/fn-internet.git
+        <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
+        <pre tabindex="0"><code>git clone https://github.com/chrisvanbuskirk/fn-internet.git
 cd fn-internet
 npm ci
 npm run desktop:dev</code></pre>

@@ -6,6 +6,15 @@ export default {
     to.protocol = 'https:';
     to.hostname = 'fninter.net';
     to.port = '';
-    return Response.redirect(to.toString(), 301);
+    to.username = '';
+    to.password = '';
+    return new Response(null, {
+      status: 301,
+      headers: {
+        Location: to.toString(),
+        'Strict-Transport-Security': 'max-age=31536000',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
   },
 };
