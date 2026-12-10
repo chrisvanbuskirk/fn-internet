@@ -4,6 +4,7 @@ import { api, setApiBase } from './lib/api.ts';
 import { keysBanner, keysMayChange } from './lib/keys.ts';
 import { AppContext, type AppContextValue, type Route, type SidePanel } from './lib/context.ts';
 import { routeFromHash } from './lib/routes.ts';
+import { isNetwork } from './lib/people.ts';
 import { settingsSectionFromHash, type SettingsSection } from './lib/settings-nav.ts';
 import { connectionsSectionFromHash, sourceSettingsIdFromHash, type ConnectionsSection } from './lib/connections-nav.ts';
 import { DIRECTORY_SEARCH_EVENT } from './lib/directory-search.ts';
@@ -29,7 +30,6 @@ import { Archive } from './views/Archive.tsx';
 import { AgentView } from './views/Agent.tsx';
 import { AutomationsView } from './views/Automations.tsx';
 import { BrowserView } from './views/Browser.tsx';
-import { XFeed } from './views/XFeed.tsx';
 import { ConnectionDetail } from './views/ConnectionDetail.tsx';
 import { ConnectionsModal } from './components/ConnectionsModal.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
@@ -83,6 +83,7 @@ export function App() {
   const shellRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
+  const [peopleUnread, setPeopleUnread] = useState(0);
   const [sources, setSources] = useState<PublicSource[]>([]);
   // A refresh's message links to its place in the log, which has what the message leaves out.
   const [error, setError] = useState<{ message: string; details?: string } | null>(null);
@@ -298,6 +299,8 @@ export function App() {
     const moved = libraryMoved(seen.current, next);
     seen.current = { syncing: next.syncing, lastSyncedAt: next.lastSyncedAt };
     setStatus(next);
+    // What People shows as unread is the core's count of its own list, read whenever the library's counts are.
+    void api<{ total: number }>('/people/posts?unread=true&limit=1').then(page => setPeopleUnread(page.total)).catch(() => {});
     // Scheduled and other clients' refreshes run on the server, so follow them while they last.
     if (next.syncing) statusTimer.current = setTimeout(() => void loadStatus().catch(() => {}), 1500);
     // Every view loads again, as changing sections would, so what a refresh brought shows wherever the person is.
@@ -549,9 +552,11 @@ export function App() {
   const settingsOpen = settingsModal !== null;
   const connectionsOpen = connectionsModal !== null;
   const sourceSettingsOpen = sourceSettingsId !== null;
+  // A link to a person from anywhere else, such as an answer's citation, names their source. Their page is in People.
+  const personOpen = route.view === 'source' && sources.some(source => source.id === route.sourceId && isNetwork(source.connectorId));
   const value = useMemo<AppContextValue | null>(() => server && {
-    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSettings, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, openOnboarding, bumpEpoch, openSignal,
-  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, onboardingOpen, openConnections, openOnboarding, openSettings, openSignal, openSourceSettings, panel, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
+    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, peopleUnread, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSettings, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, openOnboarding, bumpEpoch, openSignal,
+  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, onboardingOpen, openConnections, openOnboarding, openSettings, openSignal, openSourceSettings, panel, peopleUnread, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
 
   if (!server || !value) return <Boot server={null} onChange={setServer} />;
   // First start or a failure only takes over the window until a library is available.
@@ -594,13 +599,12 @@ export function App() {
           <main key={route.view === 'source' ? `source-${route.sourceId}` : route.view === 'automations' ? `automations-${route.automationId ?? ''}-${route.refreshId ?? ''}` : route.view === 'connection' ? `connection-${route.connectionId}-${route.sourceId}` : route.view}>
             {route.view === 'home' && <Home />}
             {route.view === 'today' && <Today />}
-            {['source', 'youtube', 'podcasts', 'bluesky', 'mastodon', 'everything', 'saved'].includes(route.view) && (route.transcripts ? <TranscriptSearch /> : <Archive />)}
-            {route.view === 'x' && <XFeed />}
+            {['source', 'youtube', 'podcasts', 'everything', 'saved'].includes(route.view) && !personOpen && (route.transcripts ? <TranscriptSearch /> : <Archive />)}
             {route.view === 'agent' && <AgentView />}
             {route.view === 'automations' && <AutomationsView />}
             {route.view === 'browser' && <BrowserView />}
             {route.view === 'connection' && <ConnectionDetail />}
-            {route.view === 'people' && <PeopleView />}
+            {(route.view === 'people' || personOpen) && <PeopleView />}
             {route.view === 'mentions' && <MentionsView />}
           </main>
         </div>

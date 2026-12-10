@@ -102,7 +102,7 @@
 </ul>
 
 <h3 id="social">Posting and social</h3>
-<p>Conversations on Bluesky and Mastodon, with two-hour watches, People across networks, and Mastodon mentions are built. What each leaves for later is in <a href="social-gaps.html">Social gaps</a>.</p>
+<p>Conversations on Bluesky and Mastodon, with two-hour watches, People as one section across networks with a page for each person, and Mastodon mentions are built. What each leaves for later is in <a href="social-gaps.html">Social gaps</a>.</p>
 <p>Posting to your own accounts works only through the agent's cards, as plain text. Frozen for version 1 after the X channel fix under <a href="#fixes">Fixes</a>. The <a href="posting-plan.html">posting plan</a> ranks what to build next, researched on November 26, 2026.</p>
 <ul>
 <li><input disabled="" type="checkbox"> Mark links, mentions, and hashtags on Bluesky posts, with the post's language, so links can be clicked and mentions notify people. See <a href="posting-plan.html#step-2">step 2</a>.</li>
@@ -120,6 +120,9 @@
 <li><input disabled="" type="checkbox"> Show Mastodon's follow suggestions from your own server (<code>/api/v2/suggestions</code>, with the token you saved) and its public profile directory. Following them from one card adds them as sources, the only way a Mastodon person becomes one.</li>
 <li><input disabled="" type="checkbox"> Collecting reposts, replies, and quoted posts on X, each of which X may charge per post returned.</li>
 <li><input disabled="" type="checkbox"> Add Instagram as a channel, if its API allows it. See <a href="channels.html#adding-a-channel">Your accounts</a>.</li>
+<li><input disabled="" type="checkbox"> People on the iPhone and iPad: one list of posts and everyone as people, as the Mac has since December 9, 2026, from <code>GET /people/posts</code> and <code>GET /people?sort=recent</code>. The phone still shows each network by itself.</li>
+<li><input disabled="" type="checkbox"> One order for People across all three networks. For you ranks X only, so every network together is newest first. See <a href="social-gaps.html#people">Social gaps</a>.</li>
+<li><input disabled="" type="checkbox"> Decide whether a favorite should count in Today's ranking, with a reason that says so.</li>
 <li><input disabled="" type="checkbox"> Decide whether People labels Threads people, and whether to offer posting on Threads through its web intent. See the Threads plan's <a href="threads-plan.html#decisions-for-the-owner">decisions</a>.</li>
 </ul>
 

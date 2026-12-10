@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Activity, AudioLines, BookOpen, ChevronRight, Clock, Compass, Download,
+  Activity, AudioLines, BookOpen, Check, ChevronRight, Clock, Compass, Download,
   Pause, Play, RefreshCw, Settings, SlidersHorizontal, Trash2, X as Close,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { monogram, refreshedText, tone } from '../lib/format.ts';
+import { stopWords } from '../lib/people.ts';
 import type { SettingsSection } from '../lib/settings-nav.ts';
 import type { PublicSource } from '../lib/types.ts';
 import { CollectionHistory } from './CollectionHistory.tsx';
@@ -109,11 +110,12 @@ export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; o
   const activeTab: SourceTab = !isPodcast && (tab === 'downloads' || tab === 'playback' || tab === 'related') ? 'overview' : tab;
   const meta = TAB_META[activeTab];
 
+  const words = stopWords(source?.connectorId ?? '');
   const update = (changes: Partial<Pick<PublicSource, 'enabled' | 'name' | 'weight' | 'folder'>>) => run(async () => {
     if (!source) return;
     await api(`/sources/${encodeURIComponent(source.id)}`, { method: 'PATCH', body: changes });
     await Promise.all([loadSources(), loadStatus()]);
-    announce(changes.enabled === false ? `${source.name} paused.` : changes.enabled === true ? `${source.name} resumed.` : 'Source updated.');
+    announce(changes.enabled === undefined ? 'Source updated.' : words.said(source.name, changes.enabled));
   });
 
   const handleRemoved = () => {
@@ -142,7 +144,7 @@ export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; o
   const sectionLink = source ? SECTION_LINK[source.connectorId] : undefined;
   const alreadyReadingSource = route.view === 'source' && route.sourceId === sourceId;
   const sourceKind = source ? (CONNECTOR_LABELS[source.connectorId] ?? source.connectorId) : 'Source';
-  const sourceState = !source ? 'Unavailable' : source.lastError ? 'Error' : source.enabled ? 'Active' : 'Paused';
+  const sourceState = !source ? 'Unavailable' : source.lastError ? 'Error' : source.enabled ? 'Active' : words.stopped;
 
   return (
     <div className="sheet-backdrop settings-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
@@ -217,7 +219,7 @@ export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; o
           <header className="settings-pane-head">
             <div className="settings-pane-title">
               <h2>{source ? meta.title : 'Source settings'}</h2>
-              <p>{source ? (activeTab === 'overview' ? `${source.enabled ? '' : 'Paused · '}${refreshedText(source.lastSyncedAt)}` : meta.description) : 'This source is no longer in your library.'}</p>
+              <p>{source ? (activeTab === 'overview' ? `${source.enabled ? '' : `${words.stopped} · `}${refreshedText(source.lastSyncedAt)}` : meta.description) : 'This source is no longer in your library.'}</p>
             </div>
             <div className="settings-pane-actions">
               {source && (
@@ -237,9 +239,10 @@ export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; o
                     type="button"
                     className="btn btn-small"
                     disabled={busy}
+                    aria-pressed={words.person ? !source.enabled : undefined}
                     onClick={() => void update({ enabled: !source.enabled })}
                   >
-                    {source.enabled ? <><Pause size={13} />Pause</> : <><Play size={13} />Resume</>}
+                    {words.person ? (source.enabled ? words.stop : <><Check size={13} />{words.resume}</>) : source.enabled ? <><Pause size={13} />{words.stop}</> : <><Play size={13} />{words.resume}</>}
                   </button>
                 </>
               )}

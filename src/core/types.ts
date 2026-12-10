@@ -271,6 +271,10 @@ export interface Person {
   following: boolean | null;
   lastCollectedAt: string | null;
   lastError: string | null;
+  /** Their newest post here: when, and how it begins, as plain text. A stranger's words. Null when nothing of theirs is stored. */
+  latest: { at: string; text: string } | null;
+  /** How many of their posts here are unread. */
+  unread: number;
 }
 export interface PeoplePage { items: Person[]; total: number; limit: number; nextAfter: string | null }
 

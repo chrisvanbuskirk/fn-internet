@@ -55,10 +55,18 @@ export interface ReaderSection { id: string; title?: string; href?: string; item
 const ARRIVAL_READ_MS = 3_000;
 
 /** The shared reading layout: a list of items beside the selected item. */
-export function Reader({ head, banner, sections: given, onChange, empty, foot, onEndReached, ask }: {
+export function Reader({ head, banner, sections: given, onChange, empty, foot, onEndReached, ask, list, pane, paneKey, paneBack }: {
   head: ReactNode;
   banner?: ReactNode;
   sections: ReaderSection[];
+  /** A list that isn't items, such as people, in place of the sections. What it opens shows in `pane`. */
+  list?: ReactNode;
+  /** What the reading pane shows while no item is open, such as a person's page. It's handed the way to open one of its items there. */
+  pane?: ((open: (item: Item) => void) => ReactNode) | undefined;
+  /** Whose pane it is. An item opened from one doesn't stay open over the next. */
+  paneKey?: string | null | undefined;
+  /** What going back from an item returns to, such as the person's name. */
+  paneBack?: string | undefined;
   onChange(updated: Item, stay?: boolean): void;
   empty?: ReactNode;
   foot?: ReactNode;
@@ -96,6 +104,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   const listed = index >= 0 ? items[index]! : items[Math.min(lastIndex.current, items.length - 1)] ?? null;
   const selected = citedOpen ?? listed;
   useEffect(() => { setPlace('closed'); setCitedOpen(null); }, [ask?.section]);
+  useEffect(() => { setCitedOpen(null); }, [paneKey]);
 
   // A page opened from an item shows in its pane, beside the list. The ref is what the next event acts on.
   const [beside, setBeside] = useState<Beside>(null);
@@ -190,6 +199,17 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   const openOutside = useCallback((item: Item) => openWith(item, native.openExternal), [openWith]);
   /** A post from a conversation that's also in the library, opened beside the list as a cited one is. */
   const openListed = useCallback((id: string) => { void api<Item>(`/items/${encodeURIComponent(id)}`).then(openCited).catch(fail); }, [fail, openCited]);
+  // A pane's items are in no list here, so one a link opened is read by itself, once.
+  const hasPane = Boolean(pane);
+  const paneOpened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hasPane) return;
+    const id = openedItem();
+    if (id === null || id === paneOpened.current) return;
+    paneOpened.current = id;
+    opening.current = null;
+    openListed(id);
+  }, [hasPane, openListed, openSignal, openedItem]);
 
   useEffect(() => {
     if (modalOpen) return;
@@ -240,13 +260,14 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
         {ask && runtime && <AskField runtime={runtime} choices={runtimes} threadKey={placeKey!} scope={{ kind: 'section', section: ask.section }} placeholder={`Ask about ${ask.label}…`} className="list-ask" onAsked={() => { setCitedOpen(null); setPlace('answer'); }} onEscape={() => setPlace('closed')} />}
         <div className="list-scroll">
           {!placeOpen && banner}
+          {!placeOpen && list}
           {shown.map(section => section.items.length > 0 && (
             <div key={section.id} className="list-section">
               {section.title && <h2 className="list-heading">{section.href ? <a href={section.href}>{section.title}</a> : section.title}<span>{section.items.length}</span></h2>}
               {section.items.map(item => <Row key={item.id} item={item} selected={item.id === selected?.id} onSelect={() => choose(item.id)} />)}
             </div>
           ))}
-          {!items.length && !placeOpen && empty}
+          {!items.length && !placeOpen && !list && empty}
           {!placeOpen && foot}
           <div ref={sentinel} aria-hidden="true" />
         </div>
@@ -265,12 +286,12 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
           <PageBeside back={BACK_TO[kindOf(selected)]} onClose={() => moveBeside({ type: 'closed' })} />
         ) : selected ? (
           <>
-            <Detail item={selected} onToggle={toggle} onOpen={open} onOpenOutside={openOutside} onOpenItem={openListed} onLink={href => void openBeside(selected.id, href).catch(fail)} onBack={placeOpen ? () => setPlace('answer') : undefined} answers={<Answers threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} />} />
+            <Detail item={selected} onToggle={toggle} onOpen={open} onOpenOutside={openOutside} onOpenItem={openListed} onLink={href => void openBeside(selected.id, href).catch(fail)} onBack={placeOpen ? () => setPlace('answer') : pane && citedOpen ? () => setCitedOpen(null) : undefined} backLabel={placeOpen ? undefined : paneBack} answers={<Answers threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} />} />
             {runtime && (agent.readable.includes(selected.connectorId)
               ? <AskField ref={askInput} key={selected.id} runtime={runtime} choices={runtimes} threadKey={`item:${selected.id}`} scope={{ kind: 'item', itemId: selected.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(selected) ? linkHost(selected.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}
           </>
-        ) : <div className="detail-bar" data-tauri-drag-region />}
+        ) : pane ? pane(openCited) : <div className="detail-bar" data-tauri-drag-region />}
       </section>
     </div>
   );

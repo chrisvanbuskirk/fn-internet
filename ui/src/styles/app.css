@@ -18,6 +18,8 @@
   --accent: #2b7cf6;
   --accent-text: #ffffff;
   --accent-soft: rgba(0, 0, 0, .065);
+  --star: #d39100;
+  --warn: #8f6200;
   --ok: #16a34a;
   --ok-soft: rgba(22, 163, 74, .12);
   --warn-soft: rgba(201, 138, 0, .15);
@@ -51,6 +53,8 @@
   --accent: #5b9dff;
   --accent-text: #0d0d0d;
   --accent-soft: rgba(255, 255, 255, .08);
+  --star: #f0b83a;
+  --warn: #e3ae45;
   --ok: #4ade80;
   --ok-soft: rgba(74, 222, 128, .13);
   --error: #ff8a70;
@@ -81,6 +85,8 @@
     --accent: #5b9dff;
     --accent-text: #0d0d0d;
     --accent-soft: rgba(255, 255, 255, .08);
+    --star: #f0b83a;
+    --warn: #e3ae45;
     --ok: #4ade80;
     --ok-soft: rgba(74, 222, 128, .13);
     --error: #ff8a70;
@@ -1072,12 +1078,80 @@ a.form-item:focus-visible { outline-offset: -3px; border-radius: 9px }
 .thread-notes { display: grid; gap: 2px; color: var(--text-3); font-size: 12px }
 .thread-loaded { display: flex; flex-wrap: wrap; align-items: center; gap: 10px }
 
-/* People: the same rows as a connection's people, with the list's own tools above them. */
+/* A list's own tools above its rows, as Mentions has. */
 .people-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px }
 .people-tools .search { flex: 1 1 100%; min-width: 0 }
 .people-tools .segmented { flex: none }
 .people-tools .picker { flex: 0 1 auto; width: auto; min-width: 0; max-width: 190px; height: 28px; padding: 0 8px; border-radius: 7px; background: var(--raised); color: var(--text); font-size: 12.5px }
+
+/* People: posts from everyone, or everyone as a list with one person's page beside it. A network narrows either. */
+.people-switch { justify-content: space-between }
+.chip { display: inline-flex; align-items: center; flex: none; gap: 5px; height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: transparent; color: var(--text-2); font-size: 12.5px; font-weight: 500 }
+.chip:hover { color: var(--text) }
+.chip[aria-pressed="true"] { background: var(--active); color: var(--text) }
+.chip-favorite[aria-pressed="true"] svg { fill: var(--star); stroke: var(--star) }
+.net-pick { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: 999px; background: var(--hover) }
+.net-pick button { display: grid; place-items: center; min-width: 28px; height: 24px; padding: 0 8px; border: 0; border-radius: 999px; background: transparent; color: var(--text-3); font-size: 12px; font-weight: 500 }
+.net-pick button:hover { color: var(--text) }
+.net-pick button[aria-pressed="true"] { background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, .06) }
+.net-strip { display: grid; gap: 6px; margin: 6px 10px 4px; padding: 8px 8px 8px 12px; border-radius: 12px; background: var(--hover); color: var(--text-2); font-size: 12px }
+.net-strip-row { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.net-strip-row .actions { flex: none; flex-wrap: nowrap; gap: 4px; margin-left: auto }
+.net-strip-name { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap }
+.net-strip-name svg { flex: none; color: var(--text) }
+.net-strip-name strong { color: var(--text); font-weight: 600 }
+.net-strip-name span { overflow: hidden; text-overflow: ellipsis }
+.net-strip-note { margin-left: auto; overflow: hidden; color: var(--text-3); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap }
+.net-strip .segmented { margin-left: -6px }
+.net-strip .segmented button { height: 24px; padding: 0 9px; font-size: 12px }
+
+.people-list { padding-top: 2px }
+.people-group { display: flex; align-items: center; gap: 5px; margin: 12px 21px 4px; padding: 0; border: 0; background: transparent; color: var(--text-3); font-size: 11px; font-weight: 600 }
+.people-group:first-child { margin-top: 4px }
+.people-group-toggle:hover { color: var(--text-2) }
+.people-group-toggle svg { transition: transform .15s }
+.people-group-toggle[aria-expanded="false"] svg { transform: rotate(-90deg) }
+.people-note { margin: 18px 21px 6px; color: var(--text-3); font-size: 11.5px; line-height: 1.5 }
 .people-more { display: flex; justify-content: center; margin-top: 12px }
+.row.person { align-items: center; gap: 2px; padding: 0 4px 0 0 }
+.person-open { flex: 1; display: flex; align-items: center; gap: 11px; min-width: 0; padding: 8px 4px 8px 15px; border-radius: 10px; color: inherit; text-decoration: none }
+.person-face { position: relative; flex: none; display: grid }
+.person-face .avatar { width: 34px; height: 34px; font-size: 12px }
+.person-net { position: absolute; right: -4px; bottom: -3px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--list); color: var(--text-2) }
+.person-main { flex: 1; display: grid; gap: 1px; min-width: 0 }
+.person-main strong { overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap }
+.person-last { overflow: hidden; color: var(--text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap }
+.person-last.is-warn { color: var(--warn) }
+.person-last.is-error { color: var(--error) }
+.person.is-quiet .avatar { opacity: .45 }
+.person.is-quiet .person-main strong { color: var(--text-2); font-weight: 500 }
+.person-side { flex: none; display: grid; justify-items: end; gap: 3px; color: var(--text-3); font-size: 11.5px; font-variant-numeric: tabular-nums }
+.pill { min-width: 18px; height: 16px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 10.5px; font-weight: 650; line-height: 16px; text-align: center }
+.star-btn { color: var(--text-3); opacity: .55 }
+.star-btn:hover:not(:disabled) { opacity: 1 }
+.star-btn.is-on { color: var(--star); opacity: 1 }
+
+.detail.person-page { padding-top: 22px }
+.profile { display: flex; align-items: flex-start; gap: 16px }
+.profile-face .avatar { width: 68px; height: 68px; font-size: 22px }
+.profile-text { flex: 1; min-width: 0 }
+.profile-text h2 { margin-top: 2px; font-size: 21px; font-weight: 650; line-height: 1.2; letter-spacing: -.01em; overflow-wrap: anywhere }
+.profile-handle { display: flex; align-items: center; gap: 6px; margin-top: 3px; color: var(--text-2); font-size: 13px; overflow-wrap: anywhere }
+.profile-handle svg { flex: none }
+.profile-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px }
+.btn.is-favorite svg { color: var(--star) }
+.profile-note { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--hover); color: var(--text-2); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere }
+.profile-note.is-error { color: var(--error) }
+.profile-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 22px 0 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line) }
+.profile-tabs .segmented { margin-left: -8px }
+.profile-tabs small { color: var(--text-3); font-size: 11.5px }
+.profile-stream .row { width: calc(100% + 20px); margin: 0 -10px 1px }
+.profile-stream .empty { padding: 36px 24px }
+.profile-foot { margin-top: 18px; color: var(--text-3); font-size: 11.5px }
+.btn-back { min-width: 0; max-width: 220px }
+.btn-back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+a.detail-source { text-decoration: none }
+a.detail-source:hover { text-decoration: underline }
 
 /* Mentions: a post per row, with what happened above it and its actions below. */
 .form-group > .inbox-row { display: grid; gap: 6px; padding: 12px 16px }

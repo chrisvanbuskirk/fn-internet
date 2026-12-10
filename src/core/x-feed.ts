@@ -40,13 +40,23 @@ export function budgetDay(now: number): string {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Denver', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(now));
   return ['year','month','day'].map(type => parts.find(part => part.type === type)!.value).join('-');
 }
-const matches = (text: string, term: string) => new RegExp(`(?:^|[^\\p{L}\\p{N}])${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(text);
+const wordPattern = (term: string) => new RegExp(`(?:^|[^\\p{L}\\p{N}])${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^\\p{L}\\p{N}])`, 'iu');
+const matches = (text: string, term: string) => wordPattern(term).test(text);
+/**
+ * Whether a post's words hold one of X's hidden words, whole. The one rule for what X's hidden words leave out, for X's own
+ * list and for People, where posts from every network show together.
+ */
+export function hidesWords(words: readonly string[]): (text: string) => boolean {
+  const patterns = words.map(wordPattern);
+  return text => patterns.some(pattern => pattern.test(text));
+}
 
 /** Local, explainable ranking. No engagement metrics, model calls or provider recommendations. */
 export function rankXItems(candidates: { item: Item; weight: number }[], settings: XFeedSettings, savedSources: Set<string>, now: number, latest = false): EditionItem[] {
+  const hidden = hidesWords(settings.mutedWords);
   const ranked = candidates.flatMap(({ item, weight }) => {
     const text = `${item.title} ${item.summary ?? ''} ${item.post ? postWords(item.post) : ''}`;
-    if (settings.mutedWords.some(term => matches(text, term))) return [];
+    if (hidden(text)) return [];
     const age = Math.max(0, (now - Date.parse(item.publishedAt ?? item.fetchedAt)) / 3_600_000);
     const freshness = 20 * Math.pow(0.5, age / 18);
     const topics = settings.interests.filter(term => matches(text, term));

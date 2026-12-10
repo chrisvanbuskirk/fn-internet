@@ -51,6 +51,33 @@ test('connected X is a populated people dashboard before posts exist, and collec
  f.service.xFeedConfigure({...page.settings,enabled:false});assert.equal((await f.service.sync())[0].status,'skipped');assert.equal(f.calls(),1);
 });
 
+test("People's list shows the X posts that X's own list shows: no hidden words, no one quieted, and favorites agree",async t=>{
+ const f=await fixture(t);f.start();await f.service.sync();
+ const ids=page=>page.items.map(item=>item.id);
+ assert.deepEqual(ids(f.service.peoplePosts({network:'x',limit:100})),ids(f.service.xFeed({mode:'latest',limit:100})));
+ f.service.xFeedConfigure({...f.service.xFeed().settings,mutedWords:['1003']});
+ const own=f.service.xFeed({mode:'latest',limit:100});
+ assert.equal(own.total,49,'one post holds the hidden word');
+ const people=f.service.peoplePosts({limit:100});
+ assert.equal(people.total,49);
+ assert.deepEqual(ids(people),ids(own));
+ const person=own.people[0];
+ f.service.personFavorite(person.id,true);
+ const favorites=f.service.xFeed({mode:'latest',limit:100,favorite:true});
+ assert.ok(favorites.total>0&&favorites.total<49);
+ assert.ok(favorites.items.every(item=>item.sourceId===person.id));
+ assert.deepEqual(ids(f.service.peoplePosts({network:'x',favorite:true,limit:100})),ids(favorites));
+ assert.equal(f.service.xFeed({mode:'latest',limit:100,favorite:false}).total,49-favorites.total);
+ assert.equal(f.service.peoplePostsMarkRead({network:'x',favorite:true}).marked,favorites.total);
+ assert.equal(f.service.peoplePostsMarkRead().marked,49-favorites.total);
+ assert.equal(f.service.itemList({connectorId:'x',unread:true}).total,1,'the post a hidden word hides was never shown, so it is not marked');
+ const calls=f.calls();
+ f.service.sourceUpdate(person.id,{enabled:false});
+ assert.deepEqual(ids(f.service.peoplePosts({network:'x',limit:100})),ids(f.service.xFeed({mode:'latest',limit:100})),'quieting someone takes their posts out of both');
+ assert.equal(f.service.peoplePosts({network:'x',favorite:true}).total,0);
+ assert.equal(f.calls(),calls,'reading these lists asks X for nothing');
+});
+
 test('persisted post allowance caps forced, scheduled and concurrent calls; short responses release unused reservations',async t=>{
  const f=await fixture(t);f.start();
  for(let i=0;i<4;i++)assert.equal((await f.service.xFeedRefresh({force:true})).status,'ok');

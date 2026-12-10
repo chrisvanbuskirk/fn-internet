@@ -17,7 +17,7 @@
 <li>Connect your account on Mastodon's page in Connections. <a href="channels.html">Your accounts</a> says how to make the token, which needs read access.</li>
 <li>Click <strong>Start collecting</strong>. This reads who you follow, adds them, and collects their recent posts. Connecting alone collects nothing, because connecting is also how the agent gets to use the account.</li>
 </ol>
-<p>After that, people are checked once a day and posts follow the schedule. Mastodon has its own section in the sidebar, and its posts appear in Today and Everything.</p>
+<p>After that, people are checked once a day and posts follow the schedule. Their posts show in <a href="overview.html#people">People</a>, with everyone else you follow or narrowed to Mastodon, and in Today and Everything.</p>
 <pre><code class="language-sh">node dist/adapters/cli.js credentials set --id mastodon.accessToken --stdin
 node dist/adapters/cli.js agent sending --mastodon-server mastodon.social
 node dist/adapters/cli.js mastodon refresh

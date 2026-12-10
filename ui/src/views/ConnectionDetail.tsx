@@ -3,11 +3,12 @@ import type { YouTubeChannelImportResult } from '../../../src/core/types.ts';
 import { PodcastSettings } from '../components/PodcastSettings.tsx';
 import { StarterPacks } from '../components/StarterPacks.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Archive, BookOpen, ChevronLeft, ChevronRight, Clock, Pause, Play, RefreshCw, Star } from 'lucide-react';
+import { Archive, BookOpen, Check, ChevronLeft, ChevronRight, Clock, Pause, Play, RefreshCw, Star } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
 import { api, sourceAvatar } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plainNote } from '../lib/keys.ts';
+import { stopWords } from '../lib/people.ts';
 import { ago, moment, money, moneyMicros, plural, refreshedText, sizeText } from '../lib/format.ts';
 import { safeLink } from '../lib/links.ts';
 import { native } from '../lib/native.ts';
@@ -385,12 +386,13 @@ export function SectionOverview({ section, one, many, empty, action, stopped }: 
   const active = rows.filter(source => source.enabled);
   const failed = active.filter(source => source.lastError);
   const paused = rows.length - active.length;
+  const words = stopWords(section);
   const off = !schedule.effectiveHours.length;
   const collected = rows.map(source => source.lastSyncedAt ?? '').sort().at(-1);
   return (
     <Overview
       state={stopped ? 'off' : failed.length ? 'problem' : active.length && !off ? 'on' : 'off'}
-      headline={stopped ?? (!active.length ? 'Everything here is paused, so nothing new is being collected.' : `${off ? 'Collecting only when you ask, from' : 'Collecting from'} ${plural(active.length, one, many)}.${paused ? ` ${paused.toLocaleString()} paused.` : ''}`)}
+      headline={stopped ?? (!active.length ? `${words.person ? 'Everyone here is quieted' : 'Everything here is paused'}, so nothing new is being collected.` : `${off ? 'Collecting only when you ask, from' : 'Collecting from'} ${plural(active.length, one, many)}.${paused ? ` ${paused.toLocaleString()} ${words.stopped.toLowerCase()}.` : ''}`)}
       problem={!stopped && failed.length ? `${failed[0]!.name}: ${failed[0]!.lastError}${failed.length > 1 ? ` And ${plural(failed.length - 1, 'other')}.` : ''}` : null}
       facts={[['Last collected', collectedFact(collected)], ['Next', stopped || !active.length ? 'Stopped' : nextFact(schedule.nextAt)], ['Stored', storedFact(stored, ITEM_NOUNS[section] ?? 'item')], ['Saved', stored.saved.toLocaleString()]]}
     />
@@ -410,9 +412,9 @@ export function SourceOverview({ source }: { source: PublicSource }) {
   return (
     <Overview
       state={source.lastError ? 'problem' : source.enabled && !off ? 'on' : 'off'}
-      headline={!source.enabled ? 'Paused, so nothing new is being collected.' : schedule.shared ? 'Collected with everyone on X.' : off ? 'Collected only when you ask.' : 'Collected on a schedule.'}
+      headline={!source.enabled ? `${stopWords(source.connectorId).stopped}, so nothing new is being collected.` : schedule.shared ? 'Collected with everyone on X.' : off ? 'Collected only when you ask.' : 'Collected on a schedule.'}
       problem={source.lastError}
-      facts={[['Last collected', collectedFact(source.lastSyncedAt)], ['Next', source.enabled ? nextFact(schedule.nextAt) : 'Paused'], ['Stored', storedFact(retention.stored, ITEM_NOUNS[source.connectorId] ?? 'item')], ['Saved', retention.stored.saved.toLocaleString()]]}
+      facts={[['Last collected', collectedFact(source.lastSyncedAt)], ['Next', source.enabled ? nextFact(schedule.nextAt) : stopWords(source.connectorId).stopped], ['Stored', storedFact(retention.stored, ITEM_NOUNS[source.connectorId] ?? 'item')], ['Saved', retention.stored.saved.toLocaleString()]]}
     />
   );
 }
@@ -590,7 +592,7 @@ export function ChildList({ title, connectorId, parent, empty, embedded }: { tit
           >
             <Face src={source.avatarUrl ? sourceAvatar(source.id) : null} name={source.name} />
             <span className="form-item-text"><strong>{source.name}</strong><span>{source.folder ? `${source.folder} · ` : ''}{source.lastError ? 'Last refresh failed' : refreshedText(source.lastSyncedAt)}</span></span>
-            {!source.enabled && <span className="person-state">Paused</span>}
+            {!source.enabled && <span className="person-state">{stopWords(source.connectorId).stopped}</span>}
             <ChevronRight size={15} aria-hidden="true" />
           </a>
         </li>
@@ -665,13 +667,13 @@ function Person({ person, favorite, favorites, onSave, onChanged, embedded }: { 
     <li className={`form-item has-face${person.enabled ? '' : ' is-paused'}`}>
       <Face src={person.avatarUrl ? sourceAvatar(person.id) : null} name={person.name} />
       <a className="person-name" href={`#connection/source/${encodeURIComponent(person.id)}?from=x`} onClick={embedded ? event => { event.preventDefault(); openSourceSettings(person.id); } : undefined}><strong>{person.name}</strong><span>@{person.username}</span></a>
-      <span className="person-state">{person.enabled ? 'Collecting' : 'Paused'}</span>
+      <span className="person-state">{person.enabled ? 'Collecting' : 'Quieted'}</span>
       <button type="button" className={`icon-btn${favorite ? ' is-on' : ''}`} disabled={busy} aria-pressed={favorite} aria-label={`${favorite ? 'Remove favorite' : 'Favorite'}: ${person.name}`} title="Favorite" onClick={() => void run(() => onSave({ favorites: favorite ? favorites.filter(id => id !== person.id) : [...favorites, person.id] }))}><Star size={15} fill={favorite ? 'currentColor' : 'none'} /></button>
-      <button type="button" className="btn btn-small" disabled={busy} aria-label={`${person.enabled ? 'Pause' : 'Resume'} ${person.name}`} onClick={() => void run(async () => {
+      <button type="button" className="btn btn-small" disabled={busy} aria-pressed={!person.enabled} aria-label={`Quiet ${person.name}`} title={person.enabled ? 'Leave their posts out. Nothing changes on X.' : 'Show their posts again'} onClick={() => void run(async () => {
         await api(`/sources/${encodeURIComponent(person.id)}`, { method: 'PATCH', body: { enabled: !person.enabled } });
         await Promise.all([onChanged(), loadStatus(), loadSources()]);
-        announce(person.enabled ? `${person.name} paused.` : `${person.name} resumed.`);
-      })}>{person.enabled ? 'Pause' : 'Resume'}</button>
+        announce(stopWords('x').said(person.name, !person.enabled));
+      })}>{person.enabled ? 'Quiet' : <><Check size={13} />Quieted</>}</button>
     </li>
   );
 }
@@ -709,7 +711,7 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
       status={connected ? `@${page!.account.account?.username}` : 'Not connected'}
       actions={connected && page && hasPeople ? <>
         <ReadLink hash="x" />
-        <button type="button" className="btn btn-small" disabled={collecting || !page.settings.enabled || active === 0} title={!page.settings.enabled ? 'Start collecting first, below.' : active === 0 ? 'Everyone is paused.' : undefined} onClick={() => void collect(async () => {
+        <button type="button" className="btn btn-small" disabled={collecting || !page.settings.enabled || active === 0} title={!page.settings.enabled ? 'Start collecting first, below.' : active === 0 ? 'Everyone is quieted.' : undefined} onClick={() => void collect(async () => {
           const next = await api<XRefreshResult>('/x/feed/refresh', { method: 'POST', body: {} });
           setResult(next);
           await reload();
@@ -722,7 +724,7 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
       {page && connected && !hasPeople && <Overview state="off" headline="Connected, but nobody is here to collect from yet. Under Account below, check who you follow, which X charges for." problem={problem} />}
       {page && connected && hasPeople && stored && <Overview
         state={problem ? 'problem' : page.settings.enabled && active ? 'on' : 'off'}
-        headline={!page.settings.enabled ? "Not collecting, so X isn't charging for posts." : !active ? 'Everyone is paused, so nothing is being collected.' : `Collecting from ${plural(active, 'person', 'people')}, through one shared timeline.`}
+        headline={!page.settings.enabled ? "Not collecting, so X isn't charging for posts." : !active ? 'Everyone is quieted, so nothing is being collected.' : `Collecting from ${plural(active, 'person', 'people')}, through one shared timeline.`}
         problem={problem}
         facts={[['Last collected', collectedFact(page.lastCheckedAt)],
           ...(!page.settings.enabled && page.lastError && page.lastAttemptAt ? [['Last tried', `${moment(page.lastAttemptAt)}, didn't finish`] as [string, string]] : []),
@@ -999,24 +1001,25 @@ export function SourcePage({ source, back, embedded, onRemoved, onNavigate }: { 
   const [weight, setWeight] = useState(source.weight);
   const [folder, setFolder] = useState(source.folder ?? '');
   const folders = useMemo(() => [...new Set(sources.map(row => row.folder?.trim() ?? '').filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })), [sources]);
+  const words = stopWords(source.connectorId);
   const update = (changes: Partial<Pick<PublicSource, 'enabled' | 'name' | 'weight' | 'folder'>>) => run(async () => {
     await api(`/sources/${encodeURIComponent(source.id)}`, { method: 'PATCH', body: changes });
     await Promise.all([loadSources(), loadStatus()]);
-    announce(changes.enabled === false ? `${source.name} paused.` : changes.enabled === true ? `${source.name} resumed.` : 'Source updated.');
+    announce(changes.enabled === undefined ? 'Source updated.' : words.said(source.name, changes.enabled));
   });
   return (
     <DetailPage
       title={source.name}
       back={back}
       embedded={embedded}
-      status={`${source.enabled ? '' : 'Paused · '}${refreshedText(source.lastSyncedAt)}`}
+      status={`${source.enabled ? '' : `${words.stopped} · `}${refreshedText(source.lastSyncedAt)}`}
       actions={<>
         <ReadLink hash={`source/${encodeURIComponent(source.id)}`} onNavigate={onNavigate} />
         <button type="button" className="btn btn-small" disabled={refreshing} onClick={() => void refresh(async () => {
           await refreshSource(source.id, source.name);
           await loadSources();
         })}><RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now</button>
-        <button type="button" className="btn btn-small" disabled={busy} onClick={() => void update({ enabled: !source.enabled })}>{source.enabled ? <><Pause size={13} />Pause</> : <><Play size={13} />Resume</>}</button>
+        <button type="button" className="btn btn-small" disabled={busy} aria-pressed={words.person ? !source.enabled : undefined} onClick={() => void update({ enabled: !source.enabled })}>{words.person ? (source.enabled ? words.stop : <><Check size={13} />{words.resume}</>) : source.enabled ? <><Pause size={13} />{words.stop}</> : <><Play size={13} />{words.resume}</>}</button>
       </>}
     >
       <SourceOverview source={source} />

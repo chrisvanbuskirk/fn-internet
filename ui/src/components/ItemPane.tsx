@@ -82,7 +82,7 @@ function Words({ item, summary }: { item: Item; summary: string | undefined }) {
 }
 
 /** The open item, wherever it was opened from. */
-export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, answers, onBack, onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; onClose?: (() => void) | undefined }) {
+export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
   const kind = kindOf(item);
   const when = item.publishedAt ?? item.fetchedAt;
   const reasons = 'reasons' in item && Array.isArray(item.reasons) ? item.reasons : [];
@@ -93,7 +93,7 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
   return (
     <>
       <div className="detail-bar" data-tauri-drag-region>
-        {onBack && <button type="button" className="btn" onClick={onBack}><ArrowLeft size={14} />Answer</button>}
+        {onBack && <button type="button" className="btn btn-back" onClick={onBack}><ArrowLeft size={14} /><span>{backLabel}</span></button>}
         <button type="button" className={`btn${item.read ? ' is-on' : ''}`} aria-pressed={item.read} title="Toggle seen (M)" onClick={() => onToggle(item, 'read')}><Check size={14} />{item.read ? 'Seen' : 'Mark seen'}</button>
         <button type="button" className={`btn${item.saved ? ' is-on' : ''}`} aria-pressed={item.saved} title="Toggle saved (S)" onClick={() => onToggle(item, 'saved')}><Bookmark size={14} fill={item.saved ? 'currentColor' : 'none'} />{item.saved ? 'Saved' : 'Save'}</button>
         <span className="spacer" data-tauri-drag-region />
