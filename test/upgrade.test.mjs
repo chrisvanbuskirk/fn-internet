@@ -141,7 +141,7 @@ for (const version of OLD) {
 
     // The copy is the library as it was, whole, private, and listed with the other backups.
     assert.ok(existsSync(upgradedFrom.backup));
-    assert.equal(statSync(upgradedFrom.backup).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(statSync(upgradedFrom.backup).mode & 0o777, 0o600);
     assert.equal(read(upgradedFrom.backup, 'PRAGMA user_version')[0].user_version, version);
     assert.equal(read(upgradedFrom.backup, 'SELECT COUNT(*) AS n FROM items')[0].n, STORIES.length);
     assert.equal(read(upgradedFrom.backup, 'PRAGMA integrity_check')[0].integrity_check, 'ok');
