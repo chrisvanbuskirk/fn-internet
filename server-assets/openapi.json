@@ -6361,8 +6361,8 @@
     "/people": {
       "get": {
         "operationId": "listPeople",
-        "summary": "Everyone on X, Bluesky, and Mastodon, by name",
-        "description": "Continue with `after` from `nextAfter`, so changing a favorite or a pause while paging skips no one. Reads only the library.",
+        "summary": "Everyone on X, Bluesky, and Mastodon, by name or by who posted last",
+        "description": "Continue with `after` from `nextAfter`, so changing a favorite or a quiet while paging skips no one. A position belongs to the order that gave it, and is refused with 400 in the other. Reads only the library.",
         "parameters": [
           {
             "name": "network",
@@ -6387,7 +6387,7 @@
                 "false"
               ]
             },
-            "description": "Only people whose posts are, or aren't, collected."
+            "description": "Only people whose posts are, or aren't, collected. Someone who isn't is quieted, and their posts are left out of /people/posts."
           },
           {
             "name": "favorite",
@@ -6400,6 +6400,19 @@
               ]
             },
             "description": "Only favorites, or only the rest."
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "name",
+                "recent"
+              ],
+              "default": "name"
+            },
+            "description": "`name` is alphabetical. `recent` puts whoever posted most recently first, and anyone with nothing stored last."
           },
           {
             "name": "query",
@@ -6470,6 +6483,237 @@
           {
             "device": [
               "library.read"
+            ]
+          }
+        ]
+      }
+    },
+    "/people/posts": {
+      "get": {
+        "operationId": "listPeoplePosts",
+        "summary": "Posts from everyone on X, Bluesky, and Mastodon, newest first",
+        "description": "One list across the networks, as People shows it. It leaves out anyone quieted, and on X what the account's hidden words hide, so its total is what a person sees. Continue with `after` from `nextAfter`. Reads only the library, and never collects.",
+        "parameters": [
+          {
+            "name": "network",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "x",
+                "bluesky",
+                "mastodon"
+              ]
+            },
+            "description": "One network only."
+          },
+          {
+            "name": "favorite",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "true selects posts from favorites; false selects everyone else's."
+          },
+          {
+            "name": "unread",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "true selects unread; false selects read."
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "description": "Trimmed full-text search across title, summary, post text, stored whole article text, and podcast transcripts, using the library's full-text index (word stemming, prefix on the last word, and quoted phrases; syntax characters are escaped)."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            },
+            "description": "A nextAfter value an earlier page returned. Continues after that page's last item, so items read in between, which leave an unread list, are not skipped. Any other value is refused with 400."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "JSON error. Common status codes: 400 invalid input, 403 origin/header rejected, 404 missing resource, 405 method, 409 refresh busy, 413 oversized body, 415 content type/encoding, 500 server failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
+            ]
+          }
+        ]
+      }
+    },
+    "/people/posts/mark-read": {
+      "post": {
+        "operationId": "markPeoplePostsRead",
+        "summary": "Mark read the unread posts that list shows",
+        "description": "Marks read every unread post GET /people/posts would show for the same filters, in one transaction. A post from someone quieted, or one a hidden word hides, was never shown, so it stays unread.",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Required mutation marker. This is not an authentication secret."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "network": {
+                    "enum": [
+                      "x",
+                      "bluesky",
+                      "mastodon"
+                    ],
+                    "description": "One network only."
+                  },
+                  "favorite": {
+                    "type": "boolean",
+                    "description": "true marks favorites' posts; false marks everyone else's."
+                  },
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "before": {
+                    "type": "string",
+                    "maxLength": 40,
+                    "description": "Optional ISO timestamp; only items dated at or before this time are marked read."
+                  },
+                  "at": {
+                    "type": "string",
+                    "maxLength": 40,
+                    "description": "Optional ISO timestamp for when the change happened; never replaces a newer read change."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "marked"
+                  ],
+                  "properties": {
+                    "marked": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "JSON error. Common status codes: 400 invalid input, 403 origin/header rejected, 404 missing resource, 405 method, 409 refresh busy, 413 oversized body, 415 content type/encoding, 500 server failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.write"
             ]
           }
         ]
@@ -7954,6 +8198,15 @@
               "maximum": 1000000,
               "default": 0
             }
+          },
+          {
+            "name": "favorite",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "true selects posts from favorites; false selects everyone else's."
           },
           {
             "name": "unread",
@@ -19024,7 +19277,9 @@
           "collecting",
           "following",
           "lastCollectedAt",
-          "lastError"
+          "lastError",
+          "latest",
+          "unread"
         ],
         "properties": {
           "id": {
@@ -19064,7 +19319,7 @@
           },
           "collecting": {
             "type": "boolean",
-            "description": "Whether their posts are collected. Pausing never changes who the account follows."
+            "description": "Whether their posts are collected. False is someone quieted. A quiet never changes who the account follows."
           },
           "following": {
             "type": [
@@ -19085,6 +19340,35 @@
               "string",
               "null"
             ]
+          },
+          "latest": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "at",
+              "text"
+            ],
+            "description": "Their newest post in the library, or null when none is stored. A stranger's words: show them as plain text.",
+            "properties": {
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When it was published, or collected when the network gave no time."
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 280,
+                "description": "How it begins, on one line. Empty for a post with no words."
+              }
+            }
+          },
+          "unread": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many of their stored posts are unread."
           }
         }
       },

@@ -26,7 +26,7 @@
 <li>A personal internet with named website sections, separate YouTube/X/Bluesky/Mastodon/Podcasts spaces, Saved, and Connections. Everything is an optional combined archive.</li>
 <li>A daily selection that stays stable across reloads, with an explicit New selection action.</li>
 <li>Mentions of your Mastodon account, read on a click on this computer, kept apart from the library, with Read and Done.</li>
-<li>People: everyone you follow on X, Bluesky, and Mastodon in one list, with their pictures, favorites and pauses that only change this app, and the conversation around a Bluesky or Mastodon post on a click. A person's posts open with their picture and handle, and a button to their page on that network.</li>
+<li>People: what everyone you follow on X, Bluesky, and Mastodon posted, in one list, and everyone as people, each with a page of their own. A favorite and a quiet only change this app. The conversation around a Bluesky or Mastodon post opens on a click.</li>
 <li>A versioned <code>/api/v1</code> API and OpenAPI contract for your other apps, with one-click private sharing through Tailscale Serve.</li>
 <li>A built-in refresh schedule, morning, noon, and evening by default, that each connection can change, with catch-up after sleep.</li>
 <li>An agent that can read and analyze your library, and add, change, and remove things in it, with each change waiting for your click.</li>
@@ -122,13 +122,20 @@ cargo test --manifest-path src-tauri/Cargo.toml
 <p>Version 1 focuses on a real iPhone and iPad app, final fixes and CLI/agent tool freeze, and a Mac release other people can install. Paid-site collection, search by meaning, later clients, Windows and Linux, and smaller things wait for version 2. Periodic account checks and scheduled feed refreshes are implemented; they do not automatically replace a daily selection. Provider credentials, permissions, quotas, and live refresh results determine which configured sources are usable. See <a href="roadmap.html">the roadmap</a> for how they fit together and the <a href="todo.html">to-do</a> for the working list.</p>
 
 <h2 id="your-x-your-algorithm">Your X, your algorithm</h2>
-<p>The connected X space offers For you, Latest and People, with favorite authors, chosen topics, muted terms and explanations. Collection uses one bounded following request with a persistent daily allowance you choose, starting at $1 for posts, shared by the app, scheduler, CLI and agents. Follow-list/profile charges are separate. <a href="x-feed.html">Set it up and understand the limits</a>.</p>
+<p>X's posts show in <a href="#people">People</a>, newest first or ranked For you, with favorite authors, chosen topics, hidden words and explanations. Collection uses one bounded following request with a persistent daily allowance you choose, starting at $1 for posts, shared by the app, scheduler, CLI and agents. Follow-list/profile charges are separate. <a href="x-feed.html">Set it up and understand the limits</a>.</p>
 
 <h2 id="your-mastodon-people">Your Mastodon people</h2>
 <p>Connect your account with an access token and click <strong>Start collecting</strong> to collect public posts from the people you follow, through your own server. Followers-only posts and direct messages stay there. See <a href="mastodon.html">Mastodon connection</a>.</p>
 
 <h2 id="people">People</h2>
-<p>People, under Social in the sidebar, lists everyone you follow on X, Bluesky, and Mastodon, by name. Search names and handles, show favorites, or narrow it to one network or to who's paused. A name opens their posts. The star makes someone a favorite, and <strong>Pause</strong> stops collecting their posts. Both change only this app, never who your account follows, and a favorite costs nothing. X's ranking uses the same favorites. What People doesn't do yet is in <a href="social-gaps.html#people">Social gaps</a>.</p>
+<p>People, under Social in the sidebar, is everyone you follow on X, Bluesky, and Mastodon, as one section. The number beside it is how many of their posts are unread. The owner chose this on December 9, 2026, in place of a page for each network.</p>
+<ul>
+<li><strong>Posts</strong> is one list from all three networks, newest first. <strong>Favorites</strong> and <strong>Unread</strong> narrow it, and so does a search.</li>
+<li><strong>Everyone</strong> is the people: each one's picture, how their newest post begins, when, and how many are unread, with whoever posted last first. Favorites come first, and anyone quieted is folded away at the bottom. A row only talks about collection when something is wrong, such as someone you no longer follow.</li>
+<li><strong>A person's page</strong> opens beside the list: who they are, <strong>Make favorite</strong>, <strong>Quiet</strong>, a button to their page on that network, and their posts, with the ones you saved a tab away. A post's author, wherever you're reading it, leads here.</li>
+<li><strong>All, X, Bluesky, Mastodon</strong> at the top narrow either view to one network. A network's own controls show then: its refresh, its settings, and on X the choice of Latest or For you. A link to a network, such as a heading on Today, opens People narrowed to it.</li>
+</ul>
+<p>A favorite puts someone first and gives you a filter for their posts. A quiet leaves their posts out of People and stops collecting them. Both change only this app, never who your account follows, and neither costs anything. X's ranking uses the same favorites. You can also ask the agent, such as "make @someone a favorite". What People doesn't do yet is in <a href="social-gaps.html#people">Social gaps</a>.</p>
 
 <h2 id="mentions">Mentions</h2>
 <p>Mentions, under Social in the sidebar, shows who mentioned or replied to your Mastodon account. Click <strong>Refresh</strong> to read new ones. It's on the computer running fn internet only, public and unlisted posts only, and Read and Done change nothing on Mastodon. See <a href="mastodon.html#mentions">Mastodon mentions</a>.</p>

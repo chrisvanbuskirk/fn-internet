@@ -1,7 +1,8 @@
 import type { Route, View } from './context.ts';
 import { settingsSectionFromHash } from './settings-nav.ts';
+import { peoplePlace } from './people.ts';
 
-const VIEWS = new Set<View>(['home', 'today', 'youtube', 'podcasts', 'x', 'bluesky', 'mastodon', 'everything', 'saved', 'agent', 'automations', 'browser', 'connections', 'settings', 'people', 'mentions']);
+const VIEWS = new Set<View>(['home', 'today', 'youtube', 'podcasts', 'everything', 'saved', 'agent', 'automations', 'browser', 'connections', 'settings', 'mentions']);
 const CONNECTIONS = new Set(['x', 'youtube', 'bluesky', 'mastodon', 'podcasts', 'websites']);
 
 const decoded = (value: string) => {
@@ -31,5 +32,8 @@ export function routeFromHash(value: string): Route {
     const connectionId = hash.slice(11);
     return CONNECTIONS.has(connectionId) ? { view: 'connection', sourceId: null, connectionId } : { view: 'connections', sourceId: null };
   }
+  // People is one section. A network's name is still an address, for its posts within People, so older links keep working.
+  const people = peoplePlace(hash);
+  if (people) return { view: 'people', sourceId: people.personId, network: people.network, everyone: people.everyone };
   return { view: VIEWS.has(hash as View) ? hash as View : 'today', sourceId: null };
 }

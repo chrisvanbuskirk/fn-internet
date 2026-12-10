@@ -14,7 +14,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import type { Keep } from './retention.js';
 import type { Automation } from './automations.js';
 import { postDetails, postWords, type PostDetails } from './posts.js';
-import { xFeedSettings, budgetDay, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
+import { xFeedSettings, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
 import { youtubeImage } from '../connectors/images.js';
 import { itemPosition, listPosition } from './item-position.js';
 import { profileUrl } from './profiles.js';
@@ -112,6 +112,9 @@ const storedPost = (value: unknown) => {
  * article or the first part of a long one, is all a list says of it, never the text: `has_text` is null with none, 1
  * with what a source carried, 2 when it's whole, and 3 when it was cut.
  */
+/** Which posts People shows: from these networks, from people who aren't quieted, without what X's hidden words leave out. */
+export interface PeopleFilter { networks: readonly string[]; favorite?: boolean | undefined; hiddenWords: readonly string[] }
+
 const ITEM_COLUMNS = 'i.*, s.name AS source_name, s.connector_id, s.image_url AS source_image_url, (SELECT CASE WHEN t.truncated = 1 THEN 3 WHEN t.whole = 1 THEN 2 ELSE 1 END FROM item_texts t WHERE t.item_id = i.id) AS has_text';
 const itemFromRow = (r: Row): Item => {
   const post = storedPost(r.post);
@@ -383,6 +386,13 @@ export class Store {
     this.db = new DatabaseSync(path);
     chmodSync(path, 0o600);
     this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+    // X's hidden words, asked in SQL so a list's total, its pages, and what it marks read all agree. The words come as JSON.
+    let hiding: { words: string; test(text: string): boolean } | null = null;
+    this.db.function('hides_words', { deterministic: true }, (text, words) => {
+      if (typeof text !== 'string' || typeof words !== 'string') return 0;
+      if (hiding?.words !== words) hiding = { words, test: hidesWords(JSON.parse(words) as string[]) };
+      return Number(hiding.test(text));
+    });
     const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
     if (version > SCHEMA_VERSION) {
       this.db.close();
@@ -1499,10 +1509,11 @@ export class Store {
   }
 
   /**
-   * Everyone followed or added on the social networks, by name, continuing after a position so that changing a favorite
-   * or a pause while paging can't skip anyone. A handle comes from their newest post of their own, so a rename follows.
+   * Everyone followed or added on the social networks, continuing after a position so that changing a favorite or a pause
+   * while paging can't skip anyone. By name, or with whoever posted most recently first. A handle comes from their newest
+   * post of their own, so a rename follows. Each comes with their newest post here and how many of theirs are unread.
    */
-  people(query: { connectorIds: readonly string[]; id?: string | undefined; collecting?: boolean | undefined; favorite?: boolean | undefined; words?: string | undefined; after?: { name: string; id: string } | undefined; limit: number }) {
+  people(query: { connectorIds: readonly string[]; id?: string | undefined; collecting?: boolean | undefined; favorite?: boolean | undefined; words?: string | undefined; after?: { name: string; id: string } | undefined; recentAfter?: { at: string | null; id: string } | undefined; sort?: 'name' | 'recent' | undefined; limit: number }) {
     const handle = `(SELECT substr(i.author, 2) FROM items i WHERE i.source_id = s.id AND i.author LIKE '@%' AND (i.post IS NULL OR json_extract(i.post, '$.repostedBy') IS NULL) ORDER BY i.published_at DESC, i.id DESC LIMIT 1)`;
     const where = [`s.removed_at IS NULL`, `s.connector_id IN (${query.connectorIds.map(() => '?').join(', ')})`];
     const values: (string | number)[] = [...query.connectorIds];
@@ -1515,19 +1526,37 @@ export class Store {
       values.push(like, like);
     }
     const total = Number(this.db.prepare(`SELECT count(*) AS n FROM sources s WHERE ${where.join(' AND ')}`).get(...values)?.n ?? 0);
-    const after = query.after ? ' AND (lower(s.name) > ? OR (lower(s.name) = ? AND s.id > ?))' : '';
-    const rows = this.db.prepare(`SELECT s.id, s.connector_id, s.name, s.config, s.enabled, s.favorite, s.avatar_url, s.last_synced_at, s.last_error,
-      COALESCE(json_extract(s.config, '$.username'), ${handle}) AS handle, (SELECT a.present FROM account_sources a WHERE a.source_id = s.id) AS present
-      FROM sources s WHERE ${where.join(' AND ')}${after} ORDER BY lower(s.name), s.id LIMIT ?`)
-      .all(...values, ...(query.after ? [query.after.name.toLowerCase(), query.after.name.toLowerCase(), query.after.id] : []), query.limit);
+    const recent = query.sort === 'recent';
+    // By name, the page is cut before anyone's posts are looked at. Newest first has to look at everyone's to put them in order.
+    const byName = recent ? '' : `${query.after ? ' AND (lower(s.name) > ? OR (lower(s.name) = ? AND s.id > ?))' : ''} ORDER BY lower(s.name), s.id LIMIT ?`;
+    const latestAt = 'COALESCE(l.published_at, l.fetched_at)';
+    const position = !recent || !query.recentAfter ? '' : query.recentAfter.at === null
+      ? ` WHERE ${latestAt} IS NULL AND p.id > ?`
+      : ` WHERE (${latestAt} IS NULL OR ${latestAt} < ? OR (${latestAt} = ? AND p.id > ?))`;
+    const rows = this.db.prepare(`SELECT p.*, ${latestAt} AS latest_at,
+      substr(COALESCE(NULLIF(json_extract(l.post, '$.text'), ''), NULLIF(l.summary, ''), l.title), 1, 280) AS latest_text
+      FROM (SELECT s.id, s.connector_id, s.name, s.config, s.enabled, s.favorite, s.avatar_url, s.last_synced_at, s.last_error,
+        COALESCE(json_extract(s.config, '$.username'), ${handle}) AS handle, (SELECT a.present FROM account_sources a WHERE a.source_id = s.id) AS present,
+        (SELECT i.id FROM items i WHERE i.source_id = s.id ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id LIMIT 1) AS latest_id,
+        (SELECT count(*) FROM items i WHERE i.source_id = s.id AND i.is_read = 0) AS unread
+        FROM sources s WHERE ${where.join(' AND ')}${byName}) p
+      LEFT JOIN items l ON l.id = p.latest_id${position}
+      ORDER BY ${recent ? `${latestAt} IS NULL, ${latestAt} DESC, p.id LIMIT ?` : 'lower(p.name), p.id'}`)
+      .all(...values,
+        ...(!recent && query.after ? [query.after.name.toLowerCase(), query.after.name.toLowerCase(), query.after.id] : []),
+        ...(!recent ? [query.limit] : []),
+        ...(recent && query.recentAfter ? (query.recentAfter.at === null ? [query.recentAfter.id] : [query.recentAfter.at, query.recentAfter.at, query.recentAfter.id]) : []),
+        ...(recent ? [query.limit] : []));
     return { total, rows: rows.map(row => {
       const handle = typeof row.handle === 'string' && row.handle ? row.handle : null;
+      const words = typeof row.latest_text === 'string' ? row.latest_text.replace(/\s+/g, ' ').trim() : '';
       return {
       id: String(row.id), network: String(row.connector_id), name: String(row.name), handle,
       avatar: typeof row.avatar_url === 'string', profileUrl: profileUrl(String(row.connector_id), parseConfig(row.config), handle),
       favorite: Boolean(row.favorite), collecting: Boolean(row.enabled),
       following: row.present === null || row.present === undefined ? null : Boolean(row.present),
       lastCollectedAt: typeof row.last_synced_at === 'string' ? row.last_synced_at : null, lastError: typeof row.last_error === 'string' ? row.last_error : null,
+      latest: typeof row.latest_at === 'string' ? { at: row.latest_at, text: words } : null, unread: Number(row.unread),
       };
     }) };
   }
@@ -1722,7 +1751,7 @@ export class Store {
     return Boolean(this.db.prepare(`SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id WHERE i.id = ? AND ${IN_PODCAST_DIGEST}`).get(id, ...digestParams(digest)));
   }
 
-  private itemWhere(query: Omit<ItemQuery, 'after'> & { liveOnly?: boolean; summariesOnly?: boolean; before?: string; ids?: readonly string[] }, digest?: PodcastDigestWindow): { clauses: string[]; params: (string | number)[] } {
+  private itemWhere(query: Omit<ItemQuery, 'after'> & { liveOnly?: boolean; summariesOnly?: boolean; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): { clauses: string[]; params: (string | number)[] } {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
     if (digest) {
@@ -1735,6 +1764,16 @@ export class Store {
     if (query.unread !== undefined) { clauses.push('i.is_read = ?'); params.push(Number(!query.unread)); }
     if (query.saved !== undefined) { clauses.push('i.is_saved = ?'); params.push(Number(query.saved)); }
     if (query.liveOnly) clauses.push('s.enabled = 1');
+    if (query.people) {
+      // Posts from people who aren't quieted, the way each network's own list shows them, without what X's hidden words leave out.
+      clauses.push(`s.connector_id IN (${query.people.networks.map(() => '?').join(', ')})`, 's.enabled = 1', 's.removed_at IS NULL');
+      params.push(...query.people.networks);
+      if (query.people.favorite !== undefined) { clauses.push('s.favorite = ?'); params.push(Number(query.people.favorite)); }
+      if (query.people.hiddenWords.length) {
+        clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
+        params.push(JSON.stringify(query.people.hiddenWords));
+      }
+    }
     if (query.before !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) <= ?'); params.push(query.before); }
     if (query.ids !== undefined) {
       if (!query.ids.length) clauses.push('0 = 1');
@@ -1767,7 +1806,7 @@ export class Store {
     return { clauses, params };
   }
 
-  itemList(query: Omit<ItemQuery, 'after'> & { limit: number; offset: number; liveOnly?: boolean; summariesOnly?: boolean; after?: ItemPosition }, digest?: PodcastDigestWindow): ItemPage {
+  itemList(query: Omit<ItemQuery, 'after'> & { limit: number; offset: number; liveOnly?: boolean; summariesOnly?: boolean; after?: ItemPosition; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): ItemPage {
     const { clauses, params } = this.itemWhere(query, digest);
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     // The total counts every match, so a list's size doesn't shrink as it's read further.
@@ -1791,7 +1830,7 @@ export class Store {
    * Marks every matching unread item read at `at`, respecting newer per-item read changes and advancing the change
    * sequence via the table's trigger for each updated row.
    */
-  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; saved?: boolean; query?: string; before?: string; ids?: readonly string[] }, at: string): { marked: number } {
+  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; saved?: boolean; query?: string; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, at: string): { marked: number } {
     return this.atomically(() => {
       const { clauses, params } = this.itemWhere({ ...filter, unread: true });
       clauses.push('(i.read_at IS NULL OR i.read_at <= ?)');

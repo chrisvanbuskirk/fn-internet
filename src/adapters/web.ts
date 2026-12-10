@@ -1031,9 +1031,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         syncing=true;try{json(res,200,await service.mastodonRefresh(onThisComputer(url, req, tailOrigin) ? 'app' : 'device'));}finally{syncing=false;}
       }else if (path === '/api/x/feed') {
         method(req,['GET']);
-        const values = query(url,['mode','limit','offset','query','unread']);
+        const values = query(url,['mode','limit','offset','query','unread','favorite']);
         const mode = values.mode === undefined ? undefined : z.enum(['ranked','latest']).parse(values.mode);
-        json(res,200,service.xFeed({mode,limit:integer(values.limit,'limit',1,100),offset:integer(values.offset,'offset',0,1000000),query:values.query,unread:boolean(values.unread,'unread')}));
+        json(res,200,service.xFeed({mode,limit:integer(values.limit,'limit',1,100),offset:integer(values.offset,'offset',0,1000000),query:values.query,unread:boolean(values.unread,'unread'),favorite:boolean(values.favorite,'favorite')}));
       } else if (path === '/api/x/feed/settings') {
         method(req,['PUT']); query(url,[]);
         const input = xFeedSettings.extend({activateFollows:z.boolean().optional()}).parse(await readJson(req));
@@ -1224,12 +1224,24 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         sendImage(req, res, image, KEEP_PICTURE.mention);
       } else if (path === '/api/people') {
         method(req, ['GET']);
-        const values = query(url, ['network', 'collecting', 'favorite', 'query', 'limit', 'after']);
+        const values = query(url, ['network', 'collecting', 'favorite', 'query', 'sort', 'limit', 'after']);
         json(res, 200, service.people({
-          ...(values.network !== undefined ? { network: values.network } : {}), ...(values.query !== undefined ? { query: values.query } : {}), ...(values.after !== undefined ? { after: values.after } : {}),
+          ...(values.network !== undefined ? { network: values.network } : {}), ...(values.query !== undefined ? { query: values.query } : {}), ...(values.after !== undefined ? { after: values.after } : {}), ...(values.sort !== undefined ? { sort: values.sort } : {}),
           ...(values.collecting !== undefined ? { collecting: boolean(values.collecting, 'collecting') } : {}), ...(values.favorite !== undefined ? { favorite: boolean(values.favorite, 'favorite') } : {}),
           ...(values.limit !== undefined ? { limit: integer(values.limit, 'limit', 1, 100) } : {}),
         }));
+      } else if (path === '/api/people/posts') {
+        // Posts from everyone, across networks, as People shows them. Reads the library, and never collects.
+        method(req, ['GET']);
+        const values = query(url, ['network', 'favorite', 'unread', 'query', 'limit', 'after']);
+        json(res, 200, service.peoplePosts({
+          ...(values.network !== undefined ? { network: values.network } : {}), ...(values.query !== undefined ? { query: values.query } : {}), ...(values.after !== undefined ? { after: values.after } : {}),
+          ...(values.favorite !== undefined ? { favorite: boolean(values.favorite, 'favorite') } : {}), ...(values.unread !== undefined ? { unread: boolean(values.unread, 'unread') } : {}),
+          ...(values.limit !== undefined ? { limit: integer(values.limit, 'limit', 1, 100) } : {}),
+        }));
+      } else if (path === '/api/people/posts/mark-read') {
+        method(req, ['POST']); query(url, []);
+        json(res, 200, service.peoplePostsMarkRead(await readJson(req)));
       } else if (path === '/api/people/mentions') {
         // What the Ask field offers after an @. It reads names from the library and nothing else.
         method(req, ['GET']);

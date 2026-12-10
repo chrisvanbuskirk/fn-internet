@@ -3,10 +3,11 @@ import { useState, type ReactNode } from 'react';
 import { useApp } from '../lib/context.ts';
 import { monogram, refreshedText } from '../lib/format.ts';
 import { groupWebsitesByFolder, loadCollapsed, loadCollapsedFolders, saveCollapsed, saveCollapsedFolders, toggleFolder, toggleGroup, type SideGroup } from '../lib/side-groups.ts';
-import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx';
+import { YouTubeGlyph } from './glyphs.tsx';
+import { isNetwork } from '../lib/people.ts';
 
 export function Sidebar() {
-  const { route, status, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections } = useApp();
+  const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections } = useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [collapsedFolders, setCollapsedFolders] = useState(loadCollapsedFolders);
   const toggle = (group: SideGroup) => setCollapsed(current => {
@@ -29,8 +30,10 @@ export function Sidebar() {
       <nav id={`side-${id}`} aria-label={label} className={folded ? 'is-collapsed' : undefined}>{links}</nav>
     </>;
   };
+  // A link to a person from elsewhere opens their page in People.
+  const onPerson = route.view === 'source' && sources.some(source => source.id === route.sourceId && isNetwork(source.connectorId));
   const item = (view: string, label: string, icon: React.ReactNode, count?: number) => (
-    <a key={view} href={`#${view}`} aria-current={route.view === view || (view === 'connections' && route.view === 'connection') ? 'page' : undefined} title={label}>
+    <a key={view} href={`#${view}`} aria-current={route.view === view || (view === 'connections' && route.view === 'connection') || (view === 'people' && onPerson) ? 'page' : undefined} title={label}>
       <span className="side-icon">{icon}</span>
       <span className="side-label">{label}</span>
       {Boolean(count) && <span className="side-count">{count! > 999 ? '999+' : count}</span>}
@@ -46,15 +49,13 @@ export function Sidebar() {
       <span className="side-label">{source.name}</span>
     </a>
   );
-  // Everyone followed on a social network, collected or not, so a paused person can be found again.
-  const hasPeople = sources.some(source => ['x', 'bluesky', 'mastodon'].includes(source.connectorId));
+  // Everyone followed on a social network, collected or not, so someone quieted can be found again.
+  const hasPeople = sources.some(source => isNetwork(source.connectorId));
   const social = [
-    hasPeople && item('people', 'People', <Users size={16} />),
+    // One row for everyone on X, Bluesky, and Mastodon. A network is a way to narrow People, not a page of its own.
+    hasPeople && item('people', 'People', <Users size={16} />, peopleUnread),
     // Mentions come from a connected Mastodon account, read on this computer only.
     sources.some(source => source.connectorId === 'mastodon') && item('mentions', 'Mentions', <AtSign size={16} />),
-    collecting.has('x') && item('x', 'X', <XGlyph size={14} />),
-    collecting.has('bluesky') && item('bluesky', 'Bluesky', <BlueskyGlyph size={15} />),
-    collecting.has('mastodon') && item('mastodon', 'Mastodon', <MastodonGlyph size={14} />),
   ].filter(Boolean);
   const media = [
     collecting.has('youtube') && item('youtube', 'YouTube', <YouTubeGlyph size={16} />),
