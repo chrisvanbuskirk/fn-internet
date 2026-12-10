@@ -13,6 +13,7 @@
 <p>fn internet uses each provider's account authorization screen. Configure an OAuth application once, save its <strong>Client ID</strong> and <strong>Client secret</strong> in <strong>Settings → X</strong> or <strong>Settings → YouTube</strong>, then approve read access in your browser. Passwords, browser cookies, and authorization codes do not belong in chat or source control.</p>
 <p>Each account's page in Settings shows the exact callback address to register. With tailnet sharing on, it is your HTTPS tailnet address; without it, it is the loopback address on this computer. Provider consoles match it exactly, so turning sharing on later means registering the new address before you reconnect. <strong>Continue</strong> opens consent in your default browser and the app updates when you finish. The browser must be able to return to the server; the server does not need a public tunnel. The examples below use a placeholder tailnet address.</p>
 
+<section data-where="repository">
 <h2 id="signing-in-with-fn-internets-own-x-app">Optional one-click X sign-in</h2>
 <p>No X OAuth client ID or owner ID ships in source. If you configure <code>FN_INTERNET_X_CLIENT_ID</code> and <code>FN_INTERNET_X_OWNERS</code> in your server environment, <strong>Settings → X</strong> offers a one-click <strong>Sign in with X</strong> button for the configured owner account(s); otherwise, configure your own X OAuth Web App below.</p>
 <ul>
@@ -24,6 +25,7 @@
 <pre><code class="language-text">http://127.0.0.1:4317/api/v1/accounts/x/callback
 http://127.0.0.1:4327/api/v1/accounts/x/callback
 </code></pre>
+</section>
 
 <h2 id="the-agents-own-programs">The agent's own programs</h2>
 <p>The on-board agent runs a program you install and sign in to yourself. fn internet finds it, reads whether it's signed in with a fixed status command, and never handles the login. <strong>Settings → Agent</strong> shows each one with the command to sign in.</p>
@@ -144,6 +146,7 @@ http://127.0.0.1:4327/api/v1/accounts/x/callback
 <p>A mismatch never reaches the app, because the provider refuses before sending you back. X says "Something went wrong" and "You weren't able to give access to the App". The address to register is on the account's page in Settings (<strong>Settings → X</strong> or <strong>Settings → YouTube</strong>), and it depends on how the app is running: a development window uses <code>http://127.0.0.1:4327</code>, not your tailnet address. A provider can hold more than one, so add it rather than replacing the one your running library uses.</p>
 <p>If the browser cannot return to fn internet, check that the app is running, reconnect Tailscale, and start the connection again. Authorization attempts expire and cannot be reused. Do not enable Tailscale Funnel to solve an OAuth callback problem.</p>
 
+<section data-where="repository">
 <h2 id="agent-setup-with-google-cloud-cli">Agent setup with Google Cloud CLI</h2>
 <p>An agent can inspect the authenticated account, create the dedicated project, and enable the API with <code>gcloud</code>. Use explicit account/project flags so another application's active configuration is preserved:</p>
 <pre><code class="language-sh">gcloud auth list --format='table(account,status)'
@@ -151,6 +154,7 @@ gcloud projects create YOUR_UNIQUE_PROJECT_ID --name='fn internet' --account=YOU
 gcloud services enable youtube.googleapis.com --project=YOUR_UNIQUE_PROJECT_ID --account=YOUR_GOOGLE_ACCOUNT
 </code></pre>
 <p>Create the standard Google OAuth client through <strong>Google Auth Platform → Clients</strong> in the console. The similarly named <code>gcloud iam oauth-clients</code> commands manage <strong>Workforce Identity Federation</strong>, not the personal Google-user authorization needed by YouTube. <a href="https://docs.cloud.google.com/iam/docs/workforce-manage-oauth-app">Google's distinction</a>.</p>
+</section>
 </main>
 </body>
 </html>

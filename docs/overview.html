@@ -9,40 +9,31 @@
 </head>
 <body class="wide">
 <main>
-<h1>fn internet</h1>
-<p>A content and agent application: the websites, videos, podcasts, and people you choose, in one app, with an on-board agent, running your own Claude Code, Codex, or Grok Build, that reads your library with you and proposes changes you can apply. fn internet gives each connection its own place, keeps your reading state on your machine, and builds a finite daily selection with understandable ranking.</p>
-<p>It is a <strong>desktop app for macOS, Windows, and Linux with a server built in</strong>. Open it and your content is there. Leave it running and your other devices can use the same library over your private tailnet through a versioned HTTP API. It also includes a connector system, CLI, and MCP server. There is nowhere to read your library on the web: <a href="https://fninter.net">fninter.net</a> is a page about the app and these guides. The universal <a href="api.html#iphone-reader">Apple client</a> (iPhone, iPad, and Mac Catalyst, in <code>clients/iphone/</code>) reads and updates the same library over Tailscale, with offline cache/sync, podcast playback, a Share Extension, and Agent chat. Android and App Store distribution remain planned.</p>
+<h1>Getting started with fn internet</h1>
+<p>fn internet gathers the websites, podcasts, YouTube channels, and people you choose into one quiet app on your own computer, with your own AI agent (Claude Code, Codex, or Grok Build) working right beside you. There are no feeds pushing marketing at you, no trackers, and no cloud account to create.</p>
+<p>It runs on macOS, Windows, and Linux and keeps your entire library in one private file on your machine. Leave it running on a Mac at home and you can read, listen to podcasts, and chat with your library from your iPhone, iPad, or another Mac over <a href="tailscale.html">Tailscale</a>.</p>
 <figure class="shots one">
 <picture><source data-dark media="(prefers-color-scheme: dark)" srcset="images/app/today-dark.webp"><img src="images/app/today-light.webp" alt="Today, with a short list grouped by The New York Times, Podcasts, YouTube, and X, and an article open beside it." width="1600" height="1000" loading="lazy"></picture>
-<figcaption>Today: a short selection for the day, grouped by section, with the reason each one was picked under the article. This is the app with its author's own library.</figcaption>
+<figcaption>Today: a short selection for the day, grouped by section, with the reason each item was picked under the article. This is the app with its author's own library.</figcaption>
 </figure>
+<section data-where="repository">
 <p>Start with the <a href="index.html">documentation guide</a> for the full project map. <a href="todo.html">To-do</a> tracks what is next. <a href="desktop.html">The desktop app</a> explains how the app and server fit together, and the <a href="operations.html">operations runbook</a> covers private device access, scheduling, upgrades, backups, recovery, and diagnostics. <a href="project-status.html">Project status and history</a> records what has been implemented. Coding agents should read <a href="../AGENTS.md">AGENTS.md</a>.</p>
 <p>Development starts from <code>develop</code>: use a short-lived branch and open its PR against <code>develop</code>. Reviewed integration work is promoted through a separate <code>develop</code> → <code>main</code> PR. See <a href="development-workflow.html">the development workflow</a> before changing a running installation.</p>
+</section>
 
-<h2 id="what-works">What works</h2>
+<h2 id="what-works">What it does</h2>
 <ul>
-<li>A desktop app with a built-in server, a menu bar or tray presence, optional start at login, and light and dark themes. It reads like a mail app: sidebar, item list, and reading pane, with keyboard shortcuts.</li>
-<li>A directory for adding content: search or browse websites, podcasts, and YouTube channels by category and add them in one click, find any podcast through Apple's search, connect accounts, or paste any address.</li>
-<li>Seven registered connectors: website RSS/Atom, podcast RSS, YouTube, X, Bluesky, Mastodon, and signed-in sites.</li>
-<li>Local SQLite storage for sources, normalized items, full-text search (FTS5), sync state, and read/save preferences.</li>
-<li>Everyday reading tools: Mark all read across Today, sections, or filtered views; Save any public web address to read later without adding a feed; collapsible website folders and nested OPML import/export.</li>
-<li>Real thumbnails and podcast artwork, delivered through a bounded image proxy with graceful fallbacks.</li>
-<li>A personal internet with named website sections, separate Podcasts and YouTube spaces, a unified <a href="#people">People</a> section for everyone you follow on X, Bluesky, and Mastodon (narrowed by network when you want), Saved, and Connections. Everything is an optional combined archive.</li>
-<li>A daily selection that stays stable across reloads, with an explicit New selection action.</li>
-<li>Mentions of your Mastodon account, read on a click on this computer, kept apart from the library, with Read and Done.</li>
-<li>People: what everyone you follow on X, Bluesky, and Mastodon posted, in one list, and everyone as people, each with a page of their own. A favorite and a quiet only change this app. The conversation around a Bluesky or Mastodon post opens on a click.</li>
-<li>A versioned <code>/api/v1</code> API and OpenAPI contract for your other apps, with one-click private sharing through Tailscale Serve.</li>
-<li>A built-in refresh schedule, morning, noon, and evening by default, that each connection can change, with catch-up after sleep.</li>
-<li>An agent that can read and analyze your library, and add, change, and remove things in it, with each change waiting for your click.</li>
-<li>Chats from your other devices over the API, once you pair each one, with you choosing whether it can approve changes.</li>
-<li>Limits on how long things stay in your library, for the whole library or each connection. It keeps everything until you choose otherwise, and saved items always stay.</li>
-<li>A JSON CLI for adding sources, syncing, browsing, and building an edition.</li>
-<li>An MCP server exposing 18 curated read, search, notes, feed-management, and chat tools over stdio.</li>
-<li>Connection planning from URLs or handles, feed discovery, provider-key setup, and status that agents can inspect without reading stored secrets.</li>
-<li>X and YouTube account authorization with token refresh, bounded imports, and periodic follow/subscription checks. It is read-only unless you give the agent <a href="channels.html">your X account</a>. New X sources start paused; new YouTube channels join scheduled refresh.</li>
-<li><a href="connectors.html#sites">Sites you sign in to</a>, such as a paper you subscribe to: add one, sign in to it in the app's own Chrome profile, and collect whole articles from its sections when you ask, from the command line or local HTTP API. Fixed code does the reading and no model takes part. Each site's terms are yours to follow. It isn't on a schedule or in Connections yet, and it has only run against a synthetic site.</li>
-<li>An initial edition ranked by source weight and freshness, with source caps, unread filtering, duplicate-link suppression, and explanations.</li>
-<li>Strict TypeScript, Rust and fixture-based tests, and GitHub Actions checks on Node 24 and 26.</li>
+<li><strong>One calm desktop app:</strong> Reads like a clean mail app with a sidebar, item list, reading pane, light and dark themes, and keyboard shortcuts.</li>
+<li><strong>Easy content directory:</strong> Browse websites, podcasts, and YouTube channels by category and add them in one click, search Apple Podcasts, paste any link, or import OPML files.</li>
+<li><strong>Clean reading and saved pages:</strong> Pulls in full articles without pop-ups or trackers, lets you save any web link to read later without adding a feed, and organizes websites into folders.</li>
+<li><strong>Podcasts that work for you:</strong> Download episodes for offline listening, transcribe them right on your own computer, search every transcript, skip sponsor ads, trim silences, skip intros and outros, and export audio clips.</li>
+<li><strong>YouTube without the noise:</strong> Only the channels you subscribe to, newest first, with chapters and no recommendations or autoplay traps.</li>
+<li><strong>Unified People section:</strong> Everyone you follow on X, Bluesky, and Mastodon in one place. Keep favorites first, quiet anyone without unfollowing, and set a hard daily budget cap for paid X collection.</li>
+<li><strong>A daily selection that ends:</strong> Today picks up to 20 items across your sections and stays stable all day until you click <strong>New selection</strong>. Everything else waits in its own section.</li>
+<li><strong>Custom Home pages (macOS):</strong> Pick from ten built-in themes or describe the page you want in plain English and let the agent build it, with Undo.</li>
+<li><strong>Your own AI agent with approval cards:</strong> Ask questions across your articles, transcripts, notes, and posts with clickable citations. Every action that spends money, changes an account, or removes data waits for your click.</li>
+<li><strong>Private access on your phone and iPad:</strong> One-click <a href="tailscale.html">Tailscale</a> sharing lets your iPhone, iPad, or second Mac sync privately with your home Mac, never touching the public internet.</li>
+<li><strong>Built-in schedule and retention rules:</strong> Refreshes morning, noon, and evening by default (catching up after sleep), with optional rules for how long older items are kept while always keeping Saved items.</li>
 </ul>
 
 <h2 id="run-the-app">Run the app</h2>
@@ -63,15 +54,17 @@ npm run desktop:dev
 <p>For your own X follows or YouTube subscriptions, open <strong>Settings → X</strong> or <strong>Settings → YouTube</strong> (also linked from <strong>Connections → Accounts &amp; Providers</strong>). Each provider needs a one-time OAuth <strong>Client ID and Client secret</strong>, followed by approval on its own authorization screen in your browser. <a href="account-setup.html">Exact account setup</a> includes callback URLs, scopes, and provider-console steps. A configured client is not an authorized account; an authorized account is not an imported library.</p>
 <p>Single-page imports add at most 50 source proposals and preserve existing source preferences and read/save state. Continue with the returned cursor for another page. New X sources are <strong>paused</strong> so a large following list does not immediately start paid post collection; use <strong>Settings → X</strong> (or the X filter in People) to start a budgeted collector and choose your people. New YouTube sources are enabled. Importing does not fetch content immediately.</p>
 <p>Scheduled refresh also checks authorized YouTube subscriptions when the last successful check is at least <strong>24 hours</strong> old, and X follows after <strong>seven days</strong>. The X check only runs while X is being collected and has hours on its schedule. A complete check adds newly followed sources and pauses account-managed sources you no longer follow, preserving their items and read/save state. Manual sources and manual pause choices stay under your control. Each account's page in Settings shows the last check and any error, with an action to check now. These checks read account lists; they never follow, unfollow, subscribe, or unsubscribe for you.</p>
-<p>Today stores up to 20 items, at most three per source, for your local calendar date, giving each active section a fair share from its own candidate pool (weighing freshness by kind—longer for weekly podcasts and websites than for social posts—and explaining picks in plain words). Reloading or refreshing sources preserves that selection, with one exception. If the day's selection was picked before anything had been collected that day, as it is when you open the app in the morning, the first refresh of everything that brings something in picks again, once. What you already read or saved keeps its place, and the rest comes from the new ranking. After that the selection stays put for the day, so Home and Today show what the morning's refresh brought and don't shuffle later. <strong>New selection</strong> explicitly replaces it using the current unread library. Read/save changes remain visible without replacing items. Pausing a source hides its selected items; resuming restores them. Everything and Saved provide access outside the daily selection. Filtering Today by section or unread only hides part of it.</p>
+<p>Today stores up to 20 items, at most three per source, for your local calendar date, giving each active section a fair share (weighing freshness differently for weekly podcasts and websites than for social posts, and explaining each pick in plain words). Reloading or refreshing keeps that selection put, with one exception: if Today was built before anything arrived that morning, the first full refresh that brings in new items updates the unread slots once.</p>
+<p>After that, Today stays steady until you click <strong>New selection</strong>. Marking items read or saved never shuffles the list, pausing a source hides its items, and Everything and Saved are always available outside Today.</p>
 <p>An empty selection fills when imported stories become available. A nonempty selection remains finite after every story is read; later arrivals do not refill it automatically.</p>
 <p>Home shows that same selection on a page of its own, in a locked frame with no network. Ten themes ship with the app, shown as they'd look in <strong>Settings → Home</strong>, and choosing one makes the app open to it. Remix one to have the agent change it. Reads, saves, and refreshes don't move anything on the page. Ask the agent to change it in words, and it does, at once, with Undo. Only macOS has Home so far. See <a href="desktop.html#homes-frame">Home's frame</a>.</p>
 <p>The app uses system fonts and local assets, with no remote fonts or trackers. Home's frame carries six open fonts inside it. Directory artwork comes from each publisher, through the server's bounded image proxy. The host must stay awake to serve your other devices.</p>
 
 <h2 id="private-access-with-tailscale">Private access with Tailscale</h2>
-<p>Use the same library from authorized devices on your tailnet. In <strong>Settings → Remote Access &amp; Devices</strong>, choose <strong>Share on my tailnet</strong>. The app configures Tailscale Serve and shows the private HTTPS address for your other apps. The server continues to bind only to loopback, and fn internet never enables public Funnel.</p>
-<p>Every authorized client shares this one library and its read/save state. There are no application accounts or per-user permissions; restrict the tailnet policy to the people and devices that should control it.</p>
-<p>Clients should use <code>/api/v1</code>; the contract is available at <code>/api/v1/openapi.json</code>. See <a href="api.html">the API guide</a> for endpoint shapes, headers, pagination, and native-client examples.</p>
+<p>Read and listen from your iPhone, iPad, or another Mac without putting your library on the public internet. Open <strong>Settings → Remote Access &amp; Devices</strong> and click <strong>Share on my tailnet</strong>, then follow the step-by-step <a href="tailscale.html">Phone &amp; iPad (Tailscale) guide</a> to pair your devices.</p>
+
+<section data-where="repository">
+<p>Every authorized client shares this one library and its read/save state. There are no application accounts or per-user permissions; restrict the tailnet policy to the people and devices that should control it. Clients should use <code>/api/v1</code>; the contract is available at <code>/api/v1/openapi.json</code>. See <a href="api.html">the API guide</a> for endpoint shapes, headers, pagination, and native-client examples.</p>
 
 <h2 id="running-without-the-app">Running without the app</h2>
 <p>A headless host can run the same server directly, including its schedule:</p>
@@ -129,6 +122,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 <h2 id="next">Next</h2>
 <p>Version 1 focuses on polishing the universal Apple client for App Store distribution, final fixes and CLI/agent tool freeze, and signed Mac installers other people can download. Paid-site collection, search by meaning, an Android client, Windows and Linux installers, and smaller things wait for version 2. Periodic account checks and scheduled feed refreshes are implemented; they do not automatically replace a daily selection. Provider credentials, permissions, quotas, and live refresh results determine which configured sources are usable. See <a href="roadmap.html">the roadmap</a> for how they fit together and the <a href="todo.html">to-do</a> for the working list.</p>
+</section>
 
 <h2 id="your-x-your-algorithm">Your X, your algorithm</h2>
 <p>X's posts show in <a href="#people">People</a>, newest first or ranked For you, with favorite authors, chosen topics, hidden words and explanations. Collection uses one bounded following request with a persistent daily allowance you choose, starting at $1 for posts, shared by the app, scheduler, CLI and agents. Follow-list/profile charges are separate. <a href="x-feed.html">Set it up and understand the limits</a>.</p>
@@ -137,7 +131,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 <p>Connect your account with an access token and click <strong>Start collecting</strong> to collect public posts from the people you follow, through your own server. Followers-only posts and direct messages stay there. See <a href="mastodon.html">Mastodon connection</a>.</p>
 
 <h2 id="people">People</h2>
-<p>People, under Social in the sidebar, is everyone you follow on X, Bluesky, and Mastodon, as one section. The number beside it is how many of their posts are unread. The owner chose this on December 9, 2026, in place of a page for each network.</p>
+<p>People, under Social in the sidebar, brings together everyone you follow on X, Bluesky, and Mastodon in one place. The number beside it is how many of their posts are unread.</p>
 <ul>
 <li><strong>Posts</strong> is one list from all three networks, newest first. <strong>Favorites</strong> and <strong>Unread</strong> narrow it, and so does a search.</li>
 <li><strong>Everyone</strong> is the people: each one's picture, how their newest post begins, when, and how many are unread, with whoever posted last first. Favorites come first, and anyone quieted is folded away at the bottom. A row only talks about collection when something is wrong, such as someone you no longer follow.</li>
@@ -154,7 +148,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 <p>Mentions, under Social in the sidebar, shows who mentioned or replied to your Mastodon account. Click <strong>Refresh</strong> to read new ones. It's on the computer running fn internet only, public and unlisted posts only, and Read and Done change nothing on Mastodon. See <a href="mastodon.html#mentions">Mastodon mentions</a>.</p>
 
 <h2 id="your-bluesky-people">Your Bluesky people</h2>
-<p>Connect a public Bluesky handle through its API without a password or key. fn internet maintains the full public following list with daily checks and collects enabled author feeds on the existing schedule. <strong>Settings → Bluesky</strong> and the Bluesky filter in <a href="#people">People</a> show its identity, source counts, check status, and collection controls. The app, CLI, and private client endpoints use the same core, while MCP reads stored posts through <code>items_list</code> and <code>library_research</code>. <a href="bluesky.html">Setup, contracts and limits</a>.</p>
+<p>Connect a public Bluesky handle without a password or key. fn internet keeps your public following list up to date with daily checks and collects posts on your normal schedule. Manage it from <strong>Settings → Bluesky</strong> or the Bluesky filter in <a href="#people">People</a>. See the <a href="bluesky.html">Bluesky guide</a> for details.</p>
 </main>
 </body>
 </html>

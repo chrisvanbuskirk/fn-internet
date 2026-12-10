@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Read on your phone and iPad with Tailscale · fn internet</title>
+<link rel="stylesheet" href="assets/docs.css">
+<script src="assets/docs.js"></script>
+</head>
+<body>
+<main>
+<h1>Read on your phone and iPad with Tailscale</h1>
+<p>fn internet keeps your library on your own computer instead of a cloud server. When you want to read, listen to podcasts, or chat with your agent from your iPhone, iPad, or another Mac, you connect them over <strong>Tailscale</strong>.</p>
+<p>Tailscale creates a private network (called a tailnet) that only your own devices can join. Your library never goes on the public internet, and you do not have to touch your home router or open any ports.</p>
+
+<h2 id="what-you-need">What you need</h2>
+<ul>
+<li>A free personal <a href="https://tailscale.com/">Tailscale</a> account.</li>
+<li>Tailscale installed and turned on on the Mac running fn internet.</li>
+<li>Tailscale installed and turned on on your iPhone, iPad, or second Mac, signed in to the <strong>same</strong> Tailscale account.</li>
+</ul>
+
+<h2 id="step-1-turn-on-sharing">1. Turn on sharing on your Mac</h2>
+<ol>
+<li>Open <strong>fn internet</strong> on your Mac.</li>
+<li>Open <strong>Settings</strong> (<code>⌘,</code>) and choose <strong>Remote Access &amp; Devices</strong>.</li>
+<li>Click <strong>Share on my tailnet</strong>.</li>
+</ol>
+<p>If this is your first time using Tailscale Serve on your account, Tailscale opens a short confirmation page in your browser. Approve it, return to fn internet, and your private HTTPS address appears in Settings.</p>
+<p>fn internet only ever uses private Tailscale Serve. It never turns on public Tailscale Funnel.</p>
+
+<h2 id="step-2-pair-your-device">2. Connect your iPhone, iPad, or other Mac</h2>
+<ol>
+<li>Make sure Tailscale is turned on on your phone or tablet.</li>
+<li>In fn internet on your Mac, stay in <strong>Settings → Remote Access &amp; Devices</strong> and click <strong>Pair a device</strong> (or open the companion app on your phone and tap the discovered Mac).</li>
+<li>On iPhone or iPad, scan the QR code shown on your Mac. On another Mac, copy and paste the private address shown in Settings.</li>
+<li>Give the device a name (like "My iPhone") and choose what it is allowed to do.</li>
+<li>Approve the pairing request on your Mac when it pops up.</li>
+</ol>
+<p>Once approved, your library, podcast queue, and saved items stay in sync automatically whenever both devices are on Tailscale.</p>
+
+<h2 id="device-permissions">What a paired device can do</h2>
+<p>You control each device's permissions from <strong>Settings → Remote Access &amp; Devices</strong> on your Mac:</p>
+<ul>
+<li><strong>Read only:</strong> browse articles, podcasts, videos, and social posts without changing anything.</li>
+<li><strong>Read and save:</strong> mark items read or saved, update podcast playback progress, and save links from the iOS Share Sheet.</li>
+<li><strong>Agent chat:</strong> ask questions about your library from your phone. By default, remote devices can only decline action cards unless you explicitly allow approval.</li>
+</ul>
+<p>If you lose a phone or stop using a device, click <strong>Revoke</strong> next to it in <strong>Settings → Remote Access &amp; Devices</strong>. Its access stops immediately.</p>
+
+<h2 id="everyday-tips">Everyday tips and troubleshooting</h2>
+<ul>
+<li><strong>Keep your Mac awake:</strong> Because your Mac serves your library directly, your phone can only reach it while the Mac is awake and fn internet is running. (On a desktop Mac like a Mac Studio or Mac mini, keep sleep disabled in macOS Energy settings; downloaded podcasts and cached articles still work offline on your phone when your Mac is asleep.)</li>
+<li><strong>"Library unreachable" on iPhone or iPad:</strong> Open the Tailscale app on your phone and confirm the VPN switch is turned on and connected to the same account as your Mac.</li>
+<li><strong>Changed sharing later?</strong> Turning tailnet sharing on gives your Mac a private HTTPS address. If you already connected X or YouTube with your own developer app, check <a href="account-setup.html">Account setup</a> if you ever need to reconnect them.</li>
+<li><strong>Shared tailnets:</strong> Every device you approve shares the same library and read/save state. If other people share your Tailscale network, turn on <strong>Only my Tailscale account</strong> in <strong>Settings → Remote Access &amp; Devices</strong> so nobody else's devices can reach your app.</li>
+</ul>
+
+<section data-where="repository">
+<h2 id="headless-and-advanced">Headless hosts and advanced setup</h2>
+<p>If you run fn internet without the desktop window (for example, as a macOS LaunchAgent on a headless Mac), see the <a href="operations.html">Operations runbook</a> for CLI flags, <code>tailscale serve</code> commands, and diagnostics.</p>
+</section>
+</main>
+</body>
+</html>
