@@ -1,0 +1,12 @@
+{
+  // Only forwards www.fninter.net to fninter.net. The site itself is the files-only Worker
+  // in ../wrangler.jsonc. `npm run deploy` sends both.
+  "name": "fninter-net-www",
+  "main": "./redirect.js",
+  "compatibility_date": "2026-08-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "www.fninter.net", "custom_domain": true }
+  ]
+}

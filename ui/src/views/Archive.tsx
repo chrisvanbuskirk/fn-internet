@@ -1,32 +1,27 @@
-import { useCallback, useEffect, useState } from 'react';
-import { CheckCheck, SlidersHorizontal } from 'lucide-react';
-import { api, sourceAvatar } from '../lib/api.ts';
+import { useCallback, useState } from 'react';
+import { CheckCheck, ListMusic, SlidersHorizontal } from 'lucide-react';
+import { api } from '../lib/api.ts';
 import { useApp, useTask, type View } from '../lib/context.ts';
+import type { SettingsSection } from '../lib/settings-nav.ts';
 import { plural } from '../lib/format.ts';
-import { native } from '../lib/native.ts';
 import { usePage } from '../lib/usePage.ts';
 import { SHOW_CHOICES, sectionChoices, type Show } from '../lib/list-filter.ts';
-import type { Item, ItemPage, Person } from '../lib/types.ts';
+import type { Item, ItemPage } from '../lib/types.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { CollectButton } from '../components/CollectButton.tsx';
-import { Face } from '../components/Post.tsx';
 import { Reader } from '../components/Reader.tsx';
 import { Empty, Picker, SearchBox, Segmented } from '../components/ui.tsx';
-
-const NETWORKS: Record<Person['network'], string> = { x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon' };
 
 const SECTIONS: Partial<Record<View, { title: string; connector?: string; noun: string; empty: string }>> = {
   youtube: { title: 'YouTube', connector: 'youtube', noun: 'video', empty: 'Connect your YouTube account or add a channel.' },
   podcasts: { title: 'Podcasts', connector: 'podcast', noun: 'episode', empty: 'Add a show by its RSS feed.' },
-  bluesky: { title: 'Bluesky', connector: 'bluesky', noun: 'post', empty: 'Connect a public Bluesky profile. No password or key is needed.' },
-  mastodon: { title: 'Mastodon', connector: 'mastodon', noun: 'post', empty: 'Connect your Mastodon account and check who you follow.' },
   everything: { title: 'Everything', noun: 'item', empty: 'Add a source and refresh to see items here.' },
   saved: { title: 'Saved', noun: 'item', empty: 'Items you save appear here.' },
 };
 
 export function Archive() {
   const playback = usePodcastPlayback();
-  const { route, sources, status, navigate, epoch, fail, announce, loadStatus } = useApp();
+  const { route, sources, status, announce, loadStatus, openConnections, openSettings, openSourceSettings } = useApp();
   const [marking, markAll] = useTask();
   const [savingUrl, runSaveUrl] = useTask();
   const [saveAddress, setSaveAddress] = useState('');
@@ -41,16 +36,6 @@ export function Archive() {
   const mixed = view === 'everything' || saved;
   const [only, setOnly] = useState('all');
   const source = view === 'source' ? sources.find(row => row.id === route.sourceId) : undefined;
-  // Someone on a social network gets their picture, handle, and a way to their page there.
-  const personId = source && Object.hasOwn(NETWORKS, source.connectorId) ? source.id : null;
-  const [person, setPerson] = useState<Person | null>(null);
-  useEffect(() => {
-    setPerson(null);
-    if (!personId) return;
-    let current = true;
-    void api<Person>(`/people/${encodeURIComponent(personId)}`).then(value => { if (current) setPerson(value); }).catch(() => undefined);
-    return () => { current = false; };
-  }, [epoch, personId]);
 
   const params = new URLSearchParams({ limit: '50' });
   if (saved) params.set('saved', 'true');
@@ -73,7 +58,12 @@ export function Archive() {
   const title = section?.title ?? source?.name ?? page?.items[0]?.sourceName ?? 'Website';
   const filtering = Boolean(query || unreadOnly || (mixed && only !== 'all'));
   const canConnect = view !== 'saved' && view !== 'everything';
-  const settingsHash = view === 'source' && route.sourceId ? `connection/source/${encodeURIComponent(route.sourceId)}` : view === 'youtube' || view === 'bluesky' || view === 'mastodon' ? `connection/${view}` : view === 'podcasts' ? 'connection/podcasts' : null;
+  const sectionSettings: SettingsSection | null =
+    view === 'podcasts' ? 'podcasts'
+    : view === 'youtube' ? 'account-youtube'
+    : null;
+  const sourceSettingsId = view === 'source' && route.sourceId ? route.sourceId : null;
+  const settingsLabel = source?.connectorId === 'podcast' ? 'Show settings' : 'Settings';
   const connector = section?.connector ?? source?.connectorId;
   // What this list can collect on its own. Everything and Saved mix sections, so the sidebar's refresh covers them, and X
   // is one shared request for everyone, so a person on X is collected from X's own list.
@@ -113,19 +103,28 @@ export function Archive() {
   return (
     <Reader
       head={<>
-        <div className="head-lead">
-          {person && <Face src={person.avatar ? sourceAvatar(person.id) : null} name={person.name} />}
-          <div className="pane-title">
-            <h1>{title}</h1>
-            <p>{person?.handle ? `@${person.handle} · ` : ''}{page ? plural(page.total, noun) : ' '}</p>
-          </div>
+        <div className="pane-title">
+          <h1>{title}</h1>
+          <p>{page ? plural(page.total, noun) : ' '}</p>
         </div>
         <div className="actions">
-          {person?.profileUrl && <button type="button" className="btn btn-small" title={person.profileUrl} onClick={() => void native.openExternal(person.profileUrl!).catch(fail)}>Open on {NETWORKS[person.network]}</button>}
-          {view === 'podcasts' && <button className="btn btn-small" aria-expanded={playback.panel === 'queue'} onClick={() => playback.setPanel(playback.panel === 'queue' ? null : 'queue')}>Up Next</button>}
+          {(view === 'podcasts' || source?.connectorId === 'podcast') && (
+            <button type="button" className="btn btn-small" aria-expanded={playback.panel === 'queue'} onClick={() => playback.setPanel(playback.panel === 'queue' ? null : 'queue')}>
+              <ListMusic size={13} />Queue{(playback.queue?.items.length ?? 0) > 0 && <span className="btn-count">{playback.queue!.items.length}</span>}
+            </button>
+          )}
           {hasUnread && <button type="button" className="icon-btn" disabled={marking} title="Mark all read" aria-label="Mark all read" onClick={markAllRead}><CheckCheck size={15} /></button>}
           {collects && <CollectButton what={collects} label={title} />}
-          {settingsHash && <a className="icon-btn" href={`#${settingsHash}`} title={`${title} settings`} aria-label={`${title} settings`}><SlidersHorizontal size={15} /></a>}
+          {sourceSettingsId && (
+            <button type="button" className="btn btn-small" title={`${title} settings`} onClick={() => openSourceSettings(sourceSettingsId)}>
+              <SlidersHorizontal size={13} />{settingsLabel}
+            </button>
+          )}
+          {sectionSettings && (
+            <button type="button" className="btn btn-small" title={`${title} settings`} onClick={() => openSettings(sectionSettings)}>
+              <SlidersHorizontal size={13} />Settings
+            </button>
+          )}
         </div>
       </>}
       banner={<>
@@ -156,7 +155,7 @@ export function Archive() {
       empty={page ? (filtering
         ? <Empty title="No matches" detail={mixed ? 'Try a different search, or show all sections and all items.' : 'Try a different search or show all items.'} />
         : <Empty title={`No ${noun}s yet`} detail={section?.empty ?? 'Refresh this source to collect its latest items.'}>
-            {canConnect && <button type="button" className="btn btn-primary" onClick={() => navigate('connections')}>Open Connections</button>}
+            {canConnect && <button type="button" className="btn btn-primary" onClick={() => openConnections(view === 'podcasts' ? 'podcasts' : view === 'youtube' ? 'youtube' : 'all')}>Open Connections</button>}
           </Empty>) : null}
       foot={loadingMore ? <p className="list-end">Loading…</p> : null}
       onEndReached={page?.nextAfter ? () => void loadMore() : undefined}

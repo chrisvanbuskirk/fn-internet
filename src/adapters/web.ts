@@ -39,7 +39,7 @@ import { refuseIfServedElsewhere } from './installed-jobs.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.67.0';
+export const CONTRACT_VERSION = '1.68.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -735,6 +735,14 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       } else if (path === '/api/server') {
         method(req, ['GET']); query(url, []);
         json(res, 200, { name: 'fn-internet', version: options.version ?? null, apiVersion: 'v1', contractVersion: CONTRACT_VERSION, capabilities: CAPABILITIES, tailscaleOrigin: tailOrigin?.origin ?? null, tailscaleUserLocked: Boolean(tailUser), startedAt, schedule: scheduler?.status() ?? null });
+      } else if (path === '/api/onboarding') {
+        method(req, ['GET', 'PATCH']); query(url, []);
+        if (req.method === 'GET') {
+          json(res, 200, service.onboardingGet(here));
+        } else {
+          if (!here) throw new HttpError(403, 'Setup state can only be updated on this computer.', 'this_computer_only');
+          json(res, 200, service.onboardingUpdate(await readJson(req)));
+        }
       } else if (path === '/api/agent-clis' || path === '/api/agent-clis/refresh') {
         // These run programs under the host's own login and show local paths, so tailnet clients get neither.
         const detector = onThisComputer(url, req, tailOrigin) ? options.agentClis : undefined;
@@ -744,11 +752,12 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, detector ? withUpkeep(await detector.status(), releases) : { available: false, checkedAt: null, items: [] });
         } else {
           method(req, ['POST']); query(url, []);
-          z.object({}).strict().parse(await readJson(req));
+          const { checkReleases = true } = z.strictObject({ checkReleases: z.boolean().optional() }).parse(await readJson(req));
           if (!detector) throw new HttpError(403, 'Agent tools can only be checked in the app on this computer.', 'this_computer_only');
           const report = await detector.refresh();
           // A click is the person asking, so npm is asked too, at most every ten minutes for each CLI.
-          await releases?.check(installedClis(report));
+          // Silent focus re-probes pass checkReleases: false so npm is never queried without an explicit click.
+          if (checkReleases) await releases?.check(installedClis(report));
           json(res, 200, withUpkeep(report, releases));
         }
       } else if (path === '/api/podcast-tools/models/download') {
@@ -1022,9 +1031,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         syncing=true;try{json(res,200,await service.mastodonRefresh(onThisComputer(url, req, tailOrigin) ? 'app' : 'device'));}finally{syncing=false;}
       }else if (path === '/api/x/feed') {
         method(req,['GET']);
-        const values = query(url,['mode','limit','offset','query','unread']);
+        const values = query(url,['mode','limit','offset','query','unread','favorite']);
         const mode = values.mode === undefined ? undefined : z.enum(['ranked','latest']).parse(values.mode);
-        json(res,200,service.xFeed({mode,limit:integer(values.limit,'limit',1,100),offset:integer(values.offset,'offset',0,1000000),query:values.query,unread:boolean(values.unread,'unread')}));
+        json(res,200,service.xFeed({mode,limit:integer(values.limit,'limit',1,100),offset:integer(values.offset,'offset',0,1000000),query:values.query,unread:boolean(values.unread,'unread'),favorite:boolean(values.favorite,'favorite')}));
       } else if (path === '/api/x/feed/settings') {
         method(req,['PUT']); query(url,[]);
         const input = xFeedSettings.extend({activateFollows:z.boolean().optional()}).parse(await readJson(req));
@@ -1215,12 +1224,24 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         sendImage(req, res, image, KEEP_PICTURE.mention);
       } else if (path === '/api/people') {
         method(req, ['GET']);
-        const values = query(url, ['network', 'collecting', 'favorite', 'query', 'limit', 'after']);
+        const values = query(url, ['network', 'collecting', 'favorite', 'query', 'sort', 'limit', 'after']);
         json(res, 200, service.people({
-          ...(values.network !== undefined ? { network: values.network } : {}), ...(values.query !== undefined ? { query: values.query } : {}), ...(values.after !== undefined ? { after: values.after } : {}),
+          ...(values.network !== undefined ? { network: values.network } : {}), ...(values.query !== undefined ? { query: values.query } : {}), ...(values.after !== undefined ? { after: values.after } : {}), ...(values.sort !== undefined ? { sort: values.sort } : {}),
           ...(values.collecting !== undefined ? { collecting: boolean(values.collecting, 'collecting') } : {}), ...(values.favorite !== undefined ? { favorite: boolean(values.favorite, 'favorite') } : {}),
           ...(values.limit !== undefined ? { limit: integer(values.limit, 'limit', 1, 100) } : {}),
         }));
+      } else if (path === '/api/people/posts') {
+        // Posts from everyone, across networks, as People shows them. Reads the library, and never collects.
+        method(req, ['GET']);
+        const values = query(url, ['network', 'favorite', 'unread', 'query', 'limit', 'after']);
+        json(res, 200, service.peoplePosts({
+          ...(values.network !== undefined ? { network: values.network } : {}), ...(values.query !== undefined ? { query: values.query } : {}), ...(values.after !== undefined ? { after: values.after } : {}),
+          ...(values.favorite !== undefined ? { favorite: boolean(values.favorite, 'favorite') } : {}), ...(values.unread !== undefined ? { unread: boolean(values.unread, 'unread') } : {}),
+          ...(values.limit !== undefined ? { limit: integer(values.limit, 'limit', 1, 100) } : {}),
+        }));
+      } else if (path === '/api/people/posts/mark-read') {
+        method(req, ['POST']); query(url, []);
+        json(res, 200, service.peoplePostsMarkRead(await readJson(req)));
       } else if (path === '/api/people/mentions') {
         // What the Ask field offers after an @. It reads names from the library and nothing else.
         method(req, ['GET']);
@@ -1248,6 +1269,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         method(req, ['GET']);
         const values = query(url, ['query', 'limit', 'offset', 'after']);
         json(res, 200, service.searchPodcastTranscripts({ query: values.query, limit: integer(values.limit, 'limit', 1, 20), offset: integer(values.offset, 'offset', 0, Number.MAX_SAFE_INTEGER), after: values.after }));
+      } else if (path === '/api/podcasts/jobs') {
+        method(req, ['GET']); query(url, []);
+        json(res, 200, service.podcasts.jobs());
       } else if (path === '/api/podcasts/queue') {
         query(url, []); method(req, ['GET', 'PATCH']);
         if (req.method === 'GET') json(res, 200, service.podcasts.upNext());

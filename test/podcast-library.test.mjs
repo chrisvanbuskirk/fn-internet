@@ -131,12 +131,19 @@ test('audio cleanup keeps Up Next, and Up Next says when a download is really on
   jobs.enqueue(c, 'download', true);
   list.automatic = false;
   assert.equal(list.upNext().items[0].downloading, false);
+  assert.equal(list.read(c).jobs.find(j => j.kind === 'download')?.paused, true);
+  assert.equal(list.jobs().items.find(j => j.itemId === c && j.kind === 'download')?.paused, true);
   list.automatic = true;
   assert.equal(list.upNext().items[0].downloading, true);
-  // A download a person asked for always runs.
+  assert.equal(list.read(c).jobs.find(j => j.kind === 'download')?.paused, undefined);
+  // A download a person asked for always runs, and promotes a paused automatic job immediately.
   list.automatic = false;
   jobs.enqueue(c, 'download', false);
   assert.equal(list.upNext().items[0].downloading, true);
+  assert.equal(list.read(c).jobs.find(j => j.kind === 'download')?.paused, undefined);
+  await list.start();
+  assert.equal(list.read(c).downloaded, true);
+  assert.equal(list.jobs().items.some(j => j.itemId === c && j.kind === 'download'), false);
 });
 
 test('download schedules wait for a new slot and never resurrect manually removed audio', async t => {

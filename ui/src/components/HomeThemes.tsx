@@ -44,7 +44,7 @@ const pictureOf = (id: string): Promise<Blob | null> => {
 const shownAs = (appearance: Theme): 'light' | 'dark' => appearance !== 'system' ? appearance : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 
 /** One theme, drawn for real in the same locked frame Home uses, with today's items. Nothing in it can be clicked. */
-function ThemeCard({ starter, address, appearance, current, busy, onUse, onRemix }: { starter: Starter; address: string; appearance: Theme; current: boolean; busy: boolean; onUse(): void; onRemix(): void }) {
+function ThemeCard({ starter, address, appearance, current, busy, onUse, onRemix }: { starter: Starter; address: string; appearance: Theme; current: boolean; busy: boolean; onUse(): void; onRemix?: () => void }) {
   const { epoch } = useApp();
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -87,40 +87,51 @@ function ThemeCard({ starter, address, appearance, current, busy, onUse, onRemix
       </div>
       <div className="theme-actions">
         {current ? <span className="tag tag-on">In use</span> : <button type="button" className="btn btn-small" disabled={busy} onClick={onUse}>Use</button>}
-        <button type="button" className="btn btn-small" disabled={busy} title="Use this theme, then ask the agent on Home to change it" onClick={onRemix}><Wand2 size={13} />Remix</button>
+        {onRemix && <button type="button" className="btn btn-small" disabled={busy} title="Use this theme, then ask the agent on Home to change it" onClick={onRemix}><Wand2 size={13} />Remix</button>}
       </div>
     </article>
   );
 }
 
 /** Themes for Home, in Settings. Using one is the same as choosing it on Home, and remixing takes you there to ask for changes. */
-export function HomeThemes({ appearance }: { appearance: Theme }) {
-  const { homeFrame, epoch, fail, announce, navigate } = useApp();
+export function HomeThemes({ appearance, compact = false }: { appearance: Theme; compact?: boolean }) {
+  const { homeFrame, epoch, fail, announce, navigate, closeSettings, bumpEpoch, server } = useApp();
   const [view, setView] = useState<HomeView | null>(null);
   const [busy, run] = useTask();
-  const load = useCallback(() => { void api<HomeView>('/home').then(setView).catch(fail); }, [fail]);
+  const load = useCallback(() => {
+    if (server.state !== 'running') return;
+    void api<HomeView>('/home').then(setView).catch(fail);
+  }, [fail, server.state]);
   useEffect(load, [epoch, load]);
-  if (!homeFrame?.available || !view) return null;
+  if (!homeFrame?.available) return null;
+  if (!view) return <Section><p className="hint">{server.state !== 'running' ? 'Waiting for the local server…' : 'Loading Home themes…'}</p></Section>;
 
   const current = view.author === 'starter' ? view.starters.find(starter => starter.name === view.label)?.id ?? null : null;
   const use = async (starter: Starter) => {
     if (starter.id !== current || !view.chosen) setView(await api<HomeView>('/home/use', { method: 'POST', body: { starter: starter.id } }));
+    bumpEpoch();
   };
   // With several designs, a theme goes on the one showing, which the schedule chose.
   const which = view.designs.length > 1 ? ` It goes on ${view.design.name}, the design showing now.` : '';
   return (
     <>
-      <Section title="Home" footer={(current ? 'Pick a theme for Home. Remix one to have the agent change it the way you ask, and Undo on Home goes back.'
-        : 'Home is showing a page the agent or you wrote. Picking a theme keeps that page in Home\'s versions, so Undo brings it back.') + which}>
+      <Section title="Themes" footer={compact
+        ? 'Pick a theme for Home. You can change or customize it later from Home or Settings.'
+        : ((current ? 'Pick a theme for Home. Remix one to have the agent change it the way you ask, and Undo on Home goes back.'
+          : 'Home is showing a page the agent or you wrote. Picking a theme keeps that page in Home\'s versions, so Undo brings it back.') + which)}>
         <div className="themes">
           {view.starters.map(starter => (
             <ThemeCard key={starter.id} starter={starter} address={homeFrame.address} appearance={appearance} current={starter.id === current && view.chosen} busy={busy}
               onUse={() => void run(async () => { await use(starter); announce(`Home uses ${starter.name} now.`); })}
-              onRemix={() => void run(async () => { await use(starter); askOnHome(); navigate('home'); })} />
+              onRemix={compact ? undefined : () => void run(async () => { await use(starter); closeSettings(); navigate('home'); askOnHome(); })} />
           ))}
         </div>
       </Section>
-      <HomeSchedule starters={view.starters} onChanged={load} />
+      {!compact && (
+        <div id="settings-home-schedule">
+          <HomeSchedule starters={view.starters} onChanged={() => { load(); bumpEpoch(); }} />
+        </div>
+      )}
     </>
   );
 }

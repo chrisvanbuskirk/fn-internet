@@ -16,7 +16,7 @@ export interface PodcastTranscriptSegment { start: number | null; end: number | 
 export interface PodcastTranscript { origin: PodcastTranscriptOrigin; audioMatch?: 'current' | 'different' | 'unknown'; createdAt: string; speakers?: Record<string, string>; segments: PodcastTranscriptSegment[] }
 export interface PodcastJob {
   title: string; itemId: string; kind: 'download' | 'transcript'; state: string; error: string | null; automatic: boolean; localDownloadOnly?: boolean;
-  stage?: PodcastJobStage; progress?: number | null; provider?: PodcastTranscriptOrigin;
+  stage?: PodcastJobStage; progress?: number | null; provider?: PodcastTranscriptOrigin; paused?: boolean;
 }
 export interface TranscriptionStatus { available: boolean; ffmpeg: boolean; whisper: boolean; model: boolean; elevenlabs?: boolean }
 export interface PodcastStatus {
@@ -77,6 +77,9 @@ export function elevenLabsEstimate(seconds: number): string {
   return `~$${dollars.toFixed(2)}`;
 }
 export function jobStatusLabel(job: PodcastJob): string {
+  if (job.paused) {
+    return job.kind === 'download' ? 'Automatic download paused (automatic refresh is off)' : 'Automatic transcript paused (automatic refresh is off)';
+  }
   if (job.state === 'queued') {
     if (job.kind === 'download') return 'Download queued…';
     if (job.provider === 'elevenlabs') return 'Queued for ElevenLabs…';

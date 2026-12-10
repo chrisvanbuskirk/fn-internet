@@ -1,0 +1,186 @@
+---
+import { getImage } from 'astro:assets';
+import Base from '../layouts/Base.astro';
+import Shot from '../components/Shot.astro';
+import cover from '../assets/screens/websites-light.png';
+
+const GITHUB = 'https://github.com/chrisvanbuskirk/fn-internet';
+const card = await getImage({ src: cover, format: 'png', width: 1200 });
+
+const sections = [
+  { name: 'Websites', text: 'Full articles pulled in cleanly without pop-ups or clutter. Organize feeds into folders, save any web page to read later, and read sites you subscribe to on your own terms.', icon: 'M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z' },
+  { name: 'Podcasts', text: 'Download episodes, make searchable transcripts on your own computer, skip sponsor ads, shorten silences, and export audio clips.', icon: 'M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3' },
+  { name: 'YouTube', text: 'Only the channels you subscribe to, newest first. No recommended rabbit holes and nothing queued up behind what you came to watch.', icon: 'M2.5 17a24 24 0 0 1 0-10 2 2 0 0 1 1.4-1.4 50 50 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24 24 0 0 1 0 10 2 2 0 0 1-1.4 1.4 50 50 0 0 1-16.2 0A2 2 0 0 1 2.5 17ZM10 15l5-3-5-3Z' },
+  { name: 'People', text: 'Everyone you follow on X, Bluesky, and Mastodon in one calm list. Put favorites first and quiet anyone without unfollowing.', icon: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75' },
+  { name: 'Saved', text: 'Bookmark anything in your library or save any link by address to read later. Saved items stay even after older items expire.', icon: 'm19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z' },
+];
+
+const features = [
+  {
+    id: 'today',
+    shot: 'today',
+    title: 'A daily selection that actually ends',
+    text: 'Today picks up to 20 items across your websites, podcasts, videos, and people, with a plain reason for each pick. It stays put through reloads and refreshes until you ask for a new one, so you can finish reading and close the app.',
+    alt: 'Today in fn internet: a short list grouped by The New York Times, Podcasts, YouTube, and X, with an article open beside it.',
+  },
+  {
+    id: 'podcasts',
+    shot: 'podcasts',
+    title: 'Podcasts that work for you',
+    text: 'Download episodes for offline listening, play at your preferred speed, and pick up right where you left off. Transcribe shows right on your own computer, search across every word, trim silences, skip intros and outros, and automatically skip sponsor ads. You can export audio clips or have the agent find sponsor reads for you to approve.',
+    alt: 'Podcasts in fn internet: recent episodes from several shows, with one episode’s download, queue, and transcript controls and its notes.',
+  },
+  {
+    id: 'people',
+    shot: 'people',
+    title: 'Social media without the algorithm',
+    text: 'Everyone you follow on X, Bluesky, and Mastodon lives in one People section. Read posts as a single chronological list or go person by person. Favorites stay at the top, quieted accounts stay out of sight, and neither touches who you follow. Paid X collection runs under a hard daily budget you control.',
+    alt: 'People in fn internet: everyone followed on Mastodon, most recent first, with one person’s posts open beside the list.',
+  },
+  {
+    id: 'youtube',
+    shot: 'youtube',
+    title: 'Your channels, and nothing else',
+    text: 'YouTube here is just the channels you chose, newest first, with chapters and clean playback. Nothing is recommended, nothing autoplays behind what you came to watch, and nothing fights for the next hour of your day.',
+    alt: 'YouTube in fn internet: new videos from subscribed channels, with one video open beside the list.',
+  },
+  {
+    id: 'add',
+    shot: 'connections',
+    title: 'Bring everything in without the hassle',
+    text: 'Browse the directory by category and click +, paste any website, podcast, or channel address to grab its feed, import an OPML file from another reader or podcast app, or drop in a YouTube Takeout file. A built-in Setup guide walks you through it on first launch.',
+    alt: 'Connections in fn internet: a directory of featured websites, podcasts, and YouTube channels in categories, each with an add button.',
+  },
+];
+---
+<Base
+  title="fn internet: take back your internet, in one private app"
+  description="fn internet gathers the websites, podcasts, YouTube channels, and people you choose into one quiet app on your own computer, with local transcripts, ad skipping, private Tailscale sync, and your own AI agent."
+  image={card.src}
+  imageWidth={1200}
+  imageHeight={750}
+  imageAlt="fn internet with a website open: the sidebar lists Home, Today, Everything, Saved, People, YouTube, Podcasts, and websites beside an article."
+>
+  <section class="hero">
+    <div class="wrap">
+      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Early alpha · open source · MIT</p>
+      <h1>Take back your internet.</h1>
+      <p class="lede">The websites, podcasts, videos, and people you choose, gathered into one quiet app on your own computer. Strip out the ads, trackers, and algorithmic clutter, keep your data private, and work alongside your own AI agent.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href={GITHUB}>View on GitHub</a>
+        <a class="btn" href="/docs/">Read the guides</a>
+      </div>
+    </div>
+    <div class="wrap hero-shot">
+      <div class="shot-bar">
+        <span>The app, with its author’s own library</span>
+        <div class="theme" role="group" aria-label="Theme" data-theme-group="chosen">
+          <button type="button" data-theme-set="auto" aria-pressed="true">Auto</button>
+          <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+          <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+      <Shot name="websites" eager alt="fn internet with a website open: the sidebar lists Home, Today, Everything, Saved, People, YouTube, Podcasts, and websites. A list of space articles is beside one article with its photograph and text." />
+    </div>
+  </section>
+
+  <section class="band" id="sections">
+    <div class="wrap">
+      <h2>The internet shouldn’t fight you for every article</h2>
+      <p class="sub">Reading one story or listening to one episode now means wading through pop-ups, trackers, sponsor reads, and feeds designed to keep you scrolling. fn internet isn’t just another RSS reader or podcast player. It brings everything you actually chose into one private library so you can read, listen, and research on your own terms.</p>
+      <ul class="kinds">
+        {sections.map(section => (
+          <li>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={section.icon} /></svg>
+            <h3>{section.name}</h3>
+            <p>{section.text}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  </section>
+
+  {features.map(feature => (
+    <section class="feature" id={feature.id}>
+      <div class="wrap">
+        <div class="feature-head">
+          <h2>{feature.title}</h2>
+          <p>{feature.text}</p>
+        </div>
+        <Shot name={feature.shot} alt={feature.alt} />
+      </div>
+    </section>
+  ))}
+
+  <section class="band" id="agent">
+    <div class="wrap">
+      <h2>Your own AI agent, working on your library</h2>
+      <p class="sub">Connect the Claude Code, Codex, or Grok Build plan you already have, or use the app with no agent at all. Research across your articles, podcast transcripts, notes, and social posts, organize your feeds, or build a custom Home page.</p>
+      <ul class="facts">
+        <li>
+          <h3>Research with real citations</h3>
+          <p>Ask questions across everything you collect and get answers with clickable links straight to the source article or the exact timestamp in a podcast transcript.</p>
+        </li>
+        <li>
+          <h3>You approve every change</h3>
+          <p>The agent can suggest new feeds, flag podcast sponsor ads, organize sources, or draft posts. Anything that spends money, changes an account, or removes data waits for your click on a Yes/No card.</p>
+        </li>
+        <li>
+          <h3>Custom Home pages &amp; routines</h3>
+          <p>Pick from ten built-in Home themes or describe the page you want in plain English and let the agent build it, with Undo. Set up scheduled routines like a morning digest. On macOS for now.</p>
+        </li>
+        <li>
+          <h3>Private by default</h3>
+          <p>Every section has its own sharing switch, so the agent never sees anything you keep private. Safety rules are enforced in the app itself, not just in a prompt.</p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="plain" id="private">
+    <div class="wrap">
+      <h2>Your data, behind your own walls</h2>
+      <p class="sub">No account to sign up for, no cloud service tracking what you read, and no middleman between you and your content.</p>
+      <ul class="facts">
+        <li>
+          <h3>Stored on your own computer</h3>
+          <p>Your entire library lives in one private file on your own machine, with fast full-text search, one-click backups, and rules you set for how long older items stay around.</p>
+        </li>
+        <li>
+          <h3>Private on your iPhone &amp; iPad</h3>
+          <p>Keep the app running on a Mac at home and read, listen, and chat from your iPhone, iPad, or another Mac over Tailscale. Your library never touches the public internet. <a href="/docs/tailscale">Set up Tailscale</a></p>
+        </li>
+        <li>
+          <h3>Your keys stay on your device</h3>
+          <p>Logins and API keys are encrypted with your computer’s built-in credential store and never sent anywhere you didn’t ask for.</p>
+        </li>
+        <li>
+          <h3>Open source, no lock-in</h3>
+          <p>Export your subscriptions anytime as standard OPML, keep full backups of your library, or inspect every line of code on GitHub. <a href={`${GITHUB}/tree/main/docs`}>Developer docs</a></p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="band" id="get">
+    <div class="wrap get">
+      <div>
+        <h2>It’s early</h2>
+        <p class="sub">fn internet is in early alpha, built solo, and moving fast. Prebuilt installers are not published yet, so for now you build it from source. Issues and pull requests open with the first stable release.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href={GITHUB}>View on GitHub</a>
+          <a class="btn" href="/docs/overview">Start with the overview</a>
+        </div>
+      </div>
+      <div class="code">
+        <button type="button" class="copy" data-copy>Copy</button>
+        <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
+        <pre tabindex="0"><code>git clone https://github.com/chrisvanbuskirk/fn-internet.git
+cd fn-internet
+npm ci
+npm run desktop:dev</code></pre>
+        <p>Requires Node.js 24 or newer and Rust. Launches an isolated development library so nothing touches your personal files.</p>
+      </div>
+    </div>
+  </section>
+</Base>

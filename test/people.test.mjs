@@ -90,6 +90,79 @@ test('paging continues after a position, so favoriting or pausing while paging s
   assert.equal(third.nextAfter, null);
 });
 
+test('whoever posted most recently comes first, each with their newest post and what is unread, and paging holds', async t => {
+  const f = library(t);
+  const { ann, bob, cat, dan } = await cast(f);
+  const page = f.service.people({ sort: 'recent' });
+  assert.deepEqual(page.items.slice(0, 2).map(person => person.name), ['Bob Park', 'cat'], 'newest post first');
+  assert.deepEqual(page.items.slice(2).map(person => person.name).sort(), ['Ann Lee', 'Dan Ito'], 'people with no posts yet come last');
+  const by = Object.fromEntries(page.items.map(person => [person.id, person]));
+  assert.deepEqual(by[bob.id].latest, { at: '2026-11-02T00:00:00.000Z', text: 'a repost' }, 'the newest thing in their list, which is what their page opens to');
+  assert.equal(by[bob.id].unread, 3);
+  assert.deepEqual(by[cat.id].latest, { at: '2026-11-01T12:00:00.000Z', text: 'hello' });
+  assert.equal(by[ann.id].latest, null);
+  assert.equal(by[ann.id].unread, 0);
+  assert.equal(f.service.person(dan.id).latest, null, 'one person carries the same');
+  const newest = f.service.itemList({ sourceId: bob.id }).items[0];
+  f.service.itemUpdate(newest.id, { read: true });
+  assert.equal(f.service.person(bob.id).unread, 2);
+
+  const seen = [];
+  let after;
+  do {
+    const part = f.service.people({ sort: 'recent', limit: 1, ...(after ? { after } : {}) });
+    seen.push(...part.items.map(person => person.id));
+    after = part.nextAfter;
+  } while (after);
+  assert.equal(seen.length, 4, 'one at a time reaches everyone, with and without posts');
+  assert.equal(new Set(seen).size, 4, 'and no one twice');
+  assert.deepEqual(seen.slice(0, 2), [bob.id, cat.id]);
+  assert.throws(() => f.service.people({ sort: 'recent', after: f.service.people({ limit: 1 }).nextAfter }), /after value/, 'a position by name is not one in this order');
+  assert.throws(() => f.service.people({ after: f.service.people({ sort: 'recent', limit: 1 }).nextAfter }), /after value/);
+  assert.throws(() => f.service.people({ sort: 'loudest' }));
+});
+
+test('posts from everyone in one list, newest first, without anyone who is quieted', async t => {
+  const f = library(t);
+  const { bob, cat } = await cast(f);
+  const website = f.service.sourceList().items.find(source => source.connectorId === 'rss');
+  f.feeds.set('A Website', [{ externalId: 'article', url: 'https://example.com/article', title: 'An article', kind: 'article', publishedAt: '2026-11-03T00:00:00.000Z' }]);
+  await f.service.sync(website.id);
+  const before = f.syncs();
+
+  const all = f.service.peoplePosts();
+  assert.equal(all.total, 4, 'a website is not a person');
+  assert.equal(all.items[0].title, 'a repost');
+  assert.equal(all.items.at(-1).title, 'older');
+  assert.deepEqual(all.items.map(item => item.title).sort(), ['a repost', 'hello', 'newer', 'older']);
+  assert.deepEqual(f.service.peoplePosts({ network: 'mastodon' }).items.map(item => item.title), ['hello']);
+  assert.deepEqual(f.service.peoplePosts({ query: 'newer' }).items.map(item => item.title), ['newer']);
+
+  const first = f.service.peoplePosts({ limit: 1 });
+  assert.ok(first.nextAfter);
+  const rest = f.service.peoplePosts({ limit: 10, after: first.nextAfter });
+  assert.equal(rest.items.length, 3);
+  assert.ok(!rest.items.some(item => item.id === first.items[0].id));
+  assert.equal(rest.nextAfter, null);
+
+  f.service.personFavorite(cat.id, true);
+  assert.deepEqual(f.service.peoplePosts({ favorite: true }).items.map(item => item.title), ['hello']);
+  assert.equal(f.service.peoplePosts({ favorite: false }).total, 3);
+
+  assert.equal(f.service.peoplePostsMarkRead({ network: 'mastodon' }).marked, 1, 'marks what the list shows');
+  assert.equal(f.service.peoplePosts({ unread: true }).total, 3);
+  assert.equal(f.service.itemList({ sourceId: website.id, unread: true }).total, 1, 'and nothing else');
+
+  f.service.sourceUpdate(bob.id, { enabled: false });
+  assert.deepEqual(f.service.peoplePosts().items.map(item => item.title), ['hello'], 'someone quieted leaves the list');
+  assert.equal(f.service.peoplePostsMarkRead().marked, 0);
+  assert.equal(f.service.itemList({ sourceId: bob.id, unread: true }).total, 3, 'their posts stay as they were, on their own page');
+  assert.equal(f.syncs(), before, 'reading the list collects nothing');
+  assert.throws(() => f.service.peoplePosts({ network: 'youtube' }));
+  assert.throws(() => f.service.peoplePosts({ after: 'not-a-position!' }), /after value/);
+  assert.throws(() => f.service.peoplePostsMarkRead({ sourceId: bob.id }), 'only what the list can show');
+});
+
 test('a favorite is local, free, capped, and only for people; X reads the same favorite', async t => {
   const f = library(t);
   const { ann, bob } = await cast(f);
@@ -142,6 +215,23 @@ test('HTTP and the CLI list people and set a favorite, and pausing stays on the 
   assert.equal(set.data.favorite, true);
   assert.equal((await call('/api/v1/people/missing', { method: 'PATCH', json: { favorite: true } })).status, 404);
   assert.deepEqual((await call('/api/v1/people?favorite=true')).data.items.map(person => person.name), ['Bob Park']);
+  const recent = await call('/api/v1/people?sort=recent&limit=1');
+  assert.equal(recent.data.items[0].name, 'Bob Park');
+  assert.equal(recent.data.items[0].latest.text, 'a repost');
+  assert.equal((await call(`/api/v1/people?sort=recent&after=${recent.data.nextAfter}`)).data.items[0].name, 'cat');
+  assert.equal((await call(`/api/v1/people?after=${recent.data.nextAfter}`)).status, 400, 'a position belongs to the order that gave it');
+
+  const posts = await call('/api/v1/people/posts?network=bluesky&limit=2');
+  assert.equal(posts.status, 200, 'the list of posts is not a person called posts');
+  assert.deepEqual(posts.data.items.map(item => item.title), ['a repost', 'newer']);
+  assert.equal(posts.data.total, 3);
+  assert.equal((await call(`/api/v1/people/posts?network=bluesky&after=${posts.data.nextAfter}`)).data.items[0].title, 'older');
+  assert.equal((await call('/api/v1/people/posts?colour=red')).status, 400);
+  assert.equal((await call('/api/v1/people/posts?unread=maybe')).status, 400);
+  assert.equal((await call('/api/v1/people/posts/mark-read', { method: 'POST', json: { network: 'bluesky' }, marker: false })).status, 403);
+  assert.equal((await call('/api/v1/people/posts/mark-read', { method: 'POST', json: { connectorId: 'rss' } })).status, 400);
+  assert.deepEqual((await call('/api/v1/people/posts/mark-read', { method: 'POST', json: { network: 'bluesky' } })).data, { marked: 3 });
+  assert.equal((await call('/api/v1/people/posts?unread=true')).data.total, 1, "Mastodon's post is still unread");
 
   await closeWebServer(server);
   f.service.close();

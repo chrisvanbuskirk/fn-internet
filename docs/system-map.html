@@ -366,7 +366,7 @@
 <div class="flow-body"><div class="flow-inner">
 <div class="flow-head"><span>Person</span><span>This computer</span><span>Server</span><span>Credentials folder</span><span>Other device</span><span>Tailscale Serve</span></div>
 <ol>
-<li class="person" style="--a:1;--b:2">Settings, Other devices, or <code>agent pair</code></li>
+<li class="person" style="--a:1;--b:2">Settings → Remote Access &amp; Devices, or <code>agent pair</code></li>
 <li style="--a:2;--b:3"><code>POST /agent/devices/pairing</code>, with the agent token</li>
 <li style="--a:3;--b:4">Store the code's hash, its expiry, and five tries</li>
 <li class="reply" style="--a:3;--b:2">The code, shown once</li>
@@ -407,8 +407,8 @@
 <h2 id="built-and-planned">Built and planned</h2>
 <table>
 <thead><tr><th></th><th>On <code>develop</code></th><th>Not built</th></tr></thead>
-<tbody><tr><td>Clients</td><td>The desktop app, the SwiftUI iPhone reader (<code>clients/iphone/</code>), the HTTP API, the CLI, and local MCP</td><td>iPhone offline cache/podcast playback, iPadOS, Android, and Catalyst apps. Any website</td></tr>
-<tr><td>Other devices</td><td>A device approved on this computer signs in with OAuth + PKCE, reads/updates the library over the API (used by the iPhone reader), and the server exposes <code>/changes</code> for incremental sync</td><td>Offline sync in the iPhone app. Push notifications</td></tr>
+<tbody><tr><td>Clients</td><td>The desktop app, the universal SwiftUI Apple client for iPhone, iPad, and Mac Catalyst (<code>clients/iphone/</code>, with offline cache/sync, podcast playback, Share Extension, and Agent chat), the HTTP API, the CLI, and local MCP</td><td>Android client, App Store distribution. Any website</td></tr>
+<tr><td>Other devices</td><td>A device approved on this computer signs in with OAuth + PKCE or QR pairing, reads/updates the library and chats over the API, and syncs offline via <code>/changes</code></td><td>Push notifications</td></tr>
 <tr><td>The agent</td><td>Claude Code, Codex, and Grok Build, through the tool gate and cards</td><td>Computer control, which has <a href="computer-control-plan.html">a plan</a>. OpenRouter as a provider</td></tr>
 <tr><td>Your accounts</td><td>X, Bluesky, and Mastodon channels, tried only against stand-ins</td><td>A real send from a real account. Threads and Instagram</td></tr>
 <tr><td>Sites you sign in to</td><td>Adding a site and its sections, the sign-in window, and one site collected when a person asks, from the command line or the API on this computer. Tried against a stand-in browser, and its guard in real Chrome against a synthetic site</td><td>A schedule for sites, a Sites group in Connections, the agent reading what a site collected or asking for a collection, and learning a site. A run against a real site</td></tr>

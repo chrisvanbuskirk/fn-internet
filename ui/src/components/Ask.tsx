@@ -19,9 +19,15 @@ import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { useMentions } from './Mentions.tsx';
 
-export function loginLabel({ method, plan }: AgentRuntimeStatus): string {
+const ACCOUNT_LOGIN_LABEL: Record<string, string> = {
+  'claude-code': 'Claude account',
+  codex: 'ChatGPT account',
+  grok: 'Grok account',
+};
+
+export function loginLabel({ id, method, plan }: AgentRuntimeStatus): string {
   if (method === 'apiKey') return 'API key, billed to that key';
-  if (method === 'subscription') return plan ? `${plan} plan` : 'plan';
+  if (method === 'subscription') return plan ? `${plan} plan` : (ACCOUNT_LOGIN_LABEL[id] ?? 'account');
   return 'signed in';
 }
 

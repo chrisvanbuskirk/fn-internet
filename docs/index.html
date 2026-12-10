@@ -7,66 +7,89 @@
 <link rel="stylesheet" href="assets/docs.css">
 <script src="assets/docs.js"></script>
 </head>
-<body>
+<body class="wide">
 <main>
 <h1>fn internet documentation</h1>
-<p>fn internet is a content and agent application for the people and publications you choose. It is an app that opens to content, with recognizable website, X, YouTube, Bluesky, Mastodon, and podcast sections, a finite daily selection, and an optional Everything archive. Collection and ranking should be understandable and controllable. An agent can manage connections through the same core used by the desktop app and mobile apps.</p>
+<p>fn internet is an app for the websites, podcasts, videos, and people you choose, with an agent beside them. It opens to content, keeps a section for each kind of source, picks a short selection each day, and keeps an Everything archive for when you want it all in one list. What it collects stays in a library on your own computer.</p>
 <p>The project is maintained in the <a href="https://github.com/chrisvanbuskirk/fn-internet">chrisvanbuskirk/fn-internet repository</a>. A copy of the software is separate from its owner's library, credentials, and provider authorizations.</p>
+<figure class="shots one">
+<picture><source data-dark media="(prefers-color-scheme: dark)" srcset="images/app/websites-dark.webp"><img src="images/app/websites-light.webp" alt="The app with a website open: a sidebar of sections, a list of articles, and one article in the reading pane." width="1600" height="1000" loading="lazy"></picture>
+<figcaption>A website open in the app. The screenshots in these guides are the app with its author's own library.</figcaption>
+</figure>
 
-<h2 id="choose-a-starting-point">Choose a starting point</h2>
+<h2 id="choose-a-starting-point">Using the app</h2>
 <table>
 <thead><tr><th>I want to…</th><th>Start here</th></tr></thead>
-<tbody><tr><td>Run the app or understand the product</td><td><a href="overview.html">Overview</a></td></tr>
-<tr><td>Understand how the app and its built-in server fit together, or build it</td><td><a href="desktop.html">The desktop app</a></td></tr>
-<tr><td>See what has been built and what was actually verified</td><td><a href="project-status.html">Project status and history</a></td></tr>
-<tr><td>Operate a host, Tailscale access, scheduled jobs, or backups</td><td><a href="operations.html">Operations runbook</a></td></tr>
-<tr><td>Connect my X follows or YouTube subscriptions</td><td><a href="account-setup.html">Account setup</a></td></tr>
-<tr><td>Connect public Bluesky follows without a key</td><td><a href="bluesky.html">Bluesky connection</a></td></tr>
-<tr><td>Collect from the people I follow on Mastodon</td><td><a href="mastodon.html">Mastodon connection</a></td></tr>
-<tr><td>Shape my X feed and control paid collection</td><td><a href="x-feed.html">Your X feed</a></td></tr>
-<tr><td>Let the agent use my X, Bluesky, and Mastodon accounts</td><td><a href="channels.html">Your accounts</a></td></tr>
+<tbody><tr><td>Get started and see what the app does</td><td><a href="overview.html">Getting started</a></td></tr>
+<tr><td>Learn the desktop app, podcasts, transcripts, and Home</td><td><a href="desktop.html">Using the desktop app</a></td></tr>
+<tr><td>Read and listen on my iPhone, iPad, or another Mac</td><td><a href="tailscale.html">Phone &amp; iPad (Tailscale)</a></td></tr>
+<tr><td>Connect my X follows, YouTube subscriptions, or AI agent</td><td><a href="account-setup.html">Connect X, YouTube &amp; agents</a></td></tr>
+<tr><td>Shape my X feed and set a daily budget</td><td><a href="x-feed.html">Your X feed</a></td></tr>
+<tr><td>Connect public Bluesky follows without a key</td><td><a href="bluesky.html">Bluesky</a></td></tr>
+<tr><td>Collect from the people I follow on Mastodon</td><td><a href="mastodon.html">Mastodon</a></td></tr>
+<tr><td>Let the agent use my X, Bluesky, or Mastodon accounts</td><td><a href="channels.html">Your accounts</a></td></tr>
+<tr><td>Understand why YouTube Music podcasts are not synced</td><td><a href="youtube-music.html">YouTube Music</a></td></tr>
+</tbody>
+</table>
+
+<h2 id="recommended-onboarding">Your first run</h2>
+<p>The first time you open fn internet on a new library, the <strong>Setup guide</strong> walks you through connecting an AI agent (optional), importing websites and podcasts from OPML or the built-in directory, importing YouTube subscriptions, choosing social accounts, and picking a starting Home theme. You can skip any step or run it again later from <strong>Settings → General → Setup guide</strong>.</p>
+<p>When you are ready to read from your phone or iPad, follow <a href="tailscale.html">Phone &amp; iPad (Tailscale)</a>. To connect X or YouTube accounts, see <a href="account-setup.html">Account setup</a>. New X follows start paused so nothing spends money until you choose who to collect.</p>
+
+<h2 id="three-useful-distinctions">Three things worth knowing</h2>
+<p><strong>Connecting an account is separate from collecting posts.</strong> Signing in gives read permission. Checking follows adds people to your list. Refreshing fetches new posts or videos. Nothing starts collecting or spending money behind your back.</p>
+<p><strong>Today is a short daily selection, not an endless feed.</strong> Today picks up to 20 items across your sections and stays put until you click <strong>New selection</strong>. Everything else stays organized in its own section and in Everything.</p>
+<p><strong>Your library stays private on your own computer.</strong> Tailscale lets your own devices reach your Mac privately without ever putting your library on the public internet. Everyone you approve on your Mac shares the same library and read/save state.</p>
+
+<section data-where="repository">
+<h2 id="for-developers">Building on it, or changing it</h2>
+<table>
+<thead><tr><th>I want to…</th><th>Start here</th></tr></thead>
+<tbody><tr><td>Operate a headless host, LaunchAgents, backups, or recovery</td><td><a href="operations.html">Operations runbook</a></td></tr>
+<tr><td>See what runs, the network and tailnet, and what each part can reach</td><td><a href="system-map.html">System map</a></td></tr>
+<tr><td>Change the core, storage, ranking, or authorization</td><td><a href="architecture.html">Architecture</a></td></tr>
+<tr><td>Read on iPhone, iPad, or Mac Catalyst, or build an HTTP client</td><td><a href="api.html">API guide</a> and <a href="../server-assets/openapi.json">OpenAPI contract</a></td></tr>
 <tr><td>Know which sources are supported and what each fetches</td><td><a href="connectors.html">Connector guide</a></td></tr>
+<tr><td>Connect an MCP client, and see every tool it gets</td><td><a href="mcp.html">MCP server</a></td></tr>
+<tr><td>Let an agent add sources, import accounts, or maintain the library</td><td><a href="agent-workflows.html">Agent workflows</a></td></tr>
+<tr><td>Add anything the agent can do, or anything it reads</td><td><a href="prompt-injection.html">Prompt injection</a></td></tr>
+<tr><td>Choose a branch, open a PR, or promote an integrated version</td><td><a href="development-workflow.html">Development workflow</a></td></tr>
+<tr><td>Work on the repository as a coding agent</td><td><a href="../AGENTS.md">AGENTS.md</a></td></tr>
+</tbody>
+</table>
+<p>For development, read the architecture and AGENTS.md, use an isolated data directory, and run <code>npm run check</code>. A development checkout can be newer than the copy running on a host; inspect the running app or LaunchAgent before claiming a change is live.</p>
+<p>For client development, start with the API guide and OpenAPI document. The CLI and local stdio MCP server already use the shared core. The universal <a href="api.html#iphone-reader">Apple client</a> in <code>clients/iphone/</code> already builds for iPhone, iPad, and Mac Catalyst over the private API, with offline cache/sync, podcast playback, a Share Extension, and Agent chat. Android and App Store distribution remain planned.</p>
+</section>
+
+<section data-where="repository">
+<h2 id="plans-and-project-records">Plans and the project's records</h2>
+<p>These are the project's working files: what's planned, why something was built the way it was, and what's left. They're kept in the repository for whoever works on the app, and the website leaves them out.</p>
+<table>
+<thead><tr><th>I want to…</th><th>Start here</th></tr></thead>
+<tbody><tr><td>See what's in version 1, what waits for version 2, and the decisions between them</td><td><a href="todo.html">To-do</a> and <a href="roadmap.html">Roadmap</a></td></tr>
+<tr><td>See what has been built and what was actually verified</td><td><a href="project-status.html">Project status and history</a></td></tr>
+<tr><td>Build the on-board agent</td><td><a href="agent-plan.html">Agent plan</a></td></tr>
+<tr><td>Keep Claude Code, Codex, and Grok Build current, and review a new version</td><td><a href="cli-upkeep-plan.html">CLI upkeep plan</a></td></tr>
+<tr><td>Weigh letting the agent control the computer</td><td><a href="computer-control-plan.html">Computer control plan</a></td></tr>
+<tr><td>See what's left for reading the sites I subscribe to</td><td><a href="subscription-reading-plan.html">Subscription reading plan</a></td></tr>
+<tr><td>Let the agent read sites I'm signed in to, through my own browser</td><td><a href="subscription-signin-plan.html">Subscription sign-in plan</a></td></tr>
+<tr><td>Move secrets to the system credential store</td><td><a href="secret-storage-plan.html">Secret storage plan</a></td></tr>
+<tr><td>Have phone and tablet clients sign in, and what a device on the tailnet gets without it</td><td><a href="client-login-plan.html">Client login plan</a></td></tr>
 <tr><td>See what's built and what's next for podcasts: transcripts made here, the player, and more</td><td><a href="podcast-plan.html">Podcast plan</a></td></tr>
 <tr><td>Understand how podcast search works, and what reaches Apple</td><td><a href="podcast-search-plan.html">Podcast search plan</a></td></tr>
 <tr><td>Understand how finding a website's feed works, and the options for searching by topic</td><td><a href="rss-search-plan.html">RSS search plan</a></td></tr>
 <tr><td>Find things by what they mean as well as their words, and why that doesn't need a separate vector database</td><td><a href="semantic-search-plan.html">Search by meaning plan</a></td></tr>
-<tr><td>Let an agent add sources, import accounts, or maintain the library</td><td><a href="agent-workflows.html">Agent workflows</a></td></tr>
-<tr><td>Connect an MCP client, and see every tool it gets</td><td><a href="mcp.html">MCP server</a></td></tr>
-<tr><td>Read on iPhone or build an HTTP client</td><td><a href="api.html">API guide</a> and <a href="../server-assets/openapi.json">OpenAPI contract</a></td></tr>
-<tr><td>See what runs, the network and tailnet, and what each part can reach</td><td><a href="system-map.html">System map</a></td></tr>
-<tr><td>Change the core, storage, ranking, or authorization</td><td><a href="architecture.html">Architecture</a></td></tr>
-<tr><td>Build the on-board agent</td><td><a href="agent-plan.html">Agent plan</a></td></tr>
-<tr><td>Keep Claude Code, Codex, and Grok Build current, and review a new version</td><td><a href="cli-upkeep-plan.html">CLI upkeep plan</a></td></tr>
 <tr><td>Weigh adding Threads, and follow Threads people through Mastodon today</td><td><a href="threads-plan.html">Threads plan</a></td></tr>
-<tr><td>See what the social work leaves for later, and why</td><td><a href="social-gaps.html">Social gaps</a></td></tr>
 <tr><td>See what posting to X, Bluesky, and Mastodon can do, what each network allows, and what to build next</td><td><a href="posting-plan.html">Posting plan</a></td></tr>
 <tr><td>Understand why Home works as it does, and what's left to build</td><td><a href="home-view-plan.html">Home view plan</a></td></tr>
-<tr><td>Move secrets to the system credential store</td><td><a href="secret-storage-plan.html">Secret storage plan</a></td></tr>
-<tr><td>Have phone and tablet clients sign in, and what a device on the tailnet gets without it</td><td><a href="client-login-plan.html">Client login plan</a></td></tr>
-<tr><td>Add anything the agent can do, or anything it reads</td><td><a href="prompt-injection.html">Prompt injection</a></td></tr>
-<tr><td>Weigh letting the agent control the computer</td><td><a href="computer-control-plan.html">Computer control plan</a></td></tr>
-<tr><td>Read the sites I subscribe to, with whole articles collected into my library</td><td><a href="connectors.html#sites">Connectors</a> for what's built, and the <a href="subscription-reading-plan.html">Subscription reading plan</a> for the rest</td></tr>
-<tr><td>Let the agent read sites I'm signed in to, through my own browser</td><td><a href="subscription-signin-plan.html">Subscription sign-in plan</a></td></tr>
-<tr><td>Work on the repository as a coding agent</td><td><a href="../AGENTS.md">AGENTS.md</a></td></tr>
-<tr><td>Choose a branch, open a PR, or promote an integrated version</td><td><a href="development-workflow.html">Development workflow</a></td></tr>
-<tr><td>See what's in version 1, what waits for version 2, and the decisions between them</td><td><a href="todo.html">To-do</a> and <a href="roadmap.html">Roadmap</a></td></tr>
-<tr><td>Understand the limits of YouTube Music podcast access</td><td><a href="youtube-music.html">YouTube Music research</a></td></tr>
+<tr><td>See what the social work leaves for later, and why</td><td><a href="social-gaps.html">Social gaps</a></td></tr>
 </tbody>
 </table>
-
-<h2 id="three-useful-distinctions">Three useful distinctions</h2>
-<p><strong>Connections and content are different.</strong> Authorizing a provider gives read access. Importing or reconciling its follows/subscriptions creates local sources. Refreshing those sources fetches posts, videos, or feed entries. A successful earlier step does not establish that the next has succeeded.</p>
-<p><strong>The library and today's selection are different.</strong> Collection grows the local library. Today presents a saved selection for a calendar day, with source sections and a deliberate ending. Reading, saving, or collecting more items does not reshuffle a nonempty daily selection; <strong>New selection</strong> does. Everything, individual source archives, and Saved remain available separately.</p>
-<p><strong>Private access and provider authorization are different.</strong> Tailscale controls which devices can reach this installation. X and Google authorization allow outbound collection from those providers. Everyone admitted to this installation shares the same library and read/save state; there is no application-level multi-user account system.</p>
-
-<h2 id="recommended-onboarding">Recommended onboarding</h2>
-<p>For a new installation, follow the overview's app startup, add one source, and verify that its content appears. Then use the account setup guide if you want follows/subscriptions, and the desktop and operations guides for private remote access, scheduling, and backups. New X imports are paused until you select which paid feeds to collect.</p>
-<p>For development, read the architecture and AGENTS.md, use an isolated data directory, and run <code>npm run check</code>. A development checkout can be newer than the copy running on a host; inspect the running app or LaunchAgent before claiming a change is live.</p>
-<p>For client development, start with the API guide and OpenAPI document. The CLI and local stdio MCP server already use the shared core. The <a href="api.html#iphone-reader">iPhone reader</a> uses the private API. Catalyst, iPadOS, and Android clients remain planned.</p>
 
 <h2 id="keeping-these-guides-accurate">Keeping these guides accurate</h2>
 <p>The architecture, API, connectors, and agent guides describe the implementation in this checkout. Project status records dated evidence about a particular installation. Operations contains repeatable procedures. Treat dated counts and validation results as snapshots, then inspect current status when operating the service.</p>
 <p>When behavior changes, update the appropriate guide and contract together, in the same PR. See <a href="development-workflow.html#editing-these-guides">editing these guides</a>. Keep personal source lists, account identities, browsing history, provider exports, tokens, and databases out of documentation and Git. Use synthetic examples rather than copies of the live library.</p>
+</section>
 </main>
 </body>
 </html>

@@ -1,7 +1,7 @@
 import { collectionCounts, collectionQuery, collectionRun } from './collection-log.js';
 import { canonicalUrl, selectEditionItems } from './edition.js';
 export { canonicalUrl };
-import type { CollectionReason, CollectionRun, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import type { CollectionReason, CollectionRun, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { createBackup, listBackups } from './backups.js';
 import { DeviceAccess } from './devices.js';
-import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, searchTerms, Store } from './store.js';
+import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
 import { ImageCache, KeptImages } from './images.js';
 import type { QueueChange } from './podcast-types.js';
@@ -93,6 +93,17 @@ const MOST_UNDOS = 20;
 const X_WORD_LISTS = { hidden: { key: 'mutedWords', most: 30, label: 'hidden words' }, topics: { key: 'interests', most: 20, label: 'topics' } } as const;
 export type XWordList = keyof typeof X_WORD_LISTS;
 const personPosition = (person: { name: string; id: string }) => Buffer.from(JSON.stringify([person.name.toLowerCase(), person.id]), 'utf8').toString('base64url');
+/** Where to continue a list of people kept newest post first. Someone with no posts yet has no time, and comes last. */
+const personRecentPosition = (person: Pick<Person, 'id' | 'latest'>) => Buffer.from(JSON.stringify(['recent', person.latest?.at ?? null, person.id]), 'utf8').toString('base64url');
+function readPersonRecentPosition(text: string): { at: string | null; id: string } | null {
+  if (text.length > 600 || !/^[A-Za-z0-9_-]+$/.test(text)) return null;
+  try {
+    const parsed = z.tuple([z.literal('recent'), z.string().min(1).max(64).nullable(), z.string().min(1).max(200)]).safeParse(JSON.parse(Buffer.from(text, 'base64url').toString('utf8')));
+    return parsed.success ? { at: parsed.data[1], id: parsed.data[2] } : null;
+  } catch {
+    return null;
+  }
+}
 function readPersonPosition(text: string): { name: string; id: string } | null {
   if (text.length > 600 || !/^[A-Za-z0-9_-]+$/.test(text)) return null;
   try {
@@ -106,6 +117,20 @@ const pagination = z.object({
   offset: z.number().int().min(0).max(1_000_000).default(0),
 }).strict();
 const noteInput = z.object({ id: z.string().min(1).max(200).optional(), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(12_000) }).strict();
+const onboardingStatusSchema = z.enum(['pending', 'in_progress', 'completed', 'skipped']);
+const onboardingSocialSchema = z.enum(['bluesky', 'mastodon', 'x']);
+const onboardingStepSchema = z.enum(['agent', 'websites', 'podcasts', 'youtube', 'social-pick', 'social-bluesky', 'social-mastodon', 'social-x', 'agent-chat', 'launch']);
+const onboardingStateSchema = z.object({
+  status: onboardingStatusSchema,
+  step: onboardingStepSchema.nullable(),
+  selectedSocial: z.array(onboardingSocialSchema).max(3),
+  completedAt: z.iso.datetime({ offset: true }).nullable(),
+}).strict();
+const onboardingUpdateSchema = z.object({
+  status: onboardingStatusSchema.optional(),
+  step: onboardingStepSchema.nullable().optional(),
+  selectedSocial: z.array(onboardingSocialSchema).max(3).optional(),
+}).strict();
 /** Single-line folder label; whitespace or empty clears the folder to null. */
 const folderName = z.string().transform(value => value.replace(/\s+/g, ' ').trim())
   .refine(value => value.length <= 60, 'Folder name must be 60 characters or fewer.')
@@ -433,6 +458,38 @@ export class InternetService {
 
   status(): LibraryStatus { return { ...this.store.status(), collecting: this.collecting() }; }
 
+  onboardingGet(onThisComputer: boolean): OnboardingView {
+    const raw = this.store.settingGet(ONBOARDING_STATE);
+    const parsed = onboardingStateSchema.safeParse(raw);
+    const state: OnboardingState = parsed.success
+      ? parsed.data
+      : { status: 'completed', step: null, selectedSocial: [], completedAt: null };
+    const counts = this.store.status();
+    const shouldShow = onThisComputer && (
+      state.status === 'in_progress'
+      || (state.status === 'pending' && counts.sourceCount === 0 && counts.total === 0)
+    );
+    return { state, shouldShow };
+  }
+
+  onboardingUpdate(input: unknown): OnboardingView {
+    const patch = onboardingUpdateSchema.parse(input);
+    const current = this.onboardingGet(true).state;
+    const status = patch.status ?? current.status;
+    const selectedSocial = patch.selectedSocial !== undefined
+      ? (['bluesky', 'mastodon', 'x'] as const).filter(id => patch.selectedSocial!.includes(id))
+      : current.selectedSocial;
+    const step: OnboardingStepId | null = patch.step !== undefined ? patch.step : current.step;
+    const completedAt = patch.status === 'completed'
+      ? (current.status === 'completed' && current.completedAt ? current.completedAt : new Date(this.now()).toISOString())
+      : patch.status !== undefined
+        ? null
+        : current.completedAt;
+    const next: OnboardingState = { status, step, selectedSocial, completedAt };
+    this.store.settingSet(ONBOARDING_STATE, next);
+    return this.onboardingGet(true);
+  }
+
   /** Which sections are bringing in new items: something there is on, and whatever it needs is connected. */
   private collecting(): string[] {
     const on = new Set(this.collectable().map(source => source.connectorId));
@@ -455,25 +512,65 @@ export class InternetService {
   }
 
   /**
-   * Everyone on X, Bluesky, and Mastodon, by name, across networks. `after` continues from a position the last page
-   * returned, so changing a favorite or a pause while paging skips no one.
+   * Everyone on X, Bluesky, and Mastodon, across networks: by name, or with `sort: 'recent'`, whoever posted most recently
+   * first. `after` continues from a position the last page returned, so changing a favorite or a pause while paging skips no one.
    */
   people(input: unknown = {}): PeoplePage {
+    const wrongAfter = "That after value isn't one a list of people in this order returned. Start again without it.";
     const query = z.object({
       network: z.enum(['x', 'bluesky', 'mastodon']).optional(),
       collecting: z.boolean().optional(), favorite: z.boolean().optional(),
       query: z.string().trim().min(1).max(200).optional(),
+      sort: z.enum(['name', 'recent']).default('name'),
       limit: z.number().int().min(1).max(100).default(50),
-      after: z.string().min(1).max(600).transform((text, context) => {
-        const position = readPersonPosition(text);
-        if (!position) context.addIssue({ code: 'custom', message: "That after value isn't one a list of people returned. Start again without it." });
-        return position ?? z.NEVER;
-      }).optional(),
-    }).strict().parse(input);
-    const { total, rows } = this.store.people({ connectorIds: query.network ? [query.network] : [...SOCIAL_CONNECTORS], collecting: query.collecting, favorite: query.favorite, words: query.query, after: query.after, limit: query.limit + 1 });
+      after: z.string().min(1).max(600).optional(),
+    }).strict().superRefine((value, context) => {
+      if (value.after !== undefined && !(value.sort === 'recent' ? readPersonRecentPosition(value.after) : readPersonPosition(value.after))) context.addIssue({ code: 'custom', path: ['after'], message: wrongAfter });
+    }).parse(input);
+    const recent = query.sort === 'recent';
+    const { total, rows } = this.store.people({
+      connectorIds: query.network ? [query.network] : [...SOCIAL_CONNECTORS], collecting: query.collecting, favorite: query.favorite, words: query.query, sort: query.sort, limit: query.limit + 1,
+      after: !recent && query.after ? readPersonPosition(query.after) ?? undefined : undefined,
+      recentAfter: recent && query.after ? readPersonRecentPosition(query.after) ?? undefined : undefined,
+    });
     const items = rows.slice(0, query.limit) as Person[];
     const last = items.at(-1);
-    return { items, total, limit: query.limit, nextAfter: rows.length > query.limit && last ? personPosition(last) : null };
+    return { items, total, limit: query.limit, nextAfter: rows.length > query.limit && last ? (recent ? personRecentPosition(last) : personPosition(last)) : null };
+  }
+
+  /** What X's hidden words are now, for lists that show X's posts beside other networks'. None while no account is connected. */
+  private xHiddenWords(): string[] {
+    const account = this.accountStatus().items.find(item => item.provider === 'x')?.account;
+    return account ? this.store.xFeedState(account.id).settings.mutedWords : [];
+  }
+
+  private peopleFilter(network: Person['network'] | undefined, favorite: boolean | undefined) {
+    return { networks: network ? [network] : [...SOCIAL_CONNECTORS], favorite, hiddenWords: this.xHiddenWords() };
+  }
+
+  /**
+   * Posts from everyone on X, Bluesky, and Mastodon in one list, newest first. It leaves out people who are quieted, and
+   * what X's hidden words hide, so it shows what each network's own list would. Reads the library only: it never collects.
+   */
+  peoplePosts(input: unknown = {}): ItemPage {
+    const { network, favorite, after, ...rest } = z.object({
+      network: z.enum(['x', 'bluesky', 'mastodon']).optional(), favorite: z.boolean().optional(), unread: z.boolean().optional(),
+      query: z.string().trim().min(1).max(200).optional(),
+      limit: z.number().int().min(1).max(100).default(50),
+      after: afterField,
+    }).strict().parse(input);
+    return this.store.itemList({ ...rest, offset: 0, people: this.peopleFilter(network, favorite), ...(after ? { after } : {}) });
+  }
+
+  /** Marks read what that list shows, and nothing it leaves out, in one transaction. */
+  peoplePostsMarkRead(input: unknown = {}): { marked: number } {
+    const { network, favorite, at, before, ...rest } = z.object({
+      network: z.enum(['x', 'bluesky', 'mastodon']).optional(), favorite: z.boolean().optional(),
+      query: z.string().trim().min(1).max(200).optional(),
+      before: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for before.').optional(),
+      at: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for at.').optional(),
+    }).strict().parse(input);
+    return this.store.itemsMarkRead({ ...rest, ...(before === undefined ? {} : { before: new Date(Date.parse(before)).toISOString() }), people: this.peopleFilter(network, favorite) }, this.changedAt(at));
   }
 
   /** Makes someone a favorite, or not. It changes ranking here and nothing at the provider, and costs nothing. */
@@ -760,13 +857,14 @@ export class InternetService {
     } finally { this.keyChecks.delete(provider.id); }
   }
 
-  xFeed(query: { mode?: 'ranked' | 'latest'; limit?: number; offset?: number; query?: string; unread?: boolean } = {}) {
-    const parsed = z.object({ mode: z.enum(['ranked','latest']).default('ranked'), limit: z.number().int().min(1).max(100).default(20), offset: z.number().int().min(0).max(1000000).default(0), query: z.string().max(200).optional(), unread: z.boolean().optional() }).strict().parse(query);
+  xFeed(query: { mode?: 'ranked' | 'latest'; limit?: number; offset?: number; query?: string; unread?: boolean; favorite?: boolean } = {}) {
+    const parsed = z.object({ mode: z.enum(['ranked','latest']).default('ranked'), limit: z.number().int().min(1).max(100).default(20), offset: z.number().int().min(0).max(1000000).default(0), query: z.string().max(200).optional(), unread: z.boolean().optional(), favorite: z.boolean().optional() }).strict().parse(query);
     const account = this.accountStatus().items.find(item=>item.provider==='x')!;
     const accountId = account.account?.id ?? '';
     const state = this.store.xFeedState(accountId);
     const people = this.store.xSources(accountId).map(({id,name,enabled,weight,config,avatarUrl})=>({id,name,enabled,weight,username:String(config.username),...(avatarUrl?{avatarUrl}:{})}));
-    const candidates = this.store.xCandidates(accountId).filter(({item})=>(!parsed.unread || !item.read) && (!parsed.query || `${item.title} ${item.summary ?? ''} ${item.author ?? ''} ${item.post ? postWords(item.post) : ''}`.toLowerCase().includes(parsed.query.toLowerCase())));
+    const favorites = parsed.favorite === undefined ? null : new Set(this.store.favoriteIds('x'));
+    const candidates = this.store.xCandidates(accountId).filter(({item})=>(!parsed.unread || !item.read) && (!favorites || favorites.has(item.sourceId) === parsed.favorite) && (!parsed.query || `${item.title} ${item.summary ?? ''} ${item.author ?? ''} ${item.post ? postWords(item.post) : ''}`.toLowerCase().includes(parsed.query.toLowerCase())));
     const ranked = rankXItems(candidates,state.settings,this.store.xSavedSources(),this.now(),parsed.mode==='latest');
     const items = ranked.slice(parsed.offset,parsed.offset+parsed.limit);
     return { items, total: ranked.length, limit: parsed.limit, offset: parsed.offset, nextOffset: parsed.offset+items.length<ranked.length ? parsed.offset+items.length : null,

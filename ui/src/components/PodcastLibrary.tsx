@@ -15,15 +15,20 @@ const GiB = 1024;
  * audio. The core decides what each means. This only shows them and saves what the person changes.
  */
 export function PodcastLibrarySettings() {
-  const { fail, announce, epoch } = useApp();
+  const { fail, announce, epoch, server } = useApp();
   const [library, setLibrary] = useState<PodcastLibrary | null>(null);
   const [latest, setLatest] = useState('');
   const [limit, setLimit] = useState('');
   const [busy, run] = useTask();
   const shown = useCallback((next: PodcastLibrary) => { setLibrary(next); setLatest(String(next.defaults.latest)); setLimit(String(Math.round(next.limitMiB / GiB))); }, []);
   const load = useCallback(() => api<PodcastLibrary>('/podcasts/library').then(shown), [shown]);
-  useEffect(() => { void load().catch(fail); }, [load, fail, epoch]);
-  if (!library) return <Section title="Defaults for every show"><p className="hint">Loading podcast defaults…</p></Section>;
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void api<PodcastLibrary>('/podcasts/library').then(next => { if (active) shown(next); }).catch(error => { if (active) fail(error); });
+    return () => { active = false; };
+  }, [shown, fail, epoch, server.state]);
+  if (!library) return <Section title="Defaults for every show"><p className="hint">{server.state !== 'running' ? 'Waiting for the local server…' : 'Loading podcast defaults…'}</p></Section>;
   const save = (body: { defaults?: Partial<PodcastDefaults>; limitMiB?: number; autoChapters?: boolean }) => run(async () => {
     shown(await api<PodcastLibrary>('/podcasts/library', { method: 'PUT', body }));
     announce('Podcasts settings saved.');
@@ -54,7 +59,7 @@ export function PodcastLibrarySettings() {
           <option value="local-only" disabled={!library.transcription.available}>Transcribe every download on this computer</option>
         </select>
       </Row>
-      {!library.transcription.available && <p className="hint">Transcribing here needs FFmpeg, whisper-cli, and a Whisper model, chosen in <a href="#settings">Settings</a>. Publisher transcripts work without them.</p>}
+      {!library.transcription.available && <p className="hint">Transcribing here needs FFmpeg, whisper-cli, and a Whisper model under <a href="#settings/podcasts" onClick={event => { event.preventDefault(); document.getElementById('settings-podcasts-tools')?.scrollIntoView({ behavior: 'smooth' }); }}>Local transcription &amp; audio tools below</a>. Publisher transcripts work without them.</p>}
       <Switch
         label="Create chapters with the agent after transcription"
         hint="Runs only when an episode has no publisher or embedded chapters. Off by default because it uses your agent model (~$0.01–$0.03 per episode on an API key)."
@@ -73,6 +78,8 @@ export function PodcastLibrarySettings() {
         {limitChanged && <div className="form-buttons"><button className="btn" type="button" onClick={() => setLimit(String(Math.round(library.limitMiB / GiB)))}>Cancel</button><button className="btn btn-primary" type="submit" disabled={busy}>Save</button></div>}
       </form>
     </Section>
-    <PlaybackSettings />
+    <div id="settings-podcasts-playback">
+      <PlaybackSettings />
+    </div>
   </>;
 }

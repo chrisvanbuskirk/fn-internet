@@ -2,7 +2,7 @@ import type { XRefreshResult } from './types.ts';
 
 const SKIPPED: Readonly<Record<string, string>> = {
   paused: 'Collection is paused.',
-  not_connected: 'Authorize your X account in Connections.',
+  not_connected: 'Authorize your X account in Settings.',
   busy: 'A collection is already running.',
   cooldown: 'The next check is not due yet.',
   no_people: 'Include at least one person first.',

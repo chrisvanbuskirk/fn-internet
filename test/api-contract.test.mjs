@@ -34,7 +34,7 @@ test('every read the contract lists answers in the shape it promises', { timeout
   // Skipping has to stay the exception, or a pass would mean little. These are the ones with a reason.
   const skipped = Object.fromEntries(report.results.filter(entry => entry.outcome === 'skipped').map(entry => [entry.path, entry.why]));
   assert.ok(report.passed >= 50, `only ${report.passed} reads were checked: ${JSON.stringify(skipped)}`);
-  for (const path of ['/sources', '/sources/{id}', '/items', '/items/{id}', '/status', '/people', '/x/feed', '/home', '/edition', '/accounts', '/agent/chats', '/refreshes', '/collection-log', '/retention', '/schedules', '/podcasts/transcripts/search', '/podcasts/playback', '/podcasts/sources/{id}/playback', '/podcasts/sources/{id}/related']) {
+  for (const path of ['/sources', '/sources/{id}', '/items', '/items/{id}', '/status', '/onboarding', '/people', '/x/feed', '/home', '/edition', '/accounts', '/agent/chats', '/refreshes', '/collection-log', '/retention', '/schedules', '/podcasts/transcripts/search', '/podcasts/playback', '/podcasts/sources/{id}/playback', '/podcasts/sources/{id}/related']) {
     assert.equal(report.results.find(entry => entry.path === path)?.outcome, 'passed', `GET ${path} was ${skipped[path] ?? 'not checked'}`);
   }
 });

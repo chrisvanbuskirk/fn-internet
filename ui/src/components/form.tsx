@@ -1,4 +1,4 @@
-import { Children, cloneElement, isValidElement, useId, type ComponentType, type FormEvent, type ReactElement, type ReactNode } from 'react';
+import { Children, cloneElement, isValidElement, useId, type ComponentType, type FormEvent, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { ArrowUpRight, ChevronRight } from 'lucide-react';
 import { safeLink } from '../lib/links.ts';
 
@@ -81,11 +81,11 @@ export function ActionRow({ children, detail, onClick, disabled, danger, submit,
 }
 
 /** A row that opens more, in the app or, for a web address, in the person's browser. */
-export function LinkRow({ href, url, children, detail, icon }: { href?: string; url?: string; children: ReactNode; detail?: ReactNode; icon?: RowIcon }) {
+export function LinkRow({ href, url, onClick, children, detail, icon }: { href?: string; url?: string; onClick?(event: MouseEvent<HTMLAnchorElement>): void; children: ReactNode; detail?: ReactNode; icon?: RowIcon }) {
   const external = url ? safeLink(url) : null;
   if (url && !external) return null;
   return (
-    <a className={iconic('form-action form-link', icon)} href={external ?? href}>
+    <a className={iconic('form-action form-link', icon)} href={external ?? href} onClick={onClick}>
       {icon && <Glyph icon={icon} />}
       <span className="form-link-text">{children}</span>
       {detail && <span className="form-link-detail">{detail}</span>}

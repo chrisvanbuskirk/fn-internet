@@ -1,0 +1,42 @@
+---
+// One screenshot of the app, in the window it runs in. Each is a pair, `name-light.png` and `name-dark.png`,
+// in src/assets/screens at 2880 by 1800. The dark sources follow the system until someone picks a theme, and
+// then public/site.js points them at that choice, so only the picture that shows is downloaded.
+import { getImage } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+
+interface Props {
+  name: string;
+  alt: string;
+  eager?: boolean;
+  sizes?: string;
+}
+
+const { name, alt, eager = false, sizes = '(min-width: 1320px) 1200px, (max-width: 620px) 160vw, 94vw' } = Astro.props;
+const files = import.meta.glob<{ default: ImageMetadata }>('../assets/screens/*.png', { eager: true });
+const file = (scheme: 'light' | 'dark') => {
+  const found = files[`../assets/screens/${name}-${scheme}.png`];
+  if (!found) throw new Error(`No screenshot named ${name}-${scheme}.png in src/assets/screens`);
+  return found.default;
+};
+
+const widths = [800, 1200, 1600, 2400, 2880];
+const srcset = async (scheme: 'light' | 'dark', format: 'avif' | 'webp') =>
+  (await getImage({ src: file(scheme), format, widths, quality: format === 'avif' ? 62 : 84 })).srcSet.attribute;
+const [darkAvif, darkWebp, lightAvif, lightWebp] = await Promise.all([
+  srcset('dark', 'avif'), srcset('dark', 'webp'), srcset('light', 'avif'), srcset('light', 'webp'),
+]);
+const fallback = await getImage({ src: file('light'), format: 'webp', width: 1600, quality: 84 });
+---
+<figure class="shot">
+  <div class="shot-window">
+    <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+    <picture>
+      <source data-dark media="(prefers-color-scheme: dark)" type="image/avif" srcset={darkAvif} sizes={sizes} />
+      <source data-dark media="(prefers-color-scheme: dark)" type="image/webp" srcset={darkWebp} sizes={sizes} />
+      <source type="image/avif" srcset={lightAvif} sizes={sizes} />
+      <source type="image/webp" srcset={lightWebp} sizes={sizes} />
+      <img src={fallback.src} width="2880" height="1800" alt={alt} loading={eager ? 'eager' : 'lazy'} decoding="async" fetchpriority={eager ? 'high' : undefined} />
+    </picture>
+  </div>
+</figure>

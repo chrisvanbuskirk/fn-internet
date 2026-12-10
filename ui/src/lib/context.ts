@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useState } from 'react';
 import type { KeysStatus, PublicSource, ServerStatus, Status } from './types.ts';
+import type { SettingsSection } from './settings-nav.ts';
+import type { ConnectionsSection } from './connections-nav.ts';
 
-export type View = 'home' | 'today' | 'source' | 'youtube' | 'podcasts' | 'x' | 'bluesky' | 'mastodon' | 'everything' | 'saved' | 'agent' | 'automations' | 'browser' | 'connections' | 'connection' | 'settings' | 'people' | 'mentions';
-export interface Route { view: View; transcripts?: boolean; collectionHistory?: boolean; sourceId: string | null; chatId?: string | null; automationId?: string | null; refreshId?: string | null; connectionId?: string | null; from?: string | null }
+export type View = 'home' | 'today' | 'source' | 'youtube' | 'podcasts' | 'everything' | 'saved' | 'agent' | 'automations' | 'browser' | 'connections' | 'connection' | 'settings' | 'people' | 'mentions';
+export interface Route { view: View; transcripts?: boolean; collectionHistory?: boolean; sourceId: string | null; chatId?: string | null; automationId?: string | null; refreshId?: string | null; connectionId?: string | null; from?: string | null; settingsSection?: SettingsSection | null; /** In People: the one network shown, or null for all of them. */ network?: 'x' | 'bluesky' | 'mastodon' | null; /** In People: everyone as a list, with one person's page beside it, where `sourceId` says whose. */ everyone?: boolean }
 
 /** The panels that can show on the window's right edge: a refresh as it runs, and what ran on a schedule. */
 export type SidePanel = 'refresh' | 'runs';
@@ -22,6 +24,8 @@ export interface AppContextValue {
   openedItem(): string | null;
   rememberItem(id: string): void;
   status: Status | null;
+  /** How many unread posts People shows, which leaves out anyone quieted and what X's hidden words hide. The core counts it. */
+  peopleUnread: number;
   sources: PublicSource[];
   server: ServerStatus;
   /** Increases whenever the server (re)starts, so views reload what they show. */
@@ -48,6 +52,32 @@ export interface AppContextValue {
   loadKeys(): Promise<void>;
   /** Whether this system has Home yet, and where its frame's document is. Only the shell knows. */
   homeFrame: { available: boolean; address: string } | null;
+  /** Whether the unified Settings modal sheet is open. */
+  settingsOpen: boolean;
+  /** Whether the unified Connections modal sheet is open. */
+  connectionsOpen: boolean;
+  /** Whether a per-source Settings modal sheet is open. */
+  sourceSettingsOpen: boolean;
+  /** Whether the first-run setup guide modal is open. */
+  onboardingOpen: boolean;
+  /** Opens the unified Settings modal sheet, optionally targeting a section and anchor. */
+  openSettings(section?: SettingsSection, anchor?: string): void;
+  /** Closes the unified Settings modal sheet without disturbing the underlying view. */
+  closeSettings(): void;
+  /** Opens the unified Connections modal sheet, optionally targeting a category or pane. */
+  openConnections(section?: ConnectionsSection): void;
+  /** Closes the unified Connections modal sheet without disturbing the underlying view. */
+  closeConnections(): void;
+  /** Opens a focused per-source settings modal sheet over the current view. */
+  openSourceSettings(sourceId: string): void;
+  /** Closes the per-source settings modal sheet. */
+  closeSourceSettings(): void;
+  /** Opens the guided library setup flow from anywhere on this computer. */
+  openOnboarding(): void;
+  /** Signals mounted views to reload after an in-place Settings/account/retention change. */
+  bumpEpoch(): void;
+  /** Increments when navigating to a specific item on the already-active hash. */
+  openSignal: number;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

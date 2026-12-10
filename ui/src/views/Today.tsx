@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCheck, RefreshCcw } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
-import { FILL_MY_LIBRARY, setComposerDraft } from '../lib/agent.ts';
+import { agentStatusChecked, FILL_MY_LIBRARY, setComposerDraft, useAgentStatus, useChosenRuntime } from '../lib/agent.ts';
 import { dateText, localDate, plural } from '../lib/format.ts';
 import { keepAfter, SHOW_CHOICES, sectionChoices, todayShows, type Show } from '../lib/list-filter.ts';
 import type { DailyEdition, Item } from '../lib/types.ts';
@@ -14,7 +14,11 @@ const SECTIONS = [
 ] as const;
 
 export function Today() {
-  const { sources, status, epoch, fail, announce, navigate, refreshAll, refreshing, loadStatus } = useApp();
+  const { sources, status, epoch, fail, announce, navigate, openConnections, openOnboarding, refreshAll, refreshing, loadStatus } = useApp();
+  const agentStatus = useAgentStatus();
+  const { runtime } = useChosenRuntime(agentStatus);
+  // The empty state's buttons wait for the agent's status, so the main one never changes under a click.
+  const agentChecked = agentStatusChecked(agentStatus);
   const [edition, setEdition] = useState<DailyEdition | null>(null);
   const [rebuilding, rebuild] = useTask();
   const [marking, markAll] = useTask();
@@ -102,7 +106,7 @@ export function Today() {
           ? <Empty title="No matches" detail="Nothing in today’s selection matches. Show all sections and all items to see the rest." />
           : sources.length
           ? <Empty title="Nothing to read yet" detail="Refresh your feeds, then make a new selection."><button type="button" className="btn btn-primary" disabled={refreshing} onClick={() => void refreshAll()}>{refreshing ? 'Refreshing…' : 'Refresh feeds'}</button></Empty>
-          : <Empty title="Nothing here yet" detail="Add websites, shows, channels, or people to start reading, or tell the agent what you like and it will find some for you."><div className="empty-actions"><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => navigate('connections')}>Add content</button></div></Empty>
+          : <Empty title="Nothing here yet" detail={runtime ? 'Add websites, shows, channels, or people to start reading, or tell the agent what you like.' : 'Add websites, shows, channels, or people to start reading.'}><div className="empty-actions">{!agentChecked ? null : runtime ? <><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button><button type="button" className="btn" onClick={openOnboarding}>Setup guide</button></> : <><button type="button" className="btn btn-primary" onClick={openOnboarding}>Setup guide</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button></>}</div></Empty>
       ) : null}
       foot={total > 0 && shown > 0 ? <p className="list-end">{filtering ? `${shown} of today’s ${total}.` : seen === total ? 'All caught up.' : `End of today’s ${total}.`}</p> : null}
     />

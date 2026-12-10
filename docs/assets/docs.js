@@ -1,38 +1,42 @@
 // The guides' shared parts: the list of guides, each page's outline, the theme, and a few conveniences.
 // A page reads fine without this file. To add a guide, add a row here. See development-workflow.html#editing-these-guides.
 (() => {
+  // The website's build turns this on in its own copy. Opened from a checkout, a guide lists every page.
+  const ON_WEBSITE = false;
+
+  // A group marked 'repository' is the project's own working files: what's planned, why, and what's left.
+  // The website leaves those pages out, so a guide for someone using the app goes in a group without the mark.
   const GUIDES = [
     ['Start', [
       ['index.html', 'All guides'],
-      ['overview.html', 'Overview'],
-      ['project-status.html', 'Project status'],
-      ['todo.html', 'To-do'],
-      ['roadmap.html', 'Roadmap'],
-    ]],
-    ['How it works', [
-      ['system-map.html', 'System map'],
-      ['architecture.html', 'Architecture'],
-      ['desktop.html', 'Desktop app'],
-      ['api.html', 'API'],
-      ['connectors.html', 'Connectors'],
+      ['overview.html', 'Getting started'],
+      ['desktop.html', 'Using the desktop app'],
+      ['tailscale.html', 'Phone & iPad (Tailscale)'],
     ]],
     ['Accounts and sources', [
-      ['account-setup.html', 'Account setup'],
+      ['account-setup.html', 'Connect X, YouTube & agents'],
       ['x-feed.html', 'Your X feed'],
       ['bluesky.html', 'Bluesky'],
       ['mastodon.html', 'Mastodon'],
       ['channels.html', 'Your accounts'],
       ['youtube-music.html', 'YouTube Music'],
     ]],
-    ['The agent', [
-      ['agent-workflows.html', 'Agent workflows'],
-      ['mcp.html', 'MCP server'],
-      ['prompt-injection.html', 'Prompt injection'],
-    ]],
-    ['Running and changing it', [
+    ['For developers', [
       ['operations.html', 'Operations'],
+      ['system-map.html', 'System map'],
+      ['architecture.html', 'Architecture'],
+      ['api.html', 'API'],
+      ['connectors.html', 'Connectors'],
+      ['mcp.html', 'MCP server'],
+      ['agent-workflows.html', 'Agent workflows'],
+      ['prompt-injection.html', 'Prompt injection'],
       ['development-workflow.html', 'Development workflow'],
-    ]],
+    ], 'repository'],
+    ['The project', [
+      ['project-status.html', 'Project status'],
+      ['todo.html', 'To-do'],
+      ['roadmap.html', 'Roadmap'],
+    ], 'repository'],
     ['Plans', [
       ['agent-plan.html', 'On-board agent'],
       ['cli-upkeep-plan.html', 'CLI upkeep'],
@@ -49,14 +53,22 @@
       ['posting-plan.html', 'Posting'],
       ['home-view-plan.html', 'Home view'],
       ['social-gaps.html', 'Social gaps'],
-    ]],
+    ], 'repository'],
   ];
 
   const THEME_KEY = 'fn-internet-docs-theme';
   const readTheme = () => { try { return localStorage.getItem(THEME_KEY) } catch { return null } };
+  // A screenshot is a pair, and the page picks one by the system's theme. This makes a chosen theme pick too.
+  const showPictures = () => {
+    const chosen = document.documentElement.dataset.theme;
+    for (const source of document.querySelectorAll('source[data-dark]')) {
+      source.media = chosen === 'dark' ? 'all' : chosen === 'light' ? 'not all' : '(prefers-color-scheme: dark)';
+    }
+  };
   const applyTheme = value => {
     if (value === 'light' || value === 'dark') document.documentElement.dataset.theme = value;
     else delete document.documentElement.dataset.theme;
+    showPictures();
   };
   applyTheme(readTheme());
 
@@ -67,7 +79,13 @@
   };
 
   function buildNav(main) {
-    const here = location.pathname.split('/').pop() || 'index.html';
+    // On the website a guide is also served without its ending, as /docs/overview.
+    const last = location.pathname.split('/').pop() || 'index.html';
+    const here = last.includes('.') ? last : `${last}.html`;
+    const pageHref = file => {
+      if (!ON_WEBSITE) return file;
+      return file === 'index.html' ? '/docs/' : `/docs/${file.slice(0, -5)}`;
+    };
     const headings = [...main.querySelectorAll('h2[id], h3[id]')].filter(h => !h.closest('figure'));
     const outline = el('ul', { className: 'outline' });
     const links = new Map();
@@ -80,11 +98,12 @@
 
     const scroll = el('div', { className: 'side-scroll' });
     let title = document.title;
-    for (const [group, pages] of GUIDES) {
+    for (const [group, pages, where] of GUIDES) {
+      if (ON_WEBSITE && where === 'repository') continue;
       scroll.append(el('h2', { textContent: group }));
       const list = el('ul');
       for (const [file, label] of pages) {
-        const link = el('a', { href: file, textContent: label });
+        const link = el('a', { href: pageHref(file), textContent: label });
         const row = el('li', {}, link);
         if (file === here) {
           link.setAttribute('aria-current', 'page');
@@ -96,9 +115,11 @@
       scroll.append(list);
     }
 
+    const top = el('div', { className: 'side-top' }, el('a', { href: pageHref('index.html'), textContent: 'fn internet guides' }));
+    // On the website the guides sit under /docs/, beside the page about the app. A copy opened from a checkout has no such page.
+    if (ON_WEBSITE) top.prepend(el('a', { className: 'site', href: '/', textContent: '← fninter.net' }));
     const side = el('nav', { className: 'side', ariaLabel: 'Guides', id: 'guides' },
-      el('div', { className: 'side-top' }, el('a', { href: 'index.html', textContent: 'fn internet guides' })),
-      scroll, el('div', { className: 'side-foot' }, themeControl()));
+      top, scroll, el('div', { className: 'side-foot' }, themeControl()));
     const menu = el('button', { type: 'button', textContent: 'Guides' });
     menu.setAttribute('aria-controls', 'guides');
     menu.setAttribute('aria-expanded', 'false');
@@ -309,6 +330,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const main = document.querySelector('main');
     if (!main) return;
+    showPictures();
     wrapTables(main);
     buildNav(main);
     addAnchors(main);

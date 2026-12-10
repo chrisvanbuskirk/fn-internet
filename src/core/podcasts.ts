@@ -126,11 +126,12 @@ export class PodcastLibrary {
         ...(running.provider !== undefined ? { provider: running.provider } : {}),
       };
     }
+    const paused = job.state === 'queued' && job.automatic && !job.localDownloadOnly && !this.automatic;
     if (job.kind === 'transcript' && job.state === 'queued') {
       const chosen = this.store.settingGet(`podcast.provider.${job.itemId}`);
-      if (chosen === 'elevenlabs' || chosen === 'local') return { ...job, provider: chosen };
+      if (chosen === 'elevenlabs' || chosen === 'local') return { ...job, provider: chosen, ...(paused ? { paused: true } : {}) };
     }
-    return job;
+    return paused ? { ...job, paused: true } : job;
   }
   private folder() { privateDirectory(this.directory); return this.directory; }
   private path(file: string) { if (!FILE.test(file)) throw new PodcastError('Invalid podcast file.'); return join(this.directory, file); }
@@ -401,6 +402,15 @@ export class PodcastLibrary {
       // An automatic job only runs where the schedule does, so without it nothing is coming and a player shouldn't wait.
       return { id, title, sourceName, downloaded, downloading: !downloaded && download !== null && (!download.automatic || this.automatic) };
     }) };
+  }
+  /** Active, paused, and failed podcast download and transcription jobs across the whole library. */
+  jobs() {
+    return {
+      items: this.store.podcasts.jobs()
+        .filter(job => job.state === 'queued' || job.state === 'running' || job.state === 'error')
+        .slice(-100)
+        .map(job => this.publicJob(job)),
+    };
   }
   /** Bind a proposal to both the order the person saw and the media destinations a missing download would contact. */
   upNextPreview(change: QueueChange, queue = this.upNext()) {

@@ -3,6 +3,7 @@ import { CornerDownRight, EyeOff, Heart, MessageCircle, Play, Quote, Repeat2, Vo
 import { postImage } from '../lib/api.ts';
 import { ago, dateText, monogram, tone } from '../lib/format.ts';
 import { linkHost, safeLink } from '../lib/links.ts';
+import { peopleHash } from '../lib/people.ts';
 import type { Item, PostDetails, PostLink, PostMedia, PostPerson } from '../lib/types.ts';
 
 /** Where a post's pictures come from, by slot name. The server decides each address. */
@@ -172,7 +173,10 @@ export function PostInDetail({ item, post, onLink }: { item: Item; post: PostDet
         <p className="detail-meta post-byline">
           <Face src={postFace(item, post)} name={author.name} />
           <span className="post-byline-name">
-            <span className="detail-source">{author.name}</span>
+            {/* Whoever the post was collected from has a page in People. A repost was written by someone else, who may not. */}
+            {post.repostedBy
+              ? <span className="detail-source">{author.name}</span>
+              : <a className="detail-source" href={peopleHash({ network: null, everyone: true, personId: item.sourceId })} title={`Everything from ${author.name}`}>{author.name}</a>}
             {author.handle && <span className="post-handle">@{author.handle}</span>}
           </span>
         </p>
