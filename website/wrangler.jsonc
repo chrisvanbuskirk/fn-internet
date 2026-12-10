@@ -1,0 +1,15 @@
+{
+  // The site is files only: no Worker code runs here. `npm run deploy` builds dist/ and sends it,
+  // then sends the Worker in www/, which only forwards www.fninter.net to this address.
+  "name": "fninter-net",
+  "compatibility_date": "2026-08-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "fninter.net", "custom_domain": true }
+  ]
+}

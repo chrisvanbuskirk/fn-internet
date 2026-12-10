@@ -1,0 +1,181 @@
+---
+import { getImage } from 'astro:assets';
+import Base from '../layouts/Base.astro';
+import Shot from '../components/Shot.astro';
+import cover from '../assets/screens/websites-light.png';
+
+const GITHUB = 'https://github.com/chrisvanbuskirk/fn-internet';
+const card = await getImage({ src: cover, format: 'png', width: 1200 });
+
+const sections = [
+  { name: 'Websites', text: 'RSS and Atom feeds, in folders, with the whole article where a feed carries it.', icon: 'M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z' },
+  { name: 'Podcasts', text: 'Downloads, chapters, transcripts, and an Up Next queue.', icon: 'M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3' },
+  { name: 'YouTube', text: 'The channels you subscribe to, newest first, with nothing recommended.', icon: 'M2.5 17a24 24 0 0 1 0-10 2 2 0 0 1 1.4-1.4 50 50 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24 24 0 0 1 0 10 2 2 0 0 1-1.4 1.4 50 50 0 0 1-16.2 0A2 2 0 0 1 2.5 17ZM10 15l5-3-5-3Z' },
+  { name: 'People', text: 'Everyone you follow on X, Bluesky, and Mastodon, in one section.', icon: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75' },
+  { name: 'Saved', text: 'What you save, and any address you want to read later.', icon: 'm19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z' },
+];
+
+const features = [
+  {
+    id: 'today',
+    shot: 'today',
+    title: 'A day’s reading that ends',
+    text: 'Today is up to 20 things, balanced across your sections, each with a plain reason it was picked. It stays the same through reloads and refreshes until you ask for a new one. Everything else waits in its own section.',
+    alt: 'Today in fn internet: a short list grouped by The New York Times, Podcasts, YouTube, and X, with an article open beside it.',
+  },
+  {
+    id: 'people',
+    shot: 'people',
+    title: 'People, not three timelines',
+    text: 'Everyone you follow on X, Bluesky, and Mastodon is one section. Read their posts as one list, or go person by person. A favorite keeps someone first and a quiet hides them, and neither changes who your accounts follow.',
+    alt: 'People in fn internet: everyone followed on Mastodon, most recent first, with one person’s posts open beside the list.',
+  },
+  {
+    id: 'podcasts',
+    shot: 'podcasts',
+    title: 'Podcasts, with the words',
+    text: 'Download episodes and pick up where you stopped, at the speed you like. Transcripts can be made on your own computer and searched. There are chapters, an Up Next queue, and sponsor skipping.',
+    alt: 'Podcasts in fn internet: recent episodes from several shows, with one episode’s download, queue, and transcript controls and its notes.',
+  },
+  {
+    id: 'youtube',
+    shot: 'youtube',
+    title: 'Your channels, and nothing else',
+    text: 'YouTube here is the channels you subscribe to, newest first. Nothing is recommended, and nothing is queued up behind what you came to watch.',
+    alt: 'YouTube in fn internet: new videos from subscribed channels, with one video open beside the list.',
+  },
+  {
+    id: 'add',
+    shot: 'connections',
+    title: 'Adding things works like an app directory',
+    text: 'Search or browse by category and press +. Paste any address to find its feed, connect an account to bring in who you follow, or import an OPML file from the reader you use now.',
+    alt: 'Connections in fn internet: a directory of featured websites, podcasts, and YouTube channels in categories, each with an add button.',
+  },
+];
+---
+<Base
+  title="fn internet: the websites, podcasts, videos, and people you choose, in one app"
+  description="fn internet is an open-source desktop reader with an agent built in. It keeps what you follow in a library on your own computer and picks a short selection each day."
+  image={card.src}
+>
+  <section class="hero">
+    <div class="wrap">
+      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Early alpha · open source · MIT</p>
+      <h1>The websites, podcasts, videos, and people you choose. In one app.</h1>
+      <p class="lede">fn internet is a desktop reader with an agent built in. It gathers what you follow into a library on your own computer, picks a short selection each day, and ends there.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href={GITHUB}>View on GitHub</a>
+        <a class="btn" href="/docs/">Read the guides</a>
+      </div>
+    </div>
+    <div class="wrap hero-shot">
+      <div class="shot-bar">
+        <span>The app, with its author’s own library</span>
+        <div class="theme" role="group" aria-label="Show the app in" data-theme-group="shown">
+          <button type="button" data-theme-set="light" aria-pressed="true">Light</button>
+          <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+      <Shot name="websites" eager alt="fn internet with a website open: the sidebar lists Home, Today, Everything, Saved, People, YouTube, Podcasts, and websites. A list of space articles is beside one article with its photograph and text." />
+    </div>
+  </section>
+
+  <section class="band" id="sections">
+    <div class="wrap">
+      <h2>A section for each kind of thing</h2>
+      <p class="sub">Feeds, shows, channels, and people each keep a place of their own, with plain labels. An Everything archive is there when you want it all in one list.</p>
+      <ul class="kinds">
+        {sections.map(section => (
+          <li>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={section.icon} /></svg>
+            <h3>{section.name}</h3>
+            <p>{section.text}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  </section>
+
+  {features.map(feature => (
+    <section class="feature" id={feature.id}>
+      <div class="wrap">
+        <div class="feature-head">
+          <h2>{feature.title}</h2>
+          <p>{feature.text}</p>
+        </div>
+        <Shot name={feature.shot} alt={feature.alt} />
+      </div>
+    </section>
+  ))}
+
+  <section class="band" id="agent">
+    <div class="wrap">
+      <h2>An agent, on your own plan</h2>
+      <p class="sub">fn internet runs the Claude Code, Codex, or Grok Build you already installed and signed in to. Ask about what’s in your library and it answers with citations. Ask it to change something and it shows you a card first.</p>
+      <ul class="facts">
+        <li>
+          <h3>You click, then it happens</h3>
+          <p>Anything that costs money, sends something, or removes something waits on a card that says exactly what it will do. Nothing of that kind happens until you apply it.</p>
+        </li>
+        <li>
+          <h3>You choose what it reads</h3>
+          <p>Each section has its own switch for sharing with the agent. What you don’t share, it never sees.</p>
+        </li>
+        <li>
+          <h3>It writes your Home</h3>
+          <p>Home is a page laid out from the day’s selection. Pick one of the built-in themes, or describe the page you want and the agent writes it, with Undo. On macOS for now.</p>
+        </li>
+        <li>
+          <h3>It doesn’t trust what it reads</h3>
+          <p>Feeds, posts, and transcripts are strangers’ words, and may try to give orders. The limits are enforced in code, not in a prompt. <a href="/docs/prompt-injection.html">How that works</a></p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="plain" id="private">
+    <div class="wrap">
+      <h2>Yours, on your computer</h2>
+      <p class="sub">There’s no account to make and no service in the middle.</p>
+      <ul class="facts">
+        <li>
+          <h3>One library file</h3>
+          <p>Everything you collect is a single SQLite file on your computer, with full-text search, backups, and rules you set for how long things are kept.</p>
+        </li>
+        <li>
+          <h3>Private on your phone, too</h3>
+          <p>Leave it running on a Mac at home and read from an iPhone, an iPad, or another Mac over your own Tailscale tailnet. It’s never on the public internet. The Apple client is in the repository to build.</p>
+        </li>
+        <li>
+          <h3>Keys where keys belong</h3>
+          <p>Provider keys and tokens are encrypted with a key held in your system’s credential store. No route and no tool returns one.</p>
+        </li>
+        <li>
+          <h3>Open to your own programs</h3>
+          <p>A command line that speaks JSON, a local MCP server, and an HTTP API with an OpenAPI contract all sit on the same core. <a href="/docs/api.html">The API</a> · <a href="/docs/mcp.html">MCP</a></p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="band" id="get">
+    <div class="wrap get">
+      <div>
+        <h2>It’s early</h2>
+        <p class="sub">fn internet is in early alpha, built by one person, and changing quickly. There are no installers yet, so for now you build it from source. Issues and pull requests open with the first stable release.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href={GITHUB}>View on GitHub</a>
+          <a class="btn" href="/docs/overview.html">Start with the overview</a>
+        </div>
+      </div>
+      <div class="code">
+        <button type="button" class="copy" data-copy>Copy</button>
+        <pre><code>git clone https://github.com/chrisvanbuskirk/fn-internet.git
+cd fn-internet
+npm ci
+npm run desktop:dev</code></pre>
+        <p>Needs Node.js 24 or newer, and Rust with Tauri’s prerequisites. It opens an empty library of its own.</p>
+      </div>
+    </div>
+  </section>
+</Base>

@@ -7,11 +7,15 @@
 <link rel="stylesheet" href="assets/docs.css">
 <script src="assets/docs.js"></script>
 </head>
-<body>
+<body class="wide">
 <main>
 <h1>fn internet</h1>
 <p>A content and agent application: the websites, videos, podcasts, and people you choose, in one app, with an on-board agent, running your own Claude Code, Codex, or Grok Build, that reads your library with you and proposes changes you can apply. fn internet gives each connection its own place, keeps your reading state on your machine, and builds a finite daily selection with understandable ranking.</p>
-<p>It is a <strong>desktop app for macOS, Windows, and Linux with a server built in</strong>. Open it and your content is there. Leave it running and your other devices can use the same library over your private tailnet through a versioned HTTP API. It also includes a connector system, CLI, and MCP server. There is no website. The <a href="api.html#iphone-reader">iPhone development build</a> reads the same library over Tailscale. iPadOS and Android clients are planned.</p>
+<p>It is a <strong>desktop app for macOS, Windows, and Linux with a server built in</strong>. Open it and your content is there. Leave it running and your other devices can use the same library over your private tailnet through a versioned HTTP API. It also includes a connector system, CLI, and MCP server. There is nowhere to read your library on the web: <a href="https://fninter.net">fninter.net</a> is a page about the app and these guides. The <a href="api.html#iphone-reader">iPhone development build</a> reads the same library over Tailscale. iPadOS and Android clients are planned.</p>
+<figure class="shots one">
+<picture><source data-dark media="(prefers-color-scheme: dark)" srcset="images/app/today-dark.webp"><img src="images/app/today-light.webp" alt="Today, with a short list grouped by The New York Times, Podcasts, YouTube, and X, and an article open beside it." width="1600" height="1000" loading="lazy"></picture>
+<figcaption>Today: a short selection for the day, grouped by section, with the reason each one was picked under the article. This is the app with its author's own library.</figcaption>
+</figure>
 <p>Start with the <a href="index.html">documentation guide</a> for the full project map. <a href="todo.html">To-do</a> tracks what is next. <a href="desktop.html">The desktop app</a> explains how the app and server fit together, and the <a href="operations.html">operations runbook</a> covers private device access, scheduling, upgrades, backups, recovery, and diagnostics. <a href="project-status.html">Project status and history</a> records what has been implemented. Coding agents should read <a href="../AGENTS.md">AGENTS.md</a>.</p>
 <p>Development starts from <code>develop</code>: use a short-lived branch and open its PR against <code>develop</code>. Reviewed integration work is promoted through a separate <code>develop</code> → <code>main</code> PR. See <a href="development-workflow.html">the development workflow</a> before changing a running installation.</p>
 
@@ -50,6 +54,10 @@ npm run desktop:dev
 </code></pre>
 <p>This development window keeps its own private library in <code>.data/dev</code>. Build an installer with <code>npm run desktop:build</code>; see <a href="desktop.html">the desktop guide</a> for what each platform produces and how to work on the interface.</p>
 <p>In Connections, browse the directory and add what you want, or paste a website, channel, profile, or podcast address, then inspect the proposed source and any key requirements. Your connected agent can do the same through the CLI or MCP. Source controls support renaming, priority, pause/resume, and individual refresh. Items support read and saved state; opening an original in your browser marks it seen. Today keeps the different parts of your internet separate; Everything provides a combined archive.</p>
+<figure class="shots one">
+<picture><source data-dark media="(prefers-color-scheme: dark)" srcset="images/app/connections-dark.webp"><img src="images/app/connections-light.webp" alt="Connections, open over the app: categories on the left and rows of websites, each with a plus button or an Added mark." width="1600" height="1000" loading="lazy"></picture>
+<figcaption>Connections: search, browse by category, and add anything with its <code>+</code>.</figcaption>
+</figure>
 <p>Podcast RSS imports episode descriptions and publisher links, with a validated audio enclosure fallback. An episode plays in the app once it has been downloaded, at the speed you choose, and remembers where you stopped. It does not synchronize YouTube Music. YouTube supports channel uploads and public playlists using account authorization or a Data API key; channel IDs can also use public RSS where available. X reads selected accounts using account authorization or an app bearer token and paid API reads. Bluesky public accounts need no key. The connected X space supports a bounded following timeline and your own local ranking; <a href="x-feed.html">X feed controls and budget</a> describe its limits. YouTube Music account synchronization is not implemented. See <a href="connectors.html">connector capabilities</a> and <a href="youtube-music.html">YouTube Music research</a>.</p>
 <p>For your own X follows or YouTube subscriptions, use each account's page in Connections. Each provider needs a one-time OAuth <strong>Client ID and Client secret</strong>, followed by approval on its own authorization screen in your browser. <a href="account-setup.html">Exact account setup</a> includes callback URLs, scopes, and provider-console steps. A configured client is not an authorized account; an authorized account is not an imported library.</p>
 <p>Single-page imports add at most 50 source proposals and preserve existing source preferences and read/save state. Continue with the returned cursor for another page. New X sources are <strong>paused</strong> so a large following list does not immediately start paid post collection; use the X space to start a budgeted collector and choose your people. New YouTube sources are enabled. Importing does not fetch content immediately.</p>
@@ -116,7 +124,7 @@ node dist/adapters/cli.js sources list
 cargo test --manifest-path src-tauri/Cargo.toml
 </code></pre>
 <p>See <a href="desktop.html#developing">the desktop guide</a> for the app. Tests use synthetic fixtures and temporary databases. Adding a connector means implementing the contract, registering it explicitly, and covering normalization and failure behavior. See <a href="connectors.html">the connector guide</a>.</p>
-<p>The repository contains source code and synthetic examples. Keep browsing history, account tokens, feed databases, and personal exports outside Git. The data directory and <code>.gitignore</code> support that separation; neither makes accidentally staged personal files safe to publish.</p>
+<p>The repository contains source code and synthetic examples. The one exception is the screenshots of the app, on the website and in these guides, which its author chose from their own library. Keep browsing history, account tokens, feed databases, and personal exports outside Git. The data directory and <code>.gitignore</code> support that separation; neither makes accidentally staged personal files safe to publish.</p>
 
 <h2 id="next">Next</h2>
 <p>Version 1 focuses on a real iPhone and iPad app, final fixes and CLI/agent tool freeze, and a Mac release other people can install. Paid-site collection, search by meaning, later clients, Windows and Linux, and smaller things wait for version 2. Periodic account checks and scheduled feed refreshes are implemented; they do not automatically replace a daily selection. Provider credentials, permissions, quotas, and live refresh results determine which configured sources are usable. See <a href="roadmap.html">the roadmap</a> for how they fit together and the <a href="todo.html">to-do</a> for the working list.</p>
@@ -136,6 +144,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 <li><strong>All, X, Bluesky, Mastodon</strong> at the top narrow either view to one network. A network's own controls show then: its refresh, its settings, and on X the choice of Latest or For you. A link to a network, such as a heading on Today, opens People narrowed to it.</li>
 </ul>
 <p>A favorite puts someone first and gives you a filter for their posts. A quiet leaves their posts out of People and stops collecting them. Both change only this app, never who your account follows, and neither costs anything. X's ranking uses the same favorites. You can also ask the agent, such as "make @someone a favorite". What People doesn't do yet is in <a href="social-gaps.html#people">Social gaps</a>.</p>
+<figure class="shots one">
+<picture><source data-dark media="(prefers-color-scheme: dark)" srcset="images/app/people-dark.webp"><img src="images/app/people-light.webp" alt="People, narrowed to Mastodon and shown as a list of everyone followed, with one person and their posts open." width="1600" height="1000" loading="lazy"></picture>
+<figcaption>People, narrowed to Mastodon and shown as a list of everyone, with one person open.</figcaption>
+</figure>
 
 <h2 id="mentions">Mentions</h2>
 <p>Mentions, under Social in the sidebar, shows who mentioned or replied to your Mastodon account. Click <strong>Refresh</strong> to read new ones. It's on the computer running fn internet only, public and unlisted posts only, and Read and Done change nothing on Mastodon. See <a href="mastodon.html#mentions">Mastodon mentions</a>.</p>
