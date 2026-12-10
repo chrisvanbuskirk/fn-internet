@@ -1,6 +1,6 @@
 // A site a person reads with their own sign-in, collected when they ask. The browser is a stand-in and the site is
 // synthetic: nothing here opens Chrome, reaches a network, signs in to anything, or asks a model.
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -31,8 +31,14 @@ const SPORTS = at('/section/sports');
 // A word that is only ever on a synthetic page, so finding it anywhere else means a page's words got out.
 const MARK = 'zeppelinmarker';
 
+const tempDirs = [];
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
 function library(t, pages = {}) {
   const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-site-collect-'))));
+  tempDirs.push(dir);
   const site = standInSite(pages);
   const feed = { id: 'rss', name: 'rss', description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [{ externalId: 'feed-1', url: 'https://example.com/1', title: 'A feed item', kind: 'article' }] }) };
   const service = new InternetService(dir, [feed, createSiteConnector({ now: () => Date.UTC(2026, 10, 28) })]);
@@ -41,7 +47,7 @@ function library(t, pages = {}) {
   // No name is looked up: the synthetic paper isn't one anyone has. Each one asked for is kept, to check what was asked.
   site.state.lookups = [];
   service.siteResolver = async host => { site.state.lookups.push(host); if (site.state.notPublic) throw new Error('synthetic: not public'); return { address: '203.0.113.7', family: 4 }; };
-  t.after(async () => { service.podcasts.close(); await service.podcasts.settled(); try { service.close(); } catch { /* A test closed it. */ } rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  t.after(async () => { service.podcasts.close(); await service.podcasts.settled(); try { service.close(); } catch { /* A test closed it. */ } });
   const rows = sql => { const db = new DatabaseSync(join(dir, 'fn-internet.sqlite'), { readOnly: true }); try { return db.prepare(sql).all(); } finally { db.close(); } };
   /** A site with one section, as a person would have added them. */
   const added = (section = SPORTS) => {

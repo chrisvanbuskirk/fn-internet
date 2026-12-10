@@ -308,11 +308,14 @@ test('a row is never trusted: a tampered page shows Today and says why', async t
   db.prepare('UPDATE home_versions SET source = ?').run('<link rel="preconnect" href="https://example.com"><script>1</script>');
   db.close();
   const reopened = new InternetService(dir, [connector()]);
-  t.after(() => reopened.close());
-  const view = reopened.homeRead();
-  assert.deepEqual(view.tree, []);
-  assert.match(view.problem, /<link>/);
-  assert.equal(reopened.homeUndo().chosen, false, 'and it can still be undone');
+  try {
+    const view = reopened.homeRead();
+    assert.deepEqual(view.tree, []);
+    assert.match(view.problem, /<link>/);
+    assert.equal(reopened.homeUndo().chosen, false, 'and it can still be undone');
+  } finally {
+    reopened.close();
+  }
 });
 
 test('a draw that never finished, or hid a source, is remembered until the page changes', async t => {

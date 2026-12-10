@@ -67,27 +67,30 @@ test('a missing or corrupted onboarding key (existing library) never opens the w
   db.close();
 
   const reopened = new InternetService(dir, []);
-  let reopenedClosed = false;
-  t.after(() => { if (!reopenedClosed) reopened.close(); });
-  const view = reopened.onboardingGet(true);
-  assert.equal(view.state.status, 'completed');
-  assert.equal(view.shouldShow, false);
+  try {
+    const view = reopened.onboardingGet(true);
+    assert.equal(view.state.status, 'completed');
+    assert.equal(view.shouldShow, false);
 
-  // A partial PATCH omitting status does not fabricate completedAt on an existing library.
-  const partial = reopened.onboardingUpdate({ step: 'agent' });
-  assert.equal(partial.state.status, 'completed');
-  assert.equal(partial.state.completedAt, null);
+    // A partial PATCH omitting status does not fabricate completedAt on an existing library.
+    const partial = reopened.onboardingUpdate({ step: 'agent' });
+    assert.equal(partial.state.status, 'completed');
+    assert.equal(partial.state.completedAt, null);
+  } finally {
+    reopened.close();
+  }
 
   // Corrupted stored value falls back cleanly to completed / shouldShow: false.
-  reopenedClosed = true;
-  reopened.close();
   const db2 = new DatabaseSync(join(dir, LIBRARY_FILE));
   db2.prepare('INSERT INTO library_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run(ONBOARDING_STATE, JSON.stringify({ status: 'bogus', completedAt: 'not-a-date' }));
   db2.close();
   const corrupted = new InternetService(dir, []);
-  t.after(() => corrupted.close());
-  assert.equal(corrupted.onboardingGet(true).shouldShow, false);
+  try {
+    assert.equal(corrupted.onboardingGet(true).shouldShow, false);
+  } finally {
+    corrupted.close();
+  }
 });
 
 test('a restored backup strips onboarding.state so it never re-opens first-run setup', async t => {
@@ -101,10 +104,13 @@ test('a restored backup strips onboarding.state so it never re-opens first-run s
   plainLibrary(restoredDir);
 
   const restored = new InternetService(restoredDir, []);
-  t.after(() => restored.close());
-  const view = restored.onboardingGet(true);
-  assert.equal(view.state.status, 'completed');
-  assert.equal(view.shouldShow, false);
+  try {
+    const view = restored.onboardingGet(true);
+    assert.equal(view.state.status, 'completed');
+    assert.equal(view.shouldShow, false);
+  } finally {
+    restored.close();
+  }
 });
 
 test('onboardingUpdate normalizes selectedSocial, preserves/sets completedAt, and validates strictly', t => {

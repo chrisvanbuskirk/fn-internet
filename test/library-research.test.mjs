@@ -346,10 +346,13 @@ test('over MCP it goes through the same sharing gate as the agent', async t => {
   const { dir } = await library(t);
   const client = new Client({ name: 'research-test', version: '1' });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../dist/adapters/mcp.js', import.meta.url)), '--data-dir', dir], stderr: 'pipe' }));
-  t.after(() => client.close());
-  const result = await client.callTool({ name: 'fn_internet_library_research', arguments: { query: 'heat pump' } });
-  assert.ok(!result.isError, result.content[0].text);
-  const data = JSON.parse(result.content[0].text);
-  assert.ok(data.passages.some(passage => passage.kind === 'transcript'), 'podcasts are shared by default');
-  assert.doesNotMatch(JSON.stringify(data), /Video Channel/, 'YouTube is not');
+  try {
+    const result = await client.callTool({ name: 'fn_internet_library_research', arguments: { query: 'heat pump' } });
+    assert.ok(!result.isError, result.content[0].text);
+    const data = JSON.parse(result.content[0].text);
+    assert.ok(data.passages.some(passage => passage.kind === 'transcript'), 'podcasts are shared by default');
+    assert.doesNotMatch(JSON.stringify(data), /Video Channel/, 'YouTube is not');
+  } finally {
+    await client.close();
+  }
 });

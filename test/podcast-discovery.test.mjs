@@ -95,19 +95,23 @@ test('selected shows share one desktop notice per refresh, including refreshes f
   set('First', entry('a') + entry('b') + entry('too-old', 9 * 86400000) + entry('future', -4 * 86400000));
   set('Second', entry('c')); set('Silent', entry('ignored'));
   await service.sync();
-  const reader = new InternetService(dir, []); t.after(() => reader.close());
-  assert.deepEqual(reader.podcasts.takeReleaseNotice(), { title: 'First, Second', body: '3 new episodes' });
-  assert.equal(service.podcasts.takeReleaseNotice(), null);
-  await service.sync(); assert.equal(reader.podcasts.takeReleaseNotice(), null);
-  set('First', entry('later')); set('Second', entry('also-later'));
-  await service.sync();
-  service.podcasts.configure(a, { notify: false });
-  assert.equal(service.podcasts.followsDefaults(a), true);
-  service.sourceUpdate(b, { enabled: false }); service.sourceUpdate(b, { enabled: true });
-  assert.equal(reader.podcasts.takeReleaseNotice(), null);
-  service.podcasts.configure(c, { notify: true }); set('Silent', entry('fresh'));
-  await service.sync(c);
-  assert.deepEqual(reader.podcasts.takeReleaseNotice(), { title: 'Silent', body: '1 new episode' });
+  const reader = new InternetService(dir, []);
+  try {
+    assert.deepEqual(reader.podcasts.takeReleaseNotice(), { title: 'First, Second', body: '3 new episodes' });
+    assert.equal(service.podcasts.takeReleaseNotice(), null);
+    await service.sync(); assert.equal(reader.podcasts.takeReleaseNotice(), null);
+    set('First', entry('later')); set('Second', entry('also-later'));
+    await service.sync();
+    service.podcasts.configure(a, { notify: false });
+    assert.equal(service.podcasts.followsDefaults(a), true);
+    service.sourceUpdate(b, { enabled: false }); service.sourceUpdate(b, { enabled: true });
+    assert.equal(reader.podcasts.takeReleaseNotice(), null);
+    service.podcasts.configure(c, { notify: true }); set('Silent', entry('fresh'));
+    await service.sync(c);
+    assert.deepEqual(reader.podcasts.takeReleaseNotice(), { title: 'Silent', body: '1 new episode' });
+  } finally {
+    reader.close();
+  }
 });
 
 test('a device can read the reasons for a recommendation, while this computer decides on adds and alerts', async t => {

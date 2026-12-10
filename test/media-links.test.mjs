@@ -114,8 +114,11 @@ test('a link reads only its own episode, and ends when it runs out, the device g
   const token = here.slice('/api/v1/media/'.length);
   assert.equal(service.podcasts.linked(token)?.itemId, item('a').id);
   const restarted = new InternetService(service.dataPath, []);
-  t.after(() => restarted.close());
-  assert.equal(restarted.podcasts.linked(token), null);
+  try {
+    assert.equal(restarted.podcasts.linked(token), null);
+  } finally {
+    restarted.close();
+  }
 });
 
 test('an episode nobody downloaded offers its direct media address and an opaque tracking link stays unavailable', async t => {

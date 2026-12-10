@@ -279,8 +279,11 @@ test('a restored library runs no automation until a person turns it back on', as
   service.close();
   keepEverything(join(dir, LIBRARY_FILE));
   const reopened = new InternetService(dir, []);
-  t.after(() => reopened.close());
-  assert.equal(new Agent(reopened, { runtimes: [] }).listAutomations().items[0].enabled, false);
+  try {
+    assert.equal(new Agent(reopened, { runtimes: [] }).listAutomations().items[0].enabled, false);
+  } finally {
+    reopened.close();
+  }
 });
 
 test('automations are made and run only on this computer, with the agent token', async t => {
