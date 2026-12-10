@@ -1,4 +1,5 @@
 import { defineConfig } from 'astro/config';
+import { statSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
@@ -20,6 +21,61 @@ async function guideList() {
   }
   if (!shown.has('index.html')) throw new Error('docs/assets/docs.js: the website needs index.html in a group it shows');
   return { shown, kept };
+}
+
+function stripRepositorySections(html, name) {
+  const openTag = /<section\b[^>]*\bdata-where="repository"[^>]*>/gi;
+  const tag = /<\/?section\b[^>]*>/gi;
+  let result = '';
+  let cursor = 0;
+  while (true) {
+    openTag.lastIndex = cursor;
+    const match = openTag.exec(html);
+    if (!match) break;
+    result += html.slice(cursor, match.index);
+    tag.lastIndex = match.index + match[0].length;
+    let depth = 1;
+    let end = -1;
+    while (depth > 0) {
+      const next = tag.exec(html);
+      if (!next) throw new Error(`${name}: unclosed <section data-where="repository">`);
+      depth += next[0].startsWith('</') ? -1 : 1;
+      if (depth === 0) end = next.index + next[0].length;
+    }
+    cursor = html[end] === '\n' ? end + 1 : end;
+  }
+  result += html.slice(cursor);
+  if (/<[^>]+data-where="repository"/i.test(result)) {
+    throw new Error(`${name}: unexpected data-where="repository" element remained after stripping`);
+  }
+  return result;
+}
+
+function collectImages(html, into) {
+  const add = raw => {
+    const clean = raw.split(/[?#]/, 1)[0];
+    if (clean.startsWith('images/')) into.add(clean);
+  };
+  for (const [, value] of html.matchAll(/\b(?:src|href)="([^"]+)"/g)) add(value.trim());
+  for (const [, value] of html.matchAll(/\bsrcset="([^"]+)"/g)) {
+    for (const candidate of value.split(',')) {
+      const token = candidate.trim().split(/\s+/)[0];
+      if (token) add(token);
+    }
+  }
+}
+
+async function htmlFilesIn(dirUrl, prefix = '') {
+  const files = [];
+  for (const entry of await readdir(dirUrl, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      files.push(...await htmlFilesIn(new URL(`${entry.name}/`, dirUrl), rel));
+    } else if (entry.name.endsWith('.html')) {
+      files.push({ rel, url: new URL(entry.name, dirUrl) });
+    }
+  }
+  return files;
 }
 
 // The guides are the hand-written pages in docs/, and those files stay the source. A build copies the ones the site
@@ -45,15 +101,26 @@ function guides() {
         const pictures = new Set();
         for (const name of shown) {
           let html = await readFile(new URL(name, docs), 'utf8');
-          html = html.replace(/<section data-where="repository">[\s\S]*?<\/section>\n?/g, '');
+          html = stripRepositorySections(html, name);
           html = html.replace(/href="\.\.\/([^"]*)"/g, (whole, path) => {
-            if (path.startsWith('server-assets/openapi.json')) return whole;
-            const kind = path === '' || path.endsWith('/') ? 'tree' : 'blob';
-            return `href="${REPO}/${kind}/develop/${path}"`;
+            if (path === 'server-assets/openapi.json' || path.startsWith('server-assets/openapi.json#')) return whole;
+            const target = path.split(/[?#]/, 1)[0];
+            let isDir = target === '' || target.endsWith('/');
+            if (!isDir) {
+              try { isDir = statSync(new URL(target, repoRoot)).isDirectory(); } catch { /* leave as blob */ }
+            }
+            const kind = isDir ? 'tree' : 'blob';
+            return `href="${REPO}/${kind}/main/${path}"`;
           });
-          html = html.replace(/href="([a-z-]+\.html)(?:#[^"]*)?"/g, (whole, file) =>
-            kept.has(file) ? `href="${REPO}/blob/develop/docs/${file}"` : whole);
-          for (const [, picture] of html.matchAll(/(?:src|srcset|href)="(images\/[^"#? ]+)"/g)) pictures.add(picture);
+          html = html.replace(/href="([a-z0-9_-]+\.html)(#[^"]*)?"/g, (whole, file, hash = '') => {
+            if (kept.has(file)) return `href="${REPO}/blob/main/docs/${file}${hash}" data-repo-doc`;
+            if (shown.has(file)) {
+              const clean = file === 'index.html' ? '/docs/' : `/docs/${file.slice(0, -5)}`;
+              return `href="${clean}${hash}"`;
+            }
+            return whole;
+          });
+          collectImages(html, pictures);
           await writeFile(new URL(name, to), html);
         }
         for (const picture of pictures) {
@@ -64,12 +131,12 @@ function guides() {
         await mkdir(new URL('server-assets/', dir), { recursive: true });
         await cp(new URL('server-assets/openapi.json', repoRoot), new URL('server-assets/openapi.json', dir));
 
-        // The site's own pages may only link to a guide that is on the site.
-        for (const name of await readdir(dir)) {
-          if (!name.endsWith('.html')) continue;
-          const page = await readFile(new URL(name, dir), 'utf8');
-          for (const [, file] of page.matchAll(/href="\/docs\/([a-z-]+\.html)/g)) {
-            if (!shown.has(file)) throw new Error(`${name} links to /docs/${file}, which the website leaves out`);
+        // Every page in the built site may only link to a guide that is on the site.
+        for (const { rel, url } of await htmlFilesIn(dir)) {
+          const page = await readFile(url, 'utf8');
+          for (const [, target] of page.matchAll(/href="\/docs\/([a-z0-9_-]+(?:\.html)?)\/?(?:[#?][^"]*)?"/g)) {
+            const file = target.endsWith('.html') ? target : `${target}.html`;
+            if (!shown.has(file)) throw new Error(`${rel} links to /docs/${target}, which the website leaves out`);
           }
         }
         logger.info(`copied ${shown.size} guides to /docs/, and left ${kept.size} in the repository`);

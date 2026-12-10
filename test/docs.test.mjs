@@ -11,7 +11,7 @@ const docs = join(root, 'docs');
 const pages = readdirSync(docs).filter(name => name.endsWith('.html')).sort();
 const read = name => readFileSync(join(docs, name), 'utf8');
 const script = readFileSync(join(docs, 'assets/docs.js'), 'utf8');
-const listed = [...script.matchAll(/\['([a-z-]+\.html)', '/g)].map(match => match[1]);
+const listed = [...script.matchAll(/\['([a-z0-9_-]+\.html)', '/g)].map(match => match[1]);
 const idsIn = html => [...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]);
 
 test('the guides are HTML, with no Markdown left in docs', () => {
@@ -48,16 +48,30 @@ test('no page loads anything from the network', () => {
   assert.doesNotMatch(readFileSync(join(docs, 'assets/docs.css'), 'utf8'), /url\(|@import/);
 });
 
-test('every local link and anchor resolves', () => {
+test('every local link, anchor, and image resolves', () => {
   const problems = [];
   const anchors = new Map(pages.map(name => [name, new Set(idsIn(read(name)))]));
   for (const name of pages) {
-    for (const [, href] of read(name).matchAll(/<a\b[^>]*\shref="([^"]+)"/g)) {
+    const html = read(name);
+    for (const [, href] of html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g)) {
       if (/^[a-z]+:/i.test(href)) continue;
       const [path, hash] = href.replace(/&amp;/g, '&').split('#');
       const target = path ? resolve(docs, path) : join(docs, name);
       if (!existsSync(target)) { problems.push(`${name}: ${href} doesn't exist`); continue; }
       if (hash && target.endsWith('.html') && dirname(target) === resolve(docs) && !anchors.get(target.slice(resolve(docs).length + 1))?.has(hash)) problems.push(`${name}: ${href} has no such anchor`);
+    }
+    for (const [, src] of html.matchAll(/<(?:img|source)\b[^>]*\ssrc="([^"]+)"/g)) {
+      if (/^(?:[a-z]+:|\/\/)/i.test(src)) continue;
+      const path = src.replace(/&amp;/g, '&').split(/[?#]/, 1)[0];
+      if (!path || !existsSync(resolve(docs, path))) problems.push(`${name}: ${src} doesn't exist`);
+    }
+    for (const [, srcset] of html.matchAll(/<(?:img|source)\b[^>]*\ssrcset="([^"]+)"/g)) {
+      for (const candidate of srcset.replace(/&amp;/g, '&').split(',')) {
+        const token = candidate.trim().split(/\s+/)[0];
+        if (!token || /^(?:[a-z]+:|\/\/)/i.test(token)) continue;
+        const path = token.split(/[?#]/, 1)[0];
+        if (!path || !existsSync(resolve(docs, path))) problems.push(`${name}: ${token} doesn't exist`);
+      }
     }
   }
   assert.deepEqual(problems, []);

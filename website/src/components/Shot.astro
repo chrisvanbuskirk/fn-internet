@@ -12,7 +12,7 @@ interface Props {
   sizes?: string;
 }
 
-const { name, alt, eager = false, sizes = '(min-width: 1320px) 1200px, 94vw' } = Astro.props;
+const { name, alt, eager = false, sizes = '(min-width: 1320px) 1200px, (max-width: 620px) 160vw, 94vw' } = Astro.props;
 const files = import.meta.glob<{ default: ImageMetadata }>('../assets/screens/*.png', { eager: true });
 const file = (scheme: 'light' | 'dark') => {
   const found = files[`../assets/screens/${name}-${scheme}.png`];

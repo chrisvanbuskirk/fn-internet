@@ -83,6 +83,10 @@
     // On the website a guide is also served without its ending, as /docs/overview.
     const last = location.pathname.split('/').pop() || 'index.html';
     const here = last.includes('.') ? last : `${last}.html`;
+    const pageHref = file => {
+      if (!ON_WEBSITE) return file;
+      return file === 'index.html' ? '/docs/' : `/docs/${file.slice(0, -5)}`;
+    };
     const headings = [...main.querySelectorAll('h2[id], h3[id]')].filter(h => !h.closest('figure'));
     const outline = el('ul', { className: 'outline' });
     const links = new Map();
@@ -100,7 +104,7 @@
       scroll.append(el('h2', { textContent: group }));
       const list = el('ul');
       for (const [file, label] of pages) {
-        const link = el('a', { href: file, textContent: label });
+        const link = el('a', { href: pageHref(file), textContent: label });
         const row = el('li', {}, link);
         if (file === here) {
           link.setAttribute('aria-current', 'page');
@@ -112,7 +116,7 @@
       scroll.append(list);
     }
 
-    const top = el('div', { className: 'side-top' }, el('a', { href: 'index.html', textContent: 'fn internet guides' }));
+    const top = el('div', { className: 'side-top' }, el('a', { href: pageHref('index.html'), textContent: 'fn internet guides' }));
     // On the website the guides sit under /docs/, beside the page about the app. A copy opened from a checkout has no such page.
     if (ON_WEBSITE) top.prepend(el('a', { className: 'site', href: '/', textContent: '← fninter.net' }));
     const side = el('nav', { className: 'side', ariaLabel: 'Guides', id: 'guides' },

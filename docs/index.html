@@ -34,7 +34,8 @@
 </table>
 
 <h2 id="recommended-onboarding">A first run</h2>
-<p>For a new installation, follow the overview's app startup, add one source, and verify that its content appears. Then use the account setup guide if you want follows/subscriptions, and the desktop and operations guides for private remote access, scheduling, and backups. New X imports are paused until you select which paid feeds to collect.</p>
+<p>On a fresh library, the app opens a guided <strong>Setup guide</strong> that walks through installed agent CLIs, Websites &amp; RSS and Podcasts (OPML import, directory, or address), YouTube (Google Takeout <code>subscriptions.csv</code> or starter channels), social networks (Bluesky, Mastodon, X), optional agent discovery, and a starting Home theme. You can skip it at any point or run it again from <strong>Settings → General → Setup guide</strong>.</p>
+<p>After first run, use <a href="account-setup.html">Account setup</a> for OAuth follows/subscriptions and <a href="desktop.html">The desktop app</a> and <a href="operations.html">Operations</a> for private remote access, scheduling, and backups. New X imports start paused until you select which paid feeds to collect.</p>
 
 <h2 id="three-useful-distinctions">Three useful distinctions</h2>
 <p><strong>Connections and content are different.</strong> Authorizing a provider gives read access. Importing or reconciling its follows/subscriptions creates local sources. Refreshing those sources fetches posts, videos, or feed entries. A successful earlier step does not establish that the next has succeeded.</p>
@@ -46,7 +47,7 @@
 <thead><tr><th>I want to…</th><th>Start here</th></tr></thead>
 <tbody><tr><td>See what runs, the network and tailnet, and what each part can reach</td><td><a href="system-map.html">System map</a></td></tr>
 <tr><td>Change the core, storage, ranking, or authorization</td><td><a href="architecture.html">Architecture</a></td></tr>
-<tr><td>Read on iPhone or build an HTTP client</td><td><a href="api.html">API guide</a> and <a href="../server-assets/openapi.json">OpenAPI contract</a></td></tr>
+<tr><td>Read on iPhone, iPad, or Mac Catalyst, or build an HTTP client</td><td><a href="api.html">API guide</a> and <a href="../server-assets/openapi.json">OpenAPI contract</a></td></tr>
 <tr><td>Know which sources are supported and what each fetches</td><td><a href="connectors.html">Connector guide</a></td></tr>
 <tr><td>Connect an MCP client, and see every tool it gets</td><td><a href="mcp.html">MCP server</a></td></tr>
 <tr><td>Let an agent add sources, import accounts, or maintain the library</td><td><a href="agent-workflows.html">Agent workflows</a></td></tr>
@@ -56,7 +57,7 @@
 </tbody>
 </table>
 <p>For development, read the architecture and AGENTS.md, use an isolated data directory, and run <code>npm run check</code>. A development checkout can be newer than the copy running on a host; inspect the running app or LaunchAgent before claiming a change is live.</p>
-<p>For client development, start with the API guide and OpenAPI document. The CLI and local stdio MCP server already use the shared core. The <a href="api.html#iphone-reader">iPhone reader</a> uses the private API. Catalyst, iPadOS, and Android clients remain planned.</p>
+<p>For client development, start with the API guide and OpenAPI document. The CLI and local stdio MCP server already use the shared core. The universal <a href="api.html#iphone-reader">Apple client</a> in <code>clients/iphone/</code> already builds for iPhone, iPad, and Mac Catalyst over the private API, with offline cache/sync, podcast playback, a Share Extension, and Agent chat. Android and App Store distribution remain planned.</p>
 
 <section data-where="repository">
 <h2 id="plans-and-project-records">Plans and the project's records</h2>
