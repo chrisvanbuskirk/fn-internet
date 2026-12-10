@@ -212,9 +212,12 @@ test('an RSS check distinguishes a feed of filtered entries from one with no ent
   const { dir } = fixture(t);
   const feed = '<rss version="2.0"><channel><title>Fixture</title><item><title>No address</title></item></channel></rss>';
   const service = new InternetService(dir, [createRssConnector(async () => ({ body: feed, status: 200, url: 'https://example.com/feed' }))]);
-  t.after(() => service.close());
-  const source = service.sourceAdd({ name: 'Filter', connectorId: 'rss', config: { url: 'https://example.com/feed' } });
-  await service.sync(source.id);
-  const [last] = service.collectionLog().items;
-  assert.deepEqual([last.reason, last.found, last.excluded, last.inserted], ['checked', 1, 1, 0]);
+  try {
+    const source = service.sourceAdd({ name: 'Filter', connectorId: 'rss', config: { url: 'https://example.com/feed' } });
+    await service.sync(source.id);
+    const [last] = service.collectionLog().items;
+    assert.deepEqual([last.reason, last.found, last.excluded, last.inserted], ['checked', 1, 1, 0]);
+  } finally {
+    service.close();
+  }
 });

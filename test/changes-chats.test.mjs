@@ -122,13 +122,16 @@ test('a library from before has its chats and notes numbered, and its removals k
   db.exec("INSERT INTO notes(id, title, body, created_by, created_at, updated_at) VALUES ('old-note', 'Kept', 'Synthetic.', 'person', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')");
   db.close();
   const service = new InternetService(dir, []);
-  t.after(() => service.close());
-  const from = `c1.${service.store.libraryId()}.0`;
-  const all = caughtUp(service, from, { chats: true });
-  assert.deepEqual(all.chats.map(entry => entry.id), ['old-chat']);
-  assert.deepEqual(all.notes.map(entry => entry.id), ['old-note']);
-  assert.deepEqual(all.gone, [{ kind: 'source', id: 's' }], 'a removal from before is still there');
-  // And a removal from now on can be a chat.
-  service.store.chatDelete('old-chat', '2026-11-14T12:00:00.000Z');
-  assert.deepEqual(caughtUp(service, all.cursor, { chats: true }).gone, [{ kind: 'chat', id: 'old-chat' }]);
+  try {
+    const from = `c1.${service.store.libraryId()}.0`;
+    const all = caughtUp(service, from, { chats: true });
+    assert.deepEqual(all.chats.map(entry => entry.id), ['old-chat']);
+    assert.deepEqual(all.notes.map(entry => entry.id), ['old-note']);
+    assert.deepEqual(all.gone, [{ kind: 'source', id: 's' }], 'a removal from before is still there');
+    // And a removal from now on can be a chat.
+    service.store.chatDelete('old-chat', '2026-11-14T12:00:00.000Z');
+    assert.deepEqual(caughtUp(service, all.cursor, { chats: true }).gone, [{ kind: 'chat', id: 'old-chat' }]);
+  } finally {
+    service.close();
+  }
 });

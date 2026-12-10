@@ -142,12 +142,18 @@ test('a library restored from a copy is another library to a client', async t =>
   service.close();
   keepEverything(join(dir, 'fn-internet.sqlite'));
   const reopened = new InternetService(dir, connector);
-  t.after(() => reopened.close());
-  const after = reopened.changes().cursor.split('.')[1];
-  assert.notEqual(after, before);
-  const again = new InternetService(dir, connector);
-  assert.equal(again.changes().cursor.split('.')[1], after, 'and keeps its new ID after that');
-  again.close();
+  try {
+    const after = reopened.changes().cursor.split('.')[1];
+    assert.notEqual(after, before);
+    const again = new InternetService(dir, connector);
+    try {
+      assert.equal(again.changes().cursor.split('.')[1], after, 'and keeps its new ID after that');
+    } finally {
+      again.close();
+    }
+  } finally {
+    reopened.close();
+  }
 });
 
 test('the later change wins, whichever arrives last, and a clock ahead of now counts as now', async t => {

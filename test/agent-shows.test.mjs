@@ -92,11 +92,14 @@ test('an imported chat has no add buttons, because a file can hold any words', a
   assert.ok(lines.join('\n').includes('BG2Pod'), 'the export keeps what was said');
 
   const other = new InternetService(plainLibrary(join(dir, 'other')), []);
-  t.after(() => other.close());
-  const importer = new Agent(other, { runtimes: [] });
-  assert.equal((await importer.importChats(lines)).imported, 1);
-  const imported = importer.readChat(chatId).messages.items.find(message => message.role === 'assistant');
-  assert.equal(imported.shows, undefined);
+  try {
+    const importer = new Agent(other, { runtimes: [] });
+    assert.equal((await importer.importChats(lines)).imported, 1);
+    const imported = importer.readChat(chatId).messages.items.find(message => message.role === 'assistant');
+    assert.equal(imported.shows, undefined);
+  } finally {
+    other.close();
+  }
 });
 
 test('a click adds the one show with that very name, and otherwise offers a short list', () => {

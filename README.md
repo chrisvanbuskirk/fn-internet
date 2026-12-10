@@ -1,31 +1,113 @@
 # fn internet
 
-> **Early alpha — active solo development.** Interfaces, storage, and packaging are still evolving. External pull requests and issue reports are not open yet until the first stable release.
+**Take back your internet.** One private desktop app on your own computer for the websites, podcasts, YouTube channels, and social accounts you choose, with your own AI agent working beside you.
 
-**fn internet** is a local-first content and agent application: the websites, podcasts, YouTube channels, and social accounts you choose, in one desktop app with a built-in personal server and an on-board agent powered by your own **Claude Code**, **Codex**, or **Grok Build**.
+[Website](https://fninter.net) · [User Guides](https://fninter.net/docs/) · [Download Releases](https://github.com/chrisvanbuskirk/fn-internet/releases) · [OpenAPI](server-assets/openapi.json)
 
-Everything lives in a single SQLite library on your computer—no SaaS middleman, no remote trackers, and no opaque engagement algorithm. Keep the app running on a home Mac or headless host to read, listen, and chat with your library from your iPhone, iPad, or another Mac over your private Tailscale tailnet.
+> **Early alpha, active solo development.** Interfaces, storage, and packaging are still evolving. External pull requests and issue reports are closed until the first stable release.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/app/websites-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/app/websites-light.webp">
+    <img alt="fn internet showing a website section with articles on the left and a clean full article reader on the right" src="docs/images/app/websites-light.webp" width="100%">
+  </picture>
+</p>
 
 ---
 
-## Features
+## Why fn internet exists
 
-- **Distinct sections, plain reader UI** — Dedicated spaces for **Websites** (RSS/Atom), **Podcasts** (RSS), **YouTube**, and a unified **People** section for everyone you follow on **X**, **Bluesky**, and **Mastodon** (narrowed by network when you want), plus **Saved**, **Connections**, and an optional combined **Everything** archive.
-- **Finite daily selection (`Today`)** — A bounded daily edition (up to 20 items, balanced across active sections by kind with plain-word ranking reasons) that stays stable across reloads and refreshes until you ask for a **New selection**.
-- **Customizable `Home` view (macOS)** — Renders your daily selection in a locked, network-free frame with 10 built-in themes, optional scheduled theme changes, and live natural-language remixing via the on-board agent (with Undo).
-- **Everyday reading workflow** — Full-text library search (SQLite FTS5), **Mark all read**, **Save any URL** to read later without adding a feed, collapsible website **folders**, nested **OPML** import/export, a built-in Browser view / Page pane, keyboard navigation (`J`/`K`, `M`, `S`, `O`, `⌘R`), and configurable retention limits.
-- **Social without the noise** — **People** unifies everyone you follow across X, Bluesky, and Mastodon with local favorites and pauses; Mastodon **Mentions** stay separate from your library; paid X collection uses a persistent daily budget cap you control.
-- **Podcasts** — Local audio downloads, persistent player with speed and position memory, chapters, transcripts, local Whisper transcription, audio clip export, synced **Up Next** queue, and automatic or manual sponsor skipping.
-- **On-board agent with confirmation cards** — Invokes your own locally installed Claude Code, Codex, or Grok Build CLI to answer questions across your library, search transcripts and notes, and propose changes. Every state-changing or cost-bearing action waits on an explicit confirmation card, and per-section sharing controls decide what the agent may read.
-- **Private Tailnet API & Universal Apple Client** — Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract (`1.68.0`), one-click private **Tailscale Serve** sharing (never public Funnel), OAuth 2.0 + PKCE device sign-in and QR pairing approved on the host, tailnet discovery for iOS, macOS, and Android peers, incremental `/changes` sync, and a universal SwiftUI app for **iPhone, iPad, and Mac Catalyst** in [`clients/iphone/`](clients/iphone/).
-- **Desktop packaging & signed updater (upcoming releases)** — Release workflows are wired up for macOS (signed and notarized Apple Silicon & Intel `.dmg`), Windows (`.exe`), and Linux (`.deb`, `.rpm`, `.AppImage`) with `SHA256SUMS.txt` and Ed25519-signed in-app updates that only install when you click **Install and restart**. Prebuilt installers are not published yet; build from source for now.
-- **CLI & MCP server** — Machine-readable JSON CLI (`dist/adapters/cli.js`) and a local stdio MCP server (`dist/adapters/mcp.js`) exposing 18 curated tools from the shared core.
+Reading one article or listening to one podcast now means fighting through pop-ups, trackers, sponsor reads, autoplay queues, and algorithms built to keep you scrolling.
+
+**fn internet** is not just another RSS reader or podcast player. It brings everything you actually chose (including sites you subscribe to and pay for) into one local SQLite library on your own machine, behind your own private Tailscale network, with no SaaS middleman and no tracking. Connect your own **Claude Code**, **Codex**, or **Grok Build** CLI to research across your library, search podcast transcripts, organize feeds, or design custom Home pages on your own terms, or run the app with no agent at all.
+
+---
+
+## Inside the app
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/app/today-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/app/today-light.webp">
+        <img alt="Today view showing a finite daily selection across websites, podcasts, YouTube, and People" src="docs/images/app/today-light.webp" width="100%">
+      </picture>
+      <br>
+      <strong>Today: a daily selection that ends.</strong> Up to 20 balanced items across your sources with a plain reason for each pick. It stays put through reloads and refreshes until you ask for a new selection.
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/app/podcasts-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/app/podcasts-light.webp">
+        <img alt="Podcasts view with offline download, queue, chapters, and transcript controls" src="docs/images/app/podcasts-light.webp" width="100%">
+      </picture>
+      <br>
+      <strong>Podcasts that work for you.</strong> Local downloads, local transcription, full-transcript search, silence trimming, intro/outro skips, automatic and agent-assisted sponsor ad skipping, clip export, and a synced Up Next queue.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/app/people-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/app/people-light.webp">
+        <img alt="People view unifying followed accounts across X, Bluesky, and Mastodon" src="docs/images/app/people-light.webp" width="100%">
+      </picture>
+      <br>
+      <strong>People: social without the algorithm.</strong> Everyone you follow on X, Bluesky, and Mastodon in one chronological list. Pin favorites to the top, quiet anyone without unfollowing, and cap paid X reads with a hard daily budget.
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/app/youtube-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/app/youtube-light.webp">
+        <img alt="YouTube view showing subscribed channels newest first with clean playback" src="docs/images/app/youtube-light.webp" width="100%">
+      </picture>
+      <br>
+      <strong>YouTube: your channels, nothing else.</strong> Subscribed channels newest first with chapters and clean playback. No recommended rabbit holes and nothing queued behind what you came to watch.
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary><strong>Connections directory screenshot</strong></summary>
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/app/connections-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/app/connections-light.webp">
+    <img alt="Connections directory with categorized websites, podcasts, and YouTube channels ready to add with one click" src="docs/images/app/connections-light.webp" width="100%">
+  </picture>
+</details>
+
+---
+
+## Key features
+
+- **Distinct sections, plain reader UI:** Dedicated spaces for **Websites** (RSS/Atom and signed-in subscription sites), **Podcasts**, **YouTube**, and unified **People** (X, Bluesky, and Mastodon, filterable by network), plus **Saved**, **Connections**, and an optional combined **Everything** archive. Includes a quick Light/Dark toggle in the sidebar and unified Settings and Connections sheets.
+- **Guided first-run setup:** On a fresh library, a built-in Setup wizard detects installed agent CLIs, imports OPML files and YouTube Takeout CSVs, lets you browse featured sources, walks through social accounts, and picks your starting Home theme.
+- **Everyday reading workflow:** Full-text library search (SQLite FTS5), **Mark all read**, **Save any URL** to read later without adding a feed, collapsible website **folders**, nested **OPML** import/export, a built-in Page pane, keyboard navigation (`J`/`K`, `M`, `S`, `O`, `⌘R`), and configurable retention limits.
+- **Podcasts built for real listening:** Offline audio downloads, speed and position memory, chapters, local Whisper transcription, full-transcript search, silence trimming, intro/outro skips, automatic and agent-assisted sponsor ad skipping, audio clip export, and a synced **Up Next** queue.
+- **Customizable `Home` view & routines (macOS):** Renders your daily selection in a locked, network-free frame with 10 built-in themes, optional scheduled theme changes, scheduled agent routines, and live natural-language remixing via the on-board agent (with Undo).
+- **On-board agent with confirmation cards:** Invokes your locally installed **Claude Code**, **Codex**, or **Grok Build** CLI to search across articles, notes, and podcast transcripts with clickable citations. Every state-changing, destructive, or cost-bearing action waits on an explicit Yes/No confirmation card, and per-section sharing switches decide what the agent may read.
+- **Private Tailnet API & Apple companion app:** Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract (`1.68.0`), one-click private **Tailscale Serve** sharing (never public Funnel), OAuth 2.0 + PKCE device sign-in and QR pairing approved on the host, incremental `/changes` sync, and a universal SwiftUI app for **iPhone, iPad, and Mac Catalyst** in [`clients/iphone/`](clients/iphone/).
+- **Signed in-app updates:** Release desktop builds check GitHub Releases quietly on startup and on request in **Settings -> About & Updates**, verify archives against an embedded Ed25519 public key before touching disk, and never install without your click on **Install and restart**.
+- **CLI & MCP server:** Machine-readable JSON CLI (`dist/adapters/cli.js`) and a local stdio MCP server (`dist/adapters/mcp.js`) exposing 18 curated tools from the shared core.
 
 ---
 
 ## Install
 
-There are no published installers yet—for now, build and run fn internet from source.
+### Download Desktop Installers
+
+Download the latest release for your platform from [GitHub Releases](https://github.com/chrisvanbuskirk/fn-internet/releases/latest):
+
+| Platform | Package | Notes |
+| --- | --- | --- |
+| **macOS (Apple Silicon & Intel)** | `.dmg` | Developer ID signed and notarized; in-place updates preserve Keychain access |
+| **Windows (x64)** | NSIS `.exe` | Unsigned in early alpha; Windows SmartScreen may prompt on first run |
+| **Linux (x64)** | `.AppImage`, `.deb`, `.rpm` | AppImage supports in-app signed updates; `.deb`/`.rpm` update via package reinstall |
+
+Every release includes `SHA256SUMS.txt` and `THIRD_PARTY_NOTICES.md`. See [Using the desktop app](https://fninter.net/docs/desktop) for installation details.
 
 ### Build from Source
 
@@ -60,7 +142,7 @@ To build a release installer for your platform:
 npm run desktop:build
 ```
 
-On macOS with a local Apple Development certificate, `npm run desktop:signed` builds and verifies a signed `.app` bundle. See [The desktop app](https://fninter.net/docs/desktop.html) for platform packaging details.
+On macOS with a local Apple Development certificate, `npm run desktop:signed` builds and verifies a signed `.app` bundle. See [Using the desktop app](https://fninter.net/docs/desktop) for platform packaging details.
 
 #### 3. Try the synthetic demo server
 
@@ -70,7 +152,7 @@ If you want to explore the API or develop the UI without connecting real feeds o
 npm run demo
 ```
 
-The demo server starts on `http://127.0.0.1:4399` with a fully synthetic library and scripted agent—nothing leaves your machine. To run the React UI dev server alongside it:
+The demo server starts on `http://127.0.0.1:4399` with a fully synthetic library and scripted agent, so nothing leaves your machine. To run the React UI dev server alongside it:
 
 ```bash
 npm run ui:dev
@@ -91,19 +173,7 @@ Expose it privately on your tailnet with Tailscale Serve (never Funnel):
 tailscale serve --bg --https=8444 http://127.0.0.1:4317
 ```
 
-On macOS, `scripts/install-macos.mjs` can install reproducible user `LaunchAgent` jobs (`com.fn-internet.web` and `com.fn-internet.refresh`). See the [Operations runbook](https://fninter.net/docs/operations.html) before deploying; do not run headless services alongside the desktop app against the same library and port.
-
-### Upcoming Prebuilt Desktop Installers
-
-Prebuilt desktop installers are not published on [GitHub Releases](https://github.com/chrisvanbuskirk/fn-internet/releases) yet, but the release pipeline (`v*` tags) is wired up to build and verify them:
-
-| Platform | Package | Notes |
-| --- | --- | --- |
-| **macOS (Apple Silicon & Intel)** | `.dmg` | Developer ID signed and notarized; in-place updates preserve Keychain access |
-| **Windows (x64)** | NSIS `.exe` | Unsigned in early releases; Windows SmartScreen may prompt on first run |
-| **Linux (x64)** | `.deb`, `.rpm`, `.AppImage` | AppImage supports in-app signed updates; `.deb`/`.rpm` update via package reinstall |
-
-Tagged releases will include `SHA256SUMS.txt` and `THIRD_PARTY_NOTICES.md`. Release desktop builds check GitHub Releases quietly on startup and on request in **Settings → About & Updates**, verify update archives against an embedded Ed25519 public key before touching disk, and never install without your click on **Install and restart**.
+On macOS, `scripts/install-macos.mjs` can install reproducible user `LaunchAgent` jobs (`com.fn-internet.web` and `com.fn-internet.refresh`). See the [Operations runbook](docs/operations.html) before deploying; do not run headless services alongside the desktop app against the same library and port.
 
 ---
 
@@ -111,12 +181,12 @@ Tagged releases will include `SHA256SUMS.txt` and `THIRD_PARTY_NOTICES.md`. Rele
 
 The open-source SwiftUI client lives in [`clients/iphone/`](clients/iphone/) (`FnInternet.xcodeproj`, default bundle ID `com.fninternet.reader`). It runs natively on iPhone, iPad (adaptive 3-column split view), and Mac Catalyst over your private Tailscale tailnet:
 
-- **Offline-first reading & incremental sync** (`GET /api/v1/changes`, ETag-cached images, full-text search, source & folder filters, Save URL, and an iOS Share Extension)
-- **Native YouTube & Podcast playback** (YouTube chapters + YouTube app handoff; background podcast audio with Lock Screen/AirPods controls, chapters, follow-along transcripts, offline downloads, sponsor skipping, and two-way offline-queued progress sync)
-- **On-board Agent Chat** (live NDJSON streaming, native SwiftUI Markdown & tables, clickable article and podcast-timestamp citations, confirmation cards, Undo, model picker, and one-tap `+` / **Add all** feed suggestions)
-- **Sources & Directory browser** plus upright VisionKit QR pairing and Mac Catalyst Quick pairing
+- **Offline-first reading & incremental sync:** `GET /api/v1/changes`, ETag-cached images, full-text search, source and folder filters, Save URL, and an iOS Share Extension.
+- **Native YouTube & Podcast playback:** YouTube chapters and YouTube app handoff; background podcast audio with Lock Screen/AirPods controls, chapters, follow-along transcripts, offline downloads, sponsor skipping, and two-way offline-queued progress sync.
+- **On-board Agent Chat:** Live NDJSON streaming, native SwiftUI Markdown and tables, clickable article and podcast-timestamp citations, confirmation cards, Undo, model picker, and one-tap `+` / **Add all** feed suggestions.
+- **Sources & Directory browser:** Browse featured sources and pair quickly with upright VisionKit QR scanning or Mac Catalyst Quick pairing.
 
-To build for a physical device, open `clients/iphone/FnInternet.xcodeproj` in Xcode, choose your own signing team and bundle ID, and run the **FnInternet** scheme.
+To build for a physical device, open `clients/iphone/FnInternet.xcodeproj` in Xcode, choose your own signing team and bundle ID, and run the **FnInternet** scheme. See [Phone & iPad (Tailscale)](https://fninter.net/docs/tailscale) for setup steps.
 
 ---
 
@@ -160,7 +230,7 @@ The local MCP server (`dist/adapters/mcp.js`) exposes **18 read, search, notes, 
 }
 ```
 
-Account setup, credentials, schedules, retention rules, card approvals, and paid X collection stay in the desktop app and local CLI rather than over MCP. See [MCP server](https://fninter.net/docs/mcp.html) for the complete tool table and boundaries.
+Account setup, credentials, schedules, retention rules, card approvals, and paid X collection stay in the desktop app and local CLI rather than over MCP. See [MCP server](docs/mcp.html) for the complete tool table and boundaries.
 
 ---
 
@@ -181,15 +251,15 @@ All application rules, ranking, storage, and security boundaries live in `src/co
 
 | Path | Responsibility |
 | --- | --- |
-| `src/core/` | Shared service, SQLite schema/store, ranking/editions, schedules, retention, agent runtime & tool policy, credentials, devices, OAuth/PKCE login |
+| `src/core/` | Shared service, SQLite schema/store, ranking/editions, schedules, retention, agent runtime and tool policy, credentials, devices, OAuth/PKCE login |
 | `src/connectors/` | Feed and provider fetchers/normalizers (website RSS/Atom, podcast RSS, YouTube, X, Bluesky, Mastodon, signed-in sites) and isolated feed-reader worker |
 | `src/adapters/` | HTTP API server (`web.ts`), JSON CLI (`cli.ts`), and stdio MCP server (`mcp.ts`) |
 | `ui/` | Desktop React + TypeScript interface talking exclusively to the local HTTP API |
-| `src-tauri/` | Rust Tauri desktop shell: bundled server lifecycle, menu bar/tray, Tailscale Serve & discovery, signed updater, isolated Browser pane, and locked Home frame |
-| `clients/iphone/` | Universal SwiftUI client (iPhone, iPad, Mac Catalyst) + iOS Share Extension using `/api/v1` over Tailscale |
+| `src-tauri/` | Rust Tauri desktop shell: bundled server lifecycle, menu bar/tray, Tailscale Serve and discovery, signed updater, isolated Browser pane, and locked Home frame |
+| `clients/iphone/` | Universal SwiftUI client (iPhone, iPad, Mac Catalyst) and iOS Share Extension using `/api/v1` over Tailscale |
 | `server-assets/` | Versioned OpenAPI specification ([`openapi.json`](server-assets/openapi.json)) and static policy notices |
 | `docs/` | Self-contained HTML documentation guides (start at [`docs/index.html`](docs/index.html)) |
-| `website/` | The site at [fninter.net](https://fninter.net): an Astro project that builds one page about the app and publishes the guides under `/docs/` |
+| `website/` | The site at [fninter.net](https://fninter.net): an Astro project that builds the homepage and publishes the user guides under `/docs/` |
 | `scripts/` | Sidecar packager, demo server, API contract checker, macOS signing, release manifest/version checks, and LaunchAgent installer |
 | `test/` | Synthetic fixture-based regression, schema upgrade, API contract, docs, and security tests |
 
@@ -214,7 +284,7 @@ Override the location with `FN_INTERNET_DATA_DIR` or `--data-dir`.
 
 ## Development & Testing
 
-Run the full TypeScript typecheck, UI typecheck, and Node test suite (synthetic fixtures and temporary databases only—no live network or model calls):
+Run the full TypeScript typecheck, UI typecheck, and Node test suite (synthetic fixtures and temporary databases only, with no live network or model calls):
 
 ```bash
 npm run check
@@ -244,7 +314,7 @@ npm run api:check
 
 ## Documentation
 
-**10 user guides** are published at **[fninter.net/docs](https://fninter.net/docs/)**, beside [the page about the app](https://fninter.net). All **37 self-contained, offline HTML guides** (including developer, API, architecture, operations, roadmap, and planning docs that stay repository-only) live in [`docs/`](docs/) with no external dependencies, and the site is built from those files (see [`website/`](website/)). Because GitHub renders `.html` files as source code, read the user guides at `fninter.net/docs/` or open any guide locally in a browser from a checkout:
+**10 user guides** are published at **[fninter.net/docs](https://fninter.net/docs/)**, beside [the homepage](https://fninter.net). All **37 self-contained, offline HTML guides** (including developer, API, architecture, operations, roadmap, and planning docs that stay repository-only) live in [`docs/`](docs/) with no external dependencies, and the site is built from those files (see [`website/`](website/)). Because GitHub renders `.html` files as source code, read the user guides at `fninter.net/docs/` or open any guide locally in a browser from a checkout:
 
 ```bash
 open docs/index.html

@@ -3,9 +3,38 @@ import { getImage } from 'astro:assets';
 import Base from '../layouts/Base.astro';
 import Shot from '../components/Shot.astro';
 import cover from '../assets/screens/websites-light.png';
+import pkg from '../../../package.json';
 
 const GITHUB = 'https://github.com/chrisvanbuskirk/fn-internet';
+const VERSION = pkg.version;
+const TAG = `v${VERSION}`;
+const RELEASES = `${GITHUB}/releases`;
+const asset = (file: string) => `${RELEASES}/download/${TAG}/${file}`;
 const card = await getImage({ src: cover, format: 'png', width: 1200 });
+
+const downloads = [
+  {
+    name: 'macOS',
+    note: 'macOS 12 or newer. Signed and notarized, with signed in-app updates.',
+    primary: { label: 'Apple Silicon (.dmg)', href: asset(`fn-internet_${VERSION}_aarch64.dmg`) },
+    more: [{ label: 'Intel (.dmg)', href: asset(`fn-internet_${VERSION}_x64.dmg`) }],
+  },
+  {
+    name: 'Windows',
+    note: 'Windows 10 or 11 (64-bit). Unsigned in early alpha, so SmartScreen may ask you to confirm on first run.',
+    primary: { label: 'Windows installer (.exe)', href: asset(`fn-internet_${VERSION}_x64-setup.exe`) },
+    more: [],
+  },
+  {
+    name: 'Linux',
+    note: '64-bit x86_64. AppImage supports in-app updates; .deb and .rpm update by reinstalling.',
+    primary: { label: 'AppImage', href: asset(`fn-internet_${VERSION}_amd64.AppImage`) },
+    more: [
+      { label: '.deb', href: asset(`fn-internet_${VERSION}_amd64.deb`) },
+      { label: '.rpm', href: asset(`fn-internet-${VERSION}-1.x86_64.rpm`) },
+    ],
+  },
+];
 
 const sections = [
   { name: 'Websites', text: 'Full articles pulled in cleanly without pop-ups or clutter. Organize feeds into folders, save any web page to read later, and read sites you subscribe to on your own terms.', icon: 'M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z' },
@@ -63,11 +92,14 @@ const features = [
 >
   <section class="hero">
     <div class="wrap">
-      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Early alpha · open source · MIT</p>
+      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>{TAG} · Early alpha · open source · MIT</p>
       <h1>Take back your internet.</h1>
       <p class="lede">The websites, podcasts, videos, and people you choose, gathered into one quiet app on your own computer. Strip out the ads, trackers, and algorithmic clutter, keep your data private, and work alongside your own AI agent.</p>
       <div class="actions">
-        <a class="btn btn-primary" href={GITHUB}>View on GitHub</a>
+        <a class="btn btn-primary" href="#download">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16" /></svg>
+          <span>Download {TAG}</span>
+        </a>
         <a class="btn" href="/docs/">Read the guides</a>
       </div>
     </div>
@@ -162,24 +194,42 @@ const features = [
     </div>
   </section>
 
-  <section class="band" id="get">
-    <div class="wrap get">
-      <div>
-        <h2>It’s early</h2>
-        <p class="sub">fn internet is in early alpha, built solo, and moving fast. Prebuilt installers are not published yet, so for now you build it from source. Issues and pull requests open with the first stable release.</p>
-        <div class="actions">
-          <a class="btn btn-primary" href={GITHUB}>View on GitHub</a>
-          <a class="btn" href="/docs/overview">Start with the overview</a>
+  <section class="band" id="download">
+    <div class="wrap">
+      <h2>Download fn internet</h2>
+      <p class="sub">Version {VERSION} (early alpha, built solo, and moving fast). Free, open source, and MIT licensed. Every release includes SHA256 checksums and signed in-app updates.</p>
+      <ul class="downloads">
+        {downloads.map(platform => (
+          <li>
+            <h3>{platform.name}</h3>
+            <p>{platform.note}</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary" href={platform.primary.href}>{platform.primary.label}</a>
+              {platform.more.map(alt => (
+                <a class="btn" href={alt.href}>{alt.label}</a>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div class="get get-source">
+        <div>
+          <h3>Or build from source</h3>
+          <p class="sub">Want to inspect the code, run headless, or build the Apple companion app? Clone the repository or browse all release files and checksums on GitHub. Issues and pull requests open with the first stable release.</p>
+          <div class="actions">
+            <a class="btn" href={`${RELEASES}/latest`}>All downloads &amp; checksums</a>
+            <a class="btn" href="/docs/overview">Start with the overview</a>
+          </div>
         </div>
-      </div>
-      <div class="code">
-        <button type="button" class="copy" data-copy>Copy</button>
-        <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
-        <pre tabindex="0"><code>git clone https://github.com/chrisvanbuskirk/fn-internet.git
+        <div class="code">
+          <button type="button" class="copy" data-copy>Copy</button>
+          <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
+          <pre tabindex="0"><code>git clone https://github.com/chrisvanbuskirk/fn-internet.git
 cd fn-internet
 npm ci
 npm run desktop:dev</code></pre>
-        <p>Requires Node.js 24 or newer and Rust. Launches an isolated development library so nothing touches your personal files.</p>
+          <p>Requires Node.js 24 or newer and Rust. Launches an isolated development library so nothing touches your personal files.</p>
+        </div>
       </div>
     </div>
   </section>

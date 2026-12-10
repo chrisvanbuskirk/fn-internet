@@ -206,6 +206,9 @@ test('a key lasts a day, a restart lets go of what was running, and a restored l
   service.close();
   keepEverything(join(dir, 'fn-internet.sqlite'));
   const reopened = new InternetService(dir, []);
-  t.after(() => reopened.close());
-  assert.equal(reopened.requestKeyClaim({ caller: 'here', key: 'chat-1', method: 'POST', path: '/api/agent/chats', body: { title: 'Morning' } }).state, 'new');
+  try {
+    assert.equal(reopened.requestKeyClaim({ caller: 'here', key: 'chat-1', method: 'POST', path: '/api/agent/chats', body: { title: 'Morning' } }).state, 'new');
+  } finally {
+    reopened.close();
+  }
 });

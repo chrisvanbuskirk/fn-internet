@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { z } from 'zod/v4';
 import { listBackups } from '../dist/core/backups.js';
 import { InternetService } from '../dist/core/service.js';
@@ -19,10 +19,15 @@ const TOO_OLD = [13, 22];
 const connectors = ['rss', 'x', 'bluesky'].map(id => ({ id, name: id, description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [] }) }));
 const STORIES = ['The lighthouse keeper', 'A harbor at dusk', 'Notes on tide tables', 'The ferry timetable'];
 
+const tempDirs = [];
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
 /** A library as an older version left it: that version's schema, filled with synthetic sources and items. */
-function oldLibrary(t, version) {
+function oldLibrary(_t, version) {
   const dir = plainLibrary(mkdtempSync(join(tmpdir(), `li-upgrade-${version}-`)));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  tempDirs.push(dir);
   const db = new DatabaseSync(join(dir, FILE));
   db.exec(readFileSync(new URL(`./fixtures/schema-${version}.sql`, import.meta.url), 'utf8'));
   assert.equal(db.prepare('PRAGMA user_version').get().user_version, version);
