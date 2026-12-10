@@ -18,7 +18,7 @@
 
 <h2 id="setup">Setup</h2>
 <ol>
-<li>Connect your account on Mastodon's page in Connections. <a href="channels.html">Your accounts</a> says how to make the token, which needs read access.</li>
+<li>Connect your account in <strong>Settings → Mastodon</strong>. <a href="channels.html">Your accounts</a> says how to make the token, which needs read access.</li>
 <li>Click <strong>Start collecting</strong>. This reads who you follow, adds them, and collects their recent posts. Connecting alone collects nothing, because connecting is also how the agent gets to use the account.</li>
 </ol>
 <p>After that, people are checked once a day and posts follow the schedule. Their posts show in <a href="overview.html#people">People</a>, with everyone else you follow or narrowed to Mastodon, and in Today and Everything.</p>
@@ -33,14 +33,14 @@ node dist/adapters/cli.js retention set --section mastodon --keep 90
 
 <h2 id="what-is-collected">What is collected</h2>
 <p>Up to 3 pages of 40 recent posts per person (stopping once 20 kept posts are found), with their text and links, pictures, link cards, quoted posts, and counts. See <a href="connectors.html#what-a-social-post-keeps">what a social post keeps</a>. A boost is kept unless it's of someone you already follow, whose post is collected anyway. A reply is kept if it answers someone you follow or continues the person's own thread, the way a home timeline works. Only <code>public</code> and <code>unlisted</code> posts are stored. Followers-only posts and direct messages stay on the server, even though your token could read them, because what's collected here can reach a model.</p>
-<p>The agent can read what's collected unless you turn that off in Settings. <strong>Use my Mastodon account</strong> is separate, and lets it read and act on your account directly. It stays off until you turn it on. With Mastodon turned off in Settings, the agent can't read your account either, messages included, but a card can still post if that switch is on.</p>
+<p>The agent can read what's collected unless you turn that off in <strong>Settings → Agent → Shared with the agent</strong>. <strong>Use my Mastodon account</strong> is separate, and lets it read and act on your account directly. It stays off until you turn it on. With Mastodon turned off in Settings, the agent can't read your account either, messages included, but a card can still post if that switch is on.</p>
 
 <h2 id="threads">People on Threads</h2>
 <p>Threads isn't collected directly, because Meta's API is only for business apps. A Threads profile that has turned on fediverse sharing is a Mastodon account on another server, though, and you can follow it like anyone else. It costs nothing, and the app never talks to Threads: everything comes through your own server, with your token. The <a href="threads-plan.html">Threads plan</a> says why.</p>
 <ol>
 <li><strong>Find the handle.</strong> The profile <code>threads.com/@name</code> is <code>@name@threads.net</code>. It stays <code>threads.net</code> even though Threads' website moved to <code>threads.com</code>, because only <code>threads.net</code> answers your server's lookup. A Threads username can have dots in it, as in <code>@first.last@threads.net</code>.</li>
 <li><strong>Follow it from Mastodon.</strong> Search for the handle in any Mastodon app and follow it. Or, with <strong>Use my Mastodon account</strong> on, ask the agent to follow it, writing the whole handle or the profile's address, such as <code>https://www.threads.com/@first.last</code>. The card shows that handle or address, as you wrote it, and nothing is sent until you click it.</li>
-<li><strong>Wait for the next follow check</strong>, which runs once a day, or click <strong>Check follows</strong> on Mastodon's page in Connections. The person is added with your other follows, and shows in People as <code>@name@threads.net · Mastodon</code>.</li>
+<li><strong>Wait for the next follow check</strong>, which runs once a day, or click <strong>Check follows</strong> in <strong>Settings → Mastodon</strong>. The person is added with your other follows, and shows in People as <code>@name@threads.net · Mastodon</code>.</li>
 </ol>
 <p>Pasting a Threads address or handle into Connections says the same, and reads nothing from Threads.</p>
 
