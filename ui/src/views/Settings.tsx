@@ -6,7 +6,7 @@ import { useApp, useTask } from '../lib/context.ts';
 import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
-import { chooseTheme as saveTheme, storedTheme, type Theme } from '../lib/theme.ts';
+import { chooseTheme as saveTheme, onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
 import type { AgentSharing, BackupFile, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
 import { AgentClisPanel, ApiProvidersPanel } from '../components/AgentProviders.tsx';
@@ -747,6 +747,7 @@ export function useHostState(): HostState {
   const [info, setInfo] = useState<ServerInfo | null>(null);
   const [autostart, setAutostart] = useState(false);
   const [theme, setTheme] = useState<Theme>(storedTheme);
+  useEffect(() => onThemeChange(setTheme), []);
   useEffect(() => {
     void native.getSettings().then(setSettings).catch(fail);
     void native.getAutostart().then(setAutostart).catch(() => {});
