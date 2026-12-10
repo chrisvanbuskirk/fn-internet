@@ -145,7 +145,10 @@ test('Grok\'s sign-in is read from grok models, and a signed-out answer is check
   for (const [auth, expected, runs] of cases) {
     const box = sandbox(t);
     stub(box.bin, 'grok', { log: box.log, version: 'grok 1.0.93 (92384ee02e2d)', auth });
-    const report = await detector(box, { environment: { PATH: box.bin, HOME: box.root } }).status();
+    const environment = windows
+      ? { ComSpec: process.env.ComSpec, SystemRoot: process.env.SystemRoot, PATHEXT: process.env.PATHEXT, PATH: box.bin, HOME: box.root }
+      : { PATH: box.bin, HOME: box.root };
+    const report = await detector(box, { environment }).status();
     const row = item(report, 'grok');
     assert.deepEqual({ signedIn: row.signedIn, method: row.method, plan: row.plan, version: row.version }, { ...expected, version: '1.0.93' }, auth);
     assert.equal(readFileSync(box.log, 'utf8').split('\n').filter(line => line === 'models').length, runs, auth);

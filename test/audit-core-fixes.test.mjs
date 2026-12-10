@@ -1,6 +1,6 @@
 // First, so nothing here can reach a real OS credential store, however this file is run.
 import './no-os-store.mjs';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,11 +24,16 @@ import { AgentToolGate } from '../dist/core/tools.js';
 import { ScriptedRuntime } from './fixtures/scripted-runtime.mjs';
 
 const webEntry = fileURLToPath(new URL('../dist/adapters/web.js', import.meta.url));
-const noOsStore = fileURLToPath(new URL('./no-os-store.mjs', import.meta.url));
+const noOsStore = new URL('./no-os-store.mjs', import.meta.url).href;
 
-function tempDir(t, prefix = 'fn-audit-core-') {
+const tempDirs = [];
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+function tempDir(_t, prefix = 'fn-audit-core-') {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  tempDirs.push(dir);
   return dir;
 }
 
