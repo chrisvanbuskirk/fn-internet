@@ -9,8 +9,10 @@
 </head>
 <body class="wide">
 <main>
-<h1>The desktop app</h1>
-<p>fn internet is a Tauri application for macOS, Windows, and Linux with a built-in server and on-board agent. The app is both the interface and the server: opening it starts the library's HTTP API, and that API serves the app and any other client you allow on your tailnet. The app has no reading interface on the web. <a href="system-map.html">The system map</a> shows every part, the network, and what each can reach.</p>
+<h1>Using the desktop app</h1>
+<p>fn internet is a desktop app for macOS, Windows, and Linux that keeps your library and its built-in personal server right on your own computer. Open it to read, listen, and chat, or leave it running in the menu bar or tray so your iPhone, iPad, or other Mac can reach your library privately over <a href="tailscale.html">Tailscale</a>.</p>
+<section data-where="repository">
+<p>Under the hood, fn internet is a Tauri shell around a bundled Node.js server. <a href="system-map.html">The system map</a> shows every part, the network, and what each can reach.</p>
 <figure>
 <div class="diagram" style="--min:820px">
 <svg viewBox="0 0 1080 300" role="img" aria-label="The app window talks to the bundled server over HTTP with an exact origin. The Tauri shell starts and supervises the server, and gives the Tailscale client fixed Serve commands. Your other apps reach the server through Tailscale. The server contains the application core, which uses SQLite and private credential files.">
@@ -56,6 +58,7 @@
 </div>
 <figcaption>The app and its server. The shell runs the host, and only the server touches the library.</figcaption>
 </figure>
+</section>
 
 <h2 id="the-interface">The interface</h2>
 <p>It is an application that opens to content. Every section uses the same reader layout: a sidebar, an item list, and a reading pane, with the first item already open. Labels are plain nouns, with no marketing copy.</p>
@@ -92,7 +95,7 @@
 <li><strong>Keyboard:</strong> <code>J</code>/<code>K</code> or arrow keys move, <code>M</code> toggles seen, <code>S</code> toggles saved, <code>O</code> opens the original, <code>A</code> focuses Ask, <code>Esc</code> closes an open page/overlay or returns from Ask, <code>⌘R</code> refreshes, <code>⌘,</code> toggles Settings, <code>⌘1</code>–<code>⌘7</code> switch places (Today, Everything, Saved, Connections, Settings, Agent, Browser), <code>⌘0</code> opens Home, <code>⌘[</code> and <code>⌘]</code> go back and forward, and <code>⌘+</code> and <code>⌘−</code> zoom the window (<code>Ctrl</code> works alongside <code>⌘</code> on non-Mac keyboards). These only work while the app has the keyboard, so click outside an embedded web page first; inside Home's frame, <code>⌘+</code>/<code>⌘−</code> aren't forwarded.</li>
 <li><strong>Text size</strong> is the window's own zoom, as <code>⌘+</code> is in a browser: text, pictures, and spacing grow together, from 80% to 200%, and the layout folds as it would in a narrower window. <strong>Settings → General</strong> has the same control with <strong>Reset</strong>, and the size is remembered. A page open in the page pane is someone else's and keeps its own size. <code>⌘0</code> stays Home, so going back to the usual size is <strong>Reset</strong> in Settings, or <code>⌘−</code>.</li>
 <li><strong>Appearance</strong> in <strong>Settings → General</strong> follows the system, or stays light or dark. A chosen theme also applies to the window's own frame and menus.</li>
-<li><strong>Settings</strong> (<code>⌘,</code> or <code>⌘5</code>), source settings sheets, and the sheets for a provider's key or an agent program are grouped forms, as in the Mac's System Settings. Each group has a plain header above it and, where it helps, a note below, on a background a shade apart from the group. A row has its label on the leading side and its switch, menu, or value on the trailing side. A text field or a longer control takes the row's whole width. Most rows have an icon on the leading side, and the line between two rows starts where the words do. A row with a chevron opens more rows under it, a row that does something reads like a link, and one that removes something is red, in a row of its own. Settings is a searchable two-pane modal—with instant search across settings and individual sources—grouped into three parts: <strong>App</strong> (<strong>General</strong>, <strong>Home</strong>, <strong>Podcasts</strong>, and <strong>Refresh &amp; Storage</strong>), <strong>Agent &amp; Accounts</strong> (<strong>Agent</strong>, <strong>API Providers</strong>, <strong>X</strong>, <strong>YouTube</strong>, <strong>Bluesky</strong>, and <strong>Mastodon</strong>), and <strong>System</strong> (<strong>Remote Access &amp; Devices</strong>, <strong>Server &amp; Keys</strong>, and <strong>About &amp; Updates</strong>).</li>
+<li><strong>Settings</strong> (<code>⌘,</code> or <code>⌘5</code>) is a searchable two-pane window with instant search across settings and individual sources. It is grouped into three parts: <strong>App</strong> (<strong>General</strong>, <strong>Home</strong>, <strong>Podcasts</strong>, and <strong>Refresh &amp; Storage</strong>), <strong>Agent &amp; Accounts</strong> (<strong>Agent</strong>, <strong>API Providers</strong>, <strong>X</strong>, <strong>YouTube</strong>, <strong>Bluesky</strong>, and <strong>Mastodon</strong>), and <strong>System</strong> (<strong>Remote Access &amp; Devices</strong>, <strong>Server &amp; Keys</strong>, and <strong>About &amp; Updates</strong>).</li>
 </ul>
 
 <h2 id="feed-subscriptions">Move subscriptions with OPML</h2>
@@ -100,6 +103,7 @@
 <p>Nested subscription folders are supported and saved as each new source’s folder on import, and OPML export groups filed subscriptions back into nested folders. Existing sources keep their names, priority, folder, and paused state. A previously removed feed stays removed until you add it individually. The file picker accepts OPML files up to 8 MiB. Only feed outlines are used.</p>
 <p>To take subscriptions to another app, choose websites, podcasts, or both and click <strong>Export OPML</strong>. The app writes a new <code>.opml</code> file in your library’s <code>exports</code> folder. Click <strong>Open exports folder</strong> to get the file. It contains the names and feed addresses of active and paused subscriptions. A personal subscription address can be private. Reading history, episodes, and account sign-ins stay in the library.</p>
 
+<section data-where="repository">
 <h2 id="why-the-server-stays-in-typescript">Why the server stays in TypeScript</h2>
 <p>The core, connectors, CLI, and MCP server share one TypeScript implementation, and existing libraries keep working without a migration. The shell packages that server as a Node.js single executable beside the app's binary, so people do not install Node. The cost is size: the server is about 140 MiB uncompressed, about 45 MiB in the macOS installer. Because the window talks to it over HTTP, this boundary could change later without touching the interface.</p>
 
@@ -120,6 +124,7 @@
 </tbody>
 </table>
 <p>Settings shows all of this, along with the library folder (<strong>Refresh &amp; Storage</strong>) and server log (<strong>Server &amp; Keys</strong>). Settings live in the app's config directory and hold no secrets. The server log is in the app's log directory.</p>
+</section>
 
 <h2 id="the-browser-view">The Browser view</h2>
 <p>Pages run in a second webview, drawn by the operating system over an empty box in the window. The shell keeps it on that box, and hides it when another view is showing, because nothing in the window can draw above it. It holds one page at a time. In the Browser view the box has back, forward, reload, and an address field above it. An item's page uses the same webview, over a box in the item's pane, below a bar that goes back to the item and closes the page. Only one of those boxes is ever showing. Other people's pages are the least trusted thing in the app, so:</p>
@@ -160,12 +165,15 @@
 <tr><td>Other systems</td><td>The frame only opens on macOS, through <code>tauri.macos.conf.json</code>, and so far the window's guard is only on there too. On Windows and Linux the window keeps <code>frame-src 'none'</code>, as it was, until the attacks have passed there.</td></tr>
 </tbody>
 </table>
+<section data-where="repository">
 <h3 id="what-a-page-can-still-do">What a page can still do</h3>
 <p><strong>A page can freeze the whole window.</strong> The frame stops the window with it, and CSS alone can do this: a page under 1 KB with 16 levels of nested grids and alternating writing modes froze it for longer than the check's 5 seconds, and 12 levels stalled it for several seconds, so a limit on depth doesn't close this. Telling the frozen window to go somewhere else did nothing for 10 seconds. Destroying the webview and making a new one worked in about half a second, so the way out has to be that, from the shell. Five other heavy pages, including 8,000 elements under expensive selectors and doubled custom properties, did not stop it.</p>
 <p>A page can also freeze it later, after it has finished drawing: an animation with a delay can turn on a layout like that one, 3 seconds in. So while Home shows a page, the window tells the shell it's still running every 2 seconds, through <code>home_beat</code>. If 8 seconds pass with the window in front and nothing heard, <code>src-tauri/src/home_watch.rs</code> replaces it as <strong>Open without Home</strong> does, and the new window reports the page, which then isn't shown until you pick it again. Only time in front counts, because macOS slows the timers of a window that's behind. A webview whose content process crashed goes quiet the same way.</p>
 <p>A frozen page keeps its content process running at nearly a whole core after its window has gone, and WebKit never ends it, which we saw for minutes. So the shell reads that process from WebKit before it replaces the window, and ends it afterward if it's still a WebKit content process. This uses <code>_webProcessIdentifier</code>, which isn't part of WebKit's public API, so it's checked for first.</p>
 <p>The window also reports starting to draw before it does, and finishing after. A page that never finished doesn't open again by itself: the app opens to Today, and Home offers to try again or go back a version. <strong>Open without Home</strong> in the menu bar gets out sooner than the shell does.</p>
 <p>This was tried by hand with a 790-byte page that froze the window 3 seconds after it finished drawing, on a synthetic library. The shell replaced the window, Today opened, and the page was recorded as having frozen it. Ending the stuck process was added after that run, and hasn't been seen to work in a real window yet.</p>
+</section>
+
 <h3 id="designs-on-a-schedule">Designs on a schedule</h3>
 <p>Each design is a page of its own, with its own versions, Undo, and record of how it last drew. The schedule is a few times of day, each naming a design, which shows until the next time, so the last one of the day runs on past midnight until the first one of the morning. It's library data, in this computer's clock and time zone, like refresh hours, and a paired device sees the same.</p>
 <ul>
@@ -178,14 +186,17 @@
 <li><strong>Undo belongs to the design showing.</strong> Just after a switch it undoes the new design, and its tooltip names the one it acts on.</li>
 <li><strong>Automations lists the times</strong> with everything else on a schedule, and says which one is showing. See <a href="agent-workflows.html#everything-on-a-schedule">Everything else on a schedule</a>.</li>
 </ul>
+<section data-where="repository">
 <h3 id="running-the-attacks">Running the attacks</h3>
 <pre><code class="language-sh">npm run ui:build
 npm run sidecar
 node scripts/check-home-frame.mjs</code></pre>
 <p>This builds a hidden window from <code>src-tauri/examples/home_frame_check/</code>, which has the app's window label, capability, policy, and guard, and a test fails if its policy differs from the app's. It makes no model request, reads no library, and only talks to listeners on <code>127.0.0.1</code> that stand in for an outside server. Each attack has a control showing it could have failed. It exits 1 if anything gets through.</p>
 <p><code>--hardened</code> runs the same attacks with the hardened runtime and the app's entitlements, using an ad hoc signature, so it shows no password dialog. <code>--hang</code> tries the pages above in a window you can see, because painting needs one, for about three minutes. None of this runs in CI, and <code>cargo test</code> only covers the policy text and the address rules.</p>
+</section>
 
 <h2 id="sharing-with-your-tailnet">Sharing with your tailnet</h2>
+<p>For a simple step-by-step walkthrough of connecting your iPhone, iPad, or second Mac, see <a href="tailscale.html">Phone &amp; iPad (Tailscale)</a>.</p>
 <p>While sharing serves this library privately, the desktop app announces its HTTPS address to online iPhones on the same tailnet. See <a href="api.html#iphone-reader">the iPhone reader</a> for the network directions and menu-bar approval.</p>
 <p><strong>Share on my tailnet</strong> runs <code>tailscale serve --bg --https=8444 http://127.0.0.1:&lt;port&gt;</code> through the host's Tailscale client and restarts the server with that exact origin allowed. The server still binds only to loopback.</p>
 <ul>
@@ -200,6 +211,7 @@ node scripts/check-home-frame.mjs</code></pre>
 <h2 id="account-authorization">Account authorization</h2>
 <p>Consent happens in the default browser, not in the app window. <code>POST /accounts/{provider}/authorize</code> returns a one-use <code>launchUrl</code>; opening it binds that browser to the callback and redirects to the provider. When the browser finishes, it shows a short result page and the app window updates. When tailnet sharing is on, the callback uses the tailnet origin, because providers match one registered address exactly. Otherwise it uses the loopback address. <a href="account-setup.html">Account setup</a> has the exact values.</p>
 
+<section data-where="repository">
 <h2 id="developing">Developing</h2>
 <p>Rust, Node 24 or newer, and the <a href="https://tauri.app/start/prerequisites/">Tauri prerequisites</a> for your platform are required.</p>
 <pre><code class="language-sh">npm ci
@@ -271,6 +283,7 @@ npm run desktop:signed
 </tbody>
 </table>
 <p>Update any script that calls the API, and any MCP client that allows tools by name.</p>
+</section>
 <h2 id="podcast-player">Podcast player and Up Next</h2>
 <p>Open a downloaded episode and choose <strong>Play</strong>. The button says how long the episode runs, or how much is left once you’ve started. Beside it, <strong>Up Next</strong> adds the episode to the queue, and the <strong>⋯</strong> menu holds <strong>Keep offline</strong>, <strong>Export audio clip…</strong>, <strong>Mark finished</strong>, <strong>Show settings</strong>, and <strong>Remove download…</strong>.</p>
 <figure class="shots one">

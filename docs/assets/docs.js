@@ -9,21 +9,20 @@
   const GUIDES = [
     ['Start', [
       ['index.html', 'All guides'],
-      ['overview.html', 'Overview'],
+      ['overview.html', 'Getting started'],
+      ['desktop.html', 'Using the desktop app'],
+      ['tailscale.html', 'Phone & iPad (Tailscale)'],
     ]],
     ['Accounts and sources', [
-      ['account-setup.html', 'Account setup'],
+      ['account-setup.html', 'Connect X, YouTube & agents'],
       ['x-feed.html', 'Your X feed'],
       ['bluesky.html', 'Bluesky'],
       ['mastodon.html', 'Mastodon'],
       ['channels.html', 'Your accounts'],
       ['youtube-music.html', 'YouTube Music'],
     ]],
-    ['Running it', [
-      ['desktop.html', 'Desktop app'],
-      ['operations.html', 'Operations'],
-    ]],
     ['For developers', [
+      ['operations.html', 'Operations'],
       ['system-map.html', 'System map'],
       ['architecture.html', 'Architecture'],
       ['api.html', 'API'],
@@ -32,7 +31,7 @@
       ['agent-workflows.html', 'Agent workflows'],
       ['prompt-injection.html', 'Prompt injection'],
       ['development-workflow.html', 'Development workflow'],
-    ]],
+    ], 'repository'],
     ['The project', [
       ['project-status.html', 'Project status'],
       ['todo.html', 'To-do'],

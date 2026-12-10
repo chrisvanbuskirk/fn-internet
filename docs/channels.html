@@ -11,7 +11,9 @@
 <main>
 <h1>Your accounts</h1>
 <p>The agent can use your own X, Bluesky, and Mastodon accounts. Each one is off until you turn it on on its page in Settings (<strong>Settings → X</strong>, <strong>Bluesky</strong>, or <strong>Mastodon</strong>), and no agent tool can turn one on. Turning one off stops it at once, including a card already waiting. The switch stays on if you connect a different account, though a waiting card then fails.</p>
+<section data-where="repository">
 <p>This has only run against stand-ins so far, so nothing here has reached a real account yet.</p>
+</section>
 
 <h2 id="what-it-can-do">What it can do</h2>
 <table>
@@ -30,7 +32,7 @@
 <tr><td>Quote a post</td><td>Only on X's Enterprise plan</td><td>Yes</td><td>Yes, on servers with Mastodon API version 7 or later</td></tr>
 </tbody>
 </table>
-<p><strong>Not built:</strong> images and video, because the agent has no way to reach your files, and scheduling, because a post would go out with nobody clicking at that moment. Both need a decision. Instagram can come later, if its API allows it. Threads' API limits publishing to business apps, so the <a href="threads-plan.html">Threads plan</a> recommends against a channel on it.</p>
+<p><strong>Not supported yet:</strong> images, video, and scheduled posts. Instagram is not supported, and Threads requires a business app so it is not included.</p>
 <p>Reads run without a click, and can only reach something you named or something the chat has already read. Everything else takes a click on a card that shows what goes out, with line breaks shown as spaces and quotation marks as apostrophes. X's own rules are the same way round: its <a href="https://help.x.com/en/rules-and-policies/x-automation">automation rules</a> say signing in isn't consent to act on your account, bar automated likes, and need approval for AI reply bots.</p>
 <p>Telling the agent to do something is not enough on its own. It can draft in its answer, but it can only send words you wrote yourself. See <a href="#what-it-can-send">what it can send</a>.</p>
 
@@ -117,6 +119,7 @@
 <p>X posts, direct messages included, go to the provider running your CLI when the agent reads them. Words the agent quotes in its answer are kept in that chat. If you'd rather not send a channel's text, turn it off here. X, Bluesky, and Mastodon can also be turned off under <strong>Settings → Agent → Shared with the agent</strong>, which stops reading but not sending.</p>
 <p><strong>X's terms:</strong> X's <a href="https://docs.x.com/developer-terms/agreement">Developer Agreement</a> bars providing its content to third parties unless expressly permitted, and I found no exception for a service provider running a model. Sharing X with the agent is on by default because the owner chose it, so the risk to your X developer account is yours to weigh. You're also responsible for what your account does, and X can suspend accounts for breaking its rules. This isn't legal advice.</p>
 
+<section data-where="repository">
 <h2 id="commands">Commands</h2>
 <pre><code class="language-bash">node dist/adapters/cli.js agent sending
 </code></pre>
@@ -140,6 +143,7 @@
 <li>Text a provider gives as plain text goes through <code>literalText</code>, and only real HTML through <code>htmlText</code>, so a card shows what a reader sees.</li>
 <li>Test with stand-ins for every provider call.</li>
 </ul>
+</section>
 </main>
 </body>
 </html>

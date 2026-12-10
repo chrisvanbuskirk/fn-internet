@@ -15,6 +15,7 @@ The interface is an application that opens to content, with plain labels. Home i
 | --- | --- |
 | Product scope, installation, common commands | [Overview](docs/overview.html) |
 | The Tauri app, its built-in server, building installers | [Desktop app](docs/desktop.html) |
+| Reading on iPhone, iPad, or another Mac with Tailscale | [Phone & iPad (Tailscale)](docs/tailscale.html) |
 | Core boundaries, state, trust model | [Architecture](docs/architecture.html) |
 | Diagrams of what runs, the network and tailnet, and trust boundaries | [System map](docs/system-map.html) |
 | Branches, pull requests, and promotion to the running version | [Development workflow](docs/development-workflow.html) |
@@ -247,7 +248,7 @@ Requires Node 24 or newer. Install dependencies with `npm ci`; build with `npm r
 
 - The guides are HTML pages in `docs/`, written by hand, and those files are the source. The owner chose this and doesn't want Markdown, so don't add it to `docs/`, or a generator that makes the pages from it. Only `AGENTS.md`, a short `README.md`, and the PR template stay Markdown, because tools look for those names.
 - Update a guide in the same PR as the change that makes it wrong, and don't leave it for later. [Editing these guides](docs/development-workflow.html#editing-these-guides) says which guide goes with what, how to add a page, and which parts to use.
-- The site publishes the guides for someone using the app or building on it at `fninter.net/docs/`, copied from `docs/` when it's built, so one of those has to read well there and opened from a checkout. Plans, the to-do, the roadmap, and project status are the project's working files and stay in the repository, as the owner chose on December 10, 2026, so the site's guides stay short for people who aren't developers. A group marked `'repository'` in `GUIDES` in `docs/assets/docs.js` is left out, and so is any part of a page inside `<section data-where="repository">`. Put a new plan in a marked group, and write a guide the site shows for a reader who isn't technical first.
+- The site publishes the 10 user-facing guides at `fninter.net/docs/`, copied from `docs/` when it's built, so those pages must read clearly for non-technical users, with no em dashes (`—`). Developer, API, architecture, operations, and planning guides stay in the repository (a group marked `'repository'` in `GUIDES` in `docs/assets/docs.js` is left out, and so is any part of a page inside `<section data-where="repository">`). Put new plans and developer docs in a marked group, and write every guide the site shows for an everyday reader first.
 - They should stay beautiful. Use the parts in `docs/assets/docs.css`, take colors only from its tokens, and look at a page you change in light and dark, and at a narrow window. A page loads nothing from the network.
 - Use placeholders such as `host.tailnet.ts.net` for real addresses and accounts.
 - A tool offered over MCP, or a change to what it refuses there, goes in [the MCP guide](docs/mcp.html) in the same PR.

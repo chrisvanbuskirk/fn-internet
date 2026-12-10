@@ -20,32 +20,33 @@
 <h2 id="choose-a-starting-point">Using the app</h2>
 <table>
 <thead><tr><th>I want to…</th><th>Start here</th></tr></thead>
-<tbody><tr><td>Run the app or understand the product</td><td><a href="overview.html">Overview</a></td></tr>
-<tr><td>Connect my X follows or YouTube subscriptions</td><td><a href="account-setup.html">Account setup</a></td></tr>
-<tr><td>Shape my X feed and control paid collection</td><td><a href="x-feed.html">Your X feed</a></td></tr>
-<tr><td>Connect public Bluesky follows without a key</td><td><a href="bluesky.html">Bluesky connection</a></td></tr>
-<tr><td>Collect from the people I follow on Mastodon</td><td><a href="mastodon.html">Mastodon connection</a></td></tr>
-<tr><td>Let the agent use my X, Bluesky, and Mastodon accounts</td><td><a href="channels.html">Your accounts</a></td></tr>
-<tr><td>Read the sites I subscribe to, with whole articles collected into my library</td><td><a href="connectors.html#sites">Sites you sign in to</a></td></tr>
-<tr><td>Understand the limits of YouTube Music podcast access</td><td><a href="youtube-music.html">YouTube Music research</a></td></tr>
-<tr><td>Understand how the app and its built-in server fit together, or build it</td><td><a href="desktop.html">The desktop app</a></td></tr>
-<tr><td>Operate a host, Tailscale access, scheduled jobs, or backups</td><td><a href="operations.html">Operations runbook</a></td></tr>
+<tbody><tr><td>Get started and see what the app does</td><td><a href="overview.html">Getting started</a></td></tr>
+<tr><td>Learn the desktop app, podcasts, transcripts, and Home</td><td><a href="desktop.html">Using the desktop app</a></td></tr>
+<tr><td>Read and listen on my iPhone, iPad, or another Mac</td><td><a href="tailscale.html">Phone &amp; iPad (Tailscale)</a></td></tr>
+<tr><td>Connect my X follows, YouTube subscriptions, or AI agent</td><td><a href="account-setup.html">Connect X, YouTube &amp; agents</a></td></tr>
+<tr><td>Shape my X feed and set a daily budget</td><td><a href="x-feed.html">Your X feed</a></td></tr>
+<tr><td>Connect public Bluesky follows without a key</td><td><a href="bluesky.html">Bluesky</a></td></tr>
+<tr><td>Collect from the people I follow on Mastodon</td><td><a href="mastodon.html">Mastodon</a></td></tr>
+<tr><td>Let the agent use my X, Bluesky, or Mastodon accounts</td><td><a href="channels.html">Your accounts</a></td></tr>
+<tr><td>Understand why YouTube Music podcasts are not synced</td><td><a href="youtube-music.html">YouTube Music</a></td></tr>
 </tbody>
 </table>
 
-<h2 id="recommended-onboarding">A first run</h2>
-<p>On a fresh library, the app opens a guided <strong>Setup guide</strong> that walks through installed agent CLIs, Websites &amp; RSS and Podcasts (OPML import, directory, or address), YouTube (Google Takeout <code>subscriptions.csv</code> or starter channels), social networks (Bluesky, Mastodon, X), optional agent discovery, and a starting Home theme. You can skip it at any point or run it again from <strong>Settings → General → Setup guide</strong>.</p>
-<p>After first run, use <a href="account-setup.html">Account setup</a> for OAuth follows/subscriptions and <a href="desktop.html">The desktop app</a> and <a href="operations.html">Operations</a> for private remote access, scheduling, and backups. New X imports start paused until you select which paid feeds to collect.</p>
+<h2 id="recommended-onboarding">Your first run</h2>
+<p>The first time you open fn internet on a new library, the <strong>Setup guide</strong> walks you through connecting an AI agent (optional), importing websites and podcasts from OPML or the built-in directory, importing YouTube subscriptions, choosing social accounts, and picking a starting Home theme. You can skip any step or run it again later from <strong>Settings → General → Setup guide</strong>.</p>
+<p>When you are ready to read from your phone or iPad, follow <a href="tailscale.html">Phone &amp; iPad (Tailscale)</a>. To connect X or YouTube accounts, see <a href="account-setup.html">Account setup</a>. New X follows start paused so nothing spends money until you choose who to collect.</p>
 
-<h2 id="three-useful-distinctions">Three useful distinctions</h2>
-<p><strong>Connections and content are different.</strong> Authorizing a provider gives read access. Importing or reconciling its follows/subscriptions creates local sources. Refreshing those sources fetches posts, videos, or feed entries. A successful earlier step does not establish that the next has succeeded.</p>
-<p><strong>The library and today's selection are different.</strong> Collection grows the local library. Today presents a saved selection for a calendar day, with source sections and a deliberate ending. Reading, saving, or collecting more items does not reshuffle a nonempty daily selection; <strong>New selection</strong> does. Everything, individual source archives, and Saved remain available separately.</p>
-<p><strong>Private access and provider authorization are different.</strong> Tailscale controls which devices can reach this installation. X and Google authorization allow outbound collection from those providers. Everyone admitted to this installation shares the same library and read/save state; there is no application-level multi-user account system.</p>
+<h2 id="three-useful-distinctions">Three things worth knowing</h2>
+<p><strong>Connecting an account is separate from collecting posts.</strong> Signing in gives read permission. Checking follows adds people to your list. Refreshing fetches new posts or videos. Nothing starts collecting or spending money behind your back.</p>
+<p><strong>Today is a short daily selection, not an endless feed.</strong> Today picks up to 20 items across your sections and stays put until you click <strong>New selection</strong>. Everything else stays organized in its own section and in Everything.</p>
+<p><strong>Your library stays private on your own computer.</strong> Tailscale lets your own devices reach your Mac privately without ever putting your library on the public internet. Everyone you approve on your Mac shares the same library and read/save state.</p>
 
+<section data-where="repository">
 <h2 id="for-developers">Building on it, or changing it</h2>
 <table>
 <thead><tr><th>I want to…</th><th>Start here</th></tr></thead>
-<tbody><tr><td>See what runs, the network and tailnet, and what each part can reach</td><td><a href="system-map.html">System map</a></td></tr>
+<tbody><tr><td>Operate a headless host, LaunchAgents, backups, or recovery</td><td><a href="operations.html">Operations runbook</a></td></tr>
+<tr><td>See what runs, the network and tailnet, and what each part can reach</td><td><a href="system-map.html">System map</a></td></tr>
 <tr><td>Change the core, storage, ranking, or authorization</td><td><a href="architecture.html">Architecture</a></td></tr>
 <tr><td>Read on iPhone, iPad, or Mac Catalyst, or build an HTTP client</td><td><a href="api.html">API guide</a> and <a href="../server-assets/openapi.json">OpenAPI contract</a></td></tr>
 <tr><td>Know which sources are supported and what each fetches</td><td><a href="connectors.html">Connector guide</a></td></tr>
@@ -58,6 +59,7 @@
 </table>
 <p>For development, read the architecture and AGENTS.md, use an isolated data directory, and run <code>npm run check</code>. A development checkout can be newer than the copy running on a host; inspect the running app or LaunchAgent before claiming a change is live.</p>
 <p>For client development, start with the API guide and OpenAPI document. The CLI and local stdio MCP server already use the shared core. The universal <a href="api.html#iphone-reader">Apple client</a> in <code>clients/iphone/</code> already builds for iPhone, iPad, and Mac Catalyst over the private API, with offline cache/sync, podcast playback, a Share Extension, and Agent chat. Android and App Store distribution remain planned.</p>
+</section>
 
 <section data-where="repository">
 <h2 id="plans-and-project-records">Plans and the project's records</h2>

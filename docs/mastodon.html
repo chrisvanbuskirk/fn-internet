@@ -22,6 +22,7 @@
 <li>Click <strong>Start collecting</strong>. This reads who you follow, adds them, and collects their recent posts. Connecting alone collects nothing, because connecting is also how the agent gets to use the account.</li>
 </ol>
 <p>After that, people are checked once a day and posts follow the schedule. Their posts show in <a href="overview.html#people">People</a>, with everyone else you follow or narrowed to Mastodon, and in Today and Everything.</p>
+<section data-where="repository">
 <pre><code class="language-sh">node dist/adapters/cli.js credentials set --id mastodon.accessToken --stdin
 node dist/adapters/cli.js agent sending --mastodon-server mastodon.social
 node dist/adapters/cli.js mastodon refresh
@@ -30,6 +31,7 @@ node dist/adapters/cli.js mastodon reconcile --force
 node dist/adapters/cli.js schedule set --section mastodon --hours 7,19
 node dist/adapters/cli.js retention set --section mastodon --keep 90
 </code></pre>
+</section>
 
 <h2 id="what-is-collected">What is collected</h2>
 <p>Up to 3 pages of 40 recent posts per person (stopping once 20 kept posts are found), with their text and links, pictures, link cards, quoted posts, and counts. See <a href="connectors.html#what-a-social-post-keeps">what a social post keeps</a>. A boost is kept unless it's of someone you already follow, whose post is collected anyway. A reply is kept if it answers someone you follow or continues the person's own thread, the way a home timeline works. Only <code>public</code> and <code>unlisted</code> posts are stored. Followers-only posts and direct messages stay on the server, even though your token could read them, because what's collected here can reach a model.</p>
@@ -111,6 +113,7 @@ node dist/adapters/cli.js inbox update NOTIFICATION_ID --done true
 <p>A check reads up to 100 pages and 5,000 people within 120 seconds. It has to finish before anything changes: a failed, repeated, or malformed page, a full page with nothing after it, a list well short of the number the account says it follows, or a token that belongs to someone else changes nothing. Someone you stopped following is paused with their posts kept, and comes back if you follow them again. It reads your follows and never changes them.</p>
 <p>Your server only has posts it has already received, so a remote person's older posts may be missing.</p>
 
+<section data-where="repository">
 <h2 id="app-and-agent-endpoints">App and agent endpoints</h2>
 <table>
 <thead><tr><th>Route</th><th>Behavior</th></tr></thead>
@@ -124,6 +127,7 @@ node dist/adapters/cli.js inbox update NOTIFICATION_ID --done true
 </tbody>
 </table>
 <p>Connecting stays on this computer, through <code>POST /agent/sending/mastodon</code>. The on-board agent can read the status, and reconciling or refreshing is a card a person clicks; external MCP clients read stored Mastodon posts through <code>fn_internet_items_list</code> and <code>fn_internet_library_research</code>.</p>
+</section>
 </main>
 </body>
 </html>

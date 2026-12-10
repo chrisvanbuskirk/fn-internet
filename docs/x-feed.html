@@ -29,6 +29,7 @@
 <p><strong>For you</strong> considers the newest 5,000 stored posts from currently included follows. Each score starts with freshness (20 points, 18-hour half-life), source priority (weight × 2), favorite person (+12), selected interests (+6 per match, up to 12), and whether you have saved posts from that author (+4). Already seen posts lose 15 points. Each selected post from an author reduces their remaining candidates by 8 points, balancing voices. Exact repeated text longer than 20 characters is suppressed in this view, while all stored items remain in Everything.</p>
 <p>Interest and mute matching uses literal, case-insensitive terms with Unicode word boundaries. Muted terms hide matching posts without deleting them. <strong>Latest</strong> uses time order and the same mute/people filters, without the ranking or duplicate suppression. <strong>Settings → X</strong> lists its people, with search, favorites, and <strong>Quiet</strong>. A favorite is kept on the person, so it's the same one <a href="overview.html#people">People</a> shows, and the settings' <code>favorites</code> is that list. <code>GET /x/feed</code> takes <code>favorite</code> to show only theirs. “Why this pick” shows the reasons. Browsing, ranking, saving and changing these preferences make no paid X calls. There are no engagement, outrage, popularity, or LLM signals.</p>
 
+<section data-where="repository">
 <h2 id="agent-and-app-access">Agent and app access</h2>
 <pre><code class="language-sh">node dist/adapters/cli.js x status
 node dist/adapters/cli.js x configure --enabled true --budget-cents 100 --activate-follows
@@ -47,6 +48,7 @@ node dist/adapters/cli.js x refresh --force
 
 <h2 id="migration">Storage and testing</h2>
 <p><code>x_feed_state</code> and <code>x_post_budget</code> live in the library's SQLite schema (libraries from schema 25 onward upgrade automatically with a pre-upgrade backup). Do not copy live data or credentials into a development checkout. Synthetic fixtures cover concurrency, failures, midnight rollover, account changes, local ranking, read/save preservation and HTTP mutation guards. Enabling collection is a separate explicit step.</p>
+</section>
 </main>
 </body>
 </html>

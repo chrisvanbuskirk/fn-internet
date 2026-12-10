@@ -237,14 +237,14 @@ npm run api:check
 
 - Start routine work from `origin/develop` on a short-lived branch (`feature/*`, `fix/*`, `docs/*`) and open a PR targeting `develop`.
 - Promote integrated releases from `develop` to `main` via a separate promotion PR.
-- Keep development work in an isolated checkout/worktree and data directory—never switch a serving installation off `main`.
+- Keep development work in an isolated checkout/worktree and data directory. Never switch a serving installation off `main`.
 - Coding agents should read [AGENTS.md](AGENTS.md) before editing.
 
 ---
 
 ## Documentation
 
-**18 user and developer guides** are published at **[fninter.net/docs](https://fninter.net/docs/)**, beside [the page about the app](https://fninter.net). All **36 self-contained, offline HTML guides**—including working plans, the roadmap, project status, and the to-do list that stay repository-only—live in [`docs/`](docs/) with no external dependencies, and the site is built from those files (see [`website/`](website/)). Because GitHub renders `.html` files as source code, read the published guides at `fninter.net/docs/` or open any guide locally in a browser from a checkout:
+**10 user guides** are published at **[fninter.net/docs](https://fninter.net/docs/)**, beside [the page about the app](https://fninter.net). All **37 self-contained, offline HTML guides** (including developer, API, architecture, operations, roadmap, and planning docs that stay repository-only) live in [`docs/`](docs/) with no external dependencies, and the site is built from those files (see [`website/`](website/)). Because GitHub renders `.html` files as source code, read the user guides at `fninter.net/docs/` or open any guide locally in a browser from a checkout:
 
 ```bash
 open docs/index.html
@@ -254,22 +254,19 @@ open docs/index.html
 
 | Guide | Topic |
 | --- | --- |
-| [Documentation index](https://fninter.net/docs/) | Full project map and first-run setup guide |
-| [Overview](https://fninter.net/docs/overview.html) | Product scope, feature walkthrough, and common commands |
-| [The desktop app](https://fninter.net/docs/desktop.html) | Tauri shell, bundled server, Home frame, Browser view, OPML, updater, and builds |
-| [Architecture](https://fninter.net/docs/architecture.html) | Shared core boundaries, storage, ranking, and trust model |
-| [System map](https://fninter.net/docs/system-map.html) | Diagrams of running processes, tailnet networking, and trust boundaries |
-| [Private HTTP API](https://fninter.net/docs/api.html) | Every `/api/v1` route, scopes, sync cursors, and Apple client notes ([OpenAPI](server-assets/openapi.json)) |
-| [MCP server](https://fninter.net/docs/mcp.html) | Connecting MCP clients, all 18 offered tools, and why the rest stay local |
-| [Connectors](https://fninter.net/docs/connectors.html) & [YouTube Music](https://fninter.net/docs/youtube-music.html) | Website, Podcast, YouTube, X, Bluesky, Mastodon, and signed-in site capabilities |
-| [Account setup](https://fninter.net/docs/account-setup.html) | X and YouTube OAuth setup, callback URLs, scopes, and costs |
-| [Bluesky](https://fninter.net/docs/bluesky.html), [Mastodon](https://fninter.net/docs/mastodon.html), [Your X feed](https://fninter.net/docs/x-feed.html) | Social connector setup, budgets, ranking, and mentions |
-| [Your accounts](https://fninter.net/docs/channels.html) | Letting the on-board agent read or post via X, Bluesky, and Mastodon |
-| [Agent workflows](https://fninter.net/docs/agent-workflows.html) | On-board agent, CLI workflows, automations, and library research |
-| [Prompt injection](https://fninter.net/docs/prompt-injection.html) | Untrusted content boundaries and agent safety rules |
-| [Operations runbook](https://fninter.net/docs/operations.html) | macOS LaunchAgents, Tailscale Serve, backups, secret storage, and recovery |
-| [Development workflow](https://fninter.net/docs/development-workflow.html) | Branches, PRs, CI runners, and editing the guides |
-| [Roadmap](docs/roadmap.html) & [To-do](docs/todo.html) *(repository-only)* | Current priorities, v1 vs. v2 scope, and open decisions |
+| [Documentation index](https://fninter.net/docs/) | Starting points and first-run Setup guide |
+| [Getting started](https://fninter.net/docs/overview) | What the app does, Today, People, Podcasts, and Home |
+| [Using the desktop app](https://fninter.net/docs/desktop) | Interface, shortcuts, OPML import/export, podcast player, and local transcripts |
+| [Phone & iPad (Tailscale)](https://fninter.net/docs/tailscale) | Simple step-by-step guide to reading privately on iPhone, iPad, or another Mac |
+| [Connect X, YouTube & agents](https://fninter.net/docs/account-setup) | OAuth setup, agent CLIs, API keys, and costs |
+| [Bluesky](https://fninter.net/docs/bluesky), [Mastodon](https://fninter.net/docs/mastodon), [Your X feed](https://fninter.net/docs/x-feed) | Social setup, budgets, ranking, and mentions |
+| [Your accounts](https://fninter.net/docs/channels) | Letting the on-board agent read or post via X, Bluesky, and Mastodon |
+| [YouTube Music](https://fninter.net/docs/youtube-music) | Why YouTube Music podcast access is not synced |
+| [Architecture](docs/architecture.html) & [System map](docs/system-map.html) *(repository)* | Core boundaries, storage, diagrams, and trust model |
+| [Private HTTP API](docs/api.html) & [MCP server](docs/mcp.html) *(repository)* | Every `/api/v1` route ([OpenAPI](server-assets/openapi.json)) and all 18 MCP tools |
+| [Connectors](docs/connectors.html), [Agent workflows](docs/agent-workflows.html), [Prompt injection](docs/prompt-injection.html) *(repository)* | Connector specs, CLI workflows, and agent security boundaries |
+| [Operations runbook](docs/operations.html) & [Development workflow](docs/development-workflow.html) *(repository)* | Headless macOS LaunchAgents, backups, secret storage, branches, and CI |
+| [Roadmap](docs/roadmap.html) & [To-do](docs/todo.html) *(repository)* | Current priorities, v1 vs. v2 scope, and open decisions |
 
 ---
 

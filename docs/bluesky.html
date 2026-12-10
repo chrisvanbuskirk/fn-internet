@@ -37,6 +37,7 @@ node dist/adapters/cli.js bluesky reconcile --force
 <li><strong>Two asks, one read.</strong> Two requests for one post share one read, asking again within 30 seconds gets what was just read, and at most four conversations load at once. A failed load keeps what was read before.</li>
 </ul>
 <p>Mastodon posts have <a href="mastodon.html#conversations">conversations</a> too. They aren't built for X, because X charges for every post it returns. See <a href="social-gaps.html#conversations">Social gaps</a>.</p>
+<section data-where="repository">
 <pre><code class="language-sh">node dist/adapters/cli.js items thread ITEM_ID --load
 </code></pre>
 
@@ -58,6 +59,7 @@ node dist/adapters/cli.js bluesky reconcile --force
 <p>PUT/POST require <code>Content-Type: application/json</code> and <code>X-Fn-Internet: 1</code>. HTTP 200 can contain a failed/skipped result: inspect <code>status</code> or <code>ok</code>. Refresh returns HTTP 409 if a web refresh is already in progress. No endpoint returns browser sessions, credentials or opaque provider cursors.</p>
 <p>The on-board agent and CLI manage the Bluesky follow connection (<code>bluesky_status</code>, <code>bluesky_connect</code>, <code>bluesky_reconcile</code>, <code>bluesky_refresh</code>) and starter-pack discovery (<code>bluesky_starter_packs</code>, <code>bluesky_starter_pack</code>). External MCP clients use the item and source tools (<code>fn_internet_items_list</code>, <code>fn_internet_sources_list</code>, <code>fn_internet_library_research</code>, <code>fn_internet_sync</code>) with Bluesky content. The account OAuth commands and cards remain specific to X and YouTube; Bluesky's public connection is deliberately identified separately.</p>
 <p>No provider secrets are needed or stored for this connection. Tests and previews use synthetic profiles and posts; personal follows and snapshots stay outside Git.</p>
+</section>
 
 <h2 id="posting-and-following">Posting and following</h2>
 <p>The agent can also read, post, reply, follow, and send direct messages from your account, but only if you set that up. See <a href="channels.html">Your accounts</a>. That is the only part that uses an app password. Collecting public posts still uses no key.</p>
