@@ -189,6 +189,7 @@ All application rules, ranking, storage, and security boundaries live in `src/co
 | `clients/iphone/` | Universal SwiftUI client (iPhone, iPad, Mac Catalyst) + iOS Share Extension using `/api/v1` over Tailscale |
 | `server-assets/` | Versioned OpenAPI specification ([`openapi.json`](server-assets/openapi.json)) and static policy notices |
 | `docs/` | Self-contained HTML documentation guides (start at [`docs/index.html`](docs/index.html)) |
+| `website/` | The site at [fninter.net](https://fninter.net): an Astro project that builds one page about the app and publishes the guides under `/docs/` |
 | `scripts/` | Sidecar packager, demo server, API contract checker, macOS signing, release manifest/version checks, and LaunchAgent installer |
 | `test/` | Synthetic fixture-based regression, schema upgrade, API contract, docs, and security tests |
 
@@ -243,7 +244,7 @@ npm run api:check
 
 ## Documentation
 
-The full project documentation lives in [`docs/`](docs/) as **36 self-contained, offline HTML guides** with no external dependencies. Because GitHub renders `.html` files as source code, open them locally in a browser from a checkout:
+The guides are published at **[fninter.net/docs](https://fninter.net/docs/)**, beside [the page about the app](https://fninter.net). They live in [`docs/`](docs/) as **36 self-contained, offline HTML guides** with no external dependencies, and the site is built from those files (see [`website/`](website/)). Because GitHub renders `.html` files as source code, you can also open them locally in a browser from a checkout:
 
 ```bash
 open docs/index.html

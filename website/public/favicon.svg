@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="field" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#25382a"/>
+      <stop offset="1" stop-color="#0e150f"/>
+    </linearGradient>
+    <radialGradient id="planet" cx=".36" cy=".3" r=".85">
+      <stop offset="0" stop-color="#f1ffa6"/>
+      <stop offset=".55" stop-color="#d3ee6c"/>
+      <stop offset="1" stop-color="#8fb13a"/>
+    </radialGradient>
+    <clipPath id="front"><rect x="-512" y="0" width="1024" height="512"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#field)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="185.5" fill="none" stroke="#fff" stroke-opacity=".09"/>
+  <g transform="translate(512 512) rotate(-27)">
+    <ellipse rx="318" ry="104" fill="none" stroke="#e7f7a6" stroke-opacity=".5" stroke-width="20"/>
+    <circle r="166" transform="rotate(27)" fill="url(#planet)"/>
+    <g clip-path="url(#front)">
+      <ellipse rx="318" ry="104" fill="none" stroke="#f3ffc4" stroke-width="26"/>
+    </g>
+    <circle cx="249" cy="65" r="44" fill="#ff6b3d"/>
+  </g>
+</svg>
