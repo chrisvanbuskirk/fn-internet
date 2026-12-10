@@ -1325,7 +1325,7 @@ test('a chapter probe that fails is tried again after a day or a new program, a 
   await scan(); clock.now += DAY + 1; await scan(); clock.now += DAY + 1; await scan();
   assert.equal(probes, 3, 'three tries in all');
   // Choosing another program in Settings starts over.
-  player.tools = { ffprobe: '/usr/bin/true' };
+  player.tools = { ffprobe: process.platform === 'win32' ? (process.env.ComSpec ?? 'C:\\Windows\\System32\\cmd.exe') : '/usr/bin/true' };
   fails = false;
   await scan();
   assert.equal(probes, 4);

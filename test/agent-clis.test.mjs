@@ -151,7 +151,7 @@ test('Grok\'s sign-in is read from grok models, and a signed-out answer is check
     const report = await detector(box, { environment }).status();
     const row = item(report, 'grok');
     assert.deepEqual({ signedIn: row.signedIn, method: row.method, plan: row.plan, version: row.version }, { ...expected, version: '1.0.93' }, auth);
-    assert.equal(readFileSync(box.log, 'utf8').split('\n').filter(line => line === 'models').length, runs, auth);
+    assert.equal(readFileSync(box.log, 'utf8').split(/\r?\n/).map(line => line.trim()).filter(line => line === 'models').length, runs, auth);
   }
 });
 
