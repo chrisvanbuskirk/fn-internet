@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, AudioLines, Bookmark, History, CalendarClock, CalendarDays, ChevronDown, Folder, Globe, House, Layers, Link2, MessageSquare, Moon, RefreshCw, Settings, Sun, Users, AtSign } from 'lucide-react';
+import { ArrowLeft, ArrowRight, AudioLines, Bookmark, Download, History, CalendarClock, CalendarDays, ChevronDown, Folder, Globe, House, Layers, Link2, MessageSquare, Moon, RefreshCw, Settings, Sun, Users, AtSign } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../lib/context.ts';
 import { monogram, refreshedText } from '../lib/format.ts';
@@ -7,7 +7,13 @@ import { chooseTheme, effectiveTheme, onThemeChange, oppositeTheme, storedTheme,
 import { YouTubeGlyph } from './glyphs.tsx';
 import { isNetwork } from '../lib/people.ts';
 
-export function Sidebar() {
+export function Sidebar({
+  availableUpdateVersion = null,
+  onInstallUpdate,
+}: {
+  availableUpdateVersion?: string | null;
+  onInstallUpdate?(): void;
+} = {}) {
   const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections } = useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [collapsedFolders, setCollapsedFolders] = useState(loadCollapsedFolders);
@@ -128,6 +134,17 @@ export function Sidebar() {
       </div>
       <div className="side-foot">
         <nav aria-label="Setup">
+          {availableUpdateVersion && onInstallUpdate && (
+            <button
+              type="button"
+              className="side-action-link side-update-link"
+              title={`Install fn internet ${availableUpdateVersion} and restart`}
+              onClick={onInstallUpdate}
+            >
+              <span className="side-icon"><Download size={16} /></span>
+              <span className="side-label">Update to {availableUpdateVersion}</span>
+            </button>
+          )}
           <button type="button" className={`side-action-link${connectionsOpen ? ' is-active' : ''}`} aria-haspopup="dialog" aria-expanded={connectionsOpen} title="Connections (⌘4)" onClick={() => openConnections()}>
             <span className="side-icon"><Link2 size={16} /></span>
             <span className="side-label">Connections</span>

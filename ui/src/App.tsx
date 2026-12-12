@@ -385,9 +385,19 @@ export function App() {
     void native.serverStatus().then(apply);
     const stopTray = native.onTrayRefresh(() => void refreshRef.current());
     const stopUpdate = native.onUpdateStatus(setUpdate);
+    const stopCheckUpdates = native.onCheckForUpdates(() => {
+      setDismissedUpdate(null);
+      announce('Checking for updates…');
+      void native.checkForUpdate(false).then(next => {
+        setUpdate(next);
+        if (next.status === 'available' && next.version) announce(`fn internet ${next.version} is available.`);
+        else if (next.status === 'up_to_date') announce(`fn internet ${next.currentVersion} is up to date.`);
+        else if (next.status === 'error') fail(new Error(next.error ?? 'Could not check for updates right now.'));
+      }).catch(fail);
+    });
     void native.updateStatus().then(setUpdate).catch(() => {});
-    return () => { current = false; stop(); stopTray(); stopUpdate(); };
-  }, []);
+    return () => { current = false; stop(); stopTray(); stopUpdate(); stopCheckUpdates(); };
+  }, [announce, fail]);
 
   // Quietly check for a signed app update once shortly after the desktop app starts.
   useEffect(() => {
@@ -588,7 +598,10 @@ export function App() {
         />
       ) : (
         <div ref={shellRef} className={`shell${panel ? ' has-panel' : ''}`}>
-          <Sidebar />
+          <Sidebar
+            availableUpdateVersion={inApp && update?.status === 'available' ? update.version : null}
+            onInstallUpdate={() => void native.installUpdate().catch(fail)}
+          />
           <div className="content">
             {showUpdateBanner && update && (
               <div className="banner" role="status">
