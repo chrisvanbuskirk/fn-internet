@@ -1,100 +1,80 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  ArrowLeft, ArrowRight, AudioLines, Bot, Check, Globe, MessageSquare,
-  MonitorPlay, Rocket, Users,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStatus } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import {
-  clampOnboardingStep, nextOnboardingStep, ONBOARDING_SOCIAL_ORDER, onboardingSteps,
-  prevOnboardingStep, stepMeta, type OnboardingPatch,
+  clampOnboardingStep, KIND_META, nextOnboardingStep, ONBOARDING_KIND_ORDER,
+  onboardingSteps, prevOnboardingStep, type OnboardingPatch, type WizardStepId,
 } from '../lib/onboarding.ts';
-import type { SettingsSection } from '../lib/settings-nav.ts';
-import type {
-  Catalog, ConnectorInfo, Item, OnboardingSocial, OnboardingState, OnboardingStepId,
-} from '../lib/types.ts';
-import { BlueskyGlyph, MastodonGlyph, XGlyph } from './glyphs.tsx';
-import { AgentChatStep } from './onboarding/AgentChatStep.tsx';
-import { AgentStep } from './onboarding/AgentStep.tsx';
-import { PodcastsStep, WebsitesStep, YouTubeStep } from './onboarding/ContentSteps.tsx';
-import { LaunchStep } from './onboarding/LaunchStep.tsx';
-import { SocialNetworkStep, SocialPickStep } from './onboarding/SocialSteps.tsx';
-
-function stepIcon(id: OnboardingStepId) {
-  switch (id) {
-    case 'agent': return <Bot size={15} />;
-    case 'websites': return <Globe size={15} />;
-    case 'podcasts': return <AudioLines size={15} />;
-    case 'youtube': return <MonitorPlay size={15} />;
-    case 'social-pick': return <Users size={15} />;
-    case 'social-bluesky': return <BlueskyGlyph size={14} />;
-    case 'social-mastodon': return <MastodonGlyph size={13} />;
-    case 'social-x': return <XGlyph size={13} />;
-    case 'agent-chat': return <MessageSquare size={15} />;
-    case 'launch': return <Rocket size={15} />;
-  }
-}
+import type { Catalog, ConnectorInfo, Item, OnboardingKind, OnboardingState, PublicSource } from '../lib/types.ts';
+import { PickContentStep } from './onboarding/ContentSteps.tsx';
+import { FinishStep, type WizardCollectTarget } from './onboarding/FinishStep.tsx';
+import { HelperStep } from './onboarding/HelperStep.tsx';
+import { PeopleStep } from './onboarding/PeopleStep.tsx';
+import { KindIcon, WelcomeIllustration, WizardIcon } from './onboarding/WizardIcons.tsx';
 
 /**
- * First-run setup guide rendered in the same two-pane modal style as Settings and Connections.
- * Persists step and social selections to `library_settings` via `PATCH /api/onboarding`.
- * Only Skip setup and the last step's button end it. Escape and the app's shortcuts do nothing here, and opening
- * Settings sets it aside until Settings closes.
+ * Full-window first-run onboarding wizard.
+ * Replaces the app shell until it finishes or is skipped. Persists step and chosen kinds to `library_settings`
+ * via `PATCH /api/onboarding`. Only Skip setup and the Finish button end it.
  */
 export function OnboardingModal({
   initialState,
   onPersist,
-  onSuspendToSettings,
   onComplete,
   onSetAside,
   onSkip,
 }: {
   initialState: OnboardingState;
   onPersist(patch: OnboardingPatch): void;
-  onSuspendToSettings(section: SettingsSection): void;
   onComplete(): void;
-  /** Sets setup aside, still in progress, and opens a place in the app if one is given. */
+  /** Sets setup aside, still in progress, and opens a cited item in the app. */
   onSetAside(destination?: { hash: string; item?: string }): void;
   onSkip(): void;
 }) {
-  const { epoch, fail, homeFrame, loadSources, loadStatus, server, sources } = useApp();
+  const { epoch, fail, loadSources, loadStatus, server, sources } = useApp();
   const agentStatus = useAgentStatus();
   const agentReady = agentStatus.available && agentStatus.runtimes.some(r => r.ready);
-  const titleId = useId();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
-  const [selectedSocial, setSelectedSocial] = useState<OnboardingSocial[]>(initialState.selectedSocial);
-  const [step, setStep] = useState<OnboardingStepId>(() => initialState.step ?? 'agent');
-  const [visited, setVisited] = useState<ReadonlySet<OnboardingStepId>>(() => new Set([initialState.step ?? 'agent']));
+  // Snapshot IDs that already existed before the wizard opened so Finish only collects sources added here.
+  const baselineSourceIdsRef = useRef<ReadonlySet<string>>(new Set(sources.map(source => source.id)));
+
+  const [selectedKinds, setSelectedKinds] = useState<OnboardingKind[]>(initialState.selectedKinds ?? []);
+  const [step, setStep] = useState<WizardStepId>(() =>
+    clampOnboardingStep(initialState.step, { selectedKinds: initialState.selectedKinds ?? [] }),
+  );
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
-  // A file import stops if its step goes away, so setup holds still until it ends or is stopped.
   const [importing, setImporting] = useState(false);
 
-  // Sync server-persisted selections if initialState settles after mount.
-  const initialSocialKey = initialState.selectedSocial.join(',');
-  useEffect(() => {
-    setSelectedSocial(initialState.selectedSocial);
-  }, [initialSocialKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Tracks catalog tiles toggled in this wizard session (entryId -> sourceId) so tapping again undoes them.
+  const [wizardCatalogSources, setWizardCatalogSources] = useState<Record<string, string>>({});
+  const [blueskyCount, setBlueskyCount] = useState(0);
+  const [mastodonCount, setMastodonCount] = useState(0);
 
-  // Keep 'agent-chat' visible when the user is already on or resuming it so async status loading
-  // or a transient status drop never kicks them back to Step 1.
-  const includeAgentChat = agentReady || step === 'agent-chat';
-  const flowContext = useMemo(() => ({ selectedSocial, agentReady: includeAgentChat }), [selectedSocial, includeAgentChat]);
+  // Frozen snapshot of targets collected on the Finish screen, and whether Finish is done collecting.
+  const [finishTargets, setFinishTargets] = useState<WizardCollectTarget[]>([]);
+  const [finishDone, setFinishDone] = useState(true);
+
+  const initialKindsKey = (initialState.selectedKinds ?? []).join(',');
+  useEffect(() => {
+    setSelectedKinds(initialState.selectedKinds ?? []);
+  }, [initialKindsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const flowContext = useMemo(() => ({ selectedKinds }), [selectedKinds]);
   const steps = useMemo(() => onboardingSteps(flowContext), [flowContext]);
   const activeStep = clampOnboardingStep(step, flowContext);
-  const activeMeta = stepMeta(activeStep);
   const prev = prevOnboardingStep(activeStep, flowContext);
   const next = nextOnboardingStep(activeStep, flowContext);
 
   useEffect(() => {
-    dialogRef.current?.focus();
+    rootRef.current?.focus();
   }, []);
 
-  // Mark onboarding in_progress once opened so adding sources mid-flow keeps the guide open.
+  // Mark onboarding in_progress once opened so adding sources mid-flow keeps setup open.
   const markedStarted = useRef(false);
   useEffect(() => {
     if (markedStarted.current) return;
@@ -105,7 +85,7 @@ export function OnboardingModal({
   }, [activeStep, initialState.status, onPersist]);
 
   useEffect(() => {
-    bodyRef.current?.scrollTo({ top: 0 });
+    stageRef.current?.scrollTo({ top: 0 });
   }, [activeStep]);
 
   const loadCatalog = useCallback(async () => {
@@ -122,188 +102,261 @@ export function OnboardingModal({
     await Promise.all([loadCatalog(), loadStatus(), loadSources()]);
   }, [loadCatalog, loadSources, loadStatus]);
 
-  const goTo = useCallback((target: OnboardingStepId) => {
+  // Sources added during this wizard session (never pre-existing sources, never X).
+  const addedSources = useMemo(
+    () => sources.filter(source =>
+      !baselineSourceIdsRef.current.has(source.id)
+      && (source.connectorId === 'rss' || source.connectorId === 'podcast' || source.connectorId === 'youtube'),
+    ),
+    [sources],
+  );
+
+  const buildFinishTargets = useCallback((): WizardCollectTarget[] => {
+    const targets: WizardCollectTarget[] = addedSources.map(source => ({
+      id: `source:${source.id}`,
+      kind: 'source',
+      sourceId: source.id,
+      name: source.name,
+    }));
+    if (blueskyCount > 0) {
+      targets.push({
+        id: 'section:bluesky',
+        kind: 'section',
+        section: 'bluesky',
+        name: `${plural(blueskyCount, 'person', 'people')} on Bluesky`,
+      });
+    }
+    if (mastodonCount > 0) {
+      targets.push({
+        id: 'section:mastodon',
+        kind: 'section',
+        section: 'mastodon',
+        name: `${plural(mastodonCount, 'person', 'people')} on Mastodon`,
+      });
+    }
+    return targets;
+  }, [addedSources, blueskyCount, mastodonCount]);
+
+  // If resuming directly on 'finish', freeze targets once.
+  const initializedFinishRef = useRef(false);
+  useEffect(() => {
+    if (activeStep === 'finish' && !initializedFinishRef.current) {
+      initializedFinishRef.current = true;
+      const targets = buildFinishTargets();
+      setFinishTargets(targets);
+      setFinishDone(targets.length === 0);
+    }
+  }, [activeStep, buildFinishTargets]);
+
+  const goTo = useCallback((target: WizardStepId) => {
     if (importing) return;
+    if (target === 'finish') {
+      initializedFinishRef.current = true;
+      const targets = buildFinishTargets();
+      setFinishTargets(targets);
+      setFinishDone(targets.length === 0);
+    }
     setStep(target);
-    setVisited(prevSet => {
-      const copy = new Set(prevSet);
-      copy.add(activeStep);
-      copy.add(target);
+    onPersist({ status: 'in_progress', step: target });
+  }, [buildFinishTargets, importing, onPersist]);
+
+  const toggleKind = useCallback((kind: OnboardingKind) => {
+    const has = selectedKinds.includes(kind);
+    const updated = has
+      ? selectedKinds.filter(item => item !== kind)
+      : ONBOARDING_KIND_ORDER.filter(item => item === kind || selectedKinds.includes(item));
+    setSelectedKinds(updated);
+    onPersist({ status: 'in_progress', selectedKinds: updated });
+  }, [onPersist, selectedKinds]);
+
+  const handleCatalogAdded = useCallback((entryId: string, source: PublicSource) => {
+    setWizardCatalogSources(current => ({ ...current, [entryId]: source.id }));
+  }, []);
+
+  const handleCatalogRemoved = useCallback((entryId: string) => {
+    setWizardCatalogSources(current => {
+      const copy = { ...current };
+      delete copy[entryId];
       return copy;
     });
-    onPersist({ status: 'in_progress', step: target });
-  }, [activeStep, importing, onPersist]);
-
-  const toggleSocial = useCallback((network: OnboardingSocial) => {
-    const has = selectedSocial.includes(network);
-    const updated = has
-      ? selectedSocial.filter(id => id !== network)
-      : ONBOARDING_SOCIAL_ORDER.filter(id => id === network || selectedSocial.includes(id));
-    setSelectedSocial(updated);
-    onPersist({ status: 'in_progress', selectedSocial: updated });
-  }, [onPersist, selectedSocial]);
+  }, []);
 
   const openCitedItem = useCallback((item: Item) => {
     onSetAside({ hash: `source/${encodeURIComponent(item.sourceId)}`, item: item.id });
   }, [onSetAside]);
-  const setAsideHere = useCallback(() => onSetAside(), [onSetAside]);
 
-  const websitesCount = sources.filter(s => s.connectorId === 'rss').length;
-  const podcastsCount = sources.filter(s => s.connectorId === 'podcast').length;
-  const youtubeCount = sources.filter(s => s.connectorId === 'youtube').length;
-  const socialCount = sources.filter(s => s.connectorId === 'x' || s.connectorId === 'bluesky' || s.connectorId === 'mastodon').length;
-  const stepIndex = steps.findIndex(entry => entry.id === activeStep);
+  const counts: Record<OnboardingKind, number> = {
+    websites: addedSources.filter(s => s.connectorId === 'rss').length,
+    podcasts: addedSources.filter(s => s.connectorId === 'podcast').length,
+    youtube: addedSources.filter(s => s.connectorId === 'youtube').length,
+    people: blueskyCount + mastodonCount,
+  };
 
-  const continueLabel = activeStep === 'launch'
-    ? (homeFrame?.available ? 'Open Home' : 'Open Today')
-    : activeStep === 'agent' && !agentReady
-      ? 'Continue without an agent'
-      : 'Continue';
+  const stepIndex = steps.indexOf(activeStep);
+  const numbered = steps.slice(1);
+  const solo = activeStep === 'welcome';
+
+  const tallyText = ONBOARDING_KIND_ORDER
+    .filter(kind => counts[kind] > 0)
+    .map(kind => plural(counts[kind], KIND_META[kind].one, KIND_META[kind].many))
+    .join(' · ');
+
+  const primaryLabel = (() => {
+    if (activeStep === 'welcome') return 'Start';
+    if (activeStep === 'choose') return 'Continue';
+    if (activeStep === 'helper') return agentReady ? 'Continue' : 'Skip for now';
+    if (activeStep === 'finish') {
+      if (finishTargets.length === 0) return 'Open the app';
+      return finishDone ? 'Start reading' : 'Open now';
+    }
+    const kindCount = counts[activeStep];
+    return kindCount > 0
+      ? `Continue with ${plural(kindCount, KIND_META[activeStep].one, KIND_META[activeStep].many)}`
+      : 'Skip for now';
+  })();
+
+  const primaryDisabled = importing || (activeStep === 'choose' && selectedKinds.length === 0);
 
   return (
-    <div className="sheet-backdrop settings-backdrop onboarding-backdrop" role="presentation">
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="sheet settings-modal onboarding-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
-        <aside className="settings-nav onboarding-nav" aria-label="Setup steps">
-          <div className="settings-nav-head">
-            <h1 id={titleId}>fn internet</h1>
-            <p className="hint onboarding-nav-sub">Library setup</p>
-          </div>
+    <div ref={rootRef} tabIndex={-1} className="wiz" role="region" aria-label="fn internet setup">
+      <header className="wiz-top" data-tauri-drag-region>
+        <div className="wiz-brand">fn internet</div>
+        <div className="wiz-progress">
+          {stepIndex >= 1 && (
+            <>
+              <span className="wiz-segs" aria-hidden="true">
+                {numbered.map((id, at) => (
+                  <i key={id} className={at < stepIndex ? 'is-on' : undefined} />
+                ))}
+              </span>
+              {stepIndex > 1 && (
+                <span className="wiz-count">Step {stepIndex} of {numbered.length}</span>
+              )}
+            </>
+          )}
+        </div>
+        <div className="wiz-top-right">
+          {activeStep !== 'finish' && (
+            <button type="button" className="wiz-skip" disabled={importing} onClick={onSkip}>
+              Skip setup
+            </button>
+          )}
+        </div>
+      </header>
 
-          <div className="settings-nav-scroll">
-            <div className="settings-nav-group">
-              <p className="settings-nav-label">Steps</p>
-              {steps.map((entry, idx) => {
-                const isCurrent = entry.id === activeStep;
-                const isDone = !isCurrent && idx < stepIndex && visited.has(entry.id);
+      <main ref={stageRef} className="wiz-stage">
+        {activeStep === 'welcome' && (
+          <div className="wiz-col">
+            <WelcomeIllustration />
+            <h1>Welcome to fn internet</h1>
+            <p className="wiz-lede">
+              Choose the websites, podcasts, and channels you like. New things from them show up here, in one place.
+            </p>
+            <p className="wiz-fine">About two minutes. You can skip any step.</p>
+          </div>
+        )}
+
+        {activeStep === 'choose' && (
+          <div className="wiz-col">
+            <h1>What do you want to follow?</h1>
+            <p className="wiz-lede">Pick as many as you like. You can add more later.</p>
+            <div className="wiz-kinds">
+              {ONBOARDING_KIND_ORDER.map(kind => {
+                const pressed = selectedKinds.includes(kind);
                 return (
                   <button
-                    key={entry.id}
+                    key={kind}
                     type="button"
-                    className={`settings-nav-item${isCurrent ? ' is-active' : ''}`}
-                    aria-current={isCurrent ? 'step' : undefined}
-                    disabled={importing && !isCurrent}
-                    onClick={() => goTo(entry.id)}
+                    className="wiz-kind"
+                    aria-pressed={pressed}
+                    onClick={() => toggleKind(kind)}
                   >
-                    <span className="settings-nav-icon" aria-hidden="true">
-                      {isDone ? <Check size={14} className="onboarding-step-done" /> : stepIcon(entry.id)}
+                    <span className="wiz-badge"><KindIcon kind={kind} size={26} /></span>
+                    <span>
+                      <strong>{KIND_META[kind].name}</strong>
+                      <small>{KIND_META[kind].sub}</small>
                     </span>
-                    <span className="settings-nav-text">{entry.label}</span>
+                    <span className="wiz-tick">
+                      <WizardIcon name="check" size={14} />
+                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
+        )}
 
-          <div className="onboarding-rail-foot">
-            <div className="onboarding-tally" aria-live="polite">
-              <p className="settings-nav-label">In your library</p>
-              <p className="hint">
-                {sources.length === 0
-                  ? 'No sources added yet'
-                  : [
-                      websitesCount ? plural(websitesCount, 'website') : null,
-                      podcastsCount ? plural(podcastsCount, 'podcast') : null,
-                      youtubeCount ? plural(youtubeCount, 'channel') : null,
-                      socialCount ? plural(socialCount, 'social account') : null,
-                    ].filter(Boolean).join(' · ')}
-              </p>
-            </div>
-            <button type="button" className="text-btn onboarding-skip-all" disabled={importing} onClick={onSkip}>
-              Skip setup
-            </button>
-          </div>
-        </aside>
+        {(activeStep === 'websites' || activeStep === 'podcasts' || activeStep === 'youtube') && (
+          <PickContentStep
+            kind={activeStep}
+            catalog={catalog}
+            connectors={connectors}
+            wizardCatalogSources={wizardCatalogSources}
+            onCatalogAdded={handleCatalogAdded}
+            onCatalogRemoved={handleCatalogRemoved}
+            onChanged={onContentChanged}
+            onImporting={setImporting}
+          />
+        )}
 
-        <div className="settings-pane">
-          <header className="settings-pane-head">
-            <div className="settings-pane-title">
-              <h2>{activeMeta.label}</h2>
-              <p>{activeMeta.description}</p>
-            </div>
-            <span className="hint onboarding-step-counter">
-              Step {stepIndex + 1} of {steps.length}
-            </span>
-          </header>
+        {activeStep === 'people' && (
+          <PeopleStep
+            blueskyCount={blueskyCount}
+            mastodonCount={mastodonCount}
+            onBlueskyAdded={setBlueskyCount}
+            onMastodonStarted={setMastodonCount}
+          />
+        )}
 
-          <div ref={bodyRef} className={`settings-pane-body${activeStep === 'agent-chat' ? ' is-chat' : ''}`}>
-            {activeStep === 'agent' && (
-              <AgentStep
-                agentStatus={agentStatus}
-                onSuspendToSettings={onSuspendToSettings}
-              />
-            )}
-            {activeStep === 'websites' && (
-              <WebsitesStep catalog={catalog} connectors={connectors} onChanged={onContentChanged} onImporting={setImporting} />
-            )}
-            {activeStep === 'podcasts' && (
-              <PodcastsStep catalog={catalog} connectors={connectors} onChanged={onContentChanged} onImporting={setImporting} />
-            )}
-            {activeStep === 'youtube' && (
-              <YouTubeStep
-                catalog={catalog}
-                connectors={connectors}
-                onChanged={onContentChanged}
-                onSuspendToSettings={onSuspendToSettings}
-              />
-            )}
-            {activeStep === 'social-pick' && (
-              <SocialPickStep selected={selectedSocial} onToggle={toggleSocial} />
-            )}
-            {activeStep === 'social-bluesky' && (
-              <SocialNetworkStep network="bluesky" onSuspendToSettings={onSuspendToSettings} onSetAside={setAsideHere} />
-            )}
-            {activeStep === 'social-mastodon' && (
-              <SocialNetworkStep network="mastodon" onSuspendToSettings={onSuspendToSettings} onSetAside={setAsideHere} />
-            )}
-            {activeStep === 'social-x' && (
-              <SocialNetworkStep network="x" onSuspendToSettings={onSuspendToSettings} onSetAside={setAsideHere} />
-            )}
-            {activeStep === 'agent-chat' && (
-              <AgentChatStep agentStatus={agentStatus} catalog={catalog} onOpenItem={openCitedItem} />
-            )}
-            {activeStep === 'launch' && (
-              <LaunchStep agentStatus={agentStatus} />
-            )}
-          </div>
+        {activeStep === 'helper' && (
+          <HelperStep
+            agentStatus={agentStatus}
+            catalog={catalog}
+            onOpenItem={openCitedItem}
+            onChanged={onContentChanged}
+          />
+        )}
 
-          <footer className="onboarding-foot">
-            <div>
-              {prev && (
-                <button type="button" className="btn" disabled={importing} onClick={() => goTo(prev)}>
-                  <ArrowLeft size={14} />Back
-                </button>
-              )}
-            </div>
-            {importing && <p className="hint onboarding-foot-note" role="status">Importing. Wait for it to finish, or stop it.</p>}
-            <div className="onboarding-foot-right">
-              {next && (
-                <button type="button" className="btn" disabled={importing} onClick={() => goTo(next)}>
-                  Skip step
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={importing}
-                onClick={() => {
-                  if (next) goTo(next);
-                  else onComplete();
-                }}
-              >
-                {continueLabel}
-                {next && <ArrowRight size={14} />}
-              </button>
-            </div>
-          </footer>
+        {activeStep === 'finish' && (
+          <FinishStep targets={finishTargets} onStatusChange={setFinishDone} />
+        )}
+      </main>
+
+      <footer className="wiz-bottom">
+        <div className={`wiz-bottom-in${solo ? ' is-solo' : ''}`}>
+          {!solo && (
+            <>
+              <div className="wiz-back-slot">
+                {prev && activeStep !== 'finish' && (
+                  <button
+                    type="button"
+                    className="wiz-btn is-ghost"
+                    disabled={importing}
+                    onClick={() => goTo(prev)}
+                  >
+                    <WizardIcon name="back" size={15} />
+                    Back
+                  </button>
+                )}
+              </div>
+              <div className="wiz-tally" aria-live="polite">
+                {importing ? 'Importing. Wait for it to finish, or stop it.' : stepIndex > 1 ? tallyText : ''}
+              </div>
+            </>
+          )}
+          <button
+            type="button"
+            className="wiz-btn is-primary"
+            disabled={primaryDisabled}
+            onClick={() => {
+              if (next) goTo(next);
+              else onComplete();
+            }}
+          >
+            {primaryLabel}
+          </button>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }

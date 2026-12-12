@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowLeftRight, Atom, AudioLines, BookOpen, Briefcase, Check, ChevronRight, Compass, Cpu,
+  AlertCircle, ArrowLeftRight, Atom, AudioLines, BookOpen, Briefcase, Check, ChevronRight, Compass, Cpu,
   Globe, Link2, MonitorPlay, Newspaper, Plus, RefreshCw, Search, Settings, X as Close,
 } from 'lucide-react';
 import { api, apiBase } from '../lib/api.ts';
@@ -364,11 +364,15 @@ export function TopShows({ directory, chart, onChoose, sourceFor, onAdded }: { d
 export function ConnectionsModal({
   section,
   topModal,
+  error,
+  onClearError,
   onSelect,
   onClose,
 }: {
   section: ConnectionsSection;
   topModal: boolean;
+  error?: { message: string; details?: string } | null;
+  onClearError?(): void;
   onSelect(section: ConnectionsSection): void;
   onClose(): void;
 }) {
@@ -608,6 +612,14 @@ export function ConnectionsModal({
             </div>
             <button type="button" className="icon-btn" aria-label="Close Connections" onClick={onClose}><Close size={16} /></button>
           </header>
+
+          {error && (
+            <div className="banner banner-error settings-modal-banner" role="alert">
+              <AlertCircle size={15} />
+              <span>{error.message}</span>
+              <button type="button" className="icon-btn" aria-label="Dismiss" onClick={onClearError}><Close size={14} /></button>
+            </div>
+          )}
 
           <div ref={bodyRef} className="settings-pane-body">
             {server.state !== 'running' ? (

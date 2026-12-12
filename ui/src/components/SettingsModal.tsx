@@ -1,11 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AudioLines, Bot, HardDrive, House, Info, KeyRound, Laptop, Search, Server, Sliders, X as Close } from 'lucide-react';
+import { AlertCircle, AudioLines, Bot, HardDrive, House, Info, KeyRound, Laptop, Search, Server, Sliders, X as Close } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { keysBanner } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
 import { SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, searchSourceSettings, settingsItem, type SettingsSection } from '../lib/settings-nav.ts';
-import type { Account, BlueskyStatus, MastodonStatus, SignInRequest, UpdateState } from '../lib/types.ts';
+import type { Account, BlueskyStatus, ConnectorInfo, MastodonStatus, SignInRequest, UpdateState } from '../lib/types.ts';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { AboutPane, AccountBlueskyPane, AccountMastodonPane, AccountXPane, AccountYouTubePane, AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
 
@@ -49,6 +49,8 @@ export function SettingsModal({
   scrollNonce,
   topModal,
   approvedDevice,
+  error,
+  onClearError,
   onSelect,
   onClose,
 }: {
@@ -57,6 +59,8 @@ export function SettingsModal({
   scrollNonce: number;
   topModal: boolean;
   approvedDevice: SignInRequest | null;
+  error?: { message: string; details?: string } | null;
+  onClearError?(): void;
   onSelect(section: SettingsSection, anchor?: string): void;
   onClose(): void;
 }) {
@@ -84,13 +88,15 @@ export function SettingsModal({
     let active = true;
     void Promise.all([
       api<{ items: Account[] }>('/accounts').catch(() => ({ items: [] })),
+      api<{ items: ConnectorInfo[] }>('/connectors').catch(() => ({ items: [] })),
       api<BlueskyStatus>('/bluesky/connection').catch(() => null),
       api<MastodonStatus>('/mastodon/connection').catch(() => null),
-    ]).then(([accounts, blue, toot]) => {
+    ]).then(([accounts, connectors, blue, toot]) => {
       if (!active) return;
+      const youtubeKey = Boolean(connectors.items.flatMap(c => c.credentials).find(entry => entry.id === 'youtube.apiKey')?.configured);
       setDots({
         x: Boolean(accounts.items.find(row => row.provider === 'x')?.connected),
-        youtube: Boolean(accounts.items.find(row => row.provider === 'youtube')?.connected),
+        youtube: Boolean(accounts.items.find(row => row.provider === 'youtube')?.connected) || youtubeKey,
         bluesky: Boolean(blue?.connected),
         mastodon: Boolean(toot?.connected),
       });
@@ -339,6 +345,13 @@ export function SettingsModal({
             </div>
             <button type="button" className="icon-btn" aria-label="Close settings" title="Close (Esc)" onClick={onClose}><Close size={16} /></button>
           </header>
+          {error && (
+            <div className="banner banner-error settings-modal-banner" role="alert">
+              <AlertCircle size={15} />
+              <span>{error.message}</span>
+              <button type="button" className="icon-btn" aria-label="Dismiss" onClick={onClearError}><Close size={14} /></button>
+            </div>
+          )}
           <div className="settings-pane-body" ref={bodyRef}>
             <div className="settings-pane-column">
               {section === 'general' && <GeneralPane host={host} />}

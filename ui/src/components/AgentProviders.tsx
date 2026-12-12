@@ -338,13 +338,22 @@ export function ApiProvidersPanel() {
 }
 
 /** Connector API key disclosure used inside account panes (e.g. YouTube Data API key). */
-export function ApiKey({ requirement, onSaved }: { requirement: ConnectorInfo['credentials'][number]; onSaved(): Promise<void> }) {
+export function ApiKey({ requirement, summaryDetail, onSaved }: { requirement: ConnectorInfo['credentials'][number]; summaryDetail?: string; onSaved(): Promise<void> }) {
   const { announce, keys } = useApp();
   const [secret, setSecret] = useState('');
   const [busy, run] = useTask();
   const id = `credential-${requirement.id}`;
   return (
-    <DisclosureRow summary={<>{requirement.label}{requirement.configured && <span className="tag tag-on"><Check size={11} />Saved</span>}</>}>
+    <DisclosureRow
+      summary={
+        <>
+          {requirement.label}
+          {requirement.configured
+            ? <span className="tag tag-on"><Check size={11} />Saved</span>
+            : summaryDetail && <span className="hint">· {summaryDetail}</span>}
+        </>
+      }
+    >
       {requirement.description && <p className="hint">{requirement.description}</p>}
       <form className="form-sub" onSubmit={event => {
         event.preventDefault();

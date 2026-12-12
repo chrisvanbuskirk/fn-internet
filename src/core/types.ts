@@ -996,11 +996,17 @@ export interface YouTubeChannelImportResult {
 
 export type OnboardingStatus = 'pending' | 'in_progress' | 'completed' | 'skipped';
 export type OnboardingSocial = 'bluesky' | 'mastodon' | 'x';
+export type OnboardingKind = 'websites' | 'podcasts' | 'youtube' | 'people';
 export type OnboardingStepId =
-  | 'agent'
+  | 'welcome'
+  | 'choose'
   | 'websites'
   | 'podcasts'
   | 'youtube'
+  | 'people'
+  | 'helper'
+  | 'finish'
+  | 'agent'
   | 'social-pick'
   | 'social-bluesky'
   | 'social-mastodon'
@@ -1011,6 +1017,7 @@ export type OnboardingStepId =
 export interface OnboardingState {
   status: OnboardingStatus;
   step: OnboardingStepId | null;
+  selectedKinds: OnboardingKind[];
   selectedSocial: OnboardingSocial[];
   completedAt: string | null;
 }

@@ -1,4 +1,4 @@
-import type { AgentCliStatus, Catalog, OnboardingSocial, OnboardingState, OnboardingStepId } from './types.ts';
+import type { AgentCliStatus, Catalog, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId } from './types.ts';
 
 /**
  * The agent runtime each detected CLI runs as, by the core's runtime IDs (`readonly id` in `src/core/agent-*.ts`).
@@ -11,7 +11,7 @@ export const RUNTIME_FOR_CLI: Readonly<Record<AgentCliStatus['id'], string>> = {
   grok: 'grok-build',
 };
 
-export type OnboardingPatch = Partial<Pick<OnboardingState, 'status' | 'step' | 'selectedSocial'>>;
+export type OnboardingPatch = Partial<Pick<OnboardingState, 'status' | 'step' | 'selectedKinds' | 'selectedSocial'>>;
 
 /**
  * Saves setup progress one request at a time, in the order it was made. Changes made while a request is out are
@@ -83,112 +83,119 @@ export class OnboardingSaver {
   }
 }
 
-export interface OnboardingStepMeta {
-  id: OnboardingStepId;
-  label: string;
-  description: string;
+export type WizardStepId = 'welcome' | 'choose' | 'websites' | 'podcasts' | 'youtube' | 'people' | 'helper' | 'finish';
+
+export interface OnboardingKindMeta {
+  id: OnboardingKind;
+  name: string;
+  sub: string;
+  one: string;
+  many: string;
+  title?: string;
+  lede?: string;
 }
 
+export const ONBOARDING_KIND_ORDER: readonly OnboardingKind[] = ['websites', 'podcasts', 'youtube', 'people'];
 export const ONBOARDING_SOCIAL_ORDER: readonly OnboardingSocial[] = ['bluesky', 'mastodon', 'x'];
 
-const STEP_META: Record<OnboardingStepId, OnboardingStepMeta> = {
-  agent: {
-    id: 'agent',
-    label: 'Agent',
-    description: 'Check installed agent CLIs or continue without an agent.',
-  },
+export const KIND_META: Readonly<Record<OnboardingKind, OnboardingKindMeta>> = {
   websites: {
     id: 'websites',
-    label: 'Websites & RSS',
-    description: 'Import an OPML file, browse the directory, or add a website address.',
+    name: 'Websites',
+    sub: 'News and blogs',
+    one: 'website',
+    many: 'websites',
+    title: 'Pick some websites',
+    lede: 'Tap any you like. New articles from them will show up in the app.',
   },
   podcasts: {
     id: 'podcasts',
-    label: 'Podcasts',
-    description: 'Import an OPML export from another podcast app, browse shows, or add a feed.',
+    name: 'Podcasts',
+    sub: 'Shows to listen to',
+    one: 'podcast',
+    many: 'podcasts',
+    title: 'Pick some podcasts',
+    lede: 'Tap any you like. New episodes will show up in the app.',
   },
   youtube: {
     id: 'youtube',
-    label: 'YouTube',
-    description: 'Import Google Takeout subscriptions.csv, add starter channels, or connect Google Cloud in Settings.',
+    name: 'YouTube',
+    sub: 'Channels to watch',
+    one: 'channel',
+    many: 'channels',
+    title: 'Pick some channels',
+    lede: 'Tap any you like. New videos will show up in the app. No Google sign-in needed.',
   },
-  'social-pick': {
-    id: 'social-pick',
-    label: 'Social',
-    description: 'Choose which social networks you want to read here.',
-  },
-  'social-bluesky': {
-    id: 'social-bluesky',
-    label: 'Bluesky',
-    description: 'Connect your public Bluesky handle or add people from starter packs.',
-  },
-  'social-mastodon': {
-    id: 'social-mastodon',
-    label: 'Mastodon',
-    description: 'Connect your Mastodon server with an application access token.',
-  },
-  'social-x': {
-    id: 'social-x',
-    label: 'X',
-    description: 'Configure your X API connection in Settings.',
-  },
-  'agent-chat': {
-    id: 'agent-chat',
-    label: 'Agent discovery',
-    description: 'Tell the agent what topics you follow to find more feeds and shows.',
-  },
-  launch: {
-    id: 'launch',
-    label: 'Launch',
-    description: 'Review your library, choose a starting Home theme, and open fn internet.',
+  people: {
+    id: 'people',
+    name: 'People',
+    sub: 'On Bluesky or Mastodon',
+    one: 'person',
+    many: 'people',
   },
 };
 
 export interface OnboardingFlowContext {
-  selectedSocial: readonly OnboardingSocial[];
-  agentReady: boolean;
+  selectedKinds: readonly OnboardingKind[];
 }
 
-const SOCIAL_TO_STEP: Record<OnboardingSocial, OnboardingStepId> = {
-  bluesky: 'social-bluesky',
-  mastodon: 'social-mastodon',
-  x: 'social-x',
-};
+/** Returns the ordered wizard steps for the chosen content kinds. */
+export function onboardingSteps(context: OnboardingFlowContext): WizardStepId[] {
+  const chosen = new Set(context.selectedKinds);
+  return [
+    'welcome',
+    'choose',
+    ...ONBOARDING_KIND_ORDER.filter(kind => chosen.has(kind)),
+    'helper',
+    'finish',
+  ];
+}
 
-/** Returns the ordered steps for the current selections and agent availability. */
-export function onboardingSteps(context: OnboardingFlowContext): OnboardingStepMeta[] {
-  const chosen = new Set(context.selectedSocial);
-  const ids: OnboardingStepId[] = ['agent', 'websites', 'podcasts', 'youtube', 'social-pick'];
-  for (const network of ONBOARDING_SOCIAL_ORDER) {
-    if (chosen.has(network)) ids.push(SOCIAL_TO_STEP[network]);
+function normalizeLegacyStep(saved: OnboardingStepId | null | undefined): WizardStepId {
+  switch (saved) {
+    case 'welcome':
+    case 'choose':
+    case 'websites':
+    case 'podcasts':
+    case 'youtube':
+    case 'people':
+    case 'helper':
+    case 'finish':
+      return saved;
+    case 'social-pick':
+    case 'social-bluesky':
+    case 'social-mastodon':
+    case 'social-x':
+      return 'people';
+    case 'agent-chat':
+      return 'helper';
+    case 'launch':
+      return 'finish';
+    case 'agent':
+    default:
+      return 'welcome';
   }
-  if (context.agentReady) ids.push('agent-chat');
-  ids.push('launch');
-  return ids.map(id => STEP_META[id]);
 }
 
-export function stepMeta(id: OnboardingStepId): OnboardingStepMeta {
-  return STEP_META[id];
-}
-
-export function clampOnboardingStep(saved: OnboardingStepId | null | undefined, context: OnboardingFlowContext): OnboardingStepId {
+export function clampOnboardingStep(saved: OnboardingStepId | null | undefined, context: OnboardingFlowContext): WizardStepId {
   const steps = onboardingSteps(context);
-  if (saved && steps.some(step => step.id === saved)) return saved;
-  return steps[0]!.id;
+  const candidate = normalizeLegacyStep(saved);
+  if (steps.includes(candidate)) return candidate;
+  return 'choose';
 }
 
-export function nextOnboardingStep(current: OnboardingStepId, context: OnboardingFlowContext): OnboardingStepId | null {
+export function nextOnboardingStep(current: WizardStepId, context: OnboardingFlowContext): WizardStepId | null {
   const steps = onboardingSteps(context);
-  const index = steps.findIndex(step => step.id === current);
+  const index = steps.indexOf(current);
   if (index < 0 || index + 1 >= steps.length) return null;
-  return steps[index + 1]!.id;
+  return steps[index + 1]!;
 }
 
-export function prevOnboardingStep(current: OnboardingStepId, context: OnboardingFlowContext): OnboardingStepId | null {
+export function prevOnboardingStep(current: WizardStepId, context: OnboardingFlowContext): WizardStepId | null {
   const steps = onboardingSteps(context);
-  const index = steps.findIndex(step => step.id === current);
+  const index = steps.indexOf(current);
   if (index <= 0) return null;
-  return steps[index - 1]!.id;
+  return steps[index - 1]!;
 }
 
 /**

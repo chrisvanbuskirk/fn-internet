@@ -1,7 +1,7 @@
 import { collectionCounts, collectionQuery, collectionRun } from './collection-log.js';
 import { canonicalUrl, selectEditionItems } from './edition.js';
 export { canonicalUrl };
-import type { CollectionReason, CollectionRun, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import type { CollectionReason, CollectionRun, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync } from 'node:fs';
@@ -118,17 +118,20 @@ const pagination = z.object({
 }).strict();
 const noteInput = z.object({ id: z.string().min(1).max(200).optional(), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(12_000) }).strict();
 const onboardingStatusSchema = z.enum(['pending', 'in_progress', 'completed', 'skipped']);
+const onboardingKindSchema = z.enum(['websites', 'podcasts', 'youtube', 'people']);
 const onboardingSocialSchema = z.enum(['bluesky', 'mastodon', 'x']);
-const onboardingStepSchema = z.enum(['agent', 'websites', 'podcasts', 'youtube', 'social-pick', 'social-bluesky', 'social-mastodon', 'social-x', 'agent-chat', 'launch']);
+const onboardingStepSchema = z.enum(['welcome', 'choose', 'websites', 'podcasts', 'youtube', 'people', 'helper', 'finish', 'agent', 'social-pick', 'social-bluesky', 'social-mastodon', 'social-x', 'agent-chat', 'launch']);
 const onboardingStateSchema = z.object({
   status: onboardingStatusSchema,
   step: onboardingStepSchema.nullable(),
+  selectedKinds: z.array(onboardingKindSchema).max(4).optional(),
   selectedSocial: z.array(onboardingSocialSchema).max(3),
   completedAt: z.iso.datetime({ offset: true }).nullable(),
 }).strict();
 const onboardingUpdateSchema = z.object({
   status: onboardingStatusSchema.optional(),
   step: onboardingStepSchema.nullable().optional(),
+  selectedKinds: z.array(onboardingKindSchema).max(4).optional(),
   selectedSocial: z.array(onboardingSocialSchema).max(3).optional(),
 }).strict();
 /** Single-line folder label; whitespace or empty clears the folder to null. */
@@ -462,8 +465,8 @@ export class InternetService {
     const raw = this.store.settingGet(ONBOARDING_STATE);
     const parsed = onboardingStateSchema.safeParse(raw);
     const state: OnboardingState = parsed.success
-      ? parsed.data
-      : { status: 'completed', step: null, selectedSocial: [], completedAt: null };
+      ? { ...parsed.data, selectedKinds: parsed.data.selectedKinds ?? [] }
+      : { status: 'completed', step: null, selectedKinds: [], selectedSocial: [], completedAt: null };
     const counts = this.store.status();
     const shouldShow = onThisComputer && (
       state.status === 'in_progress'
@@ -476,7 +479,10 @@ export class InternetService {
     const patch = onboardingUpdateSchema.parse(input);
     const current = this.onboardingGet(true).state;
     const status = patch.status ?? current.status;
-    const selectedSocial = patch.selectedSocial !== undefined
+    const selectedKinds: OnboardingKind[] = patch.selectedKinds !== undefined
+      ? (['websites', 'podcasts', 'youtube', 'people'] as const).filter(id => patch.selectedKinds!.includes(id))
+      : current.selectedKinds;
+    const selectedSocial: OnboardingSocial[] = patch.selectedSocial !== undefined
       ? (['bluesky', 'mastodon', 'x'] as const).filter(id => patch.selectedSocial!.includes(id))
       : current.selectedSocial;
     const step: OnboardingStepId | null = patch.step !== undefined ? patch.step : current.step;
@@ -485,7 +491,7 @@ export class InternetService {
       : patch.status !== undefined
         ? null
         : current.completedAt;
-    const next: OnboardingState = { status, step, selectedSocial, completedAt };
+    const next: OnboardingState = { status, step, selectedKinds, selectedSocial, completedAt };
     this.store.settingSet(ONBOARDING_STATE, next);
     return this.onboardingGet(true);
   }
