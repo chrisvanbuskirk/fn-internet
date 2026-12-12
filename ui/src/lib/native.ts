@@ -93,6 +93,7 @@ export const native = {
     : Promise.resolve({ status: silent ? 'idle' : 'up_to_date', currentVersion: '0.1.0', version: null, notes: null, downloaded: 0, total: null, error: null }),
   installUpdate: (): Promise<void> => inApp ? invoke('install_update') : Promise.resolve(),
   onUpdateStatus: (handler: (state: UpdateState) => void): (() => void) => subscribe('update-status', handler),
+  onCheckForUpdates: (handler: () => void): (() => void) => subscribe('check-for-updates', handler),
   onServerStatus: (handler: (status: ServerStatus) => void): (() => void) => subscribe('server-status', handler),
   onTrayRefresh: (handler: () => void): (() => void) => subscribe('tray-refresh', handler),
   onSignInReview: (handler: () => void): (() => void) => {

@@ -1389,6 +1389,8 @@ ol.wiz-plain { display: grid; gap: 8px; margin: 0; padding-left: 20px; color: va
 /* Inline banner inside Settings / Connections modals so errors and confirmations stay visible above the backdrop. */
 .settings-modal-banner { margin: 12px 24px 0; border-radius: 10px; border: 1px solid var(--line) }
 .settings-modal-banner.banner-error { border-color: color-mix(in srgb, var(--error) 35%, transparent) }
+.side-update-link { color: var(--tint); font-weight: 560 }
+.side-update-link .side-icon { color: var(--tint) }
 
 /* Quick inline remove on Settings -> Channels / People rows. */
 .child-list-row { display: flex; align-items: center }
