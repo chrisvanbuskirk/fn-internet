@@ -158,6 +158,7 @@ export function App() {
     setOnboardingState(current => ({
       status: patch.status ?? current?.status ?? 'in_progress',
       step: patch.step !== undefined ? patch.step : (current?.step ?? null),
+      selectedKinds: patch.selectedKinds ?? current?.selectedKinds ?? [],
       selectedSocial: patch.selectedSocial ?? current?.selectedSocial ?? [],
       completedAt: patch.status === 'completed'
         ? (current?.status === 'completed' && current.completedAt ? current.completedAt : new Date().toISOString())
@@ -215,7 +216,11 @@ export function App() {
     if (isOverlayHash(location.hash)) location.replace(`#${lastContentHash.current || 'today'}`);
     setOnboardingOpen(true);
     // Setup left part-way picks up at the same step. Setup that was finished or skipped starts from the top.
-    persistOnboarding(onboardingStatus === 'in_progress' ? { status: 'in_progress' } : { status: 'in_progress', step: 'agent' });
+    persistOnboarding(
+      onboardingStatus === 'in_progress'
+        ? { status: 'in_progress' }
+        : { status: 'in_progress', step: 'welcome', selectedKinds: [] },
+    );
   }, [captureFocus, onboardingStatus, persistOnboarding]);
 
   const closeOnboarding = useCallback(() => {
@@ -228,7 +233,7 @@ export function App() {
 
   const completeOnboarding = useCallback(() => {
     closeOnboarding();
-    persistOnboarding({ status: 'completed', step: 'launch' });
+    persistOnboarding({ status: 'completed', step: 'finish' });
     navigate(homeFrame?.available ? 'home' : 'today');
   }, [closeOnboarding, homeFrame?.available, navigate, persistOnboarding]);
 
@@ -569,68 +574,72 @@ export function App() {
     || update.status === 'installing'
   );
 
+  const showWizard = onboardingOpen && onboardingState !== null && !settingsModal && !connectionsModal && !sourceSettingsId;
+
   return (
     <AppContext.Provider value={value}><PlaybackProvider key={server.url}>
-      <div ref={shellRef} className={`shell${panel ? ' has-panel' : ''}`}>
-        <Sidebar />
-        <div className="content">
-          {showUpdateBanner && update && (
-            <div className="banner" role="status">
-              <span>
-                {update.status === 'downloading'
-                  ? `Downloading fn internet ${update.version ?? ''}…${updatePct !== null ? ` ${updatePct}%` : ''}`
-                  : update.status === 'installing'
-                    ? `Installing fn internet ${update.version ?? ''}…`
-                    : `fn internet ${update.version} is available.`}
-              </span>
-              {update.status === 'available' && (
-                <>
-                  <button type="button" className="btn btn-small" onClick={() => void native.installUpdate().catch(fail)}>Install and restart</button>
-                  <button type="button" className="banner-link" onClick={() => openSettings('about')}>Settings</button>
-                  <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDismissedUpdate(update.version)}><Close size={14} /></button>
-                </>
-              )}
-            </div>
-          )}
-          {server.state !== 'running' && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{server.state === 'failed' ? 'The server stopped. Open Settings to restart it.' : 'The server is restarting…'}</span>{server.state === 'failed' && <button type="button" className="banner-link" onClick={() => openSettings('server')}>Settings</button>}</div>}
-          {keysProblem && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{keysProblem}</span><button type="button" className="banner-link" onClick={() => openSettings('server', 'settings-keys')}>Settings</button></div>}
-          {error && <div className="banner banner-error" role="alert"><AlertCircle size={15} /><span>{error.message}</span>{error.details && <a className="banner-link" href={`#${error.details}`}>Details</a>}<button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setError(null)}><Close size={14} /></button></div>}
-          {notice && route.view === 'browser' && <div className="banner" role="status"><span>{notice}</span></div>}
-          <main key={route.view === 'source' ? `source-${route.sourceId}` : route.view === 'automations' ? `automations-${route.automationId ?? ''}-${route.refreshId ?? ''}` : route.view === 'connection' ? `connection-${route.connectionId}-${route.sourceId}` : route.view}>
-            {route.view === 'home' && <Home />}
-            {route.view === 'today' && <Today />}
-            {['source', 'youtube', 'podcasts', 'everything', 'saved'].includes(route.view) && !personOpen && (route.transcripts ? <TranscriptSearch /> : <Archive />)}
-            {route.view === 'agent' && <AgentView />}
-            {route.view === 'automations' && <AutomationsView />}
-            {route.view === 'browser' && <BrowserView />}
-            {route.view === 'connection' && <ConnectionDetail />}
-            {(route.view === 'people' || personOpen) && <PeopleView />}
-            {route.view === 'mentions' && <MentionsView />}
-          </main>
-        </div>
-        {/* A column of its own, so opening or closing it moves nothing over the page and covers nothing. */}
-        {panel === 'refresh' && <RefreshPanel onClose={() => showPanel(null)} />}
-        {panel === 'runs' && <RunsPanel onClose={() => showPanel(null)} />}
-        <NowPlaying />
-        {/* Across the bottom of the whole window, under the sidebar, the page, and any column on the right. */}
-        <PodcastBar />
-      </div>
-      {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
-      <PodcastExcerpt />
-      {onboardingOpen && onboardingState && (
+      {showWizard ? (
         <OnboardingModal
           initialState={onboardingState}
           onPersist={persistOnboarding}
-          onSuspendToSettings={openSettings}
           onComplete={completeOnboarding}
           onSetAside={setAsideOnboarding}
           onSkip={skipOnboarding}
         />
+      ) : (
+        <div ref={shellRef} className={`shell${panel ? ' has-panel' : ''}`}>
+          <Sidebar />
+          <div className="content">
+            {showUpdateBanner && update && (
+              <div className="banner" role="status">
+                <span>
+                  {update.status === 'downloading'
+                    ? `Downloading fn internet ${update.version ?? ''}…${updatePct !== null ? ` ${updatePct}%` : ''}`
+                    : update.status === 'installing'
+                      ? `Installing fn internet ${update.version ?? ''}…`
+                      : `fn internet ${update.version} is available.`}
+                </span>
+                {update.status === 'available' && (
+                  <>
+                    <button type="button" className="btn btn-small" onClick={() => void native.installUpdate().catch(fail)}>Install and restart</button>
+                    <button type="button" className="banner-link" onClick={() => openSettings('about')}>Settings</button>
+                    <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDismissedUpdate(update.version)}><Close size={14} /></button>
+                  </>
+                )}
+              </div>
+            )}
+            {server.state !== 'running' && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{server.state === 'failed' ? 'The server stopped. Open Settings to restart it.' : 'The server is restarting…'}</span>{server.state === 'failed' && <button type="button" className="banner-link" onClick={() => openSettings('server')}>Settings</button>}</div>}
+            {keysProblem && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{keysProblem}</span><button type="button" className="banner-link" onClick={() => openSettings('server', 'settings-keys')}>Settings</button></div>}
+            {error && !settingsModal && !connectionsModal && <div className="banner banner-error" role="alert"><AlertCircle size={15} /><span>{error.message}</span>{error.details && <a className="banner-link" href={`#${error.details}`}>Details</a>}<button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setError(null)}><Close size={14} /></button></div>}
+            {notice && route.view === 'browser' && <div className="banner" role="status"><span>{notice}</span></div>}
+            <main key={route.view === 'source' ? `source-${route.sourceId}` : route.view === 'automations' ? `automations-${route.automationId ?? ''}-${route.refreshId ?? ''}` : route.view === 'connection' ? `connection-${route.connectionId}-${route.sourceId}` : route.view}>
+              {route.view === 'home' && <Home />}
+              {route.view === 'today' && <Today />}
+              {['source', 'youtube', 'podcasts', 'everything', 'saved'].includes(route.view) && !personOpen && (route.transcripts ? <TranscriptSearch /> : <Archive />)}
+              {route.view === 'agent' && <AgentView />}
+              {route.view === 'automations' && <AutomationsView />}
+              {route.view === 'browser' && <BrowserView />}
+              {route.view === 'connection' && <ConnectionDetail />}
+              {(route.view === 'people' || personOpen) && <PeopleView />}
+              {route.view === 'mentions' && <MentionsView />}
+            </main>
+          </div>
+          {/* A column of its own, so opening or closing it moves nothing over the page and covers nothing. */}
+          {panel === 'refresh' && <RefreshPanel onClose={() => showPanel(null)} />}
+          {panel === 'runs' && <RunsPanel onClose={() => showPanel(null)} />}
+          <NowPlaying />
+          {/* Across the bottom of the whole window, under the sidebar, the page, and any column on the right. */}
+          <PodcastBar />
+        </div>
       )}
+      {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
+      <PodcastExcerpt />
       {connectionsModal && (
         <ConnectionsModal
           section={connectionsModal}
           topModal={!sourceSettingsId}
+          error={error}
+          onClearError={() => setError(null)}
           onSelect={setConnectionsModal}
           onClose={closeConnections}
         />
@@ -642,6 +651,8 @@ export function App() {
           scrollNonce={settingsModal.nonce}
           topModal={!sourceSettingsId}
           approvedDevice={approvedDevice}
+          error={error}
+          onClearError={() => setError(null)}
           onSelect={(section, anchor) => {
             lastSettingsSection.current = section;
             scrollNonce.current += 1;

@@ -416,7 +416,7 @@ export class Store {
         this.db.prepare('INSERT INTO home_designs(page_id, name, created_at) VALUES (?, ?, ?)').run(HOME_FIRST_DESIGN, 'Home page', new Date().toISOString());
         // Only newly created libraries opt in when local transcription is set up, and start onboarding pending.
         this.settingSet(PODCAST_DEFAULTS, { transcripts: 'prefer-local' });
-        this.settingSet(ONBOARDING_STATE, { status: 'pending', step: null, selectedSocial: [], completedAt: null });
+        this.settingSet(ONBOARDING_STATE, { status: 'pending', step: null, selectedKinds: [], selectedSocial: [], completedAt: null });
         this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
       } catch (error) { this.db.exec('ROLLBACK'); this.db.close(); throw error; }
     }

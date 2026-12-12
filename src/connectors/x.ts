@@ -15,7 +15,7 @@ export function createXConnector(fetcher: ApiFetcher = fetchApiJson): Connector 
     id: 'x', name: 'X', description: 'Posts from X accounts you choose or import from your follows. Connect your account or use a developer bearer token. X charges for API reads.',
     configSchema,
     credentials: [{ id: 'x.bearerToken', label: 'X bearer token', required: true,
-      description: 'Optional alternative to connecting your X account. An app-only token supports public author posts, but cannot identify your personal account.',
+      description: 'Optional alternative to OAuth above (you do not need both). Lets you follow individual public @handles by hand, but cannot import who you follow or use your shared X timeline.',
       setupUrl: 'https://console.x.com/' }],
     async sync(source, context) {
       const config = configSchema.parse(source.config);

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { deflateRawSync } from 'node:zlib';
+import { extractTakeoutSubscriptionsCsv } from '../ui/src/lib/takeout-zip.ts';
 import {
   appendTopicWord,
   clampOnboardingStep,
@@ -12,34 +14,40 @@ import {
   RUNTIME_FOR_CLI,
 } from '../ui/src/lib/onboarding.ts';
 
-test('onboardingSteps dynamically branches social networks and omits agent-chat when no agent is ready', () => {
+test('onboardingSteps builds the wizard sequence from selectedKinds in canonical order', () => {
   assert.deepEqual(
-    onboardingSteps({ selectedSocial: [], agentReady: false }).map(step => step.id),
-    ['agent', 'websites', 'podcasts', 'youtube', 'social-pick', 'launch'],
+    onboardingSteps({ selectedKinds: [] }),
+    ['welcome', 'choose', 'helper', 'finish'],
   );
 
   assert.deepEqual(
-    onboardingSteps({ selectedSocial: ['x', 'bluesky'], agentReady: true }).map(step => step.id),
-    ['agent', 'websites', 'podcasts', 'youtube', 'social-pick', 'social-bluesky', 'social-x', 'agent-chat', 'launch'],
+    onboardingSteps({ selectedKinds: ['people', 'websites'] }),
+    ['welcome', 'choose', 'websites', 'people', 'helper', 'finish'],
   );
 
   assert.deepEqual(
-    onboardingSteps({ selectedSocial: ['mastodon'], agentReady: false }).map(step => step.id),
-    ['agent', 'websites', 'podcasts', 'youtube', 'social-pick', 'social-mastodon', 'launch'],
+    onboardingSteps({ selectedKinds: ['youtube', 'podcasts', 'websites', 'people'] }),
+    ['welcome', 'choose', 'websites', 'podcasts', 'youtube', 'people', 'helper', 'finish'],
   );
 });
 
-test('step navigation and clamping handle deselected branches and missing agents safely', () => {
-  const ctx = { selectedSocial: ['bluesky'], agentReady: true };
-  assert.equal(prevOnboardingStep('agent', ctx), null);
-  assert.equal(nextOnboardingStep('social-pick', ctx), 'social-bluesky');
-  assert.equal(nextOnboardingStep('social-bluesky', ctx), 'agent-chat');
-  assert.equal(nextOnboardingStep('agent-chat', ctx), 'launch');
-  assert.equal(nextOnboardingStep('launch', ctx), null);
+test('step navigation and clamping handle deselected kinds and legacy step IDs safely', () => {
+  const ctx = { selectedKinds: ['websites', 'people'] };
+  assert.equal(prevOnboardingStep('welcome', ctx), null);
+  assert.equal(nextOnboardingStep('welcome', ctx), 'choose');
+  assert.equal(nextOnboardingStep('choose', ctx), 'websites');
+  assert.equal(nextOnboardingStep('websites', ctx), 'people');
+  assert.equal(nextOnboardingStep('people', ctx), 'helper');
+  assert.equal(nextOnboardingStep('helper', ctx), 'finish');
+  assert.equal(nextOnboardingStep('finish', ctx), null);
 
-  assert.equal(clampOnboardingStep('social-x', ctx), 'agent');
-  assert.equal(clampOnboardingStep('agent-chat', { selectedSocial: [], agentReady: false }), 'agent');
-  assert.equal(clampOnboardingStep('podcasts', ctx), 'podcasts');
+  assert.equal(clampOnboardingStep('podcasts', ctx), 'choose');
+  assert.equal(clampOnboardingStep('websites', ctx), 'websites');
+  assert.equal(clampOnboardingStep('agent', ctx), 'welcome');
+  assert.equal(clampOnboardingStep('social-bluesky', ctx), 'people');
+  assert.equal(clampOnboardingStep('social-bluesky', { selectedKinds: ['websites'] }), 'choose');
+  assert.equal(clampOnboardingStep('agent-chat', ctx), 'helper');
+  assert.equal(clampOnboardingStep('launch', ctx), 'finish');
 });
 
 test('onboardingTopicsFromCatalog derives unique plain topics from catalog sections and Apple podcast genres', () => {
@@ -96,7 +104,13 @@ test('each detected CLI maps to the runtime ID the core gives it', () => {
 });
 
 function savedState(patch) {
-  return { status: patch.status ?? 'in_progress', step: patch.step ?? null, selectedSocial: patch.selectedSocial ?? [], completedAt: null };
+  return {
+    status: patch.status ?? 'in_progress',
+    step: patch.step ?? null,
+    selectedKinds: patch.selectedKinds ?? [],
+    selectedSocial: patch.selectedSocial ?? [],
+    completedAt: null,
+  };
 }
 
 test('OnboardingSaver sends one change at a time, in order, merging what arrives meanwhile', async () => {
@@ -150,4 +164,66 @@ test('OnboardingSaver gives up after its retries and says so once', async () => 
   await saver.save({ status: 'skipped' });
   assert.deepEqual(given, ['down']);
   assert.equal(saver.busy, false);
+});
+
+function makeZip(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const { name, content, deflate = true } of entries) {
+    const nameBytes = Buffer.from(name, 'utf8');
+    const raw = Buffer.from(content, 'utf8');
+    const data = deflate ? deflateRawSync(raw) : raw;
+    const method = deflate ? 8 : 0;
+
+    const local = Buffer.alloc(30 + nameBytes.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    nameBytes.copy(local, 30);
+
+    const central = Buffer.alloc(46 + nameBytes.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    nameBytes.copy(central, 46);
+
+    locals.push(local, data);
+    centrals.push(central);
+    offset += local.length + data.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  const full = Buffer.concat([...locals, cd, eocd]);
+  return full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength);
+}
+
+test('extractTakeoutSubscriptionsCsv extracts subscriptions.csv directly from deflated and stored Takeout ZIP archives', async () => {
+  const csv = 'Channel Id,Channel Url,Channel Title\nUC1234567890123456789012,http://www.youtube.com/channel/UC1234567890123456789012,Test Channel\n';
+  const deflated = makeZip([
+    { name: 'Takeout/archive_browser.html', content: '<html></html>', deflate: true },
+    { name: 'Takeout/YouTube and YouTube Music/subscriptions/subscriptions.csv', content: csv, deflate: true },
+  ]);
+  assert.equal(await extractTakeoutSubscriptionsCsv(deflated), csv);
+
+  const stored = makeZip([
+    { name: 'Takeout/YouTube and YouTube Music/subscriptions/subscriptions.csv', content: csv, deflate: false },
+  ]);
+  assert.equal(await extractTakeoutSubscriptionsCsv(stored), csv);
+
+  const missing = makeZip([{ name: 'Takeout/archive_browser.html', content: '<html></html>' }]);
+  await assert.rejects(() => extractTakeoutSubscriptionsCsv(missing), /No subscriptions\.csv/);
 });

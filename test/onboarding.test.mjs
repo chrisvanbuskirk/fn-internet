@@ -38,6 +38,7 @@ test('a brand-new library seeds onboarding pending and shows it only on this com
   const local = service.onboardingGet(true);
   assert.equal(local.state.status, 'pending');
   assert.equal(local.state.step, null);
+  assert.deepEqual(local.state.selectedKinds, []);
   assert.deepEqual(local.state.selectedSocial, []);
   assert.equal(local.state.completedAt, null);
   assert.equal(local.shouldShow, true);
@@ -113,18 +114,25 @@ test('a restored backup strips onboarding.state so it never re-opens first-run s
   }
 });
 
-test('onboardingUpdate normalizes selectedSocial, preserves/sets completedAt, and validates strictly', t => {
+test('onboardingUpdate normalizes selectedKinds and selectedSocial, preserves/sets completedAt, and validates strictly', t => {
   const { service, advance } = makeService(t);
-  const mid = service.onboardingUpdate({ status: 'in_progress', step: 'social-pick', selectedSocial: ['x', 'bluesky', 'x'] });
+  const mid = service.onboardingUpdate({
+    status: 'in_progress',
+    step: 'choose',
+    selectedKinds: ['people', 'websites', 'people'],
+    selectedSocial: ['x', 'bluesky', 'x'],
+  });
+  assert.deepEqual(mid.state.selectedKinds, ['websites', 'people']);
   assert.deepEqual(mid.state.selectedSocial, ['bluesky', 'x']);
   assert.equal(mid.state.completedAt, null);
   assert.equal(mid.shouldShow, true);
 
-  const cleared = service.onboardingUpdate({ selectedSocial: [], step: null });
+  const cleared = service.onboardingUpdate({ selectedKinds: [], selectedSocial: [], step: null });
+  assert.deepEqual(cleared.state.selectedKinds, []);
   assert.deepEqual(cleared.state.selectedSocial, []);
   assert.equal(cleared.state.step, null);
 
-  const done = service.onboardingUpdate({ status: 'completed', step: 'launch' });
+  const done = service.onboardingUpdate({ status: 'completed', step: 'finish' });
   assert.equal(done.state.status, 'completed');
   assert.equal(done.state.completedAt, '2026-12-09T12:00:00.000Z');
   assert.equal(done.shouldShow, false);
@@ -133,7 +141,7 @@ test('onboardingUpdate normalizes selectedSocial, preserves/sets completedAt, an
   const doneAgain = service.onboardingUpdate({ status: 'completed' });
   assert.equal(doneAgain.state.completedAt, '2026-12-09T12:00:00.000Z', 're-completing preserves original completedAt');
 
-  const reopened = service.onboardingUpdate({ status: 'in_progress', step: 'agent' });
+  const reopened = service.onboardingUpdate({ status: 'in_progress', step: 'welcome' });
   assert.equal(reopened.state.completedAt, null);
   assert.equal(reopened.shouldShow, true);
 
@@ -142,6 +150,7 @@ test('onboardingUpdate normalizes selectedSocial, preserves/sets completedAt, an
 
   assert.throws(() => service.onboardingUpdate({ status: 'unknown' }));
   assert.throws(() => service.onboardingUpdate({ step: 'not-a-step' }));
+  assert.throws(() => service.onboardingUpdate({ selectedKinds: ['websites', 'podcasts', 'youtube', 'people', 'websites'] }));
   assert.throws(() => service.onboardingUpdate({ selectedSocial: ['bluesky', 'mastodon', 'x', 'bluesky'] }));
   assert.throws(() => service.onboardingUpdate({ extra: true }));
 });
@@ -177,12 +186,13 @@ test('GET and PATCH /api/v1/onboarding enforce local-only mutations, scopes, mar
 
   // Local PATCH updates state and supports Idempotency-Key replay and reuse detection.
   const key = 'onboarding-idem-key-1';
-  const p1 = await req('/onboarding', { method: 'PATCH', body: { status: 'in_progress', step: 'podcasts', selectedSocial: ['bluesky'] }, headers: { 'Idempotency-Key': key } });
+  const p1 = await req('/onboarding', { method: 'PATCH', body: { status: 'in_progress', step: 'podcasts', selectedKinds: ['podcasts', 'websites'], selectedSocial: ['bluesky'] }, headers: { 'Idempotency-Key': key } });
   assert.equal(p1.status, 200);
   assert.equal(p1.data.state.step, 'podcasts');
+  assert.deepEqual(p1.data.state.selectedKinds, ['websites', 'podcasts']);
   assert.deepEqual(p1.data.state.selectedSocial, ['bluesky']);
 
-  const replay = await req('/onboarding', { method: 'PATCH', body: { status: 'in_progress', step: 'podcasts', selectedSocial: ['bluesky'] }, headers: { 'Idempotency-Key': key } });
+  const replay = await req('/onboarding', { method: 'PATCH', body: { status: 'in_progress', step: 'podcasts', selectedKinds: ['podcasts', 'websites'], selectedSocial: ['bluesky'] }, headers: { 'Idempotency-Key': key } });
   assert.equal(replay.status, 200);
   assert.equal(replay.headers.get('idempotent-replayed'), 'true');
 

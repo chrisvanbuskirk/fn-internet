@@ -1249,55 +1249,182 @@ html[data-platform="mac"] .settings-backdrop { padding-top: 40px }
 .source-modal-copy h1 { padding-inline: 0; font-size: 14.5px; font-weight: 600; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .source-modal-copy p { margin-top: 1px; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
-/* First-run onboarding modal matching Settings and Connections two-pane architecture. */
-.onboarding-modal { width: min(100%, 1040px); height: min(100%, 760px); grid-template-columns: 248px minmax(0, 1fr) }
-.onboarding-nav-sub { padding-inline: 6px; margin-top: -6px }
-.onboarding-step-done { color: var(--ok) }
-.onboarding-step-counter { flex: none; font-size: 12px; font-variant-numeric: tabular-nums }
-.onboarding-rail-foot { flex: none; display: grid; gap: 10px; padding: 12px 14px 14px; border-top: 1px solid var(--line) }
-.onboarding-tally { display: grid; gap: 3px }
-.onboarding-tally .settings-nav-label { margin: 0; padding: 0 }
-.onboarding-skip-all { justify-self: start; font-size: 12px; color: var(--text-2) }
-.onboarding-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 22px; border-top: 1px solid var(--line); background: var(--bg) }
-.onboarding-foot-right { display: flex; align-items: center; gap: 8px }
-.onboarding-foot-note { flex: 1; min-width: 0; margin: 0; text-align: center }
-.onboarding-skip-all:disabled { opacity: .5; cursor: default }
-.onboarding-mode-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
-.onboarding-filter-row { display: grid; gap: 10px }
-.onboarding-narrow { width: min(100%, 660px) }
-.onboarding-narrow .form-section + .form-section { margin-top: 20px }
-.onboarding-hints-list { margin: 0 0 12px; padding-left: 34px; list-style: disc; display: grid; gap: 5px; font-size: 12.5px; color: var(--text-2); line-height: 1.45 }
-.onboarding-cli-card { display: grid; gap: 10px; padding: 12px 14px }
-.onboarding-cli-head { display: flex; align-items: center; gap: 11px; min-width: 0 }
-.onboarding-cli-head .tile { width: 30px; height: 30px; border-radius: 8px; flex: none }
-.onboarding-cli-body { display: grid; gap: 8px; padding-left: 41px }
-.onboarding-social-grid { display: grid; gap: 8px; padding: 12px 14px }
-.onboarding-social-card { display: grid; gap: 6px; width: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; text-align: left; cursor: default }
-.onboarding-social-card:hover { background: var(--hover) }
-.onboarding-social-card.is-selected { border-color: var(--tint); background: var(--active) }
-.onboarding-social-head { display: flex; align-items: center; gap: 10px }
-.onboarding-social-head .tile { width: 30px; height: 30px; border-radius: 8px; flex: none }
-.onboarding-social-title { flex: 1; display: grid; gap: 1px; min-width: 0 }
-.onboarding-social-title strong { font-size: 13.5px; font-weight: 550 }
-.onboarding-social-desc { font-size: 12px; line-height: 1.4 }
-.onboarding-check { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 50%; color: var(--bg) }
-.onboarding-check.is-checked { border-color: var(--tint); background: var(--tint); color: var(--accent-text) }
-.settings-pane-body.is-chat { display: flex; flex-direction: column; overflow: hidden }
-.onboarding-chat-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 14px 22px 16px; gap: 12px }
-.onboarding-chat-meta { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line) }
-.onboarding-chat-runtime { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px }
-.onboarding-chat-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px }
-.onboarding-chat-empty { display: grid; gap: 12px; padding-top: 8px }
-.onboarding-topic-chips { display: flex; flex-wrap: wrap; gap: 6px }
-.onboarding-chat-composer { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg) }
-.onboarding-chat-composer:focus-within { border-color: var(--tint); box-shadow: 0 0 0 2px var(--tint) }
-.onboarding-chat-composer textarea { flex: 1; min-height: 44px; max-height: 120px; resize: vertical; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; outline: none; user-select: text; -webkit-user-select: text }
+/* Full-window first-run onboarding wizard (replaces .shell until finished or skipped). */
+.wiz { display: grid; grid-template-rows: auto 1fr auto; height: 100%; min-height: 0; background: var(--bg); color: var(--text) }
+.wiz:focus { outline: none }
+.wiz-top { display: flex; align-items: center; gap: 16px; height: 52px; padding: 0 20px 0 88px; flex: none }
+.wiz-brand { flex: 1; font-size: 13px; font-weight: 650 }
+.wiz-progress { display: flex; flex: 2; align-items: center; justify-content: center; gap: 12px; min-width: 0 }
+.wiz-segs { display: flex; gap: 5px }
+.wiz-segs i { width: 30px; height: 4px; border-radius: 2px; background: var(--line-strong) }
+.wiz-segs i.is-on { background: var(--text) }
+.wiz-count { color: var(--text-3); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums }
+.wiz-top-right { display: flex; flex: 1; justify-content: flex-end }
+.wiz-skip { padding: 6px 4px; border: 0; background: none; color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer }
+.wiz-skip:hover:not(:disabled) { color: var(--text); text-decoration: underline }
+.wiz-skip:disabled { opacity: .4; cursor: default }
+
+.wiz-stage { display: flex; flex-direction: column; overflow: auto; padding: 0 24px 28px; min-height: 0 }
+.wiz-col { display: grid; justify-items: center; gap: 16px; width: min(100%, 620px); margin: auto; padding: 8px 0 7vh; text-align: center }
+.wiz-col.is-wide { width: min(100%, 860px); margin-top: 0; padding-bottom: 0 }
+.wiz-col h1 { margin: 0; font-size: 28px; font-weight: 680; line-height: 1.15; letter-spacing: -.02em }
+.wiz-lede { max-width: 48ch; margin: 0; color: var(--text-2); font-size: 16px; line-height: 1.45 }
+.wiz-fine { margin: 0; color: var(--text-3); font-size: 13px; line-height: 1.45 }
+.wiz-error { margin: 0; color: var(--error); font-size: 13px; line-height: 1.45 }
+.wiz-pic { width: min(100%, 300px); height: auto; color: var(--text) }
+.wiz-s-soft { fill: var(--sunk); stroke: var(--line-strong) }
+.wiz-s-card { fill: var(--raised) }
+.wiz-s-fill { fill: var(--sunk); stroke: none }
+.wiz-s-dim { stroke: var(--text-3) }
+.wiz-badge { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 16px; background: var(--sunk); color: var(--text) }
+
+.wiz-bottom { padding: 14px 24px; border-top: 1px solid var(--line); background: var(--bg) }
+.wiz-bottom-in { display: flex; align-items: center; gap: 12px; width: min(100%, 860px); margin: 0 auto }
+.wiz-bottom-in.is-solo { justify-content: center }
+.wiz-tally { flex: 1; overflow: hidden; color: var(--text-3); font-size: 12.5px; text-align: center; text-overflow: ellipsis; white-space: nowrap }
+.wiz-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--btn); color: var(--text); font: inherit; font-size: 14px; font-weight: 550; white-space: nowrap; cursor: pointer }
+.wiz-btn:hover:not(:disabled) { background: var(--btn-hover) }
+.wiz-btn:disabled { opacity: .45; cursor: default }
+.wiz-btn.is-primary { height: 42px; min-width: 150px; padding: 0 24px; background: var(--primary); color: var(--primary-text); font-size: 15px }
+.wiz-btn.is-primary:hover:not(:disabled) { opacity: .92 }
+.wiz-btn.is-primary:disabled { opacity: .35 }
+.wiz-btn.is-emphasis { background: var(--primary); color: var(--primary-text) }
+.wiz-btn.is-emphasis:hover:not(:disabled) { opacity: .9; background: var(--primary) }
+.wiz-btn.is-emphasis:disabled { opacity: .35 }
+.wiz-btn.is-ghost { background: transparent }
+.wiz-btn.is-ghost:hover:not(:disabled) { background: var(--hover) }
+.wiz-btn.is-small { height: 30px; padding: 0 13px; font-size: 13px }
+.wiz-back-slot { min-width: 90px }
+
+/* What do you want to follow */
+.wiz-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; width: 100% }
+.wiz-kind { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; padding: 16px; border: 1.5px solid var(--line-strong); border-radius: 16px; background: var(--raised); color: var(--text); font: inherit; text-align: left; cursor: pointer }
+.wiz-kind:hover { background: var(--hover) }
+.wiz-kind[aria-pressed="true"] { border-color: var(--text); background: var(--sunk) }
+.wiz-kind strong { display: block; font-size: 16px; font-weight: 620 }
+.wiz-kind small { color: var(--text-2); font-size: 13px }
+.wiz-kind .wiz-badge { background: var(--sunk) }
+.wiz-kind[aria-pressed="true"] .wiz-badge { background: var(--bg) }
+.wiz-tick { display: grid; place-items: center; width: 24px; height: 24px; border: 1.5px solid var(--line-strong); border-radius: 50%; color: transparent }
+.wiz-kind[aria-pressed="true"] > .wiz-tick { border-color: var(--text); background: var(--text); color: var(--bg) }
+
+/* Pick some */
+.wiz-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px }
+.wiz-chips button { height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--btn); color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer }
+.wiz-chips button:hover:not(:disabled) { background: var(--btn-hover) }
+.wiz-chips button[aria-pressed="true"] { background: var(--primary); color: var(--primary-text) }
+.wiz-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; text-align: left }
+@media (min-width: 1000px) { .wiz-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)) } }
+.wiz-tile { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); color: var(--text); font: inherit; text-align: left; cursor: pointer }
+.wiz-tile:hover:not(:disabled) { background: var(--hover) }
+.wiz-tile:disabled { cursor: default }
+.wiz-tile[aria-pressed="true"] { border-color: var(--ok); background: var(--ok-soft) }
+.wiz-tile > span:nth-child(2), .wiz-kind > span:nth-child(2) { min-width: 0 }
+.wiz-tile b { display: block; overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap }
+.wiz-tile small { display: block; overflow: hidden; color: var(--text-2); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap }
+.wiz-mono { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; color: #fff; font-size: 13px; font-weight: 700; overflow: hidden; flex: none }
+.wiz-mono-img { background: var(--sunk) }
+.wiz-mono-img img { width: 100%; height: 100%; object-fit: cover; display: block }
+.wiz-plus { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--btn); color: var(--text); flex: none; transition: background .12s, color .12s }
+.wiz-tile:hover:not(:disabled):not([aria-pressed="true"]) > .wiz-plus { background: var(--primary); color: var(--primary-text) }
+.wiz-tile[aria-pressed="true"] > .wiz-plus { background: var(--ok); color: #fff }
+:root[data-theme="dark"] .wiz-tile[aria-pressed="true"] > .wiz-plus { color: #0d0d0d }
+.wiz-search-card { display: grid; gap: 10px; width: 100%; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); text-align: left }
+.wiz-search-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+.wiz-result-lead { display: flex; align-items: center; gap: 10px; min-width: 0 }
+
+/* Other ways in */
+.wiz-more { display: grid; gap: 8px; width: 100%; text-align: left }
+.wiz-more details, .wiz-card { border: 1px solid var(--line); border-radius: 14px; background: var(--raised) }
+.wiz-more summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; font-weight: 550; list-style: none; cursor: pointer }
+.wiz-more summary::-webkit-details-marker { display: none }
+.wiz-more summary::after { content: ""; width: 7px; height: 7px; margin-left: auto; border-right: 1.8px solid var(--text-3); border-bottom: 1.8px solid var(--text-3); transform: rotate(-45deg); transition: transform .12s }
+.wiz-more details[open] summary::after { transform: rotate(45deg) }
+.wiz-body { display: grid; gap: 10px; padding: 0 14px 14px; color: var(--text-2) }
+.wiz-body p { margin: 0 }
+.wiz-stack { display: grid; gap: 10px }
+.wiz-drop { display: grid; justify-items: center; gap: 8px; padding: 18px; border: 1.5px dashed var(--line-strong); border-radius: 12px; text-align: center; color: var(--text-2); transition: border-color .12s, background .12s }
+.wiz-drop.is-over { border-color: var(--accent); background: var(--hover) }
+.wiz-field { width: 100%; height: 38px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; user-select: text; -webkit-user-select: text }
+textarea.wiz-field { height: 78px; padding: 10px 12px; resize: none; line-height: 1.45 }
+.wiz-row { display: flex; gap: 8px; align-items: center }
+.wiz-row .wiz-field { flex: 1; min-width: 0 }
+.wiz-done-line { display: inline-flex; align-items: center; gap: 8px; margin: 0; color: var(--text); font-weight: 550 }
+.wiz-done-line svg { color: var(--ok); flex: none }
+.wiz-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); color: var(--text) }
+.wiz-result.is-flush { border-top: 0; padding: 0 }
+.wiz-result-copy { display: grid; gap: 2px; min-width: 0 }
+.wiz-result-copy b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.wiz-result-copy small { color: var(--text-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.wiz-steps3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px }
+.wiz-steps3 div { display: grid; align-content: start; gap: 8px; padding: 12px; border-radius: 12px; background: var(--sunk); color: var(--text); font-size: 13px; line-height: 1.45 }
+.wiz-steps3 .wiz-btn { justify-self: start }
+.wiz-steps3 b { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--text); color: var(--bg); font-size: 12px }
+.wiz-body code { padding: 1px 5px; border-radius: 5px; background: var(--sunk); font: 12.5px var(--mono); color: var(--text) }
+.wiz-steps3 code { padding: 1px 5px; border-radius: 5px; background: var(--bg); font: 12px var(--mono); color: var(--text) }
+.wiz-card { display: grid; gap: 10px; width: 100%; padding: 16px; text-align: left }
+.wiz-card h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; font-weight: 620; color: var(--text) }
+.wiz-card p { margin: 0; color: var(--text-2) }
+.wiz-card code { padding: 2px 6px; border-radius: 6px; background: var(--sunk); font: 13px var(--mono); color: var(--text) }
+ol.wiz-plain { display: grid; gap: 8px; margin: 0; padding-left: 20px; color: var(--text) }
+.wiz-helper-thread { max-height: 360px; overflow-y: auto }
+
+/* Getting your first posts */
+.wiz-progress-wrap { display: grid; gap: 7px; width: min(100%, 480px) }
+.wiz-bar { width: 100%; height: 6px; border-radius: 999px; background: var(--sunk); overflow: hidden }
+.wiz-bar i { display: block; height: 100%; border-radius: inherit; background: var(--text); transition: width .25s ease }
+.wiz-progress-meta { display: flex; justify-content: space-between; gap: 12px; color: var(--text-3); font-size: 12.5px; font-variant-numeric: tabular-nums }
+.wiz-collect { display: grid; gap: 0; width: min(100%, 480px); max-height: 280px; margin: 0; padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 14px; list-style: none; text-align: left; background: var(--raised) }
+.wiz-collect li { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 13.5px; transition: background .15s }
+.wiz-collect li:first-child { border-top: 0 }
+.wiz-collect li.is-running { background: var(--hover) }
+.wiz-collect li.is-error .wiz-collect-name { color: var(--text-2) }
+.wiz-collect-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+.wiz-collect-meta { margin-left: auto; color: var(--text-3); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums }
+.wiz-collect svg { color: var(--ok); flex: none }
+.wiz-spin { width: 16px; height: 16px; border: 2px solid var(--line-strong); border-top-color: var(--text); border-radius: 50%; animation: spin .8s linear infinite; flex: none }
+.wiz-dot { width: 16px; height: 16px; border: 2px solid var(--line-strong); border-radius: 50%; flex: none }
+.wiz-dot.is-warn { border-color: var(--warn); opacity: .75 }
+
+/* Inline banner inside Settings / Connections modals so errors and confirmations stay visible above the backdrop. */
+.settings-modal-banner { margin: 12px 24px 0; border-radius: 10px; border: 1px solid var(--line) }
+.settings-modal-banner.banner-error { border-color: color-mix(in srgb, var(--error) 35%, transparent) }
+
+/* Quick inline remove on Settings -> Channels / People rows. */
+.child-list-row { display: flex; align-items: center }
+.child-list-row > a.form-item { flex: 1; min-width: 0 }
+.child-remove-btn { flex: none; margin-right: 10px; color: var(--text-3) }
+.child-remove-btn:hover:not(:disabled) { color: var(--error) }
+.child-remove-confirm { gap: 12px }
+.child-remove-confirm .actions { flex: none }
+
+/* Channel picker checklist inside YouTube Takeout import. */
+.wiz-pick-list { display: grid; max-height: 200px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--bg) }
+.wiz-pick-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--text); font-size: 13.5px; cursor: pointer }
+.wiz-pick-item:first-child { border-top: 0 }
+.wiz-pick-item:hover { background: var(--hover) }
+.wiz-pick-item input { margin: 0; accent-color: var(--primary) }
+
+@media (max-height: 640px) {
+  .wiz-col { gap: 12px; padding: 4px 0 2vh }
+  .wiz-col h1 { font-size: 24px }
+  .wiz-lede { font-size: 15px }
+  .wiz-pic { width: 210px }
+  .wiz-badge { width: 44px; height: 44px; border-radius: 13px }
+  .wiz-kind { padding: 12px }
+}
 
 @media (max-width: 760px) {
-  .settings-modal, .onboarding-modal { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) }
+  .settings-modal { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) }
   .settings-nav { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--line) }
   .settings-pane-head { padding-inline: 16px }
   .settings-pane-column, .connections-pane-column { padding-inline: 16px }
   .connections-grid { grid-template-columns: minmax(0, 1fr) }
-  .onboarding-cli-body { padding-left: 0 }
+  .settings-modal-banner { margin-inline: 16px }
+}
+
+@media (max-width: 640px) {
+  .wiz-kinds, .wiz-tiles, .wiz-steps3 { grid-template-columns: 1fr }
+  .wiz-top { padding-left: 20px }
+  .wiz-tally { display: none }
 }
