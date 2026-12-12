@@ -29704,6 +29704,7 @@
         "required": [
           "status",
           "step",
+          "selectedKinds",
           "selectedSocial",
           "completedAt"
         ],
@@ -29723,10 +29724,15 @@
               "null"
             ],
             "enum": [
-              "agent",
+              "welcome",
+              "choose",
               "websites",
               "podcasts",
               "youtube",
+              "people",
+              "helper",
+              "finish",
+              "agent",
               "social-pick",
               "social-bluesky",
               "social-mastodon",
@@ -29735,6 +29741,19 @@
               "launch",
               null
             ]
+          },
+          "selectedKinds": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "string",
+              "enum": [
+                "websites",
+                "podcasts",
+                "youtube",
+                "people"
+              ]
+            }
           },
           "selectedSocial": {
             "type": "array",
@@ -29776,10 +29795,15 @@
               "null"
             ],
             "enum": [
-              "agent",
+              "welcome",
+              "choose",
               "websites",
               "podcasts",
               "youtube",
+              "people",
+              "helper",
+              "finish",
+              "agent",
               "social-pick",
               "social-bluesky",
               "social-mastodon",
@@ -29788,6 +29812,19 @@
               "launch",
               null
             ]
+          },
+          "selectedKinds": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "string",
+              "enum": [
+                "websites",
+                "podcasts",
+                "youtube",
+                "people"
+              ]
+            }
           },
           "selectedSocial": {
             "type": "array",

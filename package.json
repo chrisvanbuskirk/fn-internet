@@ -1,6 +1,6 @@
 {
   "name": "@chrisvanbuskirk/fn-internet",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "private": true,
   "description": "A private home for your people and places: a desktop app with a built-in server for your tailnet.",

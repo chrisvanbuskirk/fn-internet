@@ -47,6 +47,11 @@ export async function api<T>(path: string, { method = 'GET', body, signal, keepa
     if ((error as Error).name === 'AbortError') throw error;
     throw new Error('The local server returned an unexpected response. Please try again.');
   }
-  if (!response.ok) throw new Error((data as { error?: string }).error || `The request could not be completed (${response.status}).`);
+  if (!response.ok) {
+    const payload = data as { error?: string; field?: string };
+    const message = payload.error || `The request could not be completed (${response.status}).`;
+    const field = payload.field?.trim();
+    throw new Error(field && !message.toLowerCase().includes(field.toLowerCase()) ? `${message} (${field})` : message);
+  }
   return data as T;
 }

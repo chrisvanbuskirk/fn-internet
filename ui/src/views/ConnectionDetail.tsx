@@ -1,9 +1,10 @@
-import { MAX_YOUTUBE_CSV_BYTES, MAX_YOUTUBE_IMPORT_BATCH, parseYouTubeSubscriptionsCsv, type ParsedYouTubeCsv } from '../../../src/core/youtube-csv.ts';
+import { MAX_YOUTUBE_IMPORT_BATCH, parseYouTubeSubscriptionsCsv, type ParsedYouTubeCsv } from '../../../src/core/youtube-csv.ts';
+import { readYouTubeTakeoutFile } from '../lib/takeout-zip.ts';
 import type { YouTubeChannelImportResult } from '../../../src/core/types.ts';
 import { PodcastSettings } from '../components/PodcastSettings.tsx';
 import { StarterPacks } from '../components/StarterPacks.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Archive, BookOpen, Check, ChevronLeft, ChevronRight, Clock, Pause, Play, RefreshCw, Star } from 'lucide-react';
+import { Archive, BookOpen, Check, ChevronLeft, ChevronRight, Clock, Pause, Play, RefreshCw, Star, Trash2 } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
 import { api, sourceAvatar } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
@@ -97,7 +98,17 @@ function ClientForm({ account, onSaved }: { account: Account; onSaved(): Promise
 }
 
 /** The Account group of an X or YouTube page. `children` adds rows to it, such as a key that can stand in for signing in. */
-function AccountCard({ account, onChanged, children }: { account: Account; onChanged(): Promise<void>; children?: ReactNode }) {
+function AccountCard({
+  account,
+  onChanged,
+  apiKeyConfigured = false,
+  children,
+}: {
+  account: Account;
+  onChanged(): Promise<void>;
+  apiKeyConfigured?: boolean;
+  children?: ReactNode;
+}) {
   const { announce, loadStatus, loadSources } = useApp();
   const provider = PROVIDERS[account.provider];
   const [authorizing, authorize] = useTask();
@@ -161,20 +172,44 @@ function AccountCard({ account, onChanged, children }: { account: Account; onCha
   const cost = account.followCheck;
   // X charges for these, so the server only runs them on the computer running fn internet.
   const canRead = !cost || account.onThisComputer;
-  return (
-    <Section title="Account" footer={`${provider.permission}${account.connected ? ` ${cost ? followCost(cost) : provider.note}` : ''}`}>
-      <StatusRow state={account.connected ? 'on' : account.status === 'locked' || account.status === 'damaged' ? 'problem' : 'off'}
-        hint={account.connected ? `${rec.lastCheckedAt ? `${provider.noun[0]!.toUpperCase()}${provider.noun.slice(1)} checked ${moment(rec.lastCheckedAt)}` : cost?.stopped ? 'Not checked yet' : 'First check pending'}${rec.nextCheckAt && !cost?.stopped ? ` · next ${moment(rec.nextCheckAt)}` : ''}` : undefined}>
-        {account.connected ? `Connected as ${name || provider.name}` : account.status === 'locked' ? 'Waiting for the system credential store. Your saved account is unchanged.' : account.status === 'damaged' ? "The saved account can't be read. Set it up again." : account.builtInApp ? 'Not signed in' : account.clientConfigured ? 'Ready to authorize' : 'App credentials needed'}
-      </StatusRow>
-      {account.connected && rec.lastError && !check && <p className="error-text">The last check{rec.lastAttemptAt ? `, ${moment(rec.lastAttemptAt)},` : ''} did not finish. {rec.lastError}</p>}
-      {account.connected && canRead && <ActionRow disabled={membershipBusy} onClick={() => void reconcile()}>{membershipBusy ? 'Checking…' : `Check ${provider.noun}${cost ? `, at most ${moneyMicros(cost.mostMicros)}` : ''}`}</ActionRow>}
+  const usingKey = !account.connected && apiKeyConfigured && account.status !== 'locked' && account.status !== 'damaged';
+  const statusState = account.connected || usingKey ? 'on' : account.status === 'locked' || account.status === 'damaged' ? 'problem' : 'off';
+  const statusText = account.connected
+    ? `Connected as ${name || provider.name}`
+    : account.status === 'locked'
+      ? 'Waiting for the system credential store. Your saved account is unchanged.'
+      : account.status === 'damaged'
+        ? "The saved account can't be read. Set it up again."
+        : usingKey
+          ? (account.provider === 'youtube' ? 'Using YouTube Data API key' : 'Using X bearer token')
+          : account.builtInApp
+            ? 'Not signed in'
+            : account.clientConfigured
+              ? 'Ready to authorize'
+              : 'App credentials needed';
+  const statusHint = account.connected
+    ? `${rec.lastCheckedAt ? `${provider.noun[0]!.toUpperCase()}${provider.noun.slice(1)} checked ${moment(rec.lastCheckedAt)}` : cost?.stopped ? 'Not checked yet' : 'First check pending'}${rec.nextCheckAt && !cost?.stopped ? ` · next ${moment(rec.nextCheckAt)}` : ''}`
+    : usingKey
+      ? (account.provider === 'youtube'
+          ? 'Channel search, @handle lookups, and uploads are active. Google sign-in is optional.'
+          : 'Collects public @handles you add by hand. OAuth sign-in is optional.')
+      : undefined;
+  const authorizeControls = (
+    <>
       {account.clientConfigured && <ActionRow disabled={authorizing} onClick={() => void startAuthorize()}>{account.connected ? 'Reconnect' : account.builtInApp ? `Sign in with ${provider.name}` : `Connect ${provider.name}`}</ActionRow>}
-      {account.connected && !canRead && <p className="hint">X charges for reading who you follow, so checking follows can only be started on the computer running fn internet.</p>}
       {waiting && <p className="hint" role="status">Finish in your browser. <button type="button" className="text-btn" onClick={() => setWaiting(false)}>Cancel</button></p>}
       {waiting && (account.builtInApp
         ? <p className="hint">If {provider.name} shows an error, this computer may be using a port fn internet's app doesn't know. Use your own {provider.name} app below, or the default port in Settings.</p>
         : <Row label={`If ${provider.name} shows an error, check that this address is registered with your app, exactly`} stacked><CopyValue value={account.redirectUri} label={`${provider.name} callback URL`} /></Row>)}
+    </>
+  );
+  return (
+    <Section title="Account" footer={`${provider.permission}${account.connected ? ` ${cost ? followCost(cost) : provider.note}` : ''}`}>
+      <StatusRow state={statusState} hint={statusHint}>{statusText}</StatusRow>
+      {account.connected && rec.lastError && !check && <p className="error-text">The last check{rec.lastAttemptAt ? `, ${moment(rec.lastAttemptAt)},` : ''} did not finish. {rec.lastError}</p>}
+      {account.connected && canRead && <ActionRow disabled={membershipBusy} onClick={() => void reconcile()}>{membershipBusy ? 'Checking…' : `Check ${provider.noun}${cost ? `, at most ${moneyMicros(cost.mostMicros)}` : ''}`}</ActionRow>}
+      {!usingKey && authorizeControls}
+      {account.connected && !canRead && <p className="hint">X charges for reading who you follow, so checking follows can only be started on the computer running fn internet.</p>}
       {/* Beside the button that asked, so the answer is where the person is looking. */}
       {check && <CheckResult check={check} provider={account.provider} />}
       {/* X bills for every person returned, and a page can't show who you stopped following, so X only has the whole check. */}
@@ -185,8 +220,20 @@ function AccountCard({ account, onChanged, children }: { account: Account; onCha
           {progress && <p className="hint" role="status">{progress.added} added · {progress.existing} already here{progress.nextCursor ? ' · more available' : ' · done'}</p>}
         </DisclosureRow>
       )}
-      {account.status !== 'locked' && <ClientForm account={account} onSaved={onChanged} />}
-      {children}
+      {usingKey ? (
+        <>
+          {children}
+          <DisclosureRow summary={account.provider === 'youtube' ? 'Sign in with Google instead (optional)' : 'Sign in with X instead (optional)'}>
+            {authorizeControls}
+            {account.status !== 'locked' && <ClientForm account={account} onSaved={onChanged} />}
+          </DisclosureRow>
+        </>
+      ) : (
+        <>
+          {account.status !== 'locked' && <ClientForm account={account} onSaved={onChanged} />}
+          {children}
+        </>
+      )}
     </Section>
   );
 }
@@ -572,31 +619,104 @@ export function SourceRemove({ sourceId, name, back, onRemoved }: { sourceId: st
   );
 }
 
-/** Someone a section collects from: a person or channel with their own page. */
+/** Someone a section collects from: a person or channel with their own page, plus quick inline removal. */
 export function ChildList({ title, connectorId, parent, empty, embedded }: { title: string; connectorId: string; parent: string; empty: string; embedded?: boolean }) {
-  const { sources, openSourceSettings } = useApp();
+  const { announce, fail, loadSources, loadStatus, sources, openSourceSettings } = useApp();
   const [filter, setFilter] = useState('');
+  const [confirming, setConfirming] = useState<{ id: string; removal: SourceRemoval } | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const children = useMemo(() => sources.filter(source => source.connectorId === connectorId), [connectorId, sources]);
   const shown = children.filter(source => {
     const query = filter.trim().toLowerCase();
     return !query || source.name.toLowerCase().includes(query) || (source.folder ?? '').toLowerCase().includes(query);
   });
+
+  const askRemove = async (source: PublicSource) => {
+    if (busyId) return;
+    setBusyId(source.id);
+    try {
+      const removal = await api<SourceRemoval>(`/sources/${encodeURIComponent(source.id)}/removal`);
+      setConfirming({ id: source.id, removal });
+    } catch (error) {
+      fail(error);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const finishRemove = async (source: PublicSource, removes: number) => {
+    if (busyId) return;
+    setBusyId(source.id);
+    try {
+      const { removed } = await api<{ removed: number }>(`/sources/${encodeURIComponent(source.id)}/remove`, {
+        method: 'POST',
+        body: { removes },
+      });
+      setConfirming(null);
+      await Promise.all([loadSources(), loadStatus()]);
+      announce(removed ? `Removed ${source.name}, and ${plural(removed, 'stored item')}.` : `Removed ${source.name}.`);
+    } catch (error) {
+      fail(error);
+      try {
+        const removal = await api<SourceRemoval>(`/sources/${encodeURIComponent(source.id)}/removal`);
+        setConfirming({ id: source.id, removal });
+      } catch {
+        setConfirming(null);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <Section title={<>{title} <span>{children.length}</span></>} aside={children.length > 8 && <SearchBox value={filter} onChange={setFilter} placeholder="Find" />} footer={children.length ? undefined : empty || undefined} list>
-      {shown.map(source => (
-        <li key={source.id} className="has-link has-face">
-          <a
-            className={`form-item${source.enabled ? '' : ' is-paused'}`}
-            href={`#connection/source/${encodeURIComponent(source.id)}?from=${parent}`}
-            onClick={embedded ? event => { event.preventDefault(); openSourceSettings(source.id); } : undefined}
-          >
-            <Face src={source.avatarUrl ? sourceAvatar(source.id) : null} name={source.name} />
-            <span className="form-item-text"><strong>{source.name}</strong><span>{source.folder ? `${source.folder} · ` : ''}{source.lastError ? 'Last refresh failed' : refreshedText(source.lastSyncedAt)}</span></span>
-            {!source.enabled && <span className="person-state">{stopWords(source.connectorId).stopped}</span>}
-            <ChevronRight size={15} aria-hidden="true" />
-          </a>
-        </li>
-      ))}
+      {shown.map(source => {
+        const activeConfirm = confirming?.id === source.id ? confirming.removal : null;
+        if (activeConfirm) {
+          return (
+            <li key={source.id} className="form-item child-remove-confirm" role="status">
+              <span className="form-item-text">
+                <strong>Remove {source.name}?</strong>
+                <span>
+                  {activeConfirm.removes > 0
+                    ? `Removes ${plural(activeConfirm.removes, 'stored item')}${activeConfirm.saved ? ` (${plural(activeConfirm.saved, 'saved item')} stay)` : ''}.`
+                    : 'No stored items will be removed.'}
+                </span>
+              </span>
+              <div className="actions">
+                <button type="button" className="btn btn-small" disabled={busyId === source.id} onClick={() => setConfirming(null)}>Cancel</button>
+                <button type="button" className="btn btn-small btn-remove" disabled={busyId === source.id} onClick={() => void finishRemove(source, activeConfirm.removes)}>
+                  {busyId === source.id ? 'Removing…' : 'Remove'}
+                </button>
+              </div>
+            </li>
+          );
+        }
+        return (
+          <li key={source.id} className="has-link has-face child-list-row">
+            <a
+              className={`form-item${source.enabled ? '' : ' is-paused'}`}
+              href={`#connection/source/${encodeURIComponent(source.id)}?from=${parent}`}
+              onClick={embedded ? event => { event.preventDefault(); openSourceSettings(source.id); } : undefined}
+            >
+              <Face src={source.avatarUrl ? sourceAvatar(source.id) : null} name={source.name} />
+              <span className="form-item-text"><strong>{source.name}</strong><span>{source.folder ? `${source.folder} · ` : ''}{source.lastError ? 'Last refresh failed' : refreshedText(source.lastSyncedAt)}</span></span>
+              {!source.enabled && <span className="person-state">{stopWords(source.connectorId).stopped}</span>}
+              <ChevronRight size={15} aria-hidden="true" />
+            </a>
+            <button
+              type="button"
+              className="icon-btn child-remove-btn"
+              disabled={busyId === source.id}
+              aria-label={`Remove ${source.name}`}
+              title={`Remove ${source.name}`}
+              onClick={() => void askRemove(source)}
+            >
+              <Trash2 size={14} />
+            </button>
+          </li>
+        );
+      })}
     </Section>
   );
 }
@@ -699,7 +819,7 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
   const hasPeople = Boolean(page?.people.length);
   const { schedule, stored } = useSection('x');
   // Keyed, so the account keeps what it's showing when people arrive and it moves to the end.
-  const accountGroup = account && <AccountCard key="account" account={account} onChanged={onChanged}>{!account.connected && <KeyInstead id="x.bearerToken" />}</AccountCard>;
+  const accountGroup = account && <AccountCard key="account" account={account} onChanged={onChanged}>{!account.connected && <KeyInstead id="x.bearerToken" summaryDetail="Optional, instead of OAuth" />}</AccountCard>;
   const agentGroup = connected && <XAccess key="agent" />;
   // An old failure says when it happened, and once collection is off it's a fact about the past rather than a problem now.
   const lastFailure = page?.lastError ? `${page.lastError}${page.lastAttemptAt ? ` Last tried ${moment(page.lastAttemptAt)}.` : ''}` : null;
@@ -749,7 +869,7 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
 }
 
 /** A key that can stand in for signing in. Once signed in it has no use, so it stays out of the way. */
-function KeyInstead({ id }: { id: string }) {
+function KeyInstead({ id, summaryDetail, onSaved }: { id: string; summaryDetail: string; onSaved?(): Promise<void> }) {
   const { fail } = useApp();
   const [requirement, setRequirement] = useState<ConnectorInfo['credentials'][number] | null>(null);
   const load = useCallback(async () => {
@@ -757,7 +877,7 @@ function KeyInstead({ id }: { id: string }) {
     setRequirement(items.flatMap(connector => connector.credentials).find(entry => entry.id === id) ?? null);
   }, [id]);
   useEffect(() => { void load().catch(fail); }, [fail, load]);
-  return requirement ? <ApiKey requirement={requirement} onSaved={load} /> : null;
+  return requirement ? <ApiKey requirement={requirement} summaryDetail={summaryDetail} onSaved={async () => { await load(); await onSaved?.(); }} /> : null;
 }
 
 const MAX_YOUTUBE_BATCH_BYTES = 12_000;
@@ -792,12 +912,11 @@ export function YouTubeTakeoutImport({ onChanged }: { onChanged?(): Promise<void
     setError(null);
     setOutcome(null);
     if (!file) return;
-    if (file.size > MAX_YOUTUBE_CSV_BYTES) { setError('Choose a subscriptions.csv file of 4 MB or less.'); return; }
     try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      const text = await readYouTubeTakeoutFile(file);
       setParsed(parseYouTubeSubscriptionsCsv(text));
     } catch (caught) {
-      setError(caught instanceof TypeError ? 'The file’s text encoding could not be read. Save it as UTF-8 and try again.' : (caught as Error).message);
+      setError((caught as Error).message);
     }
   };
 
@@ -824,10 +943,10 @@ export function YouTubeTakeoutImport({ onChanged }: { onChanged?(): Promise<void
   });
 
   return (
-    <Section title="Import from Google Takeout" footer="In Google Takeout, select YouTube and YouTube Music → subscriptions, then choose subscriptions.csv here. Channels collect through public feeds with no Google account or API key. Re-importing skips channels already in your library.">
-      <LinkRow url="https://takeout.google.com/">Open Google Takeout</LinkRow>
-      <Row label="subscriptions.csv" htmlFor="youtube-takeout-csv" stacked>
-        <input id="youtube-takeout-csv" type="file" accept=".csv,text/csv" disabled={busy} onChange={event => { void choose(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} />
+    <Section title="Import from Google Takeout" footer="This opens Google Takeout with only YouTube selected. Click All YouTube data included, click Deselect all, check only subscriptions, then click Next step and Create export. Wait a few minutes for Google's email, then choose the Takeout .zip or subscriptions.csv here. Channels collect through public feeds with no Google account or API key.">
+      <LinkRow url="https://takeout.google.com/takeout/custom/youtube">Open Google Takeout (YouTube)</LinkRow>
+      <Row label="Takeout .zip or subscriptions.csv" htmlFor="youtube-takeout-csv" stacked>
+        <input id="youtube-takeout-csv" type="file" accept=".csv,.zip,text/csv,application/zip,application/x-zip-compressed" disabled={busy} onChange={event => { void choose(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} />
       </Row>
       {parsed && <>
         <StatusRow state="off">{plural(parsed.channels.length, 'channel')} ready{parsed.repeated ? ` · ${parsed.repeated} repeated in file` : ''}{parsed.skipped ? ` · ${parsed.skipped} skipped` : ''}</StatusRow>
@@ -840,12 +959,27 @@ export function YouTubeTakeoutImport({ onChanged }: { onChanged?(): Promise<void
 }
 
 export function YouTubePage({ embedded }: { embedded?: boolean } = {}) {
-  const { bumpEpoch, sources, openConnections } = useApp();
+  const { bumpEpoch, epoch, sources, openConnections } = useApp();
   const [account, load] = useAccount('youtube');
-  const onChanged = useCallback(async () => { await load(); bumpEpoch(); }, [bumpEpoch, load]);
+  const [apiKeySaved, setApiKeySaved] = useState(false);
+  const loadKey = useCallback(async () => {
+    try {
+      const { items } = await api<{ items: ConnectorInfo[] }>('/connectors');
+      setApiKeySaved(Boolean(items.flatMap(c => c.credentials).find(entry => entry.id === 'youtube.apiKey')?.configured));
+    } catch { /* ignore */ }
+  }, []);
+  useEffect(() => { void loadKey(); }, [epoch, loadKey]);
+  const onChanged = useCallback(async () => { await Promise.all([load(), loadKey()]); bumpEpoch(); }, [bumpEpoch, load, loadKey]);
   const has = sources.some(source => source.connectorId === 'youtube');
+  const status = account?.connected
+    ? `Connected as ${account.account?.name ?? 'your account'}`
+    : apiKeySaved
+      ? 'Using YouTube Data API key'
+      : has
+        ? 'Public channel feeds'
+        : 'Not connected';
   return (
-    <DetailPage title="YouTube" embedded={embedded} status={account?.connected ? `Connected as ${account.account?.name ?? 'your account'}` : has ? 'Public channel feeds' : 'Not connected'} actions={has ? <><ReadLink hash="youtube" /><CollectNow section="youtube" /></> : undefined}>
+    <DetailPage title="YouTube" embedded={embedded} status={status} actions={has ? <><ReadLink hash="youtube" /><CollectNow section="youtube" /></> : undefined}>
       <SectionOverview section="youtube" one="channel" empty="No channels yet. Import subscriptions.csv from Google Takeout below, connect your account, or add a channel from Connections." action={<ActionRow onClick={() => openConnections('youtube')}>Add a channel</ActionRow>} />
       {has && <>
         <Latest path="/items?connectorId=youtube&limit=3" read="youtube" />
@@ -854,7 +988,11 @@ export function YouTubePage({ embedded }: { embedded?: boolean } = {}) {
         <ChildList title="Channels" connectorId="youtube" parent="youtube" empty="" embedded={embedded} />
       </>}
       {account?.onThisComputer !== false && <YouTubeTakeoutImport />}
-      {account && <AccountCard account={account} onChanged={onChanged}>{!account.connected && <KeyInstead id="youtube.apiKey" />}</AccountCard>}
+      {account && (
+        <AccountCard account={account} apiKeyConfigured={apiKeySaved} onChanged={onChanged}>
+          {!account.connected && <KeyInstead id="youtube.apiKey" summaryDetail="Optional, instead of Google sign-in" onSaved={onChanged} />}
+        </AccountCard>
+      )}
     </DetailPage>
   );
 }
