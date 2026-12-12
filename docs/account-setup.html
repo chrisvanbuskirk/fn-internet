@@ -76,7 +76,7 @@ http://127.0.0.1:4327/api/v1/accounts/x/callback
 </code></pre>
 <p>Use <code>https://host.tailnet.ts.net:8444/</code> for the app website if requested. Save the settings.</p>
 </li>
-<li><p>From <strong>Keys and Tokens</strong>, copy the OAuth 2.0 <strong>Client ID</strong> and <strong>Client secret</strong> into the X account form in fn internet. Save them there. Do not substitute the similarly named OAuth 1.0a API key and secret.</p>
+<li><p>From <strong>Keys and Tokens</strong>, copy the OAuth 2.0 <strong>Client ID</strong> and <strong>Client secret</strong> into the X account form in fn internet. Save them there. Do not substitute the similarly named OAuth 1.0a API key and secret. You also do not need the <strong>X bearer token</strong> row underneath: that is an optional read-only alternative for adding individual public <code>@handles</code> by hand without OAuth, and it disappears automatically once X is connected.</p>
 </li>
 <li><p>Ensure the developer account has API access and credits. Review the console's usage controls before enabling repeated post collection. fn internet does not purchase credits or turn on auto-recharge.</p>
 </li>
@@ -94,8 +94,51 @@ http://127.0.0.1:4327/api/v1/accounts/x/callback
 <p>X currently lists follows at <strong>$0.010 per returned resource</strong>, or <strong>$0.001 for eligible owned reads</strong> when the authenticated user is also the developer-app owner. Reading other people's posts is listed at <strong>$0.005 per resource</strong>. Thus 50 returned follows are approximately <strong>$0.05 with owned-read pricing or $0.50 at the general rate</strong>, before identity lookups and post reads. Importing follows and refreshing their posts are separate uses of the API. <strong>Check follows</strong> states the most it costs at the higher rate, for how many people X said you follow at sign-in or who is here now, whichever is more. It isn't part of the daily allowance. Rates can change; the developer console is the authority. <a href="https://docs.x.com/x-api/getting-started/pricing">X pricing</a>.</p>
 <p>Newly imported X sources start <strong>paused</strong>. Review the people imported and enable the ones you want to collect. As a planning upper bound, 50 enabled sources returning 10 newly billable posts at each of three daily refreshes would cost <strong>$7.50 per day</strong> for posts alone. Actual usage depends on activity, deduplication, errors, and provider pricing. Existing source pause/enable choices are preserved when you import again.</p>
 
-<h2 id="google--youtube-application">Google / YouTube application</h2>
-<p><strong>No Google Cloud setup needed for a one-time import:</strong> in <strong>Settings → YouTube</strong>, you can drop in <code>subscriptions.csv</code> from <a href="https://takeout.google.com/">Google Takeout</a> (select <strong>YouTube and YouTube Music → subscriptions</strong>). Each channel collects through YouTube’s free public feed with no Google account or API key. Connect a Google OAuth app below only if you want automatic 24-hour subscription sync.</p>
+<h2 id="google--youtube-application">YouTube setup (and Google's quirks to expect)</h2>
+<p>Google makes connecting personal YouTube subscriptions harder than it should be, so fn internet gives you three ways to bring channels in. Pick whichever fits how you use YouTube:</p>
+<table>
+<thead><tr><th>Method</th><th>Best for</th><th>Trade-offs to know up front</th></tr></thead>
+<tbody><tr><td><strong>1. Google Takeout <code>.zip</code></strong></td><td>Fastest bulk import with no Google Cloud setup</td><td>Google takes a few minutes to email your download link, defaults to your base Google account rather than a YouTube Brand Account, and public RSS feeds can occasionally return temporary HTTP 503 rate limits.</td></tr>
+<tr><td><strong>2. YouTube Data API key</strong></td><td>Best everyday setup (combine with Takeout or Connections search)</td><td>Needs a free Google Cloud project and API key, but has <strong>no Google verification warning and never expires</strong>. Cannot read your private subscriptions list on its own.</td></tr>
+<tr><td><strong>3. Google OAuth sign-in</strong></td><td>Automatic 24-hour subscription sync or exporting a Brand Account</td><td>Google marks <code>youtube.readonly</code> as a sensitive scope, so personal apps show an "unverified app" warning and expire every 7 days in Testing mode.</td></tr>
+</tbody>
+</table>
+
+<h3 id="youtube-option-1-takeout">Option 1: Google Takeout <code>.zip</code> (no Google Cloud account needed)</h3>
+<ol>
+<li><p>Open <a href="https://takeout.google.com/takeout/custom/youtube">Google Takeout for YouTube</a> (this link pre-selects only YouTube and YouTube Music instead of every Google product). Sign in to your Google account if asked.</p>
+</li>
+<li><p>Click <strong>All YouTube data included</strong>, click <strong>Deselect all</strong>, check only <strong>subscriptions</strong>, then click <strong>OK</strong>, <strong>Next step</strong>, and <strong>Create export</strong>.</p>
+</li>
+<li><p><strong>Wait a few minutes for Google's email.</strong> Even a tiny subscriptions export takes a few minutes to arrive. You do not need to stay on the setup wizard while waiting: finish setup and drop the file later in <strong>Settings → YouTube</strong>.</p>
+</li>
+<li><p>Download the <code>.zip</code> file from Google's email and drop it directly into the setup wizard or <strong>Settings → YouTube</strong>. fn internet reads <code>subscriptions.csv</code> straight out of the <code>.zip</code> (no need to unzip it), and the wizard lets you uncheck channels you do not want before adding them.</p>
+</li>
+</ol>
+<p><strong>Common YouTube Takeout surprises:</strong></p>
+<ul>
+<li><strong>Missing channels / wrong channel list (Brand Account gotcha):</strong> Many Google accounts hold more than one YouTube channel under the same Gmail address, such as a base personal account (often logged into a living-room TV or iPad) and a separate <strong>Brand Account</strong> where your real subscriptions live. Google Takeout defaults to your base Google account. Check <a href="https://www.youtube.com/channel_switcher">youtube.com/channel_switcher</a> to see if you have a Brand Account; if Takeout exports the wrong list, use Google OAuth below (whose sign-in screen lets you pick your Brand Account) or add channels with a YouTube Data API key.</li>
+<li><strong>Subscribed vs. watched:</strong> Takeout only exports channels where you explicitly clicked <strong>Subscribe</strong> on <a href="https://www.youtube.com/feed/channels">youtube.com/feed/channels</a>, not channels that show up in your YouTube Home feed from watch history, and not YouTube Music podcasts.</li>
+<li><strong>Temporary HTTP 503 errors on refresh:</strong> Without a YouTube Data API key or OAuth sign-in, channels collect through YouTube's public RSS feeds (<code>/feeds/videos.xml</code>). Refreshing many channels back-to-back can trigger temporary HTTP 503 rate limits from YouTube; later refreshes catch them up, or adding a free YouTube Data API key below avoids RSS rate limits entirely.</li>
+<li><strong>Easy cleanup:</strong> If an import brings in channels you do not want, open <strong>Settings → YouTube</strong> and click the trash icon on any channel row to remove it in place.</li>
+</ul>
+
+<h3 id="youtube-option-2-api-key">Option 2: YouTube Data API key (no OAuth popup, never expires)</h3>
+<p>Adding a free <strong>YouTube Data API key</strong> unlocks searching YouTube channels by name in <strong>Connections → YouTube</strong>, looking up <code>@handle</code> links, and reliable video collection through the official API instead of public RSS feeds, with no Google verification warning and no 7-day token expiration.</p>
+<ol>
+<li><p>Open <a href="https://console.cloud.google.com/">Google Cloud Console</a> and create or select a project (for example, <strong>fn internet</strong>).</p>
+</li>
+<li><p>Enable <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com">YouTube Data API v3</a> for that project.</p>
+</li>
+<li><p>Open <strong>APIs &amp; Services → Credentials</strong>, click <strong>+ Create credentials → API key</strong>, under <strong>Select API restrictions</strong> choose <strong>YouTube Data API v3</strong>, leave <strong>Application restrictions</strong> set to <strong>None</strong> (the server runs locally on your computer), and click <strong>Create</strong>.</p>
+</li>
+<li><p>In fn internet, open <strong>Settings → YouTube → YouTube Data API key</strong>, paste the key, and click <strong>Save key</strong>.</p>
+</li>
+</ol>
+<p>Once saved, <strong>Settings → YouTube</strong> turns green and shows <strong>Using YouTube Data API key</strong>. You do <strong>not</strong> need to click <strong>Connect YouTube</strong> (Google OAuth) unless you also want automatic 24-hour subscription sync.</p>
+
+<h3 id="youtube-option-3-oauth">Option 3: Google OAuth (automatic 24-hour subscription sync)</h3>
+<p>Set up a Google OAuth client only if you want fn internet to sync your YouTube subscriptions automatically every 24 hours, or if you need Google's OAuth channel picker to select a YouTube Brand Account that Takeout did not export.</p>
 <ol>
 <li><p>Sign in to <a href="https://console.cloud.google.com/">Google Cloud Console</a> with the Google account that owns the YouTube subscriptions. Create or select a dedicated <strong>fn internet</strong> project.</p>
 </li>
@@ -105,12 +148,12 @@ http://127.0.0.1:4327/api/v1/accounts/x/callback
 <pre><code class="language-text">https://www.googleapis.com/auth/youtube.readonly
 </code></pre>
 </li>
-<li><p>In <strong>Clients</strong>, create an OAuth client with application type <strong>Web application</strong>, named for example <strong>fn internet</strong>. Under <strong>Authorized redirect URIs</strong>, add:</p>
+<li><p>In <strong>Clients</strong>, create an OAuth client with application type <strong>Web application</strong>, named for example <strong>fn internet</strong>. Under <strong>Authorized redirect URIs</strong>, add the exact callback address shown on <strong>Settings → YouTube</strong> (<code>http://127.0.0.1:4317/api/v1/accounts/youtube/callback</code> locally, or your Tailscale address if tailnet sharing is on):</p>
 <pre><code class="language-text">https://host.tailnet.ts.net:8444/api/v1/accounts/youtube/callback
 </code></pre>
 <p>No JavaScript origin is needed for this server-side authorization flow. Save the <strong>Client ID</strong> and <strong>Client secret</strong> in fn internet's YouTube account form. Google may show the secret only when it is created, so save it immediately in the private application form or a password manager.</p>
 </li>
-<li><p>Choose <strong>Continue with YouTube</strong> and select the Google/YouTube account whose subscriptions you want. Review and approve the read-only permission.</p>
+<li><p>Choose <strong>Connect YouTube</strong> and select the Google/YouTube account (or Brand Account) whose subscriptions you want. On Google's personal-app warning ("This app hasn't been verified by Google"), click <strong>Continue</strong> (or <strong>Advanced → Go to fn internet</strong>) for your own project and approve the read-only permission.</p>
 </li>
 </ol>
 <p>These settings follow Google's <a href="https://developers.google.com/youtube/data/guides/auth/server-side-web-apps">YouTube web-server authorization guide</a>. A service account cannot replace your consent for a normal personal YouTube account.</p>
