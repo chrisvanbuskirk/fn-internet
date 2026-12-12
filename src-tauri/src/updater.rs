@@ -110,6 +110,7 @@ pub async fn check(app: &AppHandle, silent: bool) -> UpdateState {
         Ok(u) => u,
         Err(error) => {
             let err_text = error.to_string();
+            eprintln!("Updater initialization failed: {err_text}");
             return if silent {
                 state.updater.snapshot()
             } else {
@@ -159,6 +160,7 @@ pub async fn check(app: &AppHandle, silent: bool) -> UpdateState {
         }
         Err(error) => {
             let err_text = error.to_string();
+            eprintln!("Update check failed: {err_text}");
             if silent {
                 state.updater.snapshot()
             } else {
