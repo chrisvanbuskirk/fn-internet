@@ -93,7 +93,7 @@ export function App() {
   const [approvedDevice, setApprovedDevice] = useState<SignInRequest | null>(null);
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
-  const checkedUpdate = useRef(false);
+  const lastUpdateCheckAt = useRef(0);
   const [panel, showPanel] = useState<SidePanel | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -387,6 +387,7 @@ export function App() {
     const stopUpdate = native.onUpdateStatus(setUpdate);
     const stopCheckUpdates = native.onCheckForUpdates(() => {
       setDismissedUpdate(null);
+      lastUpdateCheckAt.current = Date.now();
       announce('Checking for updates…');
       void native.checkForUpdate(false).then(next => {
         setUpdate(next);
@@ -399,12 +400,41 @@ export function App() {
     return () => { current = false; stop(); stopTray(); stopUpdate(); stopCheckUpdates(); };
   }, [announce, fail]);
 
-  // Quietly check for a signed app update once shortly after the desktop app starts.
+  // Quietly check for a signed app update shortly after launch, then every 6 hours while the app stays open.
+  // Also re-check on window focus or visibility after sleep once 6 hours have passed.
   useEffect(() => {
-    if (!inApp || server?.state !== 'running' || checkedUpdate.current) return;
-    checkedUpdate.current = true;
-    const timer = setTimeout(() => { void native.checkForUpdate(true).then(setUpdate).catch(() => {}); }, 4000);
-    return () => clearTimeout(timer);
+    if (!inApp || server?.state !== 'running') return;
+    const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+    const POLL_INTERVAL_MS = 30 * 60 * 1000;
+    const runSilentCheck = () => {
+      lastUpdateCheckAt.current = Date.now();
+      void native.checkForUpdate(true).then(setUpdate).catch(() => {});
+    };
+    const checkIfDue = () => {
+      if (lastUpdateCheckAt.current > 0 && Date.now() - lastUpdateCheckAt.current >= CHECK_INTERVAL_MS) {
+        runSilentCheck();
+      }
+    };
+    let initialTimer: ReturnType<typeof setTimeout> | undefined;
+    if (lastUpdateCheckAt.current === 0) {
+      initialTimer = setTimeout(() => {
+        if (lastUpdateCheckAt.current === 0) runSilentCheck();
+      }, 4000);
+    } else {
+      checkIfDue();
+    }
+    const interval = setInterval(checkIfDue, POLL_INTERVAL_MS);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') checkIfDue();
+    };
+    window.addEventListener('focus', checkIfDue);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      if (initialTimer) clearTimeout(initialTimer);
+      clearInterval(interval);
+      window.removeEventListener('focus', checkIfDue);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [server?.state]);
 
   useEffect(() => {
