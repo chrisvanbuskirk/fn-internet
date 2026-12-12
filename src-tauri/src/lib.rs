@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tailscale::{EnableResult, TailscaleStatus};
 use tauri::image::Image;
-use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItem, MenuItemBuilder, MenuItemKind};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -383,6 +383,22 @@ fn take_sign_in_review(state: tauri::State<'_, AppState>) -> Option<String> {
     state.server.take_sign_in_review()
 }
 
+fn trigger_update_check(app: &AppHandle) {
+    show_main(app);
+    let _ = app.emit_to(tauri::EventTarget::webview("main"), "check-for-updates", ());
+}
+
+#[cfg(target_os = "macos")]
+fn install_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    let menu = Menu::default(app)?;
+    if let Some(MenuItemKind::Submenu(app_submenu)) = menu.items()?.first() {
+        let check_updates = MenuItemBuilder::with_id("check-updates", "Check for Updates…").build(app)?;
+        app_submenu.insert(&check_updates, 1)?;
+    }
+    app.set_menu(menu)?;
+    Ok(())
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status_item: MenuItem<Wry> = MenuItemBuilder::with_id("status", tray_label(&server::from_app(app).status())).enabled(false).build(app)?;
     let review = MenuItemBuilder::with_id("review-sign-in", "Review Device Sign-in…").enabled(false).build(app)?;
@@ -394,6 +410,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .item(&status_item)
         .separator()
         .text("refresh", "Refresh Feeds")
+        .text("check-updates", "Check for Updates…")
         .separator()
         .text("quit", "Quit fn internet")
         .build()?;
@@ -420,6 +437,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "refresh" => {
                 let _ = app.emit_to(tauri::EventTarget::webview("main"), "tray-refresh", ());
             }
+            "check-updates" => trigger_update_check(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -524,10 +542,19 @@ pub fn run() {
                 Ok(()) => app.state::<AppState>().tray_ready.store(true, Ordering::Relaxed),
                 Err(error) => eprintln!("No system tray is available: {error}"),
             }
+            #[cfg(target_os = "macos")]
+            if let Err(error) = install_app_menu(&handle) {
+                eprintln!("Could not customize application menu: {error}");
+            }
             if !background {
                 show_main(&handle);
             }
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "check-updates" {
+                trigger_update_check(app);
+            }
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
