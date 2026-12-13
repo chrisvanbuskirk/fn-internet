@@ -125,7 +125,9 @@ const itemFromRow = (r: Row): Item => {
   return ({
   id: String(r.id), sourceId: String(r.source_id), sourceName: String(r.source_name),
   connectorId: String(r.connector_id),
-  externalId: String(r.external_id), url: String(r.url), title: String(r.title),
+  externalId: String(r.external_id), url: String(r.url),
+  ...(typeof r.comments_url === 'string' ? { commentsUrl: r.comments_url } : {}),
+  title: String(r.title),
   kind: r.kind as Item['kind'], summary: r.summary === null ? undefined : String(r.summary),
   author: r.author === null ? undefined : String(r.author),
   publishedAt: r.published_at === null ? undefined : String(r.published_at),
@@ -1689,7 +1691,7 @@ export class Store {
       (id, source_id, external_id, url, title, summary, author, published_at, fetched_at, kind)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source_id, external_id) DO NOTHING`);
     const update = this.db.prepare(`UPDATE items SET url = ?, title = ?, summary = ?, author = ?,
-      published_at = ?, kind = ?, image_url = COALESCE(?, image_url), post = COALESCE(?, post), post_words = COALESCE(?, post_words), podcast = COALESCE(?, podcast), provider_ref = COALESCE(?, provider_ref) WHERE source_id = ? AND external_id = ?`);
+      published_at = ?, kind = ?, image_url = COALESCE(?, image_url), comments_url = COALESCE(?, comments_url), post = COALESCE(?, post), post_words = COALESCE(?, post_words), podcast = COALESCE(?, podcast), provider_ref = COALESCE(?, provider_ref) WHERE source_id = ? AND external_id = ?`);
     const removed = this.db.prepare("SELECT 'removed' AS reason FROM removed_items WHERE source_id = ? AND external_id = ? UNION ALL SELECT 'passed' FROM passed_items WHERE source_id = ? AND external_id = ? LIMIT 1");
     const source = this.db.prepare('SELECT connector_id, config FROM sources WHERE id = ?').get(sourceId);
     const service = source?.connector_id ?? '';
@@ -1727,7 +1729,7 @@ export class Store {
         else if (existing) episodes.push(String(existing.get(sourceId, item.externalId)!.id));
       }
       update.run(item.url, item.title, item.summary ?? null, item.author ?? null,
-        storedDate(item.publishedAt), item.kind, item.imageUrl ?? null, item.post ? JSON.stringify(item.post) : null, item.post ? postWords(item.post) : null, item.podcast ? JSON.stringify(item.podcast) : null, item.ref ?? null, sourceId, item.externalId);
+        storedDate(item.publishedAt), item.kind, item.imageUrl ?? null, item.commentsUrl ?? null, item.post ? JSON.stringify(item.post) : null, item.post ? postWords(item.post) : null, item.podcast ? JSON.stringify(item.podcast) : null, item.ref ?? null, sourceId, item.externalId);
       const whole = typeof item.text === 'string' ? item.text.trim() : '';
       if (whole) {
         const cut = Boolean(item.textTruncated) || whole.length > MAX_ITEM_TEXT;

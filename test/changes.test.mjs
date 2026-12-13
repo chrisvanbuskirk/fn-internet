@@ -228,6 +228,23 @@ test('an item whose whole text arrives or changes shows once, and the change nev
   assert.throws(() => service.itemText(id), /Item not found/);
 });
 
+test('backfilling commentsUrl on an existing item stores it and publishes a change', async t => {
+  const { service, add, feed } = fixture(t);
+  const source = add();
+  await service.sync(source.id);
+  const target = service.itemList({ sourceId: source.id, limit: 10 }).items.find(entry => entry.externalId === 'two');
+  assert.equal(target.commentsUrl, undefined);
+  const { cursor } = service.changes();
+
+  feed.items[1] = item('two', { commentsUrl: 'https://news.ycombinator.com/item?id=999' });
+  await service.sync(source.id);
+  const changed = caughtUp(service, cursor);
+  assert.deepEqual(changed.items.map(entry => entry.id), [target.id]);
+  assert.equal(changed.items[0].commentsUrl, 'https://news.ycombinator.com/item?id=999');
+  const after = service.itemList({ sourceId: source.id, limit: 10 }).items.find(entry => entry.id === target.id);
+  assert.equal(after.commentsUrl, 'https://news.ycombinator.com/item?id=999');
+});
+
 test('over HTTP, a device allowed to read keeps up, and a bad cursor is a 400', async t => {
   const { service, add } = fixture(t);
   const server = createWebServer(service, { tailscaleOrigin: 'https://reader.tailtest.ts.net:8444' });

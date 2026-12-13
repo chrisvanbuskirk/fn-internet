@@ -24,7 +24,10 @@ export function createRssConnector(fetcher: FeedFetcher = fetchFeed, options: { 
     configSchema,
     async sync(source, context) {
       const config = configSchema.parse(source.config);
-      const metadataCurrent = source.cursor?.imageMetadataVersion === 1 && (!options.allowAudioEnclosureLinks || source.cursor?.podcastMetadataVersion === 2);
+      const tracksComments = source.connectorId === 'rss';
+      const metadataCurrent = source.cursor?.imageMetadataVersion === 1
+        && (!options.allowAudioEnclosureLinks || source.cursor?.podcastMetadataVersion === 2)
+        && (!tracksComments || source.cursor?.commentsMetadataVersion === 1);
       context.signal.throwIfAborted();
       const response = await fetcher(config.url, {
         signal: context.signal,
@@ -39,7 +42,7 @@ export function createRssConnector(fetcher: FeedFetcher = fetchFeed, options: { 
       const feed = await readFeed({ body: response.body, url: response.url, audioLinks: Boolean(options.allowAudioEnclosureLinks) }, { signal: context.signal, deadlineMs: options.readDeadlineMs, kind: options.readKind });
       const etag = cursorString(response.etag);
       const lastModified = cursorString(response.lastModified);
-      return { items: feed.items, ...(feed.examined === undefined ? {} : { examined: feed.examined }), name: feed.name, ...(feed.podcastDiscovery ? { podcastDiscovery: feed.podcastDiscovery } : {}), ...(feed.imageUrl ? { imageUrl: feed.imageUrl } : {}), cursor: { imageMetadataVersion: 1, ...(options.allowAudioEnclosureLinks ? { podcastMetadataVersion: 2 } : {}), ...(etag ? { etag } : {}), ...(lastModified ? { lastModified } : {}) } };
+      return { items: feed.items, ...(feed.examined === undefined ? {} : { examined: feed.examined }), name: feed.name, ...(feed.podcastDiscovery ? { podcastDiscovery: feed.podcastDiscovery } : {}), ...(feed.imageUrl ? { imageUrl: feed.imageUrl } : {}), cursor: { imageMetadataVersion: 1, ...(tracksComments ? { commentsMetadataVersion: 1 } : {}), ...(options.allowAudioEnclosureLinks ? { podcastMetadataVersion: 2 } : {}), ...(etag ? { etag } : {}), ...(lastModified ? { lastModified } : {}) } };
     },
   };
 }
