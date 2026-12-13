@@ -141,6 +141,7 @@
 <h2 id="keeping-this-page-current">Keeping this page current</h2>
 <p>Update this page in the same PR as a change to a tool's <code>mcp</code>, <code>mcpRead</code>, <code>mcpRequest</code>, or <code>mcpRefusal</code>, to what it refuses when called over MCP, or to its description. Add a tool to <a href="prompt-injection.html">Prompt injection</a> and <a href="agent-workflows.html">Agent workflows</a> too when it changes what a model can do.</p>
 <p><code>test/docs.test.mjs</code> checks that each tool offered over MCP has a row here, each one that isn't is under <a href="#not-offered">Not offered</a>, and every <code>fn_internet_</code> name in the guides is a real tool. It can't tell whether a row is still true.</p>
+<p><code>test/contract-compatibility.test.mjs</code> (<code>npm run api:compat</code>) and <code>npm run conformance -- --mcp</code> also check the exposed MCP tool catalog against the frozen v1 baseline (<code>test/fixtures/contract-v1-baseline.json</code>) so server changes cannot silently remove, rename, or add new required arguments to tools that external agents already call.</p>
 </main>
 </body>
 </html>
