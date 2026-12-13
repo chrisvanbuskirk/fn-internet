@@ -4,7 +4,7 @@
 
 [Website](https://fninter.net) · [User Guides](https://fninter.net/docs/) · [Download Releases](https://github.com/chrisvanbuskirk/fn-internet/releases) · [OpenAPI](server-assets/openapi.json)
 
-> **Early alpha, active solo development.** Interfaces, storage, and packaging are still evolving. External pull requests and issue reports are closed until the first stable release.
+> **Early alpha, active solo development.** Interfaces, storage, packaging, and the HTTP/MCP contracts are still evolving. **Until a 1.0 contract freeze occurs, breaking changes to the API, MCP tools, and client conformance are possible.** External pull requests and issue reports are closed until the first stable release.
 
 <p align="center">
   <picture>
@@ -90,7 +90,7 @@ Reading one article or listening to one podcast now means fighting through pop-u
 - **Podcasts built for real listening:** Offline audio downloads, speed and position memory, chapters, local Whisper transcription, full-transcript search, silence trimming, intro/outro skips, automatic and agent-assisted sponsor ad skipping, audio clip export, and a synced **Up Next** queue.
 - **Customizable `Home` view & routines (macOS):** Renders your daily selection in a locked, network-free frame with 10 built-in themes, optional scheduled theme changes, scheduled agent routines, and live natural-language remixing via the on-board agent (with Undo).
 - **On-board agent with confirmation cards:** Invokes your locally installed **Claude Code**, **Codex**, or **Grok Build** CLI to search across articles, notes, and podcast transcripts with clickable citations. Every state-changing, destructive, or cost-bearing action waits on an explicit Yes/No confirmation card, and per-section sharing switches decide what the agent may read.
-- **Private Tailnet API & Apple companion app:** Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract (`1.68.0`), one-click private **Tailscale Serve** sharing (never public Funnel), OAuth 2.0 + PKCE device sign-in and QR pairing approved on the host, incremental `/changes` sync, and a universal SwiftUI app for **iPhone, iPad, and Mac Catalyst** in [`clients/iphone/`](clients/iphone/).
+- **Private Tailnet API & Apple companion app:** Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract (`1.69.0`), automated compatibility and conformance tools (`npm run api:check`, `npm run api:compat`, `npm run conformance`), one-click private **Tailscale Serve** sharing (never public Funnel), OAuth 2.0 + PKCE device sign-in and QR pairing approved on the host, incremental `/changes` sync, and a universal SwiftUI reference app for **iPhone, iPad, and Mac Catalyst** in [`clients/iphone/`](clients/iphone/). *(Note: until a 1.0 freeze is declared, breaking changes to API/MCP conformance are still possible.)*
 - **Signed in-app updates:** Release desktop builds check GitHub Releases quietly on startup and on request in **Settings -> About & Updates**, verify archives against an embedded Ed25519 public key before touching disk, and never install without your click on **Install and restart**.
 - **CLI & MCP server:** Machine-readable JSON CLI (`dist/adapters/cli.js`) and a local stdio MCP server (`dist/adapters/mcp.js`) exposing 18 curated tools from the shared core.
 

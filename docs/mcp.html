@@ -12,6 +12,7 @@
 <h1>MCP server</h1>
 <p>The MCP server lets an agent you run yourself, such as Claude Code, Codex, or Claude Desktop, use your library through the Model Context Protocol. It runs the same operations as the app and the CLI, from the one table of tools in <code>src/core/tools.ts</code>, and offers 18 of its 119 tools: reading, searching, notes, feed management, and chatting with the on-board agent. An MCP client has no person behind it, so account setup, schedules, retention, podcast changes, card approvals, and anything that spends money on X stay in the app or the CLI.</p>
 <p>This page was checked against <code>src/core/tools.ts</code> and <code>src/adapters/mcp.ts</code>. Your client's tool listing is the live answer for the copy it runs. <a href="#keeping-this-page-current">A test</a> fails if a tool is offered over MCP and missing here, or listed here and not offered.</p>
+<p><strong>Pre-1.0 notice:</strong> fn internet is in early <code>0.x</code> alpha. Until a 1.0 contract freeze occurs, breaking changes to MCP tool names, schemas, and conformance remain possible.</p>
 
 <h2 id="connect">Connect</h2>
 <p>Build once with <code>npm ci</code> and <code>npm run build</code>, then have your client launch the server directly. Replace both paths with absolute paths on your computer:</p>
