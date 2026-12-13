@@ -1,0 +1,32 @@
+---
+import Base from '../layouts/Base.astro';
+---
+<Base
+  title="Terms of Service · fn internet"
+  description="Terms of service for fn internet, an open-source local-first desktop app and personal library server."
+>
+  <article class="legal">
+    <div class="wrap legal-in">
+      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Terms of Service</p>
+      <h1>Terms of Service</h1>
+      <p class="legal-meta">Updated December 12, 2026</p>
+      <p class="legal-lead">fn internet is independent open-source software licensed under the MIT License that runs on your own computer to collect and organize the sources you choose.</p>
+
+      <h2>1. Your own installation</h2>
+      <p>fn internet is not a hosted cloud service. You run the application and its built-in server on hardware you control. If you enable private Tailscale access, your approved devices share your single local library. You are responsible for securing your computer, your tailnet, and any accounts or API keys you connect.</p>
+
+      <h2>2. Third-party services and content</h2>
+      <p>All articles, podcasts, videos, and social posts collected into your library remain the property of their original creators and publishers. Collecting or reading items locally does not grant permission to republish or redistribute third-party content.</p>
+      <p>fn internet uses YouTube API Services. By using YouTube features in fn internet, you agree to be bound by the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a> and acknowledge <a href="https://policies.google.com/privacy">Google's Privacy Policy</a>. Connecting X, Bluesky, Mastodon, Tailscale, or AI CLI providers (Anthropic, OpenAI, xAI) is likewise subject to each provider's own terms, rate limits, and fees.</p>
+
+      <h2>3. Early alpha software and no warranty</h2>
+      <p>fn internet is provided "as is", without warranty of any kind, as set out in the <a href="https://github.com/chrisvanbuskirk/fn-internet/blob/main/LICENSE">MIT License</a>. While in early <code>0.x</code> alpha prior to a 1.0 freeze, interfaces, storage formats, HTTP APIs, MCP tools, and client conformance may change. Collection depends on your host computer, network connection, and upstream services, and fn internet does not guarantee uninterrupted collection.</p>
+
+      <h2>4. Privacy and revocation</h2>
+      <p>See our <a href="/privacy">Privacy Policy</a> for details on how local storage, credentials, YouTube API Services, and revocation work. You can stop using fn internet at any time by revoking connected provider access and deleting your local library folder.</p>
+
+      <h2>5. Contact</h2>
+      <p>For questions about these terms, contact <a href="mailto:support@fninter.net">support@fninter.net</a> or visit the project on <a href="https://github.com/chrisvanbuskirk/fn-internet">GitHub</a>.</p>
+    </div>
+  </article>
+</Base>
