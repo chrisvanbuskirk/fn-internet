@@ -1,0 +1,51 @@
+---
+import Base from '../layouts/Base.astro';
+---
+<Base
+  title="Privacy Policy · fn internet"
+  description="How fn internet handles your local library, connected accounts, YouTube API Services, and AI agent requests."
+>
+  <article class="legal">
+    <div class="wrap legal-in">
+      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Privacy Policy</p>
+      <h1>Privacy Policy</h1>
+      <p class="legal-meta">Updated December 12, 2026</p>
+      <p class="legal-lead">fn internet is a local-first desktop application that collects the websites, podcasts, YouTube channels, and social accounts you choose into a private SQLite library on your own computer. There is no fn internet cloud account, no advertising network, and no central server storing your data.</p>
+
+      <h2>1. Data stored on your computer</h2>
+      <p>Your library stays on the computer where you run fn internet. It holds feed metadata (titles, summaries, article text where provided, authors, dates, original links, comments links, and artwork), downloaded podcast episodes and optional local transcripts, your source lists and folders, read and saved state, daily editions, notes, and chats with your on-board agent.</p>
+      <p>API keys, OAuth tokens, client secrets, and paired device token hashes are kept in separate private files outside the library database, encrypted with a key stored in your operating system's credential store (macOS Keychain, Windows Credential Manager, or Linux Secret Service). fn internet never stores your Google or X password.</p>
+
+      <h2>2. Google and YouTube API Services</h2>
+      <p>fn internet uses YouTube API Services when you connect a Google account or add a YouTube Data API key.</p>
+      <ul>
+        <li><strong>Scope requested:</strong> Only read-only access (<code>https://www.googleapis.com/auth/youtube.readonly</code>) to read your YouTube channel identity and list of subscribed channels so fn internet can import them into your local library and check for newly added or removed subscriptions once per day.</li>
+        <li><strong>What is not accessed:</strong> fn internet never uploads videos, posts comments, edits subscriptions, downloads video or audio files, reads your watch history, or accesses your separate YouTube Music library.</li>
+        <li><strong>Local-only storage:</strong> Data received from Google APIs stays strictly on your own computer (and any devices you explicitly pair over your private Tailscale network). It is never sent to fn internet's developer, sold, shared with advertisers, or used to train AI models.</li>
+        <li><strong>Google Limited Use disclosure:</strong> fn internet's use and transfer of information received from Google APIs to any other app will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</li>
+      </ul>
+      <p>You can revoke fn internet's Google access at any time from your <a href="https://myaccount.google.com/permissions">Google Account permissions</a> page. Google's <a href="https://policies.google.com/privacy">Privacy Policy</a> applies to your use of Google and YouTube services.</p>
+
+      <h2>3. Other connected services and searches</h2>
+      <p><strong>Websites and podcasts:</strong> fn internet fetches public RSS and Atom feeds directly from the publishers you subscribe to. Podcast search and top charts send your search term or chosen category, your computer's country, and your IP address to Apple under Apple's <a href="https://www.apple.com/legal/privacy/en-ww/">Privacy Policy</a> only when you click search.</p>
+      <p><strong>X, Bluesky, and Mastodon:</strong> Connected social accounts fetch posts from people you follow directly from each provider using your own credentials or public API access. By default, fn internet requests read access; posting or replying happens only if you enable sending in Settings and click approve on a confirmation card.</p>
+      <p><strong>On-board AI agent:</strong> Nothing in your library is sent to an AI provider unless you install and sign in to your own Claude Code, Codex, or Grok Build CLI and ask a question. You choose per section in Settings which sources the agent may read. YouTube text is off by default. Optional search keys (Brave Search, Firecrawl, Perplexity) are used only when your message explicitly names that provider.</p>
+      <p><strong>Private Tailscale access:</strong> If you turn on Tailscale sharing in Settings, devices you approve on your host computer can reach your local library over your private tailnet. fn internet never enables public Tailscale Funnel.</p>
+
+      <h2>4. No tracking or ads</h2>
+      <p>The fn internet desktop app and companion apps contain no ads, no third-party analytics SDKs, and no telemetry. Opening an external web page in the built-in Page pane, Browser view, or your default browser connects directly to that external website under its own privacy policy.</p>
+
+      <h2>5. Your controls and data deletion</h2>
+      <p>You have full control over all data stored by fn internet:</p>
+      <ul>
+        <li>Pause or remove any source at any time inside the app.</li>
+        <li>Set automatic retention limits in <strong>Settings -&gt; Refresh &amp; Storage</strong> to remove older unsaved items.</li>
+        <li>Revoke third-party authorizations in <a href="https://myaccount.google.com/permissions">Google Account permissions</a> or <a href="https://x.com/settings/connected_apps">X Connected apps</a>.</li>
+        <li>Delete all local data permanently by quitting fn internet and deleting the fn internet library folder shown in <strong>Settings -&gt; Refresh &amp; Storage</strong> (along with any local backups you created).</li>
+      </ul>
+
+      <h2>6. Contact</h2>
+      <p>Questions about this policy or data handling in fn internet can be sent to <a href="mailto:support@fninter.net">support@fninter.net</a> or opened on <a href="https://github.com/chrisvanbuskirk/fn-internet">GitHub</a>.</p>
+    </div>
+  </article>
+</Base>
