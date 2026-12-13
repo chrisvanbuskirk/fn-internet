@@ -26,16 +26,33 @@ import Base from '../layouts/Base.astro';
       </ul>
       <p>You can revoke fn internet's Google access at any time from your <a href="https://myaccount.google.com/permissions">Google Account permissions</a> page. Google's <a href="https://policies.google.com/privacy">Privacy Policy</a> applies to your use of Google and YouTube services.</p>
 
-      <h2>3. Other connected services and searches</h2>
+      <h2>3. On-board AI agents and optional API providers</h2>
+      <p>fn internet does not run its own AI cloud, does not handle AI logins, and does not control how third-party AI providers log, retain, or train on your prompts or library text. When you use the on-board agent, fn internet simply runs the local CLI binary you installed and signed in to yourself (Claude Code, Codex, or Grok Build).</p>
+      <ul>
+        <li><strong>Your provider privacy settings apply:</strong> Data handling, retention, and whether prompts or context may be used for model training are governed entirely by the account plan and privacy settings you configure directly in each provider's own app or account settings. Review those settings before sharing library sections with an agent.</li>
+        <li><strong>You choose what is shared:</strong> Nothing in your library is sent to any AI provider unless you ask a question. You decide per section in <strong>Settings -&gt; Agent -&gt; Shared with the agent</strong> which sources an agent may read (YouTube text is off by default).</li>
+        <li><strong>AI CLI provider privacy policies:</strong>
+          <a href="https://www.anthropic.com/legal/privacy">Anthropic (Claude Code)</a>,
+          <a href="https://openai.com/policies/privacy-policy/">OpenAI (Codex)</a>, and
+          <a href="https://x.ai/legal/privacy-policy">xAI (Grok Build)</a>.
+        </li>
+        <li><strong>Optional API-key providers:</strong> If you save your own API key in <strong>Settings -&gt; API Providers</strong>, requests go directly from your computer to that provider only when you explicitly invoke it (for example, naming a search provider in your message or requesting cloud podcast transcription). See the privacy policies for
+          <a href="https://search.brave.com/help/privacy-policy">Brave Search</a>,
+          <a href="https://www.firecrawl.dev/privacy-policy">Firecrawl</a>,
+          <a href="https://www.perplexity.ai/hub/legal/privacy-policy">Perplexity</a>, and
+          <a href="https://elevenlabs.io/privacy-policy">ElevenLabs</a>.
+        </li>
+      </ul>
+
+      <h2>4. Other connected services and searches</h2>
       <p><strong>Websites and podcasts:</strong> fn internet fetches public RSS and Atom feeds directly from the publishers you subscribe to. Podcast search and top charts send your search term or chosen category, your computer's country, and your IP address to Apple under Apple's <a href="https://www.apple.com/legal/privacy/en-ww/">Privacy Policy</a> only when you click search.</p>
       <p><strong>X, Bluesky, and Mastodon:</strong> Connected social accounts fetch posts from people you follow directly from each provider using your own credentials or public API access. By default, fn internet requests read access; posting or replying happens only if you enable sending in Settings and click approve on a confirmation card.</p>
-      <p><strong>On-board AI agent:</strong> Nothing in your library is sent to an AI provider unless you install and sign in to your own Claude Code, Codex, or Grok Build CLI and ask a question. You choose per section in Settings which sources the agent may read. YouTube text is off by default. Optional search keys (Brave Search, Firecrawl, Perplexity) are used only when your message explicitly names that provider.</p>
       <p><strong>Private Tailscale access:</strong> If you turn on Tailscale sharing in Settings, devices you approve on your host computer can reach your local library over your private tailnet. fn internet never enables public Tailscale Funnel.</p>
 
-      <h2>4. No tracking or ads</h2>
+      <h2>5. No tracking or ads</h2>
       <p>The fn internet desktop app and companion apps contain no ads, no third-party analytics SDKs, and no telemetry. Opening an external web page in the built-in Page pane, Browser view, or your default browser connects directly to that external website under its own privacy policy.</p>
 
-      <h2>5. Your controls and data deletion</h2>
+      <h2>6. Your controls and data deletion</h2>
       <p>You have full control over all data stored by fn internet:</p>
       <ul>
         <li>Pause or remove any source at any time inside the app.</li>
@@ -44,7 +61,7 @@ import Base from '../layouts/Base.astro';
         <li>Delete all local data permanently by quitting fn internet and deleting the fn internet library folder shown in <strong>Settings -&gt; Refresh &amp; Storage</strong> (along with any local backups you created).</li>
       </ul>
 
-      <h2>6. Contact</h2>
+      <h2>7. Contact</h2>
       <p>Questions about this policy or data handling in fn internet can be sent to <a href="mailto:support@fninter.net">support@fninter.net</a> or opened on <a href="https://github.com/chrisvanbuskirk/fn-internet">GitHub</a>.</p>
     </div>
   </article>
