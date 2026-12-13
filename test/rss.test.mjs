@@ -28,7 +28,7 @@ test('RSS normalizes content, skips unsafe/missing entries and duplicate IDs', a
   });
   assert.equal(batch.items[1].externalId, 'https://news.testsite.org/relative');
   assert.equal(batch.items[1].publishedAt, undefined);
-  assert.deepEqual(batch.cursor, { imageMetadataVersion: 1, etag: '"v1"', lastModified: 'Sun, 01 Nov 2026 08:00:00 GMT' });
+  assert.deepEqual(batch.cursor, { imageMetadataVersion: 1, commentsMetadataVersion: 1, etag: '"v1"', lastModified: 'Sun, 01 Nov 2026 08:00:00 GMT' });
 });
 
 test('Atom preserves stable entry IDs and produces plain text', async () => {
@@ -44,13 +44,60 @@ test('Atom preserves stable entry IDs and produces plain text', async () => {
 });
 
 test('conditional refresh passes validators and 304 preserves the cursor', async () => {
-  const cursor = { imageMetadataVersion: 1, etag: '"v1"', lastModified: 'Sun, 01 Nov 2026 08:00:00 GMT' };
+  const cursor = { imageMetadataVersion: 1, commentsMetadataVersion: 1, etag: '"v1"', lastModified: 'Sun, 01 Nov 2026 08:00:00 GMT' };
   const connector = createRssConnector(async (url, options) => {
     assert.equal(options.etag, cursor.etag);
     assert.equal(options.lastModified, cursor.lastModified);
     return { status: 304, body: '', url };
   });
   assert.deepEqual(await connector.sync(source(cursor), context()), { items: [], notModified: true, cursor });
+});
+
+test('RSS extracts public comments URLs, drops bare Hacker News Comments summaries, and skips unsafe or duplicate links', async () => {
+  const body = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Hacker News</title>
+  <item>
+    <title>External story</title>
+    <link>https://example.org/article</link>
+    <comments>https://news.ycombinator.com/item?id=101</comments>
+    <description><![CDATA[<a href="https://news.ycombinator.com/item?id=101">Comments</a>]]></description>
+  </item>
+  <item>
+    <title>Story with real summary</title>
+    <link>https://example.org/second</link>
+    <comments>https://lobste.rs/s/abc123</comments>
+    <description>Useful summary text.</description>
+  </item>
+  <item>
+    <title>Ask HN: same link and comments</title>
+    <link>https://news.ycombinator.com/item?id=102</link>
+    <comments>https://news.ycombinator.com/item?id=102</comments>
+    <description><![CDATA[<a href="https://news.ycombinator.com/item?id=102">Comments</a>]]></description>
+  </item>
+  <item>
+    <title>Unsafe comments link ignored</title>
+    <link>https://example.org/third</link>
+    <comments>javascript:alert(1)</comments>
+    <description>Comments</description>
+  </item>
+</channel></rss>`;
+  const connector = createRssConnector(async (url, options) => {
+    // Older cursors without commentsMetadataVersion bypass conditional validators once to backfill commentsUrl.
+    assert.equal(options.etag, undefined);
+    assert.equal(options.lastModified, undefined);
+    return { status: 200, body, url, etag: '"hn-1"' };
+  });
+  const batch = await connector.sync(source({ imageMetadataVersion: 1, etag: '"old"' }), context());
+  assert.equal(batch.items.length, 4);
+  assert.equal(batch.items[0].url, 'https://example.org/article');
+  assert.equal(batch.items[0].commentsUrl, 'https://news.ycombinator.com/item?id=101');
+  assert.equal(batch.items[0].summary, undefined);
+  assert.equal(batch.items[1].commentsUrl, 'https://lobste.rs/s/abc123');
+  assert.equal(batch.items[1].summary, 'Useful summary text.');
+  assert.equal(batch.items[2].commentsUrl, undefined);
+  assert.equal(batch.items[3].commentsUrl, undefined);
+  assert.equal(batch.items[3].summary, 'Comments');
+  assert.equal(batch.cursor?.commentsMetadataVersion, 1);
 });
 
 test('a malformed Atom date does not discard valid entries', async () => {

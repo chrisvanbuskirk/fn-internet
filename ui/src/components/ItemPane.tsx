@@ -1,6 +1,6 @@
 import { PodcastPlayer } from './PodcastPlayer.tsx';
 import { useEffect, useState, type ReactNode } from 'react';
-import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, Play, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, MessageSquare, Play, X } from 'lucide-react';
 import { api, itemImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { useApp } from '../lib/context.ts';
@@ -87,9 +87,15 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
   const when = item.publishedAt ?? item.fetchedAt;
   const reasons = 'reasons' in item && Array.isArray(item.reasons) ? item.reasons : [];
   const href = safeLink(item.url);
+  const commentsHref = safeLink(item.commentsUrl);
   const text = kind === 'post' ? item.summary || item.title : item.summary;
   const { fail } = useApp();
   const post = kind === 'post' ? item.post : undefined;
+  const openComments = () => {
+    if (!commentsHref) return;
+    if (onLink) onLink(commentsHref);
+    else void openPage(commentsHref).catch(fail);
+  };
   return (
     <>
       <div className="detail-bar" data-tauri-drag-region>
@@ -97,6 +103,7 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
         <button type="button" className={`btn${item.read ? ' is-on' : ''}`} aria-pressed={item.read} title="Toggle seen (M)" onClick={() => onToggle(item, 'read')}><Check size={14} />{item.read ? 'Seen' : 'Mark seen'}</button>
         <button type="button" className={`btn${item.saved ? ' is-on' : ''}`} aria-pressed={item.saved} title="Toggle saved (S)" onClick={() => onToggle(item, 'saved')}><Bookmark size={14} fill={item.saved ? 'currentColor' : 'none'} />{item.saved ? 'Saved' : 'Save'}</button>
         <span className="spacer" data-tauri-drag-region />
+        {commentsHref && <button type="button" className="btn" title="Open comments" onClick={openComments}><MessageSquare size={14} />Comments</button>}
         {href && <button type="button" className="btn btn-primary" title="Open here (O)" onClick={() => onOpen(item)}>{OPEN_LABEL[kind]}</button>}
         {href && <button type="button" className="icon-btn" title="Open in your browser" aria-label="Open in your browser" onClick={() => onOpenOutside(item)}><ArrowUpRight size={15} /></button>}
         {onClose && <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={onClose}><X size={15} /></button>}
