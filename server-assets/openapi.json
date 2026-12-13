@@ -20822,6 +20822,11 @@
             "type": "string",
             "format": "uri"
           },
+          "commentsUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "Optional public HTTP(S) discussion or comments page for this item, such as from an RSS <comments> element."
+          },
           "title": {
             "type": "string"
           },

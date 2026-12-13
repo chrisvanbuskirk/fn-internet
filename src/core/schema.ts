@@ -9,7 +9,7 @@ import { podcastLinks } from './podcast-audio.js';
  * up with exactly what this file makes, so the two can't drift apart. When a version ships to a real library, save its
  * schema as `test/fixtures/schema-N.sql`, definitions only, so that test keeps upgrading from it.
  */
-export const SCHEMA_VERSION = 43;
+export const SCHEMA_VERSION = 44;
 
 /**
  * The oldest version this app upgrades. Everything before it was made while the app was being built, before its first
@@ -73,6 +73,14 @@ CREATE TRIGGER notes_seq_gone AFTER DELETE ON notes BEGIN
   INSERT INTO changes_gone(seq, kind, id, at) VALUES ((SELECT seq FROM library_changes), 'note', OLD.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
   END;`;
 
+/** The columns of `items` whose changes a syncing client needs to learn of. Step 44 adds `comments_url`. */
+const ITEMS_SEQ_COLUMNS = ['url', 'title', 'summary', 'author', 'published_at', 'kind', 'is_read', 'is_saved', 'image_url', 'post', 'podcast'];
+const ITEMS_SEQ_CHANGED = (columns: string[]) => `CREATE TRIGGER items_seq_changed AFTER UPDATE OF ${columns.join(', ')} ON items
+  WHEN ${columns.map(column => `OLD.${column} IS NOT NEW.${column}`).join(' OR ')} BEGIN
+  UPDATE library_changes SET seq = seq + 1;
+  UPDATE items SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
+  END;`;
+
 /** The columns of `sources` whose changes a syncing client needs to learn of. Step 43 adds `folder`. */
 const SOURCES_SEQ_COLUMNS = ['name', 'config', 'enabled', 'weight', 'image_url', 'avatar_url', 'favorite', 'removed_at', 'schedule', 'retention'];
 const SOURCES_SEQ_CHANGED = (columns: string[]) => `CREATE TRIGGER sources_seq_changed AFTER UPDATE OF ${columns.join(', ')} ON sources
@@ -82,7 +90,7 @@ const SOURCES_SEQ_CHANGED = (columns: string[]) => `CREATE TRIGGER sources_seq_c
   END;`;
 
 /** The change sequence's tables, indexes, and triggers, which `SCHEMA` holds and step 28 adds. */
-const changesSchema = (version: 28 | 43) => `
+const changesSchema = (version: 28 | 44) => `
 CREATE TABLE library_changes (id INTEGER PRIMARY KEY CHECK(id = 1), seq INTEGER NOT NULL, horizon INTEGER NOT NULL);
 ${CHANGES_GONE_TABLE}
 CREATE INDEX items_seq ON items(seq);
@@ -92,18 +100,12 @@ CREATE TRIGGER items_seq_added AFTER INSERT ON items BEGIN
   UPDATE library_changes SET seq = seq + 1;
   UPDATE items SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
   END;
-CREATE TRIGGER items_seq_changed AFTER UPDATE OF url, title, summary, author, published_at, kind, is_read, is_saved, image_url, post, podcast ON items
-  WHEN OLD.url IS NOT NEW.url OR OLD.title IS NOT NEW.title OR OLD.summary IS NOT NEW.summary OR OLD.author IS NOT NEW.author
-  OR OLD.published_at IS NOT NEW.published_at OR OLD.kind IS NOT NEW.kind OR OLD.is_read IS NOT NEW.is_read OR OLD.is_saved IS NOT NEW.is_saved
-  OR OLD.image_url IS NOT NEW.image_url OR OLD.post IS NOT NEW.post OR OLD.podcast IS NOT NEW.podcast BEGIN
-  UPDATE library_changes SET seq = seq + 1;
-  UPDATE items SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
-  END;
+${ITEMS_SEQ_CHANGED(version === 44 ? [...ITEMS_SEQ_COLUMNS, 'comments_url'] : ITEMS_SEQ_COLUMNS)}
 ${ITEMS_GONE}CREATE TRIGGER sources_seq_added AFTER INSERT ON sources BEGIN
   UPDATE library_changes SET seq = seq + 1;
   UPDATE sources SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
   END;
-${SOURCES_SEQ_CHANGED(version === 43 ? [...SOURCES_SEQ_COLUMNS, 'folder'] : SOURCES_SEQ_COLUMNS)}
+${SOURCES_SEQ_CHANGED(version === 44 ? [...SOURCES_SEQ_COLUMNS, 'folder'] : SOURCES_SEQ_COLUMNS)}
 ${SOURCES_GONE}CREATE TRIGGER podcast_episodes_seq_added AFTER INSERT ON podcast_episodes BEGIN
   UPDATE library_changes SET seq = seq + 1;
   UPDATE podcast_episodes SET seq = (SELECT seq FROM library_changes) WHERE item_id = NEW.item_id;
@@ -291,7 +293,7 @@ CREATE TABLE items (
   summary TEXT, author TEXT, published_at TEXT, fetched_at TEXT NOT NULL,
   kind TEXT NOT NULL CHECK(kind IN ('article', 'video', 'post')),
   is_read INTEGER NOT NULL DEFAULT 0, is_saved INTEGER NOT NULL DEFAULT 0, image_url TEXT, post TEXT, post_words TEXT, podcast TEXT, provider_ref TEXT,
-  seq INTEGER NOT NULL DEFAULT 0, read_at TEXT, saved_at TEXT,
+  seq INTEGER NOT NULL DEFAULT 0, read_at TEXT, saved_at TEXT, comments_url TEXT,
   UNIQUE(source_id, external_id)
   );
 CREATE INDEX items_source_date ON items(source_id, published_at DESC);
@@ -472,7 +474,7 @@ CREATE TABLE inbox_events (
   ) WITHOUT ROWID;
 CREATE INDEX inbox_events_order ON inbox_events(account, event_at DESC, id DESC);
 CREATE TABLE inbox_state (account TEXT PRIMARY KEY, newest_id TEXT, last_checked_at TEXT, last_attempt_at TEXT, last_error TEXT, more_waiting INTEGER NOT NULL DEFAULT 0);
-${changesSchema(43)}
+${changesSchema(44)}
 ${REQUEST_KEYS_SCHEMA}
 ${CHATS_CHANGES_SCHEMA}
 ${UP_NEXT_SCHEMA}
@@ -578,4 +580,8 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
   43: db => db.exec(`ALTER TABLE sources ADD COLUMN folder TEXT;
     DROP TRIGGER IF EXISTS sources_seq_changed;
     ${SOURCES_SEQ_CHANGED([...SOURCES_SEQ_COLUMNS, 'folder'])}`),
+  // Optional comments/discussion URL on an item, such as from an RSS <comments> element (Hacker News, Lobsters, etc.).
+  44: db => db.exec(`ALTER TABLE items ADD COLUMN comments_url TEXT;
+    DROP TRIGGER IF EXISTS items_seq_changed;
+    ${ITEMS_SEQ_CHANGED([...ITEMS_SEQ_COLUMNS, 'comments_url'])}`),
 };

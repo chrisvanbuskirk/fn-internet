@@ -146,12 +146,12 @@ async function read({ body, url: base, audioLinks }: FeedReadJob): Promise<FeedR
     const externalId = stableId(entry.guid ?? entry.id, originalUrl);
     if (seen.has(externalId)) continue;
     seen.add(externalId);
-    const summary = plainText(entry['content:encoded'] ?? entry.content ?? entry.summary ?? entry.contentSnippet, 1_000);
+    const rawSummary = plainText(entry['content:encoded'] ?? entry.content ?? entry.summary ?? entry.contentSnippet, 1_000);
     // What the feed carries of the article: content:encoded, an Atom entry's content, or an RSS description. It's kept
     // only when it says more than the summary does, or has paragraphs the summary ran together. A podcast's notes are
     // kept as its notes.
     const whole = audioLinks ? undefined : articleText(entry['content:encoded'] ?? entry.content, MOST_TEXT);
-    const text = whole && (whole.text.length > summary.length || whole.text.includes('\n')) ? whole : undefined;
+    const text = whole && (whole.text.length > rawSummary.length || whole.text.includes('\n')) ? whole : undefined;
     // It's called the whole article only when that's clear: it came from where feeds put whole articles, which an RSS
     // description isn't, none of it was cut, and it doesn't end the way an excerpt does. Anything else is kept as what
     // the feed carries, so the article itself stays on offer.
@@ -162,13 +162,16 @@ async function read({ body, url: base, audioLinks }: FeedReadJob): Promise<FeedR
     const year = new Date(timestamp).getUTCFullYear();
     const episode = audioLinks ? podcastLinks({ url: originalUrl, podcast: podcastOf(entry, base) }) : { url: originalUrl };
     const { url } = episode;
+    const rawCommentsUrl = audioLinks ? undefined : articleUrl(entry.comments, base);
+    const commentsUrl = rawCommentsUrl && rawCommentsUrl !== url ? rawCommentsUrl : undefined;
+    const summary = commentsUrl && rawSummary.toLowerCase() === 'comments' ? '' : rawSummary;
     const artwork = feedArtwork(entry['media:thumbnail'], url) ?? feedArtwork(entry['media:content'], url)
       ?? feedArtwork(entry['media:group'], url) ?? feedArtwork(entry.itunes, url)
       ?? feedArtwork(entry['itunes:image'], url) ?? feedArtwork(entry.enclosure, url)
       ?? htmlArtwork(entry['content:encoded'] ?? entry.content ?? entry.summary, url);
     const imageUrl = audioLinks && artwork ? podcastAddress(artwork) ?? artwork : artwork;
     items.push({
-      externalId, ...episode, title, kind: 'article',
+      externalId, ...episode, ...(commentsUrl ? { commentsUrl } : {}), title, kind: 'article',
       ...(summary ? { summary } : {}),
       ...(text ? { text: text.text, ...(text.truncated ? { textTruncated: true } : {}), ...(textWhole ? { textWhole: true } : {}) } : {}),
       ...(author ? { author } : {}),

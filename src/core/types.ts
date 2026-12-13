@@ -58,6 +58,8 @@ export interface PostDetails {
 export interface IncomingItem {
   externalId: string;
   url: string;
+  /** Optional discussion or comments page for this item, such as an RSS `<comments>` link. */
+  commentsUrl?: string;
   title: string;
   summary?: string;
   author?: string;
