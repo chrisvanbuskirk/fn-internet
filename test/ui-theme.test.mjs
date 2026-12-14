@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { DEFAULT_COLORS, FONTS, PALETTES, PALETTE_TOKENS, fontStack, isFont, isPalette, paletteColors, paletteOverrides, storedFont, storedPalette } from '../ui/src/lib/palettes.ts';
 
 const css = readFileSync(new URL('../ui/src/styles/app.css', import.meta.url), 'utf8');
 const capabilities = JSON.parse(readFileSync(new URL('../src-tauri/capabilities/default.json', import.meta.url), 'utf8'));
@@ -66,4 +67,62 @@ test('black tiles keep a visible edge in both ways of getting the dark theme', (
 test('the window is allowed to follow the chosen theme, and nothing wider', () => {
   assert.ok(capabilities.permissions.includes('core:window:allow-set-theme'));
   assert.deepEqual(capabilities.permissions.filter(permission => permission.startsWith('core:window:')).sort(), ['core:window:allow-set-focus', 'core:window:allow-set-theme', 'core:window:allow-start-dragging']);
+});
+
+test('the default color theme is exactly the stylesheet, and sets nothing of its own', () => {
+  for (const token of PALETTE_TOKENS) {
+    assert.equal(DEFAULT_COLORS.light[token], light[token], `light ${token}`);
+    assert.equal(DEFAULT_COLORS.dark[token], chosenDark[token], `dark ${token}`);
+  }
+  assert.deepEqual(paletteOverrides('default', 'light'), {});
+  assert.deepEqual(paletteOverrides('default', 'dark'), {});
+});
+
+test('every color theme sets only the tokens it may, and all of them', () => {
+  for (const id of PALETTES.filter(id => id !== 'default')) {
+    for (const mode of ['light', 'dark']) {
+      assert.deepEqual(Object.keys(paletteOverrides(id, mode)).sort(), [...PALETTE_TOKENS].sort(), `${id} ${mode}`);
+      for (const value of Object.values(paletteOverrides(id, mode))) assert.match(value, /^#[0-9a-f]{6}$/, `${id} ${mode}`);
+    }
+  }
+});
+
+test('text stays readable in every color theme', () => {
+  for (const id of PALETTES) {
+    const dark = { ...chosenDark, ...paletteColors(id, 'dark') };
+    for (const text of ['--text', '--text-2', '--text-3', '--error', '--ok', '--accent', '--tint']) {
+      for (const surface of ['--bg', '--list', '--side', '--raised']) {
+        const ratio = contrast(dark[text], dark[surface]);
+        assert.ok(ratio >= 4.5, `${id} dark: ${text} on ${surface} is ${ratio.toFixed(2)}:1`);
+      }
+    }
+    assert.ok(contrast(dark['--accent-text'], dark['--accent']) >= 4.5, `${id} dark accent`);
+    assert.ok(contrast(dark['--text'], dark['--btn']) >= 4.5, `${id} dark button`);
+    const day = { ...light, ...paletteColors(id, 'light') };
+    for (const text of ['--text', '--tint', '--error', '--text-2']) {
+      for (const surface of ['--bg', '--list', '--side', '--raised']) {
+        const ratio = contrast(day[text], day[surface]);
+        assert.ok(ratio >= 4.5, `${id} light: ${text} on ${surface} is ${ratio.toFixed(2)}:1`);
+      }
+    }
+    // The app's own light accent is a bright blue that white text clears only at the 3:1 for controls and bold text.
+    assert.ok(contrast(day['--accent-text'], day['--accent']) >= 3, `${id} light accent`);
+    assert.ok(contrast(day['--text'], day['--btn']) >= 4.5, `${id} light button`);
+  }
+});
+
+test('fonts are only ones the system has, and System leaves the stylesheet font', () => {
+  assert.equal(fontStack('system'), null);
+  for (const id of FONTS.filter(id => id !== 'system')) {
+    const stack = fontStack(id);
+    assert.ok(stack && !/url\(|@import|https?:/i.test(stack), id);
+    assert.match(stack, /(serif|sans-serif|monospace)$/, id);
+  }
+});
+
+test('an unknown or missing remembered choice falls back to the default', () => {
+  assert.equal(isPalette('neon'), false);
+  assert.equal(isFont('comic'), false);
+  assert.equal(storedPalette('light'), 'default');
+  assert.equal(storedFont(), 'system');
 });
