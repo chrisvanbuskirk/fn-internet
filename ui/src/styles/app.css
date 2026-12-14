@@ -1430,3 +1430,27 @@ ol.wiz-plain { display: grid; gap: 8px; margin: 0; padding-left: 20px; color: va
   .wiz-top { padding-left: 20px }
   .wiz-tally { display: none }
 }
+
+/* Appearance: choices drawn as small pictures, in Settings → General. */
+.look-tiles { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px 12px }
+.look-tile { display: grid; justify-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--text-2); font-size: 12.5px }
+.look-tile:hover, .look-tile[aria-checked="true"] { color: var(--text) }
+.look-tile[aria-checked="true"] .look-caption { font-weight: 600 }
+.look-tile:focus-visible { outline: none }
+.look-picture { display: block; width: 84px; height: 56px; padding: 2px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line-strong) }
+.look-tile:hover .look-picture { box-shadow: inset 0 0 0 1px var(--text-3) }
+.look-tile[aria-checked="true"] .look-picture { box-shadow: inset 0 0 0 2px var(--accent) }
+.look-tile:focus-visible .look-picture { outline: 2px solid var(--accent); outline-offset: 2px }
+.look-window, .look-split { position: relative; display: flex; width: 100%; height: 100%; overflow: hidden; border-radius: 8px; background: var(--w-bg); box-shadow: inset 0 0 0 1px var(--w-edge) }
+.look-split > .look-window { position: absolute; inset: 0; border-radius: 0; box-shadow: none }
+.look-split > .look-window.is-right { clip-path: polygon(58% 0, 100% 0, 100% 100%, 42% 100%) }
+.look-split { box-shadow: inset 0 0 0 1px var(--line) }
+.look-side { display: grid; align-content: start; gap: 4px; width: 26%; padding: 9px 5px; background: var(--w-side) }
+.look-side i, .look-main i { display: block; height: 3px; border-radius: 2px; background: var(--w-line) }
+.look-side i:first-child { background: var(--w-accent) }
+.look-main { display: grid; align-content: start; gap: 4px; flex: 1; padding: 7px 7px 0 }
+.look-main b { display: block; width: 58%; height: 7px; border-radius: 4px; background: var(--w-accent) }
+.look-main .is-short { width: 62% }
+.look-card { display: grid; gap: 3px; margin-top: 2px; padding: 5px; border-radius: 5px; background: var(--w-raised); box-shadow: 0 0 0 1px var(--w-edge) }
+.look-font { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 8px; background: var(--sunk); color: var(--text); font-size: 22px; font-weight: 500; letter-spacing: -.01em }
+@media (max-width: 720px) { .look-picture { width: 72px; height: 48px } }

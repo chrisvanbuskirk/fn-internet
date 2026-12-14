@@ -5,10 +5,10 @@ import './styles/app.css';
 import { App } from './App.tsx';
 import { native } from './lib/native.ts';
 import { safeLink } from './lib/links.ts';
-import { applyTheme, storedTheme } from './lib/theme.ts';
+import { applyLook, storedLook } from './lib/theme.ts';
 import { applyTextSize, onTextSize, storedTextSize } from './lib/text-size.ts';
 
-applyTheme(storedTheme());
+applyLook(storedLook());
 onTextSize(size => native.setZoom(size / 100));
 applyTextSize(storedTextSize());
 document.documentElement.dataset.platform = /Mac/.test(navigator.userAgent) ? 'mac' : 'other';
