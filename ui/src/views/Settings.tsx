@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, FileCode2, FileText, Folder, FolderOpen, Globe, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
+import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
@@ -12,13 +12,14 @@ import type { AgentSharing, BackupFile, DevicePairing, Devices, HostSettings, Qr
 import { AgentClisPanel, ApiProvidersPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
 import { HomeThemes } from '../components/HomeThemes.tsx';
+import { FontTiles, PaletteTiles, ThemeTiles } from '../components/Appearance.tsx';
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
-import { CopyValue, ExternalLink, Field, Segmented, Switch } from '../components/ui.tsx';
+import { CopyValue, ExternalLink, Field, Switch } from '../components/ui.tsx';
 import { BlueskyPage, ChildList, CollectNow, Latest, MastodonPage, SectionKeep, SectionOverview, SectionRefresh, XPage, YouTubePage } from './ConnectionDetail.tsx';
 
 function uptimeLabel(startedAt?: string): string | null {
@@ -51,9 +52,18 @@ export function GeneralPane({ host }: { host: HostState }) {
   const [busy, run] = useTask();
   return (
     <div className="settings-embedded">
-      <Section id="settings-general">
-        <Row label="Appearance" icon={SunMoon}>
-          <Segmented label="Appearance" value={host.theme} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={host.chooseTheme} />
+      <Section id="settings-appearance" title="Theme">
+        <Row label="Appearance" icon={SunMoon} hint="Auto follows your system between light and dark.">
+          <ThemeTiles />
+        </Row>
+      </Section>
+      <Section id="settings-colors" title="Color theme" footer="Changes the backgrounds and accent color around Home. Text keeps its own colors, and Home keeps the colors of its design.">
+        <Row label="Light" icon={Sun}><PaletteTiles mode="light" /></Row>
+        <Row label="Dark" icon={Moon}><PaletteTiles mode="dark" /></Row>
+      </Section>
+      <Section id="settings-text" title="Text">
+        <Row label="Font" icon={TypeIcon} hint="Uses fonts already on this computer.">
+          <FontTiles />
         </Row>
         {inApp && (
           <Row label="Text size" icon={AArrowUp} hint="Makes everything in the window larger or smaller. ⌘+ and ⌘− do the same from anywhere.">
@@ -65,6 +75,8 @@ export function GeneralPane({ host }: { host: HostState }) {
             </div>
           </Row>
         )}
+      </Section>
+      <Section id="settings-general" title={host.settings ? 'Startup' : undefined}>
         {host.settings && (
           <Switch icon={Power} label="Open at login" hint="Starts in the background after you log in, so your other devices can reach the library." checked={host.autostart} disabled={busy}
             onChange={next => void run(async () => { host.setAutostart(await native.setAutostart(next)); })} />

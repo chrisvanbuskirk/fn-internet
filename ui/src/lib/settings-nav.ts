@@ -77,8 +77,8 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
     id: 'general',
     group: 'app',
     label: 'General',
-    subtitle: 'Appearance, text size, and startup',
-    keywords: ['appearance', 'theme', 'dark', 'light', 'system', 'font', 'text size', 'zoom', 'login', 'autostart', 'background', 'tray', 'menu bar'],
+    subtitle: 'Appearance, color themes, font, text size, and startup',
+    keywords: ['appearance', 'theme', 'dark', 'light', 'system', 'auto', 'color', 'palette', 'accent', 'serif', 'typeface', 'font', 'text size', 'zoom', 'login', 'autostart', 'background', 'tray', 'menu bar'],
   },
   {
     id: 'home',
@@ -168,8 +168,10 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
 
 export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   // General
-  { section: 'general', label: 'Appearance', description: 'System, Light, or Dark theme', keywords: ['appearance', 'dark mode', 'light mode', 'color', 'theme', 'system'], anchor: 'settings-general' },
-  { section: 'general', label: 'Text size', description: 'Zoom everything in the window (⌘+ / ⌘−)', keywords: ['font', 'text size', 'scale', 'zoom', 'bigger', 'smaller', 'readability'], anchor: 'settings-general' },
+  { section: 'general', label: 'Appearance', description: 'Auto, Light, or Dark theme', keywords: ['appearance', 'dark mode', 'light mode', 'theme', 'system', 'auto'], anchor: 'settings-appearance' },
+  { section: 'general', label: 'Color theme', description: 'Backgrounds and accent color, one for each mode', keywords: ['color', 'colour', 'palette', 'accent', 'slate', 'paper', 'sepia', 'forest', 'plum'], anchor: 'settings-colors' },
+  { section: 'general', label: 'Font', description: 'System, Serif, Rounded, or Mono', keywords: ['font', 'typeface', 'serif', 'rounded', 'mono', 'monospace'], anchor: 'settings-text' },
+  { section: 'general', label: 'Text size', description: 'Zoom everything in the window (⌘+ / ⌘−)', keywords: ['font size', 'text size', 'scale', 'zoom', 'bigger', 'smaller', 'readability'], anchor: 'settings-text' },
   { section: 'general', label: 'Open at login & Keep running', description: 'Background startup and menu bar / tray behavior', keywords: ['autostart', 'startup', 'launch', 'login', 'close window', 'background', 'tray', 'menu bar'], anchor: 'settings-general' },
   { section: 'general', label: 'Setup guide', description: 'Run the guided setup for agent CLIs, OPML, YouTube, social accounts, and Home', keywords: ['setup', 'onboarding', 'guide', 'first run', 'wizard', 'import', 'opml', 'takeout'], anchor: 'settings-setup' },
 
