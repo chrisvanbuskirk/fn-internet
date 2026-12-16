@@ -97,6 +97,9 @@ fn read_all(stream: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
 /// deadline still comes back, since it can hold the address that gives consent.
 fn run(cli: &PathBuf, args: &[&str], timeout: Duration) -> Result<Output, String> {
     let mut command = Command::new(cli);
+    // On macOS the app and the command line are one program. Without this, or a shell's variables, it takes
+    // itself for the app and fails, so an fn internet opened from Finder would read Tailscale as not connected.
+    command.env("TAILSCALE_BE_CLI", "1");
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -246,6 +249,13 @@ mod tests {
         assert_eq!(output.stdout.len(), 1_000_000);
         assert_eq!(output.stderr.len(), 1_000_000);
         assert!(started.elapsed() < Duration::from_secs(10), "it should exit, not wait for the deadline");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tailscale_is_always_told_to_run_as_its_command_line() {
+        let output = run(&PathBuf::from("/bin/sh"), &["-c", "printf %s \"$TAILSCALE_BE_CLI\""], Duration::from_secs(5)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "1");
     }
 
     #[cfg(unix)]
