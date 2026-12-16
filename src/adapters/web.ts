@@ -39,7 +39,7 @@ import { refuseIfServedElsewhere } from './installed-jobs.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.69.0';
+export const CONTRACT_VERSION = '1.70.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -628,7 +628,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           ? req.headers['tailscale-user-login'].trim().toLowerCase()
           : '';
         if (callerLogin !== tailUser) {
-          throw new HttpError(403, 'This library is limited to its owner’s Tailscale account.');
+          // Its own code, because this is the one refusal a client meets before it can sign in, and signing in again
+          // won't help. Only the owner can lift it, on this computer.
+          throw new HttpError(403, 'This library is limited to its owner’s Tailscale account.', 'owner_account_only');
         }
       }
       const signedIn = req.headers.authorization !== undefined ? await login.authenticate(req.headers.authorization) : null;
