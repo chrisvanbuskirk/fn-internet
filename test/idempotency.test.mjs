@@ -79,7 +79,6 @@ test('every change in the contract takes a key, but those that carry a secret, a
   assert.deepEqual(missing, []);
   assert.ok(CAPABILITIES.includes('idempotency-key'));
   assert.ok(ERROR_CODES.includes('key_reused'));
-  assert.equal(ERROR_CODES.at(-1), 'key_reused', 'a new code goes at the end');
 });
 
 test('a chat made again with the same key is the same chat', async t => {

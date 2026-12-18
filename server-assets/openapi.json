@@ -20530,7 +20530,8 @@
               "provider_failed",
               "unavailable",
               "internal",
-              "key_reused"
+              "key_reused",
+              "owner_account_only"
             ]
           },
           "field": {

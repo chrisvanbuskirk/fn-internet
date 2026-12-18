@@ -637,7 +637,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           ? req.headers['tailscale-user-login'].trim().toLowerCase()
           : '';
         if (callerLogin !== tailUser) {
-          throw new HttpError(403, 'This library is limited to its owner’s Tailscale account.');
+          // Its own code, because this is the one refusal a client meets before it can sign in, and signing in again
+          // won't help. Only the owner can lift it, on this computer.
+          throw new HttpError(403, 'This library is limited to its owner’s Tailscale account.', 'owner_account_only');
         }
       }
       const signedIn = req.headers.authorization !== undefined ? await login.authenticate(req.headers.authorization) : null;
