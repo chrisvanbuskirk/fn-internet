@@ -670,7 +670,7 @@ export async function runCli(args: string[]): Promise<unknown> {
         return service.noteSave({ ...(operation === 'update' ? { id } : {}), title: required(values.title, '--title'), body }, 'person');
       }
       case 'notes delete': service.noteDelete(id!); return { deleted: true };
-      case 'chat list': return createAgent(service).agent.listChats({ ...pagination(), archived: boolean(values.archived, '--archived') ?? false, ...(values.from ? { origin: values.from.split(',') } : {}) });
+      case 'chat list': return createAgent(service).agent.listChats({ ...pagination(), archived: boolean(values.archived, '--archived') ?? false, ...(values.from === undefined ? {} : { origin: required(values.from, '--from').split(',').map(origin => origin.trim()) }) });
       case 'chat search': return createAgent(service).agent.searchChats({ ...pagination(), query: required(values.query, '--query'), chatId: values.chat, kind: values.kind, role: values.role, since: values.since, until: values.until, archived: boolean(values.archived, '--archived'), sort: values.sort });
       case 'chat rename': return createAgent(service).agent.updateChat(id!, { title: required(values.title, '--title') });
       case 'chat archive': return createAgent(service).agent.updateChat(id!, { archived: true });
@@ -699,6 +699,7 @@ export async function runCli(args: string[]): Promise<unknown> {
         return { ok: outcome.status === 'applied' || outcome.status === 'declined', ...outcome };
       }
       case 'chat send': {
+        if (values.chat && values.new) throw new Error('--new starts a chat of its own, so it can\'t go with --chat.');
         const question = values.stdin ? await messageFromStdin() : required(values.message, '--message or --stdin');
         const leave = new AbortController();
         process.once('SIGINT', () => leave.abort());

@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { Agent } from '../dist/core/agent.js';
@@ -12,6 +15,7 @@ import { CAPABILITIES, closeWebServer, createWebServer } from '../dist/adapters/
 import { TOOLS } from '../dist/core/tools.js';
 import { plainLibrary } from './fixtures/plain-library.mjs';
 import { ScriptedRuntime } from './fixtures/scripted-runtime.mjs';
+import { otherDevice } from './fixtures/other-device.mjs';
 
 const TOKEN = 'synthetic-agent-token-for-tests-only-000000';
 const connector = {
@@ -115,8 +119,8 @@ test('Home, a program, and an automation each start a chat of their own, and say
   const programAgain = await ask(agent, { question: 'Summarize this', scope: about(lamps) }, 'program');
   assert.notEqual(programAgain, program, 'a program never carries on a chat it did not name');
   assert.equal(agent.currentChat({ item: lamps.id }).chat, null, 'and its chat is not the story\'s');
-  const fromPhone = await ask(agent, { question: 'What is this?', scope: about(lamps) }, 'program', { onThisComputer: false, device: true });
-  assert.equal(agent.currentChat({ item: lamps.id }).chat.id, fromPhone, 'a question from the person\'s own device is about the story, whatever it may approve');
+  const fromPhone = await ask(agent, { question: 'What is this?', scope: about(lamps) }, 'person', { onThisComputer: false });
+  assert.equal(agent.currentChat({ item: lamps.id }).chat.id, fromPhone, 'a question from a device that can approve is the person\'s, about the story');
   const made = agent.createAutomation({ name: 'Morning digest', instruction: 'Sum up what came in overnight', hours: [7] });
   const run = await agent.startAutomation(made.id, new AbortController().signal);
   await run.finished;
@@ -225,16 +229,21 @@ test('an export carries where each chat came from, and an import keeps it', asyn
   assert.equal(older.readChat(section).chat.context.day, '2026-11-02');
 });
 
-async function served(t, service, scripts) {
+const TAIL_HOST = 'reader.tailtest.ts.net:8444';
+const TAILNET = { host: TAIL_HOST, 'x-forwarded-for': '100.64.0.2' };
+
+async function served(t, service, scripts, { readable } = {}) {
   const runtime = new ScriptedRuntime(scripts);
-  const agent = new Agent(service, { runtimes: [runtime] });
-  const instance = createWebServer(service, { agent: { service: agent, token: TOKEN } });
+  const agent = new Agent(service, { runtimes: [runtime], ...(readable ? { readable } : {}) });
+  const instance = createWebServer(service, { tailscaleOrigin: `https://${TAIL_HOST}`, agent: { service: agent, token: TOKEN } });
   await new Promise(resolve => instance.listen(0, '127.0.0.1', resolve));
   t.after(() => instance.listening ? closeWebServer(instance) : undefined);
   const { port } = instance.address();
-  const call = (path, { method = 'GET', body, headers = {} } = {}) => new Promise((resolve, reject) => {
+  /** `as` is a device's headers, from the tailnet. Left out, the call is this computer's, with the agent token. */
+  const call = (path, { method = 'GET', body, headers = {}, as, key } = {}) => new Promise((resolve, reject) => {
     const request = http.request({ hostname: '127.0.0.1', port, path: `/api/v1${path}`, method, headers: {
-      'x-fn-internet-agent': TOKEN, ...(body === undefined ? {} : { 'content-type': 'application/json', 'x-fn-internet': '1' }), ...headers,
+      ...(as ? { ...TAILNET, ...as } : { 'x-fn-internet-agent': TOKEN }), ...(body === undefined ? {} : { 'content-type': 'application/json', 'x-fn-internet': '1' }),
+      ...(key === undefined ? {} : { 'idempotency-key': key }), ...headers,
     } }, response => {
       const chunks = [];
       response.on('data', chunk => chunks.push(chunk));
@@ -243,7 +252,7 @@ async function served(t, service, scripts) {
     request.on('error', reject);
     request.end(body === undefined ? undefined : JSON.stringify(body));
   });
-  const events = turn => turn.text.trim().split('\n').map(line => JSON.parse(line));
+  const events = turn => turn.text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   return { call, agent, runtime, events };
 }
 
@@ -286,15 +295,122 @@ test('a first message needs no chat made for it, and a refused one leaves none b
   assert.equal((await call('/agent/chats/current?section=today')).json.chat, null);
 });
 
-test('a program\'s request for a card is a chat of its own, marked as waiting', async t => {
-  const { service } = await seeded(t);
+test('a program\'s request for a card is a chat of its own, waiting until it is decided', async t => {
+  const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-chat-origin-card-'))));
+  const episode = { externalId: 'a', title: 'Episode a', url: 'https://publisher.testsite.org/a', kind: 'article', summary: 'Synthetic.', podcast: { audioUrl: 'https://audio.testsite.org/a.mp3', mime: 'audio/mpeg', bytes: 100, duration: 120, transcripts: [], notes: 'Synthetic notes' } };
+  const service = new InternetService(dir, [{ id: 'podcast', name: 'Podcasts', description: 'Synthetic', configSchema: z.strictObject({}), sync: async () => ({ items: [episode] }) }]);
+  t.after(async () => { service.podcasts.close(); await service.podcasts.settled(); service.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  service.podcasts.fetcher = async () => { throw new Error('Nothing is fetched in this test.'); };
+  const show = service.sourceAdd({ connectorId: 'podcast', name: 'Space show', config: {} });
+  await service.sync();
+  const id = service.itemList({ sourceId: show.id }).items[0].id;
   const agent = new Agent(service, { runtimes: [new ScriptedRuntime([])] });
-  const request = TOOLS.find(tool => tool.mcpRequest);
-  assert.ok(request, 'some tool takes a program\'s request');
-  // Whatever the request is, a chat a program's card made is the program's.
-  const made = service.store.chatCreate({ id: 'made-by-a-program', title: 'Podcast request', named: true, runtime: null, now: new Date().toISOString(), place: { origin: 'program' } });
-  assert.equal(made.origin, 'program');
-  assert.deepEqual(agent.listChats({ origin: ['home', 'program'] }).items.map(chat => chat.id), ['made-by-a-program']);
+  const cursor = service.changes().cursor;
+
+  const pending = await agent.requestTool('podcast_download', { id });
+  assert.equal(pending.status, 'pending');
+  const chat = agent.readChat(pending.chatId).chat;
+  assert.deepEqual([chat.origin, chat.waiting], ['program', 1]);
+  assert.deepEqual(agent.listChats({ origin: ['home', 'program'], waiting: true }).items.map(entry => entry.id), [pending.chatId]);
+  const moved = service.changes({ since: cursor }, { chats: true });
+  assert.equal(moved.chats.find(entry => entry.id === pending.chatId)?.waiting, 1, 'a phone learns of the waiting card');
+
+  await agent.decide(pending.proposal.id, { digest: pending.proposal.digest, decision: 'decline' });
+  assert.equal(agent.readChat(pending.chatId).chat.waiting, 0);
+  assert.deepEqual(agent.listChats({ origin: ['home', 'program'], waiting: true }).items, []);
+  const decided = service.changes({ since: moved.cursor }, { chats: true });
+  assert.equal(decided.chats.find(entry => entry.id === pending.chatId)?.waiting, 0, 'deciding a card brings its chat to a phone again');
+});
+
+test('a card that runs out moves its chat, and stops counting everywhere a chat is read', async t => {
+  const { service, lamps } = await seeded(t);
+  let now = Date.parse('2026-11-02T12:00:00Z');
+  const runtime = new ScriptedRuntime([[{ call: { name: 'items_update', args: { id: lamps.id, read: true } } }]]);
+  const agent = new Agent(service, { runtimes: [runtime], confirmationMs: 60_000, now: () => now });
+  service.now = () => now;
+  const id = await ask(agent, { question: 'Mark it read' });
+  const cursor = service.changes().cursor;
+  now += 60_001;
+  assert.equal(agent.updateChat(id, { title: 'Renamed' }).waiting, 0, 'a change to the chat reads it with the card run out');
+  const feed = service.changes({ since: cursor }, { chats: true });
+  assert.equal(feed.chats.find(entry => entry.id === id)?.waiting, 0);
+});
+
+test('an imported chat is never carried on, whatever it says about itself', async t => {
+  const { service, lamps } = await seeded(t);
+  const agent = new Agent(service, { runtimes: [new ScriptedRuntime(answers())] });
+  // A real export of the story's chat, then made to look newer, and to name an agent that isn't here.
+  const original = await ask(agent, { question: 'What is this about?', scope: about(lamps) });
+  const [header, record] = [...agent.exportChats({ chatId: original })];
+  agent.deleteChat(original);
+  const at = '2099-01-01T00:00:00.000Z';
+  const crafted = { ...record, chat: { ...record.chat, id: 'crafted', runtime: 'no-such-agent', createdAt: at, updatedAt: at }, messages: record.messages.map(message => ({ ...message, runtime: 'no-such-agent', createdAt: at })) };
+  const result = await agent.importChats([JSON.stringify(header), JSON.stringify(crafted)]);
+  assert.equal(result.imported, 1, JSON.stringify(result));
+  assert.equal(agent.readChat('crafted').chat.origin, 'item', 'it keeps where it said it began, to be listed there');
+  assert.equal(agent.currentChat({ item: lamps.id }).chat, null, 'but it is not the story\'s chat');
+  const asked = await ask(agent, { question: 'What is this about?', scope: about(lamps) });
+  assert.notEqual(asked, 'crafted');
+  assert.equal(agent.readChat(asked).messages.items.length, 2, 'its history was not carried into the person\'s');
+  assert.equal(agent.currentChat({ item: lamps.id }).chat.id, asked);
+});
+
+test('a device that can\'t approve starts its own chat, and each route takes only what it documents', async t => {
+  const { service, lamps } = await seeded(t);
+  const { call, events } = await served(t, service, answers());
+  const askOnly = await otherDevice(service, ['library.read', 'agent']);
+  const approving = await otherDevice(service);
+  const send = (body, options = {}) => call('/agent/messages', { method: 'POST', body, ...options });
+
+  const mine = events(await send({ question: 'What is this about?', scope: about(lamps) })).find(event => event.type === 'started').chatId;
+  const fromAskOnly = await send({ question: 'Summarize it', scope: about(lamps) }, { as: askOnly });
+  assert.equal(fromAskOnly.status, 200, fromAskOnly.text);
+  const theirs = events(fromAskOnly).find(event => event.type === 'started').chatId;
+  assert.notEqual(theirs, mine, 'it never joins the chat the person began');
+  assert.equal((await call(`/agent/chats/${theirs}`)).json.chat.origin, 'program');
+  assert.equal((await call(`/agent/chats/current?item=${lamps.id}`)).json.chat.id, mine);
+  const fromApproving = await send({ question: 'And who wrote it?', scope: about(lamps) }, { as: approving, key: 'phone-1' });
+  assert.equal(events(fromApproving).find(event => event.type === 'started').chatId, mine, 'a device that can approve is the person, and carries it on');
+
+  // The same key again is the same answer, given once, and makes no chat.
+  const before = (await call('/agent/chats')).json.total;
+  const replayed = await send({ question: 'And who wrote it?', scope: about(lamps) }, { as: approving, key: 'phone-1' });
+  assert.deepEqual(events(replayed).map(event => [event.type, event.chatId]), [['repeated', mine]]);
+  const reused = await send({ question: 'Something else', scope: about(lamps) }, { as: approving, key: 'phone-1' });
+  assert.equal(reused.status, 422);
+  assert.equal((await call('/agent/chats')).json.total, before);
+
+  const named = await send({ question: 'Hello', chatId: mine });
+  assert.deepEqual([named.status, named.json.code], [400, 'invalid_request']);
+  const fresh = await call(`/agent/chats/${mine}/messages`, { method: 'POST', body: { question: 'Hello', fresh: true } });
+  assert.deepEqual([fresh.status, fresh.json.code], [400, 'invalid_request']);
+  assert.equal((await call('/agent/chats')).json.total, before, 'neither made a chat');
+});
+
+test('a story that isn\'t shared is refused, and leaves no chat', async t => {
+  const { service, lamps } = await seeded(t);
+  const { call } = await served(t, service, answers(), { readable: [] });
+  const refused = await call('/agent/messages', { method: 'POST', body: { question: 'What is this?', scope: about(lamps) } });
+  assert.equal(refused.status, 403);
+  assert.equal((await call('/agent/chats')).json.total, 0);
+});
+
+const cliPath = fileURLToPath(new URL('../dist/adapters/cli.js', import.meta.url));
+const exec = promisify(execFile);
+// With no real CLI findable, so these can never reach a real login.
+const isolated = dir => ({ PATH: dirname(process.execPath), HOME: dir, USERPROFILE: dir, ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}), FN_INTERNET_CLAUDE_PATH: join(dir, 'no-claude'), FN_INTERNET_CODEX_PATH: join(dir, 'no-codex'), FN_INTERNET_GROK_PATH: join(dir, 'no-grok') });
+const cliFails = (dir, args) => exec(process.execPath, [cliPath, ...args, '--data-dir', dir], { env: isolated(dir) }).then(() => null, error => String(error.stderr || error.message));
+
+test('the CLI lists by origin, and refuses flags that would say nothing', { timeout: 60_000 }, async t => {
+  const { dir, service } = await seeded(t);
+  const agent = new Agent(service, { runtimes: [new ScriptedRuntime(answers())] });
+  const home = await ask(agent, { question: 'Make it calmer', scope: { kind: 'home' } });
+  await ask(agent, { question: 'Hello' });
+  service.close();
+  const { stdout } = await exec(process.execPath, [cliPath, 'chat', 'list', '--from', 'home,program', '--data-dir', dir], { env: isolated(dir) });
+  assert.deepEqual(JSON.parse(stdout).items.map(chat => chat.id), [home]);
+  assert.match(await cliFails(dir, ['chat', 'list', '--from', '']), /--from is required/);
+  assert.match(await cliFails(dir, ['chat', 'send', '--chat', home, '--new', '--message', 'Hi']), /--new starts a chat of its own/);
 });
 
 test('a library from before step 45 has each chat sorted by how it began', async t => {

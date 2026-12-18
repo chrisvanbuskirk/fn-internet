@@ -466,12 +466,15 @@ export const AskField = forwardRef<HTMLInputElement, {
   articleHost?: string | undefined;
   onAsked?(): void;
   onEscape?(): void;
-}>(function AskField({ runtime: chosen, choices, threadKey, scope, placeholder, className, showNotice = false, articleHost, onAsked, onEscape }, ref) {
+  /** Opens this place's chat to read, where its answers aren't already showing. */
+  onShow?: (() => void) | undefined;
+}>(function AskField({ runtime: chosen, choices, threadKey, scope, placeholder, className, showNotice = false, articleHost, onAsked, onEscape, onShow }, ref) {
   const [draft, setDraft] = useState('');
   const [whole, setWhole] = useState(false);
   const thread = useThread(threadKey);
   const placed = scope.kind === 'item' || scope.kind === 'section';
-  usePlaceChat(threadKey, scope.kind === 'item' ? { item: scope.itemId } : scope.kind === 'section' ? { section: scope.section } : null);
+  const { epoch } = useApp();
+  usePlaceChat(threadKey, scope.kind === 'item' ? { item: scope.itemId } : scope.kind === 'section' ? { section: scope.section } : null, epoch);
   // A story's or section's chat keeps the agent it began with. Home's requests are each their own chat, so they don't.
   const carried = placed && Boolean(thread?.threadId) ? thread! : null;
   const kept = carried?.runtime ? choices.find(entry => entry.id === carried.runtime) : undefined;
@@ -481,7 +484,8 @@ export const AskField = forwardRef<HTMLInputElement, {
   // A choice belongs to one agent and one thread.
   const threadModel = !thread?.runtime || thread.runtime === runtime.id ? thread?.model ?? null : null;
   const [model, setModel] = useState<string | null>(threadModel);
-  useEffect(() => { setModel(threadModel); }, [runtime.id, threadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Again once the stored chat is found, and when New chat starts over, so a turn never sends a choice it didn't mean.
+  useEffect(() => { setModel(threadModel); }, [runtime.id, threadKey, thread?.threadId, thread?.model]); // eslint-disable-line react-hooks/exhaustive-deps
   const noticed = useNoticeSeen(runtime.id);
   const busy = useAgentBusy();
   const input = useRef<HTMLInputElement | null>(null);
@@ -523,6 +527,7 @@ export const AskField = forwardRef<HTMLInputElement, {
           ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select>
           : runtime.name}<ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} /> · {loginLabel(runtime)}
         {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
+        {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
         {newChat && !busy && <> · {newChat}</>}
       </p>
     </form>

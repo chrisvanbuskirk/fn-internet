@@ -10,6 +10,7 @@ import { chatCopy, type CopyFormat } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { ago, plural } from '../lib/format.ts';
 import { SECTION_NAMES } from '../lib/refresh.ts';
+import { NETWORK_NAMES } from '../lib/people.ts';
 import { safeLink } from '../lib/links.ts';
 import { settledMessages } from '../lib/live-turn.ts';
 import type { AgentChat, AgentRuntimeStatus, AgentStatus, BackupFile, ChatMessage, ChatSearchHit, Item, Note, Page } from '../lib/types.ts';
@@ -35,12 +36,18 @@ const EMPTY: Record<Exclude<Tab, 'notes'>, { title: string; detail?: string }> =
 };
 /** Where a message goes before it has a chat. The server makes the chat once it has taken the message. */
 const NEW_CHAT = 'agent:new';
-const PLACES: Record<string, string> = { today: 'Today', saved: 'Saved', ...SECTION_NAMES };
+/** The names the window's sections go by, as their fields ask about them. */
+const PLACES: Record<string, string> = { ...SECTION_NAMES, ...NETWORK_NAMES, today: 'Today', everything: 'Everything', saved: 'Saved', podcasts: 'Podcasts', youtube: 'YouTube', people: 'People' };
 const dayLabel = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** A section's name. One source's own page goes by the source's name, or says it's gone. */
+const placeName = (section: string, sources: readonly { id: string; name: string }[]): string => {
+  if (section.startsWith('source:')) return sources.find(source => source.id === section.slice(7))?.name ?? 'A removed source';
+  return PLACES[section] ?? 'A section';
+};
 /** What a chat is about, for one that began beside a story or a section. A story that has left the library still says so. */
-const aboutLabel = (chat: AgentChat): string | null => {
+const aboutLabel = (chat: AgentChat, sources: readonly { id: string; name: string }[]): string | null => {
   if (chat.context?.kind === 'item') return chat.context.removed ? 'Removed story' : chat.context.title ?? 'A story in your library';
-  if (chat.context?.kind === 'section') return `${PLACES[chat.context.section] ?? 'A section'} · ${dayLabel(chat.context.day)}`;
+  if (chat.context?.kind === 'section') return `${placeName(chat.context.section, sources)} · ${dayLabel(chat.context.day)}`;
   return chat.origin === 'home' ? 'Asked on Home' : chat.origin === 'program' ? 'From a program' : null;
 };
 const MAX_COMPOSER_CHARS = 4000;
@@ -155,10 +162,11 @@ function DeleteConfirm({ chat, onDelete, onKeep, compact }: { chat: AgentChat; o
 
 function ChatBar({ chat, editing, actions, onMenu }: { chat: AgentChat; editing: Editing | null; actions: ChatActions; onMenu(place: MenuPlace): void }) {
   const copy = useCopy();
-  const { fail } = useApp();
-  const about = aboutLabel(chat);
+  const { fail, navigate, sources } = useApp();
+  const about = aboutLabel(chat, sources);
   const story = chat.context?.kind === 'item' && !chat.context.removed ? chat.context.itemId : null;
-  const openStory = (id: string) => void api<Item>(`/items/${encodeURIComponent(id)}`).then(item => { const link = safeLink(item.url); if (link) return openPage(link); }).catch(fail);
+  // The story opens in its source's list, in the reader, where a podcast plays and a signed-in site's text shows.
+  const openStory = (id: string) => void api<Item>(`/items/${encodeURIComponent(id)}`).then(item => navigate(`source/${encodeURIComponent(item.sourceId)}`, { item: item.id })).catch(fail);
   const mine = editing?.chatId === chat.id && editing.where === 'bar' ? editing.kind : null;
   if (mine === 'rename') return <RenameForm chat={chat} className="detail-bar chat-bar" onSave={title => actions.rename(chat, title)} onCancel={actions.stopEditing} />;
   return (
@@ -176,7 +184,7 @@ function ChatBar({ chat, editing, actions, onMenu }: { chat: AgentChat; editing:
   );
 }
 
-function Conversation({ chatId, foundMessage, status, reload, editing, actions, onMenu, onSend }: { chatId: string; foundMessage: string | null; status: AgentStatus; reload: number; editing: Editing | null; actions: ChatActions; onMenu(chat: AgentChat, place: MenuPlace): void; onSend(question: string, runtime: string, model: string | null): void }) {
+function Conversation({ chatId, foundMessage, status, reload, editing, actions, onMenu, onSend, onDecided }: { chatId: string; foundMessage: string | null; status: AgentStatus; reload: number; editing: Editing | null; actions: ChatActions; onMenu(chat: AgentChat, place: MenuPlace): void; onSend(question: string, runtime: string, model: string | null): void; /** A card here was decided, so the list's waiting marks change. */ onDecided(): void }) {
   const { epoch, fail, loadStatus, loadSources, navigate } = useApp();
   const [chat, setChat] = useState<AgentChat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -213,6 +221,7 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apply, chatId, epoch, reload, running, threadKey]);
   const decided = () => {
+    onDecided();
     void load().catch(fail);
     void loadStatus().catch(() => {});
     void loadSources().catch(() => {});
@@ -287,7 +296,7 @@ interface ChatActions {
 
 /** Chats with the agent, from the same stored record the API, CLI, and MCP use. */
 export function AgentView() {
-  const { route, navigate, fail, epoch, announce } = useApp();
+  const { route, navigate, fail, epoch, announce, sources } = useApp();
   const status = useAgentStatus();
   const chatId = route.chatId;
   const [tab, setTab] = useState<Tab>('chats');
@@ -307,20 +316,25 @@ export function AgentView() {
   const unsent = useThread(chatId ? null : NEW_CHAT);
   // Cards waiting under Activity, counted whichever tab is showing, so one a program asked for is never out of sight.
   const [waiting, setWaiting] = useState(0);
-  const tabs = TABS.map(([key, text]) => [key, key === 'activity' && waiting ? `${text} (${waiting})` : text] as const);
+  const tabs = TABS.map(([key, text]) => [key, key === 'activity' && waiting ? `${text} ${waiting}` : text] as const);
 
   useEffect(() => {
     if (tab === 'notes') return;
     let current = true;
-    void agentApi<Page<AgentChat>>(`/agent/chats?limit=100&archived=${tab === 'archived'}${ORIGINS[tab] ? `&origin=${ORIGINS[tab]}` : ''}`)
-      // Under Activity, a chat with a card waiting comes before the rest, each group newest first as the server sent it.
-      .then(page => { if (current) setChats(tab === 'activity' ? [...page.items.filter(chat => chat.waiting > 0), ...page.items.filter(chat => !chat.waiting)] : page.items); })
+    const listed = `/agent/chats?limit=100&archived=${tab === 'archived'}${ORIGINS[tab] ? `&origin=${ORIGINS[tab]}` : ''}`;
+    // Under Activity, every chat with a card waiting comes first, however old, then the rest, each newest first.
+    void Promise.all([agentApi<Page<AgentChat>>(listed), tab === 'activity' ? agentApi<Page<AgentChat>>(`${listed}&waiting=true`) : null])
+      .then(([page, waiting]) => {
+        if (!current) return;
+        const first = waiting?.items ?? [];
+        setChats([...first, ...page.items.filter(chat => !first.some(shown => shown.id === chat.id))]);
+      })
       .catch(error => { if (current) fail(error); });
     return () => { current = false; };
   }, [epoch, fail, reload, tab]);
   useEffect(() => {
     let current = true;
-    const count = () => void agentApi<Page<AgentChat>>(`/agent/chats?limit=100&origin=${ORIGINS.activity}`)
+    const count = () => void agentApi<Page<AgentChat>>(`/agent/chats?limit=100&origin=${ORIGINS.activity}&waiting=true`)
       .then(page => { if (current) setWaiting(page.items.reduce((sum, chat) => sum + chat.waiting, 0)); })
       .catch(() => { /* The count stays as it was. */ });
     count();
@@ -407,7 +421,7 @@ export function AgentView() {
           <div className="pane-title"><h1>Agent</h1></div>
           <button type="button" className="icon-btn" title="New chat" aria-label="New chat" onClick={() => { setFound(null); setNote(null); setEditing(null); setTab('chats'); navigate('agent'); }}><Plus size={16} /></button>
         </div>
-        <div className="list-tools"><Segmented label="Show" value={tab} options={tabs} onChange={next => { setTab(next); setNote(null); setEditing(null); }} /></div>
+        <div className="list-tools agent-tabs"><Segmented label="Show" value={tab} options={tabs} onChange={next => { setTab(next); setNote(null); setEditing(null); }} /></div>
         <div className="list-tools"><SearchBox value={query} onChange={setQuery} placeholder={onNotes ? 'Search notes' : 'Search all chats'} /></div>
         <div className="list-scroll">
           {onNotes && notes.map(entry => (
@@ -433,7 +447,7 @@ export function AgentView() {
                   onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); openMenu(chat, under(event.currentTarget), 'row'); } }}>
                   <span className="row-text">
                     <span className="row-title">{chat.title}</span>
-                    {aboutLabel(chat) && <span className="row-excerpt row-about">{aboutLabel(chat)}</span>}
+                    {aboutLabel(chat, sources) && <span className="row-excerpt row-about">{aboutLabel(chat, sources)}</span>}
                     <span className="row-meta">{chat.waiting > 0 && <span className="row-waiting">Waiting for you ·</span>}<time dateTime={chat.updatedAt}>{ago(chat.updatedAt)}</time>{chat.messageCount > 0 && <span>· {plural(chat.messageCount, 'message')}</span>}</span>
                   </span>
                 </button>
@@ -445,7 +459,7 @@ export function AgentView() {
         </div>
       </section>
       {note ? <NoteView key={note.id} note={note} onDeleted={() => { setNote(null); changed(); }} /> : chatId
-        ? <Conversation key={chatId} chatId={chatId} foundMessage={found} status={status} reload={reload} editing={editing} actions={actions} onMenu={(chat, place) => openMenu(chat, place, 'bar')} onSend={send} />
+        ? <Conversation key={chatId} chatId={chatId} foundMessage={found} status={status} reload={reload} editing={editing} actions={actions} onMenu={(chat, place) => openMenu(chat, place, 'bar')} onSend={send} onDecided={changed} />
         : (
           <section className="detail-pane" aria-label="New chat">
             <div className="detail-bar" data-tauri-drag-region><h1 className="chat-title">New chat</h1></div>

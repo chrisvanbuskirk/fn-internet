@@ -83,13 +83,17 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   const placeThread = useThread(placeKey);
   // An answer about a section takes the reading pane, and the items it cites become the list.
   const [place, setPlace] = useState<'closed' | 'answer' | 'item'>('closed');
-  const placeOpen = place !== 'closed' && Boolean(placeThread);
+  // It opens once there's a chat to show, from this window or one the section already had. New chat leaves none.
+  const placeOpen = place !== 'closed' && Boolean(placeThread && (placeThread.threadId || placeThread.exchanges.length));
   const [citedOpen, setCitedOpen] = useState<Item | null>(null);
   const askInput = useRef<HTMLInputElement>(null);
   // What a card removed leaves the list at once, without waiting for the view to load it again.
   const [gone, setGone] = useState<{ items: ReadonlySet<string>; sources: ReadonlySet<string> }>({ items: new Set(), sources: new Set() });
   const sections = useMemo(() => gone.items.size || gone.sources.size ? given.map(section => ({ ...section, items: section.items.filter(item => !gone.items.has(item.id) && (item.saved || !gone.sources.has(item.sourceId))) })) : given, [given, gone]);
-  const shown = placeOpen ? [{ id: 'cited', title: 'Cited in the answer', items: [...new Map(placeThread?.exchanges.at(-1)?.citations.map(item => [item.id, item])).values()] }] : sections;
+  const cited = [...new Map(placeThread?.exchanges.at(-1)?.citations.map(item => [item.id, item])).values()];
+  // The list becomes what the answer just cited. An earlier chat, opened to read, leaves the list as it is.
+  const citing = placeOpen && cited.length > 0;
+  const shown = citing ? [{ id: 'cited', title: 'Cited in the answer', items: cited }] : sections;
   const items = shown.flatMap(section => section.items);
   // Stepping back opens what was open. Arriving any other way has no item, so the first one opens.
   const [selectedId, setSelectedId] = useState<string | null>(() => rememberedItem());
@@ -258,18 +262,18 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
     <div className="reader">
       <section className="list-pane" aria-label="Items">
         <div className="pane-head" data-tauri-drag-region>{head}</div>
-        {ask && runtime && <AskField runtime={runtime} choices={runtimes} threadKey={placeKey!} scope={{ kind: 'section', section: ask.section }} placeholder={`Ask about ${ask.label}…`} className="list-ask" onAsked={() => { setCitedOpen(null); setPlace('answer'); }} onEscape={() => setPlace('closed')} />}
+        {ask && runtime && <AskField runtime={runtime} choices={runtimes} threadKey={placeKey!} scope={{ kind: 'section', section: ask.section }} placeholder={`Ask about ${ask.label}…`} className="list-ask" onAsked={() => { setCitedOpen(null); setPlace('answer'); }} onEscape={() => setPlace('closed')} onShow={place === 'answer' && placeOpen ? undefined : () => { setCitedOpen(null); setPlace('answer'); }} />}
         <div className="list-scroll">
-          {!placeOpen && banner}
-          {!placeOpen && list}
+          {!citing && banner}
+          {!citing && list}
           {shown.map(section => section.items.length > 0 && (
             <div key={section.id} className="list-section">
               {section.title && <h2 className="list-heading">{section.href ? <a href={section.href}>{section.title}</a> : section.title}<span>{section.items.length}</span></h2>}
               {section.items.map(item => <Row key={item.id} item={item} selected={item.id === selected?.id} onSelect={() => choose(item.id)} />)}
             </div>
           ))}
-          {!items.length && !placeOpen && !list && empty}
-          {!placeOpen && foot}
+          {!items.length && !citing && !list && empty}
+          {!citing && foot}
           <div ref={sentinel} aria-hidden="true" />
         </div>
       </section>

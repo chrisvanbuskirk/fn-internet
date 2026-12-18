@@ -191,7 +191,7 @@ const sharingInput = z.object({ readable: z.array(z.string().min(1).max(100)).ma
 const READABLE_SETTING = 'agent.readable';
 // A run of an automation is listed with its automation, so it can't be asked for here.
 const LISTED_ORIGINS = ['chat', 'item', 'section', 'home', 'program'] as const satisfies readonly ChatOrigin[];
-const chatListInput = pageInput.extend({ archived: z.boolean().default(false), after: afterField, origin: z.array(z.enum(LISTED_ORIGINS)).min(1).max(LISTED_ORIGINS.length).optional() }).strict();
+const chatListInput = pageInput.extend({ archived: z.boolean().default(false), after: afterField, origin: z.array(z.enum(LISTED_ORIGINS)).min(1).max(LISTED_ORIGINS.length).optional(), waiting: z.boolean().optional() }).strict();
 const currentInput = z.union([
   z.object({ item: z.string().min(1).max(200) }).strict(),
   z.object({ section: z.string().regex(/^[a-z0-9:_-]{1,60}$/) }).strict(),
@@ -203,7 +203,7 @@ function localDay(at: number): string {
   return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
 }
 /** Whether a caller may see a story's title, by the kind of source it's from. A person sees every one. */
-export type ShowsStory = (connectorId: string) => boolean;
+export type ShowsStory = (story: { itemId: string; connectorId: string }) => boolean;
 const runsInput = pageInput.extend({ after: afterField }).strict();
 const chatChange = z.object({ title: z.string().trim().min(1).max(120).optional(), archived: z.boolean().optional() }).strict()
   .refine(change => change.title !== undefined || change.archived !== undefined, 'Change the title or whether it is archived.');
@@ -412,8 +412,8 @@ const chatTitle = (question: string) => question.length <= 60 ? question : `${qu
 /** A chat as a caller may see it: a story's title only where that kind of source is shared with them. */
 function shownChat(chat: AgentChat, shows?: ShowsStory): AgentChat {
   const { context } = chat;
-  if (!shows || context?.kind !== 'item' || context.title === null || (context.connectorId !== null && shows(context.connectorId))) return chat;
-  return { ...chat, context: { ...context, title: null } };
+  if (!shows || context?.kind !== 'item' || context.title === null || (context.connectorId !== null && shows({ itemId: context.itemId, connectorId: context.connectorId }))) return chat;
+  return { ...chat, context: { ...context, title: null, connectorId: null } };
 }
 
 /**
@@ -631,12 +631,13 @@ export class Agent {
 
   /**
    * Conversations, newest first. With no `origin` it's every chat but an automation's runs, as it always was. With one
-   * or more, only chats that started there.
+   * or more, only chats that started there. `waiting` keeps only chats with a card still waiting, so none is lost past
+   * the first page.
    */
   listChats(input: unknown = {}, shows?: ShowsStory): PositionedPage<AgentChat> {
-    const { limit, offset, archived, after, origin } = chatListInput.parse(input);
+    const { limit, offset, archived, after, origin, waiting } = chatListInput.parse(input);
     this.chats.proposalExpire(this.iso());
-    const page = this.chats.chatList(limit, offset, archived, after, origin);
+    const page = this.chats.chatList(limit, offset, archived, after, origin, waiting);
     return { ...page, items: page.items.map(chat => shownChat(chat, shows)) };
   }
 
@@ -652,6 +653,7 @@ export class Agent {
     const change = chatChange.parse(input);
     this.chat(id);
     this.chats.chatUpdate(id, change);
+    this.chats.proposalExpire(this.iso());
     return shownChat(this.chat(id), shows);
   }
 
@@ -795,6 +797,8 @@ export class Agent {
 
   readAutomation(id: string, input: unknown = {}): { automation: AutomationView; runs: PositionedPage<AgentChat> } {
     const { limit, offset, after } = runsInput.parse(input);
+    // Run out first, so the automation's count of waiting cards and each run's agree.
+    this.chats.proposalExpire(this.iso());
     return { automation: this.automationView(this.automationFound(id), this.now()), runs: this.chats.automationRuns(id, limit, offset, after) };
   }
 
@@ -910,12 +914,13 @@ export class Agent {
 
   /** Checks a question and reserves its chat. The returned function must be run. */
   /** `onThisComputer` is false for a paired device, so nothing that has to be applied here runs from one without a card. */
-  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false, device = false }: { onThisComputer?: boolean; /** Sent from one of the person's own devices, whatever it may approve. */ device?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt'>; scheduled?: boolean } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
+  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt'>; scheduled?: boolean } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
     const parsed = askInput.parse(input);
     // Listing can take a while, so it happens before this holds the agent.
     // With no chat named, a question about a story carries on that story's chat, and one about a section carries on the
-    // chat that section has for today. A program's message never does: it always starts a chat of its own.
-    const place = this.place(parsed.scope, automation ? 'automation' : author === 'program' && !device ? 'program' : 'person');
+    // chat that section has for today. A program's message never does: it always starts a chat of its own. That includes
+    // a device that can't approve, so what it sends can't mark a chat the person began as having read strangers' words.
+    const place = this.place(parsed.scope, automation ? 'automation' : author === 'program' ? 'program' : 'person');
     const carriedOn = () => parsed.chatId || parsed.fresh || automation || place.origin === 'program' ? null : this.chats.chatAt(place);
     const earlier = parsed.chatId ? this.chats.chatFind(parsed.chatId) : carriedOn();
     if (parsed.model || earlier?.model) await this.models({ ...(parsed.runtime ?? earlier?.runtime ? { runtime: parsed.runtime ?? earlier?.runtime } : {}) }).catch(() => undefined);
@@ -942,14 +947,15 @@ export class Agent {
       const runtime = await this.chooseRuntime(existing?.runtime ?? parsed.runtime, scheduled);
       const model = await this.chosenModel(parsed, existing, runtime, author);
       const chat = existing ?? this.chats.chatCreate({ id: randomUUID(), title: automation ? automation.name : chatTitle(parsed.question), named: Boolean(automation), runtime: runtime.id, now: this.iso(), place, ...(automation ? { automationId: automation.id } : {}) });
-      // A chat made empty, as an older client makes one before its first message, takes its place from that message.
-      if (existing && existing.messageCount === 0) this.chats.chatPlace(existing.id, place);
       this.chats.messageSettle(chat.id, this.iso(), STOPPED_BEFORE_FINISHING);
       const token = randomUUID();
       if (!this.chats.chatTurnBegin(chat.id, token, this.iso(), this.iso(this.deadlineMs + TURN_LEASE_MARGIN_MS))) {
         throw new AgentRequestError(409, 'This chat is already answering, here or in another window.', 'busy');
       }
       leased = { id: chat.id, token };
+      // A chat made empty, as an older client makes one before its first message, takes its place from that message,
+      // once the message is sure to be taken.
+      if (existing && existing.messageCount === 0) this.chats.chatPlace(existing.id, place);
       this.chats.chatPrepare(chat.id, { runtime: runtime.id, model, title: chat.named || chat.messageCount > 0 ? undefined : chatTitle(parsed.question), now: this.iso() });
       const lease = leased;
       const turn = { ...this.startTurn(parsed, chat.id, runtime, author, model), onThisComputer, digest };

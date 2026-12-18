@@ -285,10 +285,24 @@ CREATE TABLE sites (
  * Sorts the chats a library had before step 45. A run of an automation is one. A chat whose first message a program
  * sent, or that holds only a program's card, is a program's. Any other goes by what its first message was asked about.
  */
+/**
+ * A chat's count of waiting cards changes when a card is made, claimed, decided, or runs out, with no change to the chat
+ * itself, so each of those moves the chat in the change sequence. Step 45 adds these.
+ */
+const PROPOSALS_SEQ = `CREATE TRIGGER agent_proposals_seq_added AFTER INSERT ON agent_proposals WHEN NEW.status = 'open' BEGIN
+  UPDATE library_changes SET seq = seq + 1;
+  UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.chat_id;
+  END;
+CREATE TRIGGER agent_proposals_seq_changed AFTER UPDATE OF status ON agent_proposals
+  WHEN OLD.status IS NOT NEW.status AND (OLD.status = 'open' OR NEW.status = 'open') BEGIN
+  UPDATE library_changes SET seq = seq + 1;
+  UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.chat_id;
+  END;`;
+
 const CHATS_ORIGIN_BACKFILL = `
 UPDATE agent_chats SET origin = 'automation' WHERE automation_id IS NOT NULL;
 UPDATE agent_chats SET origin = 'program' WHERE automation_id IS NULL AND imported = 0 AND (
-  (SELECT m.role = 'user' AND m.read_untrusted = 1 FROM agent_messages m WHERE m.chat_id = agent_chats.id ORDER BY m.seq LIMIT 1) IS 1
+  (SELECT m.read_untrusted = 1 FROM agent_messages m WHERE m.chat_id = agent_chats.id ORDER BY m.seq LIMIT 1) IS 1
   OR (NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user')
     AND EXISTS (SELECT 1 FROM agent_proposals p WHERE p.chat_id = agent_chats.id)));
 UPDATE agent_chats SET origin = 'home' WHERE origin = 'chat'
@@ -505,6 +519,7 @@ CREATE TABLE inbox_state (account TEXT PRIMARY KEY, newest_id TEXT, last_checked
 ${changesSchema(44)}
 ${REQUEST_KEYS_SCHEMA}
 ${chatsChangesSchema(45)}
+${PROPOSALS_SEQ}
 ${UP_NEXT_SCHEMA}
 ${TRANSCRIPT_CHANGES}
 ${PLAYBACK_SCHEMA}
@@ -621,5 +636,6 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
     CREATE INDEX agent_chats_origin ON agent_chats(origin, context, updated_at DESC);
     DROP TRIGGER IF EXISTS agent_chats_seq_changed;
     ${CHATS_SEQ_CHANGED([...CHATS_SEQ_COLUMNS, ...CHATS_ORIGIN_COLUMNS])}
+    ${PROPOSALS_SEQ}
     ${CHATS_ORIGIN_BACKFILL}`),
 };

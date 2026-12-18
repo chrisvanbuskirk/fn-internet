@@ -227,29 +227,31 @@ export function clearUnsent(key: string): void {
 export type ChatPlace = { item: string } | { section: string };
 
 /**
- * Finds the chat a story or section already has, so a question asked here carries it on, even after the app was closed.
- * A section's is today's. Nothing is looked up once this window knows the chat, or after the person asked for a new one.
+ * Finds the chat a story or section has now, so a question asked here carries it on, even after the app was closed.
+ * A section's is today's. It's asked each time the field shows, so a chat archived or deleted elsewhere, or a section's
+ * chat from a day that has passed, isn't carried on. It waits while a question here is answering, and after the person
+ * asked for a new chat, until that chat starts.
  */
-export function usePlaceChat(key: string, place: ChatPlace | null): void {
+export function usePlaceChat(key: string, place: ChatPlace | null, epoch = 0): void {
   const query = !place ? null : 'item' in place ? `item=${encodeURIComponent(place.item)}` : `section=${encodeURIComponent(place.section)}`;
   useEffect(() => {
     if (!query) return;
-    const known = threads.get(key);
-    if (known?.threadId || known?.fresh) return;
     let current = true;
     void agentApi<{ chat: AgentChat | null }>(`/agent/chats/current?${query}`).then(({ chat }) => {
       const now = threads.get(key);
-      if (!current || !chat || now?.threadId || now?.fresh) return;
-      publish(key, thread => ({ ...thread, threadId: chat.id, runtime: chat.runtime, model: chat.model }));
+      if (!current || now?.fresh || now?.exchanges.some(exchange => exchange.running)) return;
+      if ((now?.threadId ?? null) === (chat?.id ?? null)) return;
+      // What showed for another chat goes with it. Its record is in the Agent view.
+      publish(key, thread => ({ ...thread, threadId: chat?.id ?? null, runtime: chat?.runtime ?? null, model: chat?.model ?? null, replies: null, exchanges: thread.exchanges.filter(exchange => !exchange.started) }));
     }).catch(() => { /* The first question finds it, or starts one. */ });
     return () => { current = false; };
-  }, [key, query]);
+  }, [key, query, epoch]);
 }
 
 async function startTurn(scope: AgentScope | null, question: string, runtime: string, model: string | null | undefined, threadId: string | null, fresh: boolean, signal: AbortSignal, suggested = false): Promise<Response> {
   const response = await agentFetch(threadId ? `/chats/${encodeURIComponent(threadId)}/messages` : '/messages', 'POST', { question, ...(scope ? { scope } : {}), runtime, ...(model !== undefined ? { model } : {}), ...(suggested ? { suggested: true } : {}), ...(!threadId && fresh ? { fresh: true } : {}) }, signal);
-  // The chat may have been deleted elsewhere. A new one carries on.
-  if (response.status === 404 && threadId) return startTurn(scope, question, runtime, model, null, fresh, signal, suggested);
+  // The chat may have been deleted elsewhere. The story's or section's next chat carries on, or a new one.
+  if (response.status === 404 && threadId) return startTurn(scope, question, runtime, model, null, false, signal, suggested);
   if (response.ok) return response;
   if (response.status === 409) setBusyElsewhere(true);
   const data = await response.json().catch(() => null) as { error?: string } | null;

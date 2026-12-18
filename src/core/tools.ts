@@ -637,7 +637,9 @@ const ACT_TARGET = (action: ChannelAction): ChannelTarget => POST_ACTIONS.has(ac
 const sentAs = (...parts: (string | undefined)[]) => JSON.stringify(parts);
 
 /** A chat about a story names it only where that kind of source is shared with whoever is reading the chat. */
-const storyShown = (context: ToolContext) => (connectorId: string) => isReadable(context, connectorId);
+/** A story's title on a chat, shown on the same terms as reading that story. */
+const storyShown = (context: ToolContext) => ({ itemId, connectorId }: { itemId: string; connectorId: string }) =>
+  isReadable(context, connectorId) && (!context.digest || context.service.digestIncludes(context.digest, itemId));
 
 function chatAgent({ agent }: ToolContext): Agent {
   if (!agent) throw new Error('The agent is not available here.');

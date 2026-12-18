@@ -619,7 +619,7 @@ export class Store {
   /** The chat a story or a section's day already has: the one used last, and not one that was put away. */
   chatAt(place: ChatPlace): AgentChat | null {
     if (!place.context) return null;
-    const row = this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE origin = ? AND context = ? AND context_day IS ? AND archived = 0 AND automation_id IS NULL ORDER BY updated_at DESC, id LIMIT 1`)
+    const row = this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE origin = ? AND context = ? AND context_day IS ? AND archived = 0 AND imported = 0 AND automation_id IS NULL ORDER BY updated_at DESC, id LIMIT 1`)
       .get(place.origin, place.context, place.day ?? null);
     return row ? chatFromRow(row) : null;
   }
@@ -636,9 +636,10 @@ export class Store {
   }
 
   /** Conversations. An automation's runs are listed with it instead, so a daily one doesn't bury them. */
-  chatList(limit: number, offset: number, archived = false, after?: ItemPosition, origins?: readonly ChatOrigin[]): PositionedPage<AgentChat> {
+  chatList(limit: number, offset: number, archived = false, after?: ItemPosition, origins?: readonly ChatOrigin[], waitingOnly = false): PositionedPage<AgentChat> {
     // With no origins asked for it's every chat but a run, as it was before a chat had one, so an older client sees no change.
-    const from = origins?.length ? ` AND origin IN (${origins.map(() => '?').join(', ')})` : '';
+    const from = (origins?.length ? ` AND origin IN (${origins.map(() => '?').join(', ')})` : '')
+      + (waitingOnly ? " AND EXISTS (SELECT 1 FROM agent_proposals p WHERE p.chat_id = agent_chats.id AND p.status = 'open')" : '');
     const total = Number(this.db.prepare(`SELECT COUNT(*) AS count FROM agent_chats WHERE archived = ? AND automation_id IS NULL${from}`).get(Number(archived), ...(origins ?? []))!.count);
     const rows = this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE archived = ? AND automation_id IS NULL${from}${after ? ' AND (updated_at < ? OR (updated_at = ? AND id > ?))' : ''} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`)
       .all(Number(archived), ...(origins ?? []), ...(after ? [after.at, after.at, after.id] : []), limit + 1, offset);

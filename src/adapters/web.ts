@@ -456,7 +456,14 @@ async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agen
   // Closing the window stops its turn, even if that's before it starts. A phone can lose its connection at any moment,
   // so its turn carries on, is stored as it is written, and stops if the device asks.
   if (!device) res.once('close', () => left.abort());
-  const run = await agent.begin({ ...await readJson(req), ...(named ? { chatId: named } : {}) }, device && !device.canApprove ? 'program' : 'person', { onThisComputer: !device, device: Boolean(device) });
+  const body = await readJson(req);
+  // The chat goes in the address, or the server finds it, so neither route takes one in the body. A chat named in the
+  // address is carried on, so `fresh` means nothing there either.
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    if (!named && Object.hasOwn(body, 'chatId')) throw new HttpError(400, 'Name a chat in the address, as /agent/chats/{id}/messages.', 'invalid_request', { field: 'chatId' });
+    if (named && Object.hasOwn(body, 'fresh')) throw new HttpError(400, 'A new chat starts at /agent/messages.', 'invalid_request', { field: 'fresh' });
+  }
+  const run = await agent.begin({ ...body as object, ...(named ? { chatId: named } : {}) }, device && !device.canApprove ? 'program' : 'person', { onThisComputer: !device });
   const { chatId } = run;
   turns.set(chatId, { controller: left, deviceId: device?.id ?? null });
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'close' });
@@ -896,8 +903,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           } else if (area === 'chats' && !id) {
             method(req, ['GET', 'POST']);
             if (req.method === 'GET') {
-              const values = query(url, ['archived', 'limit', 'offset', 'after', 'origin']);
-              json(res, 200, agent.listChats({ ...paging(values), archived: boolean(values.archived, 'archived') ?? false, ...(values.origin === undefined ? {} : { origin: values.origin.split(',') }) }));
+              const values = query(url, ['archived', 'limit', 'offset', 'after', 'origin', 'waiting']);
+              json(res, 200, agent.listChats({ ...paging(values), archived: boolean(values.archived, 'archived') ?? false, ...(values.origin === undefined ? {} : { origin: values.origin.split(',') }), ...(values.waiting === undefined ? {} : { waiting: boolean(values.waiting, 'waiting') }) }));
             } else { query(url, []); json(res, 201, agent.createChat(await readJson(req))); }
           } else if (area === 'messages') {
             // A first message, with no chat made for it beforehand. A refused one leaves nothing behind.
