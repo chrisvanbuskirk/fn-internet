@@ -4,7 +4,7 @@ import type { CollectionCounts, CollectionRun } from './types.js';
 import { podcastLinks } from './podcast-audio.js';
 import { PodcastStore } from './podcast-store.js';
 import { OLDEST_UPGRADABLE, SCHEMA, SCHEMA_VERSION, STEPS } from './schema.js';
-import { MAX_ITEM_TEXT } from './types.js';
+import { CHAT_ORIGINS, MAX_ITEM_TEXT } from './types.js';
 import { PODCAST_DEFAULTS, podcastDetails, type PodcastTranscript } from './podcast-types.js';
 import { randomUUID } from 'node:crypto';
 import type { PodcastDigestWindow } from './podcast-digest.js';
@@ -26,7 +26,7 @@ const parseConfig = (value: unknown): Record<string, unknown> => {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch { return {}; }
 };
-import type { AccountSourceProvider, FeedImportResult, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, AutomationRun, AgentMessage, AgentProposal, SearchFeed, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText } from './types.js';
+import type { AccountSourceProvider, FeedImportResult, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText } from './types.js';
 
 // The file keeps its original name, so a library made before the app was renamed still opens.
 export const LIBRARY_FILE = 'fn-internet.sqlite';
@@ -145,8 +145,17 @@ function page<T>(items: T[], total: number, limit: number, offset: number): Page
   return { items, total, limit, offset, nextOffset: offset + items.length < total ? offset + items.length : null };
 }
 
+const chatOrigin = (value: unknown): ChatOrigin => CHAT_ORIGINS.find(origin => origin === value) ?? 'chat';
+/** What a chat is about, with the story's title as the library has it now. A story that's gone has none. */
+function chatContext(row: Row): { context?: ChatContext } {
+  if (row.origin === 'item' && typeof row.context === 'string') {
+    return { context: { kind: 'item', itemId: row.context, title: typeof row.context_title === 'string' ? row.context_title : null, connectorId: typeof row.context_connector === 'string' ? row.context_connector : null, removed: typeof row.context_title !== 'string' } };
+  }
+  if (row.origin === 'section' && typeof row.context === 'string' && typeof row.context_day === 'string') return { context: { kind: 'section', section: row.context, day: row.context_day } };
+  return {};
+}
 function chatFromRow(row: Row): AgentChat {
-  return { id: String(row.id), title: String(row.title), named: Boolean(row.named), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, archived: Boolean(row.archived), messageCount: Number(row.message_count), ...(typeof row.automation_id === 'string' ? { automationId: row.automation_id } : {}), createdAt: String(row.created_at), updatedAt: String(row.updated_at) };
+  return { id: String(row.id), title: String(row.title), named: Boolean(row.named), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, archived: Boolean(row.archived), messageCount: Number(row.message_count), ...(typeof row.automation_id === 'string' ? { automationId: row.automation_id } : {}), origin: chatOrigin(row.origin), ...chatContext(row), waiting: Number(row.waiting), createdAt: String(row.created_at), updatedAt: String(row.updated_at) };
 }
 
 function refreshRunFromRow(row: Row): RefreshRun {
@@ -189,7 +198,12 @@ function proposalFromRow(row: Row, podcasts: PodcastStore): AgentProposal {
   return { ...(canUndo ? { markerUndo: { id: marker.id, batch: marker.token } } : {}), id: String(row.id), chatId: String(row.chat_id), messageId: String(row.message_id), digest: String(row.digest), level: row.level as AgentProposal['level'], title: String(row.title), changes: JSON.parse(String(row.changes)), windowChange: WINDOW_TOOLS.includes(String(row.tool)) ? JSON.parse(String(row.input)) : null, afterReading: Boolean(row.after_reading), status: row.status as AgentProposal['status'], outcome: row.outcome === null ? null : String(row.outcome), createdAt: String(row.created_at), expiresAt: String(row.expires_at), decidedAt: row.decided_at === null ? null : String(row.decided_at) };
 }
 
-const CHAT_COLUMNS = '*, (SELECT COUNT(*) FROM agent_messages m WHERE m.chat_id = agent_chats.id) AS message_count';
+const CHAT_COLUMNS = `*, (SELECT COUNT(*) FROM agent_messages m WHERE m.chat_id = agent_chats.id) AS message_count,
+  (SELECT COUNT(*) FROM agent_proposals p WHERE p.chat_id = agent_chats.id AND p.status = 'open') AS waiting,
+  (SELECT i.title FROM items i WHERE agent_chats.origin = 'item' AND i.id = agent_chats.context) AS context_title,
+  (SELECT s.connector_id FROM items i JOIN sources s ON s.id = i.source_id WHERE agent_chats.origin = 'item' AND i.id = agent_chats.context) AS context_connector`;
+/** Where a new chat came from, and the story, or the section and local day, it's about. */
+export interface ChatPlace { origin: ChatOrigin; context?: string | null; day?: string | null }
 const MAX_SEARCH_TERMS = 16;
 const MATCH_START = '\uE000';
 const MATCH_END = '\uE001';
@@ -595,10 +609,25 @@ export class Store {
     return { ...page(rows.map(noteFromRow), total, query.limit, query.offset), nextAfter: null };
   }
 
-  chatCreate(chat: { id: string; title: string; named: boolean; runtime: string | null; now: string; automationId?: string }): AgentChat {
-    this.db.prepare('INSERT INTO agent_chats(id, title, named, runtime, automation_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(chat.id, chat.title, Number(chat.named), chat.runtime, chat.automationId ?? null, chat.now, chat.now);
+  chatCreate(chat: { id: string; title: string; named: boolean; runtime: string | null; now: string; automationId?: string; place?: ChatPlace }): AgentChat {
+    const place = chat.place ?? { origin: chat.automationId ? 'automation' : 'chat' };
+    this.db.prepare('INSERT INTO agent_chats(id, title, named, runtime, automation_id, origin, context, context_day, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(chat.id, chat.title, Number(chat.named), chat.runtime, chat.automationId ?? null, place.origin, place.context ?? null, place.day ?? null, chat.now, chat.now);
     return this.chatFind(chat.id)!;
+  }
+
+  /** The chat a story or a section's day already has: the one used last, and not one that was put away. */
+  chatAt(place: ChatPlace): AgentChat | null {
+    if (!place.context) return null;
+    const row = this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE origin = ? AND context = ? AND context_day IS ? AND archived = 0 AND imported = 0 AND automation_id IS NULL ORDER BY updated_at DESC, id LIMIT 1`)
+      .get(place.origin, place.context, place.day ?? null);
+    return row ? chatFromRow(row) : null;
+  }
+
+  /** A chat made empty takes its place from the first message sent in it. One that has a message keeps the place it has. */
+  chatPlace(id: string, place: ChatPlace): void {
+    this.db.prepare("UPDATE agent_chats SET origin = ?, context = ?, context_day = ? WHERE id = ? AND origin = 'chat' AND automation_id IS NULL AND NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.chat_id = agent_chats.id)")
+      .run(place.origin, place.context ?? null, place.day ?? null, id);
   }
 
   chatFind(id: string): AgentChat | null {
@@ -607,10 +636,13 @@ export class Store {
   }
 
   /** Conversations. An automation's runs are listed with it instead, so a daily one doesn't bury them. */
-  chatList(limit: number, offset: number, archived = false, after?: ItemPosition): PositionedPage<AgentChat> {
-    const total = Number(this.db.prepare('SELECT COUNT(*) AS count FROM agent_chats WHERE archived = ? AND automation_id IS NULL').get(Number(archived))!.count);
-    const rows = this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE archived = ? AND automation_id IS NULL${after ? ' AND (updated_at < ? OR (updated_at = ? AND id > ?))' : ''} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`)
-      .all(Number(archived), ...(after ? [after.at, after.at, after.id] : []), limit + 1, offset);
+  chatList(limit: number, offset: number, archived = false, after?: ItemPosition, origins?: readonly ChatOrigin[], waitingOnly = false): PositionedPage<AgentChat> {
+    // With no origins asked for it's every chat but a run, as it was before a chat had one, so an older client sees no change.
+    const from = (origins?.length ? ` AND origin IN (${origins.map(() => '?').join(', ')})` : '')
+      + (waitingOnly ? " AND EXISTS (SELECT 1 FROM agent_proposals p WHERE p.chat_id = agent_chats.id AND p.status = 'open')" : '');
+    const total = Number(this.db.prepare(`SELECT COUNT(*) AS count FROM agent_chats WHERE archived = ? AND automation_id IS NULL${from}`).get(Number(archived), ...(origins ?? []))!.count);
+    const rows = this.db.prepare(`SELECT ${CHAT_COLUMNS} FROM agent_chats WHERE archived = ? AND automation_id IS NULL${from}${after ? ' AND (updated_at < ? OR (updated_at = ? AND id > ?))' : ''} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`)
+      .all(Number(archived), ...(origins ?? []), ...(after ? [after.at, after.at, after.id] : []), limit + 1, offset);
     const chats = rows.slice(0, limit).map(chatFromRow);
     return positioned(chats, total, limit, offset, after, rows.length > limit, chat => listPosition(chat.updatedAt, chat.id));
   }
@@ -938,12 +970,12 @@ export class Store {
   }
 
   /** Adds a whole chat or nothing. What arrives is never able to run: only the record of it is kept. */
-  chatImport(record: { chat: Omit<AgentChat, 'messageCount'>; messages: Omit<AgentMessage, 'chatId'>[]; proposals: Omit<AgentProposal, 'chatId' | 'windowChange'>[] }): void {
+  chatImport(record: { chat: Omit<AgentChat, 'messageCount' | 'origin' | 'context' | 'waiting'> & { place: ChatPlace }; messages: Omit<AgentMessage, 'chatId'>[]; proposals: Omit<AgentProposal, 'chatId' | 'windowChange'>[] }): void {
     const { chat, messages, proposals } = record;
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.prepare('INSERT INTO agent_chats(id, title, named, runtime, model, archived, imported, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)')
-        .run(chat.id, chat.title, Number(chat.named), chat.runtime, chat.model ?? null, Number(chat.archived), chat.createdAt, chat.updatedAt);
+      this.db.prepare('INSERT INTO agent_chats(id, title, named, runtime, model, archived, imported, origin, context, context_day, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)')
+        .run(chat.id, chat.title, Number(chat.named), chat.runtime, chat.model ?? null, Number(chat.archived), chat.place.origin, chat.place.context ?? null, chat.place.day ?? null, chat.createdAt, chat.updatedAt);
       const addMessage = this.db.prepare('INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)');
       for (const message of messages) {
         addMessage.run(message.id, chat.id, message.seq, message.role, message.text, message.scope ? JSON.stringify(message.scope) : null, JSON.stringify(message.citations), JSON.stringify(message.tools), message.runtime, message.model ?? null, Number(message.complete), message.error, message.createdAt);

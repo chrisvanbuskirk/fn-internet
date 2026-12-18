@@ -636,6 +636,11 @@ const READ_TARGETS: Partial<Record<ChannelRead, ChannelTarget>> = { post: 'post'
 const ACT_TARGET = (action: ChannelAction): ChannelTarget => POST_ACTIONS.has(action) ? 'post' : 'person';
 const sentAs = (...parts: (string | undefined)[]) => JSON.stringify(parts);
 
+/** A chat about a story names it only where that kind of source is shared with whoever is reading the chat. */
+/** A story's title on a chat, shown on the same terms as reading that story. */
+const storyShown = (context: ToolContext) => ({ itemId, connectorId }: { itemId: string; connectorId: string }) =>
+  isReadable(context, connectorId) && (!context.digest || context.service.digestIncludes(context.digest, itemId));
+
 function chatAgent({ agent }: ToolContext): Agent {
   if (!agent) throw new Error('The agent is not available here.');
   return agent;
@@ -1693,7 +1698,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     description: 'List chats with the on-board agent, most recent first. These are the same chats the app, API, and CLI show. Set archived to list the archived ones instead.',
     inputSchema: z.strictObject({ archived: z.boolean().optional(), ...pagination }), annotations: readOnly, effect: 'local_read', mcp: true,
     agent: { offered: true, confirm: 'none' },
-    run: (context, args) => boundedPage(chatAgent(context).listChats({ limit: args.limit, offset: args.offset ?? 0, archived: args.archived ?? false })),
+    run: (context, args) => boundedPage(chatAgent(context).listChats({ limit: args.limit, offset: args.offset ?? 0, archived: args.archived ?? false }, storyShown(context))),
   }),
   tool({
     name: 'chat_read',
@@ -1707,10 +1712,10 @@ export const TOOLS: readonly ToolDefinition[] = [
     agent: { offered: true, confirm: 'none' },
     run: (context, { id, limit: count, offset, messageId, from }) => {
       if (messageId !== undefined) {
-        const { chat, message } = chatAgent(context).readMessage(id, messageId);
+        const { chat, message } = chatAgent(context).readMessage(id, messageId, storyShown(context));
         return { chat, message: messagePart(message, from ?? 0, part => ({ chat, message: part })) };
       }
-      const { chat, messages } = chatAgent(context).readChat(id, { limit: count, offset: offset ?? 0 });
+      const { chat, messages } = chatAgent(context).readChat(id, { limit: count, offset: offset ?? 0 }, storyShown(context));
       return { chat, messages: chatPage(chat, messages) };
     },
   }),
@@ -1743,7 +1748,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         return { title: quoted(current), changes };
       },
     },
-    run: (context, { id, ...change }) => chatAgent(context).updateChat(id, change),
+    run: (context, { id, ...change }) => chatAgent(context).updateChat(id, change, storyShown(context)),
   }),
   tool({
     name: 'chat_export',

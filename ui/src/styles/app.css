@@ -677,6 +677,9 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 /* A conversation: the person's words set apart on the right, the agent's answer in the reader's own type. */
 .answers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--line) }
 .detail > .answers:first-child { margin-top: 0; padding-top: 0; border-top: 0 }
+.answers-earlier { gap: 10px }
+.answers-earlier > .question:not(:first-child) { margin-top: 16px }
+.answers-earlier + .answers { margin-top: 26px; padding-top: 0; border-top: 0 }
 .turn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; scroll-margin-bottom: 16px }
 .question { display: flex; flex-direction: row-reverse; align-items: center; gap: 4px; margin-left: clamp(28px, 16%, 140px); scroll-margin-block: 24px }
 .question-text { min-width: 0; max-width: 100%; padding: 8px 14px 9px; border-radius: 18px 18px 5px 18px; background: var(--bubble); font-size: 14px; font-weight: 450; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
@@ -765,6 +768,12 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .chat-title { flex: 1; min-width: 0; overflow: hidden; font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap }
 .chat-bar-question { flex: 1; min-width: 0 }
 .confirm-actions { flex: none; gap: 6px }
+/* Five tabs and a count fit the narrowest list, and scroll sideways rather than spill past it. */
+.agent-tabs .segmented { min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none }
+.agent-tabs .segmented button { flex: none; padding: 0 6px }
+.row-about { -webkit-line-clamp: 1; line-clamp: 1 }
+.row-waiting { color: var(--accent); font-weight: 600 }
+.chat-about { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .chat-log { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; padding-top: 28px }
 .chat-log > .question:not(:first-child) { margin-top: 20px }
 .chat-log > .answers { gap: 26px; margin-top: 20px; padding-top: 0; border-top: 0 }
@@ -778,6 +787,7 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .row-wrap { position: relative }
 .row-wrap > .row .row-text { padding-right: 24px }
 .row-wrap .row-meta span { color: var(--text-3) }
+.row-wrap .row-meta .row-waiting { color: var(--accent) }
 .row-more { position: absolute; top: 7px; right: 12px; width: 26px; height: 26px; opacity: 0 }
 .row-wrap:hover .row-more, .row-wrap:focus-within .row-more, .row-wrap.is-menu .row-more { opacity: 1 }
 .row-wrap.is-menu > .row:not([aria-current="true"]) { background: var(--hover) }

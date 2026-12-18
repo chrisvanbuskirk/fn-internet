@@ -3124,6 +3124,8 @@ export class InternetService {
    */
   changes(input: { since?: string; limit?: number } = {}, { chats = false }: { chats?: boolean } = {}): ChangeFeed {
     const { since, limit } = changesInput.parse(input);
+    // Cards that ran out stop counting as waiting, and the chats they were in come again, before the position is read.
+    if (chats) this.store.proposalExpire(new Date(this.now()).toISOString());
     const library = this.store.libraryId();
     const position = this.store.changesPosition();
     const at = (seq: number) => `c1.${library}.${seq}`;
