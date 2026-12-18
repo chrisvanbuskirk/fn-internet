@@ -186,7 +186,10 @@ export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; 
 export interface AgentModel { id: string; name: string; description: string | null; isDefault: boolean }
 export interface AgentModels { runtime: string; available: boolean; items: AgentModel[] }
 export interface AutomationRun { chatId: string; automationId: string; name: string; startedAt: string; updatedAt: string; failed: boolean; waiting: number }
-export interface AgentChat { id: string; title: string; named: boolean; runtime: string | null; model: string | null; archived: boolean; messageCount: number; automationId?: string; createdAt: string; updatedAt: string }
+export type ChatOrigin = import('../../../src/core/types.ts').ChatOrigin;
+export type ChatContext = import('../../../src/core/types.ts').ChatContext;
+/** `origin` says where a chat began, `context` which story or section it is about, and `waiting` how many of its cards are still open. */
+export interface AgentChat { id: string; title: string; named: boolean; runtime: string | null; model: string | null; archived: boolean; messageCount: number; automationId?: string; origin: ChatOrigin; context?: ChatContext; waiting: number; createdAt: string; updatedAt: string }
 /** A request the person saved, and when the agent runs it. Each run is a chat. */
 export interface Automation { id: string; name: string; instruction: string; podcastShows?: string[]; target: 'chat' | 'home'; hours: number[]; days: number[]; enabled: boolean; runtime: string | null; lastRunAt: string | null; lastChatId: string | null; lastError: string | null; createdAt: string; updatedAt: string; nextRunAt: string | null; running: boolean; waiting: number; runs: number }
 /** `scheduled` is false where the app's own schedule is off, so nothing runs by itself. */

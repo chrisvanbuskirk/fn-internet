@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.69.0",
+    "version": "1.70.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -10226,6 +10226,16 @@
             "description": "Lists archived chats instead of the active ones."
           },
           {
+            "name": "origin",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(chat|item|section|home|program)(,(chat|item|section|home|program))*$"
+            },
+            "description": "Lists only chats started in these places, as one name or several joined with commas. Left out, the list is every chat but an automation's runs, as it was before chats had an origin. Send it only to a server that advertises `chats.origin`: an older one refuses it with 400."
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -10893,6 +10903,115 @@
         ]
       }
     },
+    "/agent/messages": {
+      "post": {
+        "operationId": "sendFirstAgentMessage",
+        "summary": "Send a message with no chat made beforehand, and stream the answer",
+        "description": "The same as sending a message to a chat, without naming one. The chat is found or made as the turn starts, after the message is checked and the agent is found free, so a refused message leaves no empty chat behind. A message with an `item` scope carries on that story's chat if it has one. A message with a `section` scope carries on the chat that section has for today, by the local calendar day on the computer running fn internet. Any other message starts a new chat, and so does one sent with `fresh`, or by a program. The first event, `started`, names the chat. A story's chat stays with the agent that started it: a different `runtime` is refused with 400, and `fresh` starts another chat with it. Advertised by the `chats.origin` capability. Streams one JSON event per line. The core can answer a coding request locally to ask which fn internet feature it should serve. When a model answers, the app runs the CLI signed in on this computer, which counts against that plan, and the message and the library text it reads go to that provider. Proposed changes do not run until decided. On a paired device, losing the connection doesn't stop the turn: read the chat for the answer, and use stop to end it. A device that can't approve counts as a program, so the chat counts as having read strangers' words, and that turn can't read the person's X, Bluesky, or Mastodon account, even where that's free.",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "This server run's agent token, on this computer, or a paired device's token from anywhere that can reach this server."
+          },
+          {
+            "name": "X-Fn-Internet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Required mutation marker. This is not an authentication secret."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7e]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A stream of events.",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not on this computer, without the token, or the item is not shared with the agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A question is already running, or no agent is ready.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "agent"
+            ]
+          }
+        ]
+      }
+    },
     "/agent/proposals": {
       "get": {
         "operationId": "listAgentProposals",
@@ -11320,6 +11439,109 @@
           },
           "403": {
             "description": "Not on this computer, or without the agent token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "agent"
+            ]
+          }
+        ]
+      }
+    },
+    "/agent/chats/current": {
+      "get": {
+        "operationId": "currentAgentChat",
+        "summary": "Find the chat a story or a section already has",
+        "description": "The chat a first message with this scope would carry on: a story's chat, or the chat a section has for today. Give `item` or `section`, not both. `chat` is null until one has been asked. An archived chat is never the current one. Advertised by the `chats.origin` capability.",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "This server run's agent token, on this computer, or a paired device's token from anywhere that can reach this server."
+          },
+          {
+            "name": "item",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "description": "A story's ID."
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9:_-]{1,60}$"
+            },
+            "description": "A section's name, as a `section` scope takes it."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The chat, or null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "chat"
+                  ],
+                  "properties": {
+                    "chat": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/AgentChat"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Neither a story nor a section, or both.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not on this computer, without the token, or the item is not shared with the agent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -24166,7 +24388,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links."
+            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand."
           },
           "tailscaleOrigin": {
             "type": [
@@ -24919,6 +25141,10 @@
               "null"
             ],
             "description": "Only a person can choose, from GET /agent/models. Null goes back to the CLI's default, and leaving it out keeps what the chat has. If the CLI no longer lists the chat's model, it goes back to the default. A paired device that can't approve gets 403 for sending this at all."
+          },
+          "fresh": {
+            "type": "boolean",
+            "description": "Only for `POST /agent/messages`. Starts a new chat even where this story or section already has one."
           }
         }
       },
@@ -25753,6 +25979,25 @@
           "automationId": {
             "type": "string",
             "description": "Set when the chat is one run of an automation. Such chats are left out of GET /agent/chats and listed with their automation."
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "chat",
+              "item",
+              "section",
+              "home",
+              "automation",
+              "program"
+            ],
+            "description": "Where the chat was started. `chat` is a conversation a person started on its own. `item` and `section` were asked on a story or a section. `home` is one request on Home. `automation` is one run of an automation. `program` was sent by another program, such as an MCP client. Advertised by the `chats.origin` capability. Treat a value you don't know as `chat`."
+          },
+          "context": {
+            "$ref": "#/components/schemas/ChatContext"
+          },
+          "waiting": {
+            "type": "integer",
+            "description": "How many changes it proposed are still waiting for the person to apply or decline."
           }
         }
       },
@@ -29860,6 +30105,70 @@
             "type": "boolean"
           }
         }
+      },
+      "ChatContext": {
+        "description": "What a chat is about, for one started on a story or a section. A story has one chat. A section has one for each local calendar day on the computer running fn internet.",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "itemId",
+              "title",
+              "connectorId",
+              "removed"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "item"
+              },
+              "itemId": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The story's title as the library has it now. Plain text written by strangers. Null once the story has been removed."
+              },
+              "connectorId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The kind of source the story came from. Null once the story has been removed."
+              },
+              "removed": {
+                "type": "boolean",
+                "description": "True once the story is no longer in the library. Show a fallback label in place of its title."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "section",
+              "day"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "section"
+              },
+              "section": {
+                "type": "string"
+              },
+              "day": {
+                "type": "string",
+                "format": "date",
+                "description": "The local calendar day the chat belongs to."
+              }
+            }
+          }
+        ]
       }
     },
     "securitySchemes": {

@@ -11,6 +11,18 @@
 <main>
 <h1>Agent workflows</h1>
 <p>The CLI and MCP server let an agent manage the same personal internet used by the desktop app. Agents can discover a connection, inspect setup requirements, add a source, and check refreshed content without scraping the UI or editing SQLite.</p>
+<p>Two kinds of agent appear in these guides. The <strong>on-board agent</strong> is the one inside the app: it answers in the Agent view, beside a story, above a section, and on Home, using the Claude Code, Codex, or Grok Build you signed in to. <strong>An agent you run yourself</strong> is a program outside the app, such as Claude Code in a terminal, that reaches your library through the CLI or MCP. This page covers both, and each guide below covers one part in full.</p>
+<table>
+<thead><tr><th>I want to…</th><th>Read</th></tr></thead>
+<tbody><tr><td>Ask the on-board agent something, and find that chat again</td><td><a href="#chat-with-the-on-board-agent">Chat with the on-board agent</a> and <a href="#where-each-chat-goes">Where each chat goes</a></td></tr>
+<tr><td>Know what it may do by itself and what waits for my click</td><td><a href="#what-the-on-board-agent-can-do">What the on-board agent can do</a></td></tr>
+<tr><td>Have it run a request on a schedule</td><td><a href="#automations">Automations</a></td></tr>
+<tr><td>Connect an agent I run myself, and see every tool it gets</td><td><a href="mcp.html">MCP server</a> and <a href="#cli">CLI</a></td></tr>
+<tr><td>Let the agent read or post with my accounts</td><td><a href="channels.html">Your accounts</a></td></tr>
+<tr><td>Use chats from a phone or another computer</td><td><a href="api.html#pair-a-device">Pair a device</a></td></tr>
+<tr><td>Understand how feed text is kept from steering it</td><td><a href="prompt-injection.html">Prompt injection</a></td></tr>
+</tbody>
+</table>
 
 <h2 id="the-app-and-daily-selection">The app and daily selection</h2>
 <p>For foreground development, start the server with <code>npm start</code> after building, or the app with <code>npm run desktop:dev</code>, when no other server is running. For installed LaunchAgents, use the restart command in <a href="operations.html">the operations guide</a>. On this Mac:</p>
@@ -244,9 +256,30 @@ node dist/adapters/cli.js chat send --chat CHAT_ID --message "Save the second on
 node dist/adapters/cli.js chat proposals --chat CHAT_ID --status open
 node dist/adapters/cli.js chat apply PROPOSAL_ID
 </code></pre>
-<p><code>chat send</code> waits for the whole answer and prints it as JSON, or writes one event per line with <code>--stream</code>. It also takes <code>--stdin</code>, <code>--item ID</code>, and <code>--runtime claude-code|codex|grok-build</code>. <code>chat list</code>, <code>chat new</code>, <code>chat show ID</code>, <code>chat rename ID --title TEXT</code>, <code>chat archive ID</code>, <code>chat unarchive ID</code>, <code>chat decline PROPOSAL_ID</code>, <code>chat delete ID</code>, and <code>agent status</code> do what they say.</p>
+<p><code>chat send</code> waits for the whole answer and prints it as JSON, or writes one event per line with <code>--stream</code>. It also takes <code>--stdin</code>, <code>--item ID</code>, and <code>--runtime claude-code|codex|grok-build</code>. With <code>--item</code> or <code>--section</code> and no <code>--chat</code>, it carries on the chat that story or section already has, and <code>--new</code> starts another. <code>chat list --from item,section</code> lists only chats that began in those places. <code>chat list</code>, <code>chat new</code>, <code>chat show ID</code>, <code>chat rename ID --title TEXT</code>, <code>chat archive ID</code>, <code>chat unarchive ID</code>, <code>chat decline PROPOSAL_ID</code>, <code>chat delete ID</code>, and <code>agent status</code> do what they say.</p>
 <p>MCP clients get <code>fn_internet_chat_list</code>, <code>fn_internet_chat_read</code>, <code>fn_internet_chat_search</code>, and <code>fn_internet_chat_send</code>.</p>
 <p>Sending runs the Claude Code, Codex, or Grok Build signed in on this computer. It counts against that plan, and the message and the library text it reads go to that provider. Changes the agent proposes do not run until a person decides in the app or with <code>chat apply</code>. Set <code>FN_INTERNET_CLAUDE_PATH</code>, <code>FN_INTERNET_CODEX_PATH</code>, or <code>FN_INTERNET_GROK_PATH</code> if a program isn't found.</p>
+
+<h3 id="where-each-chat-goes">Where each chat goes</h3>
+<p>You can ask the agent from several places. Every question becomes part of a chat in the library, and each chat remembers where it began, so the Agent view can keep them apart:</p>
+<div class="scroll"><table>
+<thead><tr><th>Where you ask</th><th>What it starts or carries on</th><th>Where to find it in Agent</th></tr></thead>
+<tbody><tr><td>The Agent view</td><td>A chat you start and name yourself. <strong>New chat</strong> starts another.</td><td><strong>Chats</strong></td></tr>
+<tr><td>The field under a story</td><td>That story's one chat. Asking again, after closing the app or from the CLI with <code>--item</code>, carries it on, and what was said before shows under the story.</td><td><strong>Reading</strong>, under the story's title</td></tr>
+<tr><td>The field above a section, such as Today</td><td>That section's chat for the day. The first question on a new local day starts a new one.</td><td><strong>Reading</strong>, under the section's name and day</td></tr>
+<tr><td>The field on Home</td><td>A chat for each request, because each one is a separate change to the page. <strong>Continue this chat</strong> carries one on.</td><td><strong>Activity</strong></td></tr>
+<tr><td>A program, with <code>fn_internet_chat_send</code> over MCP</td><td>A chat of its own each time, so a program never writes into a conversation you started.</td><td><strong>Activity</strong></td></tr>
+<tr><td>An automation</td><td>A chat for each run.</td><td>Under its automation, in <strong>Automations</strong></td></tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>One agent per chat.</strong> A story's or section's chat stays with the agent that started it, the same as a chat in the Agent view, so the field shows that agent's name with no menu. What a chat reads goes to that agent's provider, and switching in the middle would send one provider what you agreed to send another. <strong>New chat</strong> beside the field starts another chat about the same story or section, with any agent. The earlier one stays under <strong>Reading</strong>.</li>
+<li><strong>Cards that are waiting.</strong> <strong>Activity</strong> shows how many cards are waiting in its chats, whichever tab you're on, and lists those chats first, marked <strong>Waiting for you</strong>. A card a program asked for is there until you decide it or it runs out.</li>
+<li><strong>A story that was removed.</strong> Its chat stays, and says <strong>Removed story</strong> where the title was.</li>
+<li><strong>No empty chats.</strong> A chat is made when its first message is taken. A message that's refused, or sent while the agent is busy, leaves nothing in the list.</li>
+<li><strong>Chats from before this.</strong> Each was sorted once by how it began. None was merged, archived, or removed, so a story asked about several times before has several chats under <strong>Reading</strong>, and the newest one carries on.</li>
+</ul>
+<p>An export keeps where each chat began, and an import keeps it too. Another client reads it as <code>origin</code> and <code>context</code>: see <a href="api.html#where-a-chat-came-from">where a chat came from</a>.</p>
 
 <h3 id="copy-and-manage-a-chat">Copy and manage a chat</h3>
 <p>In the app, each chat in <strong>Agent</strong> has a menu, from a right-click on its row, the <code>…</code> button beside it, or the <code>…</code> in the chat's bar. It has <strong>Rename</strong>, <strong>Archive</strong> or <strong>Unarchive</strong>, <strong>Copy as text</strong>, <strong>Copy as Markdown</strong>, <strong>Export</strong>, and <strong>Delete</strong>. Delete asks first, and a chat stays a person's to delete: no agent tool can do it.</p>

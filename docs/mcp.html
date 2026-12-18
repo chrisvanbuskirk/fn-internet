@@ -92,10 +92,10 @@
 <h3 id="chats">Chats with the on-board agent</h3>
 <div class="scroll"><table>
 <thead><tr><th>Tool</th><th>What it does</th><th>Effect</th><th>Over MCP</th></tr></thead>
-<tbody><tr id="tool-chat_list"><td><code>chat_list</code></td><td>The chats the app shows, newest first, or the archived ones</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tbody><tr id="tool-chat_list"><td><code>chat_list</code></td><td>The chats the app shows, newest first, or the archived ones. Each says where it began, as <code>origin</code>, and how many of its cards are <code>waiting</code>. A story's title comes only where its source is shared with the agent</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
 <tr id="tool-chat_read"><td><code>chat_read</code></td><td>One chat's messages, citations, and cards with their status. A message too long to send whole comes alone, in part, with <code>textNext</code>: pass its ID as <code>messageId</code> and <code>textNext</code> as <code>from</code> until it's null</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
 <tr id="tool-chat_search"><td><code>chat_search</code></td><td>Searches every chat, and returns plain-text excerpts</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
-<tr id="tool-chat_send"><td><code>chat_send</code></td><td>Asks the on-board agent and waits for the whole answer, starting a new chat when <code>chatId</code> is omitted. It runs the Claude Code, Codex, or Grok Build signed in here, against that plan, and sends the question and what it reads to that provider</td><td><span class="chip leaves">Leaves</span></td><td>The message counts as a program's, so the chat can't propose anything that costs money, read your accounts, or add an address from it. Any cards it raises wait for the person in the app or CLI</td></tr>
+<tr id="tool-chat_send"><td><code>chat_send</code></td><td>Asks the on-board agent and waits for the whole answer, starting a new chat when <code>chatId</code> is omitted, which the app lists under <a href="agent-workflows.html#where-each-chat-goes">Activity</a>. It runs the Claude Code, Codex, or Grok Build signed in here, against that plan, and sends the question and what it reads to that provider</td><td><span class="chip leaves">Leaves</span></td><td>The message counts as a program's, so the chat can't propose anything that costs money, read your accounts, or add an address from it. Any cards it raises wait for the person in the app or CLI</td></tr>
 </tbody>
 </table></div>
 

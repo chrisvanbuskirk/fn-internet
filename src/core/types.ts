@@ -811,6 +811,21 @@ export interface AccountSourceProposal {
   avatarUrl?: string;
 }
 
+/**
+ * Where a chat came from. `chat` is a conversation a person started on its own. `item` and `section` were asked on a
+ * story or a section, `home` is one request on Home, `automation` is one run, and `program` was sent by another program.
+ */
+export type ChatOrigin = 'chat' | 'item' | 'section' | 'home' | 'automation' | 'program';
+export const CHAT_ORIGINS: readonly ChatOrigin[] = ['chat', 'item', 'section', 'home', 'automation', 'program'];
+
+/**
+ * What a chat is about. A story has one chat. `title` is the story's own, written by strangers, and null once the story
+ * is gone or for a caller it isn't shared with. A section has one chat for each local day.
+ */
+export type ChatContext =
+  | { kind: 'item'; itemId: string; title: string | null; connectorId: string | null; removed: boolean }
+  | { kind: 'section'; section: string; day: string };
+
 export interface AgentChat {
   id: string;
   title: string;
@@ -825,6 +840,12 @@ export interface AgentChat {
   messageCount: number;
   /** Set when the chat is one run of an automation. Such chats are listed with their automation, not with conversations. */
   automationId?: string;
+  /** Where the chat was started, which never changes once it has a message. */
+  origin: ChatOrigin;
+  /** The story or section a chat is about, for the ones started on one. */
+  context?: ChatContext;
+  /** Cards in it still waiting for the person. */
+  waiting: number;
   createdAt: string;
   updatedAt: string;
 }

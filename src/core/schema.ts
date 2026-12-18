@@ -9,7 +9,7 @@ import { podcastLinks } from './podcast-audio.js';
  * up with exactly what this file makes, so the two can't drift apart. When a version ships to a real library, save its
  * schema as `test/fixtures/schema-N.sql`, definitions only, so that test keeps upgrading from it.
  */
-export const SCHEMA_VERSION = 44;
+export const SCHEMA_VERSION = 45;
 
 /**
  * The oldest version this app upgrades. Everything before it was made while the app was being built, before its first
@@ -41,20 +41,24 @@ const SOURCES_GONE = `CREATE TRIGGER sources_seq_gone AFTER DELETE ON sources BE
   END;
 `;
 
+/** The columns of `agent_chats` whose changes a syncing client needs to learn of. Step 45 adds where a chat came from. */
+const CHATS_SEQ_COLUMNS = ['title', 'named', 'runtime', 'model', 'archived', 'updated_at'];
+const CHATS_ORIGIN_COLUMNS = ['origin', 'context', 'context_day'];
+const CHATS_SEQ_CHANGED = (columns: string[]) => `CREATE TRIGGER agent_chats_seq_changed AFTER UPDATE OF ${columns.join(', ')} ON agent_chats
+  WHEN ${columns.map(column => `OLD.${column} IS NOT NEW.${column}`).join(' OR ')} BEGIN
+  UPDATE library_changes SET seq = seq + 1;
+  UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
+  END;`;
+
 /** Chats and notes in the change sequence, which `SCHEMA` holds and step 30 adds. A chat's messages are read with the chat. */
-const CHATS_CHANGES_SCHEMA = `
+const chatsChangesSchema = (version: 30 | 45) => `
 CREATE INDEX agent_chats_seq ON agent_chats(seq);
 CREATE INDEX notes_seq ON notes(seq);
 CREATE TRIGGER agent_chats_seq_added AFTER INSERT ON agent_chats BEGIN
   UPDATE library_changes SET seq = seq + 1;
   UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
   END;
-CREATE TRIGGER agent_chats_seq_changed AFTER UPDATE OF title, named, runtime, model, archived, updated_at ON agent_chats
-  WHEN OLD.title IS NOT NEW.title OR OLD.named IS NOT NEW.named OR OLD.runtime IS NOT NEW.runtime OR OLD.model IS NOT NEW.model
-  OR OLD.archived IS NOT NEW.archived OR OLD.updated_at IS NOT NEW.updated_at BEGIN
-  UPDATE library_changes SET seq = seq + 1;
-  UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
-  END;
+${CHATS_SEQ_CHANGED(version === 45 ? [...CHATS_SEQ_COLUMNS, ...CHATS_ORIGIN_COLUMNS] : CHATS_SEQ_COLUMNS)}
 CREATE TRIGGER agent_chats_seq_gone AFTER DELETE ON agent_chats BEGIN
   UPDATE library_changes SET seq = seq + 1;
   INSERT INTO changes_gone(seq, kind, id, at) VALUES ((SELECT seq FROM library_changes), 'chat', OLD.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
@@ -277,6 +281,28 @@ CREATE TABLE sites (
   checked_at TEXT, added_at TEXT NOT NULL
   );`;
 
+/**
+ * Sorts the chats a library had before step 45. A run of an automation is one. A chat whose first message a program
+ * sent, or that holds only a program's card, is a program's. Any other goes by what its first message was asked about.
+ */
+const CHATS_ORIGIN_BACKFILL = `
+UPDATE agent_chats SET origin = 'automation' WHERE automation_id IS NOT NULL;
+UPDATE agent_chats SET origin = 'program' WHERE automation_id IS NULL AND imported = 0 AND (
+  (SELECT m.role = 'user' AND m.read_untrusted = 1 FROM agent_messages m WHERE m.chat_id = agent_chats.id ORDER BY m.seq LIMIT 1) IS 1
+  OR (NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user')
+    AND EXISTS (SELECT 1 FROM agent_proposals p WHERE p.chat_id = agent_chats.id)));
+UPDATE agent_chats SET origin = 'home' WHERE origin = 'chat'
+  AND (SELECT json_extract(m.scope, '$.kind') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1) IS 'home';
+UPDATE agent_chats SET origin = 'item',
+  context = (SELECT json_extract(m.scope, '$.itemId') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1)
+  WHERE origin = 'chat'
+  AND (SELECT json_extract(m.scope, '$.kind') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1) IS 'item';
+UPDATE agent_chats SET origin = 'section',
+  context = (SELECT json_extract(m.scope, '$.section') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1),
+  context_day = date(created_at, 'localtime')
+  WHERE origin = 'chat'
+  AND (SELECT json_extract(m.scope, '$.kind') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1) IS 'section';`;
+
 export const SCHEMA = `
 CREATE TABLE sources (
   id TEXT PRIMARY KEY, connector_id TEXT NOT NULL, name TEXT NOT NULL,
@@ -322,7 +348,8 @@ CREATE TABLE agent_chats (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, named INTEGER NOT NULL DEFAULT 0, runtime TEXT,
   archived INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, turn_token TEXT, turn_until TEXT
-  , imported INTEGER NOT NULL DEFAULT 0, model TEXT, automation_id TEXT, seq INTEGER NOT NULL DEFAULT 0);
+  , imported INTEGER NOT NULL DEFAULT 0, model TEXT, automation_id TEXT, seq INTEGER NOT NULL DEFAULT 0,
+  origin TEXT NOT NULL DEFAULT 'chat', context TEXT, context_day TEXT);
 CREATE TABLE agent_messages (
   id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES agent_chats(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL,
@@ -455,6 +482,7 @@ CREATE TABLE automations (
   last_run_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT
   );
 CREATE INDEX agent_chats_automation ON agent_chats(automation_id, created_at DESC);
+CREATE INDEX agent_chats_origin ON agent_chats(origin, context, updated_at DESC);
 CREATE TABLE refresh_runs (
   id TEXT PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, started_by TEXT NOT NULL, scope TEXT NOT NULL,
   ok INTEGER NOT NULL, failed INTEGER NOT NULL, inserted INTEGER NOT NULL, waited TEXT NOT NULL
@@ -476,7 +504,7 @@ CREATE INDEX inbox_events_order ON inbox_events(account, event_at DESC, id DESC)
 CREATE TABLE inbox_state (account TEXT PRIMARY KEY, newest_id TEXT, last_checked_at TEXT, last_attempt_at TEXT, last_error TEXT, more_waiting INTEGER NOT NULL DEFAULT 0);
 ${changesSchema(44)}
 ${REQUEST_KEYS_SCHEMA}
-${CHATS_CHANGES_SCHEMA}
+${chatsChangesSchema(45)}
 ${UP_NEXT_SCHEMA}
 ${TRANSCRIPT_CHANGES}
 ${PLAYBACK_SCHEMA}
@@ -532,7 +560,7 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       UPDATE agent_chats SET seq = n.n + (SELECT seq FROM library_changes) FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS n FROM agent_chats) AS n WHERE agent_chats.id = n.id;
       UPDATE notes SET seq = n.n + (SELECT seq FROM library_changes) + (SELECT COUNT(*) FROM agent_chats) FROM (SELECT pk, ROW_NUMBER() OVER (ORDER BY pk) AS n FROM notes) AS n WHERE notes.pk = n.pk;
       UPDATE library_changes SET seq = seq + (SELECT COUNT(*) FROM agent_chats) + (SELECT COUNT(*) FROM notes);`);
-    db.exec(CHATS_CHANGES_SCHEMA);
+    db.exec(chatsChangesSchema(30));
   },
   31: db => db.exec(`ALTER TABLE podcast_episodes ADD COLUMN queue_position INTEGER;
     ALTER TABLE podcast_episodes ADD COLUMN queue_added_at TEXT; ${UP_NEXT_SCHEMA}`),
@@ -584,4 +612,14 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
   44: db => db.exec(`ALTER TABLE items ADD COLUMN comments_url TEXT;
     DROP TRIGGER IF EXISTS items_seq_changed;
     ${ITEMS_SEQ_CHANGED([...ITEMS_SEQ_COLUMNS, 'comments_url'])}`),
+  // Where each chat came from, so a story has one chat and the list can tell a conversation from a Home request or a
+  // program's. Chats already there are sorted by their first message, the way a new one is by the message that makes it,
+  // and a section's chat belongs to the local day it was started on. Each chat this sorts moves in the change sequence.
+  45: db => db.exec(`ALTER TABLE agent_chats ADD COLUMN origin TEXT NOT NULL DEFAULT 'chat';
+    ALTER TABLE agent_chats ADD COLUMN context TEXT;
+    ALTER TABLE agent_chats ADD COLUMN context_day TEXT;
+    CREATE INDEX agent_chats_origin ON agent_chats(origin, context, updated_at DESC);
+    DROP TRIGGER IF EXISTS agent_chats_seq_changed;
+    ${CHATS_SEQ_CHANGED([...CHATS_SEQ_COLUMNS, ...CHATS_ORIGIN_COLUMNS])}
+    ${CHATS_ORIGIN_BACKFILL}`),
 };

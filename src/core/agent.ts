@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { InternetService } from './service.js';
 import { AgentToolGate, MODEL_READABLE_CONNECTORS, NEVER_SHARED_AS_A_KIND, suggestedAddress, suggestedHandle, TOOLS, type AgentToolSpec } from './tools.js';
 import { mayHaveGoneOut } from './channel-types.js';
-import { searchTerms, WINDOW_TOOLS } from './store.js';
+import { searchTerms, WINDOW_TOOLS, type ChatPlace } from './store.js';
 import { writeChatExport } from './backups.js';
 import type { ScheduleStatus } from './schedule.js';
 import { podcastDigestWindow, type PodcastDigestWindow } from './podcast-digest.js';
@@ -12,7 +12,7 @@ import type { PodcastChapter } from './types.js';
 import type { TranscriptSegment } from './podcast-types.js';
 import { automationChange, automationDue, automationInput, lastAutomationSlot, MAX_AUTOMATIONS, nextAutomationSlot, type Automation, type AutomationView } from './automations.js';
 import type { NativeSearch, NativeSearchAnswer, NativeSearcher, WebResult } from './web-search.js';
-import type { AgentChat, AutomationRun, AgentCitation, CitedItem, AgentMessage, AgentProposal, AgentSearchHit, AppSettingsChange, BackupFile, DirectorySearchChange, Item, OpenPageChange, Page, SearchFeed, Source, SuggestedShow } from './types.js';
+import type { AgentChat, ChatOrigin, AutomationRun, AgentCitation, CitedItem, AgentMessage, AgentProposal, AgentSearchHit, AppSettingsChange, BackupFile, DirectorySearchChange, Item, OpenPageChange, Page, SearchFeed, Source, SuggestedShow } from './types.js';
 import { errorCodeFor, type ErrorCode } from './types.js';
 import { citationKey, citationParts } from './citations.js';
 import { afterField } from './item-position.js';
@@ -176,6 +176,8 @@ const askInput = z.object({
   suggested: z.boolean().optional(),
   /** A person's choice. Null goes back to the CLI's default, and leaving it out keeps what the chat has. */
   model: modelId.nullable().optional(),
+  /** With no chat named: start a new one, even where this story or section already has a chat. */
+  fresh: z.boolean().optional(),
 }).strict();
 const modelsInput = z.object({ runtime: z.string().min(1).max(40).optional() }).strict();
 const MODELS_FRESH_MS = 60 * 60_000;
@@ -187,7 +189,21 @@ const proposalQuery = pageInput.extend({ chatId: z.string().min(1).max(200).opti
 const decideInput = z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/), decision: z.enum(['apply', 'decline']), fromWindow: z.boolean().optional() }).strict();
 const sharingInput = z.object({ readable: z.array(z.string().min(1).max(100)).max(50) }).strict();
 const READABLE_SETTING = 'agent.readable';
-const chatListInput = pageInput.extend({ archived: z.boolean().default(false), after: afterField }).strict();
+// A run of an automation is listed with its automation, so it can't be asked for here.
+const LISTED_ORIGINS = ['chat', 'item', 'section', 'home', 'program'] as const satisfies readonly ChatOrigin[];
+const chatListInput = pageInput.extend({ archived: z.boolean().default(false), after: afterField, origin: z.array(z.enum(LISTED_ORIGINS)).min(1).max(LISTED_ORIGINS.length).optional() }).strict();
+const currentInput = z.union([
+  z.object({ item: z.string().min(1).max(200) }).strict(),
+  z.object({ section: z.string().regex(/^[a-z0-9:_-]{1,60}$/) }).strict(),
+]);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** The local calendar day, which is when a section's chat starts over. */
+function localDay(at: number): string {
+  const day = new Date(at);
+  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+}
+/** Whether a caller may see a story's title, by the kind of source it's from. A person sees every one. */
+export type ShowsStory = (connectorId: string) => boolean;
 const runsInput = pageInput.extend({ after: afterField }).strict();
 const chatChange = z.object({ title: z.string().trim().min(1).max(120).optional(), archived: z.boolean().optional() }).strict()
   .refine(change => change.title !== undefined || change.archived !== undefined, 'Change the title or whether it is archived.');
@@ -208,11 +224,20 @@ const exportInput = z.object({ chatId: z.string().min(1).max(200).optional() }).
 
 const instant = z.string().max(40).refine(value => !Number.isNaN(Date.parse(value))).transform(value => new Date(value).toISOString());
 // Reserved words are routes, so a chat can't take one as its ID.
-const recordId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).refine(id => !['search', 'export', 'import'].includes(id));
+const recordId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).refine(id => !['search', 'export', 'import', 'current'].includes(id));
 const exportHeader = z.object({ format: z.literal(EXPORT_FORMAT), version: z.number().int().min(1), exportedAt: z.string().max(40) }).strict();
 const importedCitation = z.object({ id: z.string().min(1).max(200), seconds: z.number().min(0).max(604800).optional(), title: z.string().max(2_000), sourceName: z.string().max(500), url: z.string().max(4_000) }).strict();
 const importedChat = z.object({
-  chat: z.object({ id: recordId, title: z.string().min(1).max(200), named: z.boolean(), runtime: z.string().min(1).max(40).nullable(), model: modelId.nullable().optional(), archived: z.boolean(), createdAt: instant, updatedAt: instant }).strict(),
+  chat: z.object({ id: recordId, title: z.string().min(1).max(200), named: z.boolean(), runtime: z.string().min(1).max(40).nullable(), model: modelId.nullable().optional(), archived: z.boolean(), createdAt: instant, updatedAt: instant,
+    // Where it came from. An export from before chats had one leaves these out, and its first message says instead.
+    origin: z.enum(['chat', 'item', 'section', 'home', 'automation', 'program']).optional(),
+    context: z.union([
+      z.object({ kind: z.literal('item'), itemId: z.string().min(1).max(200) }),
+      z.object({ kind: z.literal('section'), section: z.string().regex(/^[a-z0-9:_-]{1,60}$/), day: z.string().regex(DAY) }),
+    ]).optional(),
+    // The automation it was a run of isn't brought in, so this is read and left out.
+    automationId: z.string().max(200).optional(),
+  }).strict(),
   messages: z.array(z.object({
     id: recordId, seq: z.number().int().min(1), role: z.enum(['user', 'assistant']), text: z.string().max(1_000_000), scope: scopeInput.nullable(), readUntrusted: z.boolean().optional(),
     citations: z.array(importedCitation).max(1_000), tools: z.array(z.object({ name: z.string().max(100), status: z.string().max(40) }).strict()).max(10_000),
@@ -384,6 +409,28 @@ const chatTitle = (question: string) => question.length <= 60 ? question : `${qu
  * so the app, API, CLI, and MCP share them. Changes wait for a person's decision, and every limit
  * here holds whatever the runtime or the model does.
  */
+/** A chat as a caller may see it: a story's title only where that kind of source is shared with them. */
+function shownChat(chat: AgentChat, shows?: ShowsStory): AgentChat {
+  const { context } = chat;
+  if (!shows || context?.kind !== 'item' || context.title === null || (context.connectorId !== null && shows(context.connectorId))) return chat;
+  return { ...chat, context: { ...context, title: null } };
+}
+
+/**
+ * Where an imported chat belongs. A newer export says. An older one doesn't, so its first message does, as it did for
+ * the chats a library already had. A run's automation isn't brought in with it, so it comes in as a conversation.
+ */
+function importedPlace(chat: z.output<typeof importedChat>['chat'], messages: z.output<typeof importedChat>['messages']): ChatPlace {
+  if (chat.origin === 'item' && chat.context?.kind === 'item') return { origin: 'item', context: chat.context.itemId };
+  if (chat.origin === 'section' && chat.context?.kind === 'section') return { origin: 'section', context: chat.context.section, day: chat.context.day };
+  if (chat.origin === 'home' || chat.origin === 'program') return { origin: chat.origin };
+  if (chat.origin !== undefined || chat.automationId !== undefined) return { origin: 'chat' };
+  const scope = [...messages].sort((a, b) => a.seq - b.seq).find(message => message.role === 'user')?.scope;
+  if (scope?.kind === 'item') return { origin: 'item', context: scope.itemId };
+  if (scope?.kind === 'section') return { origin: 'section', context: scope.section, day: localDay(Date.parse(chat.createdAt)) };
+  return { origin: scope?.kind === 'home' ? 'home' : 'chat' };
+}
+
 export class Agent {
   private readonly gate: AgentToolGate;
   private readonly runtimes: Map<string, AgentRuntime>;
@@ -582,16 +629,30 @@ export class Agent {
     return this.chats.chatCreate({ id: randomUUID(), title: title ?? 'New chat', named: Boolean(title), runtime: runtime ?? null, now: this.iso() });
   }
 
-  listChats(input: unknown = {}): PositionedPage<AgentChat> {
-    const { limit, offset, archived, after } = chatListInput.parse(input);
-    return this.chats.chatList(limit, offset, archived, after);
+  /**
+   * Conversations, newest first. With no `origin` it's every chat but an automation's runs, as it always was. With one
+   * or more, only chats that started there.
+   */
+  listChats(input: unknown = {}, shows?: ShowsStory): PositionedPage<AgentChat> {
+    const { limit, offset, archived, after, origin } = chatListInput.parse(input);
+    this.chats.proposalExpire(this.iso());
+    const page = this.chats.chatList(limit, offset, archived, after, origin);
+    return { ...page, items: page.items.map(chat => shownChat(chat, shows)) };
   }
 
-  updateChat(id: string, input: unknown): AgentChat {
+  /** The chat a question about this story, or this section today, would carry on. None until one is asked. */
+  currentChat(input: unknown, shows?: ShowsStory): { chat: AgentChat | null } {
+    const asked = currentInput.parse(input);
+    this.chats.proposalExpire(this.iso());
+    const chat = this.chats.chatAt('item' in asked ? { origin: 'item', context: asked.item } : { origin: 'section', context: asked.section, day: localDay(this.now()) });
+    return { chat: chat && shownChat(chat, shows) };
+  }
+
+  updateChat(id: string, input: unknown, shows?: ShowsStory): AgentChat {
     const change = chatChange.parse(input);
     this.chat(id);
     this.chats.chatUpdate(id, change);
-    return this.chat(id);
+    return shownChat(this.chat(id), shows);
   }
 
   /** Finds words in every stored chat, archived ones included unless asked otherwise. */
@@ -616,9 +677,10 @@ export class Agent {
         chats.proposalExpire(now());
         const found = chats.chatFind(id);
         if (!found) continue;
-        const { messageCount: _messageCount, ...chat } = found;
+        // What it's about goes as the story's ID or the section and day. The story's title is the library's, not the chat's.
+        const { messageCount: _messageCount, waiting: _waiting, context, ...chat } = found;
         yield {
-          chat,
+          chat: { ...chat, ...(context ? { context: context.kind === 'item' ? { kind: context.kind, itemId: context.itemId } : context } : {}) },
           messages: chats.messageAll(id).map(({ chatId: _chatId, ...message }) => message),
           proposals: chats.proposalAll(id).map(({ chatId: _chatId, windowChange: _windowChange, markerUndo: _markerUndo, ...proposal }) => proposal),
         };
@@ -659,7 +721,7 @@ export class Agent {
       try {
         this.chats.chatImport({
           // A file can say what answered, but it doesn't get to choose what answers next.
-          chat: { ...chat, model: null },
+          chat: { id: chat.id, title: chat.title, named: chat.named, runtime: chat.runtime, archived: chat.archived, createdAt: chat.createdAt, updatedAt: chat.updatedAt, model: null, place: importedPlace(chat, messages) },
           // A file can name any address, so an imported answer has no add buttons.
           messages: messages.map(({ feeds: _feeds, shows: _shows, ...message }) => ({ ...message, model: message.model ?? null, readUntrusted: true, complete: true, error: message.complete ? message.error : message.error ?? STOPPED_BEFORE_FINISHING })),
           proposals: proposals.map(proposal => ['open', 'working'].includes(proposal.status) ? { ...proposal, afterReading: true, status: 'expired' as const, decidedAt: this.iso() } : { ...proposal, afterReading: true }),
@@ -683,23 +745,25 @@ export class Agent {
   }
 
   /** One chat with its messages and proposals. `available` says whether a cited item can still be opened. */
-  readChat(id: string, input: unknown = {}) {
+  readChat(id: string, input: unknown = {}, shows?: ShowsStory) {
     const { limit, offset } = pageInput.parse(input);
-    const chat = this.chat(id);
+    this.chat(id);
     this.chats.messageSettle(id, this.iso(), STOPPED_BEFORE_FINISHING);
     const page = this.chats.messageList(id, limit, offset);
     this.chats.proposalExpire(this.iso());
+    const chat = shownChat(this.chat(id), shows);
     const proposals = this.chats.proposalList({ chatId: id, limit: 500, offset: 0 }).items;
     return { chat, messages: { ...page, items: page.items.map(message => this.shownMessage(message, proposals)) } };
   }
 
   /** One message of a chat, shown the way readChat shows it, for reading a long one in parts. */
-  readMessage(chatId: string, messageId: string) {
-    const chat = this.chat(chatId);
+  readMessage(chatId: string, messageId: string, shows?: ShowsStory) {
+    this.chat(chatId);
     this.chats.messageSettle(chatId, this.iso(), STOPPED_BEFORE_FINISHING);
     const message = this.chats.messageGet(chatId, messageId);
     if (!message) throw new Error('That message isn\'t in this chat. Read the chat to find its messages.');
     this.chats.proposalExpire(this.iso());
+    const chat = shownChat(this.chat(chatId), shows);
     const proposals = this.chats.proposalList({ chatId, limit: 500, offset: 0 }).items;
     return { chat, message: this.shownMessage(message, proposals) };
   }
@@ -846,10 +910,14 @@ export class Agent {
 
   /** Checks a question and reserves its chat. The returned function must be run. */
   /** `onThisComputer` is false for a paired device, so nothing that has to be applied here runs from one without a card. */
-  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt'>; scheduled?: boolean } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
+  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false, device = false }: { onThisComputer?: boolean; /** Sent from one of the person's own devices, whatever it may approve. */ device?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt'>; scheduled?: boolean } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
     const parsed = askInput.parse(input);
     // Listing can take a while, so it happens before this holds the agent.
-    const earlier = parsed.chatId ? this.chats.chatFind(parsed.chatId) : null;
+    // With no chat named, a question about a story carries on that story's chat, and one about a section carries on the
+    // chat that section has for today. A program's message never does: it always starts a chat of its own.
+    const place = this.place(parsed.scope, automation ? 'automation' : author === 'program' && !device ? 'program' : 'person');
+    const carriedOn = () => parsed.chatId || parsed.fresh || automation || place.origin === 'program' ? null : this.chats.chatAt(place);
+    const earlier = parsed.chatId ? this.chats.chatFind(parsed.chatId) : carriedOn();
     if (parsed.model || earlier?.model) await this.models({ ...(parsed.runtime ?? earlier?.runtime ? { runtime: parsed.runtime ?? earlier?.runtime } : {}) }).catch(() => undefined);
     if (this.active) throw new AgentRequestError(409, BUSY, 'busy');
     if (automation && parsed.chatId) throw new AgentRequestError(400, 'Each run of an automation is a new chat.');
@@ -867,12 +935,15 @@ export class Agent {
       const previous = automation?.lastRunAt ? lastAutomationSlot(automation.hours, automation.days, Date.parse(automation.lastRunAt)) : null;
       const digest = automation?.podcastShows && podcastDigestWindow(automation.podcastShows, slot ?? this.now(), previous);
       if (digest && !this.readable.includes('podcast')) throw new AgentRequestError(403, 'Podcasts are not shared with the agent.');
-      const existing = parsed.chatId ? this.chat(parsed.chatId) : null;
+      // Looked for again now that this holds the agent, so two questions sent together can't each make a story's chat.
+      const existing = parsed.chatId ? this.chat(parsed.chatId) : carriedOn();
       // A chat stays with one runtime, because neither can read the other's history.
       if (existing?.runtime && parsed.runtime && parsed.runtime !== existing.runtime) throw new AgentRequestError(400, 'This conversation uses a different agent.');
       const runtime = await this.chooseRuntime(existing?.runtime ?? parsed.runtime, scheduled);
       const model = await this.chosenModel(parsed, existing, runtime, author);
-      const chat = existing ?? this.chats.chatCreate({ id: randomUUID(), title: automation ? automation.name : chatTitle(parsed.question), named: Boolean(automation), runtime: runtime.id, now: this.iso(), ...(automation ? { automationId: automation.id } : {}) });
+      const chat = existing ?? this.chats.chatCreate({ id: randomUUID(), title: automation ? automation.name : chatTitle(parsed.question), named: Boolean(automation), runtime: runtime.id, now: this.iso(), place, ...(automation ? { automationId: automation.id } : {}) });
+      // A chat made empty, as an older client makes one before its first message, takes its place from that message.
+      if (existing && existing.messageCount === 0) this.chats.chatPlace(existing.id, place);
       this.chats.messageSettle(chat.id, this.iso(), STOPPED_BEFORE_FINISHING);
       const token = randomUUID();
       if (!this.chats.chatTurnBegin(chat.id, token, this.iso(), this.iso(this.deadlineMs + TURN_LEASE_MARGIN_MS))) {
@@ -888,6 +959,14 @@ export class Agent {
       this.active = null;
       throw error;
     }
+  }
+
+  /** Where a chat started by this message belongs. An automation's run and a program's chat are that, whatever they ask about. */
+  private place(scope: z.output<typeof askInput>['scope'], from: 'person' | 'program' | 'automation'): ChatPlace {
+    if (from !== 'person') return { origin: from };
+    if (scope?.kind === 'item') return { origin: 'item', context: scope.itemId };
+    if (scope?.kind === 'section') return { origin: 'section', context: scope.section, day: localDay(this.now()) };
+    return { origin: scope?.kind === 'home' ? 'home' : 'chat' };
   }
 
   /** One whole answer, for callers that do not stream. */
@@ -923,7 +1002,7 @@ export class Agent {
     const digest = digestOf(result.tool, result.input);
     const waiting = this.chats.proposalList({ status: 'open', limit: 500, offset: 0 }).items.find(proposal => proposal.afterReading && proposal.digest === digest);
     if (waiting) return { status: 'pending', chatId: waiting.chatId, proposal: waiting, note: 'The person must approve this in the app. Nothing has changed.' };
-    const chat = this.createChat({ title: 'Podcast request' });
+    const chat = this.chats.chatCreate({ id: randomUUID(), title: 'Podcast request', named: true, runtime: null, now: this.iso(), place: { origin: 'program' } });
     const messageId = randomUUID();
     this.chats.messageAdd({ id: messageId, chatId: chat.id, role: 'assistant', text: 'A connected program requested this podcast change. Review its card before applying it.', scope: null, citations: [], tools: [{ name, status: 'pending' }], runtime: null, model: null, complete: true, readUntrusted: true, error: null, createdAt: this.iso() });
     const proposal = this.propose(chat.id, messageId, result.tool, result.level, result.input, true);

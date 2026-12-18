@@ -1,6 +1,6 @@
 import { forwardRef, Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, AudioLines, Check, Copy, Plus, RefreshCw, Rss, Square } from 'lucide-react';
-import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, startNewChat, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
@@ -444,7 +444,11 @@ export function BusyElsewhere() {
   return <p className="ask-state" role="status">The agent is answering on another device. <button type="button" className="text-btn" onClick={() => void stopElsewhere().catch(fail)}>Stop it</button></p>;
 }
 
-/** Asks about one item or section. Without a ready agent there is no field at all. */
+/**
+ * Asks about one item or section. Without a ready agent there is no field at all. A story has one chat, and a section
+ * one a day, which the server finds, so a question here carries it on. That chat stays with the agent that started it,
+ * the same as in the Agent view, and New chat is how to start over or switch agents.
+ */
 export const AskField = forwardRef<HTMLInputElement, {
   runtime: AgentRuntimeStatus;
   choices: AgentRuntimeStatus[];
@@ -462,10 +466,18 @@ export const AskField = forwardRef<HTMLInputElement, {
   articleHost?: string | undefined;
   onAsked?(): void;
   onEscape?(): void;
-}>(function AskField({ runtime, choices, threadKey, scope, placeholder, className, showNotice = false, articleHost, onAsked, onEscape }, ref) {
+}>(function AskField({ runtime: chosen, choices, threadKey, scope, placeholder, className, showNotice = false, articleHost, onAsked, onEscape }, ref) {
   const [draft, setDraft] = useState('');
   const [whole, setWhole] = useState(false);
   const thread = useThread(threadKey);
+  const placed = scope.kind === 'item' || scope.kind === 'section';
+  usePlaceChat(threadKey, scope.kind === 'item' ? { item: scope.itemId } : scope.kind === 'section' ? { section: scope.section } : null);
+  // A story's or section's chat keeps the agent it began with. Home's requests are each their own chat, so they don't.
+  const carried = placed && Boolean(thread?.threadId) ? thread! : null;
+  const kept = carried?.runtime ? choices.find(entry => entry.id === carried.runtime) : undefined;
+  const runtime = kept ?? chosen;
+  const unready = Boolean(carried?.runtime && !kept);
+  const newChat = carried && <button type="button" className="text-btn" title={scope.kind === 'item' ? 'Start a new chat about this, with any agent. This one stays in the Agent view.' : 'Start a new chat about this section, with any agent. This one stays in the Agent view.'} onClick={() => startNewChat(threadKey)}>New chat</button>;
   // A choice belongs to one agent and one thread.
   const threadModel = !thread?.runtime || thread.runtime === runtime.id ? thread?.model ?? null : null;
   const [model, setModel] = useState<string | null>(threadModel);
@@ -475,6 +487,7 @@ export const AskField = forwardRef<HTMLInputElement, {
   const input = useRef<HTMLInputElement | null>(null);
   const mentions = useMentions(draft, setDraft, input);
   // The notice shows once, beside the item. The list's field waits for it.
+  if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that is not ready here. {newChat}</p>;
   if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
   const submit = () => {
     const question = draft.trim();
@@ -506,10 +519,11 @@ export const AskField = forwardRef<HTMLInputElement, {
       <BusyElsewhere />
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
       <p className="ask-state">
-        {choices.length > 1
+        {choices.length > 1 && !kept
           ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select>
           : runtime.name}<ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} /> · {loginLabel(runtime)}
         {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
+        {newChat && !busy && <> · {newChat}</>}
       </p>
     </form>
   );

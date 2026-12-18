@@ -9,6 +9,7 @@ import { native } from '../lib/native.ts';
 import { besideAfter, showsPage, type Beside, type BesideEvent } from '../lib/page-beside.ts';
 import type { Item } from '../lib/types.ts';
 import { Answers, AskField } from './Ask.tsx';
+import { ChatSoFar } from './StoredChat.tsx';
 import { Avatar, Detail, kindOf, Picture } from './ItemPane.tsx';
 import { PageBeside } from './PagePane.tsx';
 import { Face, PostInList, postFace } from './Post.tsx';
@@ -280,13 +281,13 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
               <span className="spacer" data-tauri-drag-region />
               <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={() => setPlace('closed')}><X size={15} /></button>
             </div>
-            <div className="detail-scroll"><div className="detail"><Answers threadKey={placeKey!} onOpen={openCited} onChanged={applied} /></div></div>
+            <div className="detail-scroll"><div className="detail"><ChatSoFar threadKey={placeKey!} onOpen={openCited} onChanged={applied} /><Answers threadKey={placeKey!} onOpen={openCited} onChanged={applied} /></div></div>
           </>
         ) : selected && showsPage(beside, selected.id) ? (
           <PageBeside back={BACK_TO[kindOf(selected)]} onClose={() => moveBeside({ type: 'closed' })} />
         ) : selected ? (
           <>
-            <Detail item={selected} onToggle={toggle} onOpen={open} onOpenOutside={openOutside} onOpenItem={openListed} onLink={href => void openBeside(selected.id, href).catch(fail)} onBack={placeOpen ? () => setPlace('answer') : pane && citedOpen ? () => setCitedOpen(null) : undefined} backLabel={placeOpen ? undefined : paneBack} answers={<Answers threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} />} />
+            <Detail item={selected} onToggle={toggle} onOpen={open} onOpenOutside={openOutside} onOpenItem={openListed} onLink={href => void openBeside(selected.id, href).catch(fail)} onBack={placeOpen ? () => setPlace('answer') : pane && citedOpen ? () => setCitedOpen(null) : undefined} backLabel={placeOpen ? undefined : paneBack} answers={<><ChatSoFar threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /><Answers threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /></>} />
             {runtime && (agent.readable.includes(selected.connectorId)
               ? <AskField ref={askInput} key={selected.id} runtime={runtime} choices={runtimes} threadKey={`item:${selected.id}`} scope={{ kind: 'item', itemId: selected.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(selected) ? linkHost(selected.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}

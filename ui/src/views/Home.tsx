@@ -12,6 +12,7 @@ import { native } from '../lib/native.ts';
 import { onThemeChange, storedTheme } from '../lib/theme.ts';
 import type { HomeMore, HomeSchedule as Schedule, HomeVersion, HomeView, Item, ServerInfo } from '../lib/types.ts';
 import { Answers, AskField, Working } from '../components/Ask.tsx';
+import { ChatSoFar } from '../components/StoredChat.tsx';
 import { Detail } from '../components/ItemPane.tsx';
 import { Empty } from '../components/ui.tsx';
 
@@ -327,7 +328,7 @@ export function Home() {
         )}
         {open && (
           <section className="detail-pane home-pane" aria-label="Selected item">
-            <Detail item={open} onToggle={toggle} onOpen={item => openWith(item, openPage)} onOpenOutside={item => openWith(item, native.openExternal)} onClose={() => setOpen(null)} answers={<Answers threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} />} />
+            <Detail item={open} onToggle={toggle} onOpen={item => openWith(item, openPage)} onOpenOutside={item => openWith(item, native.openExternal)} onClose={() => setOpen(null)} answers={<><ChatSoFar threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /><Answers threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /></>} />
             {runtime && (agent.readable.includes(open.connectorId)
               ? <AskField key={open.id} runtime={runtime} choices={runtimes} threadKey={`item:${open.id}`} scope={{ kind: 'item', itemId: open.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(open) ? linkHost(open.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}

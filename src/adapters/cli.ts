@@ -105,11 +105,11 @@ const help = {
     'retention set (--default | --section rss|podcast|youtube|x|bluesky|mastodon | --source ID) --keep 30|all|same [--removes COUNT]',
     'retention sweep [--dry-run]',
     'agent sending [--bluesky true|false] [--x true|false] [--mastodon true|false] [--mastodon-server host]',
-    'chat list [--archived true|false] [--limit NUMBER] [--offset NUMBER]',
+    'chat list [--archived true|false] [--from chat,item,section,home,program] [--limit NUMBER] [--offset NUMBER]',
     'chat search --query TEXT [--chat ID] [--kind title|message|proposal] [--role user|assistant] [--since DATE] [--until DATE] [--archived true|false] [--sort relevance|newest] [--limit NUMBER] [--offset NUMBER]',
     'chat new [--title TEXT] [--runtime claude-code|codex|grok-build]',
     'chat show ID [--limit NUMBER] [--offset NUMBER]',
-    'chat send --message TEXT|--stdin [--chat ID] [--item ID] [--section NAME] [--runtime claude-code|codex|grok-build] [--model ID] [--stream]',
+    'chat send --message TEXT|--stdin [--chat ID] [--item ID] [--section NAME] [--new] [--runtime claude-code|codex|grok-build] [--model ID] [--stream]',
     'chat proposals [--chat ID] [--status open|applied|declined|failed|expired] [--limit NUMBER] [--offset NUMBER]',
     'chat apply PROPOSAL_ID',
     'chat decline PROPOSAL_ID',
@@ -221,7 +221,7 @@ export async function runCli(args: string[]): Promise<unknown> {
       'budget-cents': {type:'string'}, 'activate-follows':{type:'boolean'},
       title: { type: 'string' }, runtime: { type: 'string' }, chat: { type: 'string' },
       message: { type: 'string' }, item: { type: 'string' }, section: { type: 'string' },
-      stream: { type: 'boolean' }, status: { type: 'string' },
+      stream: { type: 'boolean' }, status: { type: 'string' }, new: { type: 'boolean' },
       role: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' },
       archived: { type: 'string' }, sort: { type: 'string' },
       out: { type: 'string' }, in: { type: 'string' }, to: { type: 'string' }, connectors: { type: 'string' }, bluesky: { type: 'string' }, hours: { type: 'string' }, default: { type: 'boolean' }, keep: { type: 'string' }, removes: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'can-approve': { type: 'string' }, remove: { type: 'string' }, model: { type: 'string' }, x: { type: 'string' }, mastodon: { type: 'string' }, 'mastodon-server': { type: 'string' },
@@ -313,11 +313,11 @@ export async function runCli(args: string[]): Promise<unknown> {
     'notes add': ['title', 'message', 'stdin'],
     'notes update': ['title', 'message', 'stdin'],
     'notes delete': [],
-    'chat list': ['archived', 'limit', 'offset'],
+    'chat list': ['archived', 'from', 'limit', 'offset'],
     'chat search': ['query', 'chat', 'kind', 'role', 'since', 'until', 'archived', 'sort', 'limit', 'offset'],
     'chat new': ['title', 'runtime'],
     'chat show': ['limit', 'offset'],
-    'chat send': ['message', 'stdin', 'chat', 'item', 'section', 'runtime', 'model', 'stream'],
+    'chat send': ['message', 'stdin', 'chat', 'item', 'section', 'new', 'runtime', 'model', 'stream'],
     'chat proposals': ['chat', 'status', 'limit', 'offset'],
     'chat apply': [],
     'chat decline': [],
@@ -670,7 +670,7 @@ export async function runCli(args: string[]): Promise<unknown> {
         return service.noteSave({ ...(operation === 'update' ? { id } : {}), title: required(values.title, '--title'), body }, 'person');
       }
       case 'notes delete': service.noteDelete(id!); return { deleted: true };
-      case 'chat list': return createAgent(service).agent.listChats({ ...pagination(), archived: boolean(values.archived, '--archived') ?? false });
+      case 'chat list': return createAgent(service).agent.listChats({ ...pagination(), archived: boolean(values.archived, '--archived') ?? false, ...(values.from ? { origin: values.from.split(',') } : {}) });
       case 'chat search': return createAgent(service).agent.searchChats({ ...pagination(), query: required(values.query, '--query'), chatId: values.chat, kind: values.kind, role: values.role, since: values.since, until: values.until, archived: boolean(values.archived, '--archived'), sort: values.sort });
       case 'chat rename': return createAgent(service).agent.updateChat(id!, { title: required(values.title, '--title') });
       case 'chat archive': return createAgent(service).agent.updateChat(id!, { archived: true });
@@ -705,6 +705,7 @@ export async function runCli(args: string[]): Promise<unknown> {
         const summary = await createAgent(service).agent.ask({
           question,
           ...(values.chat ? { chatId: values.chat } : {}),
+          ...(values.new ? { fresh: true } : {}),
           ...(values.runtime ? { runtime: values.runtime } : {}),
           ...(values.model ? { model: values.model === 'default' ? null : values.model } : {}),
           ...(values.item ? { scope: { kind: 'item', itemId: values.item } } : values.section ? { scope: { kind: 'section', section: values.section } } : {}),

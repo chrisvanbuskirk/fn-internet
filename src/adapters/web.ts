@@ -39,12 +39,12 @@ import { refuseIfServedElsewhere } from './installed-jobs.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.69.0';
+export const CONTRACT_VERSION = '1.70.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments', 'chats.origin'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -149,7 +149,7 @@ const answerKeepers = new WeakMap<ServerResponse, (status: number, value: unknow
 const turnKeepers = new WeakMap<ServerResponse, (started: { chatId: string; messageId: string }) => void>();
 /** A body read early, to match a key against, for the route to read again. */
 const readBodies = new WeakMap<IncomingMessage, Record<string, unknown>>();
-const CHAT_MESSAGES = /^\/api\/agent\/chats\/[^/]+\/messages$/;
+const CHAT_MESSAGES = /^\/api\/agent\/(?:chats\/[^/]+\/)?messages$/;
 const MEDIA_LINK = /^\/api\/media\/[^/]+$/;
 /**
  * Changes that take no `Idempotency-Key`, because the library must never keep what they carry: a secret in the body, a
@@ -449,13 +449,15 @@ async function streamExport(res: ServerResponse, records: Iterable<unknown>): Pr
 /** One JSON event per line, so the window can show the answer as it arrives. */
 interface RunningTurn { controller: AbortController; deviceId: string | null }
 
-async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agent, chatId: string, device: Device | null, turns: Map<string, RunningTurn>): Promise<void> {
+/** With no chat named, the turn's start finds the chat this message carries on, or makes one once the message is accepted. */
+async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agent, named: string | null, device: Device | null, turns: Map<string, RunningTurn>): Promise<void> {
   // A device trusted to approve speaks for the person. Any other is a program, like a message sent through MCP.
   const left = new AbortController();
   // Closing the window stops its turn, even if that's before it starts. A phone can lose its connection at any moment,
   // so its turn carries on, is stored as it is written, and stops if the device asks.
   if (!device) res.once('close', () => left.abort());
-  const run = await agent.begin({ ...await readJson(req), chatId }, device && !device.canApprove ? 'program' : 'person', { onThisComputer: !device });
+  const run = await agent.begin({ ...await readJson(req), ...(named ? { chatId: named } : {}) }, device && !device.canApprove ? 'program' : 'person', { onThisComputer: !device, device: Boolean(device) });
+  const { chatId } = run;
   turns.set(chatId, { controller: left, deviceId: device?.id ?? null });
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'close' });
   try {
@@ -776,7 +778,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         if (!options.agent) throw new HttpError(403, 'The agent is not available here.', 'unavailable');
         try { json(res, 201, await service.devices().pair(await readJson(req))); }
         catch (error) { throw error instanceof DeviceError ? new HttpError(error.status, error.message, error.code) : error; }
-      } else if (/^\/api\/agent\/(?:status|sharing|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
+      } else if (/^\/api\/agent\/(?:status|sharing|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
         // Starts a CLI under someone's own login, so only callers on this computer holding the token, or a device the
         // owner paired, may reach it.
         const local = here && agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent']);
@@ -792,7 +794,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         if (!agent) throw new HttpError(403, 'The agent needs this computer with its token, or a paired device.');
         const [, , , area, id, messages] = path.split('/');
         // Anything that widens what a device or a model can reach, or takes the library elsewhere, stays on this computer.
-        const forDevices = area === 'models' || (area === 'chats' && id !== 'export' && id !== 'import' && (req.method !== 'DELETE' || device?.canApprove)) || area === 'proposals' || (area === 'undo' && Boolean(device?.canApprove)) || (area === 'devices' && id === device?.id && req.method === 'DELETE');
+        const forDevices = area === 'models' || area === 'messages' || (area === 'chats' && id !== 'export' && id !== 'import' && (req.method !== 'DELETE' || device?.canApprove)) || area === 'proposals' || (area === 'undo' && Boolean(device?.canApprove)) || (area === 'devices' && id === device?.id && req.method === 'DELETE');
         if (device && !forDevices) throw new HttpError(403, 'That can only be done on the computer running fn internet.', 'this_computer_only');
         // `after` only reaches a list that takes it, because `query` refuses it anywhere else.
         const paging = (values: Record<string, string>) => ({ limit: integer(values.limit, 'limit', 1, 100) ?? 50, offset: integer(values.offset, 'offset', 0, 1_000_000) ?? 0, ...(values.after === undefined ? {} : { after: values.after }) });
@@ -894,9 +896,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           } else if (area === 'chats' && !id) {
             method(req, ['GET', 'POST']);
             if (req.method === 'GET') {
-              const values = query(url, ['archived', 'limit', 'offset', 'after']);
-              json(res, 200, agent.listChats({ ...paging(values), archived: boolean(values.archived, 'archived') ?? false }));
+              const values = query(url, ['archived', 'limit', 'offset', 'after', 'origin']);
+              json(res, 200, agent.listChats({ ...paging(values), archived: boolean(values.archived, 'archived') ?? false, ...(values.origin === undefined ? {} : { origin: values.origin.split(',') }) }));
             } else { query(url, []); json(res, 201, agent.createChat(await readJson(req))); }
+          } else if (area === 'messages') {
+            // A first message, with no chat made for it beforehand. A refused one leaves nothing behind.
+            method(req, ['POST']); query(url, []);
+            await streamTurn(req, res, agent, null, device, turns);
+          } else if (area === 'chats' && id === 'current' && !messages) {
+            method(req, ['GET']);
+            const values = query(url, ['item', 'section']);
+            json(res, 200, agent.currentChat(values));
           } else if (area === 'chats' && id === 'search' && !messages) {
             method(req, ['GET']);
             const values = query(url, ['query', 'chat', 'kind', 'role', 'since', 'until', 'archived', 'sort', 'limit', 'offset']);
