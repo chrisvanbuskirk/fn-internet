@@ -126,7 +126,7 @@ function finders(read) {
 }
 
 /** Query a read needs before it means anything. */
-const NEEDS = { '/podcasts/transcripts/search': 'query=repair', '/home/preview': 'starter=front', '/agent/chats/search': 'query=the', '/people/mentions': 'query=a' };
+const NEEDS = { '/podcasts/transcripts/search': 'query=repair', '/home/preview': 'starter=front', '/agent/chats/search': 'query=the', '/agent/chats/current': 'section=today', '/people/mentions': 'query=a' };
 
 /**
  * Makes every read in the contract against `base`, and returns one entry for each: passed, failed with what was

@@ -13,7 +13,7 @@ import { plainLibrary } from './fixtures/plain-library.mjs';
 
 const FILE = 'fn-internet.sqlite';
 /** Schemas a real library has been at, as definitions only. A new one goes here whenever a version ships to one. */
-const OLD = [25, 26, 27, 28, 30, 31, 38, 39, 40, 41];
+const OLD = [25, 26, 27, 28, 30, 31, 38, 39, 40, 41, 44];
 /** Schemas from while the app was being built, before its first release. Their steps are gone, so they're refused. */
 const TOO_OLD = [13, 22];
 const connectors = ['rss', 'x', 'bluesky'].map(id => ({ id, name: id, description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [] }) }));
