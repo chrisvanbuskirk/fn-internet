@@ -67,8 +67,15 @@ export function Home() {
   const [shownChat, setShownChat] = useState<string | null>(null);
   const thread = useThread(shownChat);
   const asking = Boolean(thread?.exchanges.some(exchange => exchange.running));
+  const threadTainted = Boolean(thread?.exchanges.some(exchange => exchange.readUntrusted || (exchange.error && exchange.tool)));
   const cardWaiting = Boolean(thread?.exchanges.some(exchange => exchange.proposals.some(proposal => proposal.state === 'open')));
   const wasAsking = useRef(false);
+  // Stay in the same Home design thread across iterative layout tweaks, rotating to a clean chat only if this chat read strangers' words.
+  useEffect(() => {
+    if (!asking && shownChat && nextChat === shownChat && threadTainted) {
+      setNextChat(newChat());
+    }
+  }, [asking, nextChat, shownChat, threadTainted]);
   const askField = useRef<HTMLInputElement>(null);
   // Remix in Settings comes here to ask for changes, so the field is ready for them (both on mount and when already on Home).
   useEffect(() => { if (runtime && takeAskOnHome()) askField.current?.focus(); }, [runtime]);
@@ -105,7 +112,7 @@ export function Home() {
     setVersions((await api<{ items: HomeVersion[] }>('/home/versions')).items);
   }), [run]);
 
-  const blocked = !view || view.problem !== null || (view.unfinished && !tryAgain) || view.items.length === 0;
+  const blocked = !view || view.problem !== null || (view.unfinished && !tryAgain) || (view.items.length === 0 && !(view.notes?.length));
   const pictures = useMemo(() => view ? [...picturesIn(view.tree)].slice(0, MAX_PICTURES) : [], [view]);
   const picturesRef = useRef(pictures);
   picturesRef.current = pictures;
@@ -124,7 +131,9 @@ export function Home() {
   // A mark or a new age on the page doesn't need a redraw, which would lose the reader's place. Different items do.
   useEffect(() => {
     if (!view || blocked || !frameLoads) return;
-    const key = JSON.stringify([view.version, view.date, view.css, view.items.map(item => item.id)]);
+    // Include note widget content signature so editing a note or running a note automation redraws the frame.
+    const noteSig = view.notes?.length ? JSON.stringify(view.tree) : '';
+    const key = JSON.stringify([view.version, view.date, view.css, view.items.map(item => item.id), view.notes ?? [], noteSig]);
     if (drawn.current === key) return;
     drawn.current = key;
     const turn = turnRef.current += 1;
@@ -169,12 +178,24 @@ export function Home() {
     void opener(href).then(() => item.read ? undefined : patch(item.id, { read: true }).then(() => undefined)).catch(fail);
   }, [fail, patch]);
 
-  const openItem = useCallback(async (id: string) => {
+  const itemAskField = useRef<HTMLInputElement>(null);
+  const openSeqRef = useRef(0);
+  const pendingAskFocus = useRef<string | null>(null);
+  const openItem = useCallback(async (id: string, focusAsk = false) => {
+    const seq = ++openSeqRef.current;
+    pendingAskFocus.current = focusAsk ? id : null;
     const item = await api<Item>(`/items/${encodeURIComponent(id)}`);
+    if (openSeqRef.current !== seq) return;
     setOpen(item);
     // Opening one in the pane is reading it, as it is in a list.
-    if (!item.read) await patch(id, { read: true });
+    if (!item.read) void patch(id, { read: true }).catch(() => {});
   }, [patch]);
+  useEffect(() => {
+    if (!open || pendingAskFocus.current !== open.id) return;
+    pendingAskFocus.current = null;
+    window.focus();
+    itemAskField.current?.focus();
+  }, [open]);
 
   const onKey = useCallback((key: string, command: boolean) => {
     if (command) { window.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey: true })); return; }
@@ -220,9 +241,16 @@ export function Home() {
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow) return;
-      const action = readFrameMessage(event.data, [...(viewRef.current?.items ?? []), ...(moreRef.current?.items ?? [])]);
+      const action = readFrameMessage(
+        event.data,
+        [...(viewRef.current?.items ?? []), ...(moreRef.current?.items ?? [])],
+        viewRef.current?.notes ?? [],
+      );
       if (action?.kind === 'open') void openItem(action.id).catch(fail);
+      else if (action?.kind === 'ask') void openItem(action.id, true).catch(fail);
       else if (action?.kind === 'save') void patch(action.id, { saved: true }).then(() => announce('Saved.')).catch(fail);
+      else if (action?.kind === 'read') void patch(action.id, { read: true }).then(() => announce('Marked seen.')).catch(fail);
+      else if (action?.kind === 'open_note') navigate(`agent/note/${encodeURIComponent(action.id)}`);
       else if (action?.kind === 'key') onKey(action.key, action.command);
       else if (action?.kind === 'more') {
         const state = moreRef.current;
@@ -248,7 +276,7 @@ export function Home() {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [announce, fail, load, loadMore, onKey, openItem, patch, sendPictures]);
+  }, [announce, fail, load, loadMore, navigate, onKey, openItem, patch, sendPictures]);
 
   // While the keyboard is in the window and not the frame.
   useEffect(() => {
@@ -321,16 +349,16 @@ export function Home() {
               <button type="button" className="btn" onClick={() => navigate('today')}>Go to Today</button>
             </div>
           </Empty>
-        ) : view.items.length === 0 ? (
+        ) : view.items.length === 0 && !(view.notes?.length) ? (
           <Empty title="Nothing here yet" detail={runtime ? 'Add websites, shows, channels, or people, and they will appear on this page. Or tell the agent what you like.' : 'Add websites, shows, channels, or people, and they will appear on this page.'}><div className="empty-actions">{!agentChecked ? null : runtime ? <><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button><button type="button" className="btn" onClick={openOnboarding}>Setup guide</button></> : <><button type="button" className="btn btn-primary" onClick={openOnboarding}>Setup guide</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button></>}</div></Empty>
         ) : (
           <iframe key={view.design.id} ref={frame} className={`home-frame${cardWaiting ? ' is-waiting' : ''}`} title="Home page" sandbox="allow-scripts" src={homeFrame.address} onLoad={() => { drawn.current = ''; setFrameLoads(count => count + 1); }} />
         )}
         {open && (
           <section className="detail-pane home-pane" aria-label="Selected item">
-            <Detail item={open} onToggle={toggle} onOpen={item => openWith(item, openPage)} onOpenOutside={item => openWith(item, native.openExternal)} onClose={() => setOpen(null)} answers={<><ChatSoFar threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /><Answers threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /></>} />
+            <Detail item={open} onToggle={toggle} onOpen={item => openWith(item, openPage)} onOpenOutside={item => openWith(item, native.openExternal)} onOpenItem={id => void openItem(id).catch(fail)} onClose={() => setOpen(null)} answers={<><ChatSoFar threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /><Answers threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /></>} />
             {runtime && (agent.readable.includes(open.connectorId)
-              ? <AskField key={open.id} runtime={runtime} choices={runtimes} threadKey={`item:${open.id}`} scope={{ kind: 'item', itemId: open.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(open) ? linkHost(open.url) : undefined} />
+              ? <AskField ref={itemAskField} key={open.id} runtime={runtime} choices={runtimes} threadKey={`item:${open.id}`} scope={{ kind: 'item', itemId: open.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(open) ? linkHost(open.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}
           </section>
         )}
@@ -342,13 +370,18 @@ export function Home() {
               <Answers threadKey={shownChat} onOpen={item => setOpen(item)} onChanged={() => void load().catch(fail)} />
               {!asking && (
                 <div className="home-answers-bar">
-                  <button type="button" className="text-btn" onClick={() => setNextChat(shownChat)}>Continue this chat</button>
-                  <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={() => setShownChat(null)}><X size={14} /></button>
+                  {nextChat !== shownChat
+                    ? <>
+                      <span className="hint">Next prompt starts a clean chat</span>
+                      {!threadTainted && <button type="button" className="text-btn" onClick={() => setNextChat(shownChat)}>Continue this chat</button>}
+                    </>
+                    : <button type="button" className="text-btn" onClick={() => setNextChat(newChat())}>New chat</button>}
+                  <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={() => { setShownChat(null); setNextChat(newChat()); }}><X size={14} /></button>
                 </div>
               )}
             </div>
           )}
-          <AskField ref={askField} key={nextChat} runtime={runtime} choices={runtimes} threadKey={nextChat} scope={{ kind: 'home' }} placeholder="Ask for any change to this page…" className="ask-bar" showNotice onAsked={() => { setShownChat(nextChat); setNextChat(newChat()); }} />
+          <AskField ref={askField} runtime={runtime} choices={runtimes} threadKey={nextChat} scope={{ kind: 'home' }} placeholder="Ask for any change to this page…" className="ask-bar" showNotice onAsked={() => { setShownChat(nextChat); }} />
         </div>
       )}
     </div>

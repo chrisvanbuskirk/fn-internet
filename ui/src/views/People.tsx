@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Check, CheckCheck, ChevronDown, SlidersHorizontal, Star } from 'lucide-react';
+import { useAgentStatus, useChosenRuntime } from '../lib/agent.ts';
 import { api, sourceAvatar } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { ago, plural, refreshedText } from '../lib/format.ts';
@@ -7,11 +8,13 @@ import { native } from '../lib/native.ts';
 import { isNetwork, NETWORK_NAMES, NETWORKS, peopleHash, personTrouble, type Network, type PeoplePlace } from '../lib/people.ts';
 import type { SettingsSection } from '../lib/settings-nav.ts';
 import { usePage } from '../lib/usePage.ts';
-import type { Item, ItemPage, PeoplePage, Person } from '../lib/types.ts';
+import type { Item, ItemPage, PeoplePage, Person, SectionFilter } from '../lib/types.ts';
+import { Answers, AskField } from '../components/Ask.tsx';
 import { CollectButton } from '../components/CollectButton.tsx';
 import { NetworkGlyph, NetworkStrip } from '../components/NetworkStrip.tsx';
 import { Face, PostInList, postFace } from '../components/Post.tsx';
 import { Reader } from '../components/Reader.tsx';
+import { ChatSoFar } from '../components/StoredChat.tsx';
 import { Empty, SearchBox, Segmented } from '../components/ui.tsx';
 import { XFeed } from './XFeed.tsx';
 
@@ -90,6 +93,7 @@ function Nobody() {
 /** Posts from everyone, or from one network, newest first. The core leaves out anyone quieted and what X's hidden words hide. */
 function Posts({ network, title, tools, query, favoriteOnly, unreadOnly, nobody }: { network: Exclude<Network, 'x'> | null; title: ReactNode; tools: ReactNode; query: string; favoriteOnly: boolean; unreadOnly: boolean; nobody: boolean }) {
   const { status, announce, loadStatus, openSettings } = useApp();
+  const agent = useAgentStatus();
   const [marking, markAll] = useTask();
   const filter: Record<string, string> = {};
   if (network) filter.network = network;
@@ -119,6 +123,12 @@ function Posts({ network, title, tools, query, favoriteOnly, unreadOnly, nobody 
     announce(marked ? `Marked ${plural(marked, 'post')} read.` : 'Everything here is already read.');
   });
   const filtering = Boolean(query || unreadOnly || favoriteOnly);
+  const screenFilter: SectionFilter | undefined = filtering ? {
+    ...(query ? { query } : {}),
+    ...(unreadOnly ? { unread: true } : {}),
+    ...(favoriteOnly ? { favorite: true } : {}),
+  } : undefined;
+  const canAsk = network ? agent.readable.includes(network) : NETWORKS.some(entry => agent.readable.includes(entry));
   return (
     <Reader
       head={<>
@@ -138,8 +148,7 @@ function Posts({ network, title, tools, query, favoriteOnly, unreadOnly, nobody 
       </>}
       sections={[{ id: 'posts', items: page?.items ?? [] }]}
       onChange={onChange}
-      // Each network is asked about on its own, because each is shared with the agent on its own.
-      ask={network ? { section: network, label: NETWORK_NAMES[network] } : undefined}
+      ask={canAsk ? { section: network ?? 'people', label: network ? NETWORK_NAMES[network] : 'People', filter: screenFilter } : undefined}
       empty={page ? (nobody ? <Nobody />
         : filtering ? <Empty title={unreadOnly && !query ? 'All read' : 'No matches'} detail={unreadOnly && !query ? 'Nothing here is unread.' : 'Try other words, or show everyone.'} />
         : <Empty title="No posts yet" detail="Refresh to collect what the people you follow have posted." />) : null}
@@ -270,6 +279,8 @@ function Everyone({ place, title, tools, words, favoriteOnly, nobody }: { place:
  */
 function PersonPage({ id, onOpen, onPerson, onMoved, bind }: { id: string; onOpen(item: Item): void; /** What the core now says of them, for their row. */ onPerson(person: Person): void; /** A favorite or a quiet changed, which moves their row. */ onMoved(person: Person): void; bind: { current: Changed } }) {
   const { epoch, fail, announce, loadStatus, loadSources, openSourceSettings } = useApp();
+  const agent = useAgentStatus();
+  const { runtime, ready: runtimes } = useChosenRuntime(agent);
   // Undefined while loading. Null for someone no longer in the library, whose saved posts are still here.
   const [person, setPerson] = useState<Person | null | undefined>(undefined);
   const [version, setVersion] = useState(0);
@@ -357,8 +368,15 @@ function PersonPage({ id, onOpen, onPerson, onMoved, bind }: { id: string; onOpe
           </div>
           {page?.nextAfter && <p className="people-more"><button type="button" className="btn btn-small" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? 'Loading…' : 'Show more'}</button></p>}
           {person && !person.lastError && <p className="profile-foot">{!person.collecting ? 'Not collected while quieted.' : person.lastCollectedAt ? `${refreshedText(person.lastCollectedAt).replace(/^Refreshed/, 'Collected')}.` : 'Not collected yet.'}</p>}
+          {person && agent.readable.includes(person.network) && <>
+            <ChatSoFar threadKey={`section:source:${id}`} onOpen={onOpen} onChanged={updated => { if (updated) bind.current(updated); void loadStatus().catch(() => {}); void loadSources().catch(() => {}); }} />
+            <Answers threadKey={`section:source:${id}`} onOpen={onOpen} onChanged={updated => { if (updated) bind.current(updated); void loadStatus().catch(() => {}); void loadSources().catch(() => {}); }} />
+          </>}
         </div>
       </div>
+      {person && runtime && agent.readable.includes(person.network) && (
+        <AskField key={id} runtime={runtime} choices={runtimes} threadKey={`section:source:${id}`} scope={{ kind: 'section', section: `source:${id}` }} placeholder={`Ask about ${name || 'this person'}…`} className="ask-bar" showNotice />
+      )}
     </>
   );
 }

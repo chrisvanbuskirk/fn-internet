@@ -112,6 +112,30 @@ test('text streams once, with a break between model messages', async () => {
   assert.equal(sdk.closed, 1, 'the process is released');
 });
 
+test('text written before a tool call in the same reply is kept, in the order Claude Code 2.1.353 sends it', async () => {
+  // Recorded from the real 2.1.353 and 2.1.304 against a local fake Messages API: each block's assistant message comes
+  // before its content_block_stop, and a reply's text block and tool call share one message id.
+  const event = (type, extra = {}) => ({ type: 'stream_event', event: { type, ...extra }, ...common });
+  const reply = (id, blocks) => blocks.flatMap((block, index) => [
+    event('content_block_start', { index, content_block: block.type === 'text' ? { type: 'text', text: '' } : { ...block, input: {} } }),
+    ...(block.type === 'text' ? block.text.match(/[\s\S]{1,12}/g).map(delta) : [event('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })]),
+    { type: 'assistant', message: { id, content: [block] }, ...common },
+    event('content_block_stop', { index }),
+  ]);
+  const list = 'The latest posts:\n\n1. item:aaa111 First post\n2. item:bbb222 Second post';
+  const { events } = await play([
+    init(),
+    event('message_start'), ...reply('m1', [{ type: 'tool_use', id: 't1', name: ours[0], input: {} }]), event('message_delta'), event('message_stop'),
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: '{}' }] }, ...common },
+    event('message_start'), ...reply('m2', [{ type: 'text', text: list }, { type: 'tool_use', id: 't2', name: ours[1], input: { id: 'x' } }]), event('message_delta'), event('message_stop'),
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: '{}' }] }, ...common },
+    event('message_start'), ...reply('m3', [{ type: 'text', text: 'Which one?' }]), event('message_delta'), event('message_stop'),
+    success,
+  ]);
+  assert.ok(events.every(entry => entry.type === 'text'), JSON.stringify(events));
+  assert.equal(events.map(entry => entry.text).join(''), `${list}\n\nWhich one?`);
+});
+
 test('a whole message is used when it did not stream, and a subagent\'s text is not', async () => {
   const { events } = await play([init(), { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hidden' } }, ...common, parent_tool_use_id: 'task' }, assistant({ type: 'text', text: 'Whole.' }), success]);
   assert.deepEqual(events, [{ type: 'text', text: 'Whole.' }]);

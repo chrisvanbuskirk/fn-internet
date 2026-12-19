@@ -238,6 +238,11 @@ function usePlayback() {
     const unsubscribe = onTurnEnded(read);
     return () => { current = false; clearInterval(timer); unsubscribe(); window.removeEventListener('podcast-playback-changed', read); window.removeEventListener('focus', read); };
   }, [detailId, panel, processing, scanPending, fail, updateDetail]);
+  useEffect(() => {
+    const openQueue = () => { void refreshQueue(); setPanel('queue'); };
+    window.addEventListener('fn:open-up-next', openQueue);
+    return () => window.removeEventListener('fn:open-up-next', openQueue);
+  }, [refreshQueue]);
   const setSpeed = (value: number) => {
     const id = active.current?.detail.playback?.sourceId;
     if (!id) return;

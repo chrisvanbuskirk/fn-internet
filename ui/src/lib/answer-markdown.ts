@@ -14,6 +14,7 @@ export type AnswerBlock =
   | { type: 'ol'; items: string[] }
   | { type: 'quote'; lines: string[] }
   | { type: 'code'; text: string }
+  | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'hr' };
 
 export type AnswerInline =
@@ -29,11 +30,47 @@ const HR = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const UL_ITEM = /^\s{0,3}[-*•]\s+(.*)$/;
 const OL_ITEM = /^\s{0,3}\d+[.)]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
+const TABLE_SEP = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/;
+const MAX_TABLE_COLS = 12;
+const MAX_TABLE_ROWS = 100;
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
 const MAX_INLINE_DEPTH = 4;
 
-const isBlockStart = (line: string): boolean =>
-  FENCE.test(line) || HEADING.test(line) || HR.test(line) || UL_ITEM.test(line) || OL_ITEM.test(line) || QUOTE.test(line);
+/** Splits one pipe-delimited markdown table row into trimmed cell strings in linear time. */
+function splitTableRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+  const cells: string[] = [];
+  let current = '';
+  for (let idx = 0; idx < trimmed.length; idx += 1) {
+    if (trimmed[idx] === '\\' && trimmed[idx + 1] === '|') {
+      current += '|';
+      idx += 1;
+      continue;
+    }
+    if (trimmed[idx] === '|') {
+      cells.push(current.trim());
+      current = '';
+      if (cells.length >= MAX_TABLE_COLS - 1) {
+        current = trimmed.slice(idx + 1).replace(/\\\|/g, '|');
+        break;
+      }
+      continue;
+    }
+    current += trimmed[idx]!;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+const isTableStart = (lines: readonly string[], index: number): boolean =>
+  index + 1 < lines.length && lines[index]!.includes('|') && TABLE_SEP.test(lines[index + 1]!);
+
+const isBlockStart = (lines: readonly string[], index: number): boolean => {
+  const line = lines[index]!;
+  return FENCE.test(line) || HEADING.test(line) || HR.test(line) || UL_ITEM.test(line) || OL_ITEM.test(line) || QUOTE.test(line) || isTableStart(lines, index);
+};
 
 /** Splits an agent answer into structured blocks in one pass over its lines. */
 export function parseAnswerBlocks(raw: string): AnswerBlock[] {
@@ -110,8 +147,22 @@ export function parseAnswerBlocks(raw: string): AnswerBlock[] {
       continue;
     }
 
+    if (isTableStart(lines, i)) {
+      const headers = splitTableRow(lines[i]!);
+      i += 2; // Skip header + separator lines.
+      const rows: string[][] = [];
+      while (i < lines.length && rows.length < MAX_TABLE_ROWS && lines[i]!.trim() && lines[i]!.includes('|')) {
+        const cells = splitTableRow(lines[i]!);
+        while (cells.length < headers.length) cells.push('');
+        rows.push(cells.slice(0, headers.length));
+        i += 1;
+      }
+      blocks.push({ type: 'table', headers, rows });
+      continue;
+    }
+
     const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !isBlockStart(lines[i]!)) {
+    while (i < lines.length && lines[i]!.trim() && !isBlockStart(lines, i)) {
       para.push(lines[i]!);
       i += 1;
     }

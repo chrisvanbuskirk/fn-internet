@@ -31,6 +31,19 @@ export function sourceAvatar(id: string): string {
   return `${base}/api/v1/sources/${encodeURIComponent(id)}/avatar`;
 }
 
+export function noteAudioUrl(id: string): string {
+  return `${base}/api/v1/notes/${encodeURIComponent(id)}/audio`;
+}
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+export const isNotFound = (error: unknown): boolean => error instanceof ApiError && error.status === 404;
+
 interface Options { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal; keepalive?: boolean; idempotencyKey?: string }
 
 export async function api<T>(path: string, { method = 'GET', body, signal, keepalive, idempotencyKey }: Options = {}): Promise<T> {
@@ -45,13 +58,13 @@ export async function api<T>(path: string, { method = 'GET', body, signal, keepa
   try { data = await response.json(); }
   catch (error) {
     if ((error as Error).name === 'AbortError') throw error;
-    throw new Error('The local server returned an unexpected response. Please try again.');
+    throw new ApiError('The local server returned an unexpected response. Please try again.', response.status);
   }
   if (!response.ok) {
-    const payload = data as { error?: string; field?: string };
+    const payload = data as { error?: string; field?: string; code?: string };
     const message = payload.error || `The request could not be completed (${response.status}).`;
     const field = payload.field?.trim();
-    throw new Error(field && !message.toLowerCase().includes(field.toLowerCase()) ? `${message} (${field})` : message);
+    throw new ApiError(field && !message.toLowerCase().includes(field.toLowerCase()) ? `${message} (${field})` : message, response.status, payload.code);
   }
   return data as T;
 }

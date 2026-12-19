@@ -7,7 +7,7 @@ import { ago } from '../lib/format.ts';
 import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
 import { native } from '../lib/native.ts';
 import { besideAfter, showsPage, type Beside, type BesideEvent } from '../lib/page-beside.ts';
-import type { Item } from '../lib/types.ts';
+import type { Item, SectionFilter } from '../lib/types.ts';
 import { Answers, AskField } from './Ask.tsx';
 import { ChatSoFar } from './StoredChat.tsx';
 import { Avatar, Detail, kindOf, Picture } from './ItemPane.tsx';
@@ -73,7 +73,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   foot?: ReactNode;
   onEndReached?: (() => void) | undefined;
   /** Lets someone ask about this whole section. Left out where its text is not shared with the agent. */
-  ask?: { section: string; label: string } | undefined;
+  ask?: { section: string; label: string; filter?: SectionFilter | undefined } | undefined;
 }) {
   const { announce, fail, loadStatus, loadSources, rememberedItem, rememberItem, openedItem, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSignal } = useApp();
   const modalOpen = settingsOpen || connectionsOpen || sourceSettingsOpen || onboardingOpen;
@@ -262,7 +262,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
     <div className="reader">
       <section className="list-pane" aria-label="Items">
         <div className="pane-head" data-tauri-drag-region>{head}</div>
-        {ask && runtime && <AskField runtime={runtime} choices={runtimes} threadKey={placeKey!} scope={{ kind: 'section', section: ask.section }} placeholder={`Ask about ${ask.label}…`} className="list-ask" onAsked={() => { setCitedOpen(null); setPlace('answer'); }} onEscape={() => setPlace('closed')} onShow={place === 'answer' && placeOpen ? undefined : () => { setCitedOpen(null); setPlace('answer'); }} />}
+        {ask && runtime && <AskField runtime={runtime} choices={runtimes} threadKey={placeKey!} scope={{ kind: 'section', section: ask.section, ...(ask.filter ? { filter: ask.filter } : {}) }} placeholder={`Ask about ${ask.label}…`} className="list-ask" onAsked={() => { setCitedOpen(null); setPlace('answer'); }} onEscape={() => setPlace('closed')} onShow={place === 'answer' && placeOpen ? undefined : () => { setCitedOpen(null); setPlace('answer'); }} />}
         <div className="list-scroll">
           {!citing && banner}
           {!citing && list}
@@ -283,6 +283,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
             <div className="detail-bar" data-tauri-drag-region>
               <p className="detail-bar-title">About {ask?.label}</p>
               <span className="spacer" data-tauri-drag-region />
+              {placeThread?.threadId && <a className="text-btn" href={`#agent/${encodeURIComponent(placeThread.threadId)}`}>Open in Agent</a>}
               <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={() => setPlace('closed')}><X size={15} /></button>
             </div>
             <div className="detail-scroll"><div className="detail"><ChatSoFar threadKey={placeKey!} onOpen={openCited} onChanged={applied} /><Answers threadKey={placeKey!} onOpen={openCited} onChanged={applied} /></div></div>

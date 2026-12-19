@@ -208,7 +208,7 @@ test('an answer streams as it arrives, with its tool calls and citations', async
   const events = response.text.trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(events.map(event => event.type), ['started', 'tool', 'text', 'text', 'citations', 'done']);
   assert.equal(events[0].runtime, 'scripted');
-  assert.deepEqual(events[1], { type: 'tool', name: 'item_read', status: 'ok' });
+  assert.deepEqual(events[1], { type: 'tool', name: 'item_read', status: 'ok', readUntrusted: true });
   assert.deepEqual(events[4].items.map(({ id, title, sourceName }) => ({ id, title, sourceName })), [{ id: open.id, title: 'rss-feed story', sourceName: sources.rss.name }], 'unknown and hidden items are not cited');
   assert.equal(runtime.results[0].data.summary, INJECTION, 'feed text reaches the model only as a tool result');
 });
@@ -275,6 +275,11 @@ test('a question about a section says how to read that section, and nothing else
   assert.match(prompts[2], /connectorId: "podcast"/);
   assert.match(prompts[3], /sourceId: "abc-123"/);
   assert.match(prompts[4], /Read it with items_list\./);
+  // The read shows the person nothing, so a model that thinks it did writes "listed above" over an empty answer.
+  for (const prompt of prompts) assert.match(prompt, /What it returns is for you alone, so write the items they asked to see in your answer, each with item:ID: the items you cite become the list beside it\./);
+  assert.match(AGENT_INSTRUCTIONS, /reading tools such as items_list, library_research, today_read, edition, and item_read show the person nothing, and they don't filter or change what the app shows/);
+  assert.match(AGENT_INSTRUCTIONS, /whenever the person asks to see, list, or find posts, articles, episodes, or other items, write the list in your answer, one line for each with its title and item:ID/);
+  assert.match(AGENT_INSTRUCTIONS, /The buttons appear beneath your written answer and hold only their own words, so they never stand in for it/);
 });
 
 test('a tool that is not ours stops the turn at once', async t => {
@@ -401,14 +406,14 @@ test('the next question hears what the person decided, in a conversation that st
   const open = item('rss');
   const runtime = new ScriptedRuntime([[{ call: { name: 'items_update', args: { id: open.id, saved: true } } }, { say: 'Proposed.' }], [{ say: 'Noted.' }]]);
   const agent = new Agent(service, { runtimes: [runtime] });
-  const first = await play(agent, question(open, 'Save this'));
+  const first = await play(agent, question(open, 'Should I keep this?'));
   const [{ chatId }] = ofType(first, 'started');
   const [{ proposal: card }] = ofType(first, 'proposal');
   await agent.decide(card.id, { digest: card.digest, decision: 'apply' });
   await play(agent, { ...question(open, 'What now?'), chatId });
   const prompt = runtime.inputs[1].prompt;
   assert.match(prompt, /"tool":"items_update","outcome":"applied"/);
-  assert.match(prompt, /"role":"user","text":"Save this"/);
+  assert.match(prompt, /"role":"user","text":"Should I keep this\?"/);
   assert.match(prompt, /"role":"assistant","text":"Proposed\."/);
   await assert.rejects(agent.begin({ ...question(open), chatId: '00000000-0000-4000-8000-000000000000' }), /not found/);
   await assert.rejects(agent.begin({ ...question(open), chatId, runtime: 'other' }), /different agent/);

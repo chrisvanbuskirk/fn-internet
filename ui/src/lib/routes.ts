@@ -19,6 +19,11 @@ export function routeFromHash(value: string): Route {
   }
   if (hash === 'podcasts/transcripts') return { view: 'podcasts', sourceId: null, transcripts: true };
   if (hash.startsWith('source/') && hash.length > 7) return { view: 'source', sourceId: decoded(hash.slice(7)) };
+  if (hash.startsWith('folder/') && hash.length > 7) {
+    const folder = decoded(hash.slice(7)).trim();
+    return folder ? { view: 'folder', sourceId: null, folder } : { view: 'today', sourceId: null };
+  }
+  if (hash.startsWith('agent/note/') && hash.length > 11) return { view: 'agent', sourceId: null, noteId: decoded(hash.slice(11)) };
   if (hash.startsWith('agent/') && hash.length > 6) return { view: 'agent', sourceId: null, chatId: decoded(hash.slice(6)) };
   if (hash === 'automations/collection') return { view: 'automations', sourceId: null, collectionHistory: true };
   if (hash.startsWith('automations/refresh/') && hash.length > 20) return { view: 'automations', sourceId: null, refreshId: decoded(hash.slice(20)) };
