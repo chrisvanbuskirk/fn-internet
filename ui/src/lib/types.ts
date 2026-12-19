@@ -223,6 +223,8 @@ export type ChatCitation = import('../../../src/core/types.ts').AgentCitation & 
 export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; citations: ChatCitation[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; shows?: SuggestedShow[]; complete: boolean; error: string | null; createdAt: string }
 export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId: string; chatTitle: string; archived: boolean; messageId: string | null; proposalId: string | null; role: 'user' | 'assistant' | null; createdAt: string; snippet: string; highlights: [number, number][] }
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string }
+export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; mime: 'audio/mpeg'; bytes: number; chars: number; generatedAt: string }
+export interface NoteAudioStatus { audio: NoteAudioMeta | null; providers: ('openai' | 'elevenlabs')[] }
 export interface BackupFile { kind: 'library' | 'chats'; name: string; path: string; bytes: number; createdAt: string }
 export interface AgentSending {
   x: { allowed: boolean; connected: boolean; username?: string; fullAccess: boolean; allowance: { limitCents: number; usedOrReservedCents: number } | null; attemptedToday: number; dailyLimit: number };

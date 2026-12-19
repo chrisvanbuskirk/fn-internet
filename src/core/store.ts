@@ -1748,8 +1748,7 @@ export class Store {
   }
 
   sourceUpdate(id: string, change: { enabled?: boolean; weight?: number; name?: string; folder?: string | null }): Source {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       this.sourceGet(id);
       const hasFolder = change.folder !== undefined;
       this.db.prepare(`UPDATE sources SET enabled = COALESCE(?, enabled), weight = COALESCE(?, weight),
@@ -1763,9 +1762,8 @@ export class Store {
           id,
         );
       if (change.enabled !== undefined) this.db.prepare('UPDATE account_sources SET restore_enabled = NULL WHERE source_id = ?').run(id);
-      this.db.exec('COMMIT');
       return this.sourceGet(id);
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** `leaseMs` is for a source whose refresh can legitimately run longer than the usual two minutes. */
@@ -2274,6 +2272,114 @@ export class Store {
       }))
       .sort((a, b) => b.sources - a.sources || b.links - a.links || a.host.localeCompare(b.host))
       .slice(0, limit);
+  }
+
+  /** Read-only source health & reading stats across live non-virtual sources, for library gardening. */
+  sourcesAudit(options: {
+    connectorIds?: readonly string[];
+    connectorId?: string;
+    folder?: string;
+    sort?: 'unread' | 'stale' | 'low_read' | 'most_saved' | 'volume';
+    staleDays?: number;
+    limit?: number;
+    nowMs: number;
+  }) {
+    const readable = (options.connectorIds ?? ['rss', 'podcast', 'youtube', 'bluesky', 'mastodon', 'x'])
+      .filter(id => id !== 'saved-page' && id !== 'site');
+    if (!readable.length) return { total: 0, summary: { totalSources: 0, enabledSources: 0, staleSources: 0, totalUnread: 0 }, items: [] };
+    if (options.connectorId && !readable.includes(options.connectorId)) {
+      return { total: 0, summary: { totalSources: 0, enabledSources: 0, staleSources: 0, totalUnread: 0 }, items: [] };
+    }
+    const clauses: string[] = ['s.removed_at IS NULL'];
+    const params: (string | number)[] = [];
+    if (options.connectorId) {
+      clauses.push('s.connector_id = ?');
+      params.push(options.connectorId);
+    } else {
+      clauses.push(`s.connector_id IN (${readable.map(() => '?').join(', ')})`);
+      params.push(...readable);
+    }
+    if (options.folder) {
+      clauses.push('lower_u(s.folder) = lower_u(?)');
+      params.push(options.folder);
+    }
+    const rows = this.db.prepare(`
+      SELECT
+        s.id, s.name, s.connector_id, s.enabled, s.favorite, s.weight, s.folder,
+        s.last_synced_at, (s.last_error IS NOT NULL AND s.last_error != '') AS has_error,
+        COUNT(i.id) AS total_items,
+        SUM(CASE WHEN i.id IS NOT NULL AND i.is_read = 0 THEN 1 ELSE 0 END) AS unread_items,
+        SUM(CASE WHEN i.id IS NOT NULL AND i.is_read = 1 THEN 1 ELSE 0 END) AS read_items,
+        SUM(CASE WHEN i.id IS NOT NULL AND i.is_saved = 1 THEN 1 ELSE 0 END) AS saved_items,
+        MAX(COALESCE(i.published_at, i.fetched_at)) AS last_published_at
+      FROM sources s
+      LEFT JOIN items i ON i.source_id = s.id
+      WHERE ${clauses.join(' AND ')}
+      GROUP BY s.id
+    `).all(...params);
+
+    const staleDays = options.staleDays ?? 60;
+    const dayMs = 86_400_000;
+    const mapped = rows.map(row => {
+      const totalItems = Number(row.total_items) || 0;
+      const unreadItems = Number(row.unread_items) || 0;
+      const readItems = Number(row.read_items) || 0;
+      const savedItems = Number(row.saved_items) || 0;
+      const lastPublishedAt = typeof row.last_published_at === 'string' ? row.last_published_at : null;
+      const pubMs = lastPublishedAt ? Date.parse(lastPublishedAt) : NaN;
+      const daysSincePublished = Number.isFinite(pubMs) ? Math.max(0, Math.floor((options.nowMs - pubMs) / dayMs)) : null;
+      const readRate = totalItems > 0 ? Math.round((readItems / totalItems) * 100) : null;
+      return {
+        id: String(row.id),
+        name: String(row.name),
+        connectorId: String(row.connector_id),
+        enabled: Boolean(row.enabled),
+        favorite: Boolean(row.favorite),
+        weight: Number(row.weight),
+        folder: typeof row.folder === 'string' ? row.folder : null,
+        totalItems,
+        unreadItems,
+        readItems,
+        savedItems,
+        readRate,
+        lastPublishedAt,
+        daysSincePublished,
+        lastSyncedAt: typeof row.last_synced_at === 'string' ? row.last_synced_at : null,
+        hasError: Boolean(row.has_error),
+      };
+    });
+
+    const summary = {
+      totalSources: mapped.length,
+      enabledSources: mapped.filter(r => r.enabled).length,
+      staleSources: mapped.filter(r => r.daysSincePublished === null || r.daysSincePublished >= staleDays).length,
+      totalUnread: mapped.reduce((sum, r) => sum + r.unreadItems, 0),
+    };
+
+    const sort = options.sort ?? 'unread';
+    const sorted = [...mapped].sort((a, b) => {
+      if (sort === 'stale') {
+        const aDays = a.daysSincePublished ?? Number.MAX_SAFE_INTEGER;
+        const bDays = b.daysSincePublished ?? Number.MAX_SAFE_INTEGER;
+        return bDays - aDays || a.name.localeCompare(b.name);
+      }
+      if (sort === 'low_read') {
+        // Put high-volume sources with lowest read rate first; empty sources last.
+        const aRate = a.readRate ?? 101;
+        const bRate = b.readRate ?? 101;
+        return aRate - bRate || b.totalItems - a.totalItems || a.name.localeCompare(b.name);
+      }
+      if (sort === 'most_saved') {
+        return b.savedItems - a.savedItems || b.readItems - a.readItems || a.name.localeCompare(b.name);
+      }
+      if (sort === 'volume') {
+        return b.totalItems - a.totalItems || b.unreadItems - a.unreadItems || a.name.localeCompare(b.name);
+      }
+      return b.unreadItems - a.unreadItems || b.totalItems - a.totalItems || a.name.localeCompare(b.name);
+    });
+
+    const limit = Math.min(Math.max(options.limit ?? 25, 1), 50);
+    return { total: sorted.length, summary, items: sorted.slice(0, limit) };
   }
 
   /** The library's copies of these posts, from live sources of one connector. A conversation shows their read and saved state. */

@@ -9,7 +9,11 @@ import { PODCAST_GENRES } from './catalog.js';
 import { DIRECTORY_KINDS, directorySearchRefusal, ONLINE_DIRECTORIES, type DirectoryKind } from './directory-search.js';
 import { CHANNEL_ACTIONS, CHANNEL_NAMES, CHANNEL_READS, CHANNELS, LIST_ACTIONS, NAMED_ACTIONS, POST_ACTIONS, PRIVATE_ACTIONS, type ChannelAction, type ChannelId, type ChannelRead, type ChannelTarget, type ListAction } from './channel-types.js';
 import type { SeenEntry } from './channels.js';
-import { playbackChange, queueChange, podcastLibraryChange, podcastSettingsChange, type QueueChange, type TranscriptSegment } from './podcast-types.js';
+import { playbackChange, queueChange, upNextPlanInput, podcastLibraryChange, podcastSettingsChange, type QueueChange, type TranscriptSegment } from './podcast-types.js';
+import { ELEVENLABS_DEFAULT_VOICE, OPENAI_TTS_VOICES } from '../connectors/api-http.js';
+import { estimateSpeechCost, noteToSpokenText } from './briefing-audio.js';
+import { excerptTime, MAX_CLIP_SECONDS } from './podcast-excerpts.js';
+import { parseYoutubeChapters } from './youtube-chapters.js';
 import { MAX_KEEP_DAYS } from './retention.js';
 import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchTerms } from './research.js';
 import { clockLabel, HOME_TIMES_MAX, parseClock, SCHEDULE_SECTIONS, type ScheduleSection } from './schedule.js';
@@ -286,11 +290,16 @@ function modelSource({ id, connectorId, name, enabled, weight, folder, lastSynce
 
 /** Only these fields reach a model. Feed text stays labeled with the source and connector it came from. */
 function modelItem(item: Item & Partial<Pick<EditionItem, 'score' | 'reasons'>>, summaryChars: number | null = LIST_SUMMARY_CHARS, withText = false) {
-  const { id, title, summary, url, commentsUrl, author, kind, publishedAt, sourceId, sourceName, connectorId, read, saved, hasText, textWhole, textTruncated, score, reasons, post } = item;
+  const { id, title, summary, url, commentsUrl, author, kind, publishedAt, sourceId, sourceName, connectorId, read, saved, hasText, textWhole, textTruncated, score, reasons, post, podcast } = item;
   return {
     id, title, summary: summaryChars === null ? summary : summary?.slice(0, summaryChars), url,
     author, kind, publishedAt, sourceId, sourceName, connectorId, read, saved,
-    ...(withText ? { ...(commentsUrl ? { commentsUrl } : {}), hasText: Boolean(hasText), ...(hasText ? { textWhole: Boolean(textWhole), textTruncated: Boolean(textTruncated) } : {}) } : {}),
+    ...(withText ? {
+      ...(commentsUrl ? { commentsUrl } : {}),
+      hasText: Boolean(hasText),
+      ...(hasText ? { textWhole: Boolean(textWhole), textTruncated: Boolean(textTruncated) } : {}),
+      ...(connectorId === 'podcast' && podcast?.duration ? { durationSeconds: podcast.duration } : {}),
+    } : {}),
     ...(reasons ? { score, reasons } : {}), ...(post ? { post: modelPost(post, summaryChars === null) } : {}),
   };
 }
@@ -1693,9 +1702,13 @@ export const TOOLS: readonly ToolDefinition[] = [
       const whole = modelItem(item, null, context.hidden === undefined);
       const read = fits(whole) || !item.post ? whole : { ...whole, post: shortModelPost(item.post) };
       const stored = storedText(context, item);
-      if (!stored) return read;
-      const part = textPart(stored.text, textFrom ?? 0, Math.max(2_000, 23_000 - resultBytes(read)));
-      return { ...read, text: part.body, textFrom: part.from, textNext: part.next, textLength: stored.text.length, textWhole: stored.whole, textTruncated: stored.truncated, textOrigin: stored.origin };
+      const chapters = item.connectorId === 'youtube' && context.hidden === undefined
+        ? parseYoutubeChapters(stored?.text ?? item.summary ?? '')
+        : [];
+      const base = chapters.length >= 2 ? { ...read, chapters } : read;
+      if (!stored) return base;
+      const part = textPart(stored.text, textFrom ?? 0, Math.max(2_000, 23_000 - resultBytes(base)));
+      return { ...base, text: part.body, textFrom: part.from, textNext: part.next, textLength: stored.text.length, textWhole: stored.whole, textTruncated: stored.truncated, textOrigin: stored.origin };
     },
   }),
   tool({
@@ -1727,6 +1740,100 @@ export const TOOLS: readonly ToolDefinition[] = [
       }, done: () => 'Up Next updated.',
     },
     run: ({ service }, { token, ...change }) => service.podcastQueueChange(change, token),
+  }),
+  tool({
+    name: 'podcast_queue_plan',
+    description: 'Propose replacing or appending an ordered playlist of up to 20 podcast episodes into Up Next in one confirmation card (for example a 30-minute commute queue). Missing audio is downloaded only after the person confirms on this computer.',
+    inputSchema: upNextPlanInput.safeExtend({ token: podcastToken }),
+    annotations: { ...update, openWorldHint: true }, effect: 'outbound', mcp: false,
+    agent: {
+      offered: true, confirm: 'outbound', ...podcastHere,
+      prepare: ({ service }, { token, ...plan }) => ({ ...plan, token: token ?? service.podcasts.upNextPlanPreview(plan).token }),
+      check: (context, { token, ...plan }) => {
+        const refused = podcastsRefusal(context);
+        if (refused) return refused;
+        for (const id of plan.episodeIds) {
+          const itemError = podcastItemRefusal(context, id);
+          if (itemError) return itemError;
+        }
+        try {
+          const preview = context.service.podcasts.upNextPlanPreview(plan);
+          return changedPodcast(token, preview.token);
+        } catch (error) {
+          return error instanceof Error ? error.message : 'That Up Next plan cannot be prepared.';
+        }
+      },
+      level: ({ service }, { token: _token, ...plan }) => service.podcasts.upNextPlanPreview(plan).downloads.length > 0 ? 'outbound' : 'one_click',
+      card: ({ service }, { token: _token, ...plan }) => {
+        const preview = service.podcasts.upNextPlanPreview(plan);
+        const minutes = Math.round(preview.totalDurationSeconds / 60);
+        const durationLine = minutes > 0 ? ` (~${minutes} min total)` : '';
+        const title = plan.mode === 'replace'
+          ? `Replace Up Next with ${preview.episodes.length} episode${preview.episodes.length === 1 ? '' : 's'}${durationLine}`
+          : `Add ${preview.episodes.length} episode${preview.episodes.length === 1 ? '' : 's'} to Up Next${durationLine}`;
+        const shown = preview.episodes.slice(0, 8).map((entry, idx) => {
+          const mins = entry.durationSeconds > 0 ? ` (${Math.max(1, Math.round(entry.durationSeconds / 60))}m)` : '';
+          return `${idx + 1}. ${cardText(entry.sourceName, 40)} · ${cardText(entry.title, 80)}${mins}`;
+        });
+        if (preview.episodes.length > 8) shown.push(`…and ${preview.episodes.length - 8} more.`);
+        const hosts = [...new Set(preview.downloads.map(entry => entry.download.audioHost ?? 'the stored publisher address'))];
+        const downloadNote = preview.downloads.length > 0
+          ? [`Downloads ${preview.downloads.length} episode${preview.downloads.length === 1 ? '' : 's'} from ${hosts.slice(0, 5).join(', ')}${hosts.length > 5 ? ` and ${hosts.length - 5} more` : ''}.`]
+          : ['All episodes are already downloaded; changes listening order only.'];
+        return { title, changes: [...shown, ...downloadNote] };
+      },
+      done: ({ total, downloads }: { total: number; downloads: number }) => downloads > 0
+        ? `Up Next updated (${total} episodes, ${downloads} download${downloads === 1 ? '' : 's'} queued).`
+        : `Up Next updated (${total} episodes).`,
+    },
+    run: ({ service }, { token, ...plan }) => service.podcastQueuePlan(plan, token),
+  }),
+  tool({
+    name: 'podcast_quote_note',
+    description: 'Save a verified timestamped quote from a podcast episode’s stored transcript as a Note with an item:ID@seconds moment link. Reads exact passages from the stored transcript; nothing leaves this computer.',
+    inputSchema: z.strictObject({
+      id: identifier,
+      startSeconds: z.number().min(0).max(604_800),
+      endSeconds: z.number().positive().max(604_800),
+      title: z.string().trim().min(1).max(200).optional(),
+      commentary: z.string().trim().min(1).max(2_000).optional(),
+    }).refine(args => args.endSeconds > args.startSeconds && args.endSeconds - args.startSeconds <= MAX_CLIP_SECONDS, `Choose an end time after startSeconds (at most ${MAX_CLIP_SECONDS} seconds apart).`),
+    annotations: { ...update, idempotentHint: false }, effect: 'local_change', mcp: false,
+    agent: {
+      offered: true, confirm: 'one_click',
+      check: (context, { id, startSeconds, endSeconds }) => {
+        const refused = podcastItemRefusal(context, id);
+        if (refused) return refused;
+        try {
+          context.service.podcasts.quoteRange(id, startSeconds, endSeconds);
+          return null;
+        } catch (error) {
+          return error instanceof Error ? error.message : 'That transcript quote could not be prepared.';
+        }
+      },
+      card: ({ service }, { id, startSeconds, endSeconds, title, commentary }) => {
+        const { item, quote } = service.podcasts.quoteRange(id, startSeconds, endSeconds);
+        const rangeLabel = `${excerptTime(startSeconds)}–${excerptTime(endSeconds)}`;
+        return {
+          title: `Save quote from ${quoted(item.title, 70)}`,
+          changes: [
+            `${cardText(item.sourceName, 50)} · ${rangeLabel}`,
+            ...(title ? [`Note title: ${quoted(title, 80)}.`] : []),
+            ...(commentary ? [`Note: ${quoted(commentary, 240)}`] : []),
+            quoted(quote.words, 360),
+          ],
+        };
+      },
+      done: ({ title }: { title?: string }) => title ? `Saved quote note ${quoted(title)}.` : 'Saved quote note.',
+    },
+    run: ({ service }, { id, startSeconds, endSeconds, title, commentary }) => {
+      const { quote } = service.podcasts.quoteRange(id, startSeconds, endSeconds);
+      const noteTitle = title ?? quote.note.title;
+      const bodyParts = commentary ? [commentary, quote.note.body] : [quote.note.body];
+      const body = bodyParts.join('\n\n').slice(0, NOTE_LENGTH);
+      const { body: savedBody, ...note } = service.noteSave({ title: noteTitle, body }, 'agent');
+      return { ...note, length: savedBody.length, startSeconds: quote.start, endSeconds: quote.end };
+    },
   }),
   tool({
     name: 'podcast_status',
@@ -2329,6 +2436,127 @@ export const TOOLS: readonly ToolDefinition[] = [
       // A receipt rather than the note, so a saved note's size can never make it look unsaved.
       const { body, ...note } = service.noteSave(args, 'agent');
       return { ...note, length: body.length };
+    },
+  }),
+  tool({
+    name: 'note_to_audio',
+    description: 'Propose generating a local MP3 audio briefing for an existing note using the person’s configured OpenAI or ElevenLabs API key on this computer. Sends the note’s plain text to that provider and charges that account; waits for a cost confirmation card and is refused after reading strangers’ text.',
+    inputSchema: z.strictObject({
+      id: identifier,
+      provider: z.enum(['openai', 'elevenlabs']).optional(),
+      voice: z.string().trim().min(1).max(60).optional(),
+    }),
+    annotations: { ...update, idempotentHint: false, openWorldHint: true }, effect: 'may_spend', mcp: false,
+    agent: {
+      offered: true, confirm: 'cost', personApplies: () => true, needsThisComputer: () => true,
+      check: ({ service }, { id, provider, voice }) => {
+        let note;
+        try { note = service.noteRead(id); } catch { return 'That note does not exist. List notes to find an existing ID.'; }
+        if (!noteToSpokenText(note.title, note.body)) return 'This note has no text to read aloud.';
+        const configured = service.speechProvidersConfigured();
+        const chosen = provider ?? configured[0];
+        if (!chosen) return 'Add an OpenAI or ElevenLabs API key in Connections to generate audio briefings.';
+        if (!configured.includes(chosen)) return `No ${chosen === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved in Connections.`;
+        if (voice !== undefined) {
+          if (chosen === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) return `Choose one of OpenAI’s voices: ${OPENAI_TTS_VOICES.join(', ')}.`;
+          if (chosen === 'elevenlabs' && !/^[A-Za-z0-9]{10,40}$/.test(voice)) return 'Provide a valid ElevenLabs voice ID.';
+        }
+        return null;
+      },
+      card: ({ service }, { id, provider, voice }) => {
+        const note = service.noteRead(id);
+        const spoken = noteToSpokenText(note.title, note.body);
+        const chosen = provider ?? service.speechProvidersConfigured()[0] ?? 'openai';
+        const company = chosen === 'openai' ? 'OpenAI' : 'ElevenLabs';
+        const chosenVoice = voice ?? (chosen === 'openai' ? 'nova' : ELEVENLABS_DEFAULT_VOICE);
+        return {
+          title: `Generate audio briefing for ${quoted(note.title, 70)}`,
+          changes: [
+            `Sends ${spoken.length.toLocaleString('en-US')} characters of this note’s plain text to ${company} (voice: ${chosenVoice}).`,
+            `Estimated cost: ${estimateSpeechCost(chosen, spoken.length)} on your ${company} account.`,
+            'Saves the MP3 privately on this computer so you can play it from Notes.',
+          ],
+        };
+      },
+      done: ({ provider, chars }: { provider: string; chars: number }) => `Audio briefing generated with ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} (${chars.toLocaleString('en-US')} characters).`,
+    },
+    run: ({ service, signal }, { id, provider, voice }) => service.noteAudioGenerate(id, { ...(provider ? { provider } : {}), ...(voice ? { voice } : {}) }, signal),
+  }),
+  tool({
+    name: 'sources_audit',
+    description: 'Audit live shared sources with reading statistics: total items, unread count, read rate %, saved count, days since last published item, weight, folder, and whether the last refresh had an error. Local SQL read only; makes no network requests.',
+    inputSchema: z.strictObject({
+      connectorId: z.enum(['rss', 'podcast', 'youtube', 'bluesky', 'mastodon', 'x']).optional(),
+      folder: folderFilterValue.optional(),
+      sort: z.enum(['unread', 'stale', 'low_read', 'most_saved', 'volume']).optional(),
+      staleDays: z.number().int().min(1).max(3650).optional(),
+      limit: z.number().int().min(1).max(50).optional(),
+    }),
+    annotations: readOnly, effect: 'local_read', mcp: false,
+    agent: { offered: true, confirm: 'none' },
+    run: (context, args) => {
+      const audit = context.service.sourcesAudit({ ...args, connectorIds: listable(context) });
+      return fittedItems({ total: audit.total, summary: audit.summary }, audit.items);
+    },
+  }),
+  tool({
+    name: 'sources_tune',
+    description: 'Propose tuning up to 25 live sources in one confirmation card: adjust ranking weight (0–10), set or clear folder, toggle favorite, or pause noisy/stale sources. Never resumes paused sources or starts spending; use sources_update to resume a source.',
+    inputSchema: z.strictObject({
+      changes: z.array(z.strictObject({
+        id: identifier,
+        weight: z.number().min(0).max(10).optional(),
+        folder: z.union([z.literal(''), folderFilterValue.refine(value => value.length >= 2, 'Use at least two characters for a folder name.'), z.null()]).optional(),
+        pause: z.literal(true).optional(),
+        favorite: z.boolean().optional(),
+      }).refine(
+        entry => entry.weight !== undefined || entry.folder !== undefined || entry.pause === true || entry.favorite !== undefined,
+        'Provide weight, folder, favorite, or pause for each source.',
+      )).min(1).max(25).refine(list => new Set(list.map(e => e.id)).size === list.length, 'Source IDs must be unique.'),
+    }),
+    annotations: update, effect: 'local_change', mcp: false,
+    agent: {
+      offered: true, confirm: 'review', personApplies: () => true, needsThisComputer: () => true,
+      spoken: ({ changes }) => {
+        const folders = [...new Set(changes.map(entry => entry.folder).filter((value): value is string => typeof value === 'string' && value.length > 0))];
+        return folders.length ? folders : undefined;
+      },
+      latestAfterReading: true,
+      nameRefusal: 'A folder name has to be words the person wrote, and once this chat has read anything, in the message they just sent. Ask them for it.',
+      check: (context, { changes }) => {
+        for (const entry of changes) {
+          const refused = sourceRefusal(context, entry.id);
+          if (refused) return refused;
+          const source = context.service.sourceRead(entry.id);
+          if (source.connectorId === 'saved-page' || source.connectorId === 'site') return `Source ${source.name} cannot be tuned here.`;
+        }
+        return null;
+      },
+      card: ({ service }, { changes }) => {
+        const lines = changes.slice(0, 12).map(entry => {
+          const source = service.sourceRead(entry.id);
+          const parts: string[] = [];
+          if (entry.weight !== undefined) parts.push(`weight ${source.weight} → ${entry.weight}`);
+          if (entry.folder !== undefined) parts.push(entry.folder ? `folder ${quoted(entry.folder)}` : 'clear folder');
+          if (entry.favorite !== undefined) parts.push(entry.favorite ? 'favorite' : 'unfavorite');
+          if (entry.pause) parts.push('pause');
+          return `${cardText(source.name, 50)}: ${parts.join(', ')}`;
+        });
+        if (changes.length > 12) lines.push(`…and ${changes.length - 12} more source${changes.length - 12 === 1 ? '' : 's'}.`);
+        return {
+          title: `Tune ${changes.length} source${changes.length === 1 ? '' : 's'}`,
+          changes: [...lines, 'Stored items stay in the library. Paused sources stop refreshing until you turn them back on.'],
+        };
+      },
+      done: ({ updated }: { updated: number }) => `Updated ${updated} source${updated === 1 ? '' : 's'}.`,
+    },
+    run: ({ service }, { changes }) => {
+      const normalized = changes.map(entry => ({
+        ...entry,
+        ...(entry.folder === '' ? { folder: null } : {}),
+      }));
+      const result = service.sourcesTune(normalized);
+      return { updated: result.updated };
     },
   }),
   tool({

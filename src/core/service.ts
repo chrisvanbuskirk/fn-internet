@@ -15,7 +15,8 @@ import { DeviceAccess } from './devices.js';
 import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
 import { ImageCache, KeptImages } from './images.js';
-import type { QueueChange } from './podcast-types.js';
+import type { QueueChange, UpNextPlan } from './podcast-types.js';
+import { BriefingAudioStore, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
 import { PodcastLibrary, AudioMissing, PodcastError } from './podcasts.js';
 import { Threads } from './threads.js';
 import { Inbox } from './inbox.js';
@@ -23,7 +24,7 @@ import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, rese
 import { imageUrl } from '../connectors/images.js';
 import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { pageContents } from './pages.js';
-import { fetchApiJson, fetchKeyedJson, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, type ApiFetcher, type KeyedFetcher, type ProviderWriter } from '../connectors/api-http.js';
+import { ELEVENLABS_DEFAULT_VOICE, fetchApiJson, fetchKeyedJson, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type KeyedFetcher, type ProviderWriter, type SpeechProvider, type SpeechSynthesizer } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
 import { postImage, postWords, type PostImageSlot } from './posts.js';
@@ -394,6 +395,10 @@ export class InternetService {
   feedFetcher: FeedFetcher = fetchFeed;
   /** Brave, Firecrawl, and Perplexity, each with the person's own key. */
   keyedFetcher: KeyedFetcher = fetchKeyedJson;
+  /** OpenAI or ElevenLabs speech synthesis for personal audio briefings. Replaced in tests so nothing really goes out. */
+  speechSynthesizer: SpeechSynthesizer = synthesizeSpeech;
+  private readonly briefingAudio: BriefingAudioStore;
+  private synthesizingNoteAudio = false;
   /** What moves the app's browser for sites a person signs in to. A stand-in in tests and the demo, which open nothing. */
   siteEngine: SiteEngine = chromeEngine;
   /** The wait between a site's pages and each page's deadline, which tests replace so nothing really waits. */
@@ -425,6 +430,7 @@ export class InternetService {
     this.accounts = new AccountManager(resolve(dataDir), { ...accountOptions, credentials: this.credentials });
     this.store = new Store(resolve(dataDir));
     this.podcasts = new PodcastLibrary(this.store, this.dataPath, this.now, () => this.todayIds(), () => this.elevenLabsApiKey());
+    this.briefingAudio = new BriefingAudioStore(this.dataPath);
     this.images = new ImageCache(imageFetcher);
     this.faces = new KeptImages(join(this.dataPath, 'images', 'people'), this.images);
     this.providerApi = accountOptions.apiFetcher ?? fetchApiJson;
@@ -713,6 +719,12 @@ export class InternetService {
       if (!here) throw new AccountError('Up Next can only be changed on this computer.');
       this.podcasts.undoUpNext(before, queue, change.id);
     }) } : {}) };
+  }
+
+  podcastQueuePlan(plan: UpNextPlan, token?: string) {
+    const { queue, downloads, totalDurationSeconds } = this.podcasts.applyUpNextPlan(plan, token);
+    if (downloads > 0) void this.podcasts.start().catch(() => {});
+    return { total: queue.items.length, downloads, totalDurationSeconds };
   }
 
   /** Keeps how to take back a change that ran with no card, and returns what names it. */
@@ -2855,6 +2867,129 @@ export class InternetService {
 
   noteDelete(id: string): void {
     if (!this.store.noteRemove(id)) throw new Error('Note not found.');
+    this.briefingAudio.remove(id);
+  }
+
+  /** Speech providers that currently have a readable API key saved on this computer. */
+  speechProvidersConfigured(): SpeechProvider[] {
+    if (this.credentials.locked()) return [];
+    const available: SpeechProvider[] = [];
+    for (const [id, cred] of [['openai', 'openai.apiKey'], ['elevenlabs', 'elevenlabs.apiKey']] as const) {
+      try { if (this.credentials.get(cred)) available.push(id); } catch { /* Unreadable key is skipped. */ }
+    }
+    return available;
+  }
+
+  noteAudioMeta(id: string): { audio: NoteAudioMeta | null; providers: SpeechProvider[] } {
+    this.noteRead(id);
+    return { audio: this.briefingAudio.meta(id), providers: this.speechProvidersConfigured() };
+  }
+
+  noteAudioStream(id: string, range?: string) {
+    this.noteRead(id);
+    return this.briefingAudio.stream(id, range);
+  }
+
+  noteAudioDelete(id: string): { deleted: boolean } {
+    this.noteRead(id);
+    return { deleted: this.briefingAudio.remove(id) };
+  }
+
+  async noteAudioGenerate(id: string, input: unknown = {}, signal?: AbortSignal): Promise<NoteAudioMeta> {
+    const options = z.strictObject({
+      provider: z.enum(['openai', 'elevenlabs']).optional(),
+      voice: z.string().trim().min(1).max(60).optional(),
+    }).parse(input ?? {});
+    const note = this.noteRead(id);
+    const spoken = noteToSpokenText(note.title, note.body);
+    if (!spoken) throw new AccountError('This note has no text to read aloud.');
+    if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
+    const configured = this.speechProvidersConfigured();
+    const provider: SpeechProvider | undefined = options.provider ?? configured[0];
+    if (!provider) throw new KeyCheckError('Add an OpenAI or ElevenLabs API key in Connections to generate audio briefings.', 'not_set_up');
+    const credentialId = provider === 'openai' ? 'openai.apiKey' : 'elevenlabs.apiKey';
+    const apiKey = this.credentials.get(credentialId);
+    if (!apiKey) throw new KeyCheckError(`No ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
+    const voice = options.voice ?? (provider === 'openai' ? 'nova' : ELEVENLABS_DEFAULT_VOICE);
+    if (provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
+      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
+    }
+    if (provider === 'elevenlabs' && !/^[A-Za-z0-9]{10,40}$/.test(voice)) {
+      throw new AccountError('Provide a valid ElevenLabs voice ID.');
+    }
+    if (this.synthesizingNoteAudio) throw new KeyCheckError('Another audio briefing is already being generated.', 'busy');
+    this.synthesizingNoteAudio = true;
+    try {
+      const result = await this.speechSynthesizer({
+        provider,
+        apiKey,
+        text: spoken,
+        voice,
+        signal: signal ?? AbortSignal.timeout(90_000),
+      });
+      // Re-verify note still exists before saving audio so a deleted note never leaves an orphan file.
+      this.noteRead(id);
+      return this.briefingAudio.save(id, result.bytes, {
+        noteId: id,
+        provider,
+        voice,
+        mime: 'audio/mpeg',
+        bytes: result.bytes.length,
+        chars: spoken.length,
+        generatedAt: new Date(this.now()).toISOString(),
+      });
+    } finally {
+      this.synthesizingNoteAudio = false;
+    }
+  }
+
+  /** Read-only source health and reading analytics for library gardening. */
+  sourcesAudit(options: {
+    connectorIds?: readonly string[];
+    connectorId?: string;
+    folder?: string;
+    sort?: 'unread' | 'stale' | 'low_read' | 'most_saved' | 'volume';
+    staleDays?: number;
+    limit?: number;
+  } = {}) {
+    return this.store.sourcesAudit({ ...options, nowMs: this.now() });
+  }
+
+  /** Atomically tune weights, folders, favorites, or pause live sources. Never re-enables paused sources. */
+  sourcesTune(changes: readonly { id: string; weight?: number; folder?: string | null; pause?: true; favorite?: boolean }[]): { updated: number; sources: Source[] } {
+    const parsed = z.array(z.strictObject({
+      id: z.string().min(1).max(200),
+      weight: z.number().min(0).max(10).optional(),
+      folder: folderName.nullable().optional(),
+      pause: z.literal(true).optional(),
+      favorite: z.boolean().optional(),
+    }).refine(
+      entry => entry.weight !== undefined || entry.folder !== undefined || entry.pause === true || entry.favorite !== undefined,
+      'Specify at least one change (weight, folder, favorite, or pause).',
+    )).min(1).max(25).refine(
+      list => new Set(list.map(entry => entry.id)).size === list.length,
+      'Source IDs must be unique.',
+    ).parse(changes);
+
+    const updated = this.store.atomically(() => {
+      const results: Source[] = [];
+      for (const entry of parsed) {
+        const current = this.store.sourceGet(entry.id);
+        if (current.connectorId === 'saved-page' || current.connectorId === 'site') {
+          throw new AccountError(`Source ${current.name} cannot be tuned here.`);
+        }
+        const patch = {
+          ...(entry.weight !== undefined ? { weight: entry.weight } : {}),
+          ...(entry.folder !== undefined ? { folder: entry.folder } : {}),
+          ...(entry.pause ? { enabled: false } : {}),
+        };
+        if (Object.keys(patch).length > 0) this.store.sourceUpdate(entry.id, patch);
+        if (entry.favorite !== undefined) this.store.sourceFavorite(entry.id, entry.favorite);
+        results.push(this.store.sourceGet(entry.id));
+      }
+      return results;
+    });
+    return { updated: updated.length, sources: updated };
   }
 
   /** Notes and (when authorized) agent chats that cite or focus on a specific item. */

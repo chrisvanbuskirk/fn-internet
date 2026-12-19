@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
 import { agentApi, agentFree, ask, chooseRuntime, clearExchanges, clearUnsent, composerDraft, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread } from '../lib/agent.ts';
-import { api, isNotFound } from '../lib/api.ts';
+import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
 import { excerptTime } from '../../../src/core/podcast-excerpts.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
@@ -13,7 +13,7 @@ import { SECTION_NAMES } from '../lib/refresh.ts';
 import { NETWORK_NAMES } from '../lib/people.ts';
 import { safeLink } from '../lib/links.ts';
 import { settledMessages } from '../lib/live-turn.ts';
-import type { AgentChat, AgentRuntimeStatus, AgentStatus, BackupFile, ChatMessage, ChatSearchHit, Item, Note, Page } from '../lib/types.ts';
+import type { AgentChat, AgentRuntimeStatus, AgentStatus, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
 import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy } from '../components/Ask.tsx';
 import { ChatSoFar, loadChat, Message, messageCopy } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
@@ -353,6 +353,84 @@ function NoteEditor({ initial, onSave, onCancel }: { initial: { id?: string; tit
   );
 }
 
+function NoteAudioBar({ noteId, updatedAt }: { noteId: string; updatedAt: string }) {
+  const { fail, announce } = useApp();
+  const [status, setStatus] = useState<NoteAudioStatus | null>(null);
+  const [working, setWorking] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    setStatus(null);
+    void api<NoteAudioStatus>(`/notes/${encodeURIComponent(noteId)}/audio/meta`)
+      .then(data => { if (current) setStatus(data); }, () => { if (current) setStatus(null); });
+    return () => { current = false; };
+  }, [noteId, updatedAt]);
+
+  if (!status || (!status.audio && !status.providers.length)) return null;
+
+  const generate = async (provider: 'openai' | 'elevenlabs') => {
+    setWorking(true);
+    try {
+      const audio = await agentApi<NoteAudioMeta>(`/notes/${encodeURIComponent(noteId)}/audio`, { method: 'POST', body: { provider } });
+      setStatus(prev => ({ audio, providers: prev?.providers ?? [provider] }));
+      setRevision(n => n + 1);
+      announce('Audio briefing ready.');
+    } catch (error) {
+      fail(error);
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const remove = async () => {
+    setWorking(true);
+    try {
+      await agentApi(`/notes/${encodeURIComponent(noteId)}/audio`, { method: 'DELETE' });
+      setStatus(prev => prev ? { ...prev, audio: null } : null);
+      announce('Audio briefing removed.');
+    } catch (error) {
+      fail(error);
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <div className="note-audio-bar">
+      <div className="note-audio-head">
+        <span className="note-audio-label"><Headphones size={13} aria-hidden="true" /> Audio briefing</span>
+        <div className="note-audio-actions">
+          {status.audio ? (
+            <>
+              {status.providers.length > 0 && (
+                <button type="button" className="btn btn-small" disabled={working} onClick={() => void generate(status.audio!.provider)}>
+                  {working ? 'Generating…' : 'Regenerate'}
+                </button>
+              )}
+              <button type="button" className="btn btn-small" disabled={working} onClick={() => void remove()}>Remove audio</button>
+            </>
+          ) : (
+            status.providers.map(provider => (
+              <button key={provider} type="button" className="btn btn-small" disabled={working} onClick={() => void generate(provider)}>
+                {working ? 'Generating…' : `Listen with ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'}`}
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+      {status.audio && (
+        <div className="note-audio-player">
+          <audio key={`${noteId}-${revision}-${status.audio.generatedAt}`} controls preload="none" src={noteAudioUrl(noteId)} />
+          <p className="row-meta">
+            {status.audio.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} · {status.audio.chars.toLocaleString('en-US')} characters · {ago(status.audio.generatedAt)}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Note; status: AgentStatus; onUpdated(note: Note): void; onDeleted(): void; onChanged(): void }) {
   const { fail, navigate } = useApp();
   const [busy, run] = useTask();
@@ -394,6 +472,7 @@ function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Not
       <div className="detail-scroll">
         <div className="detail">
           <p className="row-meta">{note.createdBy === 'agent' ? 'Written by the agent' : 'Written by you'} · {ago(note.updatedAt)}</p>
+          <NoteAudioBar noteId={note.id} updatedAt={note.updatedAt} />
           <NoteBody body={note.body} onOpen={openItem} />
           <ChatSoFar threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={refreshNote} />
           <Answers threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={refreshNote} />

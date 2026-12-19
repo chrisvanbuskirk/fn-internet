@@ -31,6 +31,10 @@ export function sourceAvatar(id: string): string {
   return `${base}/api/v1/sources/${encodeURIComponent(id)}/avatar`;
 }
 
+export function noteAudioUrl(id: string): string {
+  return `${base}/api/v1/notes/${encodeURIComponent(id)}/audio`;
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
