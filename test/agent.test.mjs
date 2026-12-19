@@ -275,6 +275,11 @@ test('a question about a section says how to read that section, and nothing else
   assert.match(prompts[2], /connectorId: "podcast"/);
   assert.match(prompts[3], /sourceId: "abc-123"/);
   assert.match(prompts[4], /Read it with items_list\./);
+  // The read shows the person nothing, so a model that thinks it did writes "listed above" over an empty answer.
+  for (const prompt of prompts) assert.match(prompt, /What it returns is for you alone, so write the items they asked to see in your answer, each with item:ID: the items you cite become the list beside it\./);
+  assert.match(AGENT_INSTRUCTIONS, /reading tools such as items_list, library_research, today_read, edition, and item_read show the person nothing, and they don't filter or change what the app shows/);
+  assert.match(AGENT_INSTRUCTIONS, /whenever the person asks to see, list, or find posts, articles, episodes, or other items, write the list in your answer, one line for each with its title and item:ID/);
+  assert.match(AGENT_INSTRUCTIONS, /The buttons appear beneath your written answer and hold only their own words, so they never stand in for it/);
 });
 
 test('a tool that is not ours stops the turn at once', async t => {
