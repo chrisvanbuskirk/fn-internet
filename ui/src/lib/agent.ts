@@ -48,6 +48,17 @@ let threads = new Map<string, AgentThread>();
 let active: AbortController | null = null;
 let nextExchange = 1;
 const listeners = new Set<() => void>();
+let pendingAutomationDraft: { name: string; instruction: string } | null = null;
+
+export function setPendingAutomationDraft(draft: { name: string; instruction: string }): void {
+  pendingAutomationDraft = draft;
+}
+
+export function takePendingAutomationDraft(): { name: string; instruction: string } | null {
+  const draft = pendingAutomationDraft;
+  pendingAutomationDraft = null;
+  return draft;
+}
 
 function publish(key: string, change: (thread: AgentThread) => AgentThread): void {
   threads = new Map(threads).set(key, change(threads.get(key) ?? { threadId: null, runtime: null, exchanges: [] }));

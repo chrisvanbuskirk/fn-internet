@@ -1501,3 +1501,15 @@ ol.wiz-plain { display: grid; gap: 8px; margin: 0; padding-left: 20px; color: va
 .look-card { display: grid; gap: 3px; margin-top: 2px; padding: 5px; border-radius: 5px; background: var(--w-raised); box-shadow: 0 0 0 1px var(--w-edge) }
 .look-font { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 8px; background: var(--sunk); color: var(--text); font-size: 22px; font-weight: 500; letter-spacing: -.01em }
 @media (max-width: 720px) { .look-picture { width: 72px; height: 48px } }
+
+.detail-refs { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line) }
+.detail-refs h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em }
+.detail-ref-list { display: flex; flex-wrap: wrap; gap: 6px }
+.detail-ref-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--sunk); color: var(--text-2); font-size: 12.5px; text-decoration: none }
+.detail-ref-chip:hover { color: var(--text); border-color: var(--line-strong) }
+.detail-ref-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+.scope-chips { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px }
+.scope-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--text-2); font-size: 12.5px; cursor: pointer }
+.scope-chip:hover { border-color: var(--line-strong); color: var(--text) }
+.scope-chip.is-on { border-color: var(--accent); background: var(--accent-soft, var(--sunk)); color: var(--text); font-weight: 500 }

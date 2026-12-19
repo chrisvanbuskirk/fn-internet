@@ -1,6 +1,6 @@
 import { forwardRef, Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, Check, Copy, Plus, RefreshCw, Rss, Square } from 'lucide-react';
-import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, startNewChat, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Plus, RefreshCw, Rss, Square } from 'lucide-react';
+import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
@@ -158,11 +158,19 @@ function SaveNoteButton({ title, body }: { title?: string | undefined; body: str
 
 /** An answer's own tools, under it. */
 export function AnswerActions({ message, rawText, noteTitle, openInAgent }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; openInAgent?: string | undefined }) {
+  const { navigate } = useApp();
   const body = (rawText ?? message.text).trim();
+  const automate = () => {
+    const prompt = noteTitle?.trim();
+    if (!prompt) return;
+    setPendingAutomationDraft({ name: prompt.slice(0, 60), instruction: prompt });
+    navigate('automations/new');
+  };
   return (
     <div className="message-actions">
       <CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} />
       {body && <SaveNoteButton title={noteTitle} body={body} />}
+      {noteTitle?.trim() && <button type="button" className="message-action" title="Turn into an automation" aria-label="Turn into an automation" onClick={automate}><CalendarClock size={13} /></button>}
       {openInAgent && <a className="message-action" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
     </div>
   );

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { citationParts } from './citations.js';
 import { podcastLinks } from './podcast-audio.js';
 
 /**
@@ -9,7 +10,7 @@ import { podcastLinks } from './podcast-audio.js';
  * up with exactly what this file makes, so the two can't drift apart. When a version ships to a real library, save its
  * schema as `test/fixtures/schema-N.sql`, definitions only, so that test keeps upgrading from it.
  */
-export const SCHEMA_VERSION = 45;
+export const SCHEMA_VERSION = 46;
 
 /**
  * The oldest version this app upgrades. Everything before it was made while the app was being built, before its first
@@ -491,10 +492,17 @@ CREATE TRIGGER item_search_removed AFTER DELETE ON items BEGIN
   END;
 CREATE TABLE passed_items (source_id TEXT NOT NULL, external_id TEXT NOT NULL, passed_at TEXT NOT NULL, PRIMARY KEY (source_id, external_id)) WITHOUT ROWID;
 CREATE TABLE automations (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home')),
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home', 'note')),
   hours TEXT NOT NULL, days TEXT NOT NULL, enabled INTEGER NOT NULL, runtime TEXT, armed_at TEXT NOT NULL,
-  last_run_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT
+  last_run_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
+  model TEXT, scope TEXT, destination_note_id TEXT, last_note_id TEXT
   );
+CREATE TABLE note_citations (
+  note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL,
+  PRIMARY KEY (note_id, item_id)
+  ) WITHOUT ROWID;
+CREATE INDEX note_citations_item ON note_citations(item_id, note_id);
 CREATE INDEX agent_chats_automation ON agent_chats(automation_id, created_at DESC);
 CREATE INDEX agent_chats_origin ON agent_chats(origin, context, updated_at DESC);
 CREATE TABLE refresh_runs (
@@ -638,4 +646,30 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
     ${CHATS_SEQ_CHANGED([...CHATS_SEQ_COLUMNS, ...CHATS_ORIGIN_COLUMNS])}
     ${PROPOSALS_SEQ}
     ${CHATS_ORIGIN_BACKFILL}`),
+  // Research automations (note target, model, structured scope, living dossier) and indexed note -> item citation backlinks.
+  46: db => {
+    db.exec(`CREATE TABLE automations_v46 (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home', 'note')),
+      hours TEXT NOT NULL, days TEXT NOT NULL, enabled INTEGER NOT NULL, runtime TEXT, armed_at TEXT NOT NULL,
+      last_run_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
+      model TEXT, scope TEXT, destination_note_id TEXT, last_note_id TEXT
+      );
+      INSERT INTO automations_v46(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_chat_id, last_error, created_at, updated_at, podcast_shows)
+      SELECT id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_chat_id, last_error, created_at, updated_at, podcast_shows FROM automations;
+      DROP TABLE automations;
+      ALTER TABLE automations_v46 RENAME TO automations;
+      CREATE TABLE note_citations (
+        note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL,
+        PRIMARY KEY (note_id, item_id)
+        ) WITHOUT ROWID;
+      CREATE INDEX note_citations_item ON note_citations(item_id, note_id);`);
+    const rows = db.prepare('SELECT id, body FROM notes').all() as { id: string; body: string }[];
+    const insert = db.prepare('INSERT OR IGNORE INTO note_citations(note_id, item_id) VALUES (?, ?)');
+    for (const row of rows) {
+      for (const part of citationParts(String(row.body))) {
+        if (typeof part !== 'string') insert.run(String(row.id), part.id);
+      }
+    }
+  },
 };

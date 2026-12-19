@@ -2801,6 +2801,72 @@
         ]
       }
     },
+    "/items/{id}/references": {
+      "get": {
+        "operationId": "getItemReferences",
+        "summary": "Notes and authorized chats referencing one item",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque ID from a list or create response."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemReferences"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The item does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "JSON error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
+            ]
+          }
+        ]
+      }
+    },
     "/items/{id}/text": {
       "get": {
         "operationId": "getItemText",
@@ -25678,6 +25744,124 @@
           }
         }
       },
+      "ItemReferences": {
+        "type": "object",
+        "required": [
+          "notes",
+          "chats"
+        ],
+        "description": "Notes and (when authorized for the agent) chats that cite or focus on an item.",
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "updatedAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          },
+          "chats": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "origin",
+                "updatedAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "origin": {
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        }
+      },
+      "AutomationScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Optional scope narrowing a research automation to specific folders, sources, sections, status flags, or a time window.",
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 20
+          },
+          "sourceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50
+          },
+          "connectors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "rss",
+                "podcast",
+                "youtube",
+                "x",
+                "bluesky",
+                "mastodon",
+                "saved-page"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 7
+          },
+          "savedOnly": {
+            "type": "boolean"
+          },
+          "unreadOnly": {
+            "type": "boolean"
+          },
+          "window": {
+            "type": "string",
+            "enum": [
+              "sinceLastRun",
+              "today",
+              "yesterday",
+              "past7Days"
+            ]
+          },
+          "skipIfEmpty": {
+            "type": "boolean"
+          }
+        }
+      },
       "Automation": {
         "type": "object",
         "required": [
@@ -25720,9 +25904,10 @@
             "type": "string",
             "enum": [
               "chat",
-              "home"
+              "home",
+              "note"
             ],
-            "description": "home runs as though typed into Home's field, so it can change the page at once until it reads strangers' words."
+            "description": "home runs as though typed into Home's field; note saves to Notes; chat keeps it as a run chat."
           },
           "hours": {
             "type": "array",
@@ -25820,6 +26005,37 @@
             "maxItems": 500,
             "uniqueItems": true,
             "description": "Selected podcast source IDs for a chat digest of episodes published the previous local day. Omit for a regular automation. Omitting this field from an update keeps the selection."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional model ID pinned for this automation. Null uses the runtime default."
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutomationScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "destinationNoteId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When target is note, optional existing note ID to append dated briefings into."
+          },
+          "lastNoteId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Most recent note created or updated by this automation."
           }
         }
       },
@@ -25847,9 +26063,10 @@
             "type": "string",
             "enum": [
               "chat",
-              "home"
+              "home",
+              "note"
             ],
-            "description": "home runs as though typed into Home's field, so it can change the page at once until it reads strangers' words.",
+            "description": "home runs as though typed into Home's field; note saves to Notes; chat keeps it as a run chat.",
             "default": "chat"
           },
           "hours": {
@@ -25908,6 +26125,31 @@
             "maxItems": 500,
             "uniqueItems": true,
             "description": "Selected podcast source IDs for a chat digest of episodes published the previous local day. Omit for a regular automation. Omitting this field from an update keeps the selection."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutomationScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "destinationNoteId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         }
       },
@@ -25931,9 +26173,10 @@
             "type": "string",
             "enum": [
               "chat",
-              "home"
+              "home",
+              "note"
             ],
-            "description": "home runs as though typed into Home's field, so it can change the page at once until it reads strangers' words."
+            "description": "home runs as though typed into Home's field; note saves to Notes; chat keeps it as a run chat."
           },
           "hours": {
             "type": "array",
@@ -25980,6 +26223,28 @@
             "maxItems": 500,
             "uniqueItems": true,
             "description": "Selected podcast source IDs for a chat digest of episodes published the previous local day. Omit for a regular automation. Omitting this field from an update keeps the selection."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutomationScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "destinationNoteId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

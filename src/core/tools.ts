@@ -19,6 +19,7 @@ import { checkPage, HomeChoiceError, HomeRefused, MAX_PAGE_BYTES } from './home.
 import { WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchRefusal } from './web-search.js';
 import { HOME_BRIEF, HOME_FORMAT } from './home-guide.js';
 import { HOME_STARTERS } from './home-starters.js';
+import { AUTOMATION_CONNECTORS, AUTOMATION_TARGETS, AUTOMATION_WINDOWS, MAX_AUTOMATION_NAME, type AutomationScope } from './automations.js';
 import { itemPosition } from './item-position.js';
 import { markerRanges } from './podcast-chapters.js';
 import type { PlaybackPatch } from './podcast-playback.js';
@@ -775,6 +776,54 @@ const podcastHere = { needsThisComputer: () => true, personApplies: () => true }
 const TRANSCRIPT_CALL_BYTES = 10_000;
 const TRANSCRIPT_BLOCK_BYTES = 2_000;
 const PASSAGE_OVERHEAD = 60;
+
+const AUTOMATION_DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const automationHourLabel = (hour: number) => `${hour % 12 || 12}:00 ${hour < 12 ? 'AM' : 'PM'}`;
+const automationScheduleLine = (hours: readonly number[], days: readonly number[]) => {
+  const sortedHours = [...hours].sort((a, b) => a - b).map(automationHourLabel).join(', ');
+  const sortedDays = [...days].sort((a, b) => a - b);
+  const dayText = sortedDays.length === 7 ? 'every day'
+    : sortedDays.join(',') === '1,2,3,4,5' ? 'weekdays'
+    : sortedDays.join(',') === '0,6' ? 'weekends'
+    : sortedDays.map(d => AUTOMATION_DAY_NAMES[d]).join(', ');
+  return `Runs at ${sortedHours} (${dayText}).`;
+};
+const automationScopeLine = (scope: AutomationScope | null | undefined): string | null => {
+  if (!scope) return null;
+  const bits: string[] = [];
+  if (scope.folders?.length) bits.push(`folders: ${scope.folders.join(', ')}`);
+  if (scope.connectors?.length) bits.push(`sections: ${scope.connectors.join(', ')}`);
+  if (scope.sourceIds?.length) bits.push(`${scope.sourceIds.length} source${scope.sourceIds.length === 1 ? '' : 's'}`);
+  if (scope.savedOnly) bits.push('saved only');
+  if (scope.unreadOnly) bits.push('unread only');
+  if (scope.window) bits.push(`window: ${scope.window}`);
+  if (scope.skipIfEmpty) bits.push('skips scheduled run if nothing matches');
+  return bits.length ? `Scope: ${bits.join('; ')}.` : null;
+};
+
+const automationScopeToolSchema = z.strictObject({
+  folders: z.array(folderFilterValue).min(1).max(20).optional(),
+  sourceIds: z.array(identifier).min(1).max(50).optional(),
+  connectors: z.array(z.enum(AUTOMATION_CONNECTORS)).min(1).max(AUTOMATION_CONNECTORS.length).optional(),
+  savedOnly: z.boolean().optional(),
+  unreadOnly: z.boolean().optional(),
+  window: z.enum(AUTOMATION_WINDOWS).optional(),
+  skipIfEmpty: z.boolean().optional(),
+});
+const automationProposeSchema = z.strictObject({
+  action: z.enum(['create', 'update']),
+  id: identifier.optional().describe('Required when action is "update".'),
+  name: z.string().trim().min(1).max(MAX_AUTOMATION_NAME).optional().describe('Short name for the automation. Required when action is "create".'),
+  instruction: z.string().trim().min(1).max(2_800).optional().describe('The exact instruction the automation will run each time. Required when action is "create".'),
+  target: z.enum(AUTOMATION_TARGETS).optional().describe('Where the result goes: "note" (briefing note or living dossier), "chat" (run chat), or "home" (updates Home).'),
+  hours: z.array(z.number().int().min(0).max(23)).min(1).max(24).optional().describe('Hours of the day (0-23, local time). Required when action is "create".'),
+  days: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional().describe('Days of the week (0 = Sunday through 6 = Saturday). Defaults to every day.'),
+  enabled: z.boolean().optional().describe('Whether the schedule is active.'),
+  runtime: z.string().min(1).max(40).nullable().optional().describe('Optional agent runtime ID, or null for automatic.'),
+  model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/).nullable().optional().describe('Optional model ID, or null for default.'),
+  scope: automationScopeToolSchema.nullable().optional().describe('Optional scope filters (folders, connectors, sourceIds, savedOnly, unreadOnly, window, skipIfEmpty).'),
+  destinationNoteId: identifier.nullable().optional().describe('When target is "note", optional existing note ID to append dated briefings into as a living dossier.'),
+});
 
 export const TOOLS: readonly ToolDefinition[] = [
   tool({
@@ -1956,6 +2005,97 @@ export const TOOLS: readonly ToolDefinition[] = [
       done: ({ name }: { name: string }) => `Saved as ${name}.`,
     },
     run: context => context.service.backupCreate(),
+  }),
+  tool({
+    name: 'automation_list',
+    description: 'List the person\'s saved automations, their schedules, targets (chat, note, or home), scopes, and recent run or note IDs. Read-only; nothing runs.',
+    inputSchema: z.strictObject({}),
+    annotations: readOnly, effect: 'local_read', mcp: false,
+    agent: { offered: true, confirm: 'none', ownText: true },
+    run: context => {
+      const { scheduled, items } = chatAgent(context).listAutomations();
+      return {
+        scheduled,
+        items: items.map(({ id, name, instruction, target, hours, days, enabled, runtime, model, scope, destinationNoteId, lastRunAt, lastChatId, lastNoteId, lastError, nextRunAt }) => ({
+          id, name, instruction, target, hours, days, enabled, runtime, model: model ?? null, scope: scope ?? null, destinationNoteId: destinationNoteId ?? null, lastRunAt, lastChatId, lastNoteId: lastNoteId ?? null, lastError, nextRunAt,
+        })),
+      };
+    },
+  }),
+  tool({
+    name: 'automation_propose',
+    description: 'Propose creating or updating a scheduled automation for the person to review and approve. Always shows a review card with the full schedule, output target, scope, and exact instruction. Never runs without approval.',
+    inputSchema: automationProposeSchema,
+    annotations: { ...update, idempotentHint: false }, effect: 'local_change', mcp: false,
+    agent: {
+      offered: true, confirm: 'review', ownText: true, personOnly: true, personApplies: () => true, needsThisComputer: () => true,
+      check: (context, args) => {
+        if (args.hours && new Set(args.hours).size !== args.hours.length) return 'Hours must not repeat.';
+        if (args.days && new Set(args.days).size !== args.days.length) return 'Days must not repeat.';
+        if (args.action === 'create') {
+          if (!args.name) return 'Provide a name for the new automation.';
+          if (!args.instruction) return 'Provide the instruction for the new automation.';
+          if (!args.hours?.length) return 'Provide at least one hour for the new automation.';
+          const target = args.target ?? 'note';
+          if (args.destinationNoteId) {
+            if (target !== 'note') return 'A destination note only applies when target is "note".';
+            try { context.service.noteRead(args.destinationNoteId); } catch { return 'That destination note does not exist.'; }
+          }
+          return null;
+        }
+        if (!args.id) return 'Provide the id of the automation to update.';
+        let current;
+        try { current = chatAgent(context).readAutomation(args.id, { limit: 1 }).automation; } catch { return 'That automation does not exist.'; }
+        const changed = [args.name, args.instruction, args.target, args.hours, args.days, args.enabled, args.runtime, args.model, args.scope, args.destinationNoteId].some(value => value !== undefined);
+        if (!changed) return 'Provide at least one field to update.';
+        const nextTarget = args.target ?? current.target;
+        const nextDest = args.destinationNoteId !== undefined ? args.destinationNoteId : (nextTarget === 'note' ? current.destinationNoteId : null);
+        if (nextDest) {
+          if (nextTarget !== 'note') return 'A destination note only applies when target is "note".';
+          try { context.service.noteRead(nextDest); } catch { return 'That destination note does not exist.'; }
+        }
+        return null;
+      },
+      card: (context, args) => {
+        if (args.action === 'create') {
+          const target = args.target ?? 'note';
+          const targetLabel = target === 'note'
+            ? (args.destinationNoteId ? `Appends to note ${quoted(context.service.noteRead(args.destinationNoteId).title)}.` : 'Saves a dated briefing note in Notes.')
+            : target === 'home' ? 'Updates Home.' : 'Saves its answer as a run chat.';
+          const scopeText = automationScopeLine(args.scope);
+          const changes = [
+            automationScheduleLine(args.hours!, args.days ?? [0, 1, 2, 3, 4, 5, 6]),
+            targetLabel,
+            ...(scopeText ? [scopeText] : []),
+            ...(args.runtime ? [`Agent: ${args.runtime}${args.model ? ` (${args.model})` : ''}.`] : args.model ? [`Model: ${args.model}.`] : []),
+            ...(args.enabled === false ? ['Starts paused until you turn it on.'] : []),
+            `Instruction: ${quoted(args.instruction!, MAX_CARD_LINE)}`,
+          ];
+          return { title: `Create automation ${quoted(args.name!)}`, changes };
+        }
+        const current = chatAgent(context).readAutomation(args.id!, { limit: 1 }).automation;
+        const changes: string[] = [];
+        if (args.name !== undefined) changes.push(`Rename to ${quoted(args.name)}.`);
+        if (args.hours !== undefined || args.days !== undefined) changes.push(automationScheduleLine(args.hours ?? current.hours, args.days ?? current.days));
+        if (args.target !== undefined) changes.push(`Output: ${args.target === 'note' ? 'Briefing note' : args.target === 'home' ? 'Home' : 'Run chat'}.`);
+        if (args.destinationNoteId !== undefined) changes.push(args.destinationNoteId ? `Appends to note ${quoted(context.service.noteRead(args.destinationNoteId).title)}.` : 'Creates a new dated note each run.');
+        if (args.scope !== undefined) changes.push(automationScopeLine(args.scope) ?? 'Clears scope filters (uses full shared library).');
+        if (args.enabled !== undefined) changes.push(args.enabled ? 'Turn schedule on.' : 'Pause schedule.');
+        if (args.runtime !== undefined) changes.push(args.runtime ? `Use agent: ${args.runtime}.` : 'Use automatic agent selection.');
+        if (args.model !== undefined) changes.push(args.model ? `Use model: ${args.model}.` : 'Use default model.');
+        if (args.instruction !== undefined) changes.push(`Instruction: ${quoted(args.instruction, MAX_CARD_LINE)}`);
+        return { title: `Update automation ${quoted(current.name)}`, changes };
+      },
+      done: (automation: { name: string }) => `Saved automation ${quoted(automation.name)}.`,
+    },
+    run: (context, args) => {
+      if (args.action === 'create') {
+        const { action: _action, id: _id, ...rest } = args;
+        return chatAgent(context).createAutomation({ ...rest, target: rest.target ?? 'note' });
+      }
+      const { action: _action, id, ...rest } = args;
+      return chatAgent(context).updateAutomation(id!, rest);
+    },
   }),
   tool({
     name: 'chat_start',
@@ -3218,7 +3358,13 @@ export class AgentToolGate {
     const decision = this.decide(name, args);
     if (decision.action === 'refuse') return { status: 'refused', reason: decision.reason };
     const { agent } = this.offered.get(decision.tool)!;
-    if (agent.personOnly && turn.program) return { status: 'refused', reason: turn.scheduled ? 'An automation can\'t read the person\'s own accounts. Only a message they send can.' : 'Only a person can read their own accounts, and a program sent this message.' };
+    if (agent.personOnly && turn.program) {
+      const entry = this.offered.get(decision.tool)!;
+      if (entry.effect === 'local_change') {
+        return { status: 'refused', reason: turn.scheduled ? 'An automation cannot create or change automations. Ask in a chat instead.' : 'Only a person can create or change automations, and a program sent this message.' };
+      }
+      return { status: 'refused', reason: turn.scheduled ? 'An automation can\'t read the person\'s own accounts. Only a message they send can.' : 'Only a person can read their own accounts, and a program sent this message.' };
+    }
     const facts = (): TurnFacts => ({ readStrangers: turn.readStrangers, latest: turn.latest ?? '', program: turn.program ?? false, scheduled: turn.scheduled ?? false, fromHome: turn.fromHome ?? false, said: turn.said, onThisComputer: turn.onThisComputer ?? true, scopeItemId: turn.scopeItemId ?? null });
     if (decision.action === 'run') {
       if (agent.clickedItem && (decision.input as { id: string }).id !== turn.article) return { status: 'refused', reason: 'That only works for the item the person just asked you to read in full, beside the Ask field.' };

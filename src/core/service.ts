@@ -1,7 +1,8 @@
 import { collectionCounts, collectionQuery, collectionRun } from './collection-log.js';
 import { canonicalUrl, selectEditionItems } from './edition.js';
 export { canonicalUrl };
-import type { CollectionReason, CollectionRun, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import type { Automation, AutomationScope } from './automations.js';
+import type { CollectionReason, CollectionRun, ItemReferences, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync } from 'node:fs';
@@ -2852,6 +2853,41 @@ export class InternetService {
 
   noteDelete(id: string): void {
     if (!this.store.noteRemove(id)) throw new Error('Note not found.');
+  }
+
+  /** Notes and (when authorized) agent chats that cite or focus on a specific item. */
+  itemReferences(id: string, options: { includeChats: boolean }): ItemReferences {
+    this.itemRead(id);
+    return this.store.itemReferences(id, options);
+  }
+
+  /** Counts library items matching a research automation's scope within its time window. */
+  automationScopeCount(scope: AutomationScope, since: string | undefined, readable: readonly string[]): number {
+    return this.store.automationScopeCount(scope, since, readable);
+  }
+
+  /** Saves a `target: 'note'` automation's answer into a dated briefing note or appends to its living dossier note. */
+  automationNoteWrite(automation: Pick<Automation, 'name' | 'destinationNoteId'>, answer: string, day: string): Note {
+    const MAX_NOTE_BODY = 12_000;
+    const trimmed = answer.trim();
+    const existing = automation.destinationNoteId ? this.store.noteFind(automation.destinationNoteId) : null;
+    if (existing) {
+      const marker = `\n\n--- ${day} ---\n\n`;
+      const entry = trimmed.slice(0, MAX_NOTE_BODY - marker.length);
+      let combined = existing.body.trimEnd() ? `${existing.body.trimEnd()}${marker}${entry}` : `${marker.trimStart()}${entry}`;
+      while (combined.length > MAX_NOTE_BODY) {
+        const nextBlock = combined.indexOf('\n\n--- ', 1);
+        if (nextBlock !== -1 && combined.length - nextBlock > entry.length) {
+          combined = combined.slice(nextBlock + 2);
+        } else {
+          combined = combined.slice(combined.length - MAX_NOTE_BODY).trimStart();
+          break;
+        }
+      }
+      return this.noteSave({ id: existing.id, title: existing.title, body: combined }, 'agent');
+    }
+    const title = `${automation.name} (${day})`.slice(0, 200);
+    return this.noteSave({ title, body: trimmed.slice(0, MAX_NOTE_BODY) }, 'agent');
   }
 
   /** A consistent, private copy of the whole library, chats included. Only the CLI may choose where it goes. */

@@ -10,7 +10,7 @@ import { podcastDigestWindow, type PodcastDigestWindow } from './podcast-digest.
 import { condenseTranscriptForChapters, parseAgentChapters } from './podcast-chapters.js';
 import type { PodcastChapter } from './types.js';
 import type { TranscriptSegment } from './podcast-types.js';
-import { automationChange, automationDue, automationInput, lastAutomationSlot, MAX_AUTOMATIONS, nextAutomationSlot, type Automation, type AutomationView } from './automations.js';
+import { automationChange, automationDue, automationInput, automationWindowSince, lastAutomationSlot, MAX_AUTOMATIONS, nextAutomationSlot, type Automation, type AutomationView } from './automations.js';
 import type { NativeSearch, NativeSearchAnswer, NativeSearcher, WebResult } from './web-search.js';
 import type { AgentChat, ChatOrigin, AutomationRun, AgentCitation, CitedItem, AgentMessage, AgentProposal, AgentSearchHit, AppSettingsChange, BackupFile, DirectorySearchChange, Item, OpenPageChange, Page, SearchFeed, Source, SuggestedShow, UiWindowAction } from './types.js';
 import { errorCodeFor, type ErrorCode } from './types.js';
@@ -132,6 +132,7 @@ export interface AgentOptions {
 }
 
 const MAX_TOOL_CALLS = 24;
+const MAX_AUTOMATION_TOOL_CALLS = 48;
 const MAX_PAGES_PER_TURN = 3;
 // Each one can cost money with no card, within the person's allowance, so a hostile post can only burn so much of it.
 const MAX_PAID_READS_PER_TURN = 4;
@@ -416,14 +417,40 @@ function needsAppTarget(question: string, previousAnswer: string | undefined): b
   return /^(?:(?:that is )?(?:unrelated to|separate from)|that has nothing to do with) (?:the )?fn[ -]internet(?: app)?[.!?]*$/i.test(purpose);
 }
 
-function turnPrompt(parsed: z.output<typeof askInput>, earlier: AgentMessage[], decided: { tool: string; status: string }[], author: MessageAuthor, digest?: PodcastDigestWindow): string {
+function automationScopeHint(automation: Pick<Automation, 'target' | 'scope' | 'lastRunAt'>, now: number): string {
+  const bits: string[] = [];
+  if (automation.target === 'note') {
+    bits.push('Your final answer will be saved directly to Notes as a briefing. Write clean, standalone plain text without conversational preamble, and cite every referenced item with item:ID (or item:ID@seconds for podcast passages).');
+  }
+  const scope = automation.scope;
+  if (scope) {
+    const filters: string[] = [];
+    if (scope.folders?.length) filters.push(`folders: ${scope.folders.map(name => JSON.stringify(name)).join(', ')}`);
+    if (scope.sourceIds?.length) filters.push(`source IDs: ${scope.sourceIds.map(id => JSON.stringify(id)).join(', ')}`);
+    if (scope.connectors?.length) filters.push(`sections: ${scope.connectors.map(name => JSON.stringify(name)).join(', ')}`);
+    if (scope.savedOnly) filters.push('saved items only (saved: true)');
+    if (scope.unreadOnly) filters.push('unread items only (unread: true)');
+    const since = automationWindowSince(scope.window, automation.lastRunAt, now);
+    if (since) filters.push(`items since ${since} (since: ${JSON.stringify(since)})`);
+    if (filters.length) bits.push(`Focus your reads on this saved scope: ${filters.join('; ')}.`);
+  }
+  return bits.join(' ');
+}
+
+function turnPrompt(parsed: z.output<typeof askInput>, earlier: AgentMessage[], decided: { tool: string; status: string }[], author: MessageAuthor, digest?: PodcastDigestWindow, automation?: Pick<Automation, 'target' | 'scope' | 'lastRunAt'>, now = Date.now()): string {
   const parts: string[] = [];
-  if (author === 'automation') parts.push('This is an automation the person saved to run at a time they chose. Apply the same fn internet scope as in a chat. Your answer is kept for them to read later. Reads and research run now, and so do changes to Home when this automation works on Home. Anything else you propose waits as a card until they come back.');
+  if (author === 'automation') {
+    parts.push('This is an automation the person saved to run at a time they chose. Apply the same fn internet scope as in a chat. Your answer is kept for them to read later. Reads and research run now, and so do changes to Home when this automation works on Home. Anything else you propose waits as a card until they come back.');
+    if (automation) {
+      const hint = automationScopeHint(automation, now);
+      if (hint) parts.push(hint);
+    }
+  }
   if (digest) {
     const first = new Date(digest.from), last = new Date(Date.parse(digest.until) - 1);
     const long = (date: Date) => date.toLocaleDateString('en-US', { dateStyle: 'long' });
     const days = first.toDateString() === last.toDateString() ? long(first) : `${long(first)} through ${long(last)}`;
-    parts.push(`This is the podcast digest for ${days}. Call items_list with no filters. It already lists only releases from the selected shows for those local calendar days. Use total and nextAfter to cover the releases. Use podcast_transcript for stored passages and item_read for the episode description. Cite timed passages or the episode. Within the ${MAX_TOOL_CALLS} tool calls for this answer, cover as many episodes as you can and state any limits on coverage.`);
+    parts.push(`This is the podcast digest for ${days}. Call items_list with no filters. It already lists only releases from the selected shows for those local calendar days. Use total and nextAfter to cover the releases. Use podcast_transcript for stored passages and item_read for the episode description. Cite timed passages or the episode. Within the ${MAX_AUTOMATION_TOOL_CALLS} tool calls for this answer, cover as many episodes as you can and state any limits on coverage.`);
   } else if (parsed.scope?.kind === 'item') parts.push(`The person has one item open, with ID ${JSON.stringify(parsed.scope.itemId)}. For a question about this item, read it with item_read before answering, unless they only want it removed.${parsed.scope.wholeArticle ? ' They also asked you to read the whole article, so call item_article with that ID.' : ''}`);
   else if (parsed.scope?.kind === 'section') parts.push(parsed.scope.section.startsWith('note:')
     ? sectionRead(parsed.scope.section)
@@ -638,7 +665,14 @@ export class Agent {
 
   /** A person chooses, only from what the CLI lists. Nothing a model says reaches this. */
   private async chosenModel(parsed: z.output<typeof askInput>, existing: AgentChat | null, runtime: AgentRuntime, author: MessageAuthor): Promise<string | null> {
-    if (parsed.model !== undefined && author !== 'person') throw new AgentRequestError(403, 'Only a person can choose a model.');
+    if (parsed.model !== undefined && author === 'program') throw new AgentRequestError(403, 'Only a person can choose a model.');
+    if (author === 'automation') {
+      if (!parsed.model) return null;
+      const { available, items } = await this.models({ runtime: runtime.id });
+      const found = items.find(entry => entry.id === parsed.model);
+      if (!available) return parsed.model;
+      return found ? (found.isDefault ? null : found.id) : null;
+    }
     const stored = existing?.model ?? null;
     if (parsed.model === undefined || parsed.model === stored) {
       if (!stored) return null;
@@ -848,14 +882,21 @@ export class Agent {
     if (added.length && !this.chats.podcasts.hasShows(added)) throw new AgentRequestError(400, 'Choose shows from your podcast subscriptions.');
   }
 
+  private checkAutomationNote(automation: Pick<Automation, 'target' | 'destinationNoteId'>): void {
+    if (!automation.destinationNoteId) return;
+    if (automation.target !== 'note') throw new AgentRequestError(400, 'A destination note only applies to note automations.');
+    try { this.service.noteRead(automation.destinationNoteId); } catch { throw new AgentRequestError(400, 'Destination note not found.'); }
+  }
+
   /** A person's own request and when it runs. It counts slots from now, so making one doesn't run it at once. */
   createAutomation(input: unknown): AutomationView {
     const parsed = automationInput.parse(input);
     this.checkDigest(parsed);
+    this.checkAutomationNote(parsed);
     if (parsed.runtime !== null && !this.runtimes.has(parsed.runtime)) throw new AgentRequestError(400, 'That agent is not available.');
     if (this.chats.automationList().length >= MAX_AUTOMATIONS) throw new AgentRequestError(409, `A library can hold ${MAX_AUTOMATIONS} automations.`, 'limit_reached');
     const now = this.iso();
-    const automation: Automation = { id: randomUUID(), ...parsed, armedAt: now, lastRunAt: null, lastChatId: null, lastError: null, createdAt: now, updatedAt: now };
+    const automation: Automation = { id: randomUUID(), ...parsed, armedAt: now, lastRunAt: null, lastChatId: null, lastNoteId: null, lastError: null, createdAt: now, updatedAt: now };
     this.chats.automationAdd(automation);
     return this.automationView(automation, this.now());
   }
@@ -867,8 +908,10 @@ export class Agent {
     if (change.runtime && !this.runtimes.has(change.runtime)) throw new AgentRequestError(400, 'That agent is not available.');
     const now = this.iso();
     const given = Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined)) as Partial<Automation>;
+    if (given.target && given.target !== 'note' && given.destinationNoteId === undefined) given.destinationNoteId = null;
     const after: Automation = { ...before, ...given, updatedAt: now };
     this.checkDigest(after, before.podcastShows);
+    this.checkAutomationNote(after);
     const same = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
     if (!same(after.hours, before.hours) || !same(after.days, before.days) || (after.enabled && !before.enabled)) after.armedAt = now;
     this.chats.automationUpdate(after);
@@ -892,7 +935,12 @@ export class Agent {
     const at = this.iso();
     let run: Awaited<ReturnType<Agent['begin']>>;
     try {
-      run = await this.begin({ question: automation.instruction, ...(automation.target === 'home' ? { scope: { kind: 'home' } } : {}), ...(automation.runtime ? { runtime: automation.runtime } : {}) }, 'automation', { automation, scheduled });
+      run = await this.begin({
+        question: automation.instruction,
+        ...(automation.target === 'home' ? { scope: { kind: 'home' } } : {}),
+        ...(automation.runtime ? { runtime: automation.runtime } : {}),
+        ...(automation.model ? { model: automation.model } : {}),
+      }, 'automation', { automation, scheduled });
     } catch (error) {
       if (!(error instanceof AgentRequestError && error.message === BUSY)) {
         this.chats.automationRan(id, { at, chatId: null, error: error instanceof AgentRequestError ? error.message : 'The automation could not start.' });
@@ -903,14 +951,27 @@ export class Agent {
     this.runningAutomation = id;
     const finished = (async () => {
       let error: string | null = null;
+      let answer = '';
+      let noteId: string | null = null;
       try {
-        for await (const event of run(signal)) if (event.type === 'error') error = event.message;
+        for await (const event of run(signal)) {
+          if (event.type === 'text') answer += event.text;
+          else if (event.type === 'error') error = event.message;
+        }
+        if (automation.target === 'note' && !error && answer.trim()) {
+          try {
+            const saved = this.service.automationNoteWrite(automation, answer, localDay(this.now()));
+            noteId = saved.id;
+          } catch {
+            error = 'The briefing note could not be saved.';
+          }
+        }
       } catch {
         error = 'The agent stopped unexpectedly.';
       } finally {
         if (this.runningAutomation === id) this.runningAutomation = null;
       }
-      if (this.chats.automationFind(id)) this.chats.automationRan(id, { at, chatId: run.chatId, error });
+      if (this.chats.automationFind(id)) this.chats.automationRan(id, { at, chatId: run.chatId, error, noteId });
     })();
     return { chatId: run.chatId, finished };
   }
@@ -922,15 +983,25 @@ export class Agent {
   async runDueAutomation(signal: AbortSignal, onStarted?: (chatId: string) => void): Promise<string | null> {
     if (this.active || signal.aborted) return null;
     const now = this.now();
-    const due = this.chats.automationList().filter(automation => automationDue(automation, now))
-      .sort((a, b) => (lastAutomationSlot(a.hours, a.days, now) ?? 0) - (lastAutomationSlot(b.hours, b.days, now) ?? 0))[0];
-    if (!due) return null;
-    let started: { chatId: string; finished: Promise<void> };
-    try { started = await this.startAutomation(due.id, signal, { scheduled: true }); }
-    catch { return null; }
-    onStarted?.(started.chatId);
-    await started.finished;
-    return started.chatId;
+    const dueList = this.chats.automationList().filter(automation => automationDue(automation, now))
+      .sort((a, b) => (lastAutomationSlot(a.hours, a.days, now) ?? 0) - (lastAutomationSlot(b.hours, b.days, now) ?? 0));
+    for (const due of dueList) {
+      if (signal.aborted) return null;
+      if (due.scope?.skipIfEmpty) {
+        const since = automationWindowSince(due.scope.window, due.lastRunAt, now);
+        if (this.service.automationScopeCount(due.scope, since, this.readable) === 0) {
+          this.chats.automationRan(due.id, { at: this.iso(), chatId: null, error: null });
+          continue;
+        }
+      }
+      let started: { chatId: string; finished: Promise<void> };
+      try { started = await this.startAutomation(due.id, signal, { scheduled: true }); }
+      catch { return null; }
+      onStarted?.(started.chatId);
+      await started.finished;
+      return started.chatId;
+    }
+    return null;
   }
 
   private automationFound(id: string): Automation {
@@ -952,7 +1023,7 @@ export class Agent {
 
   /** Checks a question and reserves its chat. The returned function must be run. */
   /** `onThisComputer` is false for a paired device, so nothing that has to be applied here runs from one without a card. */
-  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt'>; scheduled?: boolean } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
+  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'target' | 'scope' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt'>; scheduled?: boolean } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
     const parsed = askInput.parse(input);
     // Listing can take a while, so it happens before this holds the agent.
     // With no chat named, a question about a story carries on that story's chat, and one about a section carries on the
@@ -996,7 +1067,7 @@ export class Agent {
       if (existing && existing.messageCount === 0) this.chats.chatPlace(existing.id, place);
       this.chats.chatPrepare(chat.id, { runtime: runtime.id, model, title: chat.named || chat.messageCount > 0 ? undefined : chatTitle(parsed.question), now: this.iso() });
       const lease = leased;
-      const turn = { ...this.startTurn(parsed, chat.id, runtime, author, model), onThisComputer, digest };
+      const turn = { ...this.startTurn(parsed, chat.id, runtime, author, model), onThisComputer, digest, automation };
       return Object.assign((signal: AbortSignal) => this.run(parsed, lease, runtime, controller, signal, turn), { chatId: chat.id });
     } catch (error) {
       if (leased) this.chats.chatTurnEnd(leased.id, leased.token);
@@ -1195,7 +1266,7 @@ export class Agent {
     return items;
   }
 
-  private async *run(parsed: z.output<typeof askInput>, lease: { id: string; token: string }, runtime: AgentRuntime, controller: AbortController, signal: AbortSignal, turn: ReturnType<Agent['startTurn']> & { onThisComputer: boolean; digest?: PodcastDigestWindow }): AsyncGenerator<AgentEvent> {
+  private async *run(parsed: z.output<typeof askInput>, lease: { id: string; token: string }, runtime: AgentRuntime, controller: AbortController, signal: AbortSignal, turn: ReturnType<Agent['startTurn']> & { onThisComputer: boolean; digest?: PodcastDigestWindow; automation?: Pick<Automation, 'target' | 'scope' | 'lastRunAt'> }): AsyncGenerator<AgentEvent> {
     const chatId = lease.id;
     const { messageId, earlier, said, decided } = turn;
     const queue = new EventQueue<AgentEvent>();
@@ -1255,13 +1326,14 @@ export class Agent {
       deadline = setTimeout(stopAtDeadline, Math.max(0, this.homeDeadlineMs - (this.now() - startedAt)));
       this.chats.chatTurnExtend(chatId, lease.token, this.iso(this.homeDeadlineMs + TURN_LEASE_MARGIN_MS));
     };
-    if (parsed.scope?.kind === 'home') giveLonger();
+    if (parsed.scope?.kind === 'home' || turn.author === 'automation') giveLonger();
     let pagesWritten = 0;
+    const maxCalls = turn.author === 'automation' ? MAX_AUTOMATION_TOOL_CALLS : MAX_TOOL_CALLS;
 
     const callTool = async (name: unknown, args: unknown) => {
       if (controller.signal.aborted) return { status: 'refused', reason: 'This turn has ended.' };
       calls += 1;
-      if (calls > MAX_TOOL_CALLS) {
+      if (calls > maxCalls) {
         stop('too_many_tools', 'The agent used too many tools and was stopped.');
         return { status: 'refused', reason: 'This turn has ended.' };
       }
@@ -1379,7 +1451,7 @@ export class Agent {
       return result;
     };
 
-    const input: TurnInput = { model: turn.model, system: AGENT_INSTRUCTIONS, tools, callTool, prompt: turnPrompt(parsed, earlier, decided, turn.author, digest) };
+    const input: TurnInput = { model: turn.model, system: AGENT_INSTRUCTIONS, tools, callTool, prompt: turnPrompt(parsed, earlier, decided, turn.author, digest, turn.automation, this.now()) };
     const pump = (async () => {
       try {
         if (needsAppTarget(parsed.question, earlier.at(-1)?.text)) {

@@ -1576,6 +1576,13 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         const text = service.itemText(decodeURIComponent(path.split('/')[3]!));
         if (!text) throw new HttpError(404, 'The library holds no text for this item.');
         json(res, 200, text);
+      } else if (/^\/api\/items\/[^/]+\/references$/.test(path)) {
+        method(req, ['GET']); query(url, []);
+        const includeChats = Boolean(
+          (here && agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent']))
+          || (options.agent && caller?.granted.includes('agent')),
+        );
+        json(res, 200, service.itemReferences(decodeURIComponent(path.split('/')[3]!), { includeChats }));
       } else if (/^\/api\/items\/[^/]+\/remove$/.test(path)) {
         method(req, ['POST']); query(url, []);
         z.object({}).strict().parse(await readJson(req));

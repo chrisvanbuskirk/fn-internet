@@ -965,6 +965,12 @@ export interface Note {
   updatedAt: string;
 }
 
+/** Notes and chats that cite or focus on a specific library item. */
+export interface ItemReferences {
+  notes: { id: string; title: string; updatedAt: string }[];
+  chats: { id: string; title: string; origin: ChatOrigin; updatedAt: string }[];
+}
+
 export interface AgentSearchHit {
   kind: 'title' | 'message' | 'proposal';
   chatId: string;
