@@ -415,8 +415,14 @@ test('the CLI lists by origin, and refuses flags that would say nothing', { time
 
 test('a library from before step 45 has each chat sorted by how it began', async t => {
   const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-chat-origin-upgrade-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  const db = new DatabaseSync(join(dir, 'fn-internet.sqlite'));
+  let db = null;
+  let service = null;
+  t.after(() => {
+    try { service?.close(); } catch { /* Closed. */ }
+    try { db?.close(); } catch { /* Closed. */ }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  db = new DatabaseSync(join(dir, 'fn-internet.sqlite'));
   db.exec(readFileSync(new URL('./fixtures/schema-44.sql', import.meta.url), 'utf8'));
   db.exec('INSERT INTO library_changes(id, seq, horizon) VALUES (1, 0, 0)');
   const at = new Date(2026, 10, 2, 9, 0, 0).toISOString();
@@ -439,9 +445,9 @@ test('a library from before step 45 has each chat sorted by how it began', async
   // The last seq a client had seen, so the test can tell which chats the upgrade moved.
   const before = Number(db.prepare('SELECT seq FROM library_changes').get().seq);
   db.close();
+  db = null;
 
-  const service = new InternetService(dir, [connector]);
-  t.after(() => { try { service.close(); } catch { /* Closed. */ } });
+  service = new InternetService(dir, [connector]);
   assert.equal(service.store.upgradedFrom.version, 44);
   const agent = new Agent(service, { runtimes: [new ScriptedRuntime([])] });
   const placed = Object.fromEntries(['plain', 'story', 'section', 'home', 'program', 'imported', 'run', 'card'].map(id => [id, agent.readChat(id).chat.origin]));
