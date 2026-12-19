@@ -493,7 +493,8 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
             key={`${noteId}-${revision}-${status.audio.generatedAt}`}
             aria-label="Audio briefing"
             controls
-            preload="none"
+            crossOrigin="anonymous"
+            preload="metadata"
             src={noteAudioUrl(noteId)}
             onError={() => loadMeta()}
           />

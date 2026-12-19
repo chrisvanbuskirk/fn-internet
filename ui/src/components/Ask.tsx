@@ -326,7 +326,7 @@ export function ProposalCard({ card, state, message, audioNoteId, queueChanged, 
           ? <p className="hint">Audio briefing removed.</p>
           : (
             <div className="proposal-audio">
-              <audio controls preload="none" aria-label="Audio briefing" src={noteAudioUrl(audioNoteId)} />
+              <audio controls crossOrigin="anonymous" preload="metadata" aria-label="Audio briefing" src={noteAudioUrl(audioNoteId)} />
               <div className="proposal-audio-actions">
                 <button type="button" className="btn btn-small" onClick={() => navigate(`agent/note/${encodeURIComponent(audioNoteId)}`)}><Headphones size={13} aria-hidden="true" /> Open note</button>
                 <button type="button" className="btn btn-small" disabled={removingAudio} onClick={() => void removeAudio()}><Trash2 size={13} aria-hidden="true" /> {removingAudio ? 'Removing…' : 'Remove audio'}</button>

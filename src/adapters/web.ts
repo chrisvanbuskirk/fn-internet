@@ -520,6 +520,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
     securityHeaders(res);
     if (req.headers.origin !== undefined && appOrigins.has(req.headers.origin)) {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+      res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Length, Content-Range');
       res.setHeader('Vary', 'Origin');
     }
     track(handle(req, res));
@@ -601,7 +602,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       if (req.method === 'OPTIONS' && req.headers.origin !== undefined && appOrigins.has(req.headers.origin) && req.headers['access-control-request-method']) {
         res.writeHead(204, {
           'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE',
-          'Access-Control-Allow-Headers': 'Accept, Content-Type, X-Fn-Internet, X-Fn-Internet-Agent, Idempotency-Key',
+          'Access-Control-Allow-Headers': 'Accept, Content-Type, Range, X-Fn-Internet, X-Fn-Internet-Agent, Idempotency-Key',
           'Access-Control-Max-Age': '600',
           ...(req.headers['access-control-request-private-network'] === 'true' ? { 'Access-Control-Allow-Private-Network': 'true' } : {}),
         });
