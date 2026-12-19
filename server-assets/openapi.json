@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.70.0",
+    "version": "1.73.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -1925,6 +1925,17 @@
               "maxLength": 200
             },
             "description": "Words that all have to be in the name."
+          },
+          {
+            "name": "folder",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "description": "Keeps sources assigned to this folder (case-insensitive)."
           }
         ],
         "security": [
@@ -2305,6 +2316,50 @@
             "description": "rss, youtube, or podcast for the built-in connectors."
           },
           {
+            "name": "folder",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "description": "Keeps items from sources assigned to this folder (case-insensitive)."
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "description": "Keeps items whose author includes these words (case-insensitive)."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 40
+            },
+            "description": "Keeps items dated from this YYYY-MM-DD date or ISO timestamp onward."
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 40
+            },
+            "description": "Keeps items dated up through this YYYY-MM-DD date or ISO timestamp."
+          },
+          {
             "name": "unread",
             "in": "query",
             "required": false,
@@ -2400,6 +2455,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 100
+                  },
+                  "folder": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
                   },
                   "saved": {
                     "type": "boolean"
@@ -2736,6 +2796,170 @@
           {
             "device": [
               "library.write"
+            ]
+          }
+        ]
+      }
+    },
+    "/items/{id}/related": {
+      "get": {
+        "operationId": "getItemRelated",
+        "summary": "Items and posts sharing a normalized URL with this item",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque ID from a list or create response."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "description": "Maximum number of related items to return (default 20)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Item"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The item does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "JSON error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
+            ]
+          }
+        ]
+      }
+    },
+    "/items/{id}/references": {
+      "get": {
+        "operationId": "getItemReferences",
+        "summary": "Notes and authorized chats referencing one item",
+        "description": "Returns up to 20 citing notes and, when called on this computer with X-Fn-Internet-Agent or by a device with the agent scope, up to 20 non-archived chats citing or focused on this item.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque ID from a list or create response."
+          },
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional local agent token. When present on this computer (or when a device has agent scope), populates chats."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemReferences"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The item does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "JSON error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
             ]
           }
         ]
@@ -11498,9 +11722,10 @@
             "required": false,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z0-9:_-]{1,60}$"
+              "minLength": 1,
+              "maxLength": 67
             },
-            "description": "A section's name, as a `section` scope takes it."
+            "description": "A section's name, as a `section` scope takes it (including `source:<id>`, `note:<id>`, or `folder:<name>`)."
           }
         ],
         "responses": {
@@ -12986,6 +13211,432 @@
           },
           "403": {
             "description": "Missing X-Fn-Internet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Note not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.write"
+            ]
+          }
+        ]
+      }
+    },
+    "/notes/{id}/audio/meta": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "readNoteAudioMeta",
+        "summary": "Read audio briefing metadata for a note",
+        "responses": {
+          "200": {
+            "description": "Audio metadata (or null if none generated) and configured speech providers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteAudioStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Note not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
+            ]
+          }
+        ]
+      }
+    },
+    "/notes/{id}/audio": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "streamNoteAudio",
+        "summary": "Stream a note's local audio briefing MP3",
+        "parameters": [
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "description": "Optional byte range, such as bytes=0-1023.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The full audio briefing.",
+            "content": {
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Requested byte range of the audio briefing.",
+            "content": {
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Note or generated audio briefing not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Requested byte range cannot be satisfied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
+            ]
+          }
+        ]
+      },
+      "head": {
+        "operationId": "headNoteAudio",
+        "summary": "Check a note's local audio briefing headers",
+        "parameters": [
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "description": "Optional byte range, such as bytes=0-1023.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audio headers."
+          },
+          "206": {
+            "description": "Partial range audio headers."
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back."
+          },
+          "404": {
+            "description": "Note or generated audio briefing not found."
+          },
+          "416": {
+            "description": "Requested byte range cannot be satisfied."
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "operationId": "generateNoteAudio",
+        "summary": "Generate a local MP3 audio briefing for a note using OpenAI or ElevenLabs",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "const": "1"
+            }
+          },
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7e]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoteAudioRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Generated audio metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteAudioMeta"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid provider, voice, or empty note text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only available on this computer with the app token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Note not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No speech API key saved or another briefing is currently generating.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Idempotency-Key reused with a different request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Speech provider rate-limited or declined for insufficient credits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Speech provider request failed or returned invalid audio.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Credential store is locked or unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.write"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "deleteNoteAudio",
+        "summary": "Delete a note's generated audio briefing file",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "const": "1"
+            }
+          },
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7e]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deletion result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "deleted"
+                  ],
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only available on this computer with the app token.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21367,6 +22018,13 @@
               "additionalProperties": false
             }
           },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Note IDs embedded on the page via data-note widgets. Opening any other note from the frame is refused."
+          },
           "more": {
             "type": "boolean",
             "description": "Whether a list on the page keeps going as it's scrolled, so the window asks for more with GET /home/more."
@@ -24397,7 +25055,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand."
+            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand. `items.references` adds `GET /items/{id}/references` to list citing notes and authorized chats for an item. `items.related` adds `GET /items/{id}/related` to find cross-medium items and posts sharing a normalized URL. `notes.audio` adds local MP3 audio briefings for notes via `GET /notes/{id}/audio`, `GET /notes/{id}/audio/meta`, `POST /notes/{id}/audio`, and `DELETE /notes/{id}/audio`."
           },
           "tailscaleOrigin": {
             "type": [
@@ -24464,6 +25122,14 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "lastSuccessAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the most recent successful run finished, used for sinceLastRun scopes."
           },
           "lastOk": {
             "type": [
@@ -25135,7 +25801,30 @@
                   },
                   "section": {
                     "type": "string",
-                    "pattern": "^[a-z0-9:_-]{1,60}$"
+                    "minLength": 1,
+                    "maxLength": 67
+                  },
+                  "filter": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "unread": {
+                        "type": "boolean"
+                      },
+                      "favorite": {
+                        "type": "boolean"
+                      },
+                      "connectorId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 50
+                      }
+                    }
                   }
                 }
               },
@@ -25241,6 +25930,24 @@
                   "refused",
                   "error"
                 ]
+              },
+              "readUntrusted": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "action"
+            ],
+            "properties": {
+              "type": {
+                "const": "ui"
+              },
+              "action": {
+                "$ref": "#/components/schemas/UiWindowAction"
               }
             }
           },
@@ -25390,6 +26097,9 @@
             "properties": {
               "type": {
                 "const": "done"
+              },
+              "readUntrusted": {
+                "type": "boolean"
               }
             }
           },
@@ -25543,6 +26253,9 @@
                 "$ref": "#/components/schemas/OpenPageChange"
               },
               {
+                "$ref": "#/components/schemas/UiWindowAction"
+              },
+              {
                 "type": "null"
               }
             ]
@@ -25567,6 +26280,136 @@
               "id",
               "batch"
             ]
+          }
+        }
+      },
+      "ItemReferences": {
+        "type": "object",
+        "required": [
+          "notes",
+          "chats"
+        ],
+        "description": "Notes and (when authorized for the agent) chats that cite or focus on an item.",
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "updatedAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          },
+          "chats": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "origin",
+                "updatedAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "chat",
+                    "item",
+                    "section",
+                    "home",
+                    "automation",
+                    "program"
+                  ]
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        }
+      },
+      "AutomationScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Optional scope narrowing a research automation to specific folders, sources, sections, status flags, or a time window.",
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "minItems": 1,
+            "maxItems": 20
+          },
+          "sourceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "minItems": 1,
+            "maxItems": 50
+          },
+          "connectors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "rss",
+                "podcast",
+                "youtube",
+                "x",
+                "bluesky",
+                "mastodon",
+                "saved-page"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 7
+          },
+          "savedOnly": {
+            "type": "boolean"
+          },
+          "unreadOnly": {
+            "type": "boolean"
+          },
+          "window": {
+            "type": "string",
+            "enum": [
+              "sinceLastRun",
+              "today",
+              "yesterday",
+              "past7Days"
+            ]
+          },
+          "skipIfEmpty": {
+            "type": "boolean"
           }
         }
       },
@@ -25612,9 +26455,10 @@
             "type": "string",
             "enum": [
               "chat",
-              "home"
+              "home",
+              "note"
             ],
-            "description": "home runs as though typed into Home's field, so it can change the page at once until it reads strangers' words."
+            "description": "home runs as though typed into Home's field; note saves to Notes; chat keeps it as a run chat."
           },
           "hours": {
             "type": "array",
@@ -25661,6 +26505,14 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "lastSuccessAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the most recent successful run finished, used for sinceLastRun scopes."
           },
           "lastChatId": {
             "type": [
@@ -25712,6 +26564,37 @@
             "maxItems": 500,
             "uniqueItems": true,
             "description": "Selected podcast source IDs for a chat digest of episodes published the previous local day. Omit for a regular automation. Omitting this field from an update keeps the selection."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional model ID pinned for this automation. Null uses the runtime default."
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutomationScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "destinationNoteId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When target is note, optional existing note ID to append dated briefings into."
+          },
+          "lastNoteId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Most recent note created or updated by this automation."
           }
         }
       },
@@ -25739,9 +26622,10 @@
             "type": "string",
             "enum": [
               "chat",
-              "home"
+              "home",
+              "note"
             ],
-            "description": "home runs as though typed into Home's field, so it can change the page at once until it reads strangers' words.",
+            "description": "home runs as though typed into Home's field; note saves to Notes; chat keeps it as a run chat.",
             "default": "chat"
           },
           "hours": {
@@ -25800,6 +26684,31 @@
             "maxItems": 500,
             "uniqueItems": true,
             "description": "Selected podcast source IDs for a chat digest of episodes published the previous local day. Omit for a regular automation. Omitting this field from an update keeps the selection."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutomationScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "destinationNoteId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         }
       },
@@ -25823,9 +26732,10 @@
             "type": "string",
             "enum": [
               "chat",
-              "home"
+              "home",
+              "note"
             ],
-            "description": "home runs as though typed into Home's field, so it can change the page at once until it reads strangers' words."
+            "description": "home runs as though typed into Home's field; note saves to Notes; chat keeps it as a run chat."
           },
           "hours": {
             "type": "array",
@@ -25872,6 +26782,28 @@
             "maxItems": 500,
             "uniqueItems": true,
             "description": "Selected podcast source IDs for a chat digest of episodes published the previous local day. Omit for a regular automation. Omitting this field from an update keeps the selection."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutomationScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "destinationNoteId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -26093,7 +27025,38 @@
                       },
                       "section": {
                         "type": "string",
-                        "pattern": "^[a-z0-9:_-]{1,60}$"
+                        "minLength": 1,
+                        "maxLength": 67
+                      },
+                      "filter": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "query": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          "unread": {
+                            "type": "boolean"
+                          },
+                          "favorite": {
+                            "type": "boolean"
+                          },
+                          "connectorId": {
+                            "type": "string",
+                            "enum": [
+                              "rss",
+                              "podcast",
+                              "youtube",
+                              "x",
+                              "bluesky",
+                              "mastodon",
+                              "site",
+                              "saved-page"
+                            ]
+                          }
+                        }
                       }
                     }
                   },
@@ -26561,6 +27524,61 @@
           }
         }
       },
+      "UiWindowAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui", "id"],
+            "properties": {
+              "ui": { "const": "open_item" },
+              "id": { "type": "string" },
+              "seconds": { "type": "number", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui", "title", "ids"],
+            "properties": {
+              "ui": { "const": "show_items" },
+              "title": { "type": "string" },
+              "ids": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui", "id"],
+            "properties": {
+              "ui": { "const": "open_note" },
+              "id": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui", "view"],
+            "properties": {
+              "ui": { "const": "open_view" },
+              "view": { "type": "string" },
+              "sourceId": { "type": "string" },
+              "folder": { "type": "string" },
+              "settingsSection": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui"],
+            "properties": {
+              "ui": { "const": "appearance" },
+              "theme": { "type": "string", "enum": ["system", "light", "dark"] },
+              "textSize": { "type": "integer", "enum": [80, 90, 100, 110, 125, 150, 175, 200] }
+            }
+          }
+        ]
+      },
       "AppSettingsChange": {
         "type": "object",
         "additionalProperties": false,
@@ -26688,6 +27706,96 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 12000
+          }
+        }
+      },
+      "NoteAudioRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "elevenlabs"
+            ]
+          },
+          "voice": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          }
+        }
+      },
+      "NoteAudioMeta": {
+        "type": "object",
+        "required": [
+          "noteId",
+          "provider",
+          "voice",
+          "mime",
+          "bytes",
+          "chars",
+          "generatedAt"
+        ],
+        "properties": {
+          "noteId": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "elevenlabs"
+            ]
+          },
+          "voice": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string",
+            "const": "audio/mpeg"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "chars": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "NoteAudioStatus": {
+        "type": "object",
+        "required": [
+          "audio",
+          "providers"
+        ],
+        "properties": {
+          "audio": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NoteAudioMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "openai",
+                "elevenlabs"
+              ]
+            }
           }
         }
       },

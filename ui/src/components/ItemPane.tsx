@@ -1,12 +1,13 @@
 import { PodcastPlayer } from './PodcastPlayer.tsx';
 import { useEffect, useState, type ReactNode } from 'react';
-import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, MessageSquare, Play, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, FileText, Link2, MessageSquare, Play, X } from 'lucide-react';
+import { agentApi } from '../lib/agent.ts';
 import { api, itemImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { useApp } from '../lib/context.ts';
 import { dateText, monogram, tone } from '../lib/format.ts';
 import { safeLink } from '../lib/links.ts';
-import type { EditionItem, Item, ItemText } from '../lib/types.ts';
+import type { EditionItem, Item, ItemReferences, ItemText } from '../lib/types.ts';
 import { PostInDetail } from './Post.tsx';
 import { Conversation } from './Conversation.tsx';
 
@@ -81,6 +82,85 @@ function Words({ item, summary }: { item: Item; summary: string | undefined }) {
   );
 }
 
+function References({ itemId }: { itemId: string }) {
+  const { epoch } = useApp();
+  const [refs, setRefs] = useState<ItemReferences | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setTick(n => n + 1);
+    window.addEventListener('fn:notes-changed', bump);
+    window.addEventListener('fn:agent-turn-done', bump);
+    return () => {
+      window.removeEventListener('fn:notes-changed', bump);
+      window.removeEventListener('fn:agent-turn-done', bump);
+    };
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    setRefs(null);
+    void agentApi<ItemReferences>(`/items/${encodeURIComponent(itemId)}/references`, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setRefs(data); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [itemId, epoch, tick]);
+  if (!refs || (!refs.notes.length && !refs.chats.length)) return null;
+  return (
+    <section className="detail-refs" aria-label="Referenced in notes and chats">
+      <h2>Referenced in</h2>
+      <div className="detail-ref-list">
+        {refs.notes.map(note => (
+          <a key={`note:${note.id}`} className="detail-ref-chip" href={`#agent/note/${encodeURIComponent(note.id)}`} title={`Note: ${note.title}`} aria-label={`Note: ${note.title}`}>
+            <FileText size={12} aria-hidden="true" /><span>{note.title}</span>
+          </a>
+        ))}
+        {refs.chats.map(chat => (
+          <a key={`chat:${chat.id}`} className="detail-ref-chip" href={`#agent/${encodeURIComponent(chat.id)}`} title={`Chat: ${chat.title}`} aria-label={`Chat: ${chat.title}`}>
+            <MessageSquare size={12} aria-hidden="true" /><span>{chat.title}</span>
+          </a>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function RelatedShares({ itemId, onOpenItem }: { itemId: string; onOpenItem?: ((id: string) => void) | undefined }) {
+  const { epoch } = useApp();
+  const [related, setRelated] = useState<{ itemId: string; items: Item[] }>({ itemId, items: [] });
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<{ items: Item[] }>(`/items/${encodeURIComponent(itemId)}/related?limit=10`, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setRelated({ itemId, items: data.items }); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [itemId, epoch]);
+  const items = related.itemId === itemId ? related.items : [];
+  if (!items.length) return null;
+  const socialSources = new Set(items.filter(entry => ['x', 'bluesky', 'mastodon'].includes(entry.connectorId)).map(entry => entry.sourceId));
+  const allSocial = items.every(entry => ['x', 'bluesky', 'mastodon'].includes(entry.connectorId));
+  const countLabel = items.length >= 10 ? `${socialSources.size}+` : String(socialSources.size);
+  const heading = allSocial
+    ? `Shared by ${countLabel} ${socialSources.size === 1 ? 'person' : 'people'} you follow`
+    : 'Also in your library';
+  return (
+    <section className="detail-refs" aria-label={heading}>
+      <h2>{heading}</h2>
+      <div className="detail-ref-list">
+        {items.map(entry => (
+          onOpenItem ? (
+            <button key={entry.id} type="button" className="detail-ref-chip" title={`${entry.sourceName}: ${entry.title}`} aria-label={`${entry.sourceName}: ${entry.title}`} onClick={() => onOpenItem(entry.id)}>
+              <Link2 size={12} aria-hidden="true" /><span>{entry.sourceName}</span>
+            </button>
+          ) : (
+            <span key={entry.id} className="detail-ref-chip is-static" title={`${entry.sourceName}: ${entry.title}`}>
+              <Link2 size={12} aria-hidden="true" /><span>{entry.sourceName}</span>
+            </span>
+          )
+        ))}
+      </div>
+    </section>
+  );
+}
+
 /** The open item, wherever it was opened from. */
 export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
   const kind = kindOf(item);
@@ -136,6 +216,8 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
               <ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
             </section>
           )}
+          <RelatedShares itemId={item.id} onOpenItem={onOpenItem} />
+          <References itemId={item.id} />
           {answers}
         </article>
       </div>

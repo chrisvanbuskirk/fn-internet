@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { agentApi, decideCard, useThread, type Proposal } from '../lib/agent.ts';
-import { api } from '../lib/api.ts';
+import { api, isNotFound } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import type { CopyMessage } from '../lib/chat-copy.ts';
 import { useApp } from '../lib/context.ts';
@@ -54,7 +54,7 @@ function StoredCard({ card, onDecided }: { card: ConfirmationCard; onDecided(out
 }
 
 /** One stored message. A citation opens its page, unless `onCited` says where it opens instead. */
-export function Message({ message, chatId, found, onDecided, onCited }: { message: ChatMessage; chatId: string; found: boolean; onDecided(outcome: ConfirmationOutcome): void; onCited?(item: ChatMessage['citations'][number]): void }) {
+export function Message({ message, chatId, found, onDecided, onCited, noteTitle, openInAgent, automatePrompt, automateTarget }: { message: ChatMessage; chatId: string; found: boolean; onDecided(outcome: ConfirmationOutcome): void; onCited?(item: ChatMessage['citations'][number]): void; noteTitle?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
   const { fail } = useApp();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { if (found) ref.current?.scrollIntoView({ block: 'center' }); }, [found]);
@@ -71,7 +71,7 @@ export function Message({ message, chatId, found, onDecided, onCited }: { messag
       {message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} />}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} onDecided={onDecided} />)}
       {message.error && <p className="error-text answer-error" role="alert">{message.error}</p>}
-      {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} />}
+      {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
     </div>
   );
 }
@@ -101,10 +101,12 @@ export function ChatSoFar({ threadKey, onOpen, onChanged }: { threadKey: string;
   if (!stored || stored.chatId !== chatId) return null;
   const earlier = settledMessages(stored.messages, thread?.exchanges ?? []);
   if (!earlier.length) return null;
-  // A cited story opens here in the reader. One that has left the library opens as its page.
-  const cited = (item: ChatMessage['citations'][number]) => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen, () => {
+  // A cited story opens here in the reader. One that has left the library (404) opens as its page.
+  const cited = (item: ChatMessage['citations'][number]) => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen, error => {
+    if (!isNotFound(error)) { fail(error); return; }
     const link = safeLink(item.url);
     if (link) void openPage(link).catch(fail);
+    else fail(new Error('That item is no longer in your library.'));
   });
   const decided = (outcome: ConfirmationOutcome) => {
     void load(stored.chatId).catch(() => {});
@@ -112,7 +114,11 @@ export function ChatSoFar({ threadKey, onOpen, onChanged }: { threadKey: string;
   };
   return (
     <section className="answers answers-earlier" aria-label="Earlier in this chat">
-      {earlier.map(message => <Message key={message.id} message={message} chatId={stored.chatId} found={false} onDecided={decided} onCited={cited} />)}
+      {earlier.map((message, index) => {
+        const question = message.role === 'assistant' ? earlier.slice(0, index).reverse().find(entry => entry.role === 'user')?.text : undefined;
+        const canAutomate = !threadKey.startsWith('item:') && !threadKey.startsWith('note:') && threadKey !== 'onboarding' && !threadKey.startsWith('onboarding:');
+        return <Message key={message.id} message={message} chatId={stored.chatId} found={false} onDecided={decided} onCited={cited} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={threadKey.startsWith('home:') ? 'home' : 'note'} openInAgent={!threadKey.startsWith('chat:') ? stored.chatId : undefined} />;
+      })}
     </section>
   );
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
 import { agentApi, agentFree, ask, chooseRuntime, clearExchanges, clearUnsent, composerDraft, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread } from '../lib/agent.ts';
-import { api } from '../lib/api.ts';
+import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
 import { excerptTime } from '../../../src/core/podcast-excerpts.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
@@ -13,9 +13,9 @@ import { SECTION_NAMES } from '../lib/refresh.ts';
 import { NETWORK_NAMES } from '../lib/people.ts';
 import { safeLink } from '../lib/links.ts';
 import { settledMessages } from '../lib/live-turn.ts';
-import type { AgentChat, AgentRuntimeStatus, AgentStatus, BackupFile, ChatMessage, ChatSearchHit, Item, Note, Page } from '../lib/types.ts';
-import { Answers, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy } from '../components/Ask.tsx';
-import { loadChat, Message, messageCopy } from '../components/StoredChat.tsx';
+import type { AgentChat, AgentRuntimeStatus, AgentStatus, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
+import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy } from '../components/Ask.tsx';
+import { ChatSoFar, loadChat, Message, messageCopy } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { useMentions } from '../components/Mentions.tsx';
 import { Empty, SearchBox, Segmented } from '../components/ui.tsx';
@@ -37,11 +37,13 @@ const EMPTY: Record<Exclude<Tab, 'notes'>, { title: string; detail?: string }> =
 /** Where a message goes before it has a chat. The server makes the chat once it has taken the message. */
 const NEW_CHAT = 'agent:new';
 /** The names the window's sections go by, as their fields ask about them. */
-const PLACES: Record<string, string> = { ...SECTION_NAMES, ...NETWORK_NAMES, today: 'Today', everything: 'Everything', saved: 'Saved', podcasts: 'Podcasts', youtube: 'YouTube', people: 'People' };
+const PLACES: Record<string, string> = { ...SECTION_NAMES, ...NETWORK_NAMES, today: 'Today', everything: 'Everything', saved: 'Saved', websites: 'Websites', podcasts: 'Podcasts', youtube: 'YouTube', people: 'People', transcripts: 'Transcripts' };
 const dayLabel = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 /** A section's name. One source's own page goes by the source's name, or says it's gone. */
 const placeName = (section: string, sources: readonly { id: string; name: string }[]): string => {
   if (section.startsWith('source:')) return sources.find(source => source.id === section.slice(7))?.name ?? 'A removed source';
+  if (section.startsWith('folder:')) return section.slice(7);
+  if (section.startsWith('note:')) return 'A note';
   return PLACES[section] ?? 'A section';
 };
 /** What a chat is about, for one that began beside a story or a section. A story that has left the library still says so. */
@@ -88,13 +90,23 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
     box.style.height = `${box.scrollHeight + 2}px`;
   }, [draft, noticed, runtime?.ready]);
   const mentions = useMentions(draft, setDraft, field);
-  // Text handed over from the Browser view is used once, and waits for the person to finish it.
+  // Text handed over from the Browser view or Command Palette is used once, and waits for the person to finish it.
   useEffect(() => {
-    const box = field.current;
-    if (!box || !composerDraft()) return;
-    setComposerDraft('');
-    box.focus();
-    box.setSelectionRange(box.value.length, box.value.length);
+    const consume = () => {
+      const pending = composerDraft();
+      if (!pending) return;
+      setDraft(pending);
+      setComposerDraft('');
+      requestAnimationFrame(() => {
+        const box = field.current;
+        if (!box) return;
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+      });
+    };
+    consume();
+    window.addEventListener('fn:composer-draft', consume);
+    return () => window.removeEventListener('fn:composer-draft', consume);
   }, [noticed, runtime?.ready]);
   if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? 'Set up an agent in Settings to chat.' : 'The agent is not available here.'}</p>;
   if (!runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat uses {runtime.name}, which is not ready. {runtime.problem}</p>;
@@ -165,8 +177,8 @@ function ChatBar({ chat, editing, actions, onMenu }: { chat: AgentChat; editing:
   const { fail, navigate, sources } = useApp();
   const about = aboutLabel(chat, sources);
   const story = chat.context?.kind === 'item' && !chat.context.removed ? chat.context.itemId : null;
-  // The story opens in its source's list, in the reader, where a podcast plays and a signed-in site's text shows.
-  const openStory = (id: string) => void api<Item>(`/items/${encodeURIComponent(id)}`).then(item => navigate(`source/${encodeURIComponent(item.sourceId)}`, { item: item.id })).catch(fail);
+  // The story opens in its source's list (or Saved for saved links), where podcasts play and stored article text shows.
+  const openStory = (id: string) => void api<Item>(`/items/${encodeURIComponent(id)}`).then(item => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id })).catch(fail);
   const mine = editing?.chatId === chat.id && editing.where === 'bar' ? editing.kind : null;
   if (mine === 'rename') return <RenameForm chat={chat} className="detail-bar chat-bar" onSave={title => actions.rename(chat, title)} onCancel={actions.stopEditing} />;
   return (
@@ -186,6 +198,7 @@ function ChatBar({ chat, editing, actions, onMenu }: { chat: AgentChat; editing:
 
 function Conversation({ chatId, foundMessage, status, reload, editing, actions, onMenu, onSend, onDecided }: { chatId: string; foundMessage: string | null; status: AgentStatus; reload: number; editing: Editing | null; actions: ChatActions; onMenu(chat: AgentChat, place: MenuPlace): void; onSend(question: string, runtime: string, model: string | null): void; /** A card here was decided, so the list's waiting marks change. */ onDecided(): void }) {
   const { epoch, fail, loadStatus, loadSources, navigate } = useApp();
+  const player = usePodcastPlayback();
   const [chat, setChat] = useState<AgentChat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const threadKey = `chat:${chatId}`;
@@ -230,14 +243,32 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const latest = thread?.exchanges.at(-1);
   useEffect(() => { if (latest?.running) last.current?.scrollIntoView({ block: 'end' }); }, [latest?.running, latest?.text]);
   useEffect(() => { if (!foundMessage) last.current?.scrollIntoView({ block: 'end' }); }, [foundMessage, messages.length]);
-  const openCited = (url: string) => { const link = safeLink(url); if (link) void openPage(link).catch(fail); };
+  const openItemInReader = (item: Item, seconds?: number) => {
+    if (item.connectorId === 'podcast' && seconds !== undefined) {
+      void player.openPassage(item, seconds).catch(fail);
+      return;
+    }
+    navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
+  };
+  const openCitation = (cited: { id: string; url: string; seconds?: number }) => {
+    void api<Item>(`/items/${encodeURIComponent(cited.id)}`).then(item => openItemInReader(item, cited.seconds), error => {
+      if (!isNotFound(error)) { fail(error); return; }
+      const link = safeLink(cited.url);
+      if (link) void openPage(link).catch(fail);
+      else fail(new Error('That item is no longer in your library.'));
+    });
+  };
   return (
     <section className="detail-pane" aria-label="Chat">
       {chat && <ChatBar chat={chat} editing={editing} actions={actions} onMenu={place => onMenu(chat, place)} />}
       <div className="detail-scroll">
         <div className="detail chat-log">
-          {settledMessages(messages, thread?.exchanges ?? []).map(message => <Message key={message.id} message={message} chatId={chatId} found={message.id === foundMessage} onDecided={decided} />)}
-          <Answers threadKey={threadKey} onOpen={item => openCited(item.url)} onChanged={decided} />
+          {settledMessages(messages, thread?.exchanges ?? []).map((message, index, all) => {
+            const question = message.role === 'assistant' ? all.slice(0, index).reverse().find(entry => entry.role === 'user')?.text : undefined;
+            const canAutomate = !chat?.automationId && chat?.origin !== 'item';
+            return <Message key={message.id} message={message} chatId={chatId} found={message.id === foundMessage} onDecided={decided} onCited={openCitation} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={chat?.origin === 'home' ? 'home' : 'note'} />;
+          })}
+          <Answers threadKey={threadKey} onOpen={item => openItemInReader(item, item.seconds)} onChanged={decided} />
           <div ref={last} aria-hidden="true" />
         </div>
       </div>
@@ -246,22 +277,226 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   );
 }
 
-function NoteView({ note, onDeleted }: { note: Note; onDeleted(): void }) {
-  const [busy, run] = useTask();
-  const player = usePodcastPlayback();
-  const line = note.body.slice(note.body.lastIndexOf('\n') + 1);
-  const ref = citationParts(line).find(part => typeof part !== 'string' && part.raw === line);
-  const id = typeof ref === 'object' ? ref.id : undefined;
-  const [source, setSource] = useState<Item | null>(null);
+/** Renders a note's body with every inline item:ID and item:ID@seconds citation as a clickable local link. */
+function NoteBody({ body, onOpen }: { body: string; onOpen(item: Item, seconds?: number): void }) {
+  const parts = citationParts(body);
+  const ids = [...new Set(parts.flatMap(part => typeof part === 'string' ? [] : [part.id]))].slice(0, 20);
+  const idsKey = ids.join(',');
+  const [items, setItems] = useState<Map<string, Item>>(new Map());
+  const [loaded, setLoaded] = useState(!idsKey);
   useEffect(() => {
+    if (!idsKey) { setItems(new Map()); setLoaded(true); return; }
     let current = true;
-    if (id) void api<Item>(`/items/${encodeURIComponent(id)}`).then(item => {
-      if (current && item.connectorId === 'podcast') setSource(item);
-    }).catch(() => {});
+    setLoaded(false);
+    void Promise.all(idsKey.split(',').map(id => api<Item>(`/items/${encodeURIComponent(id)}`).then(item => [id, item] as const, () => null)))
+      .then(entries => {
+        if (!current) return;
+        const found = new Map<string, Item>();
+        for (const entry of entries) if (entry) found.set(entry[0], entry[1]);
+        setItems(found);
+        setLoaded(true);
+      });
     return () => { current = false; };
-  }, [id]);
-  const linked = source && source.id === id && typeof ref === 'object' ? ref : null;
+  }, [idsKey]);
+  return (
+    <p className="answer-text">
+      {parts.map((part, index) => {
+        if (typeof part === 'string') return part;
+        const found = items.get(part.id);
+        if (!found) {
+          if (!loaded) return <span key={index} className="citation citation-gone">{part.raw}</span>;
+          return <span key={index} className="citation citation-gone" title="No longer in your library">{part.raw}</span>;
+        }
+        const label = part.seconds === undefined ? found.title : `${found.title} · ${excerptTime(part.seconds)}`;
+        return <button key={index} type="button" className="citation citation-btn" title={`${found.sourceName}: ${found.title}`} onClick={() => onOpen(found, part.seconds)}>{label}</button>;
+      })}
+    </p>
+  );
+}
+
+function NoteEditor({ initial, onSave, onCancel }: { initial: { id?: string; title: string; body: string }; onSave(note: Note): void; onCancel(): void }) {
+  const { announce, fail } = useApp();
+  const [title, setTitle] = useState(initial.title);
+  const [body, setBody] = useState(initial.body);
+  const [busy, run] = useTask();
+  const save = (event: React.FormEvent) => {
+    event.preventDefault();
+    const cleanTitle = title.trim();
+    const cleanBody = body.trim();
+    if (!cleanTitle || !cleanBody) return;
+    void run(async () => {
+      const saved = await api<Note>(initial.id ? `/notes/${encodeURIComponent(initial.id)}` : '/notes', {
+        method: initial.id ? 'PATCH' : 'POST',
+        body: { title: cleanTitle, body: cleanBody },
+      });
+      announce(initial.id ? 'Note saved.' : 'Note created.');
+      onSave(saved);
+    }).catch(fail);
+  };
+  return (
+    <section className="detail-pane" aria-label={initial.id ? 'Edit note' : 'New note'}>
+      <form className="note-editor-form" onSubmit={save}>
+        <div className="detail-bar chat-bar" data-tauri-drag-region>
+          <h1 className="chat-title">{initial.id ? 'Edit note' : 'New note'}</h1>
+          <button type="button" className="btn btn-small" disabled={busy} onClick={onCancel}>Cancel</button>
+          <button type="submit" className="btn btn-primary btn-small" disabled={busy || !title.trim() || !body.trim()}>Save</button>
+        </div>
+        <div className="detail-scroll">
+          <div className="detail note-editor">
+            <input type="text" className="note-title-input" value={title} maxLength={200} placeholder="Note title" aria-label="Note title" autoFocus onChange={event => setTitle(event.currentTarget.value)} />
+            <textarea className="note-body-input" value={body} maxLength={12_000} placeholder="Write your note…" aria-label="Note body" rows={16} onChange={event => setBody(event.currentTarget.value)} />
+            <p className="hint">{body.length.toLocaleString()} / 12,000 characters. You can reference library items with item:ID.</p>
+          </div>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; noteBodyLength: number; refreshKey: number }) {
+  const { fail, announce } = useApp();
+  const [status, setStatus] = useState<NoteAudioStatus | null>(null);
+  const [busyAction, setBusyAction] = useState<'openai' | 'elevenlabs' | 'remove' | null>(null);
+  const [confirmProvider, setConfirmProvider] = useState<'openai' | 'elevenlabs' | null>(null);
+  const [revision, setRevision] = useState(0);
+  const activeNote = useRef(noteId);
+  activeNote.current = noteId;
+
+  const loadMeta = useCallback(() => {
+    const target = noteId;
+    void api<NoteAudioStatus>(`/notes/${encodeURIComponent(target)}/audio/meta`)
+      .then(data => { if (activeNote.current === target) setStatus(data); }, () => { if (activeNote.current === target) setStatus(null); });
+  }, [noteId]);
+
+  useEffect(() => {
+    loadMeta();
+  }, [loadMeta, refreshKey]);
+
+  if (!status || (!status.audio && !status.providers.length)) return null;
+
+  const regenerateProvider = status.audio
+    ? (status.providers.includes(status.audio.provider) ? status.audio.provider : status.providers[0] ?? null)
+    : null;
+
+  const costNote = (provider: 'openai' | 'elevenlabs') => {
+    const capped = Math.min(noteBodyLength, provider === 'openai' ? 4_000 : 10_000);
+    if (provider === 'openai') {
+      const ceilCents = Math.max(1, Math.ceil((capped / 1_000_000) * 15 * 100));
+      return `Sends up to ${capped.toLocaleString('en-US')} characters to OpenAI (at most $${(ceilCents / 100).toFixed(2)}).`;
+    }
+    const ceilCents = Math.max(1, Math.ceil((capped / 1_000) * 0.30 * 100));
+    return `Sends up to ${capped.toLocaleString('en-US')} characters to ElevenLabs (at most $${(ceilCents / 100).toFixed(2)}).`;
+  };
+
+  const generate = async (provider: 'openai' | 'elevenlabs') => {
+    const target = noteId;
+    setConfirmProvider(null);
+    setBusyAction(provider);
+    try {
+      const audio = await agentApi<NoteAudioMeta>(`/notes/${encodeURIComponent(target)}/audio`, { method: 'POST', body: { provider } });
+      if (activeNote.current !== target) return;
+      setStatus(prev => ({ audio, providers: prev?.providers ?? [provider] }));
+      setRevision(n => n + 1);
+      announce('Audio briefing ready.');
+    } catch (error) {
+      if (activeNote.current === target) fail(error);
+    } finally {
+      if (activeNote.current === target) setBusyAction(null);
+    }
+  };
+
+  const remove = async () => {
+    const target = noteId;
+    setConfirmProvider(null);
+    setBusyAction('remove');
+    try {
+      await agentApi(`/notes/${encodeURIComponent(target)}/audio`, { method: 'DELETE' });
+      if (activeNote.current !== target) return;
+      setStatus(prev => prev ? { ...prev, audio: null } : null);
+      announce('Audio briefing removed.');
+    } catch (error) {
+      if (activeNote.current === target) fail(error);
+    } finally {
+      if (activeNote.current === target) setBusyAction(null);
+    }
+  };
+
+  return (
+    <div className="note-audio-bar">
+      <div className="note-audio-head">
+        <span className="note-audio-label"><Headphones size={13} aria-hidden="true" /> Audio briefing</span>
+        <div className="note-audio-actions">
+          {confirmProvider ? (
+            <>
+              <span className="hint">{costNote(confirmProvider)}</span>
+              <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => void generate(confirmProvider)}>Confirm</button>
+              <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => setConfirmProvider(null)}>Cancel</button>
+            </>
+          ) : status.audio ? (
+            <>
+              {regenerateProvider && (
+                <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => setConfirmProvider(regenerateProvider)}>
+                  {busyAction === regenerateProvider ? 'Generating…' : 'Regenerate'}
+                </button>
+              )}
+              <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => void remove()}>
+                {busyAction === 'remove' ? 'Removing…' : 'Remove audio'}
+              </button>
+            </>
+          ) : (
+            status.providers.map(provider => (
+              <button key={provider} type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => setConfirmProvider(provider)}>
+                {busyAction === provider ? 'Generating…' : `Listen with ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'}`}
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+      {status.audio && (
+        <div className="note-audio-player">
+          <audio
+            key={`${noteId}-${revision}-${status.audio.generatedAt}`}
+            aria-label="Audio briefing"
+            controls
+            preload="none"
+            src={noteAudioUrl(noteId)}
+            onError={() => loadMeta()}
+          />
+          <p className="row-meta">
+            {status.audio.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} · {status.audio.chars.toLocaleString('en-US')} characters · {ago(status.audio.generatedAt)}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Note; status: AgentStatus; onUpdated(note: Note): void; onDeleted(): void; onChanged(): void }) {
+  const { fail, navigate } = useApp();
+  const [busy, run] = useTask();
+  const copy = useCopy();
+  const player = usePodcastPlayback();
+  const { runtime, ready: runtimes } = useChosenRuntime(status);
   const [confirming, setConfirming] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [audioRefreshKey, setAudioRefreshKey] = useState(0);
+  const openItem = (item: Item, seconds?: number) => {
+    if (item.connectorId === 'podcast' && seconds !== undefined) {
+      void player.openPassage(item, seconds).catch(fail);
+      return;
+    }
+    navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
+  };
+  const refreshNote = () => {
+    onChanged();
+    setAudioRefreshKey(n => n + 1);
+    void api<Note>(`/notes/${encodeURIComponent(note.id)}`).then(onUpdated, error => {
+      if (isNotFound(error)) onDeleted();
+    });
+  };
+  if (editing) {
+    return <NoteEditor initial={note} onSave={saved => { setEditing(false); onUpdated(saved); }} onCancel={() => setEditing(false)} />;
+  }
   return (
     <section className="detail-pane" aria-label="Note">
       <div className="detail-bar chat-bar" data-tauri-drag-region>
@@ -270,17 +505,24 @@ function NoteView({ note, onDeleted }: { note: Note; onDeleted(): void }) {
           <span className="hint">Delete this note?</span>
           <button type="button" className="btn btn-small" disabled={busy} onClick={() => void run(async () => { await api(`/notes/${encodeURIComponent(note.id)}`, { method: 'DELETE' }); onDeleted(); })}>Delete</button>
           <button type="button" className="btn btn-small" onClick={() => setConfirming(false)}>Keep</button>
-        </> : <button type="button" className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirming(true)}><Trash2 size={14} /></button>}
+        </> : <>
+          <button type="button" className="icon-btn" title="Copy note" aria-label="Copy note" onClick={() => void copy(`${note.title}\n\n${note.body}`, 'Note copied.')}><Copy size={14} /></button>
+          <button type="button" className="icon-btn" title="Edit note" aria-label="Edit note" onClick={() => setEditing(true)}><Pencil size={14} /></button>
+          <button type="button" className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirming(true)}><Trash2 size={14} /></button>
+        </>}
       </div>
       <div className="detail-scroll">
         <div className="detail">
           <p className="row-meta">{note.createdBy === 'agent' ? 'Written by the agent' : 'Written by you'} · {ago(note.updatedAt)}</p>
-          <p className="answer-text">{linked ? note.body.slice(0, -line.length).trimEnd() : note.body}</p>
-          {linked && source && <button className="text-btn" onClick={() => void run(() => player.openPassage(source, linked.seconds ?? null))}>
-            {linked.seconds === undefined ? 'Open cited episode' : `Open citation at ${excerptTime(linked.seconds)}`}
-          </button>}
+          <NoteAudioBar key={note.id} noteId={note.id} noteBodyLength={note.title.length + note.body.length} refreshKey={audioRefreshKey} />
+          <NoteBody body={note.body} onOpen={openItem} />
+          <ChatSoFar threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={refreshNote} />
+          <Answers threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={refreshNote} />
         </div>
       </div>
+      {runtime && (
+        <AskField key={note.id} runtime={runtime} choices={runtimes} threadKey={`section:note:${note.id}`} scope={{ kind: 'section', section: `note:${note.id}` }} placeholder="Ask about this note…" className="ask-bar" showNotice />
+      )}
     </section>
   );
 }
@@ -298,13 +540,18 @@ interface ChatActions {
 export function AgentView() {
   const { route, navigate, fail, epoch, announce, sources } = useApp();
   const status = useAgentStatus();
+  const { runtime: activeRuntime } = useChosenRuntime(status);
+  const starterNoticeSeen = useNoticeSeen(activeRuntime?.id ?? '');
+  const agentBusy = useAgentBusy();
   const chatId = route.chatId;
+  const routeNoteId = route.noteId;
   const [tab, setTab] = useState<Tab>('chats');
   const [query, setQuery] = useState('');
   const [chats, setChats] = useState<AgentChat[]>([]);
   const [hits, setHits] = useState<ChatSearchHit[] | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
   const [note, setNote] = useState<Note | null>(null);
+  const [creatingNote, setCreatingNote] = useState(false);
   const [found, setFound] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [menu, setMenu] = useState<{ chat: AgentChat; place: MenuPlace; where: Editing['where'] } | null>(null);
@@ -313,6 +560,31 @@ export function AgentView() {
   const copy = useCopy();
   const trimmed = query.trim();
   const changed = () => setReload(value => value + 1);
+  // Keep note/new-chat state synced with hash navigation (#agent, #agent/<chatId>, #agent/note/<noteId>).
+  useEffect(() => {
+    if (routeNoteId) {
+      let current = true;
+      setTab('notes');
+      setCreatingNote(false);
+      void api<Note>(`/notes/${encodeURIComponent(routeNoteId)}`).then(loaded => {
+        if (current) setNote(loaded);
+      }, error => {
+        if (current) fail(error);
+      });
+      return () => { current = false; };
+    }
+    setNote(null);
+    setCreatingNote(false);
+  }, [chatId, fail, routeNoteId]);
+  useEffect(() => {
+    const refresh = () => setReload(value => value + 1);
+    window.addEventListener('fn:notes-changed', refresh);
+    window.addEventListener('fn:chats-changed', refresh);
+    return () => {
+      window.removeEventListener('fn:notes-changed', refresh);
+      window.removeEventListener('fn:chats-changed', refresh);
+    };
+  }, []);
   const unsent = useThread(chatId ? null : NEW_CHAT);
   // Cards waiting under Activity, counted whichever tab is showing, so one a program asked for is never out of sight.
   const [waiting, setWaiting] = useState(0);
@@ -414,22 +686,42 @@ export function AgentView() {
   const openMenu = (chat: AgentChat, place: MenuPlace, where: Editing['where']) => { setEditing(null); setMenu({ chat, place, where }); };
   const under = (element: Element): MenuPlace => ({ x: 0, y: 0, under: element.getBoundingClientRect() });
   const onNotes = tab === 'notes';
+  const presentKinds = new Set(sources.map(source => source.connectorId));
+  const starterPrompts = (() => {
+    const prompts: string[] = [];
+    if (sources.length > 0) prompts.push('Brief me on Today’s top stories');
+    if (presentKinds.has('rss') && status.readable.includes('rss')) prompts.push('What unread articles from my websites are worth reading?');
+    if (['x', 'bluesky', 'mastodon'].some(id => presentKinds.has(id) && status.readable.includes(id))) prompts.push('What are the people I follow talking about today?');
+    if (presentKinds.has('podcast') && status.readable.includes('podcast')) prompts.push('Summarize key ideas from my recent podcast transcripts');
+    if (status.readable.includes('saved-page')) prompts.push('Review my Saved links and group them by topic');
+    if (sources.length > 0) prompts.push('Which of my sources have been quiet or noisy lately?');
+    return prompts.slice(0, 6);
+  })();
+  const sendStarter = (prompt: string) => {
+    if (!activeRuntime || agentBusy) return;
+    void agentFree().then(free => {
+      if (free) send(prompt, activeRuntime.id, null);
+    });
+  };
   return (
     <div className="reader">
       <section className="list-pane" aria-label="Chats">
         <div className="pane-head" data-tauri-drag-region>
           <div className="pane-title"><h1>Agent</h1></div>
-          <button type="button" className="icon-btn" title="New chat" aria-label="New chat" onClick={() => { setFound(null); setNote(null); setEditing(null); setTab('chats'); navigate('agent'); }}><Plus size={16} /></button>
+          <button type="button" className="icon-btn" title={onNotes ? 'New note' : 'New chat'} aria-label={onNotes ? 'New note' : 'New chat'} onClick={() => {
+            if (onNotes) { setNote(null); setCreatingNote(true); return; }
+            setFound(null); setNote(null); setCreatingNote(false); setEditing(null); setTab('chats'); navigate('agent');
+          }}><Plus size={16} /></button>
         </div>
-        <div className="list-tools agent-tabs"><Segmented label="Show" value={tab} options={tabs} onChange={next => { setTab(next); setNote(null); setEditing(null); }} /></div>
+        <div className="list-tools agent-tabs"><Segmented label="Show" value={tab} options={tabs} onChange={next => { setTab(next); setNote(null); setCreatingNote(false); setEditing(null); if (routeNoteId) navigate('agent', { replace: true }); }} /></div>
         <div className="list-tools"><SearchBox value={query} onChange={setQuery} placeholder={onNotes ? 'Search notes' : 'Search all chats'} /></div>
         <div className="list-scroll">
           {onNotes && notes.map(entry => (
-            <button key={entry.id} type="button" className="row" aria-current={note?.id === entry.id ? 'true' : undefined} onClick={() => setNote(entry)}>
+            <button key={entry.id} type="button" className="row" aria-current={note?.id === entry.id ? 'true' : undefined} onClick={() => { setCreatingNote(false); setNote(entry); navigate(`agent/note/${encodeURIComponent(entry.id)}`); }}>
               <span className="row-text"><span className="row-title">{entry.title}</span><span className="row-excerpt">{entry.body}</span><span className="row-meta"><time dateTime={entry.updatedAt}>{ago(entry.updatedAt)}</time></span></span>
             </button>
           ))}
-          {onNotes && !notes.length && <Empty title={trimmed ? 'No matching notes' : 'No notes yet'} detail={trimmed ? undefined : 'Ask the agent to keep a digest or a reading list here.'} />}
+          {onNotes && !notes.length && <Empty title={trimmed ? 'No matching notes' : 'No notes yet'} detail={trimmed ? undefined : 'Write a note yourself, save an answer as a note, or ask the agent to keep a digest here.'} />}
           {!onNotes && hits?.map(hit => (
             <button key={`${hit.kind}:${hit.proposalId ?? hit.messageId ?? hit.chatId}`} type="button" className="row" aria-current={hit.chatId === chatId && hit.messageId === found ? 'true' : undefined} onClick={() => pick(hit.chatId, hit.messageId)}>
               <span className="row-text"><span className="row-title">{hit.chatTitle}</span><Snippet hit={hit} /><span className="row-meta">{hit.archived && <span>Archived</span>}<time dateTime={hit.createdAt}>{ago(hit.createdAt)}</time></span></span>
@@ -458,14 +750,24 @@ export function AgentView() {
           {!onNotes && !hits && !chats.length && <Empty {...EMPTY[tab]} />}
         </div>
       </section>
-      {note ? <NoteView key={note.id} note={note} onDeleted={() => { setNote(null); changed(); }} /> : chatId
+      {creatingNote ? <NoteEditor initial={{ title: '', body: '' }} onSave={saved => { setCreatingNote(false); setNote(saved); navigate(`agent/note/${encodeURIComponent(saved.id)}`); changed(); }} onCancel={() => setCreatingNote(false)} /> : note ? <NoteView key={note.id} note={note} status={status} onUpdated={saved => { setNote(saved); changed(); }} onDeleted={() => { setNote(null); if (routeNoteId) navigate('agent', { replace: true }); changed(); }} onChanged={changed} /> : chatId
         ? <Conversation key={chatId} chatId={chatId} foundMessage={found} status={status} reload={reload} editing={editing} actions={actions} onMenu={(chat, place) => openMenu(chat, place, 'bar')} onSend={send} onDecided={changed} />
         : (
           <section className="detail-pane" aria-label="New chat">
             <div className="detail-bar" data-tauri-drag-region><h1 className="chat-title">New chat</h1></div>
             <div className="detail-scroll">{unsent?.exchanges.length
-              ? <div className="detail chat-log"><Answers threadKey={NEW_CHAT} onOpen={item => { const link = safeLink(item.url); if (link) void openPage(link).catch(fail); }} onChanged={changed} /></div>
-              : <Empty title="Ask about your library, or ask it to change something" detail="It proposes changes as cards, and nothing changes until you apply one." />}</div>
+              ? <div className="detail chat-log"><Answers threadKey={NEW_CHAT} onOpen={item => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id })} onChanged={changed} /></div>
+              : (
+                <Empty title="Ask about your library, or ask it to change something" detail="Type @ for people or # for sources, folders, and notes. Changes wait for confirmation unless explicitly requested with Undo.">
+                  {activeRuntime && starterNoticeSeen && starterPrompts.length > 0 && (
+                    <div className="starter-chips" role="group" aria-label="Suggested prompts">
+                      {starterPrompts.map(prompt => (
+                        <button key={prompt} type="button" className="reply" disabled={agentBusy} onClick={() => sendStarter(prompt)}>{prompt}</button>
+                      ))}
+                    </div>
+                  )}
+                </Empty>
+              )}</div>
             <Composer status={status} chat={null} onSend={send} />
           </section>
         )}

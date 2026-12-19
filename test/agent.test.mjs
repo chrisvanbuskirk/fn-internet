@@ -208,7 +208,7 @@ test('an answer streams as it arrives, with its tool calls and citations', async
   const events = response.text.trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(events.map(event => event.type), ['started', 'tool', 'text', 'text', 'citations', 'done']);
   assert.equal(events[0].runtime, 'scripted');
-  assert.deepEqual(events[1], { type: 'tool', name: 'item_read', status: 'ok' });
+  assert.deepEqual(events[1], { type: 'tool', name: 'item_read', status: 'ok', readUntrusted: true });
   assert.deepEqual(events[4].items.map(({ id, title, sourceName }) => ({ id, title, sourceName })), [{ id: open.id, title: 'rss-feed story', sourceName: sources.rss.name }], 'unknown and hidden items are not cited');
   assert.equal(runtime.results[0].data.summary, INJECTION, 'feed text reaches the model only as a tool result');
 });
@@ -406,14 +406,14 @@ test('the next question hears what the person decided, in a conversation that st
   const open = item('rss');
   const runtime = new ScriptedRuntime([[{ call: { name: 'items_update', args: { id: open.id, saved: true } } }, { say: 'Proposed.' }], [{ say: 'Noted.' }]]);
   const agent = new Agent(service, { runtimes: [runtime] });
-  const first = await play(agent, question(open, 'Save this'));
+  const first = await play(agent, question(open, 'Should I keep this?'));
   const [{ chatId }] = ofType(first, 'started');
   const [{ proposal: card }] = ofType(first, 'proposal');
   await agent.decide(card.id, { digest: card.digest, decision: 'apply' });
   await play(agent, { ...question(open, 'What now?'), chatId });
   const prompt = runtime.inputs[1].prompt;
   assert.match(prompt, /"tool":"items_update","outcome":"applied"/);
-  assert.match(prompt, /"role":"user","text":"Save this"/);
+  assert.match(prompt, /"role":"user","text":"Should I keep this\?"/);
   assert.match(prompt, /"role":"assistant","text":"Proposed\."/);
   await assert.rejects(agent.begin({ ...question(open), chatId: '00000000-0000-4000-8000-000000000000' }), /not found/);
   await assert.rejects(agent.begin({ ...question(open), chatId, runtime: 'other' }), /different agent/);

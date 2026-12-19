@@ -3,23 +3,32 @@ import type { HomePageNode } from './types.ts';
 export type FrameAction =
   | { kind: 'open'; id: string }
   | { kind: 'save'; id: string }
+  | { kind: 'read'; id: string }
+  | { kind: 'ask'; id: string }
+  | { kind: 'open_note'; id: string }
   | { kind: 'key'; key: string; command: boolean }
   | { kind: 'rendered'; refused: 'hidden-source' | 'build-failed' | null; turn: number | null; added: boolean }
   | { kind: 'more'; turn: number | null };
 
 /**
- * What a message from Home's frame is allowed to do, which is the only thing the window ever takes from it. Only items on
- * the page count. A page can put an invisible button over anything and a person would click it without knowing, so a
- * click can save and never unsave, because an unsaved item can be removed for good. Clicking one that's already saved
- * opens it, where the person can see what they're changing.
+ * What a message from Home's frame is allowed to do, which is the only thing the window ever takes from it. Only items
+ * and notes on the page count. A page can put an invisible button over anything and a person would click it without
+ * knowing, so clicks can only save (never unsave), mark read (never unread), or open an item/note (no outbound actions).
  */
-export function readFrameMessage(data: unknown, items: readonly { id: string; saved: boolean }[]): FrameAction | null {
+export function readFrameMessage(
+  data: unknown,
+  items: readonly { id: string; read?: boolean; saved: boolean }[],
+  notes: readonly string[] = [],
+): FrameAction | null {
   if (!data || typeof data !== 'object') return null;
-  const { type, item, key, command, hiddenSources, noStyles, turn: told, added } = data as Record<string, unknown>;
+  const { type, item, note, key, command, hiddenSources, noStyles, turn: told, added } = data as Record<string, unknown>;
   const turn = typeof told === 'number' && Number.isSafeInteger(told) ? told : null;
   const onPage = typeof item === 'string' ? items.find(entry => entry.id === item) : undefined;
   if (type === 'open' && onPage) return { kind: 'open', id: onPage.id };
   if (type === 'save' && onPage) return onPage.saved ? { kind: 'open', id: onPage.id } : { kind: 'save', id: onPage.id };
+  if (type === 'read' && onPage) return onPage.read ? { kind: 'open', id: onPage.id } : { kind: 'read', id: onPage.id };
+  if (type === 'ask' && onPage) return { kind: 'ask', id: onPage.id };
+  if (type === 'open_note' && typeof note === 'string' && notes.includes(note)) return { kind: 'open_note', id: note };
   if (type === 'key' && typeof key === 'string') return { kind: 'key', key, command: command === true };
   if (type === 'rendered') {
     const refused = noStyles === true ? 'build-failed' : typeof hiddenSources === 'number' && hiddenSources > 0 ? 'hidden-source' : null;

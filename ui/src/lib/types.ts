@@ -164,7 +164,8 @@ export interface KeyProvider { id: string; name: string; company: string; descri
 export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credit' | 'limited' | 'unavailable' | 'unclear'; message: string; checkedAt: string }
 export interface AgentStatus { available: boolean; busy: boolean; readable: string[]; runtimes: AgentRuntimeStatus[] }
 
-export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true } | { kind: 'section'; section: string } | { kind: 'home' };
+export type SectionFilter = { query?: string; unread?: boolean; favorite?: boolean; connectorId?: string };
+export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
 
 export interface PageError { kind: 'certificate' | 'load'; title: string; detail: string }
 export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null }
@@ -181,7 +182,15 @@ export interface SearchFeed { title: string; url: string }
 export type SearchFeedAddResult = { status: 'added'; existing: boolean; source: PublicSource; itemsCollected?: number } | { status: 'refused'; message: string };
 export interface AppSettingsChange { refreshEnabled?: boolean; keepRunning?: boolean; theme?: 'system' | 'light' | 'dark'; textSize?: 80 | 90 | 100 | 110 | 125 | 150 | 175 | 200 }
 
-export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; id: string; digest: string; level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes'; title: string; changes: string[]; windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | null; afterReading: boolean; expiresAt: string; status?: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; outcome?: string | null }
+export type UiNavView = 'home' | 'today' | 'everything' | 'saved' | 'podcasts' | 'youtube' | 'people' | 'agent' | 'automations' | 'connections' | 'settings' | 'source' | 'folder';
+export type UiWindowAction =
+  | { ui: 'open_item'; id: string; seconds?: number }
+  | { ui: 'show_items'; title: string; ids: string[] }
+  | { ui: 'open_note'; id: string }
+  | { ui: 'open_view'; view: UiNavView; sourceId?: string; folder?: string; settingsSection?: string }
+  | { ui: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 80 | 90 | 100 | 110 | 125 | 150 | 175 | 200 };
+
+export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; id: string; digest: string; level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes'; title: string; changes: string[]; windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null; afterReading: boolean; expiresAt: string; status?: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; outcome?: string | null }
 
 export interface AgentModel { id: string; name: string; description: string | null; isDefault: boolean }
 export interface AgentModels { runtime: string; available: boolean; items: AgentModel[] }
@@ -191,13 +200,31 @@ export type ChatContext = import('../../../src/core/types.ts').ChatContext;
 /** `origin` says where a chat began, `context` which story or section it is about, and `waiting` how many of its cards are still open. */
 export interface AgentChat { id: string; title: string; named: boolean; runtime: string | null; model: string | null; archived: boolean; messageCount: number; automationId?: string; origin: ChatOrigin; context?: ChatContext; waiting: number; createdAt: string; updatedAt: string }
 /** A request the person saved, and when the agent runs it. Each run is a chat. */
-export interface Automation { id: string; name: string; instruction: string; podcastShows?: string[]; target: 'chat' | 'home'; hours: number[]; days: number[]; enabled: boolean; runtime: string | null; lastRunAt: string | null; lastChatId: string | null; lastError: string | null; createdAt: string; updatedAt: string; nextRunAt: string | null; running: boolean; waiting: number; runs: number }
+export type AutomationTarget = 'chat' | 'home' | 'note';
+export type AutomationWindow = 'sinceLastRun' | 'today' | 'yesterday' | 'past7Days';
+export type AutomationConnector = 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon' | 'saved-page';
+export interface AutomationScope {
+  folders?: string[];
+  sourceIds?: string[];
+  connectors?: AutomationConnector[];
+  savedOnly?: boolean;
+  unreadOnly?: boolean;
+  window?: AutomationWindow;
+  skipIfEmpty?: boolean;
+}
+export interface Automation { id: string; name: string; instruction: string; podcastShows?: string[]; target: AutomationTarget; model?: string | null; scope?: AutomationScope | null; destinationNoteId?: string | null; lastNoteId?: string | null; hours: number[]; days: number[]; enabled: boolean; runtime: string | null; lastRunAt: string | null; lastSuccessAt?: string | null; lastChatId: string | null; lastError: string | null; createdAt: string; updatedAt: string; nextRunAt: string | null; running: boolean; waiting: number; runs: number }
+export interface ItemReferences {
+  notes: { id: string; title: string; updatedAt: string }[];
+  chats: { id: string; title: string; origin: ChatOrigin; updatedAt: string }[];
+}
 /** `scheduled` is false where the app's own schedule is off, so nothing runs by itself. */
 export interface AutomationList { items: Automation[]; scheduled: boolean }
 export type ChatCitation = import('../../../src/core/types.ts').AgentCitation & { available: boolean };
 export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; citations: ChatCitation[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; shows?: SuggestedShow[]; complete: boolean; error: string | null; createdAt: string }
 export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId: string; chatTitle: string; archived: boolean; messageId: string | null; proposalId: string | null; role: 'user' | 'assistant' | null; createdAt: string; snippet: string; highlights: [number, number][] }
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string }
+export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; mime: 'audio/mpeg'; bytes: number; chars: number; generatedAt: string }
+export interface NoteAudioStatus { audio: NoteAudioMeta | null; providers: ('openai' | 'elevenlabs')[] }
 export interface BackupFile { kind: 'library' | 'chats'; name: string; path: string; bytes: number; createdAt: string }
 export interface AgentSending {
   x: { allowed: boolean; connected: boolean; username?: string; fullAccess: boolean; allowance: { limitCents: number; usedOrReservedCents: number } | null; attemptedToday: number; dailyLimit: number };
@@ -220,8 +247,9 @@ export interface QuickChange { id: string; text: string; undone?: boolean; probl
 export type AgentEvent =
   | { type: 'started'; chatId: string; messageId: string; runtime: string }
   | { type: 'text'; text: string }
-  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error' }
+  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean }
   | { type: 'search'; search: DirectorySearchChange }
+  | { type: 'ui'; action: UiWindowAction }
   | { type: 'feeds'; feeds: SearchFeed[] }
   | { type: 'undo'; undo: QuickChange }
   | { type: 'replies'; replies: string[] }
@@ -229,7 +257,7 @@ export type AgentEvent =
   | { type: 'proposal'; proposal: ConfirmationCard }
   | { type: 'citations'; items: CitedItem[] }
   | { type: 'error'; code: string; message: string }
-  | { type: 'done' };
+  | { type: 'done'; readUntrusted?: boolean };
 export interface Device { id: string; name: string; canApprove: boolean; createdAt: string; lastUsedAt: string | null; scopes: string[] | null }
 /** A device asking to sign in, waiting for an answer on this computer. */
 export interface SignInRequest { id: string; name: string; client: string; scopes: { id: string; words: string }[]; checkCode: string; from: string; createdAt: string; expiresAt: string }
