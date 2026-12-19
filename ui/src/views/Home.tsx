@@ -10,7 +10,6 @@ import { HOME_ASK_EVENT, moreWait, picturesIn, readFrameMessage, takeAskOnHome, 
 import { clockOf, useHomeSwitch } from '../lib/home-schedule.ts';
 import { native } from '../lib/native.ts';
 import { onThemeChange, storedTheme } from '../lib/theme.ts';
-import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import type { HomeMore, HomeSchedule as Schedule, HomeVersion, HomeView, Item, ServerInfo } from '../lib/types.ts';
 import { Answers, AskField, Working } from '../components/Ask.tsx';
 import { ChatSoFar } from '../components/StoredChat.tsx';
@@ -113,7 +112,7 @@ export function Home() {
     setVersions((await api<{ items: HomeVersion[] }>('/home/versions')).items);
   }), [run]);
 
-  const blocked = !view || view.problem !== null || (view.unfinished && !tryAgain) || view.items.length === 0;
+  const blocked = !view || view.problem !== null || (view.unfinished && !tryAgain) || (view.items.length === 0 && !(view.notes?.length));
   const pictures = useMemo(() => view ? [...picturesIn(view.tree)].slice(0, MAX_PICTURES) : [], [view]);
   const picturesRef = useRef(pictures);
   picturesRef.current = pictures;
@@ -132,7 +131,9 @@ export function Home() {
   // A mark or a new age on the page doesn't need a redraw, which would lose the reader's place. Different items do.
   useEffect(() => {
     if (!view || blocked || !frameLoads) return;
-    const key = JSON.stringify([view.version, view.date, view.css, view.items.map(item => item.id)]);
+    // Include note widget content signature so editing a note or running a note automation redraws the frame.
+    const noteSig = view.notes?.length ? JSON.stringify(view.tree) : '';
+    const key = JSON.stringify([view.version, view.date, view.css, view.items.map(item => item.id), view.notes ?? [], noteSig]);
     if (drawn.current === key) return;
     drawn.current = key;
     const turn = turnRef.current += 1;
@@ -178,14 +179,23 @@ export function Home() {
   }, [fail, patch]);
 
   const itemAskField = useRef<HTMLInputElement>(null);
-  const { change: changeQueue } = usePodcastPlayback();
+  const openSeqRef = useRef(0);
+  const pendingAskFocus = useRef<string | null>(null);
   const openItem = useCallback(async (id: string, focusAsk = false) => {
+    const seq = ++openSeqRef.current;
+    pendingAskFocus.current = focusAsk ? id : null;
     const item = await api<Item>(`/items/${encodeURIComponent(id)}`);
+    if (openSeqRef.current !== seq) return;
     setOpen(item);
     // Opening one in the pane is reading it, as it is in a list.
-    if (!item.read) await patch(id, { read: true });
-    if (focusAsk) requestAnimationFrame(() => itemAskField.current?.focus());
+    if (!item.read) void patch(id, { read: true }).catch(() => {});
   }, [patch]);
+  useEffect(() => {
+    if (!open || pendingAskFocus.current !== open.id) return;
+    pendingAskFocus.current = null;
+    window.focus();
+    itemAskField.current?.focus();
+  }, [open]);
 
   const onKey = useCallback((key: string, command: boolean) => {
     if (command) { window.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey: true })); return; }
@@ -240,7 +250,6 @@ export function Home() {
       else if (action?.kind === 'ask') void openItem(action.id, true).catch(fail);
       else if (action?.kind === 'save') void patch(action.id, { saved: true }).then(() => announce('Saved.')).catch(fail);
       else if (action?.kind === 'read') void patch(action.id, { read: true }).then(() => announce('Marked seen.')).catch(fail);
-      else if (action?.kind === 'queue') void changeQueue({ id: action.id, action: 'add' }).then(() => announce('Added to Up Next.')).catch(fail);
       else if (action?.kind === 'open_note') navigate(`agent/note/${encodeURIComponent(action.id)}`);
       else if (action?.kind === 'key') onKey(action.key, action.command);
       else if (action?.kind === 'more') {
@@ -267,7 +276,7 @@ export function Home() {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [announce, changeQueue, fail, load, loadMore, navigate, onKey, openItem, patch, sendPictures]);
+  }, [announce, fail, load, loadMore, navigate, onKey, openItem, patch, sendPictures]);
 
   // While the keyboard is in the window and not the frame.
   useEffect(() => {

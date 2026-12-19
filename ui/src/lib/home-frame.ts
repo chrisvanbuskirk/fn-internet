@@ -4,7 +4,6 @@ export type FrameAction =
   | { kind: 'open'; id: string }
   | { kind: 'save'; id: string }
   | { kind: 'read'; id: string }
-  | { kind: 'queue'; id: string }
   | { kind: 'ask'; id: string }
   | { kind: 'open_note'; id: string }
   | { kind: 'key'; key: string; command: boolean }
@@ -14,7 +13,7 @@ export type FrameAction =
 /**
  * What a message from Home's frame is allowed to do, which is the only thing the window ever takes from it. Only items
  * and notes on the page count. A page can put an invisible button over anything and a person would click it without
- * knowing, so clicks can only save (never unsave), mark read (never unread), queue a podcast, or open an item/note.
+ * knowing, so clicks can only save (never unsave), mark read (never unread), or open an item/note (no outbound actions).
  */
 export function readFrameMessage(
   data: unknown,
@@ -28,7 +27,6 @@ export function readFrameMessage(
   if (type === 'open' && onPage) return { kind: 'open', id: onPage.id };
   if (type === 'save' && onPage) return onPage.saved ? { kind: 'open', id: onPage.id } : { kind: 'save', id: onPage.id };
   if (type === 'read' && onPage) return onPage.read ? { kind: 'open', id: onPage.id } : { kind: 'read', id: onPage.id };
-  if (type === 'queue' && onPage) return { kind: 'queue', id: onPage.id };
   if (type === 'ask' && onPage) return { kind: 'ask', id: onPage.id };
   if (type === 'open_note' && typeof note === 'string' && notes.includes(note)) return { kind: 'open_note', id: note };
   if (type === 'key' && typeof key === 'string') return { kind: 'key', key, command: command === true };

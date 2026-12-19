@@ -52,9 +52,9 @@ function attributeNamesAddress(name: string, value: string): boolean {
 
 // What the core writes on a page as it fills it, so a page can't claim any of it for itself.
 // data-continues marks the one list the frame's script adds to as the page is scrolled.
-const RESERVED = new Set(['data-read', 'data-saved', 'data-long', 'data-kind', 'data-has-image', 'data-sensitive', 'data-picture', 'data-continues', 'data-note-open', 'data-open-item']);
+const RESERVED = new Set(['data-read', 'data-saved', 'data-long', 'data-kind', 'data-has-image', 'data-sensitive', 'data-picture', 'data-continues', 'data-note-open', 'data-open-item', 'data-note-widget']);
 const FIELDS = new Set(['title', 'summary', 'source', 'author', 'age', 'kind', 'section', 'reason', 'image', 'duration', 'progress', 'folder', 'has-text', 'has-transcript']);
-const ACTIONS = new Set(['save', 'read', 'queue', 'ask']);
+const ACTIONS = new Set(['save', 'read', 'ask']);
 // Text goes in these and shows up. A field on <hr> or <rect> would hold words nobody can see, which matters for a source.
 const NO_TEXT_TAGS = new Set(['br', 'col', 'colgroup', 'details', 'hr', 'img', 'table', 'tbody', 'tfoot', 'thead', 'tr']);
 const SVG_TEXT_TAGS = new Set(['text', 'tspan']);
@@ -204,8 +204,8 @@ function checkCss(css: string, problems: Set<string>): string {
 const placeOf = ({ list, connector, folder, sourceId, picture, minMinutes, maxMinutes }: PageSource) => {
   const base = `${list}:${connector ?? ''}:${picture ? 'picture' : ''}`;
   const extra = [
-    ...(folder ? [`f=${folder.toLocaleLowerCase()}`] : []),
-    ...(sourceId ? [`s=${sourceId}`] : []),
+    ...(folder ? [`f=${encodeURIComponent(folder.toLocaleLowerCase())}`] : []),
+    ...(sourceId ? [`s=${encodeURIComponent(sourceId)}`] : []),
     ...(minMinutes !== undefined ? [`min=${minMinutes}`] : []),
     ...(maxMinutes !== undefined ? [`max=${maxMinutes}`] : []),
   ];
@@ -308,7 +308,7 @@ export function checkPage(source: string): CheckedPage {
     } else if (tag === 'img') problems.add('An <img> needs data-field="image". A page has no addresses of its own.');
     const condition = attributes['data-if'];
     if (condition !== undefined && !FIELDS.has(condition)) problems.add(`There is no field called ${safeName(condition)}.`);
-    if (has('data-action') && (!ACTIONS.has(attributes['data-action']!) || tag !== 'button')) problems.add('Use <button data-action="save|read|queue|ask">.');
+    if (has('data-action') && (!ACTIONS.has(attributes['data-action']!) || tag !== 'button')) problems.add('Use <button data-action="save|read|ask">.');
 
     if (slot !== undefined) {
       if (!SLOT_NAME.test(slot)) problems.add('A slot\'s name is lower case letters, numbers, and hyphens.');
@@ -325,6 +325,7 @@ export function checkPage(source: string): CheckedPage {
       pins += 1;
       inner = { ...inner, scope: true };
     } else if (noteAttr !== undefined) {
+      if (svg || NO_TEXT_TAGS.has(tag)) problems.add(`data-note must go on an HTML container element, not <${safeName(tag)}>.`);
       if (!node.childNodes.every(isBlank)) problems.add('An element with data-note must be empty, because the app fills it.');
       if (notes >= MAX_NOTES) problems.add(`A page can show up to ${MAX_NOTES} notes.`);
       if (noteAttr.startsWith('latest:')) {
@@ -443,7 +444,8 @@ export function pageWords(page: CheckedPage): Set<string> {
     for (const node of nodes) {
       if (typeof node === 'string') { add(node); continue; }
       for (const [name, value] of Object.entries(node.a ?? {})) {
-        if (SHAPE_ATTRIBUTES.has(name) || (SPOKEN_ATTRIBUTES.test(name) && !ARIA_STATES.test(value))) add(value);
+        if (name === 'data-note') add(`note:${value}`);
+        else if (SHAPE_ATTRIBUTES.has(name) || (SPOKEN_ATTRIBUTES.test(name) && !ARIA_STATES.test(value))) add(value);
       }
       visit(node.c ?? []);
     }
@@ -602,7 +604,7 @@ function fieldsOf(item: ItemForPage, now: Date): { text: Record<string, string |
       duration: formatMinutes(item.podcastState?.duration || item.podcast?.duration),
       progress: formatProgress(item),
       folder: item.folder ?? undefined,
-      'has-text': item.hasText ? 'Full text' : undefined,
+      'has-text': item.textWhole ? 'Full text' : undefined,
       'has-transcript': item.podcastState?.hasTranscript ? 'Transcript' : undefined,
     },
     image: !item.imageUrl ? 'no' : sensitive ? 'sensitive' : 'yes',
@@ -632,7 +634,6 @@ function filler(items: ReadonlyMap<string, ItemForPage>, now: Date) {
       return { t: node.t, a: { ...attributes, dir: 'auto' }, c: [text] };
     }
     if ('data-open' in attributes && node.t !== 'button') { attributes.tabindex ??= '0'; attributes.role ??= 'link'; }
-    if (attributes['data-action'] === 'queue' && item.connectorId !== 'podcast') return null;
     if (attributes['data-action'] === 'save') attributes['aria-pressed'] = String(item.saved);
     if (attributes['data-action'] === 'read') attributes['aria-pressed'] = String(item.read);
     const made: PageElement = { t: node.t };
@@ -686,10 +687,25 @@ export function fillPage(
   const citedShown: string[] = [];
   let marked = false;
 
+  const safeNoteExcerpt = (body: string): string => {
+    if (body.length <= MAX_NOTE_WIDGET_CHARS) return body;
+    let end = MAX_NOTE_WIDGET_CHARS;
+    const code = body.charCodeAt(end - 1);
+    if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+    let cut = body.slice(0, end);
+    const partialCite = cut.match(/(?:^|[\s([{"'`])item:[A-Za-z0-9_-]*(?:@\d*)?$/);
+    if (partialCite && body.length > end && /[A-Za-z0-9_@-]/.test(body[end]!)) {
+      const idx = cut.lastIndexOf('item:');
+      if (idx > 0) cut = cut.slice(0, idx);
+    }
+    return `${cut.trimEnd()}…`;
+  };
+
   const fillNote = (node: PageElement, attributes: Record<string, string>, note: NoteForPage): PageElement => {
     delete attributes['data-note'];
+    attributes['data-note-widget'] = 'true';
     if (!notesShown.includes(note.id)) notesShown.push(note.id);
-    const excerpt = note.body.length > MAX_NOTE_WIDGET_CHARS ? `${note.body.slice(0, MAX_NOTE_WIDGET_CHARS).trimEnd()}…` : note.body;
+    const excerpt = safeNoteExcerpt(note.body);
     const paragraphs: PageElement[] = excerpt.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
       const childrenNodes: PageNode[] = [];
       for (const part of citationParts(line)) {
@@ -697,14 +713,15 @@ export function fillPage(
         const cited = items.get(part.id);
         if (cited) {
           if (!citedShown.includes(cited.id)) citedShown.push(cited.id);
-          childrenNodes.push({ t: 'button', a: { class: 'fn-note-cite', 'data-open-item': cited.id }, c: [cited.title] });
+          const warned = Boolean(cited.post?.warning || cited.post?.quote?.warning);
+          childrenNodes.push({ t: 'button', a: { class: 'fn-note-cite', 'data-open-item': cited.id }, c: [warned ? 'Content warning' : cited.title] });
         } else {
-          childrenNodes.push(part.id);
+          childrenNodes.push(part.raw);
         }
       }
       return { t: 'p', a: { dir: 'auto' }, c: childrenNodes };
     });
-    const updated = new Date(note.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const updated = new Date(note.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
     const head: PageElement = {
       t: 'div',
       a: { class: 'fn-note-head' },

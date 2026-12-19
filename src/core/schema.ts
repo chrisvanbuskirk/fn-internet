@@ -723,26 +723,33 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       ) WITHOUT ROWID;
       CREATE INDEX item_links_url ON item_links(canonical_url, item_id);
       CREATE INDEX item_links_host ON item_links(host, item_id);`);
-    const tracking = new Set(['fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref_src', 's', 't']);
+    const globalTracking = new Set(['fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref_src']);
+    const xTracking = new Set(['s', 't']);
+    const privateTlds = ['.local', '.internal', '.lan', '.localhost', '.home.arpa'];
     const norm = (raw: unknown): { canonical: string; host: string } | null => {
       if (typeof raw !== 'string' || !raw.trim()) return null;
       let url: URL;
       try { url = new URL(raw.trim()); } catch { return null; }
       if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return null;
-      const host = url.hostname.toLowerCase().replace(/^www\./, '');
-      if (!host || host === 'localhost' || /^(\d+\.){3}\d+$/.test(host) || host.includes(':')) return null;
+      const rawHost = url.hostname.toLowerCase();
+      if (!rawHost || rawHost.endsWith('.') || !rawHost.includes('.') || rawHost === 'localhost' || /^(\d+\.){3}\d+$/.test(rawHost) || rawHost.includes(':')) return null;
+      if (privateTlds.some(suffix => rawHost.endsWith(suffix))) return null;
+      const host = rawHost.replace(/^www\./, '');
+      if (!host.includes('.')) return null;
+      url.protocol = 'https:';
+      url.hostname = host;
       url.hash = '';
-      url.hostname = url.hostname.toLowerCase();
+      const isX = host === 'x.com' || host === 'twitter.com';
       for (const key of [...url.searchParams.keys()]) {
         const lower = key.toLowerCase();
-        if (lower.startsWith('utm_') || tracking.has(lower)) url.searchParams.delete(key);
+        if (lower.startsWith('utm_') || globalTracking.has(lower) || (isX && xTracking.has(lower))) url.searchParams.delete(key);
       }
-      if (url.pathname.length > 1 && url.pathname.endsWith('/')) url.pathname = url.pathname.slice(0, -1);
+      url.searchParams.sort();
+      if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, '') || '/';
       return { canonical: url.href, host };
     };
     const addLink = db.prepare('INSERT OR IGNORE INTO item_links(item_id, canonical_url, host) VALUES (?, ?, ?)');
-    const rows = db.prepare('SELECT id, url, comments_url, post FROM items').all() as { id: string; url: string; comments_url: string | null; post: string | null }[];
-    for (const row of rows) {
+    for (const row of db.prepare('SELECT id, url, comments_url, post FROM items').iterate() as Iterable<{ id: string; url: string; comments_url: string | null; post: string | null }>) {
       const id = String(row.id);
       const urls: unknown[] = [row.url, row.comments_url];
       if (typeof row.post === 'string') {

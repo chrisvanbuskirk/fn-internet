@@ -1,8 +1,8 @@
 // The one script that runs in Home's frame. The frame's policy names this file's hash, so nothing a page holds can run.
 // A page arrives as a tree and is built with createElement, because a browser that never parses a page's HTML can't be
 // tricked by how it parses it. In testing, a <link> in a page caused a DNS lookup under the strictest policy, so this
-// list is part of the boundary, and the core's check comes before it. The window takes five messages from here: open,
-// save, rendered, key, and more.
+// list is part of the boundary, and the core's check comes before it. The window takes messages from here: open,
+// save, read, ask, open_note, rendered, key, and more.
 (() => {
   'use strict';
   const MAX_NODES = 20000;
@@ -138,22 +138,22 @@
   // page opens, and a page can still fool it: text the color of its background, something drawn on top, an animation
   // that hides it later. It raises the bar, and isn't a boundary. A page that scrolls sideways is fine, so only
   // something that cuts off what's outside it counts as hiding.
-  const hidesSource = scope => {
-    const source = scope.querySelector('[data-field="source"]');
-    if (!source) return true;
-    const box = source.getBoundingClientRect();
+  const hidesElement = (scope, selector) => {
+    const label = scope.querySelector(selector);
+    if (!label) return true;
+    const box = label.getBoundingClientRect();
     if (box.width < 1 || box.height < 1 || box.right + scrollX <= 0 || box.bottom + scrollY <= 0) return true;
     if (box.left + scrollX > FAR || box.top + scrollY > FAR) return true;
-    const own = getComputedStyle(source);
+    const own = getComputedStyle(label);
     if (parseFloat(own.fontSize) < 8 || own.clipPath !== 'none' || alphaOf(own.color) < FAINT || alphaOf(own.webkitTextFillColor) < FAINT || Math.abs(parseFloat(own.textIndent)) > 200) return true;
     let [left, top, right, bottom] = [box.left, box.top, box.right, box.bottom];
-    for (let at = source; at; at = at.parentElement) {
+    for (let at = label; at; at = at.parentElement) {
       const style = getComputedStyle(at);
       if (style.visibility !== 'visible' || style.display === 'none' || parseFloat(style.opacity) < FAINT || style.contentVisibility === 'hidden') return true;
       const faded = /opacity\(([0-9.]+)(%?)\)/.exec(style.filter);
       if (faded && parseFloat(faded[1]) / (faded[2] ? 100 : 1) < FAINT) return true;
-      if (at === source) continue;
-      if (at.localName === 'details' && !at.open && !source.closest('summary')) return true;
+      if (at === label) continue;
+      if (at.localName === 'details' && !at.open && !label.closest('summary')) return true;
       if (/hidden|clip/.test(style.overflowX + style.overflowY) && at !== document.documentElement && at !== document.body) {
         const edge = at.getBoundingClientRect();
         left = Math.max(left, edge.left);
@@ -165,6 +165,8 @@
     }
     return false;
   };
+  const hidesSource = scope => hidesElement(scope, '[data-field="source"]');
+  const hidesNoteBadge = widget => hidesElement(widget, '.fn-note-badge');
 
   const setTheme = theme => {
     if (THEMES.has(theme)) document.documentElement.setAttribute('data-theme', theme);
@@ -224,7 +226,8 @@
       refused,
       pictures: results.filter(result => result.status === 'fulfilled').length,
       missingPictures: results.filter(result => result.status === 'rejected').length,
-      hiddenSources: [...document.querySelectorAll('[data-item]')].filter(hidesSource).length,
+      hiddenSources: [...document.querySelectorAll('[data-item]')].filter(hidesSource).length
+        + [...document.querySelectorAll('[data-note-widget]')].filter(hidesNoteBadge).length,
       scrollWidth: page.scrollWidth,
       clientWidth: page.clientWidth,
       scrollHeight: page.scrollHeight,
@@ -321,7 +324,6 @@
     const item = scope.getAttribute('data-item');
     if (target.closest('[data-action="save"]')) tell({ type: 'save', item });
     else if (target.closest('[data-action="read"]')) tell({ type: 'read', item });
-    else if (target.closest('[data-action="queue"]')) tell({ type: 'queue', item });
     else if (target.closest('[data-action="ask"]')) tell({ type: 'ask', item });
     else if (target.closest('[data-open]')) tell({ type: 'open', item });
   });

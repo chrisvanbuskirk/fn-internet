@@ -125,31 +125,33 @@ function References({ itemId }: { itemId: string }) {
 
 function RelatedShares({ itemId, onOpenItem }: { itemId: string; onOpenItem?: ((id: string) => void) | undefined }) {
   const { epoch } = useApp();
-  const [related, setRelated] = useState<Item[]>([]);
+  const [related, setRelated] = useState<{ itemId: string; items: Item[] }>({ itemId, items: [] });
   useEffect(() => {
     const controller = new AbortController();
-    setRelated([]);
     void api<{ items: Item[] }>(`/items/${encodeURIComponent(itemId)}/related?limit=10`, { signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setRelated(data.items); })
+      .then(data => { if (!controller.signal.aborted) setRelated({ itemId, items: data.items }); })
       .catch(() => {});
     return () => controller.abort();
   }, [itemId, epoch]);
-  if (!related.length) return null;
-  const socialCount = related.filter(entry => ['x', 'bluesky', 'mastodon'].includes(entry.connectorId)).length;
-  const heading = socialCount === related.length
-    ? `Shared by ${socialCount} ${socialCount === 1 ? 'person' : 'people'} you follow`
+  const items = related.itemId === itemId ? related.items : [];
+  if (!items.length) return null;
+  const socialSources = new Set(items.filter(entry => ['x', 'bluesky', 'mastodon'].includes(entry.connectorId)).map(entry => entry.sourceId));
+  const allSocial = items.every(entry => ['x', 'bluesky', 'mastodon'].includes(entry.connectorId));
+  const countLabel = items.length >= 10 ? `${socialSources.size}+` : String(socialSources.size);
+  const heading = allSocial
+    ? `Shared by ${countLabel} ${socialSources.size === 1 ? 'person' : 'people'} you follow`
     : 'Also in your library';
   return (
     <section className="detail-refs" aria-label={heading}>
       <h2>{heading}</h2>
       <div className="detail-ref-list">
-        {related.map(entry => (
+        {items.map(entry => (
           onOpenItem ? (
-            <button key={entry.id} type="button" className="detail-ref-chip" title={`${entry.sourceName}: ${entry.title}`} onClick={() => onOpenItem(entry.id)}>
+            <button key={entry.id} type="button" className="detail-ref-chip" title={`${entry.sourceName}: ${entry.title}`} aria-label={`${entry.sourceName}: ${entry.title}`} onClick={() => onOpenItem(entry.id)}>
               <Link2 size={12} aria-hidden="true" /><span>{entry.sourceName}</span>
             </button>
           ) : (
-            <span key={entry.id} className="detail-ref-chip" title={`${entry.sourceName}: ${entry.title}`}>
+            <span key={entry.id} className="detail-ref-chip is-static" title={`${entry.sourceName}: ${entry.title}`}>
               <Link2 size={12} aria-hidden="true" /><span>{entry.sourceName}</span>
             </span>
           )

@@ -1,6 +1,8 @@
 import type { PostDetails } from './posts.js';
 
-const TRACKING_PARAMS = new Set(['fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref_src', 's', 't']);
+const GLOBAL_TRACKING_PARAMS = new Set(['fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref_src']);
+const X_TRACKING_PARAMS = new Set(['s', 't']);
+const PRIVATE_TLDS = ['.local', '.internal', '.lan', '.localhost', '.home.arpa'];
 
 /** Normalizes a public http(s) URL for cross-medium link matching and blogroll aggregation. */
 export function normalizeLink(raw: string | undefined | null): { canonical: string; host: string } | null {
@@ -9,15 +11,24 @@ export function normalizeLink(raw: string | undefined | null): { canonical: stri
   try { url = new URL(raw.trim()); } catch { return null; }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
   if (url.username || url.password) return null;
-  const host = url.hostname.toLowerCase().replace(/^www\./, '');
-  if (!host || host === 'localhost' || /^(\d+\.){3}\d+$/.test(host) || host.includes(':')) return null;
+  const rawHost = url.hostname.toLowerCase();
+  if (!rawHost || rawHost.endsWith('.') || !rawHost.includes('.') || rawHost === 'localhost' || /^(\d+\.){3}\d+$/.test(rawHost) || rawHost.includes(':')) return null;
+  if (PRIVATE_TLDS.some(suffix => rawHost.endsWith(suffix))) return null;
+  const host = rawHost.replace(/^www\./, '');
+  if (!host.includes('.')) return null;
+  // Normalize scheme and www. so http://www.example.com/a and https://example.com/a match in the link graph.
+  url.protocol = 'https:';
+  url.hostname = host;
   url.hash = '';
-  url.hostname = url.hostname.toLowerCase();
+  const isX = host === 'x.com' || host === 'twitter.com';
   for (const key of [...url.searchParams.keys()]) {
     const lower = key.toLowerCase();
-    if (lower.startsWith('utm_') || TRACKING_PARAMS.has(lower)) url.searchParams.delete(key);
+    if (lower.startsWith('utm_') || GLOBAL_TRACKING_PARAMS.has(lower) || (isX && X_TRACKING_PARAMS.has(lower))) {
+      url.searchParams.delete(key);
+    }
   }
-  if (url.pathname.length > 1 && url.pathname.endsWith('/')) url.pathname = url.pathname.slice(0, -1);
+  url.searchParams.sort();
+  if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, '') || '/';
   return { canonical: url.href, host };
 }
 
@@ -43,10 +54,12 @@ export function extractItemLinks(item: { url?: string | null; commentsUrl?: stri
   return [...found.values()];
 }
 
-/** Platform / URL-shortener hosts excluded from blogroll discovery suggestions. */
+/** Platform, aggregator, and URL-shortener hosts excluded from blogroll discovery suggestions. */
 export const BLOGROLL_EXCLUDED_HOSTS: ReadonlySet<string> = new Set([
-  'x.com', 'twitter.com', 't.co', 'bsky.app', 'bsky.social', 'youtube.com', 'youtu.be',
+  'x.com', 'mobile.x.com', 'twitter.com', 'mobile.twitter.com', 't.co',
+  'bsky.app', 'bsky.social', 'youtube.com', 'm.youtube.com', 'youtu.be',
   'bit.ly', 'tinyurl.com', 'ow.ly', 'buff.ly', 'dlvr.it', 'ift.tt', 'goo.gl', 'lnkd.in',
-  'instagram.com', 'facebook.com', 'threads.net', 'tiktok.com', 'reddit.com', 'redd.it',
+  'instagram.com', 'facebook.com', 'm.facebook.com', 'threads.net', 'tiktok.com',
+  'reddit.com', 'old.reddit.com', 'redd.it', 'news.ycombinator.com', 'lobste.rs',
   'apple.co', 'podcasts.apple.com', 'open.spotify.com', 'spotify.com',
 ]);

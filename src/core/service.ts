@@ -2879,13 +2879,14 @@ export class InternetService {
     return { items: this.store.blogrollDiscover({ ...options, hiddenWords: this.xHiddenWords() }) };
   }
 
-  /** Fetches full plain-text articles for up to 5 stored library items and saves them into item_texts. */
+  /** Fetches plain-text articles for up to 5 stored library article items and saves them into item_texts without overwriting feed/site text. */
   async itemsFetchArticles(
     ids: readonly string[],
     options?: { checkFinalUrl?: (url: URL) => void; readable?: readonly string[]; blockedConnectors?: readonly string[] },
-  ): Promise<{ fetched: { id: string; title: string; chars: number; truncated: boolean; whole: boolean }[]; failed: { id: string; title: string; reason: string }[] }> {
+  ): Promise<{ fetched: { id: string; title: string; chars: number; truncated: boolean }[]; skipped: { id: string; title: string; reason: string }[]; failed: { id: string; title: string; reason: string }[] }> {
     const unique = [...new Set(ids)].slice(0, 5);
-    const fetched: { id: string; title: string; chars: number; truncated: boolean; whole: boolean }[] = [];
+    const fetched: { id: string; title: string; chars: number; truncated: boolean }[] = [];
+    const skipped: { id: string; title: string; reason: string }[] = [];
     const failed: { id: string; title: string; reason: string }[] = [];
     for (const id of unique) {
       let item: Item;
@@ -2898,8 +2899,19 @@ export class InternetService {
         failed.push({ id: item.id, title: item.title, reason: 'Signed-in sites and browser-only items cannot be fetched this way.' });
         continue;
       }
+      if (item.kind !== 'article' || item.connectorId === 'podcast') {
+        skipped.push({ id: item.id, title: item.title, reason: 'Only articles can be fetched.' });
+        continue;
+      }
+      const existingText = this.store.itemText(item.id);
+      if (existingText && (existingText.whole || existingText.origin !== 'saved')) {
+        skipped.push({ id: item.id, title: item.title, reason: 'The library already holds text from this item\'s feed or site.' });
+        continue;
+      }
       try {
         const parsed = parsePageUrl(item.url);
+        parsed.hash = '';
+        if (parsed.protocol === 'http:') parsed.protocol = 'https:';
         options?.checkFinalUrl?.(parsed);
         const page = await this.pageFetcher(parsed.href, AbortSignal.timeout(20_000));
         options?.checkFinalUrl?.(new URL(page.url));
@@ -2909,14 +2921,21 @@ export class InternetService {
           failed.push({ id: item.id, title: item.title, reason: 'No readable article text was found on that page.' });
           continue;
         }
-        const whole = !extracted.truncated && text.length >= 200;
-        this.store.itemTextSave(item.id, { text, truncated: extracted.truncated, whole }, this.changedAt());
-        fetched.push({ id: item.id, title: item.title, chars: text.length, truncated: extracted.truncated, whole });
+        const saved = this.store.itemTextSave(item.id, { text, truncated: extracted.truncated }, this.changedAt());
+        if (!saved) {
+          skipped.push({ id: item.id, title: item.title, reason: 'Existing feed or site text was kept.' });
+          continue;
+        }
+        fetched.push({ id: item.id, title: item.title, chars: text.length, truncated: extracted.truncated });
       } catch (error) {
-        failed.push({ id: item.id, title: item.title, reason: error instanceof Error ? error.message : 'Could not fetch that page.' });
+        const reason = error instanceof AccountError ? error.message : 'Could not fetch that page.';
+        failed.push({ id: item.id, title: item.title, reason });
       }
     }
-    return { fetched, failed };
+    if (!fetched.length && !skipped.length && failed.length) {
+      throw new Error(failed.map(entry => `${entry.title}: ${entry.reason}`).join(' '));
+    }
+    return { fetched, skipped, failed };
   }
 
   /** Counts library items matching a research automation's scope within its time window. */
@@ -3573,11 +3592,11 @@ export class InternetService {
       }
       if (!note) continue;
       notesMap.set(scope.key, note);
-      for (const part of citationParts(note.body)) {
-        if (typeof part !== 'string' && !pool.has(part.id)) citedIds.push(part.id);
+      for (const part of citationParts(note.body.slice(0, 2_000))) {
+        if (typeof part !== 'string' && !pool.has(part.id) && citedIds.length < 40) citedIds.push(part.id);
       }
     }
-    if (citedIds.length) remember([...this.store.selectedItems(citedIds).values()]);
+    if (citedIds.length) remember([...this.store.itemsByIdsVisible(citedIds, this.xHiddenWords()).values()]);
     // Only Home keeps going as it's scrolled. A preview shows the first part.
     const { tree, shown, continues, notesShown, citedShown } = fillPage(checked, assignments, pool, new Date(), keep, notesMap);
     const allItemIds = [...new Set([...shown, ...citedShown])];
@@ -3591,21 +3610,42 @@ export class InternetService {
   }
 
   /** Where a day's items go on a page, kept unless it's a preview, and the items themselves. */
-  private homeArranged(pageId: string, checked: CheckedPage, date: string, keep: boolean): { assignments: Assignments; pool: Map<string, ItemForPage>; edition: DailyEdition; remember: (items: readonly ItemForPage[]) => void; wanted: (from: PageSource) => (item: Item) => boolean } {
+  private homeArranged(pageId: string, checked: CheckedPage, date: string, keep: boolean): { assignments: Assignments; pool: Map<string, ItemForPage>; edition: DailyEdition; remember: (items: readonly ItemForPage[]) => void; wanted: (from: PageSource) => (item: ItemForPage) => boolean } {
     // The same stored selection Today shows, in the page's own arrangement.
     const edition = this.dailyEdition({ date });
     const folders = this.store.sourceFoldersById();
+    const hiddenWords = this.xHiddenWords();
     const withFolder = (item: ItemForPage): ItemForPage => item.folder !== undefined ? item : { ...item, folder: folders.get(item.sourceId) ?? null };
+    const enrichPodcasts = (items: readonly ItemForPage[]) => {
+      const ids = items.filter(item => item.connectorId === 'podcast' && item.podcastState === undefined).map(item => item.id);
+      if (!ids.length) return;
+      const states = this.store.podcastHomeStates(ids);
+      for (const id of ids) {
+        const entry = pool.get(id);
+        if (entry) pool.set(id, { ...entry, podcastState: states.get(id) ?? null });
+      }
+    };
     const pool = new Map<string, ItemForPage>(edition.items.map(item => [item.id, withFolder(item)]));
-    const remember = (items: readonly Item[]) => { for (const item of items) if (!pool.has(item.id)) pool.set(item.id, withFolder(item)); };
+    const remember = (items: readonly Item[]) => {
+      const added: ItemForPage[] = [];
+      for (const item of items) {
+        if (!pool.has(item.id)) {
+          const enriched = withFolder(item);
+          pool.set(item.id, enriched);
+          added.push(enriched);
+        }
+      }
+      enrichPodcasts(added);
+    };
+    enrichPodcasts([...pool.values()]);
     const previous = keep ? cleanAssignments(this.store.homeFill(pageId, date)) : {};
     const pinned = checked.scopes.flatMap(scope => scope.kind === 'pin' ? [scope.item] : []);
-    remember([...this.store.selectedItems([...Object.values(previous).flat(), ...pinned]).values()]);
+    remember([...this.store.itemsByIdsVisible([...Object.values(previous).flat(), ...pinned], hiddenWords).values()]);
     // A sensitive picture is never shown on a page, so it can't be what makes an item worth placing for its picture.
     const pictured = (item: Item) => Boolean(item.imageUrl) && !item.post?.warning && !item.post?.sensitive;
-    const fitsDuration = (from: PageSource, item: Item): boolean => {
+    const fitsDuration = (from: PageSource, item: ItemForPage): boolean => {
       if (from.minMinutes === undefined && from.maxMinutes === undefined) return true;
-      const secs = item.podcast?.duration;
+      const secs = item.podcastState?.duration || item.podcast?.duration;
       if (typeof secs !== 'number' || !Number.isFinite(secs) || secs <= 0) return false;
       const mins = secs / 60;
       if (from.minMinutes !== undefined && mins < from.minMinutes) return false;
@@ -3617,37 +3657,37 @@ export class InternetService {
       if (connector === 'people') return SOCIAL_CONNECTORS.has(item.connectorId);
       return item.connectorId === connector;
     };
-    const wantedFor = (from: PageSource) => (item: Item) => (!from.picture || pictured(item)) && fitsDuration(from, item);
+    const hidesX = (item: Item): boolean => {
+      if (item.connectorId !== 'x' || !hiddenWords.length) return false;
+      const text = `${item.title} ${item.summary ?? ''} ${item.post ? postWords(item.post) : ''}`.toLowerCase();
+      return hiddenWords.some(word => word && text.includes(word.toLowerCase()));
+    };
+    const wantedFor = (from: PageSource) => (item: ItemForPage) => !hidesX(item) && (!from.picture || pictured(item)) && fitsDuration(from, pool.get(item.id) ?? item);
     const queryFrom = (from: PageSource, limit: number): Item[] => {
       if (from.list === 'up-next') {
         const ids = this.store.podcasts.upNext().map(row => row.id);
-        const byId = this.store.selectedItems(ids);
+        const byId = this.store.itemsByIdsVisible(ids, hiddenWords);
         return ids.map(id => byId.get(id)).filter((item): item is Item => Boolean(item));
       }
       if (from.list === 'folder') return this.store.itemList({ folder: from.folder, liveOnly: true, limit, offset: 0 }).items;
       if (from.list === 'source') return this.store.itemList({ sourceId: from.sourceId, liveOnly: true, limit, offset: 0 }).items;
-      const connectorFilter = from.connector === 'people'
-        ? { connectorIds: [...SOCIAL_CONNECTORS] }
-        : from.connector ? { connectorId: from.connector } : {};
-      if (from.list === 'unread') return this.store.itemList({ ...connectorFilter, unread: true, liveOnly: true, limit, offset: 0 }).items;
-      return this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : { liveOnly: true }), limit, offset: 0 }).items;
+      if (from.connector === 'people') {
+        const people = { networks: [...SOCIAL_CONNECTORS] as ('x' | 'bluesky' | 'mastodon')[], hiddenWords };
+        return this.store.itemList({ people, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true } : {}), limit, offset: 0 }).items;
+      }
+      const isSavedPage = from.connector === 'saved-page';
+      const connectorFilter = from.connector ? { connectorId: from.connector } : {};
+      if (from.list === 'unread') return this.store.itemList({ ...connectorFilter, unread: true, ...(isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
+      return this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
     };
     const candidates = (from: PageSource): readonly string[] => {
       const wanted = wantedFor(from);
-      if (from.list === 'today') return edition.items.filter(item => fitsConnector(from.connector, item) && wanted(item)).map(item => item.id);
+      if (from.list === 'today') return edition.items.filter(item => fitsConnector(from.connector, item) && wanted(pool.get(item.id) ?? item)).map(item => item.id);
       const rows = queryFrom(from, MAX_ITEMS * 2);
       remember(rows);
-      return rows.filter(wanted).map(item => item.id);
+      return rows.map(row => pool.get(row.id) ?? row).filter(wanted).map(item => item.id);
     };
     const { assignments, changed } = assign(checked, previous, id => pool.has(id), candidates);
-    const podcastIds = [...pool.values()].filter(item => item.connectorId === 'podcast').map(item => item.id);
-    if (podcastIds.length) {
-      const states = this.store.podcastHomeStates(podcastIds);
-      for (const [id, state] of states) {
-        const entry = pool.get(id);
-        if (entry) pool.set(id, { ...entry, podcastState: state });
-      }
-    }
     if (keep && changed) this.homeKeepFill(pageId, date, storedAssignments(checked, assignments));
     return { assignments, pool, edition, remember, wanted: wantedFor };
   }
@@ -3703,29 +3743,32 @@ export class InternetService {
   }
 
   /** Past what a page placed itself: the rest of today's selection, then the same ranking further on, or more of its list. */
-  private homeMoreCandidates(from: PageSource, edition: DailyEdition, remember: (items: readonly ItemForPage[]) => void, wanted: (item: Item) => boolean): string[] {
+  private homeMoreCandidates(from: PageSource, edition: DailyEdition, remember: (items: readonly ItemForPage[]) => void, wanted: (item: ItemForPage) => boolean): string[] {
     const fitsConnector = (item: Item) => !from.connector || (from.connector === 'people' ? SOCIAL_CONNECTORS.has(item.connectorId) : item.connectorId === from.connector);
-    const fits = (item: Item) => fitsConnector(item) && wanted(item);
+    const fits = (item: ItemForPage) => fitsConnector(item) && wanted(item);
     if (from.list === 'today') {
       const further = this.edition({ limit: 100, perSource: HOME_MORE_PER_SOURCE }).items;
       remember(further);
       return [...edition.items, ...further].filter(fits).map(item => item.id);
     }
     const limit = MAX_ITEMS * 2 + MORE_LIMIT;
+    const hiddenWords = this.xHiddenWords();
     let rows: Item[];
     if (from.list === 'up-next') {
       const ids = this.store.podcasts.upNext().map(row => row.id);
-      const byId = this.store.selectedItems(ids);
+      const byId = this.store.itemsByIdsVisible(ids, hiddenWords);
       rows = ids.map(id => byId.get(id)).filter((item): item is Item => Boolean(item));
     } else if (from.list === 'folder') {
       rows = this.store.itemList({ folder: from.folder, liveOnly: true, limit, offset: 0 }).items;
     } else if (from.list === 'source') {
       rows = this.store.itemList({ sourceId: from.sourceId, liveOnly: true, limit, offset: 0 }).items;
+    } else if (from.connector === 'people') {
+      const people = { networks: [...SOCIAL_CONNECTORS] as ('x' | 'bluesky' | 'mastodon')[], hiddenWords };
+      rows = this.store.itemList({ people, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true } : {}), limit, offset: 0 }).items;
     } else {
-      const connectorFilter = from.connector === 'people'
-        ? { connectorIds: [...SOCIAL_CONNECTORS] }
-        : from.connector ? { connectorId: from.connector } : {};
-      rows = this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true, liveOnly: true } : { liveOnly: true }), limit, offset: 0 }).items;
+      const isSavedPage = from.connector === 'saved-page';
+      const connectorFilter = from.connector ? { connectorId: from.connector } : {};
+      rows = this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true, ...(isSavedPage ? {} : { liveOnly: true }) } : isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
     }
     remember(rows);
     return rows.filter(fits).map(item => item.id);
