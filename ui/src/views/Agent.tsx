@@ -265,7 +265,8 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
         <div className="detail chat-log">
           {settledMessages(messages, thread?.exchanges ?? []).map((message, index, all) => {
             const question = message.role === 'assistant' ? all.slice(0, index).reverse().find(entry => entry.role === 'user')?.text : undefined;
-            return <Message key={message.id} message={message} chatId={chatId} found={message.id === foundMessage} onDecided={decided} onCited={openCitation} noteTitle={question} />;
+            const canAutomate = !chat?.automationId && chat?.origin !== 'item';
+            return <Message key={message.id} message={message} chatId={chatId} found={message.id === foundMessage} onDecided={decided} onCited={openCitation} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={chat?.origin === 'home' ? 'home' : 'note'} />;
           })}
           <Answers threadKey={threadKey} onOpen={item => openItemInReader(item, item.seconds)} onChanged={decided} />
           <div ref={last} aria-hidden="true" />

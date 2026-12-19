@@ -1,5 +1,4 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { citationParts } from './citations.js';
 import { podcastLinks } from './podcast-audio.js';
 
 /**
@@ -494,8 +493,8 @@ CREATE TABLE passed_items (source_id TEXT NOT NULL, external_id TEXT NOT NULL, p
 CREATE TABLE automations (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home', 'note')),
   hours TEXT NOT NULL, days TEXT NOT NULL, enabled INTEGER NOT NULL, runtime TEXT, armed_at TEXT NOT NULL,
-  last_run_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
-  model TEXT, scope TEXT, destination_note_id TEXT, last_note_id TEXT
+  last_run_at TEXT, last_success_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
+  model TEXT, scope TEXT, destination_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL, last_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL
   );
 CREATE TABLE note_citations (
   note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
@@ -503,6 +502,16 @@ CREATE TABLE note_citations (
   PRIMARY KEY (note_id, item_id)
   ) WITHOUT ROWID;
 CREATE INDEX note_citations_item ON note_citations(item_id, note_id);
+CREATE TABLE chat_citations (
+  chat_id TEXT NOT NULL REFERENCES agent_chats(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL,
+  PRIMARY KEY (chat_id, item_id)
+  ) WITHOUT ROWID;
+CREATE INDEX chat_citations_item ON chat_citations(item_id, chat_id);
+CREATE TRIGGER items_citations_gone AFTER DELETE ON items BEGIN
+  DELETE FROM note_citations WHERE item_id = OLD.id;
+  DELETE FROM chat_citations WHERE item_id = OLD.id;
+  END;
 CREATE INDEX agent_chats_automation ON agent_chats(automation_id, created_at DESC);
 CREATE INDEX agent_chats_origin ON agent_chats(origin, context, updated_at DESC);
 CREATE TABLE refresh_runs (
@@ -646,16 +655,16 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
     ${CHATS_SEQ_CHANGED([...CHATS_SEQ_COLUMNS, ...CHATS_ORIGIN_COLUMNS])}
     ${PROPOSALS_SEQ}
     ${CHATS_ORIGIN_BACKFILL}`),
-  // Research automations (note target, model, structured scope, living dossier) and indexed note -> item citation backlinks.
+  // Research automations (note target, model, structured scope, living dossier, last_success_at) and indexed note/chat -> item citation backlinks.
   46: db => {
     db.exec(`CREATE TABLE automations_v46 (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home', 'note')),
       hours TEXT NOT NULL, days TEXT NOT NULL, enabled INTEGER NOT NULL, runtime TEXT, armed_at TEXT NOT NULL,
-      last_run_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
-      model TEXT, scope TEXT, destination_note_id TEXT, last_note_id TEXT
+      last_run_at TEXT, last_success_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
+      model TEXT, scope TEXT, destination_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL, last_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL
       );
-      INSERT INTO automations_v46(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_chat_id, last_error, created_at, updated_at, podcast_shows)
-      SELECT id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_chat_id, last_error, created_at, updated_at, podcast_shows FROM automations;
+      INSERT INTO automations_v46(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_success_at, last_chat_id, last_error, created_at, updated_at, podcast_shows)
+      SELECT id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, CASE WHEN last_run_at IS NOT NULL AND last_error IS NULL THEN last_run_at ELSE NULL END, last_chat_id, last_error, created_at, updated_at, podcast_shows FROM automations;
       DROP TABLE automations;
       ALTER TABLE automations_v46 RENAME TO automations;
       CREATE TABLE note_citations (
@@ -663,13 +672,37 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
         item_id TEXT NOT NULL,
         PRIMARY KEY (note_id, item_id)
         ) WITHOUT ROWID;
-      CREATE INDEX note_citations_item ON note_citations(item_id, note_id);`);
-    const rows = db.prepare('SELECT id, body FROM notes').all() as { id: string; body: string }[];
-    const insert = db.prepare('INSERT OR IGNORE INTO note_citations(note_id, item_id) VALUES (?, ?)');
-    for (const row of rows) {
-      for (const part of citationParts(String(row.body))) {
-        if (typeof part !== 'string') insert.run(String(row.id), part.id);
+      CREATE INDEX note_citations_item ON note_citations(item_id, note_id);
+      CREATE TABLE chat_citations (
+        chat_id TEXT NOT NULL REFERENCES agent_chats(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL,
+        PRIMARY KEY (chat_id, item_id)
+        ) WITHOUT ROWID;
+      CREATE INDEX chat_citations_item ON chat_citations(item_id, chat_id);
+      CREATE TRIGGER items_citations_gone AFTER DELETE ON items BEGIN
+        DELETE FROM note_citations WHERE item_id = OLD.id;
+        DELETE FROM chat_citations WHERE item_id = OLD.id;
+        END;`);
+    const v46Citation = /\bitem:([A-Za-z0-9_-]{1,200})(?:@\d+)?\b/g;
+    const noteRows = db.prepare('SELECT id, body FROM notes').all() as { id: string; body: string }[];
+    const addNoteCite = db.prepare('INSERT OR IGNORE INTO note_citations(note_id, item_id) VALUES (?, ?)');
+    for (const row of noteRows) {
+      for (const match of String(row.body).matchAll(v46Citation)) {
+        if (match[1]) addNoteCite.run(String(row.id), match[1]);
       }
+    }
+    const msgRows = db.prepare("SELECT chat_id, citations FROM agent_messages WHERE citations IS NOT NULL AND citations != '[]'").all() as { chat_id: string; citations: string }[];
+    const addChatCite = db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
+    for (const row of msgRows) {
+      try {
+        const parsed = JSON.parse(String(row.citations)) as unknown;
+        if (!Array.isArray(parsed)) continue;
+        for (const entry of parsed) {
+          if (entry && typeof entry === 'object' && typeof (entry as { id?: unknown }).id === 'string') {
+            addChatCite.run(String(row.chat_id), (entry as { id: string }).id);
+          }
+        }
+      } catch { /* Ignore malformed historical citations JSON. */ }
     }
   },
 };

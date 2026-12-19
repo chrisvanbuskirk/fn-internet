@@ -54,7 +54,7 @@ function StoredCard({ card, onDecided }: { card: ConfirmationCard; onDecided(out
 }
 
 /** One stored message. A citation opens its page, unless `onCited` says where it opens instead. */
-export function Message({ message, chatId, found, onDecided, onCited, noteTitle, openInAgent }: { message: ChatMessage; chatId: string; found: boolean; onDecided(outcome: ConfirmationOutcome): void; onCited?(item: ChatMessage['citations'][number]): void; noteTitle?: string | undefined; openInAgent?: string | undefined }) {
+export function Message({ message, chatId, found, onDecided, onCited, noteTitle, openInAgent, automatePrompt, automateTarget }: { message: ChatMessage; chatId: string; found: boolean; onDecided(outcome: ConfirmationOutcome): void; onCited?(item: ChatMessage['citations'][number]): void; noteTitle?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
   const { fail } = useApp();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { if (found) ref.current?.scrollIntoView({ block: 'center' }); }, [found]);
@@ -71,7 +71,7 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
       {message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} />}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} onDecided={onDecided} />)}
       {message.error && <p className="error-text answer-error" role="alert">{message.error}</p>}
-      {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} openInAgent={openInAgent} />}
+      {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
     </div>
   );
 }
@@ -116,7 +116,8 @@ export function ChatSoFar({ threadKey, onOpen, onChanged }: { threadKey: string;
     <section className="answers answers-earlier" aria-label="Earlier in this chat">
       {earlier.map((message, index) => {
         const question = message.role === 'assistant' ? earlier.slice(0, index).reverse().find(entry => entry.role === 'user')?.text : undefined;
-        return <Message key={message.id} message={message} chatId={stored.chatId} found={false} onDecided={decided} onCited={cited} noteTitle={question} openInAgent={!threadKey.startsWith('chat:') ? stored.chatId : undefined} />;
+        const canAutomate = !threadKey.startsWith('item:') && !threadKey.startsWith('note:') && threadKey !== 'onboarding' && !threadKey.startsWith('onboarding:');
+        return <Message key={message.id} message={message} chatId={stored.chatId} found={false} onDecided={decided} onCited={cited} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={threadKey.startsWith('home:') ? 'home' : 'note'} openInAgent={!threadKey.startsWith('chat:') ? stored.chatId : undefined} />;
       })}
     </section>
   );

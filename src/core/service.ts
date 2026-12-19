@@ -117,7 +117,8 @@ const pagination = z.object({
   limit: z.number().int().min(1).max(100).default(20),
   offset: z.number().int().min(0).max(1_000_000).default(0),
 }).strict();
-const noteInput = z.object({ id: z.string().min(1).max(200).optional(), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(12_000) }).strict();
+export const MAX_NOTE_BODY = 12_000;
+const noteInput = z.object({ id: z.string().min(1).max(200).optional(), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(MAX_NOTE_BODY) }).strict();
 const onboardingStatusSchema = z.enum(['pending', 'in_progress', 'completed', 'skipped']);
 const onboardingKindSchema = z.enum(['websites', 'podcasts', 'youtube', 'people']);
 const onboardingSocialSchema = z.enum(['bluesky', 'mastodon', 'x']);
@@ -2863,31 +2864,70 @@ export class InternetService {
 
   /** Counts library items matching a research automation's scope within its time window. */
   automationScopeCount(scope: AutomationScope, since: string | undefined, readable: readonly string[]): number {
-    return this.store.automationScopeCount(scope, since, readable);
+    return this.store.automationScopeCount(scope, since, readable, this.xHiddenWords());
   }
 
   /** Saves a `target: 'note'` automation's answer into a dated briefing note or appends to its living dossier note. */
   automationNoteWrite(automation: Pick<Automation, 'name' | 'destinationNoteId'>, answer: string, day: string): Note {
-    const MAX_NOTE_BODY = 12_000;
     const trimmed = answer.trim();
-    const existing = automation.destinationNoteId ? this.store.noteFind(automation.destinationNoteId) : null;
-    if (existing) {
-      const marker = `\n\n--- ${day} ---\n\n`;
-      const entry = trimmed.slice(0, MAX_NOTE_BODY - marker.length);
-      let combined = existing.body.trimEnd() ? `${existing.body.trimEnd()}${marker}${entry}` : `${marker.trimStart()}${entry}`;
-      while (combined.length > MAX_NOTE_BODY) {
-        const nextBlock = combined.indexOf('\n\n--- ', 1);
-        if (nextBlock !== -1 && combined.length - nextBlock > entry.length) {
-          combined = combined.slice(nextBlock + 2);
-        } else {
-          combined = combined.slice(combined.length - MAX_NOTE_BODY).trimStart();
-          break;
-        }
+    if (!trimmed) throw new Error('The run finished with no briefing text to save.');
+    const safeTrim = (text: string, maxLen: number): string => {
+      if (maxLen <= 0) return '';
+      if (text.length <= maxLen) return text;
+      let end = maxLen;
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+      const cut = text.slice(0, end);
+      // Avoid slicing mid-citation (e.g. "item:abc...") so note_citations never indexes a truncated ID.
+      const partialCite = cut.match(/(?:^|[\s([{"'`])item:[A-Za-z0-9_-]*(?:@\d*)?$/);
+      if (partialCite && partialCite.index !== undefined && text.length > end && /[A-Za-z0-9_@-]/.test(text[end]!)) {
+        const citeStart = cut.lastIndexOf('item:');
+        if (citeStart > 0) return cut.slice(0, citeStart).trimEnd();
       }
-      return this.noteSave({ id: existing.id, title: existing.title, body: combined }, 'agent');
-    }
-    const title = `${automation.name} (${day})`.slice(0, 200);
-    return this.noteSave({ title, body: trimmed.slice(0, MAX_NOTE_BODY) }, 'agent');
+      return cut.trimEnd();
+    };
+    return this.store.atomically(() => {
+      if (automation.destinationNoteId) {
+        const existing = this.store.noteFind(automation.destinationNoteId);
+        if (!existing) throw new Error('The destination note was deleted.');
+        const header = `--- Briefing ${day} ---\n\n`;
+        const body = existing.body.trimEnd();
+        const firstMarker = body.startsWith('--- Briefing ') ? 0 : body.indexOf('\n\n--- Briefing ');
+        const preamble = firstMarker === -1 ? body : firstMarker === 0 ? '' : body.slice(0, firstMarker).trimEnd();
+        const existingTail = firstMarker === -1 ? '' : (firstMarker === 0 ? body : body.slice(firstMarker + 2));
+        // Split cleanly into individual "--- Briefing ..." sections without relying on regex split lookahead edge cases.
+        const priorBlocks: string[] = [];
+        if (existingTail) {
+          let cursor = 0;
+          while (cursor < existingTail.length) {
+            const next = existingTail.indexOf('\n\n--- Briefing ', cursor + 1);
+            if (next === -1) { priorBlocks.push(existingTail.slice(cursor).trimEnd()); break; }
+            priorBlocks.push(existingTail.slice(cursor, next).trimEnd());
+            cursor = next + 2;
+          }
+        }
+        const room = MAX_NOTE_BODY - (preamble ? preamble.length + 2 : 0);
+        if (room < header.length + 120) {
+          throw new Error('This dossier note is too full to append another briefing. Shorten it or choose a new note.');
+        }
+        const entry = `${header}${safeTrim(trimmed, room - header.length)}`;
+        const kept: string[] = [entry];
+        let used = entry.length;
+        for (let i = priorBlocks.length - 1; i >= 0; i -= 1) {
+          const candidate = priorBlocks[i]!;
+          if (used + 2 + candidate.length <= room) {
+            kept.unshift(candidate);
+            used += 2 + candidate.length;
+          } else {
+            break;
+          }
+        }
+        const nextBody = preamble ? `${preamble}\n\n${kept.join('\n\n')}` : kept.join('\n\n');
+        return this.noteSave({ id: existing.id, title: existing.title, body: nextBody }, existing.createdBy);
+      }
+      const title = `${automation.name} (${day})`.slice(0, 200);
+      return this.noteSave({ title, body: safeTrim(trimmed, MAX_NOTE_BODY) }, 'agent');
+    });
   }
 
   /** A consistent, private copy of the whole library, chats included. Only the CLI may choose where it goes. */

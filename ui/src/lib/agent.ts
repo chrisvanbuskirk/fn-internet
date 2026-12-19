@@ -48,16 +48,18 @@ let threads = new Map<string, AgentThread>();
 let active: AbortController | null = null;
 let nextExchange = 1;
 const listeners = new Set<() => void>();
-let pendingAutomationDraft: { name: string; instruction: string } | null = null;
+let pendingAutomationDraft: { name: string; instruction: string; target?: 'note' | 'home' | 'chat' } | null = null;
 
-export function setPendingAutomationDraft(draft: { name: string; instruction: string }): void {
+export function setPendingAutomationDraft(draft: { name: string; instruction: string; target?: 'note' | 'home' | 'chat' }): void {
   pendingAutomationDraft = draft;
 }
 
-export function takePendingAutomationDraft(): { name: string; instruction: string } | null {
-  const draft = pendingAutomationDraft;
+export function peekPendingAutomationDraft(): { name: string; instruction: string; target?: 'note' | 'home' | 'chat' } | null {
+  return pendingAutomationDraft;
+}
+
+export function clearPendingAutomationDraft(): void {
   pendingAutomationDraft = null;
-  return draft;
 }
 
 function publish(key: string, change: (thread: AgentThread) => AgentThread): void {
@@ -336,6 +338,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     active = null;
     update(exchange => ({ ...exchange, running: false }));
     turnEnded();
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('fn:agent-turn-done'));
   }
 }
 

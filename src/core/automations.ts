@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MAX_DIGEST_SHOWS } from './podcast-digest.js';
-import { folderFilterValue } from './research.js';
+
+const automationFolderName = z.string().trim().min(1).max(60);
 
 /**
  * Automations: a request a person wrote once, in their own words, and the hours and days it runs. Each run is a new chat
@@ -66,6 +67,7 @@ export interface Automation {
   /** Slots at or before this don't count, so creating, rescheduling, or turning one on doesn't run it at once. */
   armedAt: string;
   lastRunAt: string | null;
+  lastSuccessAt?: string | null;
   lastChatId: string | null;
   lastError: string | null;
   createdAt: string;
@@ -162,7 +164,7 @@ const dayList = z.array(z.number().int().min(0).max(6)).min(1).max(7)
   .transform(values => [...values].sort((a, b) => a - b));
 const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/);
 export const automationScopeSchema = z.strictObject({
-  folders: z.array(folderFilterValue).min(1).max(20).optional(),
+  folders: z.array(automationFolderName).min(1).max(20).optional(),
   sourceIds: z.array(z.string().min(1).max(200)).min(1).max(50).optional(),
   connectors: z.array(z.enum(AUTOMATION_CONNECTORS)).min(1).max(AUTOMATION_CONNECTORS.length).optional(),
   savedOnly: z.boolean().optional(),

@@ -157,20 +157,20 @@ function SaveNoteButton({ title, body }: { title?: string | undefined; body: str
 }
 
 /** An answer's own tools, under it. */
-export function AnswerActions({ message, rawText, noteTitle, openInAgent }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; openInAgent?: string | undefined }) {
+export function AnswerActions({ message, rawText, noteTitle, openInAgent, automatePrompt, automateTarget = 'note' }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
   const { navigate } = useApp();
   const body = (rawText ?? message.text).trim();
   const automate = () => {
-    const prompt = noteTitle?.trim();
+    const prompt = automatePrompt?.trim();
     if (!prompt) return;
-    setPendingAutomationDraft({ name: prompt.slice(0, 60), instruction: prompt });
+    setPendingAutomationDraft({ name: noteTitleFrom(prompt, prompt).slice(0, 80), instruction: prompt, target: automateTarget });
     navigate('automations/new');
   };
   return (
     <div className="message-actions">
       <CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} />
       {body && <SaveNoteButton title={noteTitle} body={body} />}
-      {noteTitle?.trim() && <button type="button" className="message-action" title="Turn into an automation" aria-label="Turn into an automation" onClick={automate}><CalendarClock size={13} /></button>}
+      {automatePrompt?.trim() && <button type="button" className="message-action" title="Turn into an automation" aria-label="Turn into an automation" onClick={automate}><CalendarClock size={13} /></button>}
       {openInAgent && <a className="message-action" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
     </div>
   );
@@ -453,7 +453,13 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
             {exchange.proposals.map(({ card, state, message }) => <ProposalCard key={card.id} card={card} state={state} message={message} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
             {exchange.running && <Working tool={exchange.tool ?? null} />}
             {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
-            {!exchange.running && (exchange.text || exchange.proposals.length > 0) && <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !threadKey.startsWith('onboarding:') ? thread.threadId : undefined} />}
+            {!exchange.running && (exchange.text || exchange.proposals.length > 0) && (() => {
+              const inOnboarding = threadKey === 'onboarding' || threadKey.startsWith('onboarding:');
+              const isItemOrNote = threadKey.startsWith('item:') || threadKey.startsWith('note:');
+              const isHome = threadKey.startsWith('home:');
+              const canAutomate = !inOnboarding && !isItemOrNote;
+              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} />;
+            })()}
           </div>
         </div>
       ))}

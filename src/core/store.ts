@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } fro
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import type { Keep } from './retention.js';
-import type { Automation, AutomationScope } from './automations.js';
+import { automationScopeSchema, type Automation, type AutomationScope } from './automations.js';
 import { citationParts } from './citations.js';
 import { postDetails, postWords, type PostDetails } from './posts.js';
 import { xFeedSettings, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
@@ -179,7 +179,10 @@ function automationFromRow(row: Row): Automation {
   const text = (value: unknown) => typeof value === 'string' ? value : null;
   let scope: AutomationScope | null = null;
   if (typeof row.scope === 'string') {
-    try { scope = JSON.parse(row.scope) as AutomationScope; } catch { scope = null; }
+    try {
+      const parsed = automationScopeSchema.safeParse(JSON.parse(row.scope));
+      if (parsed.success) scope = parsed.data;
+    } catch { scope = null; }
   }
   return {
     id: String(row.id), name: String(row.name), instruction: String(row.instruction),
@@ -190,7 +193,7 @@ function automationFromRow(row: Row): Automation {
     destinationNoteId: text(row.destination_note_id),
     lastNoteId: text(row.last_note_id),
     hours: JSON.parse(String(row.hours)), days: JSON.parse(String(row.days)), enabled: Boolean(row.enabled), runtime: text(row.runtime),
-    armedAt: String(row.armed_at), lastRunAt: text(row.last_run_at), lastChatId: text(row.last_chat_id), lastError: text(row.last_error),
+    armedAt: String(row.armed_at), lastRunAt: text(row.last_run_at), lastSuccessAt: text(row.last_success_at), lastChatId: text(row.last_chat_id), lastError: text(row.last_error),
     createdAt: String(row.created_at), updatedAt: String(row.updated_at),
   };
 }
@@ -576,14 +579,26 @@ export class Store {
     await backup(this.db, path);
   }
 
-  /** Everything in `work` happens, or none of it does. */
+  private txDepth = 0;
+
+  /** Everything in `work` happens, or none of it does. Nested calls use SQLite savepoints. */
   atomically<T>(work: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
+    const nested = this.txDepth > 0;
+    const sp = nested ? `sp_${this.txDepth}` : '';
+    this.db.exec(nested ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE');
+    this.txDepth += 1;
     try {
       const result = work();
-      this.db.exec('COMMIT');
+      this.txDepth -= 1;
+      this.db.exec(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT');
       return result;
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    } catch (error) {
+      this.txDepth -= 1;
+      try {
+        this.db.exec(nested ? `ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}` : 'ROLLBACK');
+      } catch { /* Keep the original error if rollback itself fails. */ }
+      throw error;
+    }
   }
 
   settingGet(key: string): unknown {
@@ -657,10 +672,7 @@ export class Store {
           FROM agent_chats c
           WHERE c.archived = 0 AND (
             (c.origin = 'item' AND c.context = ? AND EXISTS (SELECT 1 FROM agent_messages m WHERE m.chat_id = c.id))
-            OR EXISTS (
-              SELECT 1 FROM agent_messages m, json_each(m.citations) je
-              WHERE m.chat_id = c.id AND json_extract(je.value, '$.id') = ?
-            )
+            OR EXISTS (SELECT 1 FROM chat_citations cc WHERE cc.chat_id = c.id AND cc.item_id = ?)
           )
           ORDER BY c.updated_at DESC, c.id LIMIT 20`).all(itemId, itemId).map(row => ({
           id: String(row.id), title: String(row.title), origin: chatOrigin(row.origin), updatedAt: String(row.updated_at),
@@ -670,13 +682,22 @@ export class Store {
   }
 
   /** Counts library items matching a research automation's scope within its time window, so empty scheduled runs can skip the model. */
-  automationScopeCount(scope: AutomationScope, since: string | undefined, readable: readonly string[]): number {
+  automationScopeCount(scope: AutomationScope, since: string | undefined, readable: readonly string[], hiddenWords: readonly string[] = []): number {
     const allowedConnectors = scope.connectors?.length
       ? scope.connectors.filter(connector => readable.includes(connector))
       : [...readable];
     if (!allowedConnectors.length) return 0;
-    const clauses: string[] = [`s.connector_id IN (${allowedConnectors.map(() => '?').join(', ')})`];
+    const clauses: string[] = [
+      `s.connector_id IN (${allowedConnectors.map(() => '?').join(', ')})`,
+      scope.savedOnly
+        ? "(i.is_saved = 1 AND ((s.enabled = 1 AND s.removed_at IS NULL) OR s.connector_id = 'saved-page' OR i.is_saved = 1))"
+        : "((s.enabled = 1 AND s.removed_at IS NULL) OR s.connector_id = 'saved-page')",
+    ];
     const params: (string | number)[] = [...allowedConnectors];
+    if (hiddenWords.length) {
+      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
+      params.push(JSON.stringify(hiddenWords));
+    }
     if (scope.folders?.length) {
       clauses.push(`(${scope.folders.map(() => 'lower_u(s.folder) = lower_u(?)').join(' OR ')})`);
       params.push(...scope.folders);
@@ -685,10 +706,9 @@ export class Store {
       clauses.push(`i.source_id IN (${scope.sourceIds.map(() => '?').join(', ')})`);
       params.push(...scope.sourceIds);
     }
-    if (scope.savedOnly) clauses.push('i.is_saved = 1');
     if (scope.unreadOnly) clauses.push('i.is_read = 0');
     if (since !== undefined) {
-      clauses.push('COALESCE(i.published_at, i.fetched_at) >= ?');
+      clauses.push(scope.window === 'sinceLastRun' ? 'i.fetched_at >= ?' : 'COALESCE(i.published_at, i.fetched_at) >= ?');
       params.push(since);
     }
     const row = this.db.prepare(`SELECT COUNT(*) AS count FROM items i JOIN sources s ON s.id = i.source_id WHERE ${clauses.join(' AND ')}`).get(...params);
@@ -794,8 +814,8 @@ export class Store {
   }
 
   automationAdd(automation: Automation): void {
-    this.db.prepare('INSERT INTO automations(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_chat_id, last_error, created_at, updated_at, podcast_shows, model, scope, destination_note_id, last_note_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(automation.id, automation.name, automation.instruction, automation.target, JSON.stringify(automation.hours), JSON.stringify(automation.days), Number(automation.enabled), automation.runtime, automation.armedAt, automation.lastRunAt, automation.lastChatId, automation.lastError, automation.createdAt, automation.updatedAt, automation.podcastShows ? JSON.stringify(automation.podcastShows) : null, automation.model ?? null, automation.scope ? JSON.stringify(automation.scope) : null, automation.destinationNoteId ?? null, automation.lastNoteId ?? null);
+    this.db.prepare('INSERT INTO automations(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_success_at, last_chat_id, last_error, created_at, updated_at, podcast_shows, model, scope, destination_note_id, last_note_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(automation.id, automation.name, automation.instruction, automation.target, JSON.stringify(automation.hours), JSON.stringify(automation.days), Number(automation.enabled), automation.runtime, automation.armedAt, automation.lastRunAt, automation.lastSuccessAt ?? null, automation.lastChatId, automation.lastError, automation.createdAt, automation.updatedAt, automation.podcastShows ? JSON.stringify(automation.podcastShows) : null, automation.model ?? null, automation.scope ? JSON.stringify(automation.scope) : null, automation.destinationNoteId ?? null, automation.lastNoteId ?? null);
   }
 
   /** What a person changed. Its runs stay as they are. */
@@ -805,9 +825,9 @@ export class Store {
   }
 
   /** A run started, or finished. Kept apart from a person's changes, so a run ending can't undo one made while it ran. */
-  automationRan(id: string, run: { at: string; chatId: string | null; error: string | null; noteId?: string | null }): void {
-    this.db.prepare('UPDATE automations SET last_run_at = ?, last_chat_id = COALESCE(?, last_chat_id), last_error = ?, last_note_id = COALESCE(?, last_note_id) WHERE id = ?')
-      .run(run.at, run.chatId, run.error, run.noteId ?? null, id);
+  automationRan(id: string, run: { at: string; chatId: string | null; error: string | null; noteId?: string | null; succeeded?: boolean }): void {
+    this.db.prepare('UPDATE automations SET last_run_at = ?, last_success_at = CASE WHEN ? THEN ? ELSE last_success_at END, last_chat_id = COALESCE(?, last_chat_id), last_error = ?, last_note_id = COALESCE(?, last_note_id) WHERE id = ?')
+      .run(run.at, Number(Boolean(run.succeeded)), run.at, run.chatId, run.error, run.noteId ?? null, id);
   }
 
   automationDelete(id: string): boolean {
@@ -906,9 +926,15 @@ export class Store {
   }
 
   messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; shows?: SuggestedShow[] }, now: string): void {
-    this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, shows = ?, error = ?, complete = 1 WHERE id = ?')
-      .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.shows ?? []), result.error, id);
-    this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(now, chatId);
+    this.atomically(() => {
+      this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, shows = ?, error = ?, complete = 1 WHERE id = ?')
+        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.shows ?? []), result.error, id);
+      if (result.citations.length) {
+        const addCite = this.db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
+        for (const cited of result.citations) addCite.run(chatId, cited.id);
+      }
+      this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(now, chatId);
+    });
   }
 
   /** An unfinished answer in a chat nobody holds was left by a process that died. */
@@ -1087,8 +1113,10 @@ export class Store {
       this.db.prepare('INSERT INTO agent_chats(id, title, named, runtime, model, archived, imported, origin, context, context_day, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)')
         .run(chat.id, chat.title, Number(chat.named), chat.runtime, chat.model ?? null, Number(chat.archived), chat.place.origin, chat.place.context ?? null, chat.place.day ?? null, chat.createdAt, chat.updatedAt);
       const addMessage = this.db.prepare('INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)');
+      const addCite = this.db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
       for (const message of messages) {
         addMessage.run(message.id, chat.id, message.seq, message.role, message.text, message.scope ? JSON.stringify(message.scope) : null, JSON.stringify(message.citations), JSON.stringify(message.tools), message.runtime, message.model ?? null, Number(message.complete), message.error, message.createdAt);
+        for (const cited of message.citations) addCite.run(chat.id, cited.id);
       }
       const addProposal = this.db.prepare(`INSERT INTO agent_proposals(id, chat_id, message_id, tool, input, digest, level, title, changes, after_reading, status, outcome, created_at, expires_at, decided_at) VALUES (?, ?, ?, '', 'null', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`);
       for (const proposal of proposals) {

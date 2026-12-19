@@ -85,6 +85,16 @@ function Words({ item, summary }: { item: Item; summary: string | undefined }) {
 function References({ itemId }: { itemId: string }) {
   const { epoch } = useApp();
   const [refs, setRefs] = useState<ItemReferences | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setTick(n => n + 1);
+    window.addEventListener('fn:notes-changed', bump);
+    window.addEventListener('fn:agent-turn-done', bump);
+    return () => {
+      window.removeEventListener('fn:notes-changed', bump);
+      window.removeEventListener('fn:agent-turn-done', bump);
+    };
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     setRefs(null);
@@ -92,20 +102,20 @@ function References({ itemId }: { itemId: string }) {
       .then(data => { if (!controller.signal.aborted) setRefs(data); })
       .catch(() => {});
     return () => controller.abort();
-  }, [itemId, epoch]);
+  }, [itemId, epoch, tick]);
   if (!refs || (!refs.notes.length && !refs.chats.length)) return null;
   return (
     <section className="detail-refs" aria-label="Referenced in notes and chats">
       <h2>Referenced in</h2>
       <div className="detail-ref-list">
         {refs.notes.map(note => (
-          <a key={`note:${note.id}`} className="detail-ref-chip" href={`#agent/note/${encodeURIComponent(note.id)}`}>
-            <FileText size={12} /><span>{note.title}</span>
+          <a key={`note:${note.id}`} className="detail-ref-chip" href={`#agent/note/${encodeURIComponent(note.id)}`} title={`Note: ${note.title}`} aria-label={`Note: ${note.title}`}>
+            <FileText size={12} aria-hidden="true" /><span>{note.title}</span>
           </a>
         ))}
         {refs.chats.map(chat => (
-          <a key={`chat:${chat.id}`} className="detail-ref-chip" href={`#agent/${encodeURIComponent(chat.id)}`}>
-            <MessageSquare size={12} /><span>{chat.title}</span>
+          <a key={`chat:${chat.id}`} className="detail-ref-chip" href={`#agent/${encodeURIComponent(chat.id)}`} title={`Chat: ${chat.title}`} aria-label={`Chat: ${chat.title}`}>
+            <MessageSquare size={12} aria-hidden="true" /><span>{chat.title}</span>
           </a>
         ))}
       </div>

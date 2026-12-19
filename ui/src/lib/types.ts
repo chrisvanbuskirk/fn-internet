@@ -212,7 +212,7 @@ export interface AutomationScope {
   window?: AutomationWindow;
   skipIfEmpty?: boolean;
 }
-export interface Automation { id: string; name: string; instruction: string; podcastShows?: string[]; target: AutomationTarget; model?: string | null; scope?: AutomationScope | null; destinationNoteId?: string | null; lastNoteId?: string | null; hours: number[]; days: number[]; enabled: boolean; runtime: string | null; lastRunAt: string | null; lastChatId: string | null; lastError: string | null; createdAt: string; updatedAt: string; nextRunAt: string | null; running: boolean; waiting: number; runs: number }
+export interface Automation { id: string; name: string; instruction: string; podcastShows?: string[]; target: AutomationTarget; model?: string | null; scope?: AutomationScope | null; destinationNoteId?: string | null; lastNoteId?: string | null; hours: number[]; days: number[]; enabled: boolean; runtime: string | null; lastRunAt: string | null; lastSuccessAt?: string | null; lastChatId: string | null; lastError: string | null; createdAt: string; updatedAt: string; nextRunAt: string | null; running: boolean; waiting: number; runs: number }
 export interface ItemReferences {
   notes: { id: string; title: string; updatedAt: string }[];
   chats: { id: string; title: string; origin: ChatOrigin; updatedAt: string }[];

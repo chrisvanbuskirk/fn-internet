@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MAX_DIGEST_SHOWS, PODCAST_DIGEST_STARTER } from '../../../src/core/podcast-digest.ts';
 import { Archive, AudioLines, BookOpen, CalendarClock, CalendarDays, CircleAlert, CircleCheck, Clock, Cpu, Download, FileText, Filter, Folder, House, Inbox, MessageSquare, MessageSquareText, Play, Plus, Power, RefreshCw, Rss, Tag, Timer, Trash2 } from 'lucide-react';
-import { agentApi, takePendingAutomationDraft, useAgentStatus, useModels } from '../lib/agent.ts';
+import { agentApi, clearPendingAutomationDraft, peekPendingAutomationDraft, useAgentStatus, useModels } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { hourLabel, moment, plural } from '../lib/format.ts';
@@ -158,14 +158,30 @@ const draftOf = ({ name, instruction, target, hours, days, enabled, runtime, mod
 function cleanScope(scope: AutomationScope | null): AutomationScope | null {
   if (!scope) return null;
   const next: AutomationScope = {};
-  if (scope.folders?.length) next.folders = scope.folders;
-  if (scope.sourceIds?.length) next.sourceIds = scope.sourceIds;
-  if (scope.connectors?.length) next.connectors = scope.connectors;
+  if (scope.folders?.length) next.folders = [...scope.folders];
+  if (scope.sourceIds?.length) next.sourceIds = [...scope.sourceIds];
+  if (scope.connectors?.length) next.connectors = [...scope.connectors];
   if (scope.savedOnly) next.savedOnly = true;
   if (scope.unreadOnly) next.unreadOnly = true;
   if (scope.window) next.window = scope.window;
   if (scope.skipIfEmpty) next.skipIfEmpty = true;
   return Object.keys(next).length ? next : null;
+}
+
+function normalizeDraft(draft: Draft): Draft {
+  return {
+    name: draft.name.trim(),
+    instruction: draft.instruction.trim(),
+    target: draft.target,
+    hours: [...draft.hours].sort((a, b) => a - b),
+    days: [...draft.days].sort((a, b) => a - b),
+    enabled: draft.enabled,
+    runtime: draft.runtime ?? null,
+    model: draft.runtime ? (draft.model ?? null) : null,
+    scope: cleanScope(draft.scope),
+    destinationNoteId: draft.target === 'note' ? (draft.destinationNoteId ?? null) : null,
+    ...(draft.podcastShows ? { podcastShows: [...draft.podcastShows] } : {}),
+  };
 }
 
 function AutomationStarters() {
@@ -426,30 +442,45 @@ function AutomationPage({ id }: { id: string }) {
   const { epoch, fail, navigate, announce, sources } = useApp();
   const agentStatus = useAgentStatus();
   const newDigest = id === 'new-podcast-digest';
-  const starter = id.startsWith('new-starter-') ? RESEARCH_STARTERS.find(entry => entry.id === id.slice('new-starter-'.length)) : undefined;
+  const starterRoute = id.startsWith('new-starter-');
+  const starter = starterRoute ? RESEARCH_STARTERS.find(entry => entry.id === id.slice('new-starter-'.length)) : undefined;
+  const unknownStarter = starterRoute && !starter;
   const creating = id === 'new' || newDigest || Boolean(starter);
   const initialDraft = (): Draft => {
     if (newDigest) return DIGEST;
     if (starter) return { ...BLANK, ...starter.draft };
     if (id === 'new') {
-      const pending = takePendingAutomationDraft();
-      if (pending) return { ...BLANK, name: pending.name, instruction: pending.instruction, target: 'note' };
+      const pending = peekPendingAutomationDraft();
+      if (pending) return { ...BLANK, name: pending.name, instruction: pending.instruction, target: pending.target ?? 'note' };
     }
     return BLANK;
   };
   const [automation, setAutomation] = useState<Automation | null>(null);
   const [runs, setRuns] = useState<Page<AgentChat> | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [extraNote, setExtraNote] = useState<Note | null>(null);
   const [scheduled, setScheduled] = useState(true);
   const [draft, setDraft] = useState<Draft>(initialDraft);
   const [deleting, setDeleting] = useState(false);
   const [busy, run] = useTask();
   const dirtyRef = useRef(false);
-  const models = useModels(draft.runtime ?? agentStatus.runtimes.find(r => r.ready)?.id ?? undefined);
-  useEffect(() => { dirtyRef.current = false; }, [id]);
+  const models = useModels(draft.runtime ?? undefined);
+  useEffect(() => {
+    dirtyRef.current = false;
+    if (id === 'new') clearPendingAutomationDraft();
+  }, [id]);
   useEffect(() => {
     void api<Page<Note>>('/notes?limit=100').then(page => setNotes(page.items)).catch(() => {});
   }, [epoch]);
+  useEffect(() => {
+    const destId = draft.destinationNoteId;
+    if (!destId || notes.some(note => note.id === destId)) { setExtraNote(null); return; }
+    let live = true;
+    void api<Note>(`/notes/${encodeURIComponent(destId)}`)
+      .then(note => { if (live) setExtraNote(note); })
+      .catch(() => { if (live) setExtraNote(null); });
+    return () => { live = false; };
+  }, [draft.destinationNoteId, notes]);
   const load = useCallback(async () => {
     const [read, list] = await Promise.all([agentApi<{ automation: Automation; runs: Page<AgentChat> }>(`/agent/automations/${encodeURIComponent(id)}?limit=20`), agentApi<AutomationList>('/agent/automations')]);
     setAutomation(read.automation);
@@ -458,21 +489,34 @@ function AutomationPage({ id }: { id: string }) {
     if (!dirtyRef.current) setDraft(draftOf(read.automation));
   }, [id]);
   useEffect(() => {
+    if (unknownStarter) return;
     if (creating) void agentApi<AutomationList>('/agent/automations').then(list => setScheduled(list.scheduled)).catch(fail);
     else void load().catch(fail);
-  }, [creating, epoch, fail, load]);
+  }, [creating, epoch, fail, load, unknownStarter]);
   // A run in progress writes its answer as it goes, so the page looks again until it's done.
   useEffect(() => {
     if (!automation?.running) return;
     const timer = setTimeout(() => void load().catch(() => {}), 1500);
     return () => clearTimeout(timer);
   }, [automation, load]);
-  if (!creating && !automation) return <div className="single form-page"><div className="pane-head" data-tauri-drag-region><div className="pane-title"><h1>Automation</h1></div></div></div>;
 
   const saved = automation ? draftOf(automation) : newDigest ? DIGEST : starter ? { ...BLANK, ...starter.draft } : BLANK;
-  const changed = JSON.stringify(draft) !== JSON.stringify(saved);
-  dirtyRef.current = automation !== null && changed;
-  const complete = draft.name.trim() && draft.instruction.trim() && draft.hours.length && draft.days.length && (!draft.podcastShows || draft.podcastShows.length);
+  const normalizedDraft = normalizeDraft(draft);
+  const normalizedSaved = normalizeDraft(saved);
+  const changed = JSON.stringify(normalizedDraft) !== JSON.stringify(normalizedSaved);
+  useEffect(() => { dirtyRef.current = automation !== null && changed; }, [automation, changed]);
+
+  if (unknownStarter) {
+    return (
+      <div className="single form-page">
+        <div className="pane-head" data-tauri-drag-region><div className="pane-title"><h1>Automation</h1></div></div>
+        <div className="single-scroll"><div className="form-column"><Section><Row label="That starter does not exist." /><LinkRow href="#automations">Back to Automations</LinkRow></Section></div></div>
+      </div>
+    );
+  }
+  if (!creating && !automation) return <div className="single form-page"><div className="pane-head" data-tauri-drag-region><div className="pane-title"><h1>Automation</h1></div></div></div>;
+
+  const complete = normalizedDraft.name && normalizedDraft.instruction && normalizedDraft.hours.length && normalizedDraft.days.length && (!normalizedDraft.podcastShows || normalizedDraft.podcastShows.length);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     dirtyRef.current = true;
     setDraft(current => ({ ...current, [key]: value }));
@@ -480,28 +524,44 @@ function AutomationPage({ id }: { id: string }) {
   const setScope = (patch: Partial<AutomationScope>) => {
     set('scope', cleanScope({ ...(draft.scope ?? {}), ...patch }));
   };
-  const toggleScopeList = <K extends 'folders' | 'connectors'>(key: K, value: NonNullable<AutomationScope[K]>[number]) => {
-    const list = (draft.scope?.[key] ?? []) as string[];
+  const toggleScopeConnector = (value: AutomationConnector) => {
+    const list = draft.scope?.connectors ?? [];
     const next = list.includes(value) ? list.filter(entry => entry !== value) : [...list, value];
-    setScope({ [key]: next.length ? next : undefined } as Partial<AutomationScope>);
+    setScope({ connectors: next.length ? next : undefined });
+  };
+  const toggleScopeFolder = (folder: string) => {
+    const list = draft.scope?.folders ?? [];
+    const lower = folder.toLocaleLowerCase();
+    const exists = list.some(entry => entry.toLocaleLowerCase() === lower);
+    if (!exists && list.length >= 20) return;
+    const next = exists ? list.filter(entry => entry.toLocaleLowerCase() !== lower) : [...list, folder];
+    setScope({ folders: next.length ? next : undefined });
   };
   const toggle = (key: 'hours' | 'days', value: number) => set(key, draft[key].includes(value) ? draft[key].filter(entry => entry !== value) : [...draft[key], value].sort((a, b) => a - b));
-  const folders = [...new Set(sources.map(source => source.folder).filter((folder): folder is string => Boolean(folder)))].sort((a, b) => a.localeCompare(b));
+  const folderMap = new Map<string, string>();
+  for (const source of sources) {
+    if (source.folder && !folderMap.has(source.folder.toLocaleLowerCase())) folderMap.set(source.folder.toLocaleLowerCase(), source.folder);
+  }
+  for (const selected of draft.scope?.folders ?? []) {
+    if (!folderMap.has(selected.toLocaleLowerCase())) folderMap.set(selected.toLocaleLowerCase(), selected);
+  }
+  const folders = [...folderMap.values()].sort((a, b) => a.localeCompare(b));
+  const selectableModels = models.filter(entry => !entry.isDefault);
+  const noteOptions = extraNote && !notes.some(note => note.id === extraNote.id) ? [extraNote, ...notes] : notes;
+  const missingDestNote = Boolean(draft.destinationNoteId && !noteOptions.some(note => note.id === draft.destinationNoteId));
   const save = () => void run(async () => {
-    const normalized: Draft = {
-      ...draft,
-      name: draft.name.trim(),
-      instruction: draft.instruction.trim(),
-      scope: cleanScope(draft.scope),
-      destinationNoteId: draft.target === 'note' ? draft.destinationNoteId : null,
-    };
     if (creating) {
-      const made = await agentApi<Automation>('/agent/automations', { method: 'POST', body: normalized });
+      const made = await agentApi<Automation>('/agent/automations', { method: 'POST', body: normalizedDraft });
       announce('Automation added.');
       navigate(`automations/${encodeURIComponent(made.id)}`, { replace: true });
       return;
     }
-    const change = Object.fromEntries(Object.entries(normalized).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(saved[key as keyof Draft])));
+    const change = Object.fromEntries(Object.entries(normalizedDraft).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(normalizedSaved[key as keyof Draft])));
+    if (!Object.keys(change).length) {
+      dirtyRef.current = false;
+      setDraft(saved);
+      return;
+    }
     const updated = await agentApi<Automation>(`/agent/automations/${encodeURIComponent(id)}`, { method: 'PATCH', body: change });
     dirtyRef.current = false;
     setAutomation(updated);
@@ -555,34 +615,36 @@ function AutomationPage({ id }: { id: string }) {
               <Row label="Save into" htmlFor="automation-note" icon={BookOpen} hint="Choose an existing note to append dated sections into a living dossier, or create a new dated note each run.">
                 <select id="automation-note" value={draft.destinationNoteId ?? ''} onChange={event => set('destinationNoteId', event.currentTarget.value || null)}>
                   <option value="">New dated note each run</option>
-                  {notes.map(note => <option key={note.id} value={note.id}>{note.title}</option>)}
+                  {missingDestNote && <option value={draft.destinationNoteId!}>Note no longer exists</option>}
+                  {noteOptions.map(note => <option key={note.id} value={note.id}>{note.title}</option>)}
                 </select>
               </Row>
             )}
             {agentStatus.runtimes.length > 0 && (
-              <Row label="Agent" htmlFor="automation-runtime" icon={Cpu} hint="Leave Automatic to use the first ready agent.">
+              <Row label="Agent" htmlFor="automation-runtime" icon={Cpu} hint="Leave Automatic to use the first ready agent. Choose a specific agent to pin a model.">
                 <select id="automation-runtime" value={draft.runtime ?? ''} onChange={event => {
                   const next = event.currentTarget.value || null;
                   dirtyRef.current = true;
                   setDraft(current => ({ ...current, runtime: next, model: null }));
                 }}>
                   <option value="">Automatic</option>
-                  {agentStatus.runtimes.map(rt => <option key={rt.id} value={rt.id}>{rt.name}</option>)}
+                  {agentStatus.runtimes.map(rt => <option key={rt.id} value={rt.id} disabled={!rt.ready && draft.runtime !== rt.id}>{rt.name}{rt.ready ? '' : ' (not ready)'}</option>)}
                 </select>
               </Row>
             )}
-            {models.length > 0 && (
+            {draft.runtime && (selectableModels.length > 0 || draft.model) && (
               <Row label="Model" htmlFor="automation-model" icon={Cpu}>
                 <select id="automation-model" value={draft.model ?? ''} onChange={event => set('model', event.currentTarget.value || null)}>
                   <option value="">Default</option>
-                  {models.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                  {draft.model && !selectableModels.some(entry => entry.id === draft.model) && <option value={draft.model}>{draft.model} (unavailable)</option>}
+                  {selectableModels.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
                 </select>
               </Row>
             )}
           </Section>
 
           {!draft.podcastShows && (
-            <Section title="Scope" footer="Optional filters narrow what the automation focuses on and let scheduled runs skip calling the model when nothing new matches.">
+            <Section title="Scope" footer="Optional filters suggest what the automation focuses on and let scheduled runs skip calling the model when nothing new matches.">
               <Row label="Time window" htmlFor="automation-window" icon={Clock}>
                 <select id="automation-window" value={draft.scope?.window ?? ''} onChange={event => setScope({ window: (event.currentTarget.value || undefined) as AutomationWindow | undefined })}>
                   {SCOPE_WINDOWS.map(entry => <option key={entry.id || 'any'} value={entry.id}>{entry.label}</option>)}
@@ -592,7 +654,7 @@ function AutomationPage({ id }: { id: string }) {
                 <div className="scope-chips" role="group" aria-label="Sections">
                   {SCOPE_CONNECTORS.map(entry => {
                     const on = Boolean(draft.scope?.connectors?.includes(entry.id));
-                    return <button key={entry.id} type="button" className={`scope-chip${on ? ' is-on' : ''}`} aria-pressed={on} onClick={() => toggleScopeList('connectors', entry.id)}>{entry.label}</button>;
+                    return <button key={entry.id} type="button" className={`scope-chip${on ? ' is-on' : ''}`} aria-pressed={on} onClick={() => toggleScopeConnector(entry.id)}>{entry.label}</button>;
                   })}
                 </div>
               </Row>
@@ -600,10 +662,17 @@ function AutomationPage({ id }: { id: string }) {
                 <Row label="Folders" icon={Folder} stacked>
                   <div className="scope-chips" role="group" aria-label="Folders">
                     {folders.map(folder => {
-                      const on = Boolean(draft.scope?.folders?.includes(folder));
-                      return <button key={folder} type="button" className={`scope-chip${on ? ' is-on' : ''}`} aria-pressed={on} onClick={() => toggleScopeList('folders', folder)}>{folder}</button>;
+                      const lower = folder.toLocaleLowerCase();
+                      const on = Boolean(draft.scope?.folders?.some(entry => entry.toLocaleLowerCase() === lower));
+                      const atMax = !on && (draft.scope?.folders?.length ?? 0) >= 20;
+                      return <button key={folder} type="button" className={`scope-chip${on ? ' is-on' : ''}`} aria-pressed={on} disabled={atMax} onClick={() => toggleScopeFolder(folder)}>{folder}</button>;
                     })}
                   </div>
+                </Row>
+              )}
+              {draft.scope?.sourceIds && draft.scope.sourceIds.length > 0 && (
+                <Row label="Selected sources" icon={Rss} hint={`${plural(draft.scope.sourceIds.length, 'source')} pinned to this scope.`}>
+                  <button type="button" className="btn" onClick={() => setScope({ sourceIds: undefined })}>Clear sources</button>
                 </Row>
               )}
               <Switch label="Saved items only" checked={Boolean(draft.scope?.savedOnly)} onChange={next => setScope({ savedOnly: next || undefined })} />

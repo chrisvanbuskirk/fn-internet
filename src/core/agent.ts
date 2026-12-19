@@ -417,7 +417,7 @@ function needsAppTarget(question: string, previousAnswer: string | undefined): b
   return /^(?:(?:that is )?(?:unrelated to|separate from)|that has nothing to do with) (?:the )?fn[ -]internet(?: app)?[.!?]*$/i.test(purpose);
 }
 
-function automationScopeHint(automation: Pick<Automation, 'target' | 'scope' | 'lastRunAt'>, now: number): string {
+function automationScopeHint(automation: Pick<Automation, 'target' | 'scope' | 'lastRunAt' | 'lastSuccessAt'>, now: number): string {
   const bits: string[] = [];
   if (automation.target === 'note') {
     bits.push('Your final answer will be saved directly to Notes as a briefing. Write clean, standalone plain text without conversational preamble, and cite every referenced item with item:ID (or item:ID@seconds for podcast passages).');
@@ -430,14 +430,14 @@ function automationScopeHint(automation: Pick<Automation, 'target' | 'scope' | '
     if (scope.connectors?.length) filters.push(`sections: ${scope.connectors.map(name => JSON.stringify(name)).join(', ')}`);
     if (scope.savedOnly) filters.push('saved items only (saved: true)');
     if (scope.unreadOnly) filters.push('unread items only (unread: true)');
-    const since = automationWindowSince(scope.window, automation.lastRunAt, now);
+    const since = automationWindowSince(scope.window, automation.lastSuccessAt ?? null, now);
     if (since) filters.push(`items since ${since} (since: ${JSON.stringify(since)})`);
-    if (filters.length) bits.push(`Focus your reads on this saved scope: ${filters.join('; ')}.`);
+    if (filters.length) bits.push(`Suggested scope for your reads: ${filters.join('; ')}.`);
   }
   return bits.join(' ');
 }
 
-function turnPrompt(parsed: z.output<typeof askInput>, earlier: AgentMessage[], decided: { tool: string; status: string }[], author: MessageAuthor, digest?: PodcastDigestWindow, automation?: Pick<Automation, 'target' | 'scope' | 'lastRunAt'>, now = Date.now()): string {
+function turnPrompt(parsed: z.output<typeof askInput>, earlier: AgentMessage[], decided: { tool: string; status: string }[], author: MessageAuthor, digest?: PodcastDigestWindow, automation?: Pick<Automation, 'target' | 'scope' | 'lastRunAt' | 'lastSuccessAt'>, now = Date.now()): string {
   const parts: string[] = [];
   if (author === 'automation') {
     parts.push('This is an automation the person saved to run at a time they chose. Apply the same fn internet scope as in a chat. Your answer is kept for them to read later. Reads and research run now, and so do changes to Home when this automation works on Home. Anything else you propose waits as a card until they come back.');
@@ -669,9 +669,10 @@ export class Agent {
     if (author === 'automation') {
       if (!parsed.model) return null;
       const { available, items } = await this.models({ runtime: runtime.id });
+      if (!available) throw new AgentRequestError(409, 'Could not verify the selected model for this agent.', 'not_set_up');
       const found = items.find(entry => entry.id === parsed.model);
-      if (!available) return parsed.model;
-      return found ? (found.isDefault ? null : found.id) : null;
+      if (!found) throw new AgentRequestError(400, 'The selected model is no longer available for this agent.');
+      return found.isDefault ? null : found.id;
     }
     const stored = existing?.model ?? null;
     if (parsed.model === undefined || parsed.model === stored) {
@@ -882,9 +883,10 @@ export class Agent {
     if (added.length && !this.chats.podcasts.hasShows(added)) throw new AgentRequestError(400, 'Choose shows from your podcast subscriptions.');
   }
 
-  private checkAutomationNote(automation: Pick<Automation, 'target' | 'destinationNoteId'>): void {
+  private checkAutomationNote(automation: Pick<Automation, 'target' | 'destinationNoteId'>, validateExists = true): void {
     if (!automation.destinationNoteId) return;
     if (automation.target !== 'note') throw new AgentRequestError(400, 'A destination note only applies to note automations.');
+    if (!validateExists) return;
     try { this.service.noteRead(automation.destinationNoteId); } catch { throw new AgentRequestError(400, 'Destination note not found.'); }
   }
 
@@ -892,11 +894,12 @@ export class Agent {
   createAutomation(input: unknown): AutomationView {
     const parsed = automationInput.parse(input);
     this.checkDigest(parsed);
-    this.checkAutomationNote(parsed);
+    this.checkAutomationNote(parsed, true);
+    if (parsed.model && !parsed.runtime) throw new AgentRequestError(400, 'Choose an agent before pinning a model.');
     if (parsed.runtime !== null && !this.runtimes.has(parsed.runtime)) throw new AgentRequestError(400, 'That agent is not available.');
     if (this.chats.automationList().length >= MAX_AUTOMATIONS) throw new AgentRequestError(409, `A library can hold ${MAX_AUTOMATIONS} automations.`, 'limit_reached');
     const now = this.iso();
-    const automation: Automation = { id: randomUUID(), ...parsed, armedAt: now, lastRunAt: null, lastChatId: null, lastNoteId: null, lastError: null, createdAt: now, updatedAt: now };
+    const automation: Automation = { id: randomUUID(), ...parsed, armedAt: now, lastRunAt: null, lastSuccessAt: null, lastChatId: null, lastNoteId: null, lastError: null, createdAt: now, updatedAt: now };
     this.chats.automationAdd(automation);
     return this.automationView(automation, this.now());
   }
@@ -909,9 +912,12 @@ export class Agent {
     const now = this.iso();
     const given = Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined)) as Partial<Automation>;
     if (given.target && given.target !== 'note' && given.destinationNoteId === undefined) given.destinationNoteId = null;
+    if (given.runtime !== undefined && given.runtime !== before.runtime && given.model === undefined) given.model = null;
     const after: Automation = { ...before, ...given, updatedAt: now };
+    if (after.model && !after.runtime) throw new AgentRequestError(400, 'Choose an agent before pinning a model.');
     this.checkDigest(after, before.podcastShows);
-    this.checkAutomationNote(after);
+    const noteChanged = change.destinationNoteId !== undefined && change.destinationNoteId !== before.destinationNoteId;
+    this.checkAutomationNote(after, noteChanged);
     const same = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
     if (!same(after.hours, before.hours) || !same(after.days, before.days) || (after.enabled && !before.enabled)) after.armedAt = now;
     this.chats.automationUpdate(after);
@@ -947,23 +953,29 @@ export class Agent {
       }
       throw error;
     }
-    this.chats.automationRan(id, { at, chatId: run.chatId, error: null });
+    this.chats.automationRan(id, { at, chatId: run.chatId, error: null, succeeded: false });
     this.runningAutomation = id;
     const finished = (async () => {
       let error: string | null = null;
-      let answer = '';
+      let done = false;
       let noteId: string | null = null;
       try {
         for await (const event of run(signal)) {
-          if (event.type === 'text') answer += event.text;
-          else if (event.type === 'error') error = event.message;
+          if (event.type === 'error') error = event.message;
+          else if (event.type === 'done') done = true;
         }
-        if (automation.target === 'note' && !error && answer.trim()) {
-          try {
-            const saved = this.service.automationNoteWrite(automation, answer, localDay(this.now()));
-            noteId = saved.id;
-          } catch {
-            error = 'The briefing note could not be saved.';
+        const latest = this.chats.automationFind(id);
+        if (latest && latest.target === 'note' && !error && !signal.aborted && done) {
+          const finalMessage = [...this.chats.messageRecent(run.chatId, 4)].reverse().find(message => message.role === 'assistant');
+          if (!finalMessage || !finalMessage.complete || finalMessage.error || !finalMessage.text.trim()) {
+            error = finalMessage?.error ?? 'The run finished with no briefing text to save.';
+          } else {
+            try {
+              const saved = this.service.automationNoteWrite(latest, finalMessage.text, localDay(this.now()));
+              noteId = saved.id;
+            } catch (writeError) {
+              error = writeError instanceof Error ? writeError.message : 'The briefing note could not be saved.';
+            }
           }
         }
       } catch {
@@ -971,7 +983,9 @@ export class Agent {
       } finally {
         if (this.runningAutomation === id) this.runningAutomation = null;
       }
-      if (this.chats.automationFind(id)) this.chats.automationRan(id, { at, chatId: run.chatId, error, noteId });
+      if (this.chats.automationFind(id)) {
+        this.chats.automationRan(id, { at, chatId: run.chatId, error, noteId, succeeded: !error && !signal.aborted && done });
+      }
     })();
     return { chatId: run.chatId, finished };
   }
@@ -988,9 +1002,14 @@ export class Agent {
     for (const due of dueList) {
       if (signal.aborted) return null;
       if (due.scope?.skipIfEmpty) {
-        const since = automationWindowSince(due.scope.window, due.lastRunAt, now);
-        if (this.service.automationScopeCount(due.scope, since, this.readable) === 0) {
-          this.chats.automationRan(due.id, { at: this.iso(), chatId: null, error: null });
+        try {
+          const since = automationWindowSince(due.scope.window, due.lastSuccessAt ?? null, now);
+          if (this.service.automationScopeCount(due.scope, since, this.readable) === 0) {
+            this.chats.automationRan(due.id, { at: this.iso(), chatId: null, error: null, succeeded: false });
+            continue;
+          }
+        } catch {
+          this.chats.automationRan(due.id, { at: this.iso(), chatId: null, error: 'Could not check automation scope.', succeeded: false });
           continue;
         }
       }
@@ -1023,7 +1042,7 @@ export class Agent {
 
   /** Checks a question and reserves its chat. The returned function must be run. */
   /** `onThisComputer` is false for a paired device, so nothing that has to be applied here runs from one without a card. */
-  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'target' | 'scope' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt'>; scheduled?: boolean } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
+  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'target' | 'scope' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt' | 'lastSuccessAt'>; scheduled?: boolean } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
     const parsed = askInput.parse(input);
     // Listing can take a while, so it happens before this holds the agent.
     // With no chat named, a question about a story carries on that story's chat, and one about a section carries on the
@@ -1266,7 +1285,7 @@ export class Agent {
     return items;
   }
 
-  private async *run(parsed: z.output<typeof askInput>, lease: { id: string; token: string }, runtime: AgentRuntime, controller: AbortController, signal: AbortSignal, turn: ReturnType<Agent['startTurn']> & { onThisComputer: boolean; digest?: PodcastDigestWindow; automation?: Pick<Automation, 'target' | 'scope' | 'lastRunAt'> }): AsyncGenerator<AgentEvent> {
+  private async *run(parsed: z.output<typeof askInput>, lease: { id: string; token: string }, runtime: AgentRuntime, controller: AbortController, signal: AbortSignal, turn: ReturnType<Agent['startTurn']> & { onThisComputer: boolean; digest?: PodcastDigestWindow; automation?: Pick<Automation, 'target' | 'scope' | 'lastRunAt' | 'lastSuccessAt' | 'podcastShows'> }): AsyncGenerator<AgentEvent> {
     const chatId = lease.id;
     const { messageId, earlier, said, decided } = turn;
     const queue = new EventQueue<AgentEvent>();
@@ -1326,9 +1345,10 @@ export class Agent {
       deadline = setTimeout(stopAtDeadline, Math.max(0, this.homeDeadlineMs - (this.now() - startedAt)));
       this.chats.chatTurnExtend(chatId, lease.token, this.iso(this.homeDeadlineMs + TURN_LEASE_MARGIN_MS));
     };
-    if (parsed.scope?.kind === 'home' || turn.author === 'automation') giveLonger();
+    const heavyAutomation = turn.author === 'automation' && Boolean(turn.digest || turn.automation?.target === 'note');
+    if (parsed.scope?.kind === 'home' || heavyAutomation) giveLonger();
     let pagesWritten = 0;
-    const maxCalls = turn.author === 'automation' ? MAX_AUTOMATION_TOOL_CALLS : MAX_TOOL_CALLS;
+    const maxCalls = heavyAutomation ? MAX_AUTOMATION_TOOL_CALLS : MAX_TOOL_CALLS;
 
     const callTool = async (name: unknown, args: unknown) => {
       if (controller.signal.aborted) return { status: 'refused', reason: 'This turn has ended.' };
