@@ -19,6 +19,7 @@ import { holdLibrary, HomeConflict } from '../core/store.js';
 import { AgentRequestError, agentTokenMatches, createAgentToken, type Agent } from '../core/agent.js';
 import { DeviceError, type Device } from '../core/devices.js';
 import { KeyCheckError } from '../core/key-check.js';
+import { ApiRequestError, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError } from '../connectors/api-http.js';
 import { ClientLogin, LoginPageError, LoginTokenError } from '../core/client-login.js';
 import { DirectorySearchError, type DirectorySearchInput, type DirectoryTopInput } from '../core/directory-search.js';
 import { POST_IMAGE_SLOTS } from '../core/posts.js';
@@ -39,12 +40,12 @@ import { refuseIfServedElsewhere } from './installed-jobs.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.70.0';
+export const CONTRACT_VERSION = '1.74.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -149,7 +150,7 @@ const answerKeepers = new WeakMap<ServerResponse, (status: number, value: unknow
 const turnKeepers = new WeakMap<ServerResponse, (started: { chatId: string; messageId: string }) => void>();
 /** A body read early, to match a key against, for the route to read again. */
 const readBodies = new WeakMap<IncomingMessage, Record<string, unknown>>();
-const CHAT_MESSAGES = /^\/api\/agent\/chats\/[^/]+\/messages$/;
+const CHAT_MESSAGES = /^\/api\/agent\/(?:chats\/[^/]+\/)?messages$/;
 const MEDIA_LINK = /^\/api\/media\/[^/]+$/;
 /**
  * Changes that take no `Idempotency-Key`, because the library must never keep what they carry: a secret in the body, a
@@ -428,9 +429,9 @@ function sendImage(req: IncomingMessage, res: ServerResponse, image: { body: Buf
 const KEEP_PICTURE = { item: 86_400, person: 3_600, mention: 3_600, conversation: 900, icon: 86_400 } as const;
 
 /** An episode's audio, whole or a range of it. Its headers come from the core, which never caches it. */
-function sendAudio(req: IncomingMessage, res: ServerResponse, audio: ReturnType<InternetService['podcasts']['audio']>): void {
+function sendAudio(req: IncomingMessage, res: ServerResponse, audio: ReturnType<InternetService['podcasts']['audio']> & { close?: () => void }): void {
   res.writeHead(audio.status, audio.headers);
-  if (req.method === 'HEAD') { res.end(); return; }
+  if (req.method === 'HEAD') { audio.close?.(); res.end(); return; }
   const stream = audio.stream();
   res.once('close', () => stream.destroy());
   stream.on('error', () => res.destroy());
@@ -449,13 +450,22 @@ async function streamExport(res: ServerResponse, records: Iterable<unknown>): Pr
 /** One JSON event per line, so the window can show the answer as it arrives. */
 interface RunningTurn { controller: AbortController; deviceId: string | null }
 
-async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agent, chatId: string, device: Device | null, turns: Map<string, RunningTurn>): Promise<void> {
+/** With no chat named, the turn's start finds the chat this message carries on, or makes one once the message is accepted. */
+async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agent, named: string | null, device: Device | null, turns: Map<string, RunningTurn>): Promise<void> {
   // A device trusted to approve speaks for the person. Any other is a program, like a message sent through MCP.
   const left = new AbortController();
   // Closing the window stops its turn, even if that's before it starts. A phone can lose its connection at any moment,
   // so its turn carries on, is stored as it is written, and stops if the device asks.
   if (!device) res.once('close', () => left.abort());
-  const run = await agent.begin({ ...await readJson(req), chatId }, device && !device.canApprove ? 'program' : 'person', { onThisComputer: !device });
+  const body = await readJson(req);
+  // The chat goes in the address, or the server finds it, so neither route takes one in the body. A chat named in the
+  // address is carried on, so `fresh` means nothing there either.
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    if (!named && Object.hasOwn(body, 'chatId')) throw new HttpError(400, 'Name a chat in the address, as /agent/chats/{id}/messages.', 'invalid_request', { field: 'chatId' });
+    if (named && Object.hasOwn(body, 'fresh')) throw new HttpError(400, 'A new chat starts at /agent/messages.', 'invalid_request', { field: 'fresh' });
+  }
+  const run = await agent.begin({ ...body as object, ...(named ? { chatId: named } : {}) }, device && !device.canApprove ? 'program' : 'person', { onThisComputer: !device });
+  const { chatId } = run;
   turns.set(chatId, { controller: left, deviceId: device?.id ?? null });
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'close' });
   try {
@@ -510,6 +520,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
     securityHeaders(res);
     if (req.headers.origin !== undefined && appOrigins.has(req.headers.origin)) {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+      res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Length, Content-Range');
       res.setHeader('Vary', 'Origin');
     }
     track(handle(req, res));
@@ -591,7 +602,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       if (req.method === 'OPTIONS' && req.headers.origin !== undefined && appOrigins.has(req.headers.origin) && req.headers['access-control-request-method']) {
         res.writeHead(204, {
           'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE',
-          'Access-Control-Allow-Headers': 'Accept, Content-Type, X-Fn-Internet, X-Fn-Internet-Agent, Idempotency-Key',
+          'Access-Control-Allow-Headers': 'Accept, Content-Type, Range, X-Fn-Internet, X-Fn-Internet-Agent, Idempotency-Key',
           'Access-Control-Max-Age': '600',
           ...(req.headers['access-control-request-private-network'] === 'true' ? { 'Access-Control-Allow-Private-Network': 'true' } : {}),
         });
@@ -660,6 +671,10 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       const exportingClip = /^\/api\/podcasts\/episodes\/[^/]+\/clip$/.test(path);
       if (exportingClip && (!here || !agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent']))) {
         throw new HttpError(403, 'Audio clips can only be exported on this computer, with the app token.', 'this_computer_only');
+      }
+      const mutatingNoteAudio = /^\/api\/notes\/[^/]+\/audio$/.test(path) && (req.method === 'POST' || req.method === 'DELETE');
+      if (mutatingNoteAudio && (!here || !agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent']))) {
+        throw new HttpError(403, 'Audio briefings can only be generated or removed on this computer, with the app token.', 'this_computer_only');
       }
       const transferringFeeds = path === '/api/library/subscriptions/import' || path === '/api/library/subscriptions/import-youtube' || path === '/api/library/subscriptions/export';
       if (transferringFeeds && (!here || !agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent']))) {
@@ -778,7 +793,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         if (!options.agent) throw new HttpError(403, 'The agent is not available here.', 'unavailable');
         try { json(res, 201, await service.devices().pair(await readJson(req))); }
         catch (error) { throw error instanceof DeviceError ? new HttpError(error.status, error.message, error.code) : error; }
-      } else if (/^\/api\/agent\/(?:status|sharing|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
+      } else if (/^\/api\/agent\/(?:status|sharing|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
         // Starts a CLI under someone's own login, so only callers on this computer holding the token, or a device the
         // owner paired, may reach it.
         const local = here && agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent']);
@@ -794,7 +809,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         if (!agent) throw new HttpError(403, 'The agent needs this computer with its token, or a paired device.');
         const [, , , area, id, messages] = path.split('/');
         // Anything that widens what a device or a model can reach, or takes the library elsewhere, stays on this computer.
-        const forDevices = area === 'models' || (area === 'chats' && id !== 'export' && id !== 'import' && (req.method !== 'DELETE' || device?.canApprove)) || area === 'proposals' || (area === 'undo' && Boolean(device?.canApprove)) || (area === 'devices' && id === device?.id && req.method === 'DELETE');
+        const forDevices = area === 'models' || area === 'messages' || (area === 'chats' && id !== 'export' && id !== 'import' && (req.method !== 'DELETE' || device?.canApprove)) || area === 'proposals' || (area === 'undo' && Boolean(device?.canApprove)) || (area === 'devices' && id === device?.id && req.method === 'DELETE');
         if (device && !forDevices) throw new HttpError(403, 'That can only be done on the computer running fn internet.', 'this_computer_only');
         // `after` only reaches a list that takes it, because `query` refuses it anywhere else.
         const paging = (values: Record<string, string>) => ({ limit: integer(values.limit, 'limit', 1, 100) ?? 50, offset: integer(values.offset, 'offset', 0, 1_000_000) ?? 0, ...(values.after === undefined ? {} : { after: values.after }) });
@@ -896,9 +911,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           } else if (area === 'chats' && !id) {
             method(req, ['GET', 'POST']);
             if (req.method === 'GET') {
-              const values = query(url, ['archived', 'limit', 'offset', 'after']);
-              json(res, 200, agent.listChats({ ...paging(values), archived: boolean(values.archived, 'archived') ?? false }));
+              const values = query(url, ['archived', 'limit', 'offset', 'after', 'origin', 'waiting']);
+              json(res, 200, agent.listChats({ ...paging(values), archived: boolean(values.archived, 'archived') ?? false, ...(values.origin === undefined ? {} : { origin: values.origin.split(',') }), ...(values.waiting === undefined ? {} : { waiting: boolean(values.waiting, 'waiting') }) }));
             } else { query(url, []); json(res, 201, agent.createChat(await readJson(req))); }
+          } else if (area === 'messages') {
+            // A first message, with no chat made for it beforehand. A refused one leaves nothing behind.
+            method(req, ['POST']); query(url, []);
+            await streamTurn(req, res, agent, null, device, turns);
+          } else if (area === 'chats' && id === 'current' && !messages) {
+            method(req, ['GET']);
+            const values = query(url, ['item', 'section']);
+            json(res, 200, agent.currentChat(values));
           } else if (area === 'chats' && id === 'search' && !messages) {
             method(req, ['GET']);
             const values = query(url, ['query', 'chat', 'kind', 'role', 'since', 'until', 'archived', 'sort', 'limit', 'offset']);
@@ -981,6 +1004,32 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else {
           query(url, []);
           json(res, 201, service.noteSave(noteBody.parse(await readJson(req)), 'person'));
+        }
+      } else if (/^\/api\/notes\/[^/]+\/audio\/meta$/.test(path)) {
+        method(req, ['GET']); query(url, []);
+        const id = decodeURIComponent(path.split('/')[3]!);
+        json(res, 200, service.noteAudioMeta(id));
+      } else if (/^\/api\/notes\/[^/]+\/audio$/.test(path)) {
+        method(req, ['GET', 'HEAD', 'POST', 'DELETE']); query(url, []);
+        const id = decodeURIComponent(path.split('/')[3]!);
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          sendAudio(req, res, service.noteAudioStream(id, req.headers.range));
+        } else if (req.method === 'DELETE') {
+          if (req.headers['x-fn-internet'] !== '1') throw new HttpError(403, 'Mutation requests require X-Fn-Internet: 1.', 'marker_missing');
+          json(res, 200, service.noteAudioDelete(id));
+        } else {
+          if (req.headers['x-fn-internet'] !== '1') throw new HttpError(403, 'Mutation requests require X-Fn-Internet: 1.', 'marker_missing');
+          try {
+            // Do not abort synthesis on client disconnect: the provider may already bill for the request.
+            json(res, 201, await service.noteAudioGenerate(id, await readJson(req)));
+          } catch (error) {
+            if (error instanceof KeyCheckError) throw new HttpError(409, error.message, error.code);
+            if (error instanceof ProviderBusyError) throw new HttpError(429, error.message, 'rate_limited');
+            if (error instanceof ProviderRefusedError) throw new HttpError(error.status === 422 ? 400 : 502, error.message, error.status === 422 ? 'invalid_request' : 'provider_failed');
+            if (error instanceof ProviderUnavailableError || error instanceof ApiRequestError) throw new HttpError(502, error.message, 'provider_failed');
+            if (error instanceof Error && error.message === 'Speech request timed out.') throw new HttpError(502, error.message, 'provider_failed');
+            throw error;
+          }
         }
       } else if (/^\/api\/notes\/[^/]+$/.test(path)) {
         method(req, ['GET', 'PATCH', 'DELETE']); query(url, []);
@@ -1258,8 +1307,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       } else if (path === '/api/sources') {
         method(req, ['GET', 'POST']);
         if (req.method === 'GET') {
-          const values = query(url, ['limit', 'offset', 'connectorId', 'query']);
-          const page = service.sourceList({ limit: integer(values.limit, 'limit', 1, 100) ?? 100, offset: integer(values.offset, 'offset', 0, 1_000_000), ...(values.connectorId !== undefined ? { connectorId: values.connectorId } : {}), ...(values.query !== undefined ? { query: values.query } : {}) });
+          const values = query(url, ['limit', 'offset', 'connectorId', 'query', 'folder']);
+          const page = service.sourceList({ limit: integer(values.limit, 'limit', 1, 100) ?? 100, offset: integer(values.offset, 'offset', 0, 1_000_000), ...(values.connectorId !== undefined ? { connectorId: values.connectorId } : {}), ...(values.query !== undefined ? { query: values.query } : {}), ...(values.folder !== undefined ? { folder: values.folder } : {}) });
           json(res, 200, { ...page, items: service.sourceViews(page.items) });
         } else {
           query(url, []);
@@ -1487,10 +1536,10 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         json(res, 200, service.changes({ since: values.since, limit: integer(values.limit, 'limit', 1, 500) }, { chats }));
       } else if (path === '/api/items') {
         method(req, ['GET']);
-        const values = query(url, ['limit', 'offset', 'sourceId', 'connectorId', 'unread', 'saved', 'query', 'after']);
+        const values = query(url, ['limit', 'offset', 'sourceId', 'connectorId', 'folder', 'author', 'since', 'until', 'unread', 'saved', 'query', 'after']);
         json(res, 200, service.itemList({
           limit: integer(values.limit, 'limit', 1, 100), offset: integer(values.offset, 'offset', 0, 1_000_000),
-          sourceId: values.sourceId, connectorId: values.connectorId,
+          sourceId: values.sourceId, connectorId: values.connectorId, folder: values.folder, author: values.author, since: values.since, until: values.until,
           unread: boolean(values.unread, 'unread'), saved: boolean(values.saved, 'saved'), query: values.query, after: values.after,
         }));
       } else if (path === '/api/items/mark-read') {
@@ -1561,6 +1610,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         const text = service.itemText(decodeURIComponent(path.split('/')[3]!));
         if (!text) throw new HttpError(404, 'The library holds no text for this item.');
         json(res, 200, text);
+      } else if (/^\/api\/items\/[^/]+\/references$/.test(path)) {
+        method(req, ['GET']); query(url, []);
+        const includeChats = Boolean(
+          (here && agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent']))
+          || (options.agent && caller?.granted.includes('agent')),
+        );
+        json(res, 200, service.itemReferences(decodeURIComponent(path.split('/')[3]!), { includeChats }));
+      } else if (/^\/api\/items\/[^/]+\/related$/.test(path)) {
+        method(req, ['GET']);
+        const values = query(url, ['limit']);
+        json(res, 200, service.itemRelated(decodeURIComponent(path.split('/')[3]!), { limit: integer(values.limit, 'limit', 1, 50) }));
       } else if (/^\/api\/items\/[^/]+\/remove$/.test(path)) {
         method(req, ['POST']); query(url, []);
         z.object({}).strict().parse(await readJson(req));

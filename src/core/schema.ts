@@ -9,7 +9,7 @@ import { podcastLinks } from './podcast-audio.js';
  * up with exactly what this file makes, so the two can't drift apart. When a version ships to a real library, save its
  * schema as `test/fixtures/schema-N.sql`, definitions only, so that test keeps upgrading from it.
  */
-export const SCHEMA_VERSION = 44;
+export const SCHEMA_VERSION = 47;
 
 /**
  * The oldest version this app upgrades. Everything before it was made while the app was being built, before its first
@@ -41,20 +41,24 @@ const SOURCES_GONE = `CREATE TRIGGER sources_seq_gone AFTER DELETE ON sources BE
   END;
 `;
 
+/** The columns of `agent_chats` whose changes a syncing client needs to learn of. Step 45 adds where a chat came from. */
+const CHATS_SEQ_COLUMNS = ['title', 'named', 'runtime', 'model', 'archived', 'updated_at'];
+const CHATS_ORIGIN_COLUMNS = ['origin', 'context', 'context_day'];
+const CHATS_SEQ_CHANGED = (columns: string[]) => `CREATE TRIGGER agent_chats_seq_changed AFTER UPDATE OF ${columns.join(', ')} ON agent_chats
+  WHEN ${columns.map(column => `OLD.${column} IS NOT NEW.${column}`).join(' OR ')} BEGIN
+  UPDATE library_changes SET seq = seq + 1;
+  UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
+  END;`;
+
 /** Chats and notes in the change sequence, which `SCHEMA` holds and step 30 adds. A chat's messages are read with the chat. */
-const CHATS_CHANGES_SCHEMA = `
+const chatsChangesSchema = (version: 30 | 45) => `
 CREATE INDEX agent_chats_seq ON agent_chats(seq);
 CREATE INDEX notes_seq ON notes(seq);
 CREATE TRIGGER agent_chats_seq_added AFTER INSERT ON agent_chats BEGIN
   UPDATE library_changes SET seq = seq + 1;
   UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
   END;
-CREATE TRIGGER agent_chats_seq_changed AFTER UPDATE OF title, named, runtime, model, archived, updated_at ON agent_chats
-  WHEN OLD.title IS NOT NEW.title OR OLD.named IS NOT NEW.named OR OLD.runtime IS NOT NEW.runtime OR OLD.model IS NOT NEW.model
-  OR OLD.archived IS NOT NEW.archived OR OLD.updated_at IS NOT NEW.updated_at BEGIN
-  UPDATE library_changes SET seq = seq + 1;
-  UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.id;
-  END;
+${CHATS_SEQ_CHANGED(version === 45 ? [...CHATS_SEQ_COLUMNS, ...CHATS_ORIGIN_COLUMNS] : CHATS_SEQ_COLUMNS)}
 CREATE TRIGGER agent_chats_seq_gone AFTER DELETE ON agent_chats BEGIN
   UPDATE library_changes SET seq = seq + 1;
   INSERT INTO changes_gone(seq, kind, id, at) VALUES ((SELECT seq FROM library_changes), 'chat', OLD.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
@@ -277,6 +281,42 @@ CREATE TABLE sites (
   checked_at TEXT, added_at TEXT NOT NULL
   );`;
 
+/**
+ * Sorts the chats a library had before step 45. A run of an automation is one. A chat whose first message a program
+ * sent, or that holds only a program's card, is a program's. Any other goes by what its first message was asked about.
+ */
+/**
+ * A chat's count of waiting cards changes when a card is made, claimed, decided, or runs out, with no change to the chat
+ * itself, so each of those moves the chat in the change sequence. Step 45 adds these.
+ */
+const PROPOSALS_SEQ = `CREATE TRIGGER agent_proposals_seq_added AFTER INSERT ON agent_proposals WHEN NEW.status = 'open' BEGIN
+  UPDATE library_changes SET seq = seq + 1;
+  UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.chat_id;
+  END;
+CREATE TRIGGER agent_proposals_seq_changed AFTER UPDATE OF status ON agent_proposals
+  WHEN OLD.status IS NOT NEW.status AND (OLD.status = 'open' OR NEW.status = 'open') BEGIN
+  UPDATE library_changes SET seq = seq + 1;
+  UPDATE agent_chats SET seq = (SELECT seq FROM library_changes) WHERE id = NEW.chat_id;
+  END;`;
+
+const CHATS_ORIGIN_BACKFILL = `
+UPDATE agent_chats SET origin = 'automation' WHERE automation_id IS NOT NULL;
+UPDATE agent_chats SET origin = 'program' WHERE automation_id IS NULL AND imported = 0 AND (
+  (SELECT m.read_untrusted = 1 FROM agent_messages m WHERE m.chat_id = agent_chats.id ORDER BY m.seq LIMIT 1) IS 1
+  OR (NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user')
+    AND EXISTS (SELECT 1 FROM agent_proposals p WHERE p.chat_id = agent_chats.id)));
+UPDATE agent_chats SET origin = 'home' WHERE origin = 'chat'
+  AND (SELECT json_extract(m.scope, '$.kind') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1) IS 'home';
+UPDATE agent_chats SET origin = 'item',
+  context = (SELECT json_extract(m.scope, '$.itemId') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1)
+  WHERE origin = 'chat'
+  AND (SELECT json_extract(m.scope, '$.kind') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1) IS 'item';
+UPDATE agent_chats SET origin = 'section',
+  context = (SELECT json_extract(m.scope, '$.section') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1),
+  context_day = date(created_at, 'localtime')
+  WHERE origin = 'chat'
+  AND (SELECT json_extract(m.scope, '$.kind') FROM agent_messages m WHERE m.chat_id = agent_chats.id AND m.role = 'user' ORDER BY m.seq LIMIT 1) IS 'section';`;
+
 export const SCHEMA = `
 CREATE TABLE sources (
   id TEXT PRIMARY KEY, connector_id TEXT NOT NULL, name TEXT NOT NULL,
@@ -322,7 +362,8 @@ CREATE TABLE agent_chats (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, named INTEGER NOT NULL DEFAULT 0, runtime TEXT,
   archived INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, turn_token TEXT, turn_until TEXT
-  , imported INTEGER NOT NULL DEFAULT 0, model TEXT, automation_id TEXT, seq INTEGER NOT NULL DEFAULT 0);
+  , imported INTEGER NOT NULL DEFAULT 0, model TEXT, automation_id TEXT, seq INTEGER NOT NULL DEFAULT 0,
+  origin TEXT NOT NULL DEFAULT 'chat', context TEXT, context_day TEXT);
 CREATE TABLE agent_messages (
   id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES agent_chats(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL,
@@ -450,11 +491,37 @@ CREATE TRIGGER item_search_removed AFTER DELETE ON items BEGIN
   END;
 CREATE TABLE passed_items (source_id TEXT NOT NULL, external_id TEXT NOT NULL, passed_at TEXT NOT NULL, PRIMARY KEY (source_id, external_id)) WITHOUT ROWID;
 CREATE TABLE automations (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home')),
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home', 'note')),
   hours TEXT NOT NULL, days TEXT NOT NULL, enabled INTEGER NOT NULL, runtime TEXT, armed_at TEXT NOT NULL,
-  last_run_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT
+  last_run_at TEXT, last_success_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
+  model TEXT, scope TEXT, destination_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL, last_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL
   );
+CREATE TABLE note_citations (
+  note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL,
+  PRIMARY KEY (note_id, item_id)
+  ) WITHOUT ROWID;
+CREATE INDEX note_citations_item ON note_citations(item_id, note_id);
+CREATE TABLE chat_citations (
+  chat_id TEXT NOT NULL REFERENCES agent_chats(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL,
+  PRIMARY KEY (chat_id, item_id)
+  ) WITHOUT ROWID;
+CREATE INDEX chat_citations_item ON chat_citations(item_id, chat_id);
+CREATE TRIGGER items_citations_gone AFTER DELETE ON items BEGIN
+  DELETE FROM note_citations WHERE item_id = OLD.id;
+  DELETE FROM chat_citations WHERE item_id = OLD.id;
+  END;
+CREATE TABLE item_links (
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  canonical_url TEXT NOT NULL,
+  host TEXT NOT NULL,
+  PRIMARY KEY (item_id, canonical_url)
+  ) WITHOUT ROWID;
+CREATE INDEX item_links_url ON item_links(canonical_url, item_id);
+CREATE INDEX item_links_host ON item_links(host, item_id);
 CREATE INDEX agent_chats_automation ON agent_chats(automation_id, created_at DESC);
+CREATE INDEX agent_chats_origin ON agent_chats(origin, context, updated_at DESC);
 CREATE TABLE refresh_runs (
   id TEXT PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, started_by TEXT NOT NULL, scope TEXT NOT NULL,
   ok INTEGER NOT NULL, failed INTEGER NOT NULL, inserted INTEGER NOT NULL, waited TEXT NOT NULL
@@ -476,7 +543,8 @@ CREATE INDEX inbox_events_order ON inbox_events(account, event_at DESC, id DESC)
 CREATE TABLE inbox_state (account TEXT PRIMARY KEY, newest_id TEXT, last_checked_at TEXT, last_attempt_at TEXT, last_error TEXT, more_waiting INTEGER NOT NULL DEFAULT 0);
 ${changesSchema(44)}
 ${REQUEST_KEYS_SCHEMA}
-${CHATS_CHANGES_SCHEMA}
+${chatsChangesSchema(45)}
+${PROPOSALS_SEQ}
 ${UP_NEXT_SCHEMA}
 ${TRANSCRIPT_CHANGES}
 ${PLAYBACK_SCHEMA}
@@ -532,7 +600,7 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       UPDATE agent_chats SET seq = n.n + (SELECT seq FROM library_changes) FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS n FROM agent_chats) AS n WHERE agent_chats.id = n.id;
       UPDATE notes SET seq = n.n + (SELECT seq FROM library_changes) + (SELECT COUNT(*) FROM agent_chats) FROM (SELECT pk, ROW_NUMBER() OVER (ORDER BY pk) AS n FROM notes) AS n WHERE notes.pk = n.pk;
       UPDATE library_changes SET seq = seq + (SELECT COUNT(*) FROM agent_chats) + (SELECT COUNT(*) FROM notes);`);
-    db.exec(CHATS_CHANGES_SCHEMA);
+    db.exec(chatsChangesSchema(30));
   },
   31: db => db.exec(`ALTER TABLE podcast_episodes ADD COLUMN queue_position INTEGER;
     ALTER TABLE podcast_episodes ADD COLUMN queue_added_at TEXT; ${UP_NEXT_SCHEMA}`),
@@ -584,4 +652,119 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
   44: db => db.exec(`ALTER TABLE items ADD COLUMN comments_url TEXT;
     DROP TRIGGER IF EXISTS items_seq_changed;
     ${ITEMS_SEQ_CHANGED([...ITEMS_SEQ_COLUMNS, 'comments_url'])}`),
+  // Where each chat came from, so a story has one chat and the list can tell a conversation from a Home request or a
+  // program's. Chats already there are sorted by their first message, the way a new one is by the message that makes it,
+  // and a section's chat belongs to the local day it was started on. Each chat this sorts moves in the change sequence.
+  45: db => db.exec(`ALTER TABLE agent_chats ADD COLUMN origin TEXT NOT NULL DEFAULT 'chat';
+    ALTER TABLE agent_chats ADD COLUMN context TEXT;
+    ALTER TABLE agent_chats ADD COLUMN context_day TEXT;
+    CREATE INDEX agent_chats_origin ON agent_chats(origin, context, updated_at DESC);
+    DROP TRIGGER IF EXISTS agent_chats_seq_changed;
+    ${CHATS_SEQ_CHANGED([...CHATS_SEQ_COLUMNS, ...CHATS_ORIGIN_COLUMNS])}
+    ${PROPOSALS_SEQ}
+    ${CHATS_ORIGIN_BACKFILL}`),
+  // Research automations (note target, model, structured scope, living dossier, last_success_at) and indexed note/chat -> item citation backlinks.
+  46: db => {
+    db.exec(`CREATE TABLE automations_v46 (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home', 'note')),
+      hours TEXT NOT NULL, days TEXT NOT NULL, enabled INTEGER NOT NULL, runtime TEXT, armed_at TEXT NOT NULL,
+      last_run_at TEXT, last_success_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
+      model TEXT, scope TEXT, destination_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL, last_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL
+      );
+      INSERT INTO automations_v46(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_success_at, last_chat_id, last_error, created_at, updated_at, podcast_shows)
+      SELECT id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, CASE WHEN last_run_at IS NOT NULL AND last_error IS NULL THEN last_run_at ELSE NULL END, last_chat_id, last_error, created_at, updated_at, podcast_shows FROM automations;
+      DROP TABLE automations;
+      ALTER TABLE automations_v46 RENAME TO automations;
+      CREATE TABLE note_citations (
+        note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL,
+        PRIMARY KEY (note_id, item_id)
+        ) WITHOUT ROWID;
+      CREATE INDEX note_citations_item ON note_citations(item_id, note_id);
+      CREATE TABLE chat_citations (
+        chat_id TEXT NOT NULL REFERENCES agent_chats(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL,
+        PRIMARY KEY (chat_id, item_id)
+        ) WITHOUT ROWID;
+      CREATE INDEX chat_citations_item ON chat_citations(item_id, chat_id);
+      CREATE TRIGGER items_citations_gone AFTER DELETE ON items BEGIN
+        DELETE FROM note_citations WHERE item_id = OLD.id;
+        DELETE FROM chat_citations WHERE item_id = OLD.id;
+        END;`);
+    const v46Citation = /\bitem:([A-Za-z0-9_-]{1,200})(?:@\d+)?\b/g;
+    const noteRows = db.prepare('SELECT id, body FROM notes').all() as { id: string; body: string }[];
+    const addNoteCite = db.prepare('INSERT OR IGNORE INTO note_citations(note_id, item_id) VALUES (?, ?)');
+    for (const row of noteRows) {
+      for (const match of String(row.body).matchAll(v46Citation)) {
+        if (match[1]) addNoteCite.run(String(row.id), match[1]);
+      }
+    }
+    const msgRows = db.prepare("SELECT chat_id, citations FROM agent_messages WHERE citations IS NOT NULL AND citations != '[]'").all() as { chat_id: string; citations: string }[];
+    const addChatCite = db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
+    for (const row of msgRows) {
+      try {
+        const parsed = JSON.parse(String(row.citations)) as unknown;
+        if (!Array.isArray(parsed)) continue;
+        for (const entry of parsed) {
+          if (entry && typeof entry === 'object' && typeof (entry as { id?: unknown }).id === 'string') {
+            addChatCite.run(String(row.chat_id), (entry as { id: string }).id);
+          }
+        }
+      } catch { /* Ignore malformed historical citations JSON. */ }
+    }
+  },
+  // Cross-medium link graph: indexed normalized URLs and hosts across articles, comments, and social posts.
+  47: db => {
+    db.exec(`CREATE TABLE item_links (
+      item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      canonical_url TEXT NOT NULL,
+      host TEXT NOT NULL,
+      PRIMARY KEY (item_id, canonical_url)
+      ) WITHOUT ROWID;
+      CREATE INDEX item_links_url ON item_links(canonical_url, item_id);
+      CREATE INDEX item_links_host ON item_links(host, item_id);`);
+    const globalTracking = new Set(['fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref_src']);
+    const xTracking = new Set(['s', 't']);
+    const privateTlds = ['.local', '.internal', '.lan', '.localhost', '.home.arpa'];
+    const norm = (raw: unknown): { canonical: string; host: string } | null => {
+      if (typeof raw !== 'string' || !raw.trim()) return null;
+      let url: URL;
+      try { url = new URL(raw.trim()); } catch { return null; }
+      if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return null;
+      const rawHost = url.hostname.toLowerCase();
+      if (!rawHost || rawHost.endsWith('.') || !rawHost.includes('.') || rawHost === 'localhost' || /^(\d+\.){3}\d+$/.test(rawHost) || rawHost.includes(':')) return null;
+      if (privateTlds.some(suffix => rawHost.endsWith(suffix))) return null;
+      const host = rawHost.replace(/^www\./, '');
+      if (!host.includes('.')) return null;
+      url.protocol = 'https:';
+      url.hostname = host;
+      url.hash = '';
+      const isX = host === 'x.com' || host === 'twitter.com';
+      for (const key of [...url.searchParams.keys()]) {
+        const lower = key.toLowerCase();
+        if (lower.startsWith('utm_') || globalTracking.has(lower) || (isX && xTracking.has(lower))) url.searchParams.delete(key);
+      }
+      url.searchParams.sort();
+      if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, '') || '/';
+      return { canonical: url.href, host };
+    };
+    const addLink = db.prepare('INSERT OR IGNORE INTO item_links(item_id, canonical_url, host) VALUES (?, ?, ?)');
+    for (const row of db.prepare('SELECT id, url, comments_url, post FROM items').iterate() as Iterable<{ id: string; url: string; comments_url: string | null; post: string | null }>) {
+      const id = String(row.id);
+      const urls: unknown[] = [row.url, row.comments_url];
+      if (typeof row.post === 'string') {
+        try {
+          const post = JSON.parse(row.post) as { links?: { href?: unknown; kind?: unknown }[]; card?: { url?: unknown }; quote?: { links?: { href?: unknown; kind?: unknown }[]; url?: unknown } };
+          if (Array.isArray(post.links)) for (const entry of post.links) if (entry?.kind === 'link') urls.push(entry.href);
+          urls.push(post.card?.url);
+          if (Array.isArray(post.quote?.links)) for (const entry of post.quote.links) if (entry?.kind === 'link') urls.push(entry.href);
+          urls.push(post.quote?.url);
+        } catch { /* Ignore malformed post JSON. */ }
+      }
+      for (const raw of urls) {
+        const parsed = norm(raw);
+        if (parsed) addLink.run(id, parsed.canonical, parsed.host);
+      }
+    }
+  },
 };

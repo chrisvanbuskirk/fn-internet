@@ -34,16 +34,50 @@ const SAVED_BOOST = 1.25;
 // Each further passage from the same source or chat counts for less, so one busy source can't fill the page.
 const SAME_GROUP = 0.75;
 
-const date = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/, 'Use a date like 2026-11-02, or a full timestamp.')
-  .refine(value => !Number.isNaN(Date.parse(value)), 'That date does not exist.');
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+
+/** True when a YYYY-MM-DD (or full ISO timestamp) is a real calendar date, rejecting values like 2026-02-31. */
+export function isValidIsoDate(value: string): boolean {
+  const match = ISO_DATE_RE.exec(value);
+  if (!match) return false;
+  const [, y, m, d, hh, mm, ss] = match;
+  const year = Number(y), month = Number(m), day = Number(d);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) return false;
+  if (hh !== undefined && (Number(hh) > 23 || Number(mm) > 59 || (ss !== undefined && Number(ss) > 59))) return false;
+  const normalized = value.includes('T') ? (/(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : `${value}Z`) : `${value}T00:00:00.000Z`;
+  return !Number.isNaN(Date.parse(normalized));
+}
+
+export const isoDateValue = z.string().trim()
+  .refine(value => ISO_DATE_RE.test(value), 'Use a date like 2026-11-02, or a full timestamp.')
+  .refine(isValidIsoDate, 'That date does not exist.');
+
+/** Turns a validated ISO date or timestamp into an exact UTC ISO instant (inclusive end-of-day for date-only upper bounds). */
+export function normalizeIsoBound(value: string, endOfDay: boolean): string {
+  const trimmed = value.trim();
+  if (!trimmed.includes('T')) return `${trimmed}${endOfDay ? 'T23:59:59.999Z' : 'T00:00:00.000Z'}`;
+  const withZone = /(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed) ? trimmed : `${trimmed}Z`;
+  return new Date(withZone).toISOString();
+}
+
+/** Single-line folder filter with collapsed whitespace, rejecting control characters and empty values. */
+export const folderFilterValue = z.string()
+  .refine(value => !/[\p{Cc}]/u.test(value), 'Folder name cannot contain control characters.')
+  .transform(value => value.replace(/\s+/g, ' ').trim())
+  .refine(value => value.length >= 1 && value.length <= 60, 'Folder name must be between 1 and 60 characters.');
 
 export const researchInput = z.strictObject({
   query: z.string().trim().min(2).max(200).describe('What to look for. Words match by stem, and "quoted words" as a phrase. Common words like "the" are left out.'),
-  kinds: z.array(z.enum(RESEARCH_KINDS)).min(1).max(RESEARCH_KINDS.length).optional().describe('Which to search. All four unless you say, or items and transcripts when connectorId, sourceId, or saved narrows them.'),
+  kinds: z.array(z.enum(RESEARCH_KINDS)).min(1).max(RESEARCH_KINDS.length).optional().describe('Which to search. All four unless you say, or items and transcripts when connectorId, sourceId, folder, author, saved, or unread narrows them.'),
   connectorId: z.string().min(1).max(100).optional().describe('Only items and transcripts from this section, such as rss or podcast. Notes and chats are then left out unless kinds names them.'),
   sourceId: z.string().min(1).max(200).optional().describe('Only items and transcripts from this source. Notes and chats are then left out unless kinds names them.'),
+  folder: folderFilterValue.optional().describe('Only items and transcripts from sources in this folder. Notes and chats are then left out unless kinds names them.'),
+  author: z.string().trim().min(1).max(120).optional().describe('Only items and transcripts whose author includes these words. Notes and chats are then left out unless kinds names them.'),
   saved: z.boolean().optional().describe('true for only saved items and their transcripts. Notes and chats are then left out unless kinds names them.'),
-  since: date.optional().describe('Only what is dated from then on: an item\'s publication, a note\'s last change, or a chat message.'),
+  unread: z.boolean().optional().describe('true for only unread items and their transcripts. Notes and chats are then left out unless kinds names them.'),
+  since: isoDateValue.optional().describe('Only what is dated from then on: an item\'s publication, a note\'s last change, or a chat message.'),
+  until: isoDateValue.optional().describe('Only what is dated up through then: an item\'s publication, a note\'s last change, or a chat message.'),
   limit: z.number().int().min(1).max(20).default(10),
   offset: z.number().int().min(0).max(MAX_RESEARCH_PASSAGES).default(0),
 });
@@ -252,12 +286,13 @@ export function researchLibrary(store: Store, input: ResearchInput, options: Res
   const terms = researchTerms(input.query);
   if (!terms.length) throw new Error('Search for at least one word.');
   const needles = needlesOf(terms);
-  // Narrowing to a section, a source, or what's saved is a question about items, so notes and chats only come when asked for.
-  const narrowed = input.connectorId !== undefined || input.sourceId !== undefined || input.saved !== undefined;
+  // Narrowing to a section, source, folder, author, saved, or unread state is a question about items, so notes and chats only come when asked for.
+  const narrowed = input.connectorId !== undefined || input.sourceId !== undefined || input.folder !== undefined || input.author !== undefined || input.saved !== undefined || input.unread !== undefined;
   const kinds = new Set<ResearchKind>(input.kinds ?? (narrowed ? ['items', 'transcripts'] : RESEARCH_KINDS));
   // A time of day is compared as stored, which is always in UTC.
-  const since = input.since === undefined ? undefined : input.since.includes('T') ? new Date(input.since).toISOString() : input.since;
-  const filter: ResearchFilter = { connectorIds: options.readable, connectorId: input.connectorId, sourceId: input.sourceId, saved: input.saved, since };
+  const since = input.since === undefined ? undefined : normalizeIsoBound(input.since, false);
+  const until = input.until === undefined ? undefined : normalizeIsoBound(input.until, true);
+  const filter: ResearchFilter = { connectorIds: options.readable, connectorId: input.connectorId, sourceId: input.sourceId, folder: input.folder, author: input.author, saved: input.saved, unread: input.unread, since, until };
   const matched: LibraryResearch['matched'] = {};
   const candidates: Ranked[] = [];
 
@@ -297,7 +332,7 @@ export function researchLibrary(store: Store, input: ResearchInput, options: Res
   }
 
   if (kinds.has('notes')) {
-    const { matched: count, rows } = store.researchNotes(stemmedMatch(terms), since, CANDIDATES.notes);
+    const { matched: count, rows } = store.researchNotes(stemmedMatch(terms), since, CANDIDATES.notes, until);
     matched.notes = count;
     rows.forEach((note, rank) => {
       const shown = window(note.body, needles);
@@ -307,7 +342,7 @@ export function researchLibrary(store: Store, input: ResearchInput, options: Res
   }
 
   if (kinds.has('chats')) {
-    const { matched: count, rows } = store.researchChats(stemmedMatch(terms), { since, excludeChat: options.excludeChat }, CANDIDATES.chats);
+    const { matched: count, rows } = store.researchChats(stemmedMatch(terms), { since, until, excludeChat: options.excludeChat }, CANDIDATES.chats);
     matched.chats = count;
     let rank = 0;
     for (const message of rows) {

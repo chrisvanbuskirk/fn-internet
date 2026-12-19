@@ -5,6 +5,7 @@ import { createRssConnector, plainText } from './rss.js';
 import type { FeedFetcher } from './http.js';
 import { fetchApiJson, type ApiFetcher } from './api-http.js';
 import { youtubeArtwork } from './images.js';
+import { plainYoutubeDescription } from '../core/youtube-chapters.js';
 
 const configSchema = z.object({
   channelId: z.string().length(24).regex(/^UC[A-Za-z0-9_-]{22}$/, 'Use the 24-character YouTube channel ID beginning with UC.').optional(),
@@ -62,10 +63,14 @@ export function createYoutubeConnector(fetcher?: FeedFetcher, apiFetcher: ApiFet
           const date = details.videoPublishedAt ?? snippet.publishedAt;
           const timestamp = typeof date === 'string' ? Date.parse(date) : NaN;
           const summary = plainText(snippet.description, 1000);
+          const fullDesc = plainYoutubeDescription(snippet.description);
+          const text = fullDesc && (fullDesc.text.length > summary.length || fullDesc.text.includes('\n')) ? fullDesc : undefined;
           const author = plainText(snippet.videoOwnerChannelTitle ?? snippet.channelTitle, 200);
           items.push({ externalId: `yt:video:${videoId}`, kind: 'video', title, url: `https://www.youtube.com/watch?v=${videoId}`,
             imageUrl: youtubeArtwork(snippet.thumbnails, videoId),
-            ...(summary ? { summary } : {}), ...(author ? { author } : {}),
+            ...(summary ? { summary } : {}),
+            ...(text ? { text: text.text, ...(text.truncated ? { textTruncated: true } : {}) } : {}),
+            ...(author ? { author } : {}),
             ...(Number.isFinite(timestamp) ? { publishedAt: new Date(timestamp).toISOString() } : {}) });
         }
         context.signal.throwIfAborted();
@@ -81,7 +86,7 @@ export function createYoutubeConnector(fetcher?: FeedFetcher, apiFetcher: ApiFet
         await sleep(retryMs, undefined, { signal: context.signal });
         return read();
       });
-      return { ...batch, items: batch.items.map(item => ({ ...item, kind: 'video' as const })) };
+      return { ...batch, items: batch.items.map(({ textWhole: _textWhole, ...item }) => ({ ...item, kind: 'video' as const })) };
     },
   };
 }

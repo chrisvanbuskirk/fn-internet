@@ -24,6 +24,7 @@ const NEVER = new Map([
   ['/oauth/authorize', 'starts a device sign-in, which takes the place of one that is waiting'],
   ['/agent/chats/export', 'streams every chat'],
   ['/podcasts/episodes/{id}/audio', 'streams a whole audio file'],
+  ['/notes/{id}/audio', 'streams a whole audio file'],
 ]);
 
 const typeOf = value => value === null ? 'null' : Array.isArray(value) ? 'array' : Number.isInteger(value) ? 'integer' : typeof value;
@@ -113,10 +114,13 @@ function finders(read) {
     '/sources/{id}': () => source(), '/sources/{id}/removal': () => source(), '/sources/{id}/retention': () => source(), '/sources/{id}/schedule': () => source(),
     '/sources/{id}/avatar': async () => first('/people?limit=50', body => body?.items?.find(person => person.avatar)?.id),
     '/items/{id}': () => item(), '/items/{id}/thread': () => item('bluesky'),
+    '/items/{id}/references': () => item(),
+    '/items/{id}/related': () => item(),
     '/items/{id}/text': async () => first('/items?limit=50', body => body?.items?.find(entry => entry.hasText)?.id),
     '/items/{id}/image': async () => first('/items?limit=50', body => body?.items?.find(entry => entry.imageUrl)?.id),
     '/people/{id}': () => first('/people?limit=1'),
     '/notes/{id}': () => first('/notes?limit=1'),
+    '/notes/{id}/audio/meta': () => first('/notes?limit=1'),
     '/refreshes/{id}': () => first('/refreshes?limit=1'),
     '/podcasts/sources/{id}': () => source('podcast'), '/podcasts/sources/{id}/playback': () => source('podcast'), '/podcasts/sources/{id}/related': () => source('podcast'), '/podcasts/episodes/{id}': () => item('podcast'),
     '/catalog/{id}/icon': async () => first('/catalog', body => body?.sections?.flatMap(section => section.items).find(entry => entry.hasIcon)?.id),
@@ -126,7 +130,7 @@ function finders(read) {
 }
 
 /** Query a read needs before it means anything. */
-const NEEDS = { '/podcasts/transcripts/search': 'query=repair', '/home/preview': 'starter=front', '/agent/chats/search': 'query=the', '/people/mentions': 'query=a' };
+const NEEDS = { '/podcasts/transcripts/search': 'query=repair', '/home/preview': 'starter=front', '/agent/chats/search': 'query=the', '/agent/chats/current': 'section=today', '/people/mentions': 'query=a' };
 
 /**
  * Makes every read in the contract against `base`, and returns one entry for each: passed, failed with what was

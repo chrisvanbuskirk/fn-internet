@@ -36,6 +36,25 @@ const downloads = [
   },
 ];
 
+const releaseHighlights = [
+  {
+    title: 'Cohesive agent & persistent story chats',
+    text: 'Story chats stay tied to their story across restarts. Use @ for people and # for sources, folders, or notes, save answers as cited notes, turn prompts into automations, and undo explicit quick edits in one click.',
+  },
+  {
+    title: 'Scoped automations & living dossiers',
+    text: 'Target automations to chosen sections, folders, or sources with time windows and skip-when-empty, pick a model per routine, and append dated briefings into a single living dossier note.',
+  },
+  {
+    title: 'Living Home & story backlinks',
+    text: 'Embed your latest agent briefing note, a website folder, or a saved search right inside Home’s locked frame. Open stories show Referenced in backlinks and people who shared the same link.',
+  },
+  {
+    title: 'Podcast DJ, Library Gardener, chapters & audio briefings',
+    text: 'Build time-budgeted Up Next queues, audit and tune noisy or stale sources, jump straight to YouTube chapters, and turn any note into a saved private MP3 audio briefing with OpenAI or ElevenLabs.',
+  },
+];
+
 const sections = [
   { name: 'Websites', text: 'Full articles pulled in cleanly without pop-ups or clutter. Organize feeds into folders, save any web page to read later, and read sites you subscribe to on your own terms.', icon: 'M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z' },
   { name: 'Podcasts', text: 'Download episodes, make searchable transcripts on your own computer, skip sponsor ads, shorten silences, and export audio clips.', icon: 'M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3' },
@@ -151,15 +170,15 @@ const features = [
       <ul class="facts">
         <li>
           <h3>Research with real citations</h3>
-          <p>Ask questions across everything you collect and get answers with clickable links straight to the source article or the exact timestamp in a podcast transcript.</p>
+          <p>Ask questions across articles, podcast transcripts, notes, and social posts using @ and # library mentions, and get clickable links straight to the story or exact timestamp.</p>
         </li>
         <li>
-          <h3>You approve every change</h3>
-          <p>The agent can suggest new feeds, flag podcast sponsor ads, organize sources, or draft posts. Anything that spends money, changes an account, or removes data waits for your click on a Yes/No card.</p>
+          <h3>Quick edits with Undo, cards for everything big</h3>
+          <p>Explicit everyday edits like saving, organizing folders, or building a podcast queue run with one-click Undo. Anything that spends money, changes an account, or removes data waits for your click on a Yes/No card.</p>
         </li>
         <li>
-          <h3>Custom Home pages &amp; routines</h3>
-          <p>Pick from ten built-in Home themes or describe the page you want in plain English and let the agent build it, with Undo. Set up scheduled routines like a morning digest. On macOS for now.</p>
+          <h3>Living Home, dossiers &amp; audio briefings</h3>
+          <p>Design custom Home pages that embed your latest briefing note or folder, schedule scoped automations and living dossiers, audit stale feeds, or turn any note into a saved MP3 audio briefing with OpenAI or ElevenLabs.</p>
         </li>
         <li>
           <h3>Private by default</h3>
@@ -198,6 +217,23 @@ const features = [
     <div class="wrap">
       <h2>Download fn internet</h2>
       <p class="sub">Version {VERSION} (early alpha, built solo, and moving fast). Free, open source, and MIT licensed. Every release includes SHA256 checksums and signed in-app updates. Until a 1.0 freeze occurs, breaking changes to the HTTP API, MCP tools, and client conformance are possible.</p>
+      <div class="release-card" aria-labelledby="release-card-heading">
+        <div class="release-card-head">
+          <div>
+            <p class="release-badge">Latest release · {TAG}</p>
+            <h3 id="release-card-heading">What’s new in {TAG}</h3>
+          </div>
+          <a class="btn" href={`${RELEASES}/tag/${TAG}`}>Full release notes</a>
+        </div>
+        <ul class="release-list">
+          {releaseHighlights.map(item => (
+            <li>
+              <strong>{item.title}</strong>
+              <p>{item.text}</p>
+            </li>
+          ))}
+        </ul>
+      </div>
       <ul class="downloads">
         {downloads.map(platform => (
           <li>

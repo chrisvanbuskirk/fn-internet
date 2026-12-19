@@ -430,6 +430,10 @@ export interface ItemQuery {
   sourceId?: string;
   connectorId?: string;
   connectorIds?: readonly string[];
+  folder?: string;
+  author?: string;
+  since?: string;
+  until?: string;
   unread?: boolean;
   saved?: boolean;
   query?: string;
@@ -607,6 +611,8 @@ export interface HomeView {
   css: string;
   /** The items on the page. Opening or saving anything else is refused by the window. */
   items: { id: string; read: boolean; saved: boolean }[];
+  /** Note IDs embedded on the page, when any data-note widgets resolved. Opening any other note is refused by the window. */
+  notes?: string[];
   /** Whether a list on the page keeps going as it's scrolled, so the window asks for more with GET /home/more. */
   more: boolean;
   /** Why this page isn't being shown. The tree is empty, and a client shows Today. */
@@ -811,6 +817,21 @@ export interface AccountSourceProposal {
   avatarUrl?: string;
 }
 
+/**
+ * Where a chat came from. `chat` is a conversation a person started on its own. `item` and `section` were asked on a
+ * story or a section, `home` is one request on Home, `automation` is one run, and `program` was sent by another program.
+ */
+export type ChatOrigin = 'chat' | 'item' | 'section' | 'home' | 'automation' | 'program';
+export const CHAT_ORIGINS: readonly ChatOrigin[] = ['chat', 'item', 'section', 'home', 'automation', 'program'];
+
+/**
+ * What a chat is about. A story has one chat. `title` is the story's own, written by strangers, and null once the story
+ * is gone or for a caller it isn't shared with. A section has one chat for each local day.
+ */
+export type ChatContext =
+  | { kind: 'item'; itemId: string; title: string | null; connectorId: string | null; removed: boolean }
+  | { kind: 'section'; section: string; day: string };
+
 export interface AgentChat {
   id: string;
   title: string;
@@ -825,6 +846,12 @@ export interface AgentChat {
   messageCount: number;
   /** Set when the chat is one run of an automation. Such chats are listed with their automation, not with conversations. */
   automationId?: string;
+  /** Where the chat was started, which never changes once it has a message. */
+  origin: ChatOrigin;
+  /** The story or section a chat is about, for the ones started on one. */
+  context?: ChatContext;
+  /** Cards in it still waiting for the person. */
+  waiting: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -854,7 +881,14 @@ export interface AgentCitation {
   url: string;
 }
 
-export type AgentScope = { kind: 'item'; itemId: string } | { kind: 'section'; section: string } | { kind: 'home' };
+export interface SectionFilter {
+  query?: string;
+  unread?: boolean;
+  favorite?: boolean;
+  connectorId?: string;
+}
+
+export type AgentScope = { kind: 'item'; itemId: string } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
 
 export interface AgentMessage {
   id: string;
@@ -913,6 +947,16 @@ export interface DirectorySearchChange {
   kind: 'podcast' | 'youtube';
 }
 
+export type UiNavView = 'home' | 'today' | 'everything' | 'saved' | 'podcasts' | 'youtube' | 'people' | 'agent' | 'automations' | 'connections' | 'settings' | 'source' | 'folder';
+
+/** Local navigation or reading-list action in the desktop window. Carries no external addresses and makes no network request. */
+export type UiWindowAction =
+  | { ui: 'open_item'; id: string; seconds?: number }
+  | { ui: 'show_items'; title: string; ids: string[] }
+  | { ui: 'open_note'; id: string }
+  | { ui: 'open_view'; view: UiNavView; sourceId?: string; folder?: string; settingsSection?: string }
+  | { ui: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 80 | 90 | 100 | 110 | 125 | 150 | 175 | 200 };
+
 /** Text a person or an agent wrote and kept. It belongs to the library, like anything else in it. */
 export interface Note {
   id: string;
@@ -921,6 +965,22 @@ export interface Note {
   createdBy: 'person' | 'agent';
   createdAt: string;
   updatedAt: string;
+  hasAudio?: boolean;
+}
+
+/** Notes and chats that cite or focus on a specific library item. */
+export interface ItemReferences {
+  notes: { id: string; title: string; updatedAt: string }[];
+  chats: { id: string; title: string; origin: ChatOrigin; updatedAt: string }[];
+}
+
+/** An unfollowed domain frequently linked by sources the user follows. */
+export interface BlogrollEntry {
+  host: string;
+  links: number;
+  sources: number;
+  sampleSources: string[];
+  sampleUrls: string[];
 }
 
 export interface AgentSearchHit {
@@ -967,8 +1027,8 @@ export interface AgentProposal {
   level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes';
   title: string;
   changes: string[];
-  /** What only the window can do: host settings, or opening a page. It claims the card, then does it. */
-  windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | null;
+  /** What only the window can do: host settings, opening a page, or local UI navigation. It claims the card, then does it. */
+  windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null;
   /** The agent had read feed text by then, so that text may be where this idea came from. */
   afterReading: boolean;
   status: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired';

@@ -5,10 +5,11 @@ import { chooseTheme } from './theme.ts';
 import { chooseTextSize } from './text-size.ts';
 import { openPage } from './browser.ts';
 import { openDirectorySearch } from './directory-search.ts';
+import { dispatchUiAction } from './ui-actions.ts';
 import { turnEnded } from './live-turn.ts';
-import type { AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow } from './types.ts';
+import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
 
-export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null }
+export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null; audioNoteId?: string | undefined; queueChanged?: true | undefined }
 
 export interface Exchange {
   id: number;
@@ -30,17 +31,36 @@ export interface Exchange {
   shows?: SuggestedShow[];
   /** Changes it made with no card, each with Undo. They aren't stored, so they're only on the answer while it's on screen. */
   changes?: QuickChange[];
+  /** Whether the chat read strangers' words by the end of this turn. */
+  readUntrusted?: boolean;
 }
 
 /** Replies the agent offered after its last answer, and what a click needs to send one. */
 export interface OfferedReplies { replies: string[]; scope: AgentScope | null; runtime: string; model: string | null | undefined }
-export interface AgentThread { threadId: string | null; runtime: string | null; model?: string | null; exchanges: Exchange[]; replies?: OfferedReplies | null }
+export interface AgentThread {
+  threadId: string | null; runtime: string | null; model?: string | null; exchanges: Exchange[]; replies?: OfferedReplies | null;
+  /** The person asked for a new chat here, so the next message starts one rather than carrying on the story's or section's. */
+  fresh?: boolean;
+}
 
 // Conversations last until the app closes, like the server's own copy. Nothing here is saved.
 let threads = new Map<string, AgentThread>();
 let active: AbortController | null = null;
 let nextExchange = 1;
 const listeners = new Set<() => void>();
+let pendingAutomationDraft: { name: string; instruction: string; target?: 'note' | 'home' | 'chat' } | null = null;
+
+export function setPendingAutomationDraft(draft: { name: string; instruction: string; target?: 'note' | 'home' | 'chat' }): void {
+  pendingAutomationDraft = draft;
+}
+
+export function peekPendingAutomationDraft(): { name: string; instruction: string; target?: 'note' | 'home' | 'chat' } | null {
+  return pendingAutomationDraft;
+}
+
+export function clearPendingAutomationDraft(): void {
+  pendingAutomationDraft = null;
+}
 
 function publish(key: string, change: (thread: AgentThread) => AgentThread): void {
   threads = new Map(threads).set(key, change(threads.get(key) ?? { threadId: null, runtime: null, exchanges: [] }));
@@ -203,24 +223,62 @@ export function clearExchanges(key: string): void {
   publish(key, current => ({ ...current, exchanges: current.exchanges.filter(exchange => exchange.running || !exchange.started) }));
 }
 
-async function startTurn(scope: AgentScope | null, question: string, runtime: string, model: string | null | undefined, threadId: string | null, signal: AbortSignal, suggested = false): Promise<Response> {
-  let chatId = threadId;
-  if (!chatId) {
-    const created = await agentFetch('/chats', 'POST', { runtime }, signal);
-    if (!created.ok) throw new Error('The agent could not start a chat.');
-    chatId = (await created.json() as { id: string }).id;
-  }
-  const response = await agentFetch(`/chats/${encodeURIComponent(chatId)}/messages`, 'POST', { question, ...(scope ? { scope } : {}), runtime, ...(model !== undefined ? { model } : {}), ...(suggested ? { suggested: true } : {}) }, signal);
-  // The chat may have been deleted elsewhere. A new one carries on.
-  if (response.status === 404 && threadId) return startTurn(scope, question, runtime, model, null, signal, suggested);
+/**
+ * Sends a message. With no chat named, the server finds the story's or section's chat or makes a new one, and only once
+ * it has taken the message, so a refused one leaves no empty chat behind. `fresh` asks for a new chat whatever is there.
+ */
+/** Starts this place over: the next message begins a new chat, with any agent. What was said stays in the Agent view. */
+export function startNewChat(key: string): void {
+  publish(key, thread => ({ ...thread, threadId: null, runtime: null, model: null, replies: null, fresh: true, exchanges: thread.exchanges.filter(exchange => exchange.running) }));
+}
+
+/** Drops questions that never reached the server, so a place for new messages starts clean. */
+export function clearUnsent(key: string): void {
+  const thread = threads.get(key);
+  if (!thread?.exchanges.some(exchange => !exchange.running && !exchange.started)) return;
+  publish(key, current => ({ ...current, exchanges: current.exchanges.filter(exchange => exchange.running || exchange.started) }));
+}
+
+/** The story or section a field asks about, as the server looks its chat up. */
+export type ChatPlace = { item: string } | { section: string };
+
+/**
+ * Finds the chat a story or section has now, so a question asked here carries it on, even after the app was closed.
+ * A section's is today's. It's asked each time the field shows, so a chat archived or deleted elsewhere, or a section's
+ * chat from a day that has passed, isn't carried on. It waits while a question here is answering, and after the person
+ * asked for a new chat, until that chat starts.
+ */
+export function usePlaceChat(key: string, place: ChatPlace | null, epoch = 0): void {
+  const query = !place ? null : 'item' in place ? `item=${encodeURIComponent(place.item)}` : `section=${encodeURIComponent(place.section)}`;
+  useEffect(() => {
+    if (!query) return;
+    let current = true;
+    void agentApi<{ chat: AgentChat | null }>(`/agent/chats/current?${query}`).then(({ chat }) => {
+      const now = threads.get(key);
+      if (!current || now?.fresh || now?.exchanges.some(exchange => exchange.running)) return;
+      if ((now?.threadId ?? null) === (chat?.id ?? null)) return;
+      // What showed for another chat goes with it. Its record is in the Agent view.
+      publish(key, thread => ({ ...thread, threadId: chat?.id ?? null, runtime: chat?.runtime ?? null, model: chat?.model ?? null, replies: null, exchanges: thread.exchanges.filter(exchange => !exchange.started) }));
+    }).catch(() => { /* The first question finds it, or starts one. */ });
+    return () => { current = false; };
+  }, [key, query, epoch]);
+}
+
+async function startTurn(scope: AgentScope | null, question: string, runtime: string, model: string | null | undefined, threadId: string | null, fresh: boolean, signal: AbortSignal, suggested = false): Promise<Response> {
+  const response = await agentFetch(threadId ? `/chats/${encodeURIComponent(threadId)}/messages` : '/messages', 'POST', { question, ...(scope ? { scope } : {}), runtime, ...(model !== undefined ? { model } : {}), ...(suggested ? { suggested: true } : {}), ...(!threadId && fresh ? { fresh: true } : {}) }, signal);
+  // The chat may have been deleted elsewhere. The story's or section's next chat carries on, or a new one.
+  if (response.status === 404 && threadId) return startTurn(scope, question, runtime, model, null, false, signal, suggested);
   if (response.ok) return response;
   if (response.status === 409) setBusyElsewhere(true);
   const data = await response.json().catch(() => null) as { error?: string } | null;
   throw new Error(data?.error || 'The agent could not start.');
 }
 
-/** `suggested` says the person clicked one of the agent's replies rather than typing it. */
-export async function ask(key: string, scope: AgentScope | null, question: string, runtime: string, model?: string | null, suggested = false): Promise<void> {
+/**
+ * `suggested` says the person clicked one of the agent's replies rather than typing it. `onStarted` gives the key the
+ * conversation goes by once the server has made its chat, for a message that began with no chat to name.
+ */
+export async function ask(key: string, scope: AgentScope | null, question: string, runtime: string, model?: string | null, suggested = false, onStarted?: (chatId: string) => string): Promise<void> {
   if (active) return;
   const controller = new AbortController();
   active = controller;
@@ -229,12 +287,22 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
   publish(key, thread => ({ ...thread, ...(model !== undefined ? { model } : {}), replies: null, exchanges: [...thread.exchanges, { id, question, text: '', citations: [], proposals: [], error: null, running: true, started: false }] }));
   const onEvent = (event: AgentEvent) => {
     if (event.type === 'started') {
-      publish(key, thread => ({ ...thread, threadId: event.chatId, runtime: event.runtime }));
+      const named = onStarted?.(event.chatId);
+      if (named && named !== key) {
+        // What has streamed so far moves with it, so the view that opens on the chat shows this turn.
+        const moved = threads.get(key);
+        threads = new Map(threads);
+        threads.delete(key);
+        if (moved) threads.set(named, moved);
+        key = named;
+      }
+      publish(key, thread => ({ ...thread, threadId: event.chatId, runtime: event.runtime, fresh: false }));
       update(exchange => ({ ...exchange, started: true, messageId: event.messageId }));
     }
-    else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name }));
+    else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name, ...(event.readUntrusted ? { readUntrusted: true } : {}) }));
     // The person named it in what they just asked, so it runs now, in Connections, where they choose what to add.
     else if (event.type === 'search') openDirectorySearch(event.search);
+    else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
     else if (event.type === 'undo') update(exchange => ({ ...exchange, changes: [...(exchange.changes ?? []), event.undo] }));
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
@@ -243,12 +311,14 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     else if (event.type === 'proposal') update(exchange => ({ ...exchange, proposals: [...exchange.proposals, { card: event.proposal, state: 'open', message: null }] }));
     else if (event.type === 'citations') update(exchange => ({ ...exchange, citations: event.items }));
     else if (event.type === 'error') update(exchange => ({ ...exchange, error: event.message }));
+    else if (event.type === 'done' && event.readUntrusted !== undefined) update(exchange => ({ ...exchange, readUntrusted: event.readUntrusted }));
   };
   try {
     // A conversation stays with one agent, so switching agents starts a new one.
     const current = threads.get(key);
     // A chat with no agent yet, such as one started from the CLI, carries on with this one.
-    const response = await startTurn(scope, question, runtime, model, current?.threadId && (current.runtime === null || current.runtime === runtime) ? current.threadId : null, controller.signal, suggested);
+    const carriesOn = Boolean(current?.threadId && !current.fresh && (current.runtime === null || current.runtime === runtime));
+    const response = await startTurn(scope, question, runtime, model, carriesOn ? current!.threadId : null, Boolean(current?.fresh || current?.threadId), controller.signal, suggested);
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
     let buffered = '';
@@ -268,6 +338,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     active = null;
     update(exchange => ({ ...exchange, running: false }));
     turnEnded();
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('fn:agent-turn-done'));
   }
 }
 
@@ -282,8 +353,9 @@ export const setComposerDraft = (text: string) => { pendingDraft = text; };
 export const FILL_MY_LIBRARY = 'Help me fill my library. I like ';
 
 /** The person's click. Only this window has the token that can apply a proposal. */
-/** Only these settings can come from a card, whatever a proposal holds. Paths, ports, and sharing are never among them. */
-async function applyInWindow(windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange): Promise<void> {
+/** Only these settings and local actions can come from a card, whatever a proposal holds. Paths, ports, and sharing are never among them. */
+async function applyInWindow(windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction): Promise<void> {
+  if ('ui' in windowChange) return dispatchUiAction(windowChange);
   if ('address' in windowChange) return openPage(windowChange.address);
   if ('query' in windowChange) return openDirectorySearch(windowChange);
   const { refreshEnabled, keepRunning, theme, textSize } = windowChange;
@@ -314,9 +386,11 @@ export async function decideCard(card: ConfirmationCard, decision: 'apply' | 'de
     const data = await response.json() as ConfirmationOutcome & { error?: string };
     if (response.ok && data.status === 'applied' && inWindow) {
       try { await applyInWindow(card.windowChange!); }
-      catch (error) { return { status: 'failed', message: typeof error === 'string' ? error : 'The app could not change that setting.' }; }
+      catch (error) { return { status: 'failed', message: error instanceof Error ? error.message : typeof error === 'string' ? error : 'The app could not complete that action.' }; }
     }
     if (data.status === 'applied' && data.podcastsChanged) window.dispatchEvent(new Event('podcast-playback-changed'));
+    if (data.status === 'applied' && data.queueChanged) window.dispatchEvent(new Event('fn:open-up-next'));
+    if (data.status === 'applied' && (data.notesChanged || data.audioNoteId)) window.dispatchEvent(new Event('fn:notes-changed'));
     return response.ok ? data : { status: 'failed', message: data.error || 'That change could not be made.' };
   } catch (error) {
     return { status: 'failed', message: typeof error === 'string' ? error : 'The local server could not be reached.' };
@@ -324,10 +398,10 @@ export async function decideCard(card: ConfirmationCard, decision: 'apply' | 'de
 }
 
 export async function decide(key: string, exchangeId: number, card: ConfirmationCard, decision: 'apply' | 'decline'): Promise<ConfirmationOutcome> {
-  const mark = (state: Proposal['state'], message: string | null = null) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id !== exchangeId ? exchange : { ...exchange, proposals: exchange.proposals.map(proposal => proposal.card.id === card.id ? { ...proposal, state, message } : proposal) }) }));
+  const mark = (state: Proposal['state'], message: string | null = null, extra: Pick<Proposal, 'audioNoteId' | 'queueChanged'> = {}) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id !== exchangeId ? exchange : { ...exchange, proposals: exchange.proposals.map(proposal => proposal.card.id === card.id ? { ...proposal, state, message, ...extra } : proposal) }) }));
   mark('working');
   const outcome = await decideCard(card, decision);
-  if (outcome.status === 'applied') mark('applied', outcome.detail ?? null);
+  if (outcome.status === 'applied') mark('applied', outcome.detail ?? null, { ...(outcome.audioNoteId ? { audioNoteId: outcome.audioNoteId } : {}), ...(outcome.queueChanged ? { queueChanged: true } : {}) });
   else if (outcome.status === 'declined') mark('declined');
   else mark('failed', outcome.message);
   return outcome;

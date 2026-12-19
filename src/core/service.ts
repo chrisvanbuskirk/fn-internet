@@ -1,7 +1,9 @@
 import { collectionCounts, collectionQuery, collectionRun } from './collection-log.js';
 import { canonicalUrl, selectEditionItems } from './edition.js';
 export { canonicalUrl };
-import type { CollectionReason, CollectionRun, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import type { Automation, AutomationScope } from './automations.js';
+import type { CollectionReason, CollectionRun, ItemReferences, BlogrollEntry, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import { citationParts } from './citations.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync } from 'node:fs';
@@ -13,15 +15,16 @@ import { DeviceAccess } from './devices.js';
 import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
 import { ImageCache, KeptImages } from './images.js';
-import type { QueueChange } from './podcast-types.js';
+import type { QueueChange, UpNextPlan } from './podcast-types.js';
+import { BriefingAudioStore, maxSpeechChars, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
 import { PodcastLibrary, AudioMissing, PodcastError } from './podcasts.js';
 import { Threads } from './threads.js';
 import { Inbox } from './inbox.js';
-import { researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
+import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
 import { imageUrl } from '../connectors/images.js';
 import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { pageContents } from './pages.js';
-import { fetchApiJson, fetchKeyedJson, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, type ApiFetcher, type KeyedFetcher, type ProviderWriter } from '../connectors/api-http.js';
+import { ELEVENLABS_DEFAULT_VOICE, fetchApiJson, fetchKeyedJson, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type KeyedFetcher, type ProviderWriter, type SpeechProvider, type SpeechSynthesizer } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
 import { postImage, postWords, type PostImageSlot } from './posts.js';
@@ -47,7 +50,7 @@ import { checkKey, KeyCheckError, type KeyCheckResult } from './key-check.js';
 import { BRAVE_GAP_MS, readWebPage, RequestPacer, searchNatively, searchWeb, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
 import { createRssConnector } from '../connectors/rss.js';
 import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
-import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
+import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
 import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
 import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention, type Site, type SiteList, type SiteReader, type SiteState, type SiteStop, type SiteView } from './types.js';
@@ -116,7 +119,8 @@ const pagination = z.object({
   limit: z.number().int().min(1).max(100).default(20),
   offset: z.number().int().min(0).max(1_000_000).default(0),
 }).strict();
-const noteInput = z.object({ id: z.string().min(1).max(200).optional(), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(12_000) }).strict();
+export const MAX_NOTE_BODY = 12_000;
+const noteInput = z.object({ id: z.string().min(1).max(200).optional(), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(MAX_NOTE_BODY) }).strict();
 const onboardingStatusSchema = z.enum(['pending', 'in_progress', 'completed', 'skipped']);
 const onboardingKindSchema = z.enum(['websites', 'podcasts', 'youtube', 'people']);
 const onboardingSocialSchema = z.enum(['bluesky', 'mastodon', 'x']);
@@ -134,8 +138,10 @@ const onboardingUpdateSchema = z.object({
   selectedKinds: z.array(onboardingKindSchema).max(4).optional(),
   selectedSocial: z.array(onboardingSocialSchema).max(3).optional(),
 }).strict();
-/** Single-line folder label; whitespace or empty clears the folder to null. */
-const folderName = z.string().transform(value => value.replace(/\s+/g, ' ').trim())
+/** Single-line folder label; whitespace or empty clears the folder to null. Rejects control characters and prompt delimiters. */
+const folderName = z.string()
+  .refine(value => !/[\p{Cc}]/u.test(value), 'Folder name cannot contain control characters.')
+  .transform(value => value.replace(/\s+/g, ' ').trim())
   .refine(value => value.length <= 60, 'Folder name must be 60 characters or fewer.')
   .transform(value => value || null);
 const folderInput = z.union([folderName, z.null()]).optional();
@@ -389,6 +395,10 @@ export class InternetService {
   feedFetcher: FeedFetcher = fetchFeed;
   /** Brave, Firecrawl, and Perplexity, each with the person's own key. */
   keyedFetcher: KeyedFetcher = fetchKeyedJson;
+  /** OpenAI or ElevenLabs speech synthesis for personal audio briefings. Replaced in tests so nothing really goes out. */
+  speechSynthesizer: SpeechSynthesizer = synthesizeSpeech;
+  private readonly briefingAudio: BriefingAudioStore;
+  private synthesizingNoteAudio = false;
   /** What moves the app's browser for sites a person signs in to. A stand-in in tests and the demo, which open nothing. */
   siteEngine: SiteEngine = chromeEngine;
   /** The wait between a site's pages and each page's deadline, which tests replace so nothing really waits. */
@@ -420,6 +430,7 @@ export class InternetService {
     this.accounts = new AccountManager(resolve(dataDir), { ...accountOptions, credentials: this.credentials });
     this.store = new Store(resolve(dataDir));
     this.podcasts = new PodcastLibrary(this.store, this.dataPath, this.now, () => this.todayIds(), () => this.elevenLabsApiKey());
+    this.briefingAudio = new BriefingAudioStore(this.dataPath);
     this.images = new ImageCache(imageFetcher);
     this.faces = new KeptImages(join(this.dataPath, 'images', 'people'), this.images);
     this.providerApi = accountOptions.apiFetcher ?? fetchApiJson;
@@ -708,6 +719,21 @@ export class InternetService {
       if (!here) throw new AccountError('Up Next can only be changed on this computer.');
       this.podcasts.undoUpNext(before, queue, change.id);
     }) } : {}) };
+  }
+
+  podcastQueuePlan(plan: UpNextPlan, token?: string) {
+    const { before, queue, downloads, totalDurationSeconds } = this.podcasts.applyUpNextPlan(plan, token);
+    if (downloads > 0) void this.podcasts.start().catch(() => {});
+    const changed = before.length !== queue.items.length || before.some((id, index) => id !== queue.items[index]?.id);
+    return {
+      total: queue.items.length,
+      downloads,
+      totalDurationSeconds,
+      ...(changed ? { undo: this.undoKeep('Updated Up Next.', here => {
+        if (!here) throw new AccountError('Up Next can only be changed on this computer.');
+        this.podcasts.undoUpNextPlan(before, queue);
+      }) } : {}),
+    };
   }
 
   /** Keeps how to take back a change that ran with no card, and returns what names it. */
@@ -1417,12 +1443,13 @@ export class InternetService {
     return this.store.sourceAdd({ ...parsed, config: connector.configSchema.parse(parsed.config) });
   }
 
-  /** `query` keeps sources whose name has every one of its words, and `connectorId` keeps one kind, within `connectorIds`. */
-  sourceList({ connectorIds, query, connectorId, ...paging }: { limit?: number; offset?: number; connectorIds?: readonly string[]; query?: string; connectorId?: string } = {}): Page<Source> {
+  /** `query` keeps sources whose name has every one of its words, `connectorId` keeps one kind, and `folder` keeps one folder. */
+  sourceList({ connectorIds, query, connectorId, folder, ...paging }: { limit?: number; offset?: number; connectorIds?: readonly string[]; query?: string; connectorId?: string; folder?: string } = {}): Page<Source> {
     const { limit, offset } = pagination.parse(paging);
     const kinds = connectorId === undefined ? connectorIds : (connectorIds ?? [connectorId]).filter(id => id === connectorId);
     const words = (query ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
-    return this.store.sourceList(limit, offset, kinds, words);
+    const normalizedFolder = folder === undefined ? undefined : folderFilterValue.parse(folder);
+    return this.store.sourceList(limit, offset, kinds, words, normalizedFolder);
   }
 
   /**
@@ -2737,10 +2764,14 @@ export class InternetService {
   }
 
   itemList(query: ItemQuery = {}, digest?: PodcastDigestWindow, options?: { summariesOnly?: boolean }): ItemPage {
-    const { after, ...parsed } = pagination.extend({
+    const { after, since, until, ...parsed } = pagination.extend({
       sourceId: z.string().min(1).optional(), unread: z.boolean().optional(), saved: z.boolean().optional(),
       connectorId: z.string().min(1).max(100).optional(),
       connectorIds: z.array(z.string().min(1).max(100)).max(20).optional(),
+      folder: folderFilterValue.optional(),
+      author: z.string().trim().min(1).max(120).optional(),
+      since: isoDateValue.optional(),
+      until: isoDateValue.optional(),
       query: z.string().trim().min(1).max(200).optional(),
       after: z.string().min(1).max(400).transform((text, context) => {
         const position = readItemPosition(text);
@@ -2748,8 +2779,11 @@ export class InternetService {
         return position ?? z.NEVER;
       }).optional(),
     }).strict().parse(query);
+    const normalizedSince = since === undefined ? undefined : normalizeIsoBound(since, false);
+    const normalizedUntil = until === undefined ? undefined : normalizeIsoBound(until, true);
+    const bounds = { ...(normalizedSince !== undefined ? { since: normalizedSince } : {}), ...(normalizedUntil !== undefined ? { until: normalizedUntil } : {}) };
     const summariesOnly = options?.summariesOnly ? { summariesOnly: true } : {};
-    return this.store.itemList(after ? { ...parsed, ...summariesOnly, after } : { ...parsed, ...summariesOnly }, digest);
+    return this.store.itemList(after ? { ...parsed, ...bounds, ...summariesOnly, after } : { ...parsed, ...bounds, ...summariesOnly }, digest);
   }
 
   /** A digest can open or cite only an episode its own list would return, even if the show was just removed. */
@@ -2816,7 +2850,9 @@ export class InternetService {
     const { query: text, limit, offset, after } = z.object({ query: z.string().trim().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(50), offset: z.number().int().min(0).max(1_000_000).default(0), after: afterField })
       .strict().refine(value => !(value.after && value.query !== undefined), { message: 'Search results page by offset only.', path: ['after'] }).parse(query);
     const terms = text === undefined ? null : searchTerms(text);
-    return terms?.length === 0 ? { items: [], total: 0, limit, offset, nextOffset: null, nextAfter: null } : this.store.noteList({ terms, limit, offset, ...(after ? { after } : {}) });
+    if (terms?.length === 0) return { items: [], total: 0, limit, offset, nextOffset: null, nextAfter: null };
+    const page = this.store.noteList({ terms, limit, offset, ...(after ? { after } : {}) });
+    return { ...page, items: page.items.map(note => this.briefingAudio.meta(note.id) ? { ...note, hasAudio: true } : note) };
   }
 
   searchPodcastTranscripts(input: unknown) { return searchPodcastTranscripts(this.store, input); }
@@ -2829,7 +2865,7 @@ export class InternetService {
   noteRead(id: string): Note {
     const note = this.store.noteFind(id);
     if (!note) throw new Error('Note not found.');
-    return note;
+    return this.briefingAudio.meta(id) ? { ...note, hasAudio: true } : note;
   }
 
   noteSave(input: unknown, createdBy: Note['createdBy']): Note {
@@ -2837,11 +2873,318 @@ export class InternetService {
     const now = new Date(this.now()).toISOString();
     if (id === undefined) return this.store.noteAdd({ id: randomUUID(), title, body, createdBy, createdAt: now, updatedAt: now });
     if (!this.store.noteChange(id, { title, body, createdBy, now })) throw new Error('Note not found.');
+    // Replacing a note's text invalidates any audio briefing synthesized from the old text.
+    this.briefingAudio.remove(id);
     return this.noteRead(id);
   }
 
   noteDelete(id: string): void {
     if (!this.store.noteRemove(id)) throw new Error('Note not found.');
+    this.briefingAudio.remove(id);
+  }
+
+  /** Speech providers that have an API key saved on this computer (presence check only; never decrypts values). */
+  speechProvidersConfigured(): SpeechProvider[] {
+    if (this.credentials.locked()) return [];
+    const available: SpeechProvider[] = [];
+    for (const [id, cred] of [['openai', 'openai.apiKey'], ['elevenlabs', 'elevenlabs.apiKey']] as const) {
+      try { if (this.credentials.status(cred).configured) available.push(id); } catch { /* Unreadable key is skipped. */ }
+    }
+    return available;
+  }
+
+  /** Computes the bound speech preview for a note (provider, voice, cleaned text, and content digest). */
+  noteAudioPreview(id: string, input: { provider?: SpeechProvider; voice?: string } = {}) {
+    const note = this.noteRead(id);
+    const configured = this.speechProvidersConfigured();
+    const provider: SpeechProvider | undefined = input.provider ?? configured[0];
+    if (!provider) throw new KeyCheckError('Add an OpenAI or ElevenLabs API key in Connections to generate audio briefings.', 'not_set_up');
+    if (!configured.includes(provider)) throw new KeyCheckError(`No ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
+    const voice = input.voice ?? (provider === 'openai' ? 'nova' : ELEVENLABS_DEFAULT_VOICE);
+    if (provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
+      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
+    }
+    if (provider === 'elevenlabs' && !/^[A-Za-z0-9]{10,40}$/.test(voice)) {
+      throw new AccountError('Provide a valid ElevenLabs voice ID.');
+    }
+    const maxChars = maxSpeechChars(provider);
+    const fullSpoken = noteToSpokenText(note.title, note.body, 100_000);
+    const spoken = noteToSpokenText(note.title, note.body, maxChars);
+    if (!spoken) throw new AccountError('This note has no text to read aloud.');
+    const digest = createHash('sha256').update(JSON.stringify([id, provider, voice, spoken])).digest('hex');
+    return { note, provider, voice, spoken, truncated: fullSpoken.length > spoken.length, maxChars, digest };
+  }
+
+  noteAudioMeta(id: string): { audio: NoteAudioMeta | null; providers: SpeechProvider[] } {
+    this.noteRead(id);
+    return { audio: this.briefingAudio.meta(id), providers: this.speechProvidersConfigured() };
+  }
+
+  noteAudioStream(id: string, range?: string) {
+    this.noteRead(id);
+    return this.briefingAudio.stream(id, range);
+  }
+
+  noteAudioDelete(id: string): { deleted: boolean } {
+    this.noteRead(id);
+    return { deleted: this.briefingAudio.remove(id) };
+  }
+
+  async noteAudioGenerate(id: string, input: unknown = {}, signal?: AbortSignal): Promise<NoteAudioMeta> {
+    const options = z.strictObject({
+      provider: z.enum(['openai', 'elevenlabs']).optional(),
+      voice: z.string().trim().min(1).max(60).optional(),
+      digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    }).parse(input ?? {});
+    if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
+    const preview = this.noteAudioPreview(id, { ...(options.provider ? { provider: options.provider } : {}), ...(options.voice ? { voice: options.voice } : {}) });
+    if (options.digest && options.digest !== preview.digest) {
+      throw new AccountError('This note or speech provider changed since it was proposed. Request a new approval.');
+    }
+    const credentialId = preview.provider === 'openai' ? 'openai.apiKey' : 'elevenlabs.apiKey';
+    const apiKey = this.credentials.get(credentialId);
+    if (!apiKey) throw new KeyCheckError(`No ${preview.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
+    if (this.synthesizingNoteAudio) throw new KeyCheckError('Another audio briefing is already being generated.', 'busy');
+    this.synthesizingNoteAudio = true;
+    try {
+      const result = await this.speechSynthesizer({
+        provider: preview.provider,
+        apiKey,
+        text: preview.spoken,
+        voice: preview.voice,
+        signal: signal ?? AbortSignal.timeout(90_000),
+      });
+      // Re-verify note still exists before saving audio so a deleted note never leaves an orphan file.
+      this.noteRead(id);
+      return this.briefingAudio.save(id, result.bytes, {
+        noteId: id,
+        provider: preview.provider,
+        voice: preview.voice,
+        mime: 'audio/mpeg',
+        bytes: result.bytes.length,
+        chars: preview.spoken.length,
+        generatedAt: new Date(this.now()).toISOString(),
+      });
+    } finally {
+      this.synthesizingNoteAudio = false;
+    }
+  }
+
+  /** Read-only source health and reading analytics for library gardening. */
+  sourcesAudit(options: {
+    connectorIds?: readonly string[];
+    connectorId?: string;
+    folder?: string;
+    sort?: 'unread' | 'stale' | 'low_read' | 'most_saved' | 'volume';
+    staleDays?: number;
+    limit?: number;
+  } = {}) {
+    return this.store.sourcesAudit({ ...options, nowMs: this.now() });
+  }
+
+  /** Atomically tune weights, folders, favorites (social only), or pause live sources. Never re-enables paused sources. */
+  sourcesTune(changes: readonly { id: string; weight?: number; folder?: string | null; pause?: true; favorite?: boolean }[]): { updated: number; sources: Source[] } {
+    const parsed = z.array(z.strictObject({
+      id: z.string().min(1).max(200),
+      weight: z.number().min(0).max(10).optional(),
+      folder: z.union([folderName.refine(v => v === null || v.length >= 2, 'Use at least two characters for a folder name.'), z.null()]).optional(),
+      pause: z.literal(true).optional(),
+      favorite: z.boolean().optional(),
+    }).refine(
+      entry => entry.weight !== undefined || entry.folder !== undefined || entry.pause === true || entry.favorite !== undefined,
+      'Specify at least one change (weight, folder, favorite, or pause).',
+    )).min(1).max(25).refine(
+      list => new Set(list.map(entry => entry.id)).size === list.length,
+      'Source IDs must be unique.',
+    ).parse(changes);
+
+    const updated = this.store.atomically(() => {
+      const addingFavByNetwork = new Map<string, number>();
+      const resolved = parsed.map(entry => {
+        const current = this.store.sourceGet(entry.id);
+        if (current.connectorId === 'saved-page' || current.connectorId === 'site') {
+          throw new AccountError(`Source ${current.name} cannot be tuned here.`);
+        }
+        if (entry.favorite !== undefined) {
+          if (!SOCIAL_CONNECTORS.has(current.connectorId)) {
+            throw new AccountError(`Only people on X, Bluesky, and Mastodon can be favorites (${current.name}).`);
+          }
+          if (entry.favorite) {
+            const existing = this.store.favoriteIds(current.connectorId);
+            if (!existing.includes(current.id)) {
+              const next = (addingFavByNetwork.get(current.connectorId) ?? 0) + 1;
+              if (existing.length + next > MOST_FAVORITES) {
+                throw new AccountError(`You can have up to ${MOST_FAVORITES} favorites on each network.`);
+              }
+              addingFavByNetwork.set(current.connectorId, next);
+            }
+          }
+        }
+        return entry;
+      });
+      const results: Source[] = [];
+      for (const entry of resolved) {
+        const patch = {
+          ...(entry.weight !== undefined ? { weight: entry.weight } : {}),
+          ...(entry.folder !== undefined ? { folder: entry.folder } : {}),
+          ...(entry.pause ? { enabled: false } : {}),
+        };
+        if (Object.keys(patch).length > 0) this.store.sourceUpdate(entry.id, patch);
+        if (entry.favorite !== undefined) this.store.sourceFavorite(entry.id, entry.favorite);
+        results.push(this.store.sourceGet(entry.id));
+      }
+      return results;
+    });
+    return { updated: updated.length, sources: updated };
+  }
+
+  /** Notes and (when authorized) agent chats that cite or focus on a specific item. */
+  itemReferences(id: string, options: { includeChats: boolean }): ItemReferences {
+    this.itemRead(id);
+    return this.store.itemReferences(id, options);
+  }
+
+  /** Other items across websites, saved links, and social posts sharing a canonical URL with this item. */
+  itemRelated(id: string, options: { connectorIds?: readonly string[]; limit?: number } = {}): { items: Item[] } {
+    this.itemRead(id);
+    return { items: this.store.itemRelated(id, { ...options, hiddenWords: this.xHiddenWords() }) };
+  }
+
+  /** Items across the library sharing a normalized URL. */
+  itemRelatedByUrl(url: string, options: { connectorIds?: readonly string[]; limit?: number } = {}): { items: Item[] } {
+    return { items: this.store.itemRelatedByUrl(url, { ...options, hiddenWords: this.xHiddenWords() }) };
+  }
+
+  /** Top unfollowed domains linked by followed sources (for blogroll discovery). */
+  blogrollDiscover(options: { readable: readonly string[]; favoritesOnly?: boolean; folder?: string; limit?: number }): { items: BlogrollEntry[] } {
+    return { items: this.store.blogrollDiscover({ ...options, hiddenWords: this.xHiddenWords() }) };
+  }
+
+  /** Fetches plain-text articles for up to 5 stored library article items and saves them into item_texts without overwriting feed/site text. */
+  async itemsFetchArticles(
+    ids: readonly string[],
+    options?: { checkFinalUrl?: (url: URL) => void; readable?: readonly string[]; blockedConnectors?: readonly string[] },
+  ): Promise<{ fetched: { id: string; title: string; chars: number; truncated: boolean }[]; skipped: { id: string; title: string; reason: string }[]; failed: { id: string; title: string; reason: string }[] }> {
+    const unique = [...new Set(ids)].slice(0, 5);
+    const fetched: { id: string; title: string; chars: number; truncated: boolean }[] = [];
+    const skipped: { id: string; title: string; reason: string }[] = [];
+    const failed: { id: string; title: string; reason: string }[] = [];
+    for (const id of unique) {
+      let item: Item;
+      try { item = this.itemRead(id); } catch { failed.push({ id, title: id, reason: 'Item not found.' }); continue; }
+      if (options?.readable && !options.readable.includes(item.connectorId)) {
+        failed.push({ id: item.id, title: item.title, reason: 'This item is not shared with the agent.' });
+        continue;
+      }
+      if (options?.blockedConnectors?.includes(item.connectorId)) {
+        failed.push({ id: item.id, title: item.title, reason: 'Signed-in sites and browser-only items cannot be fetched this way.' });
+        continue;
+      }
+      if (item.kind !== 'article' || item.connectorId === 'podcast') {
+        skipped.push({ id: item.id, title: item.title, reason: 'Only articles can be fetched.' });
+        continue;
+      }
+      const existingText = this.store.itemText(item.id);
+      if (existingText && (existingText.whole || existingText.origin !== 'saved')) {
+        skipped.push({ id: item.id, title: item.title, reason: 'The library already holds text from this item\'s feed or site.' });
+        continue;
+      }
+      try {
+        const parsed = parsePageUrl(item.url);
+        parsed.hash = '';
+        if (parsed.protocol === 'http:') parsed.protocol = 'https:';
+        options?.checkFinalUrl?.(parsed);
+        const page = await this.pageFetcher(parsed.href, AbortSignal.timeout(20_000));
+        options?.checkFinalUrl?.(new URL(page.url));
+        const extracted = pageContents(page.body, page.contentType);
+        const text = extracted.text.trim();
+        if (!text) {
+          failed.push({ id: item.id, title: item.title, reason: 'No readable article text was found on that page.' });
+          continue;
+        }
+        const saved = this.store.itemTextSave(item.id, { text, truncated: extracted.truncated }, this.changedAt());
+        if (!saved) {
+          skipped.push({ id: item.id, title: item.title, reason: 'Existing feed or site text was kept.' });
+          continue;
+        }
+        fetched.push({ id: item.id, title: item.title, chars: text.length, truncated: extracted.truncated });
+      } catch (error) {
+        const reason = error instanceof AccountError ? error.message : 'Could not fetch that page.';
+        failed.push({ id: item.id, title: item.title, reason });
+      }
+    }
+    if (!fetched.length && !skipped.length && failed.length) {
+      throw new Error(failed.map(entry => `${entry.title}: ${entry.reason}`).join(' '));
+    }
+    return { fetched, skipped, failed };
+  }
+
+  /** Counts library items matching a research automation's scope within its time window. */
+  automationScopeCount(scope: AutomationScope, since: string | undefined, readable: readonly string[]): number {
+    return this.store.automationScopeCount(scope, since, readable, this.xHiddenWords());
+  }
+
+  /** Saves a `target: 'note'` automation's answer into a dated briefing note or appends to its living dossier note. */
+  automationNoteWrite(automation: Pick<Automation, 'name' | 'destinationNoteId'>, answer: string, day: string): Note {
+    const trimmed = answer.trim();
+    if (!trimmed) throw new Error('The run finished with no briefing text to save.');
+    const safeTrim = (text: string, maxLen: number): string => {
+      if (maxLen <= 0) return '';
+      if (text.length <= maxLen) return text;
+      let end = maxLen;
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+      const cut = text.slice(0, end);
+      // Avoid slicing mid-citation (e.g. "item:abc...") so note_citations never indexes a truncated ID.
+      const partialCite = cut.match(/(?:^|[\s([{"'`])item:[A-Za-z0-9_-]*(?:@\d*)?$/);
+      if (partialCite && partialCite.index !== undefined && text.length > end && /[A-Za-z0-9_@-]/.test(text[end]!)) {
+        const citeStart = cut.lastIndexOf('item:');
+        if (citeStart > 0) return cut.slice(0, citeStart).trimEnd();
+      }
+      return cut.trimEnd();
+    };
+    return this.store.atomically(() => {
+      if (automation.destinationNoteId) {
+        const existing = this.store.noteFind(automation.destinationNoteId);
+        if (!existing) throw new Error('The destination note was deleted.');
+        const header = `--- Briefing ${day} ---\n\n`;
+        const body = existing.body.trimEnd();
+        const firstMarker = body.startsWith('--- Briefing ') ? 0 : body.indexOf('\n\n--- Briefing ');
+        const preamble = firstMarker === -1 ? body : firstMarker === 0 ? '' : body.slice(0, firstMarker).trimEnd();
+        const existingTail = firstMarker === -1 ? '' : (firstMarker === 0 ? body : body.slice(firstMarker + 2));
+        // Split cleanly into individual "--- Briefing ..." sections without relying on regex split lookahead edge cases.
+        const priorBlocks: string[] = [];
+        if (existingTail) {
+          let cursor = 0;
+          while (cursor < existingTail.length) {
+            const next = existingTail.indexOf('\n\n--- Briefing ', cursor + 1);
+            if (next === -1) { priorBlocks.push(existingTail.slice(cursor).trimEnd()); break; }
+            priorBlocks.push(existingTail.slice(cursor, next).trimEnd());
+            cursor = next + 2;
+          }
+        }
+        const room = MAX_NOTE_BODY - (preamble ? preamble.length + 2 : 0);
+        if (room < header.length + 120) {
+          throw new Error('This dossier note is too full to append another briefing. Shorten it or choose a new note.');
+        }
+        const entry = `${header}${safeTrim(trimmed, room - header.length)}`;
+        const kept: string[] = [entry];
+        let used = entry.length;
+        for (let i = priorBlocks.length - 1; i >= 0; i -= 1) {
+          const candidate = priorBlocks[i]!;
+          if (used + 2 + candidate.length <= room) {
+            kept.unshift(candidate);
+            used += 2 + candidate.length;
+          } else {
+            break;
+          }
+        }
+        const nextBody = preamble ? `${preamble}\n\n${kept.join('\n\n')}` : kept.join('\n\n');
+        return this.noteSave({ id: existing.id, title: existing.title, body: nextBody }, existing.createdBy);
+      }
+      const title = `${automation.name} (${day})`.slice(0, 200);
+      return this.noteSave({ title, body: safeTrim(trimmed, MAX_NOTE_BODY) }, 'agent');
+    });
   }
 
   /** A consistent, private copy of the whole library, chats included. Only the CLI may choose where it goes. */
@@ -2886,7 +3229,10 @@ export class InternetService {
    * marks that existing item saved instead of duplicating it. When the page can be fetched, stores its extracted plain
    * text in item_texts (origin = 'saved'); if fetching fails, still keeps the link so Save to Read Later stays reliable.
    */
-  async itemSaveUrl(input: { url: string; title?: string }): Promise<{ item: Item; existing: boolean; fetched: boolean }> {
+  async itemSaveUrl(
+    input: { url: string; title?: string },
+    options?: { checkFinalUrl?: (url: URL) => void; readable?: readonly string[] },
+  ): Promise<{ item: Item; existing: boolean; fetched: boolean }> {
     const parsedInput = z.object({
       url: z.string().trim().min(1).max(2048),
       title: z.string().trim().min(1).max(300).optional(),
@@ -2894,11 +3240,13 @@ export class InternetService {
     const raw = parsedInput.url.includes('://') ? parsedInput.url : `https://${parsedInput.url}`;
     const parsed = parsePageUrl(raw);
     parsed.hash = '';
+    options?.checkFinalUrl?.(parsed);
     const canonical = canonicalUrl(parsed.href);
     const at = this.changedAt();
 
     const already = this.store.itemFindByUrl([parsed.href, canonical]);
     if (already) {
+      if (options?.readable && !options.readable.includes(already.connectorId)) throw new AccountError('That page belongs to a section not shared with the agent.');
       const item = already.saved ? already : this.store.itemUpdate(already.id, { saved: true }, at);
       return { item, existing: true, fetched: false };
     }
@@ -2909,9 +3257,11 @@ export class InternetService {
     try {
       const page = await this.pageFetcher(parsed.href, AbortSignal.timeout(20_000));
       finalUrl = page.url;
+      options?.checkFinalUrl?.(new URL(finalUrl));
       extracted = pageContents(page.body, page.contentType);
       fetched = true;
-    } catch {
+    } catch (error) {
+      if (error instanceof AccountError) throw error;
       // Save the link even when the publisher blocks non-browser requests or times out.
     }
 
@@ -2919,6 +3269,7 @@ export class InternetService {
     if (finalCanonical !== canonical) {
       const redirected = this.store.itemFindByUrl([finalUrl, finalCanonical]);
       if (redirected) {
+        if (options?.readable && !options.readable.includes(redirected.connectorId)) throw new AccountError('That page belongs to a section not shared with the agent.');
         const item = redirected.saved ? redirected : this.store.itemUpdate(redirected.id, { saved: true }, at);
         return { item, existing: true, fetched };
       }
@@ -3052,19 +3403,83 @@ export class InternetService {
     return this.store.itemUpdate(id, values, this.changedAt(at));
   }
 
-  /** Marks every unread item matching a source, section, saved view, search query, or explicit list read in one transaction. */
-  itemsMarkRead(input: { sourceId?: string; connectorId?: string; saved?: boolean; query?: string; before?: string; ids?: string[]; at?: string } = {}): { marked: number } {
+  /** Updates an item's read/saved state and keeps a one-click Undo handle restoring its prior state. */
+  itemUpdateWithUndo(id: string, change: { read?: boolean; saved?: boolean }): { item: Item; undo: string } {
+    const before = this.store.itemGet(id);
+    const item = this.itemUpdate(id, change);
+    const title = before.title.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 80);
+    const parts: string[] = [];
+    if (change.saved !== undefined) parts.push(change.saved ? 'Saved' : 'Removed from Saved');
+    if (change.read !== undefined) parts.push(change.read ? 'Marked read' : 'Marked unread');
+    const label = `${parts.join(' and ')}: “${title}”.`;
+    const undo = this.undoKeep(label, () => {
+      this.itemUpdate(id, { ...(change.read !== undefined ? { read: before.read } : {}), ...(change.saved !== undefined ? { saved: before.saved } : {}) });
+    });
+    return { item, undo };
+  }
+
+  /** Creates a brand-new note and keeps a one-click Undo handle that deletes it only if still unedited. */
+  noteCreateWithUndo(input: { title: string; body: string }, by: 'person' | 'agent' = 'agent'): { note: Note; undo: string } {
+    const note = this.noteSave(input, by);
+    const createdAt = note.updatedAt;
+    const title = note.title.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 80);
+    const undo = this.undoKeep(`Saved note “${title}”.`, () => {
+      const current = this.noteRead(note.id);
+      if (current.updatedAt !== createdAt) throw new AccountError('That note was edited since it was saved, so it was kept.');
+      this.noteDelete(note.id);
+    });
+    return { note, undo };
+  }
+
+  /** Counts unread items matching a mark-read scope without mutating anything. */
+  itemsMarkReadCount(
+    input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[] } = {},
+    options?: { connectorIds?: readonly string[]; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean },
+  ): number {
+    const { before, ...filter } = z.object({
+      sourceId: z.string().min(1).max(200).optional(),
+      connectorId: z.string().min(1).max(100).optional(),
+      folder: folderFilterValue.optional(),
+      saved: z.boolean().optional(),
+      query: z.string().trim().min(1).max(200).optional(),
+      before: isoDateValue.optional(),
+      ids: z.array(z.string().min(1).max(200)).min(1).max(200).optional(),
+    }).strict().parse(input);
+    const normalizedBefore = before === undefined ? undefined : normalizeIsoBound(before, true);
+    return this.store.itemsMarkReadCount({
+      ...filter,
+      ...(options?.connectorIds !== undefined ? { connectorIds: options.connectorIds } : {}),
+      ...(options?.fetchedBefore !== undefined ? { fetchedBefore: options.fetchedBefore } : {}),
+      ...(options?.liveOnly ? { liveOnly: true } : {}),
+      ...(options?.summariesOnly ? { summariesOnly: true } : {}),
+      ...(normalizedBefore === undefined ? {} : { before: normalizedBefore }),
+    });
+  }
+
+  /** Marks every unread item matching a source, folder, section, saved view, search query, or explicit list read in one transaction. */
+  itemsMarkRead(
+    input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[]; at?: string } = {},
+    options?: { connectorIds?: readonly string[]; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean },
+  ): { marked: number } {
     const { at, before, ...filter } = z.object({
       sourceId: z.string().min(1).max(200).optional(),
       connectorId: z.string().min(1).max(100).optional(),
+      folder: folderFilterValue.optional(),
       saved: z.boolean().optional(),
       query: z.string().trim().min(1).max(200).optional(),
-      before: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for before.').optional(),
+      before: isoDateValue.optional(),
       ids: z.array(z.string().min(1).max(200)).min(1).max(200).optional(),
       at: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for at.').optional(),
     }).strict().parse(input);
-    const normalizedBefore = before === undefined ? undefined : new Date(Date.parse(before)).toISOString();
-    return this.store.itemsMarkRead({ ...filter, ...(normalizedBefore === undefined ? {} : { before: normalizedBefore }) }, this.changedAt(at));
+    const normalizedBefore = before === undefined ? undefined : normalizeIsoBound(before, true);
+    return this.store.itemsMarkRead({
+      ...filter,
+      ...(options?.connectorIds !== undefined ? { connectorIds: options.connectorIds } : {}),
+      ...(options?.fetchedBefore !== undefined ? { fetchedBefore: options.fetchedBefore } : {}),
+      ...(options?.liveOnly ? { liveOnly: true } : {}),
+      ...(options?.summariesOnly ? { summariesOnly: true } : {}),
+      ...(normalizedBefore === undefined ? {} : { before: normalizedBefore }),
+    }, this.changedAt(at));
   }
 
   /**
@@ -3124,6 +3539,8 @@ export class InternetService {
    */
   changes(input: { since?: string; limit?: number } = {}, { chats = false }: { chats?: boolean } = {}): ChangeFeed {
     const { since, limit } = changesInput.parse(input);
+    // Cards that ran out stop counting as waiting, and the chats they were in come again, before the position is read.
+    if (chats) this.store.proposalExpire(new Date(this.now()).toISOString());
     const library = this.store.libraryId();
     const position = this.store.changesPosition();
     const at = (seq: number) => `c1.${library}.${seq}`;
@@ -3341,33 +3758,115 @@ export class InternetService {
     return { tree, css, items };
   }
 
-  /** Puts a day's items in a checked page. Home keeps where it put them, so nothing moves, and a preview keeps nothing. */
-  private homeFilled(pageId: string, checked: CheckedPage, date: string, keep: boolean): { tree: PageNode[]; css: string; items: { id: string; read: boolean; saved: boolean }[]; more: boolean } {
-    const { assignments, pool } = this.homeArranged(pageId, checked, date, keep);
+  /** Puts a day's items and note widgets in a checked page. Home keeps where it put them, so nothing moves, and a preview keeps nothing. */
+  private homeFilled(pageId: string, checked: CheckedPage, date: string, keep: boolean): { tree: PageNode[]; css: string; items: { id: string; read: boolean; saved: boolean }[]; notes?: string[]; more: boolean } {
+    const { assignments, pool, remember } = this.homeArranged(pageId, checked, date, keep);
+    const notesMap = new Map<string, NoteForPage>();
+    const citedIds: string[] = [];
+    for (const scope of checked.scopes) {
+      if (scope.kind !== 'note') continue;
+      let note = null;
+      if (scope.ref.kind === 'id') note = this.store.noteFind(scope.ref.id);
+      else {
+        const auto = this.store.automationFind(scope.ref.automationId);
+        if (auto?.lastNoteId) note = this.store.noteFind(auto.lastNoteId);
+      }
+      if (!note) continue;
+      notesMap.set(scope.key, note);
+      for (const part of citationParts(note.body.slice(0, 2_000))) {
+        if (typeof part !== 'string' && !pool.has(part.id) && citedIds.length < 40) citedIds.push(part.id);
+      }
+    }
+    if (citedIds.length) remember([...this.store.itemsByIdsVisible(citedIds, this.xHiddenWords()).values()]);
     // Only Home keeps going as it's scrolled. A preview shows the first part.
-    const { tree, shown, continues } = fillPage(checked, assignments, pool, new Date(), keep);
-    return { tree, css: checked.css, items: shown.map(id => { const item = pool.get(id)!; return { id, read: item.read, saved: item.saved }; }), more: continues };
+    const { tree, shown, continues, notesShown, citedShown } = fillPage(checked, assignments, pool, new Date(), keep, notesMap);
+    const allItemIds = [...new Set([...shown, ...citedShown])];
+    return {
+      tree,
+      css: checked.css,
+      items: allItemIds.map(id => { const item = pool.get(id)!; return { id, read: item.read, saved: item.saved }; }),
+      ...(notesShown.length ? { notes: notesShown } : {}),
+      more: continues,
+    };
   }
 
   /** Where a day's items go on a page, kept unless it's a preview, and the items themselves. */
-  private homeArranged(pageId: string, checked: CheckedPage, date: string, keep: boolean): { assignments: Assignments; pool: Map<string, ItemForPage>; edition: DailyEdition; remember: (items: readonly ItemForPage[]) => void; wanted: (from: PageSource) => (item: Item) => boolean } {
+  private homeArranged(pageId: string, checked: CheckedPage, date: string, keep: boolean): { assignments: Assignments; pool: Map<string, ItemForPage>; edition: DailyEdition; remember: (items: readonly ItemForPage[]) => void; wanted: (from: PageSource) => (item: ItemForPage) => boolean } {
     // The same stored selection Today shows, in the page's own arrangement.
     const edition = this.dailyEdition({ date });
-    const pool = new Map<string, ItemForPage>(edition.items.map(item => [item.id, item]));
-    const remember = (items: readonly Item[]) => { for (const item of items) if (!pool.has(item.id)) pool.set(item.id, item); };
+    const folders = this.store.sourceFoldersById();
+    const hiddenWords = this.xHiddenWords();
+    const withFolder = (item: ItemForPage): ItemForPage => item.folder !== undefined ? item : { ...item, folder: folders.get(item.sourceId) ?? null };
+    const enrichPodcasts = (items: readonly ItemForPage[]) => {
+      const ids = items.filter(item => item.connectorId === 'podcast' && item.podcastState === undefined).map(item => item.id);
+      if (!ids.length) return;
+      const states = this.store.podcastHomeStates(ids);
+      for (const id of ids) {
+        const entry = pool.get(id);
+        if (entry) pool.set(id, { ...entry, podcastState: states.get(id) ?? null });
+      }
+    };
+    const pool = new Map<string, ItemForPage>(edition.items.map(item => [item.id, withFolder(item)]));
+    const remember = (items: readonly Item[]) => {
+      const added: ItemForPage[] = [];
+      for (const item of items) {
+        if (!pool.has(item.id)) {
+          const enriched = withFolder(item);
+          pool.set(item.id, enriched);
+          added.push(enriched);
+        }
+      }
+      enrichPodcasts(added);
+    };
+    enrichPodcasts([...pool.values()]);
     const previous = keep ? cleanAssignments(this.store.homeFill(pageId, date)) : {};
     const pinned = checked.scopes.flatMap(scope => scope.kind === 'pin' ? [scope.item] : []);
-    remember([...this.store.selectedItems([...Object.values(previous).flat(), ...pinned]).values()]);
+    remember([...this.store.itemsByIdsVisible([...Object.values(previous).flat(), ...pinned], hiddenWords).values()]);
     // A sensitive picture is never shown on a page, so it can't be what makes an item worth placing for its picture.
     const pictured = (item: Item) => Boolean(item.imageUrl) && !item.post?.warning && !item.post?.sensitive;
-    const wantedFor = (from: PageSource) => (item: Item) => !from.picture || pictured(item);
+    const fitsDuration = (from: PageSource, item: ItemForPage): boolean => {
+      if (from.minMinutes === undefined && from.maxMinutes === undefined) return true;
+      const secs = item.podcastState?.duration || item.podcast?.duration;
+      if (typeof secs !== 'number' || !Number.isFinite(secs) || secs <= 0) return false;
+      const mins = secs / 60;
+      if (from.minMinutes !== undefined && mins < from.minMinutes) return false;
+      if (from.maxMinutes !== undefined && mins > from.maxMinutes) return false;
+      return true;
+    };
+    const fitsConnector = (connector: string | undefined, item: Item): boolean => {
+      if (!connector) return true;
+      if (connector === 'people') return SOCIAL_CONNECTORS.has(item.connectorId);
+      return item.connectorId === connector;
+    };
+    const hidesX = (item: Item): boolean => {
+      if (item.connectorId !== 'x' || !hiddenWords.length) return false;
+      const text = `${item.title} ${item.summary ?? ''} ${item.post ? postWords(item.post) : ''}`.toLowerCase();
+      return hiddenWords.some(word => word && text.includes(word.toLowerCase()));
+    };
+    const wantedFor = (from: PageSource) => (item: ItemForPage) => !hidesX(item) && (!from.picture || pictured(item)) && fitsDuration(from, pool.get(item.id) ?? item);
+    const queryFrom = (from: PageSource, limit: number): Item[] => {
+      if (from.list === 'up-next') {
+        const ids = this.store.podcasts.upNext().map(row => row.id);
+        const byId = this.store.itemsByIdsVisible(ids, hiddenWords);
+        return ids.map(id => byId.get(id)).filter((item): item is Item => Boolean(item));
+      }
+      if (from.list === 'folder') return this.store.itemList({ folder: from.folder, liveOnly: true, limit, offset: 0 }).items;
+      if (from.list === 'source') return this.store.itemList({ sourceId: from.sourceId, liveOnly: true, limit, offset: 0 }).items;
+      if (from.connector === 'people') {
+        const people = { networks: [...SOCIAL_CONNECTORS] as ('x' | 'bluesky' | 'mastodon')[], hiddenWords };
+        return this.store.itemList({ people, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true } : {}), limit, offset: 0 }).items;
+      }
+      const isSavedPage = from.connector === 'saved-page';
+      const connectorFilter = from.connector ? { connectorId: from.connector } : {};
+      if (from.list === 'unread') return this.store.itemList({ ...connectorFilter, unread: true, ...(isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
+      return this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
+    };
     const candidates = (from: PageSource): readonly string[] => {
       const wanted = wantedFor(from);
-      if (from.list === 'today') return edition.items.filter(item => (!from.connector || item.connectorId === from.connector) && wanted(item)).map(item => item.id);
-      // What's saved stays saved after its source goes. Anything else only comes from what's still collecting.
-      const rows = this.store.itemList({ ...(from.connector ? { connectorId: from.connector } : {}), ...(from.list === 'saved' ? { saved: true } : { liveOnly: true }), limit: MAX_ITEMS * 2, offset: 0 }).items;
+      if (from.list === 'today') return edition.items.filter(item => fitsConnector(from.connector, item) && wanted(pool.get(item.id) ?? item)).map(item => item.id);
+      const rows = queryFrom(from, MAX_ITEMS * 2);
       remember(rows);
-      return rows.filter(wanted).map(item => item.id);
+      return rows.map(row => pool.get(row.id) ?? row).filter(wanted).map(item => item.id);
     };
     const { assignments, changed } = assign(checked, previous, id => pool.has(id), candidates);
     if (keep && changed) this.homeKeepFill(pageId, date, storedAssignments(checked, assignments));
@@ -3425,14 +3924,33 @@ export class InternetService {
   }
 
   /** Past what a page placed itself: the rest of today's selection, then the same ranking further on, or more of its list. */
-  private homeMoreCandidates(from: PageSource, edition: DailyEdition, remember: (items: readonly ItemForPage[]) => void, wanted: (item: Item) => boolean): string[] {
-    const fits = (item: Item) => (!from.connector || item.connectorId === from.connector) && wanted(item);
+  private homeMoreCandidates(from: PageSource, edition: DailyEdition, remember: (items: readonly ItemForPage[]) => void, wanted: (item: ItemForPage) => boolean): string[] {
+    const fitsConnector = (item: Item) => !from.connector || (from.connector === 'people' ? SOCIAL_CONNECTORS.has(item.connectorId) : item.connectorId === from.connector);
+    const fits = (item: ItemForPage) => fitsConnector(item) && wanted(item);
     if (from.list === 'today') {
       const further = this.edition({ limit: 100, perSource: HOME_MORE_PER_SOURCE }).items;
       remember(further);
       return [...edition.items, ...further].filter(fits).map(item => item.id);
     }
-    const rows = this.store.itemList({ ...(from.connector ? { connectorId: from.connector } : {}), ...(from.list === 'saved' ? { saved: true } : { liveOnly: true }), limit: MAX_ITEMS * 2 + MORE_LIMIT, offset: 0 }).items;
+    const limit = MAX_ITEMS * 2 + MORE_LIMIT;
+    const hiddenWords = this.xHiddenWords();
+    let rows: Item[];
+    if (from.list === 'up-next') {
+      const ids = this.store.podcasts.upNext().map(row => row.id);
+      const byId = this.store.itemsByIdsVisible(ids, hiddenWords);
+      rows = ids.map(id => byId.get(id)).filter((item): item is Item => Boolean(item));
+    } else if (from.list === 'folder') {
+      rows = this.store.itemList({ folder: from.folder, liveOnly: true, limit, offset: 0 }).items;
+    } else if (from.list === 'source') {
+      rows = this.store.itemList({ sourceId: from.sourceId, liveOnly: true, limit, offset: 0 }).items;
+    } else if (from.connector === 'people') {
+      const people = { networks: [...SOCIAL_CONNECTORS] as ('x' | 'bluesky' | 'mastodon')[], hiddenWords };
+      rows = this.store.itemList({ people, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true } : {}), limit, offset: 0 }).items;
+    } else {
+      const isSavedPage = from.connector === 'saved-page';
+      const connectorFilter = from.connector ? { connectorId: from.connector } : {};
+      rows = this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true, ...(isSavedPage ? {} : { liveOnly: true }) } : isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
+    }
     remember(rows);
     return rows.filter(fits).map(item => item.id);
   }

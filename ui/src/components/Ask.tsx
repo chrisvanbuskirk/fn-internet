@@ -1,12 +1,14 @@
-import { forwardRef, Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, AudioLines, Check, Copy, Plus, RefreshCw, Rss, Square } from 'lucide-react';
-import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Headphones, Plus, RefreshCw, Rss, Square, Trash2 } from 'lucide-react';
+import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import { native } from '../lib/native.ts';
-import type { AgentRuntimeStatus, AgentScope, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
-import { api } from '../lib/api.ts';
+import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
+import { api, noteAudioUrl } from '../lib/api.ts';
+import { openPage } from '../lib/browser.ts';
+import { youtubeUrlAt } from '../lib/links.ts';
 import { addTitle, showMatch, SUGGESTED_NAMES, suggestionNote } from '../lib/shows.ts';
 import { citationKey, citationParts, type CitationRef } from '../../../src/core/citations.ts';
 import { parseAnswerBlocks, parseAnswerInline, type AnswerInline } from '../lib/answer-markdown.ts';
@@ -41,12 +43,20 @@ const citedTitle = (title: string) => {
 };
 
 /** Only a citation the core returned becomes a link. Markdown renders text-only formatting (no HTML, links, or images). */
-export function AnswerText<T extends CitationRef & { title: string; sourceName: string; available?: boolean }>({ text, running, cited, onOpen }: {
+export function AnswerText<T extends CitationRef & { title: string; sourceName: string; url?: string; available?: boolean }>({ text, running, cited, onOpen }: {
   text: string; running: boolean; cited: readonly T[]; onOpen(item: T): void;
 }) {
   const player = usePodcastPlayback();
-  const { fail } = useApp();
+  const { fail, navigate, sources } = useApp();
   const known = new Map(cited.map(item => [citationKey(item), item]));
+  const sourcesByName = useMemo(() => {
+    const map = new Map<string, PublicSource>();
+    for (const source of sources) {
+      const key = source.name.trim().toLowerCase();
+      if (key && !map.has(key)) map.set(key, source);
+    }
+    return map;
+  }, [sources]);
   const renderCitations = (raw: string, prefix: string): ReactNode =>
     citationParts(raw).map((part, index) => {
       if (typeof part === 'string') return part;
@@ -54,7 +64,12 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
       if (!item) return running ? null : part.raw;
       const label = citedTitle(item.title) + (item.seconds === undefined ? '' : ` · ${audioTime(item.seconds)}`);
       if (item.seconds !== undefined && item.available === false) return <span key={`${prefix}-${index}`} title="This citation is unavailable">{label}</span>;
-      const open = () => item.seconds === undefined ? onOpen(item) : void player.openPassage(item, item.seconds).catch(fail);
+      const open = () => {
+        if (item.seconds === undefined) { onOpen(item); return; }
+        const ytUrl = item.url ? youtubeUrlAt(item.url, item.seconds) : null;
+        if (ytUrl) { void openPage(ytUrl).catch(fail); return; }
+        void player.openPassage(item, item.seconds).catch(fail);
+      };
       return <span key={`${prefix}-${index}`} role="link" tabIndex={0} className="citation" title={`${item.title}\n${item.sourceName}`} onClick={open}
         onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{label}</span>;
     });
@@ -80,6 +95,34 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
         if (block.type === 'ol') return <ol key={key}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{renderInline(parseAnswerInline(item), `${key}-${j}`)}</li>)}</ol>;
         if (block.type === 'quote') return <blockquote key={key}>{renderInline(parseAnswerInline(block.lines.join('\n')), key)}</blockquote>;
         if (block.type === 'code') return <pre key={key}><code>{block.text}</code></pre>;
+        if (block.type === 'table') {
+          return (
+            <div key={key} className="answer-table-wrap">
+              <table className="answer-table">
+                <thead>
+                  <tr>{block.headers.map((header, j) => <th key={`${key}-h-${j}`}>{renderInline(parseAnswerInline(header), `${key}-h-${j}`)}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, r) => (
+                    <tr key={`${key}-r-${r}`}>
+                      {row.map((cell, c) => {
+                        const lookup = c === 0 ? cell.trim().replace(/^\*\*|\*\*$/g, '').trim().toLowerCase() : '';
+                        const matched = lookup ? sourcesByName.get(lookup) : undefined;
+                        return (
+                          <td key={`${key}-r-${r}-c-${c}`}>
+                            {matched
+                              ? <button type="button" className="answer-source-link" title={`Open ${matched.name}`} onClick={() => navigate(`source/${encodeURIComponent(matched.id)}`)}>{matched.name}</button>
+                              : renderInline(parseAnswerInline(cell), `${key}-r-${r}-c-${c}`)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
         return <hr key={key} />;
       })}
     </div>
@@ -111,19 +154,118 @@ export function CopyButton({ label, done, words }: { label: string; done: string
   );
 }
 
+const isWordChar = (char: string | undefined) => Boolean(char && /[\p{L}\p{N}]/u.test(char));
+
+/** Highlights @people, #tags, folder/note references, and known source names inside the user's message bubble. */
+function renderQuestionText(text: string, sources: readonly PublicSource[]): ReactNode {
+  const ranges: { start: number; end: number }[] = [];
+  const addRange = (start: number, end: number) => {
+    if (end <= start) return;
+    if (ranges.some(r => start < r.end && end > r.start)) return;
+    ranges.push({ start, end });
+  };
+  const tokenRe = /(?:^|[\s(“"'])((?:@[^\s@.,!?;:)\]"']+(?:@[^\s@.,!?;:)\]"']+)?)|(?:#[^\s#.,!?;:)\]"']+)|(?:(?:folder|note)\s+"[^"\n]{1,120}"))/giu;
+  for (const match of text.matchAll(tokenRe)) {
+    const token = match[1];
+    if (!token || match.index === undefined) continue;
+    const start = match.index + match[0].length - token.length;
+    addRange(start, start + token.length);
+  }
+  const lower = text.toLowerCase();
+  const names = [...new Set(sources.map(s => s.name.trim()).filter(name => name.length >= 3))]
+    .sort((a, b) => b.length - a.length);
+  for (const name of names) {
+    const needle = name.toLowerCase();
+    let pos = 0;
+    while (pos < lower.length) {
+      const hit = lower.indexOf(needle, pos);
+      if (hit === -1) break;
+      const end = hit + name.length;
+      if (!isWordChar(text[hit - 1]) && !isWordChar(text[end])) {
+        addRange(hit, end);
+      }
+      pos = end;
+    }
+  }
+  if (!ranges.length) return text;
+  ranges.sort((a, b) => a.start - b.start);
+  const out: ReactNode[] = [];
+  let cursor = 0;
+  for (let i = 0; i < ranges.length; i += 1) {
+    const { start, end } = ranges[i]!;
+    if (start > cursor) out.push(text.slice(cursor, start));
+    out.push(<span key={i} className="chat-mention">{text.slice(start, end)}</span>);
+    cursor = end;
+  }
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return out;
+}
+
 /** What the person asked, set apart from the answer. */
 export const Question = forwardRef<HTMLDivElement, { text: string; found?: boolean }>(function Question({ text, found = false }, ref) {
+  const { sources } = useApp();
+  const content = useMemo(() => renderQuestionText(text, sources), [text, sources]);
   return (
     <div ref={ref} className={`question${found ? ' is-found' : ''}`}>
-      <h2 className="question-text">{text}</h2>
+      <h2 className="question-text">{content}</h2>
       <div className="message-actions"><CopyButton label="Copy question" done="Question copied." words={() => text} /></div>
     </div>
   );
 });
 
+function noteTitleFrom(question: string | undefined, text: string): string {
+  const source = (question?.trim() || text.split('\n').map(line => line.trim()).find(Boolean) || 'Agent note').replace(/\s+/g, ' ');
+  return source.length <= 120 ? source : `${source.slice(0, 117).trimEnd()}…`;
+}
+
+/** Saves an answer directly to Notes, preserving item citations so they stay clickable. */
+function SaveNoteButton({ title, body }: { title?: string | undefined; body: string }) {
+  const { announce, fail } = useApp();
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const busy = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => { if (timer.current !== undefined) clearTimeout(timer.current); }, []);
+  const save = async () => {
+    const trimmed = body.trim();
+    if (!trimmed || busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    try {
+      const truncated = trimmed.length > 12_000;
+      await api('/notes', { method: 'POST', body: { title: noteTitleFrom(title, trimmed), body: truncated ? `${trimmed.slice(0, 11_990).trimEnd()}…` : trimmed } });
+      window.dispatchEvent(new Event('fn:notes-changed'));
+      setSaved(true);
+      announce(truncated ? 'Saved to Notes (truncated to 12,000 characters).' : 'Saved to Notes.');
+      if (timer.current !== undefined) clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setSaved(false), 1800);
+    } catch (error) { fail(error); } finally { busy.current = false; setSaving(false); }
+  };
+  return (
+    <button type="button" className={`message-action${saved ? ' is-done' : ''}`} disabled={saving} title={saved ? 'Saved to Notes' : 'Save as note'} aria-label={saved ? 'Saved to Notes' : 'Save as note'} onClick={() => void save()}>
+      {saved ? <Check size={13} /> : <BookmarkPlus size={13} />}
+    </button>
+  );
+}
+
 /** An answer's own tools, under it. */
-export function AnswerActions({ message }: { message: CopyMessage }) {
-  return <div className="message-actions"><CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} /></div>;
+export function AnswerActions({ message, rawText, noteTitle, openInAgent, automatePrompt, automateTarget = 'note' }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
+  const { navigate } = useApp();
+  const body = (rawText ?? message.text).trim();
+  const automate = () => {
+    const prompt = automatePrompt?.trim();
+    if (!prompt) return;
+    setPendingAutomationDraft({ name: noteTitleFrom(prompt, prompt).slice(0, 80), instruction: prompt, target: automateTarget });
+    navigate('automations/new');
+  };
+  return (
+    <div className="message-actions">
+      <CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} />
+      {body && <SaveNoteButton title={noteTitle} body={body} />}
+      {automatePrompt?.trim() && <button type="button" className="message-action" title="Turn into an automation" aria-label="Turn into an automation" onClick={automate}><CalendarClock size={13} /></button>}
+      {openInAgent && <a className="message-action" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
+    </div>
+  );
 }
 
 /** An answer still showing from the stream, as words to copy. */
@@ -142,10 +284,24 @@ const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', 
  */
 const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
 
-export function ProposalCard({ card, state, message, onChoose }: { card: ConfirmationCard; state: Proposal['state']; message: string | null; onChoose(decision: 'apply' | 'decline'): void }) {
+export function ProposalCard({ card, state, message, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; message: string | null; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
+  const { announce, fail, navigate } = useApp();
+  const [audioRemoved, setAudioRemoved] = useState(false);
+  const [removingAudio, setRemovingAudio] = useState(false);
   const choose = onChoose;
   const open = state === 'open' || state === 'working';
   const level = LEVEL_LABEL[card.level];
+  const isAudioCost = card.level === 'cost' && /audio/i.test(card.title);
+  const removeAudio = async () => {
+    if (!audioNoteId || removingAudio) return;
+    setRemovingAudio(true);
+    try {
+      await agentApi(`/notes/${encodeURIComponent(audioNoteId)}/audio`, { method: 'DELETE' });
+      setAudioRemoved(true);
+      window.dispatchEvent(new Event('fn:notes-changed'));
+      announce('Audio briefing removed.');
+    } catch (error) { fail(error); } finally { setRemovingAudio(false); }
+  };
   return (
     <div className={`proposal proposal-${card.level} is-${state}`}>
       {level && <p className="proposal-cost-label">{level}</p>}
@@ -153,11 +309,36 @@ export function ProposalCard({ card, state, message, onChoose }: { card: Confirm
       {card.afterReading && open && <p className="proposal-warning">The agent had read feed text when it suggested this, and that text can try to steer it. Apply this only if it's what you asked for.</p>}
       <ul>{card.changes.map(change => <li key={change}>{change}</li>)}</ul>
       {open ? (
-        <div className="actions">
-          <button type="button" className="reply reply-yes" disabled={state === 'working'} onClick={() => choose('apply')}>{card.level === 'cost' ? 'Yes, approve the cost' : card.level === 'send' ? 'Yes, send it' : card.level === 'removes' ? 'Yes, remove them' : 'Yes'}</button>
-          <button type="button" className="reply" disabled={state === 'working'} onClick={() => choose('decline')}>No</button>
-        </div>
+        <>
+          <div className="actions">
+            <button type="button" className="reply reply-yes" disabled={state === 'working'} onClick={() => choose('apply')}>
+              {state === 'working'
+                ? <><RefreshCw size={13} className="spinning" aria-hidden="true" /> {isAudioCost ? 'Generating audio…' : 'Working…'}</>
+                : card.level === 'cost' ? 'Yes, approve the cost' : card.level === 'send' ? 'Yes, send it' : card.level === 'removes' ? 'Yes, remove them' : 'Yes'}
+            </button>
+            <button type="button" className="reply" disabled={state === 'working'} onClick={() => choose('decline')}>No</button>
+          </div>
+          {state === 'working' && isAudioCost && <p className="hint" role="status">Synthesizing speech and saving MP3…</p>}
+        </>
       ) : state === 'failed' ? <p className="error-text" role="alert">{message}</p> : <p className="proposal-outcome">{message ?? SETTLED[state]}</p>}
+      {state === 'applied' && audioNoteId && (
+        audioRemoved
+          ? <p className="hint">Audio briefing removed.</p>
+          : (
+            <div className="proposal-audio">
+              <audio controls crossOrigin="anonymous" preload="metadata" aria-label="Audio briefing" src={noteAudioUrl(audioNoteId)} />
+              <div className="proposal-audio-actions">
+                <button type="button" className="btn btn-small" onClick={() => navigate(`agent/note/${encodeURIComponent(audioNoteId)}`)}><Headphones size={13} aria-hidden="true" /> Open note</button>
+                <button type="button" className="btn btn-small" disabled={removingAudio} onClick={() => void removeAudio()}><Trash2 size={13} aria-hidden="true" /> {removingAudio ? 'Removing…' : 'Remove audio'}</button>
+              </div>
+            </div>
+          )
+      )}
+      {state === 'applied' && queueChanged && (
+        <div className="proposal-next">
+          <button type="button" className="btn btn-small" onClick={() => window.dispatchEvent(new Event('fn:open-up-next'))}>Open Up Next</button>
+        </div>
+      )}
       {state === 'applied' && card.markerUndo && <UndoAdMarkers {...card.markerUndo} />}
     </div>
   );
@@ -382,13 +563,16 @@ function ChangeMade({ change, onUndo }: { change: QuickChange; onUndo(): Promise
   );
 }
 
-export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: Item): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
+export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
   const thread = useThread(threadKey);
   const last = useRef<HTMLDivElement>(null);
   const count = thread?.exchanges.length ?? 0;
   const latest = thread?.exchanges.at(-1);
-  // The answer stays in view as it arrives, then is left alone.
-  useEffect(() => { if (latest?.running) last.current?.scrollIntoView({ block: 'end' }); }, [count, latest?.running, latest?.text]);
+  const proposalCount = latest?.proposals.length ?? 0;
+  // The answer stays in view as it arrives and when its confirmation cards land, then is left alone.
+  useEffect(() => {
+    if (latest?.running || proposalCount > 0 || latest?.text) last.current?.scrollIntoView({ block: 'end' });
+  }, [count, latest?.running, latest?.text, proposalCount]);
   if (!count) return thread?.replies ? <Replies threadKey={threadKey} /> : null;
   return (
     <section className="answers" aria-label="Answers" aria-live="polite">
@@ -400,10 +584,16 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
             {exchange.feeds && exchange.feeds.length > 0 && <SearchFeeds feeds={exchange.feeds} chatId={thread!.threadId} messageId={exchange.messageId} />}
             {exchange.shows && exchange.shows.length > 0 && !exchange.running && <SuggestedShows shows={exchange.shows} />}
             {exchange.changes?.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoChange(threadKey, exchange.id, change.id)} />)}
-            {exchange.proposals.map(({ card, state, message }) => <ProposalCard key={card.id} card={card} state={state} message={message} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
+            {exchange.proposals.map(({ card, state, message, audioNoteId, queueChanged }) => <ProposalCard key={card.id} card={card} state={state} message={message} audioNoteId={audioNoteId} queueChanged={queueChanged} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
             {exchange.running && <Working tool={exchange.tool ?? null} />}
             {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
-            {!exchange.running && (exchange.text || exchange.proposals.length > 0) && <AnswerActions message={exchangeCopy(exchange)} />}
+            {!exchange.running && (exchange.text || exchange.proposals.length > 0) && (() => {
+              const inOnboarding = threadKey === 'onboarding' || threadKey.startsWith('onboarding:');
+              const isItemOrNote = threadKey.startsWith('item:') || threadKey.startsWith('note:');
+              const isHome = threadKey.startsWith('home:');
+              const canAutomate = !inOnboarding && !isItemOrNote;
+              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} />;
+            })()}
           </div>
         </div>
       ))}
@@ -444,7 +634,11 @@ export function BusyElsewhere() {
   return <p className="ask-state" role="status">The agent is answering on another device. <button type="button" className="text-btn" onClick={() => void stopElsewhere().catch(fail)}>Stop it</button></p>;
 }
 
-/** Asks about one item or section. Without a ready agent there is no field at all. */
+/**
+ * Asks about one item or section. Without a ready agent there is no field at all. A story has one chat, and a section
+ * one a day, which the server finds, so a question here carries it on. That chat stays with the agent that started it,
+ * the same as in the Agent view, and New chat is how to start over or switch agents.
+ */
 export const AskField = forwardRef<HTMLInputElement, {
   runtime: AgentRuntimeStatus;
   choices: AgentRuntimeStatus[];
@@ -462,19 +656,32 @@ export const AskField = forwardRef<HTMLInputElement, {
   articleHost?: string | undefined;
   onAsked?(): void;
   onEscape?(): void;
-}>(function AskField({ runtime, choices, threadKey, scope, placeholder, className, showNotice = false, articleHost, onAsked, onEscape }, ref) {
+  /** Opens this place's chat to read, where its answers aren't already showing. */
+  onShow?: (() => void) | undefined;
+}>(function AskField({ runtime: chosen, choices, threadKey, scope, placeholder, className, showNotice = false, articleHost, onAsked, onEscape, onShow }, ref) {
   const [draft, setDraft] = useState('');
   const [whole, setWhole] = useState(false);
   const thread = useThread(threadKey);
+  const placed = scope.kind === 'item' || scope.kind === 'section';
+  const { epoch } = useApp();
+  usePlaceChat(threadKey, scope.kind === 'item' ? { item: scope.itemId } : scope.kind === 'section' ? { section: scope.section } : null, epoch);
+  // A story's or section's chat keeps the agent it began with. Home's requests are each their own chat, so they don't.
+  const carried = placed && Boolean(thread?.threadId) ? thread! : null;
+  const kept = carried?.runtime ? choices.find(entry => entry.id === carried.runtime) : undefined;
+  const runtime = kept ?? chosen;
+  const unready = Boolean(carried?.runtime && !kept);
+  const newChat = carried && <button type="button" className="text-btn" title={scope.kind === 'item' ? 'Start a new chat about this, with any agent. This one stays in the Agent view.' : 'Start a new chat about this section, with any agent. This one stays in the Agent view.'} onClick={() => startNewChat(threadKey)}>New chat</button>;
   // A choice belongs to one agent and one thread.
   const threadModel = !thread?.runtime || thread.runtime === runtime.id ? thread?.model ?? null : null;
   const [model, setModel] = useState<string | null>(threadModel);
-  useEffect(() => { setModel(threadModel); }, [runtime.id, threadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Again once the stored chat is found, and when New chat starts over, so a turn never sends a choice it didn't mean.
+  useEffect(() => { setModel(threadModel); }, [runtime.id, threadKey, thread?.threadId, thread?.model]); // eslint-disable-line react-hooks/exhaustive-deps
   const noticed = useNoticeSeen(runtime.id);
   const busy = useAgentBusy();
   const input = useRef<HTMLInputElement | null>(null);
   const mentions = useMentions(draft, setDraft, input);
   // The notice shows once, beside the item. The list's field waits for it.
+  if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that is not ready here. {newChat}</p>;
   if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
   const submit = () => {
     const question = draft.trim();
@@ -506,10 +713,12 @@ export const AskField = forwardRef<HTMLInputElement, {
       <BusyElsewhere />
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
       <p className="ask-state">
-        {choices.length > 1
+        {choices.length > 1 && !kept
           ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select>
           : runtime.name}<ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} /> · {loginLabel(runtime)}
         {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
+        {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
+        {newChat && !busy && <> · {newChat}</>}
       </p>
     </form>
   );

@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, AudioLines, Bookmark, Download, History, CalendarClock, CalendarDays, ChevronDown, Folder, Globe, House, Layers, Link2, MessageSquare, Moon, RefreshCw, Settings, Sun, Users, AtSign } from 'lucide-react';
+import { ArrowLeft, ArrowRight, AudioLines, Bookmark, Download, History, CalendarClock, CalendarDays, ChevronDown, Folder, Globe, House, Layers, Link2, MessageSquare, Moon, RefreshCw, Search, Settings, Sun, Users, AtSign } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../lib/context.ts';
 import { monogram, refreshedText } from '../lib/format.ts';
@@ -10,9 +10,11 @@ import { isNetwork } from '../lib/people.ts';
 export function Sidebar({
   availableUpdateVersion = null,
   onInstallUpdate,
+  onOpenPalette,
 }: {
   availableUpdateVersion?: string | null;
   onInstallUpdate?(): void;
+  onOpenPalette?(): void;
 } = {}) {
   const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections } = useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
@@ -89,6 +91,11 @@ export function Sidebar({
         </div>
         {/* It starts a refresh and opens the panel that follows it, or, while one runs, opens and closes that. */}
         <div className="side-actions">
+          {onOpenPalette && (
+            <button type="button" className="icon-btn" title="Quick jump or ask (⌘K)" aria-label="Quick jump or ask" onClick={onOpenPalette}>
+              <Search size={15} />
+            </button>
+          )}
           {/* What ran on a schedule. It opens and closes the panel, and never starts anything. */}
           <button type="button" className="icon-btn" title={panel === 'runs' ? 'Hide runs' : 'Runs'} aria-label={panel === 'runs' ? 'Hide runs' : 'Show runs'} aria-controls="runs-panel" aria-expanded={panel === 'runs'} onClick={() => showPanel(showing => showing === 'runs' ? null : 'runs')}>
             <History size={15} />
@@ -117,14 +124,19 @@ export function Sidebar({
         {websites.length > 0 && group('websites', 'Websites', <>
           {websiteFolders.map(folder => {
             const folderFolded = collapsedFolders.has(folder.name);
+            const active = route.view === 'folder' && route.folder?.toLowerCase() === folder.name.toLowerCase();
             return (
               <div key={folder.name} className={`side-folder${folderFolded ? ' is-collapsed' : ''}`}>
-                <button type="button" className="side-folder-heading" aria-expanded={!folderFolded} title={folderFolded ? `Show ${folder.name}` : `Hide ${folder.name}`} onClick={() => toggleWebsiteFolder(folder.name)}>
-                  <span className="side-icon"><Folder size={14} aria-hidden="true" /></span>
-                  <span className="side-label">{folder.name}</span>
-                  <span className="side-count">{folder.sources.length}</span>
-                  <ChevronDown size={12} className="side-folder-chevron" aria-hidden="true" />
-                </button>
+                <div className="side-folder-row">
+                  <a href={`#folder/${encodeURIComponent(folder.name)}`} className="side-folder-link" aria-current={active ? 'page' : undefined} title={`Read ${folder.name}`}>
+                    <span className="side-icon"><Folder size={14} aria-hidden="true" /></span>
+                    <span className="side-label">{folder.name}</span>
+                    <span className="side-count">{folder.sources.length}</span>
+                  </a>
+                  <button type="button" className="side-folder-toggle" aria-expanded={!folderFolded} aria-label={folderFolded ? `Show ${folder.name} sources` : `Hide ${folder.name} sources`} title={folderFolded ? `Show ${folder.name}` : `Hide ${folder.name}`} onClick={() => toggleWebsiteFolder(folder.name)}>
+                    <ChevronDown size={12} className="side-folder-chevron" aria-hidden="true" />
+                  </button>
+                </div>
                 <div className="side-folder-items">{folder.sources.map(websiteLink)}</div>
               </div>
             );

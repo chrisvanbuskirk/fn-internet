@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "contractVersion": "1.70.0",
+  "contractVersion": "1.69.0",
   "capabilities": [
     "sign-in",
     "sign-in.refresh-grace",
@@ -58,8 +58,7 @@
     "provider_failed",
     "unavailable",
     "internal",
-    "key_reused",
-    "owner_account_only"
+    "key_reused"
   ],
   "schemas": {
     "AccountAuthorization": {
@@ -4703,8 +4702,7 @@
             "provider_failed",
             "unavailable",
             "internal",
-            "key_reused",
-            "owner_account_only"
+            "key_reused"
           ]
         },
         "error": {
