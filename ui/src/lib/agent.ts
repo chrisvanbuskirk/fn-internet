@@ -5,8 +5,9 @@ import { chooseTheme } from './theme.ts';
 import { chooseTextSize } from './text-size.ts';
 import { openPage } from './browser.ts';
 import { openDirectorySearch } from './directory-search.ts';
+import { dispatchUiAction } from './ui-actions.ts';
 import { turnEnded } from './live-turn.ts';
-import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow } from './types.ts';
+import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
 
 export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null }
 
@@ -30,6 +31,8 @@ export interface Exchange {
   shows?: SuggestedShow[];
   /** Changes it made with no card, each with Undo. They aren't stored, so they're only on the answer while it's on screen. */
   changes?: QuickChange[];
+  /** Whether the chat read strangers' words by the end of this turn. */
+  readUntrusted?: boolean;
 }
 
 /** Replies the agent offered after its last answer, and what a click needs to send one. */
@@ -286,6 +289,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name }));
     // The person named it in what they just asked, so it runs now, in Connections, where they choose what to add.
     else if (event.type === 'search') openDirectorySearch(event.search);
+    else if (event.type === 'ui') void dispatchUiAction(event.action);
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
     else if (event.type === 'undo') update(exchange => ({ ...exchange, changes: [...(exchange.changes ?? []), event.undo] }));
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
@@ -294,6 +298,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     else if (event.type === 'proposal') update(exchange => ({ ...exchange, proposals: [...exchange.proposals, { card: event.proposal, state: 'open', message: null }] }));
     else if (event.type === 'citations') update(exchange => ({ ...exchange, citations: event.items }));
     else if (event.type === 'error') update(exchange => ({ ...exchange, error: event.message }));
+    else if (event.type === 'done' && event.readUntrusted !== undefined) update(exchange => ({ ...exchange, readUntrusted: event.readUntrusted }));
   };
   try {
     // A conversation stays with one agent, so switching agents starts a new one.
@@ -334,8 +339,9 @@ export const setComposerDraft = (text: string) => { pendingDraft = text; };
 export const FILL_MY_LIBRARY = 'Help me fill my library. I like ';
 
 /** The person's click. Only this window has the token that can apply a proposal. */
-/** Only these settings can come from a card, whatever a proposal holds. Paths, ports, and sharing are never among them. */
-async function applyInWindow(windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange): Promise<void> {
+/** Only these settings and local actions can come from a card, whatever a proposal holds. Paths, ports, and sharing are never among them. */
+async function applyInWindow(windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction): Promise<void> {
+  if ('ui' in windowChange) return dispatchUiAction(windowChange);
   if ('address' in windowChange) return openPage(windowChange.address);
   if ('query' in windowChange) return openDirectorySearch(windowChange);
   const { refreshEnabled, keepRunning, theme, textSize } = windowChange;

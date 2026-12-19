@@ -182,7 +182,10 @@ export interface SearchFeed { title: string; url: string }
 export type SearchFeedAddResult = { status: 'added'; existing: boolean; source: PublicSource; itemsCollected?: number } | { status: 'refused'; message: string };
 export interface AppSettingsChange { refreshEnabled?: boolean; keepRunning?: boolean; theme?: 'system' | 'light' | 'dark'; textSize?: 80 | 90 | 100 | 110 | 125 | 150 | 175 | 200 }
 
-export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; id: string; digest: string; level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes'; title: string; changes: string[]; windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | null; afterReading: boolean; expiresAt: string; status?: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; outcome?: string | null }
+export type UiNavView = import('../../../src/core/types.ts').UiNavView;
+export type UiWindowAction = import('../../../src/core/types.ts').UiWindowAction;
+
+export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; id: string; digest: string; level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes'; title: string; changes: string[]; windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null; afterReading: boolean; expiresAt: string; status?: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; outcome?: string | null }
 
 export interface AgentModel { id: string; name: string; description: string | null; isDefault: boolean }
 export interface AgentModels { runtime: string; available: boolean; items: AgentModel[] }
@@ -223,6 +226,7 @@ export type AgentEvent =
   | { type: 'text'; text: string }
   | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error' }
   | { type: 'search'; search: DirectorySearchChange }
+  | { type: 'ui'; action: UiWindowAction }
   | { type: 'feeds'; feeds: SearchFeed[] }
   | { type: 'undo'; undo: QuickChange }
   | { type: 'replies'; replies: string[] }
@@ -230,7 +234,7 @@ export type AgentEvent =
   | { type: 'proposal'; proposal: ConfirmationCard }
   | { type: 'citations'; items: CitedItem[] }
   | { type: 'error'; code: string; message: string }
-  | { type: 'done' };
+  | { type: 'done'; readUntrusted?: boolean };
 export interface Device { id: string; name: string; canApprove: boolean; createdAt: string; lastUsedAt: string | null; scopes: string[] | null }
 /** A device asking to sign in, waiting for an answer on this computer. */
 export interface SignInRequest { id: string; name: string; client: string; scopes: { id: string; words: string }[]; checkCode: string; from: string; createdAt: string; expiresAt: string }

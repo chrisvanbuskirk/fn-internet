@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, X as Close } from 'lucide-react';
 import { api, setApiBase } from './lib/api.ts';
 import { keysBanner, keysMayChange } from './lib/keys.ts';
-import { AppContext, type AppContextValue, type Route, type SidePanel } from './lib/context.ts';
+import { AppContext, useApp, type AppContextValue, type Route, type SidePanel } from './lib/context.ts';
 import { routeFromHash } from './lib/routes.ts';
 import { isNetwork } from './lib/people.ts';
 import { settingsSectionFromHash, type SettingsSection } from './lib/settings-nav.ts';
@@ -11,13 +11,16 @@ import { DIRECTORY_SEARCH_EVENT } from './lib/directory-search.ts';
 import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
 import { inApp, native } from './lib/native.ts';
 import { chooseTextSize, stepTextSize, textSize, textSizeKey } from './lib/text-size.ts';
-import { PlaybackProvider } from './lib/podcast-playback.tsx';
+import { PlaybackProvider, usePodcastPlayback } from './lib/podcast-playback.tsx';
 import { NowPlaying } from './components/NowPlaying.tsx';
 import { PodcastBar } from './components/PodcastBar.tsx';
 import { PodcastExcerpt } from './components/PodcastExcerpt.tsx';
+import { AgentReadingList } from './components/AgentReadingList.tsx';
+import { CommandPalette } from './components/CommandPalette.tsx';
+import { closeAgentReadingList, setUiActionHandler, useAgentReadingList } from './lib/ui-actions.ts';
 import { onTurnEnded } from './lib/live-turn.ts';
 import { libraryMoved, refreshFor, syncMessage, type Seen } from './lib/refresh.ts';
-import type { HomeView, KeysStatus, OnboardingState, OnboardingView, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
+import type { HomeView, Item, KeysStatus, OnboardingState, OnboardingView, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
 import { DeviceSignIn } from './components/DeviceSignIn.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { RefreshPanel } from './components/RefreshPanel.tsx';
@@ -41,6 +44,38 @@ import { MentionsView } from './views/Mentions.tsx';
 
 const parseRoute = () => routeFromHash(location.hash);
 const isOverlayHash = (hash: string) => settingsSectionFromHash(hash) !== null || connectionsSectionFromHash(hash) !== null || sourceSettingsIdFromHash(hash) !== null;
+
+/** Wires safe local UI actions from the agent (`ui_open_item`, `ui_open_note`, `ui_open_view`) into app navigation and playback. */
+function UiActionBridge() {
+  const { navigate, openSettings, openConnections, fail } = useApp();
+  const player = usePodcastPlayback();
+  useEffect(() => {
+    setUiActionHandler(async action => {
+      if (action.ui === 'open_item') {
+        const item = await api<Item>(`/items/${encodeURIComponent(action.id)}`);
+        if (item.connectorId === 'podcast' && action.seconds !== undefined) {
+          await player.openPassage(item, action.seconds);
+          return;
+        }
+        navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
+        return;
+      }
+      if (action.ui === 'open_note') {
+        navigate(`agent/note/${encodeURIComponent(action.id)}`);
+        return;
+      }
+      if (action.ui === 'open_view') {
+        if (action.view === 'settings') { openSettings((action.settingsSection as SettingsSection | undefined) ?? 'general'); return; }
+        if (action.view === 'connections') { openConnections('all'); return; }
+        if (action.view === 'source' && action.sourceId) { navigate(`source/${encodeURIComponent(action.sourceId)}`); return; }
+        if (action.view === 'folder' && action.folder) { navigate(`folder/${encodeURIComponent(action.folder)}`); return; }
+        navigate(action.view);
+      }
+    });
+    return () => setUiActionHandler(null);
+  }, [fail, navigate, openConnections, openSettings, player]);
+  return null;
+}
 
 export function App() {
   const [server, setServer] = useState<ServerStatus | null>(null);
@@ -92,6 +127,9 @@ export function App() {
   const [refreshingLocally, setRefreshingLocally] = useState(false);
   const [approvedDevice, setApprovedDevice] = useState<SignInRequest | null>(null);
   const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const agentReadingList = useAgentReadingList();
+  useEffect(() => { closeAgentReadingList(); }, [route.view, route.sourceId, route.folder, route.chatId, route.noteId]);
   const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
   const lastUpdateCheckAt = useRef(0);
   const [panel, showPanel] = useState<SidePanel | null>(null);
@@ -569,7 +607,8 @@ export function App() {
         if (/^[,r[\]0-7]$/.test(event.key)) event.preventDefault();
         return;
       }
-      if (event.key === ',') { event.preventDefault(); if (settingsOpenRef.current) closeSettings(); else openSettings(); return; }
+      if (event.key.toLowerCase() === 'k') { event.preventDefault(); setPaletteOpen(open => !open); return; }
+      if (event.key === ',') { event.preventDefault(); setPaletteOpen(false); if (settingsOpenRef.current) closeSettings(); else openSettings(); return; }
       if (event.key === 'r') { event.preventDefault(); void refreshRef.current(); }
       // In a browser these are the browser's own, and it does the same thing with them.
       const size = inApp ? textSizeKey(event.key) : null;
@@ -618,6 +657,7 @@ export function App() {
 
   return (
     <AppContext.Provider value={value}><PlaybackProvider key={server.url}>
+      <UiActionBridge />
       {showWizard ? (
         <OnboardingModal
           initialState={onboardingState}
@@ -631,6 +671,7 @@ export function App() {
           <Sidebar
             availableUpdateVersion={inApp && update?.status === 'available' ? update.version : null}
             onInstallUpdate={() => void native.installUpdate().catch(fail)}
+            onOpenPalette={() => setPaletteOpen(true)}
           />
           <div className="content">
             {showUpdateBanner && update && (
@@ -655,16 +696,18 @@ export function App() {
             {keysProblem && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{keysProblem}</span><button type="button" className="banner-link" onClick={() => openSettings('server', 'settings-keys')}>Settings</button></div>}
             {error && !settingsModal && !connectionsModal && <div className="banner banner-error" role="alert"><AlertCircle size={15} /><span>{error.message}</span>{error.details && <a className="banner-link" href={`#${error.details}`}>Details</a>}<button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setError(null)}><Close size={14} /></button></div>}
             {notice && route.view === 'browser' && <div className="banner" role="status"><span>{notice}</span></div>}
-            <main key={route.view === 'source' ? `source-${route.sourceId}` : route.view === 'folder' ? `folder-${route.folder ?? ''}` : route.view === 'automations' ? `automations-${route.automationId ?? ''}-${route.refreshId ?? ''}` : route.view === 'connection' ? `connection-${route.connectionId}-${route.sourceId}` : route.view}>
-              {route.view === 'home' && <Home />}
-              {route.view === 'today' && <Today />}
-              {['source', 'folder', 'youtube', 'podcasts', 'everything', 'saved'].includes(route.view) && !personOpen && (route.transcripts ? <TranscriptSearch /> : <Archive />)}
-              {route.view === 'agent' && <AgentView />}
-              {route.view === 'automations' && <AutomationsView />}
-              {route.view === 'browser' && <BrowserView />}
-              {route.view === 'connection' && <ConnectionDetail />}
-              {(route.view === 'people' || personOpen) && <PeopleView />}
-              {route.view === 'mentions' && <MentionsView />}
+            <main key={agentReadingList ? `agent-list-${agentReadingList.id}` : route.view === 'source' ? `source-${route.sourceId}` : route.view === 'folder' ? `folder-${route.folder ?? ''}` : route.view === 'automations' ? `automations-${route.automationId ?? ''}-${route.refreshId ?? ''}` : route.view === 'connection' ? `connection-${route.connectionId}-${route.sourceId}` : route.view}>
+              {agentReadingList ? <AgentReadingList list={agentReadingList} onClose={closeAgentReadingList} /> : <>
+                {route.view === 'home' && <Home />}
+                {route.view === 'today' && <Today />}
+                {['source', 'folder', 'youtube', 'podcasts', 'everything', 'saved'].includes(route.view) && !personOpen && (route.transcripts ? <TranscriptSearch /> : <Archive />)}
+                {route.view === 'agent' && <AgentView />}
+                {route.view === 'automations' && <AutomationsView />}
+                {route.view === 'browser' && <BrowserView />}
+                {route.view === 'connection' && <ConnectionDetail />}
+                {(route.view === 'people' || personOpen) && <PeopleView />}
+                {route.view === 'mentions' && <MentionsView />}
+              </>}
             </main>
           </div>
           {/* A column of its own, so opening or closing it moves nothing over the page and covers nothing. */}
@@ -676,6 +719,7 @@ export function App() {
         </div>
       )}
       {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
+      {paletteOpen && !showWizard && <CommandPalette onClose={() => setPaletteOpen(false)} />}
       <PodcastExcerpt />
       {connectionsModal && (
         <ConnectionsModal

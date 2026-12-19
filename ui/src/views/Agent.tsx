@@ -408,7 +408,9 @@ interface ChatActions {
 export function AgentView() {
   const { route, navigate, fail, epoch, announce, sources } = useApp();
   const status = useAgentStatus();
+  const { runtime: activeRuntime } = useChosenRuntime(status);
   const chatId = route.chatId;
+  const routeNoteId = route.noteId;
   const [tab, setTab] = useState<Tab>('chats');
   const [query, setQuery] = useState('');
   const [chats, setChats] = useState<AgentChat[]>([]);
@@ -428,6 +430,19 @@ export function AgentView() {
   useEffect(() => {
     if (chatId) { setNote(null); setCreatingNote(false); }
   }, [chatId]);
+  // Navigating directly to #agent/note/<id> (for example from Command Palette or ui_open_note) opens that note.
+  useEffect(() => {
+    if (!routeNoteId) return;
+    let current = true;
+    setTab('notes');
+    setCreatingNote(false);
+    void api<Note>(`/notes/${encodeURIComponent(routeNoteId)}`).then(loaded => {
+      if (current) setNote(loaded);
+    }, error => {
+      if (current) fail(error);
+    });
+    return () => { current = false; };
+  }, [fail, routeNoteId]);
   useEffect(() => {
     const onNotesChanged = () => setReload(value => value + 1);
     window.addEventListener('fn:notes-changed', onNotesChanged);
@@ -534,6 +549,15 @@ export function AgentView() {
   const openMenu = (chat: AgentChat, place: MenuPlace, where: Editing['where']) => { setEditing(null); setMenu({ chat, place, where }); };
   const under = (element: Element): MenuPlace => ({ x: 0, y: 0, under: element.getBoundingClientRect() });
   const onNotes = tab === 'notes';
+  const starterPrompts = (() => {
+    const prompts: string[] = ['Brief me on Today’s top stories'];
+    if (status.readable.includes('rss')) prompts.push('Show me unread articles worth saving');
+    if (status.readable.some(id => id === 'x' || id === 'bluesky' || id === 'mastodon')) prompts.push('What are the people I follow talking about today?');
+    if (status.readable.includes('podcast')) prompts.push('Summarize key ideas from my recent podcast transcripts');
+    if (status.readable.includes('saved-page')) prompts.push('Review my Saved links and group them by theme');
+    if (sources.length > 0) prompts.push('Which of my sources have been quiet or noisy lately?');
+    return prompts.slice(0, 6);
+  })();
   return (
     <div className="reader">
       <section className="list-pane" aria-label="Chats">
@@ -588,7 +612,17 @@ export function AgentView() {
             <div className="detail-bar" data-tauri-drag-region><h1 className="chat-title">New chat</h1></div>
             <div className="detail-scroll">{unsent?.exchanges.length
               ? <div className="detail chat-log"><Answers threadKey={NEW_CHAT} onOpen={item => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id })} onChanged={changed} /></div>
-              : <Empty title="Ask about your library, or ask it to change something" detail="It proposes changes as cards, and nothing changes until you apply one." />}</div>
+              : (
+                <Empty title="Ask about your library, or ask it to change something" detail="Type @ to mention people or # to reference a source, folder, or note.">
+                  {activeRuntime && (
+                    <div className="starter-chips" role="group" aria-label="Suggested prompts">
+                      {starterPrompts.map(prompt => (
+                        <button key={prompt} type="button" className="reply" onClick={() => send(prompt, activeRuntime.id, null)}>{prompt}</button>
+                      ))}
+                    </div>
+                  )}
+                </Empty>
+              )}</div>
             <Composer status={status} chat={null} onSend={send} />
           </section>
         )}

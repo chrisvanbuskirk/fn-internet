@@ -26,7 +26,7 @@ const parseConfig = (value: unknown): Record<string, unknown> => {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch { return {}; }
 };
-import type { AccountSourceProvider, FeedImportResult, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText } from './types.js';
+import type { AccountSourceProvider, AppSettingsChange, DirectorySearchChange, FeedImportResult, OpenPageChange, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText, UiNavView } from './types.js';
 
 // The file keeps its original name, so a library made before the app was renamed still opens.
 export const LIBRARY_FILE = 'fn-internet.sqlite';
@@ -58,8 +58,18 @@ export const REFRESH_LOG_FAILURES = 200;
  */
 export const FIRST_COLLECTION: Readonly<Record<string, number>> = { rss: 25, podcast: 5, youtube: 10, bluesky: 20, mastodon: 20, site: 25 };
 
-// The one proposal whose action only the window can carry out.
-export const WINDOW_TOOLS: readonly string[] = ['app_settings', 'browser_open', 'directory_search_open'];
+// The proposals whose action only the window can carry out.
+export const WINDOW_TOOLS: readonly string[] = ['app_settings', 'browser_open', 'directory_search_open', 'ui_open_item', 'ui_show_items', 'ui_open_note', 'ui_open_view'];
+
+/** Normalizes a stored WINDOW_TOOLS input into the discriminated windowChange payload sent to the desktop window. */
+export function windowChangeFor(tool: string, input: unknown): AgentProposal['windowChange'] {
+  if (!WINDOW_TOOLS.includes(tool) || !input || typeof input !== 'object') return null;
+  if (tool === 'ui_open_item') return { ui: 'open_item', ...(input as { id: string; seconds?: number }) };
+  if (tool === 'ui_show_items') return { ui: 'show_items', ...(input as { title: string; ids: string[] }) };
+  if (tool === 'ui_open_note') return { ui: 'open_note', ...(input as { id: string }) };
+  if (tool === 'ui_open_view') return { ui: 'open_view', ...(input as { view: UiNavView; sourceId?: string; folder?: string; settingsSection?: string }) };
+  return input as AppSettingsChange | OpenPageChange | DirectorySearchChange;
+}
 
 export interface HomePageRow { currentVersion: number | null; drawVersion: number | null; refusedVersion: number | null; refusedReason: string | null }
 export interface HomeVersionRow { id: number; source: string; author: string; label: string; basedOn: number | null; afterReading: boolean; pinned: boolean; createdAt: string }
@@ -195,7 +205,7 @@ function noteFromRow(row: Row): Note {
 function proposalFromRow(row: Row, podcasts: PodcastStore): AgentProposal {
   const marker = row.tool === 'podcast_mark' ? JSON.parse(String(row.input)) as { id: string; token: string } : null;
   const canUndo = marker && (row.status === 'open' || (row.status === 'applied' && podcasts.markerState(marker.id).batches.some(b => b.batch === marker.token)));
-  return { ...(canUndo ? { markerUndo: { id: marker.id, batch: marker.token } } : {}), id: String(row.id), chatId: String(row.chat_id), messageId: String(row.message_id), digest: String(row.digest), level: row.level as AgentProposal['level'], title: String(row.title), changes: JSON.parse(String(row.changes)), windowChange: WINDOW_TOOLS.includes(String(row.tool)) ? JSON.parse(String(row.input)) : null, afterReading: Boolean(row.after_reading), status: row.status as AgentProposal['status'], outcome: row.outcome === null ? null : String(row.outcome), createdAt: String(row.created_at), expiresAt: String(row.expires_at), decidedAt: row.decided_at === null ? null : String(row.decided_at) };
+  return { ...(canUndo ? { markerUndo: { id: marker.id, batch: marker.token } } : {}), id: String(row.id), chatId: String(row.chat_id), messageId: String(row.message_id), digest: String(row.digest), level: row.level as AgentProposal['level'], title: String(row.title), changes: JSON.parse(String(row.changes)), windowChange: windowChangeFor(String(row.tool), JSON.parse(String(row.input))), afterReading: Boolean(row.after_reading), status: row.status as AgentProposal['status'], outcome: row.outcome === null ? null : String(row.outcome), createdAt: String(row.created_at), expiresAt: String(row.expires_at), decidedAt: row.decided_at === null ? null : String(row.decided_at) };
 }
 
 const CHAT_COLUMNS = `*, (SELECT COUNT(*) FROM agent_messages m WHERE m.chat_id = agent_chats.id) AS message_count,

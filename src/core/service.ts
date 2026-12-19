@@ -3070,6 +3070,26 @@ export class InternetService {
     return this.store.itemUpdate(id, values, this.changedAt(at));
   }
 
+  /** Updates an item's read/saved state and keeps a one-click Undo handle restoring its prior state. */
+  itemUpdateWithUndo(id: string, change: { read?: boolean; saved?: boolean }): { item: Item; undo: string } {
+    const before = this.store.itemGet(id);
+    const item = this.itemUpdate(id, change);
+    const label = change.saved === true ? `Saved “${before.title}”.` : change.saved === false ? `Removed “${before.title}” from Saved.` : change.read ? `Marked “${before.title}” read.` : `Marked “${before.title}” unread.`;
+    const undo = this.undoKeep(label, () => {
+      this.store.itemUpdate(id, { ...(change.read !== undefined ? { read: before.read } : {}), ...(change.saved !== undefined ? { saved: before.saved } : {}) }, this.changedAt());
+    });
+    return { item, undo };
+  }
+
+  /** Creates a brand-new note and keeps a one-click Undo handle that deletes it if taken back. */
+  noteCreateWithUndo(input: { title: string; body: string }, by: 'person' | 'agent' = 'agent'): { note: Note; undo: string } {
+    const note = this.noteSave(input, by);
+    const undo = this.undoKeep(`Saved note “${note.title}”.`, () => {
+      try { this.noteDelete(note.id); } catch { /* Already deleted. */ }
+    });
+    return { note, undo };
+  }
+
   /** Counts unread items matching a mark-read scope without mutating anything. */
   itemsMarkReadCount(
     input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[] } = {},

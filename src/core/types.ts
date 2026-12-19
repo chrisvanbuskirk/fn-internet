@@ -945,6 +945,16 @@ export interface DirectorySearchChange {
   kind: 'podcast' | 'youtube';
 }
 
+export type UiNavView = 'home' | 'today' | 'everything' | 'saved' | 'podcasts' | 'youtube' | 'people' | 'agent' | 'automations' | 'connections' | 'settings' | 'source' | 'folder';
+
+/** Local navigation or reading-list action in the desktop window. Carries no external addresses and makes no network request. */
+export type UiWindowAction =
+  | { ui: 'open_item'; id: string; seconds?: number }
+  | { ui: 'show_items'; title: string; ids: string[] }
+  | { ui: 'open_note'; id: string }
+  | { ui: 'open_view'; view: UiNavView; sourceId?: string; folder?: string; settingsSection?: string }
+  | { ui: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 80 | 90 | 100 | 110 | 125 | 150 | 175 | 200 };
+
 /** Text a person or an agent wrote and kept. It belongs to the library, like anything else in it. */
 export interface Note {
   id: string;
@@ -999,8 +1009,8 @@ export interface AgentProposal {
   level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes';
   title: string;
   changes: string[];
-  /** What only the window can do: host settings, or opening a page. It claims the card, then does it. */
-  windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | null;
+  /** What only the window can do: host settings, opening a page, or local UI navigation. It claims the card, then does it. */
+  windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null;
   /** The agent had read feed text by then, so that text may be where this idea came from. */
   afterReading: boolean;
   status: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired';

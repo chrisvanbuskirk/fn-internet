@@ -22,7 +22,7 @@ import { HOME_STARTERS } from './home-starters.js';
 import { itemPosition } from './item-position.js';
 import { markerRanges } from './podcast-chapters.js';
 import type { PlaybackPatch } from './podcast-playback.js';
-import { MAX_ITEM_TEXT, MOST_PEOPLE_AT_ONCE, type EditionItem, type Item, type ItemText, type Page, type Person, type Source } from './types.js';
+import { MAX_ITEM_TEXT, MOST_PEOPLE_AT_ONCE, type EditionItem, type Item, type ItemText, type Page, type Person, type Source, type UiNavView } from './types.js';
 
 /** What a tool can do, whichever adapter calls it. */
 export type ToolEffect =
@@ -79,10 +79,10 @@ export interface ToolContext {
 /** What the gate knows about a turn, for a tool that sometimes needs no card. */
 /** `said` is everything the person sent in the chat, replies they clicked included. */
 /** What the agent tells the gate about the turn a tool call belongs to. */
-interface AgentTurn { said: string; latest?: string; readStrangers: boolean; article?: string | null; program?: boolean; scheduled?: boolean; fromHome?: boolean; onThisComputer?: boolean; chatId?: string; runtime?: string }
+interface AgentTurn { said: string; latest?: string; readStrangers: boolean; article?: string | null; scopeItemId?: string | null; program?: boolean; scheduled?: boolean; fromHome?: boolean; onThisComputer?: boolean; chatId?: string; runtime?: string }
 
 /** `scheduled` is an automation's run: the person's own saved words, with `program` set because nobody may be there. */
-interface TurnFacts { readStrangers: boolean; latest: string; program: boolean; scheduled: boolean; fromHome: boolean; said: string; onThisComputer: boolean }
+interface TurnFacts { readStrangers: boolean; latest: string; program: boolean; scheduled: boolean; fromHome: boolean; said: string; onThisComputer: boolean; scopeItemId?: string | null }
 
 /** An argument that holds an address or handle. `seen` is what the app read that it points at, when that is enough. */
 interface NamedField { field: string; seen?: SeenEntry | undefined }
@@ -418,6 +418,16 @@ const PEOPLE_NETWORKS = ['x', 'bluesky', 'mastodon'] as const;
 const NETWORK_NAMES = { x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon' } as const;
 // What a person says when they want someone favorited or quieted, or either taken back.
 const ASKED_ABOUT_PEOPLE = /\b(?:quiet\w*|mut(?:e|ed|es|ing)|unmut\w*|hid(?:e|es|ing)|unhid\w*|show|paus\w*|unpaus\w*|resum\w*|silenc\w*|snooz\w*|favou?rit\w*|unfavou?rit\w*|star(?:s|red|ring)?|unstar\w*)\b/i;
+const ASKED_ITEM_STATE = /\b(?:save|bookmark|unsave|mark\b.*\b(?:read|unread|seen|unseen)|read|unread)\b/i;
+const ASKED_TO_SAVE_NOTE = /\b(?:save|keep|write|create|make|store|put|add|turn)\b.*\bnote\b|\bnote\b.*\b(?:this|that|it|above|summary|digest|list)\b/i;
+const ASKED_APPEARANCE = /\b(?:dark\s*mode|light\s*mode|system\s*(?:theme|appearance)|theme|appearance|text\s*size|font\s*size|bigger\s*text|smaller\s*text|zoom)\b/i;
+const ASKED_TO_NAVIGATE = /\b(?:open|show|go\s+to|take\s+me|jump|navigate|pull\s+up|bring\s+up|view|switch\s+to|play)\b/i;
+const ASKED_TO_SHOW_ITEMS = /\b(?:open|show|list|give\s+me|pull\s+up|bring\s+up|reading\s+list|queue|browse|gather|find|collect)\b/i;
+const UI_NAV_VIEWS: readonly UiNavView[] = ['home', 'today', 'everything', 'saved', 'podcasts', 'youtube', 'people', 'agent', 'automations', 'connections', 'settings', 'source', 'folder'];
+const UI_VIEW_LABELS: Record<UiNavView, string> = {
+  home: 'Home', today: 'Today', everything: 'Everything', saved: 'Saved', podcasts: 'Podcasts', youtube: 'YouTube',
+  people: 'People', agent: 'Agent', automations: 'Automations', connections: 'Connections', settings: 'Settings', source: 'Source', folder: 'Folder',
+};
 /**
  * Someone counts as named when the person wrote their handle or their whole name. One word of a name could be anyone, and a
  * handle or name that someone on another network shares only counts with the network after it, which the core decides.
@@ -1398,9 +1408,10 @@ export const TOOLS: readonly ToolDefinition[] = [
     annotations: update, effect: 'local_change', mcp: true,
     agent: {
       offered: true, confirm: 'removes',
-      description: 'Propose marking an item seen or saved. Nothing changes until the person confirms it in the app.',
+      description: 'Mark an item seen/unread or saved/unsaved. When the person explicitly asks to save or mark an item read/unread in their latest message (and unsaving will not remove it under retention), it happens at once with Undo. Otherwise it proposes a card.',
       check: (context, { id }) => itemRefusal(context, id),
       level: ({ service }, { id, saved }) => saved === false && service.savedItemLimit(id) !== null ? 'removes' : 'one_click',
+      atOnce: ({ service }, { id, saved }, { program, latest }) => !program && !(saved === false && service.savedItemLimit(id) !== null) && ASKED_ITEM_STATE.test(latest),
       card: ({ service }, { id, read, saved }) => {
         const { title } = service.itemRead(id);
         const changes: string[] = [];
@@ -1411,11 +1422,16 @@ export const TOOLS: readonly ToolDefinition[] = [
         if (read !== undefined) changes.push(read ? 'Mark it as seen.' : 'Mark it as not seen.');
         return { title: quoted(title), changes };
       },
+      done: (item: { title?: string; read?: boolean; saved?: boolean }) => item.title ? `Updated ${quoted(item.title)}.` : 'Updated item.',
     },
     run: (context, { id, ...changes }) => {
       // A model's context has `readable`. Without it this came straight from an MCP client, which no person has approved.
       if (!context.readable && changes.saved === false && context.service.savedItemLimit(id) !== null) throw new Error('Its connection has a limit on how long it keeps things, so unsaving it could remove it for good. A person has to do that in the app.');
       hiddenFromProgram(context, { itemId: id });
+      if (context.readable !== undefined) {
+        const { item, undo } = context.service.itemUpdateWithUndo(id, changes);
+        return { ...itemView(context, item), undo };
+      }
       return itemView(context, context.service.itemUpdate(id, changes));
     },
   }),
@@ -1976,17 +1992,23 @@ export const TOOLS: readonly ToolDefinition[] = [
       offered: true, confirm: 'one_click',
       spokenAfterReading: ({ service }, { id }) => id ? plainName(service.noteRead(id).title) : null,
       personApplies: ({ id }) => id !== undefined,
+      atOnce: (_context, { id }, { program, latest }) => !program && id === undefined && ASKED_TO_SAVE_NOTE.test(latest),
       nameRefusal: 'Replacing a note takes away what it said, so once this chat has read anything, the person has to name that note. Ask them to.',
-      description: 'Propose keeping a note in the library, such as a digest or a reading list, or replacing one by its id. Up to 12,000 characters of plain text. Nothing changes until the person confirms it in the app.',
+      description: 'Keep a new note in the library (such as a digest or reading list), or propose replacing an existing note by its id. Up to 12,000 characters of plain text. When the person asks to save a new note in their latest message, it saves at once with Undo. Replacing an existing note always waits for a confirmation card.',
       check: ({ service }, { id }) => {
         if (id === undefined) return null;
         try { service.noteRead(id); return null; } catch { return 'That note does not exist. List notes to find an existing ID.'; }
       },
       card: ({ service }, { id, title, body }) => ({ title: id ? `Replace ${quoted(service.noteRead(id).title)}` : `Keep a note: ${quoted(title)}`, changes: [...(id ? [`New title: ${quoted(title)}.`] : []), quoted(body, 400)] }),
+      done: ({ title }: { title?: string }) => title ? `Saved note ${quoted(title)}.` : 'Saved note.',
     },
     run: ({ service, readable }, args) => {
       // A model's context has `readable`. Without it this came straight from an MCP client, which no person has approved.
       if (!readable && args.id !== undefined) throw new Error('Replacing a note takes away what it said, so a person has to do that in the app. Keep this as a new note instead.');
+      if (readable !== undefined && args.id === undefined) {
+        const { note: { body, ...note }, undo } = service.noteCreateWithUndo({ title: args.title, body: args.body }, 'agent');
+        return { ...note, length: body.length, undo };
+      }
       // A receipt rather than the note, so a saved note's size can never make it look unsaved.
       const { body, ...note } = service.noteSave(args, 'agent');
       return { ...note, length: body.length };
@@ -2662,6 +2684,8 @@ export const TOOLS: readonly ToolDefinition[] = [
     annotations: { ...update, destructiveHint: true, idempotentHint: false }, effect: 'removes_items', mcp: false,
     agent: {
       offered: true, confirm: 'removes',
+      // When the person is reading this exact story and asks in their latest message to remove it, allow proposing the red removal card instead of dead-ending.
+      allowedAfterReading: (_context, { id }, { program, latest, scopeItemId }) => !program && scopeItemId === id && ASKED_TO_REMOVE.test(latest),
       check: (context, { id }) => itemRefusal(context, id),
       card: ({ service }, { id }) => {
         const { title, saved } = service.itemRead(id);
@@ -2755,6 +2779,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     agent: {
       offered: true, confirm: 'cost',
       level: ({ service }, { refreshEnabled }) => refreshEnabled === true && scheduleCost(service).length ? 'cost' : 'review',
+      atOnce: (_context, { refreshEnabled, keepRunning, theme, textSize }, { program, onThisComputer, latest }) => !program && onThisComputer && refreshEnabled === undefined && keepRunning === undefined && (theme !== undefined || textSize !== undefined) && ASKED_APPEARANCE.test(latest),
       card: ({ service }, { refreshEnabled, keepRunning, theme, textSize }) => {
         const changes: string[] = [];
         if (refreshEnabled !== undefined) changes.push(refreshEnabled ? 'Refresh on a schedule.' : 'Stop refreshing on a schedule.');
@@ -2767,6 +2792,108 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
     // The window has already made the change by the time a person's decision reaches here.
     run: () => ({ applied: true }),
+  }),
+  tool({
+    name: 'ui_open_item',
+    description: 'Open a stored library item in the app\'s reader pane (or jump to a podcast timestamp when seconds is given). Local navigation only; no network request and nothing changes in the library. Runs at once when the person asked to open or play it, otherwise proposes a one-click card.',
+    inputSchema: z.strictObject({
+      id: identifier,
+      seconds: z.number().min(0).max(604_800).optional(),
+    }),
+    annotations: readOnly, effect: 'local_change', mcp: false,
+    agent: {
+      offered: true, confirm: 'one_click', ownText: true,
+      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_NAVIGATE.test(latest)),
+      check: (context, { id, seconds }) => {
+        const problem = itemRefusal(context, id);
+        if (problem) return problem;
+        if (seconds !== undefined && !context.service.podcasts.containsMoment(context.service.itemRead(id), seconds)) return 'That timestamp is outside this episode\'s duration.';
+        return null;
+      },
+      card: ({ service }, { id, seconds }) => {
+        const item = service.itemRead(id);
+        return {
+          title: `Open ${quoted(item.title)}`,
+          changes: [seconds !== undefined ? `Opens this episode at ${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')} in the app.` : `Opens ${quoted(item.title)} in the reader pane.`],
+        };
+      },
+      done: () => 'Opened in the reader.',
+    },
+    run: () => ({ opened: true }),
+  }),
+  tool({
+    name: 'ui_show_items',
+    description: 'Open a curated, interactive reading list of up to 50 stored items right in the app with full reader preview, keyboard triage, and batch Save or Mark Read. Local display only; no network request. Always also mention key highlights or titles in your text answer. Runs at once when the person asked to see or browse a list, otherwise proposes a one-click card.',
+    inputSchema: z.strictObject({
+      title: z.string().trim().min(1).max(120),
+      ids: z.array(identifier).min(1).max(50),
+    }),
+    annotations: readOnly, effect: 'local_change', mcp: false,
+    agent: {
+      offered: true, confirm: 'one_click', ownText: true,
+      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_SHOW_ITEMS.test(latest)),
+      check: (context, { ids }) => {
+        for (const id of ids) {
+          const problem = itemRefusal(context, id);
+          if (problem) return problem;
+        }
+        return null;
+      },
+      card: (_context, { title, ids }) => ({
+        title: `Show ${quoted(title)}`,
+        changes: [`Opens an interactive reading list of ${ids.length} ${ids.length === 1 ? 'item' : 'items'} in the app.`],
+      }),
+      done: () => 'Opened reading list.',
+    },
+    run: () => ({ shown: true }),
+  }),
+  tool({
+    name: 'ui_open_note',
+    description: 'Open a saved note in the Agent -> Notes view. Local navigation only; no network request. Runs at once when the person asked to open or view it, otherwise proposes a one-click card.',
+    inputSchema: z.strictObject({ id: identifier }),
+    annotations: readOnly, effect: 'local_change', mcp: false,
+    agent: {
+      offered: true, confirm: 'one_click', ownText: true,
+      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_NAVIGATE.test(latest)),
+      check: ({ service }, { id }) => {
+        try { service.noteRead(id); return null; } catch { return 'Note not found. List notes to find an existing ID.'; }
+      },
+      card: ({ service }, { id }) => ({
+        title: `Open note ${quoted(service.noteRead(id).title)}`,
+        changes: ['Opens this note in the app.'],
+      }),
+      done: () => 'Opened note.',
+    },
+    run: () => ({ opened: true }),
+  }),
+  tool({
+    name: 'ui_open_view',
+    description: 'Navigate the desktop window to a view (home, today, everything, saved, podcasts, youtube, people, agent, automations, connections, settings), a specific source (view: "source", sourceId), or a folder (view: "folder", folder). Local navigation only; no network request. Runs at once when the person asked to go there, otherwise proposes a one-click card.',
+    inputSchema: z.strictObject({
+      view: z.enum(UI_NAV_VIEWS as [UiNavView, ...UiNavView[]]),
+      sourceId: identifier.optional(),
+      folder: folderFilterValue.optional(),
+      settingsSection: z.enum(['general', 'home', 'podcasts', 'accounts', 'agent', 'devices', 'backups']).optional(),
+    }).refine(args => (args.view !== 'source' || args.sourceId !== undefined) && (args.view !== 'folder' || args.folder !== undefined), 'Provide sourceId for view "source", or folder for view "folder".'),
+    annotations: readOnly, effect: 'local_change', mcp: false,
+    agent: {
+      offered: true, confirm: 'one_click', ownText: true,
+      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_NAVIGATE.test(latest)),
+      check: (context, { view, sourceId, folder }) => {
+        if (view === 'source' && sourceId) return sourceRefusal(context, sourceId);
+        if (view === 'folder' && folder) {
+          const matching = context.service.sourceList({ folder, connectorIds: listable(context), limit: 1 });
+          if (matching.total === 0) return 'No shared sources found in that folder.';
+        }
+        return null;
+      },
+      card: ({ service }, { view, sourceId, folder }) => {
+        const label = view === 'source' && sourceId ? quoted(service.sourceRead(sourceId).name) : view === 'folder' && folder ? `folder ${quoted(folder)}` : UI_VIEW_LABELS[view];
+        return { title: `Go to ${label}`, changes: [`Navigates the app to ${label}.`] };
+      },
+      done: () => 'Navigated.',
+    },
+    run: () => ({ navigated: true }),
   }),
 ];
 
@@ -3058,7 +3185,7 @@ export class AgentToolGate {
     if (decision.action === 'refuse') return { status: 'refused', reason: decision.reason };
     const { agent } = this.offered.get(decision.tool)!;
     if (agent.personOnly && turn.program) return { status: 'refused', reason: turn.scheduled ? 'An automation can\'t read the person\'s own accounts. Only a message they send can.' : 'Only a person can read their own accounts, and a program sent this message.' };
-    const facts = (): TurnFacts => ({ readStrangers: turn.readStrangers, latest: turn.latest ?? '', program: turn.program ?? false, scheduled: turn.scheduled ?? false, fromHome: turn.fromHome ?? false, said: turn.said, onThisComputer: turn.onThisComputer ?? true });
+    const facts = (): TurnFacts => ({ readStrangers: turn.readStrangers, latest: turn.latest ?? '', program: turn.program ?? false, scheduled: turn.scheduled ?? false, fromHome: turn.fromHome ?? false, said: turn.said, onThisComputer: turn.onThisComputer ?? true, scopeItemId: turn.scopeItemId ?? null });
     if (decision.action === 'run') {
       if (agent.clickedItem && (decision.input as { id: string }).id !== turn.article) return { status: 'refused', reason: 'That only works for the item the person just asked you to read in full, beside the Ask field.' };
       const input = this.spelled(agent, decision.input, turn.said, turn.readStrangers);

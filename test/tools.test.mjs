@@ -65,6 +65,7 @@ test('the agent is offered exactly these tools, at these levels', async t => {
     schedule_read: 'none', retention_read: 'none', retention_preview: 'none', connectors_list: 'none', credentials_status: 'none', accounts_status: 'none', bluesky_status: 'none', mastodon_status: 'none', library_status: 'none', x_feed_status: 'none', app_settings_read: 'none', people_list: 'none',
     chat_list: 'none', chat_read: 'none', chat_search: 'none', notes_list: 'none', note_read: 'none', page_read: 'none', item_article: 'none', web_search: 'none', firecrawl_read: 'none',
     items_update: 'removes', items_mark_read: 'review', item_save_url: 'outbound', note_save: 'one_click', chat_update: 'one_click', chat_export: 'one_click', library_backup: 'one_click',
+    ui_open_item: 'one_click', ui_show_items: 'one_click', ui_open_note: 'one_click', ui_open_view: 'one_click',
     catalog_add: 'review', today_rebuild: 'review', people_set: 'review', x_words: 'review', podcast_subscribe: 'outbound', podcast_search: 'outbound', podcast_top: 'outbound', bluesky_starter_packs: 'outbound', bluesky_starter_pack: 'outbound', youtube_search: 'outbound', youtube_subscribe: 'outbound', sources_find: 'none', suggest_replies: 'none', suggest_sources: 'none', source_add_found: 'outbound',
     source_add_address: 'outbound', browser_open: 'outbound', directory_search_open: 'outbound', bluesky_connect: 'outbound', bluesky_reconcile: 'outbound', bluesky_refresh: 'outbound', mastodon_reconcile: 'outbound', mastodon_refresh: 'outbound',
     channel_status: 'none', channel_read: 'none', channel_post: 'send', channel_message: 'send', channel_act: 'send', channel_follow_many: 'send', channel_list: 'send',
@@ -146,7 +147,7 @@ test('what a tool can do limits how it may be offered', () => {
     // owner chose, and favorites, quieting, and X's words for people and words the person just named. Nothing else runs
     // without a card, and each of these is a card for a program.
     if (tool.agent.atOnce) {
-      assert.ok(tool.effect === 'changes_home' || ['directory_search_open', 'podcast_search', 'podcast_top', 'bluesky_starter_packs', 'bluesky_starter_pack', 'podcast_subscribe', 'youtube_search', 'youtube_subscribe', 'source_add_found', 'source_add_address', 'catalog_add', 'schedule_set', 'podcast_configure', 'podcast_download', 'podcast_queue_change', 'podcast_playback', 'sync', 'people_set', 'x_words'].includes(tool.name), tool.name);
+      assert.ok(tool.effect === 'changes_home' || ['directory_search_open', 'podcast_search', 'podcast_top', 'bluesky_starter_packs', 'bluesky_starter_pack', 'podcast_subscribe', 'youtube_search', 'youtube_subscribe', 'source_add_found', 'source_add_address', 'catalog_add', 'schedule_set', 'podcast_configure', 'podcast_download', 'podcast_queue_change', 'podcast_playback', 'sync', 'people_set', 'x_words', 'items_update', 'note_save', 'app_settings', 'ui_open_item', 'ui_show_items', 'ui_open_note', 'ui_open_view'].includes(tool.name), tool.name);
       if (tool.effect === 'changes_home') { assert.equal(tool.mcp, false, tool.name); assert.ok(tool.agent.personApplies, tool.name); }
     }
     if (tool.effect === 'changes_home') assert.ok(tool.agent.atOnce, `${tool.name} needs its rule for when it needs a card`);
