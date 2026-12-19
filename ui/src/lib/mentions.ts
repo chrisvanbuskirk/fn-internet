@@ -1,17 +1,19 @@
 /** Where an @ or # being typed starts, and what follows it so far. */
-export interface MentionAt { start: number; query: string; trigger: '@' | '#' }
+export interface MentionAt { start: number; query: string }
 
 /**
  * The @ someone is typing at the caret, if there is one. It has to start a word, so an email address isn't one, and it can
  * hold a second @, because a Mastodon handle is a name and a server.
  */
 export function mentionAt(text: string, caret: number): MentionAt | null {
-  const before = text.slice(0, caret);
-  const atMatch = /(?:^|[\s(“"'])@([^\s@]{0,60}(?:@[^\s@]{0,100})?)$/u.exec(before);
-  if (atMatch) return { start: caret - atMatch[1]!.length - 1, query: atMatch[1]!, trigger: '@' };
-  const hashMatch = /(?:^|[\s(“"'])#([^\s#]{0,60})$/u.exec(before);
-  if (hashMatch) return { start: caret - hashMatch[1]!.length - 1, query: hashMatch[1]!, trigger: '#' };
-  return null;
+  const match = /(?:^|[\s(“"'])@([^\s@]{0,60}(?:@[^\s@]{0,100})?)$/u.exec(text.slice(0, caret));
+  return match ? { start: caret - match[1]!.length - 1, query: match[1]! } : null;
+}
+
+/** The # library reference someone is typing at the caret, if there is one. */
+export function hashMentionAt(text: string, caret: number): MentionAt | null {
+  const match = /(?:^|[\s(“"'])#([^\s#]{0,60})$/u.exec(text.slice(0, caret));
+  return match ? { start: caret - match[1]!.length - 1, query: match[1]! } : null;
 }
 
 /** The text with what was being typed replaced by the chosen mention, and where the caret goes next. */

@@ -67,7 +67,7 @@ export function Home() {
   const [shownChat, setShownChat] = useState<string | null>(null);
   const thread = useThread(shownChat);
   const asking = Boolean(thread?.exchanges.some(exchange => exchange.running));
-  const threadTainted = Boolean(thread?.exchanges.some(exchange => exchange.readUntrusted));
+  const threadTainted = Boolean(thread?.exchanges.some(exchange => exchange.readUntrusted || (exchange.error && exchange.tool)));
   const cardWaiting = Boolean(thread?.exchanges.some(exchange => exchange.proposals.some(proposal => proposal.state === 'open')));
   const wasAsking = useRef(false);
   // Stay in the same Home design thread across iterative layout tweaks, rotating to a clean chat only if this chat read strangers' words.
@@ -350,14 +350,17 @@ export function Home() {
               {!asking && (
                 <div className="home-answers-bar">
                   {nextChat !== shownChat
-                    ? <span className="hint">Next prompt starts a clean chat</span>
+                    ? <>
+                      <span className="hint">Next prompt starts a clean chat</span>
+                      {!threadTainted && <button type="button" className="text-btn" onClick={() => setNextChat(shownChat)}>Continue this chat</button>}
+                    </>
                     : <button type="button" className="text-btn" onClick={() => setNextChat(newChat())}>New chat</button>}
-                  <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={() => setShownChat(null)}><X size={14} /></button>
+                  <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={() => { setShownChat(null); setNextChat(newChat()); }}><X size={14} /></button>
                 </div>
               )}
             </div>
           )}
-          <AskField ref={askField} key={nextChat} runtime={runtime} choices={runtimes} threadKey={nextChat} scope={{ kind: 'home' }} placeholder="Ask for any change to this page…" className="ask-bar" showNotice onAsked={() => { setShownChat(nextChat); }} />
+          <AskField ref={askField} runtime={runtime} choices={runtimes} threadKey={nextChat} scope={{ kind: 'home' }} placeholder="Ask for any change to this page…" className="ask-bar" showNotice onAsked={() => { setShownChat(nextChat); }} />
         </div>
       )}
     </div>

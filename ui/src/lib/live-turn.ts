@@ -6,11 +6,11 @@ export function workingLabel(tool: string | null): string {
   if (tool === 'home_publish' || tool === 'home_patch' || tool === 'home_undo') return 'Changing the page';
   if (tool.startsWith('home_')) return 'Working on the page';
   if (tool === 'library_research') return 'Researching your library';
+  if (tool === 'podcast_search' || tool === 'podcast_top') return 'Searching podcasts';
   if (tool === 'podcast_transcript') return 'Reading a transcript';
   if (tool.startsWith('podcast_')) return 'Checking podcasts';
   if (tool === 'page_read' || tool === 'item_article' || tool === 'firecrawl_read') return 'Reading a page';
   if (tool === 'web_search') return 'Searching the web';
-  if (tool === 'podcast_search' || tool === 'podcast_top') return 'Searching podcasts';
   if (tool === 'youtube_search') return 'Searching YouTube';
   if (tool === 'people_list' || tool === 'people_set' || tool === 'x_words') return 'Checking people';
   if (tool.startsWith('channel_')) return 'Checking your account';

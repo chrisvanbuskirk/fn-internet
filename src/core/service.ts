@@ -3074,18 +3074,26 @@ export class InternetService {
   itemUpdateWithUndo(id: string, change: { read?: boolean; saved?: boolean }): { item: Item; undo: string } {
     const before = this.store.itemGet(id);
     const item = this.itemUpdate(id, change);
-    const label = change.saved === true ? `Saved “${before.title}”.` : change.saved === false ? `Removed “${before.title}” from Saved.` : change.read ? `Marked “${before.title}” read.` : `Marked “${before.title}” unread.`;
+    const title = before.title.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 80);
+    const parts: string[] = [];
+    if (change.saved !== undefined) parts.push(change.saved ? 'Saved' : 'Removed from Saved');
+    if (change.read !== undefined) parts.push(change.read ? 'Marked read' : 'Marked unread');
+    const label = `${parts.join(' and ')}: “${title}”.`;
     const undo = this.undoKeep(label, () => {
-      this.store.itemUpdate(id, { ...(change.read !== undefined ? { read: before.read } : {}), ...(change.saved !== undefined ? { saved: before.saved } : {}) }, this.changedAt());
+      this.itemUpdate(id, { ...(change.read !== undefined ? { read: before.read } : {}), ...(change.saved !== undefined ? { saved: before.saved } : {}) });
     });
     return { item, undo };
   }
 
-  /** Creates a brand-new note and keeps a one-click Undo handle that deletes it if taken back. */
+  /** Creates a brand-new note and keeps a one-click Undo handle that deletes it only if still unedited. */
   noteCreateWithUndo(input: { title: string; body: string }, by: 'person' | 'agent' = 'agent'): { note: Note; undo: string } {
     const note = this.noteSave(input, by);
-    const undo = this.undoKeep(`Saved note “${note.title}”.`, () => {
-      try { this.noteDelete(note.id); } catch { /* Already deleted. */ }
+    const createdAt = note.updatedAt;
+    const title = note.title.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 80);
+    const undo = this.undoKeep(`Saved note “${title}”.`, () => {
+      const current = this.noteRead(note.id);
+      if (current.updatedAt !== createdAt) throw new AccountError('That note was edited since it was saved, so it was kept.');
+      this.noteDelete(note.id);
     });
     return { note, undo };
   }

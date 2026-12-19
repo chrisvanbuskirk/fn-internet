@@ -72,6 +72,8 @@ export interface ToolContext {
   chatId?: string;
   /** The runtime answering in that chat. Set by the gate, so a search without a named company uses that CLI's own. */
   runtime?: string;
+  /** True when the gate is running this tool via `atOnce` (not a confirmed card), so reversible tools may mint an Undo handle. */
+  quick?: boolean;
   /** Aborts when the caller gives up, as an MCP client's cancel does, for a tool that can take long enough to matter. */
   signal?: AbortSignal;
 }
@@ -418,16 +420,31 @@ const PEOPLE_NETWORKS = ['x', 'bluesky', 'mastodon'] as const;
 const NETWORK_NAMES = { x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon' } as const;
 // What a person says when they want someone favorited or quieted, or either taken back.
 const ASKED_ABOUT_PEOPLE = /\b(?:quiet\w*|mut(?:e|ed|es|ing)|unmut\w*|hid(?:e|es|ing)|unhid\w*|show|paus\w*|unpaus\w*|resum\w*|silenc\w*|snooz\w*|favou?rit\w*|unfavou?rit\w*|star(?:s|red|ring)?|unstar\w*)\b/i;
-const ASKED_ITEM_STATE = /\b(?:save|bookmark|unsave|mark\b.*\b(?:read|unread|seen|unseen)|read|unread)\b/i;
-const ASKED_TO_SAVE_NOTE = /\b(?:save|keep|write|create|make|store|put|add|turn)\b.*\bnote\b|\bnote\b.*\b(?:this|that|it|above|summary|digest|list)\b/i;
-const ASKED_APPEARANCE = /\b(?:dark\s*mode|light\s*mode|system\s*(?:theme|appearance)|theme|appearance|text\s*size|font\s*size|bigger\s*text|smaller\s*text|zoom)\b/i;
-const ASKED_TO_NAVIGATE = /\b(?:open|show|go\s+to|take\s+me|jump|navigate|pull\s+up|bring\s+up|view|switch\s+to|play)\b/i;
-const ASKED_TO_SHOW_ITEMS = /\b(?:open|show|list|give\s+me|pull\s+up|bring\s+up|reading\s+list|queue|browse|gather|find|collect)\b/i;
+const NEGATED_REQUEST = /\b(?:don['’]t|do\s+not|never|not|without)\b/i;
+const ASKED_SAVE_ITEM = /\b(?:save|bookmark)\b/i;
+const ASKED_UNSAVE_ITEM = /\b(?:unsave|remove\b.{0,24}\bsaved)\b/i;
+const ASKED_MARK_READ = /\bmark\b.{0,30}\b(?:read|seen)\b/i;
+const ASKED_MARK_UNREAD = /\bmark\b.{0,30}\b(?:unread|unseen)\b/i;
+const ASKED_TO_SAVE_NOTE = /\b(?:save|keep|create|make|turn|put)\b.{0,30}\b(?:as\s+a\s+|into\s+a\s+|to\s+|in\s+)?notes?\b|\bnew\s+note\b/i;
+const ASKED_APPEARANCE = /\b(?:dark\s*mode|light\s*mode|system\s*(?:theme|appearance)|(?:switch|change|set)\b.{0,24}\b(?:theme|appearance|dark|light)|text\s*size|font\s*size|(?:bigger|larger|smaller)\s*(?:text|font))\b/i;
+const ASKED_TO_OPEN = /\b(?:open|pull\s+up|bring\s+up|go\s+to|take\s+me\s+to|switch\s+to|navigate\s+to)\b/i;
+const ASKED_TO_SHOW_LIST = /\b(?:reading\s+list|(?:open|show|pull\s+up|bring\s+up)\b.{0,24}\blist|browse\b.{0,24}\blist)\b/i;
+const ASKED_TO_OPEN_NOTE = /\b(?:open|pull\s+up|bring\s+up|go\s+to)\b.{0,24}\bnote\b/i;
 const UI_NAV_VIEWS: readonly UiNavView[] = ['home', 'today', 'everything', 'saved', 'podcasts', 'youtube', 'people', 'agent', 'automations', 'connections', 'settings', 'source', 'folder'];
+const UI_SETTINGS_SECTIONS = ['general', 'home', 'podcasts', 'library', 'providers', 'account-x', 'account-youtube', 'account-bluesky', 'account-mastodon', 'agent', 'devices', 'server', 'about'] as const;
 const UI_VIEW_LABELS: Record<UiNavView, string> = {
   home: 'Home', today: 'Today', everything: 'Everything', saved: 'Saved', podcasts: 'Podcasts', youtube: 'YouTube',
   people: 'People', agent: 'Agent', automations: 'Automations', connections: 'Connections', settings: 'Settings', source: 'Source', folder: 'Folder',
 };
+
+function askedItemUpdate(latest: string, changes: { read?: boolean; saved?: boolean }): boolean {
+  if (!latest || NEGATED_REQUEST.test(latest)) return false;
+  if (changes.saved === true && !ASKED_SAVE_ITEM.test(latest)) return false;
+  if (changes.saved === false && !ASKED_UNSAVE_ITEM.test(latest)) return false;
+  if (changes.read === true && !ASKED_MARK_READ.test(latest)) return false;
+  if (changes.read === false && !ASKED_MARK_UNREAD.test(latest)) return false;
+  return true;
+}
 /**
  * Someone counts as named when the person wrote their handle or their whole name. One word of a name could be anyone, and a
  * handle or name that someone on another network shares only counts with the network after it, which the core decides.
@@ -1411,7 +1428,12 @@ export const TOOLS: readonly ToolDefinition[] = [
       description: 'Mark an item seen/unread or saved/unsaved. When the person explicitly asks to save or mark an item read/unread in their latest message (and unsaving will not remove it under retention), it happens at once with Undo. Otherwise it proposes a card.',
       check: (context, { id }) => itemRefusal(context, id),
       level: ({ service }, { id, saved }) => saved === false && service.savedItemLimit(id) !== null ? 'removes' : 'one_click',
-      atOnce: ({ service }, { id, saved }, { program, latest }) => !program && !(saved === false && service.savedItemLimit(id) !== null) && ASKED_ITEM_STATE.test(latest),
+      atOnce: ({ service }, { id, read, saved }, { program, latest, readStrangers, scopeItemId }) => {
+        if (program || (saved === false && service.savedItemLimit(id) !== null)) return false;
+        if (!askedItemUpdate(latest, { ...(read !== undefined ? { read } : {}), ...(saved !== undefined ? { saved } : {}) })) return false;
+        if (!readStrangers) return true;
+        return scopeItemId === id || personMentioned(latest, plainName(service.itemRead(id).title));
+      },
       card: ({ service }, { id, read, saved }) => {
         const { title } = service.itemRead(id);
         const changes: string[] = [];
@@ -1428,7 +1450,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       // A model's context has `readable`. Without it this came straight from an MCP client, which no person has approved.
       if (!context.readable && changes.saved === false && context.service.savedItemLimit(id) !== null) throw new Error('Its connection has a limit on how long it keeps things, so unsaving it could remove it for good. A person has to do that in the app.');
       hiddenFromProgram(context, { itemId: id });
-      if (context.readable !== undefined) {
+      if (context.quick) {
         const { item, undo } = context.service.itemUpdateWithUndo(id, changes);
         return { ...itemView(context, item), undo };
       }
@@ -1990,9 +2012,10 @@ export const TOOLS: readonly ToolDefinition[] = [
     annotations: { ...update, idempotentHint: false }, effect: 'local_change', mcp: true,
     agent: {
       offered: true, confirm: 'one_click',
+      ownTextNow: (_context, { id }) => id === undefined,
       spokenAfterReading: ({ service }, { id }) => id ? plainName(service.noteRead(id).title) : null,
       personApplies: ({ id }) => id !== undefined,
-      atOnce: (_context, { id }, { program, latest }) => !program && id === undefined && ASKED_TO_SAVE_NOTE.test(latest),
+      atOnce: (_context, { id }, { program, latest }) => !program && id === undefined && !NEGATED_REQUEST.test(latest) && ASKED_TO_SAVE_NOTE.test(latest),
       nameRefusal: 'Replacing a note takes away what it said, so once this chat has read anything, the person has to name that note. Ask them to.',
       description: 'Keep a new note in the library (such as a digest or reading list), or propose replacing an existing note by its id. Up to 12,000 characters of plain text. When the person asks to save a new note in their latest message, it saves at once with Undo. Replacing an existing note always waits for a confirmation card.',
       check: ({ service }, { id }) => {
@@ -2002,10 +2025,10 @@ export const TOOLS: readonly ToolDefinition[] = [
       card: ({ service }, { id, title, body }) => ({ title: id ? `Replace ${quoted(service.noteRead(id).title)}` : `Keep a note: ${quoted(title)}`, changes: [...(id ? [`New title: ${quoted(title)}.`] : []), quoted(body, 400)] }),
       done: ({ title }: { title?: string }) => title ? `Saved note ${quoted(title)}.` : 'Saved note.',
     },
-    run: ({ service, readable }, args) => {
+    run: ({ service, readable, quick }, args) => {
       // A model's context has `readable`. Without it this came straight from an MCP client, which no person has approved.
       if (!readable && args.id !== undefined) throw new Error('Replacing a note takes away what it said, so a person has to do that in the app. Keep this as a new note instead.');
-      if (readable !== undefined && args.id === undefined) {
+      if (quick && args.id === undefined) {
         const { note: { body, ...note }, undo } = service.noteCreateWithUndo({ title: args.title, body: args.body }, 'agent');
         return { ...note, length: body.length, undo };
       }
@@ -2679,7 +2702,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'items_remove',
-    description: 'Propose taking one stored item out of the library, so it does not come back on a refresh. The app only stores it, so nothing changes where it was published. A chat that has read anything cannot propose this, so propose it before reading. Nothing changes until the person confirms it in the app.',
+    description: 'Propose taking one stored item out of the library, so it does not come back on a refresh. The app only stores it, so nothing changes where it was published. After reading anything, this can only be proposed for the item the person currently has open when they ask to remove it in their latest message. Nothing changes until the person confirms it in the app.',
     inputSchema: z.strictObject({ id: identifier }),
     annotations: { ...update, destructiveHint: true, idempotentHint: false }, effect: 'removes_items', mcp: false,
     agent: {
@@ -2769,7 +2792,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'app_settings',
-    description: 'Propose changing how the app runs: whether scheduled refresh runs at all, whether it keeps running with the window closed, its appearance, or its text size as a percentage, where 100 is the usual size. Only these can be changed this way. Use schedule_set for when things refresh. Nothing changes until the person confirms it in the app.',
+    description: 'Change how the app runs: whether scheduled refresh runs at all, whether it keeps running with the window closed, its appearance, or its text size as a percentage, where 100 is the usual size. Only these can be changed this way. Use schedule_set for when things refresh. Appearance or text size alone can apply at once in a clean chat when explicitly asked; refresh or keep-running changes always wait for confirmation.',
     inputSchema: z.strictObject({
       refreshEnabled: z.boolean().optional(),
       keepRunning: z.boolean().optional(), theme: z.enum(['system', 'light', 'dark']).optional(),
@@ -2777,9 +2800,9 @@ export const TOOLS: readonly ToolDefinition[] = [
     }).refine(args => Object.keys(args).length > 0, 'Provide at least one setting.'),
     annotations: update, effect: 'sets_spending', mcp: false,
     agent: {
-      offered: true, confirm: 'cost',
+      offered: true, confirm: 'cost', ownText: true,
       level: ({ service }, { refreshEnabled }) => refreshEnabled === true && scheduleCost(service).length ? 'cost' : 'review',
-      atOnce: (_context, { refreshEnabled, keepRunning, theme, textSize }, { program, onThisComputer, latest }) => !program && onThisComputer && refreshEnabled === undefined && keepRunning === undefined && (theme !== undefined || textSize !== undefined) && ASKED_APPEARANCE.test(latest),
+      atOnce: (_context, { refreshEnabled, keepRunning, theme, textSize }, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && !readStrangers && refreshEnabled === undefined && keepRunning === undefined && (theme !== undefined || textSize !== undefined) && !NEGATED_REQUEST.test(latest) && ASKED_APPEARANCE.test(latest),
       card: ({ service }, { refreshEnabled, keepRunning, theme, textSize }) => {
         const changes: string[] = [];
         if (refreshEnabled !== undefined) changes.push(refreshEnabled ? 'Refresh on a schedule.' : 'Stop refreshing on a schedule.');
@@ -2795,7 +2818,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'ui_open_item',
-    description: 'Open a stored library item in the app\'s reader pane (or jump to a podcast timestamp when seconds is given). Local navigation only; no network request and nothing changes in the library. Runs at once when the person asked to open or play it, otherwise proposes a one-click card.',
+    description: 'Open a stored library item in the app\'s reader pane (or jump to a podcast timestamp when seconds is given). Local navigation only; nothing changes in the library. Runs at once when the person explicitly asked to open it (without auto-starting audio after reading), otherwise proposes a one-click card.',
     inputSchema: z.strictObject({
       id: identifier,
       seconds: z.number().min(0).max(604_800).optional(),
@@ -2803,7 +2826,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     annotations: readOnly, effect: 'local_change', mcp: false,
     agent: {
       offered: true, confirm: 'one_click', ownText: true,
-      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_NAVIGATE.test(latest)),
+      atOnce: (_context, { seconds }, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || (seconds === undefined && ASKED_TO_OPEN.test(latest))),
       check: (context, { id, seconds }) => {
         const problem = itemRefusal(context, id);
         if (problem) return problem;
@@ -2823,15 +2846,15 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'ui_show_items',
-    description: 'Open a curated, interactive reading list of up to 50 stored items right in the app with full reader preview, keyboard triage, and batch Save or Mark Read. Local display only; no network request. Always also mention key highlights or titles in your text answer. Runs at once when the person asked to see or browse a list, otherwise proposes a one-click card.',
+    description: 'Open a curated, interactive reading list of up to 50 stored items right in the app with full reader preview, keyboard triage, and batch Save or Mark Read. Local display only; no network request. Always also mention key highlights or titles in your text answer. Runs at once when the person asked to open or browse a reading list, otherwise proposes a one-click card.',
     inputSchema: z.strictObject({
-      title: z.string().trim().min(1).max(120),
+      title: z.string().transform(value => value.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim()).refine(value => value.length >= 1 && value.length <= 120, 'Title must be between 1 and 120 characters.'),
       ids: z.array(identifier).min(1).max(50),
     }),
     annotations: readOnly, effect: 'local_change', mcp: false,
     agent: {
       offered: true, confirm: 'one_click', ownText: true,
-      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_SHOW_ITEMS.test(latest)),
+      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_SHOW_LIST.test(latest)),
       check: (context, { ids }) => {
         for (const id of ids) {
           const problem = itemRefusal(context, id);
@@ -2849,12 +2872,12 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'ui_open_note',
-    description: 'Open a saved note in the Agent -> Notes view. Local navigation only; no network request. Runs at once when the person asked to open or view it, otherwise proposes a one-click card.',
+    description: 'Open a saved note in the Agent -> Notes view. Local navigation only; no network request. Runs at once when the person asked to open that note, otherwise proposes a one-click card.',
     inputSchema: z.strictObject({ id: identifier }),
     annotations: readOnly, effect: 'local_change', mcp: false,
     agent: {
       offered: true, confirm: 'one_click', ownText: true,
-      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_NAVIGATE.test(latest)),
+      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_OPEN_NOTE.test(latest)),
       check: ({ service }, { id }) => {
         try { service.noteRead(id); return null; } catch { return 'Note not found. List notes to find an existing ID.'; }
       },
@@ -2873,12 +2896,23 @@ export const TOOLS: readonly ToolDefinition[] = [
       view: z.enum(UI_NAV_VIEWS as [UiNavView, ...UiNavView[]]),
       sourceId: identifier.optional(),
       folder: folderFilterValue.optional(),
-      settingsSection: z.enum(['general', 'home', 'podcasts', 'accounts', 'agent', 'devices', 'backups']).optional(),
-    }).refine(args => (args.view !== 'source' || args.sourceId !== undefined) && (args.view !== 'folder' || args.folder !== undefined), 'Provide sourceId for view "source", or folder for view "folder".'),
+      settingsSection: z.enum(UI_SETTINGS_SECTIONS).optional(),
+    }).refine(
+      args => (args.view === 'source' ? args.sourceId !== undefined : args.sourceId === undefined)
+        && (args.view === 'folder' ? args.folder !== undefined : args.folder === undefined)
+        && (args.view === 'settings' || args.settingsSection === undefined),
+      'Provide sourceId only for view "source", folder only for view "folder", and settingsSection only for view "settings".',
+    ),
     annotations: readOnly, effect: 'local_change', mcp: false,
     agent: {
       offered: true, confirm: 'one_click', ownText: true,
-      atOnce: (_context, _input, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && (!readStrangers || ASKED_TO_NAVIGATE.test(latest)),
+      atOnce: ({ service }, { view, sourceId, folder }, { program, onThisComputer, readStrangers, latest }) => {
+        if (program || !onThisComputer) return false;
+        if (!readStrangers) return true;
+        if (!ASKED_TO_OPEN.test(latest)) return false;
+        const target = view === 'source' && sourceId ? plainName(service.sourceRead(sourceId).name) : view === 'folder' && folder ? folder : UI_VIEW_LABELS[view];
+        return personMentioned(latest, target);
+      },
       check: (context, { view, sourceId, folder }) => {
         if (view === 'source' && sourceId) return sourceRefusal(context, sourceId);
         if (view === 'folder' && folder) {
@@ -3234,7 +3268,7 @@ export class AgentToolGate {
       try { answer = agent.atOnce(this.context, settled.input as never, facts()); }
       catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
       if (typeof answer === 'string') return { status: 'refused', reason: answer };
-      if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers);
+      if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers, undefined, undefined, true);
     }
     return { status: 'pending', level: settled.level, tool: settled.tool, input: settled.input };
   }
@@ -3260,14 +3294,15 @@ export class AgentToolGate {
     return this.execute(decision.tool, decision.input, afterReading);
   }
 
-  private async execute(name: string, input: unknown, afterReading?: boolean, chatId?: string, runtime?: string): Promise<AgentToolResult> {
+  private async execute(name: string, input: unknown, afterReading?: boolean, chatId?: string, runtime?: string, quick?: boolean): Promise<AgentToolResult> {
     try {
       const entry = this.offered.get(name)!;
-      const context = afterReading === undefined && chatId === undefined && runtime === undefined ? this.context
+      const context = afterReading === undefined && chatId === undefined && runtime === undefined && quick === undefined ? this.context
         : Object.create(this.context, {
           ...(afterReading === undefined ? {} : { afterReading: { value: afterReading } }),
           ...(chatId === undefined ? {} : { chatId: { value: chatId } }),
           ...(runtime === undefined ? {} : { runtime: { value: runtime } }),
+          ...(quick === undefined ? {} : { quick: { value: quick } }),
         }) as ToolContext;
       const data = await entry.run(context, input as never);
       if (Buffer.byteLength(JSON.stringify(data), 'utf8') > (entry.agent.largeResult ? MAX_LARGE_RESULT_BYTES : MAX_RESULT_BYTES)) return { status: 'error', error: 'That result is too large. Ask for less.' };

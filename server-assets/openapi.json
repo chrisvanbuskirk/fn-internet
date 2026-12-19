@@ -25325,6 +25325,24 @@
                   "refused",
                   "error"
                 ]
+              },
+              "readUntrusted": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "action"
+            ],
+            "properties": {
+              "type": {
+                "const": "ui"
+              },
+              "action": {
+                "$ref": "#/components/schemas/UiWindowAction"
               }
             }
           },
@@ -25474,6 +25492,9 @@
             "properties": {
               "type": {
                 "const": "done"
+              },
+              "readUntrusted": {
+                "type": "boolean"
               }
             }
           },
@@ -25625,6 +25646,9 @@
               },
               {
                 "$ref": "#/components/schemas/OpenPageChange"
+              },
+              {
+                "$ref": "#/components/schemas/UiWindowAction"
               },
               {
                 "type": "null"
@@ -26675,6 +26699,61 @@
             "description": "A public web address, which the app's window opens in its Browser view."
           }
         }
+      },
+      "UiWindowAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui", "id"],
+            "properties": {
+              "ui": { "const": "open_item" },
+              "id": { "type": "string" },
+              "seconds": { "type": "number", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui", "title", "ids"],
+            "properties": {
+              "ui": { "const": "show_items" },
+              "title": { "type": "string" },
+              "ids": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui", "id"],
+            "properties": {
+              "ui": { "const": "open_note" },
+              "id": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui", "view"],
+            "properties": {
+              "ui": { "const": "open_view" },
+              "view": { "type": "string" },
+              "sourceId": { "type": "string" },
+              "folder": { "type": "string" },
+              "settingsSection": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ui"],
+            "properties": {
+              "ui": { "const": "appearance" },
+              "theme": { "type": "string", "enum": ["system", "light", "dark"] },
+              "textSize": { "type": "integer", "enum": [80, 90, 100, 110, 125, 150, 175, 200] }
+            }
+          }
+        ]
       },
       "AppSettingsChange": {
         "type": "object",

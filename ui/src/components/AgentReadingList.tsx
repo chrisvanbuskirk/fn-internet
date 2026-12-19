@@ -55,7 +55,7 @@ export function AgentReadingList({ list, onClose }: { list: CuratedReadingList; 
   return (
     <Reader
       head={
-        <div className="pane-head" data-tauri-drag-region>
+        <>
           <div className="pane-title">
             <h1>{list.title}</h1>
             <p>{items ? plural(items.length, 'item') : 'Loading…'}</p>
@@ -75,7 +75,7 @@ export function AgentReadingList({ list, onClose }: { list: CuratedReadingList; 
               <X size={13} />Close list
             </button>
           </div>
-        </div>
+        </>
       }
       sections={[{ id: 'agent-list', items: items ?? [] }]}
       onChange={onChange}

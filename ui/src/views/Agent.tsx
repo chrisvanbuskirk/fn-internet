@@ -90,13 +90,23 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
     box.style.height = `${box.scrollHeight + 2}px`;
   }, [draft, noticed, runtime?.ready]);
   const mentions = useMentions(draft, setDraft, field);
-  // Text handed over from the Browser view is used once, and waits for the person to finish it.
+  // Text handed over from the Browser view or Command Palette is used once, and waits for the person to finish it.
   useEffect(() => {
-    const box = field.current;
-    if (!box || !composerDraft()) return;
-    setComposerDraft('');
-    box.focus();
-    box.setSelectionRange(box.value.length, box.value.length);
+    const consume = () => {
+      const pending = composerDraft();
+      if (!pending) return;
+      setDraft(pending);
+      setComposerDraft('');
+      requestAnimationFrame(() => {
+        const box = field.current;
+        if (!box) return;
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+      });
+    };
+    consume();
+    window.addEventListener('fn:composer-draft', consume);
+    return () => window.removeEventListener('fn:composer-draft', consume);
   }, [noticed, runtime?.ready]);
   if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? 'Set up an agent in Settings to chat.' : 'The agent is not available here.'}</p>;
   if (!runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat uses {runtime.name}, which is not ready. {runtime.problem}</p>;
@@ -409,6 +419,8 @@ export function AgentView() {
   const { route, navigate, fail, epoch, announce, sources } = useApp();
   const status = useAgentStatus();
   const { runtime: activeRuntime } = useChosenRuntime(status);
+  const starterNoticeSeen = useNoticeSeen(activeRuntime?.id ?? '');
+  const agentBusy = useAgentBusy();
   const chatId = route.chatId;
   const routeNoteId = route.noteId;
   const [tab, setTab] = useState<Tab>('chats');
@@ -426,27 +438,30 @@ export function AgentView() {
   const copy = useCopy();
   const trimmed = query.trim();
   const changed = () => setReload(value => value + 1);
-  // Navigating to a specific chat (for example via Open in Agent or Back/Forward) leaves any open note view.
+  // Keep note/new-chat state synced with hash navigation (#agent, #agent/<chatId>, #agent/note/<noteId>).
   useEffect(() => {
-    if (chatId) { setNote(null); setCreatingNote(false); }
-  }, [chatId]);
-  // Navigating directly to #agent/note/<id> (for example from Command Palette or ui_open_note) opens that note.
-  useEffect(() => {
-    if (!routeNoteId) return;
-    let current = true;
-    setTab('notes');
+    if (routeNoteId) {
+      let current = true;
+      setTab('notes');
+      setCreatingNote(false);
+      void api<Note>(`/notes/${encodeURIComponent(routeNoteId)}`).then(loaded => {
+        if (current) setNote(loaded);
+      }, error => {
+        if (current) fail(error);
+      });
+      return () => { current = false; };
+    }
+    setNote(null);
     setCreatingNote(false);
-    void api<Note>(`/notes/${encodeURIComponent(routeNoteId)}`).then(loaded => {
-      if (current) setNote(loaded);
-    }, error => {
-      if (current) fail(error);
-    });
-    return () => { current = false; };
-  }, [fail, routeNoteId]);
+  }, [chatId, fail, routeNoteId]);
   useEffect(() => {
-    const onNotesChanged = () => setReload(value => value + 1);
-    window.addEventListener('fn:notes-changed', onNotesChanged);
-    return () => window.removeEventListener('fn:notes-changed', onNotesChanged);
+    const refresh = () => setReload(value => value + 1);
+    window.addEventListener('fn:notes-changed', refresh);
+    window.addEventListener('fn:chats-changed', refresh);
+    return () => {
+      window.removeEventListener('fn:notes-changed', refresh);
+      window.removeEventListener('fn:chats-changed', refresh);
+    };
   }, []);
   const unsent = useThread(chatId ? null : NEW_CHAT);
   // Cards waiting under Activity, counted whichever tab is showing, so one a program asked for is never out of sight.
@@ -549,15 +564,23 @@ export function AgentView() {
   const openMenu = (chat: AgentChat, place: MenuPlace, where: Editing['where']) => { setEditing(null); setMenu({ chat, place, where }); };
   const under = (element: Element): MenuPlace => ({ x: 0, y: 0, under: element.getBoundingClientRect() });
   const onNotes = tab === 'notes';
+  const presentKinds = new Set(sources.map(source => source.connectorId));
   const starterPrompts = (() => {
-    const prompts: string[] = ['Brief me on Today’s top stories'];
-    if (status.readable.includes('rss')) prompts.push('Show me unread articles worth saving');
-    if (status.readable.some(id => id === 'x' || id === 'bluesky' || id === 'mastodon')) prompts.push('What are the people I follow talking about today?');
-    if (status.readable.includes('podcast')) prompts.push('Summarize key ideas from my recent podcast transcripts');
-    if (status.readable.includes('saved-page')) prompts.push('Review my Saved links and group them by theme');
+    const prompts: string[] = [];
+    if (sources.length > 0) prompts.push('Brief me on Today’s top stories');
+    if (presentKinds.has('rss') && status.readable.includes('rss')) prompts.push('What unread articles from my websites are worth reading?');
+    if (['x', 'bluesky', 'mastodon'].some(id => presentKinds.has(id) && status.readable.includes(id))) prompts.push('What are the people I follow talking about today?');
+    if (presentKinds.has('podcast') && status.readable.includes('podcast')) prompts.push('Summarize key ideas from my recent podcast transcripts');
+    if (status.readable.includes('saved-page')) prompts.push('Review my Saved links and group them by topic');
     if (sources.length > 0) prompts.push('Which of my sources have been quiet or noisy lately?');
     return prompts.slice(0, 6);
   })();
+  const sendStarter = (prompt: string) => {
+    if (!activeRuntime || agentBusy) return;
+    void agentFree().then(free => {
+      if (free) send(prompt, activeRuntime.id, null);
+    });
+  };
   return (
     <div className="reader">
       <section className="list-pane" aria-label="Chats">
@@ -568,11 +591,11 @@ export function AgentView() {
             setFound(null); setNote(null); setCreatingNote(false); setEditing(null); setTab('chats'); navigate('agent');
           }}><Plus size={16} /></button>
         </div>
-        <div className="list-tools agent-tabs"><Segmented label="Show" value={tab} options={tabs} onChange={next => { setTab(next); setNote(null); setCreatingNote(false); setEditing(null); }} /></div>
+        <div className="list-tools agent-tabs"><Segmented label="Show" value={tab} options={tabs} onChange={next => { setTab(next); setNote(null); setCreatingNote(false); setEditing(null); if (routeNoteId) navigate('agent', { replace: true }); }} /></div>
         <div className="list-tools"><SearchBox value={query} onChange={setQuery} placeholder={onNotes ? 'Search notes' : 'Search all chats'} /></div>
         <div className="list-scroll">
           {onNotes && notes.map(entry => (
-            <button key={entry.id} type="button" className="row" aria-current={note?.id === entry.id ? 'true' : undefined} onClick={() => { setCreatingNote(false); setNote(entry); }}>
+            <button key={entry.id} type="button" className="row" aria-current={note?.id === entry.id ? 'true' : undefined} onClick={() => { setCreatingNote(false); setNote(entry); navigate(`agent/note/${encodeURIComponent(entry.id)}`); }}>
               <span className="row-text"><span className="row-title">{entry.title}</span><span className="row-excerpt">{entry.body}</span><span className="row-meta"><time dateTime={entry.updatedAt}>{ago(entry.updatedAt)}</time></span></span>
             </button>
           ))}
@@ -605,7 +628,7 @@ export function AgentView() {
           {!onNotes && !hits && !chats.length && <Empty {...EMPTY[tab]} />}
         </div>
       </section>
-      {creatingNote ? <NoteEditor initial={{ title: '', body: '' }} onSave={saved => { setCreatingNote(false); setNote(saved); changed(); }} onCancel={() => setCreatingNote(false)} /> : note ? <NoteView key={note.id} note={note} status={status} onUpdated={saved => { setNote(saved); changed(); }} onDeleted={() => { setNote(null); changed(); }} onChanged={changed} /> : chatId
+      {creatingNote ? <NoteEditor initial={{ title: '', body: '' }} onSave={saved => { setCreatingNote(false); setNote(saved); navigate(`agent/note/${encodeURIComponent(saved.id)}`); changed(); }} onCancel={() => setCreatingNote(false)} /> : note ? <NoteView key={note.id} note={note} status={status} onUpdated={saved => { setNote(saved); changed(); }} onDeleted={() => { setNote(null); if (routeNoteId) navigate('agent', { replace: true }); changed(); }} onChanged={changed} /> : chatId
         ? <Conversation key={chatId} chatId={chatId} foundMessage={found} status={status} reload={reload} editing={editing} actions={actions} onMenu={(chat, place) => openMenu(chat, place, 'bar')} onSend={send} onDecided={changed} />
         : (
           <section className="detail-pane" aria-label="New chat">
@@ -613,11 +636,11 @@ export function AgentView() {
             <div className="detail-scroll">{unsent?.exchanges.length
               ? <div className="detail chat-log"><Answers threadKey={NEW_CHAT} onOpen={item => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id })} onChanged={changed} /></div>
               : (
-                <Empty title="Ask about your library, or ask it to change something" detail="Type @ to mention people or # to reference a source, folder, or note.">
-                  {activeRuntime && (
+                <Empty title="Ask about your library, or ask it to change something" detail="Type @ for people or # for sources, folders, and notes. Changes wait for confirmation unless explicitly requested with Undo.">
+                  {activeRuntime && starterNoticeSeen && starterPrompts.length > 0 && (
                     <div className="starter-chips" role="group" aria-label="Suggested prompts">
                       {starterPrompts.map(prompt => (
-                        <button key={prompt} type="button" className="reply" onClick={() => send(prompt, activeRuntime.id, null)}>{prompt}</button>
+                        <button key={prompt} type="button" className="reply" disabled={agentBusy} onClick={() => sendStarter(prompt)}>{prompt}</button>
                       ))}
                     </div>
                   )}

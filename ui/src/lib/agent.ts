@@ -286,10 +286,10 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       publish(key, thread => ({ ...thread, threadId: event.chatId, runtime: event.runtime, fresh: false }));
       update(exchange => ({ ...exchange, started: true, messageId: event.messageId }));
     }
-    else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name }));
+    else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name, ...(event.readUntrusted ? { readUntrusted: true } : {}) }));
     // The person named it in what they just asked, so it runs now, in Connections, where they choose what to add.
     else if (event.type === 'search') openDirectorySearch(event.search);
-    else if (event.type === 'ui') void dispatchUiAction(event.action);
+    else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
     else if (event.type === 'undo') update(exchange => ({ ...exchange, changes: [...(exchange.changes ?? []), event.undo] }));
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
@@ -372,7 +372,7 @@ export async function decideCard(card: ConfirmationCard, decision: 'apply' | 'de
     const data = await response.json() as ConfirmationOutcome & { error?: string };
     if (response.ok && data.status === 'applied' && inWindow) {
       try { await applyInWindow(card.windowChange!); }
-      catch (error) { return { status: 'failed', message: typeof error === 'string' ? error : 'The app could not change that setting.' }; }
+      catch (error) { return { status: 'failed', message: error instanceof Error ? error.message : typeof error === 'string' ? error : 'The app could not complete that action.' }; }
     }
     if (data.status === 'applied' && data.podcastsChanged) window.dispatchEvent(new Event('podcast-playback-changed'));
     return response.ok ? data : { status: 'failed', message: data.error || 'That change could not be made.' };

@@ -763,15 +763,16 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .mention-name { flex: none; max-width: 50%; overflow: hidden; color: var(--text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap }
 .mention-handle { flex: 1; min-width: 0; overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap }
 .mention-network { flex: none; color: var(--text-2); font-size: 12px }
+.mention-ref-name { flex: 1; min-width: 0; overflow: hidden; color: var(--text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap }
 .mention-kind { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: var(--hover); color: var(--text-2) }
 .starter-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 560px; margin-top: 8px }
-.palette-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: start center; padding: 14vh 16px 16px; background: rgba(0, 0, 0, .38); backdrop-filter: blur(2px) }
+.palette-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: start center; padding: 12vh 16px 16px; overflow-y: auto; background: rgba(0, 0, 0, .38); backdrop-filter: blur(2px) }
 .palette { width: min(560px, 100%); overflow: hidden; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--raised); box-shadow: 0 20px 56px rgba(0, 0, 0, .28) }
 .palette-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--text-2) }
 .palette-head input { flex: 1; min-width: 0; height: auto; padding: 4px 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 14.5px; outline: none }
 .palette-head input:focus { border: 0; box-shadow: none; outline: none }
 .palette-kbd { flex: none; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--text-3); font-size: 11px; font-family: inherit }
-.palette-list { max-height: 360px; margin: 0; padding: 6px; overflow-y: auto; list-style: none }
+.palette-list { max-height: min(360px, 55vh); margin: 0; padding: 6px; overflow-y: auto; list-style: none }
 .palette-list li { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 10px; border-radius: 8px; font-size: 13px; cursor: default }
 .palette-list li.is-active { background: var(--active) }
 .palette-icon { display: inline-grid; place-items: center; flex: none; color: var(--text-2) }

@@ -51,25 +51,29 @@ function UiActionBridge() {
   const player = usePodcastPlayback();
   useEffect(() => {
     setUiActionHandler(async action => {
-      if (action.ui === 'open_item') {
-        const item = await api<Item>(`/items/${encodeURIComponent(action.id)}`);
-        if (item.connectorId === 'podcast' && action.seconds !== undefined) {
-          await player.openPassage(item, action.seconds);
+      try {
+        if (action.ui === 'open_item') {
+          const item = await api<Item>(`/items/${encodeURIComponent(action.id)}`);
+          if (item.connectorId === 'podcast' && action.seconds !== undefined) {
+            await player.openPassage(item, action.seconds);
+            return;
+          }
+          navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
           return;
         }
-        navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
-        return;
-      }
-      if (action.ui === 'open_note') {
-        navigate(`agent/note/${encodeURIComponent(action.id)}`);
-        return;
-      }
-      if (action.ui === 'open_view') {
-        if (action.view === 'settings') { openSettings((action.settingsSection as SettingsSection | undefined) ?? 'general'); return; }
-        if (action.view === 'connections') { openConnections('all'); return; }
-        if (action.view === 'source' && action.sourceId) { navigate(`source/${encodeURIComponent(action.sourceId)}`); return; }
-        if (action.view === 'folder' && action.folder) { navigate(`folder/${encodeURIComponent(action.folder)}`); return; }
-        navigate(action.view);
+        if (action.ui === 'open_note') {
+          navigate(`agent/note/${encodeURIComponent(action.id)}`);
+          return;
+        }
+        if (action.ui === 'open_view') {
+          if (action.view === 'settings') { openSettings((action.settingsSection as SettingsSection | undefined) ?? 'general'); return; }
+          if (action.view === 'connections') { openConnections('all'); return; }
+          if (action.view === 'source' && action.sourceId) { navigate(`source/${encodeURIComponent(action.sourceId)}`); return; }
+          if (action.view === 'folder' && action.folder) { navigate(`folder/${encodeURIComponent(action.folder)}`); return; }
+          navigate(action.view);
+        }
+      } catch (error) {
+        fail(error);
       }
     });
     return () => setUiActionHandler(null);
@@ -129,7 +133,14 @@ export function App() {
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const agentReadingList = useAgentReadingList();
-  useEffect(() => { closeAgentReadingList(); }, [route.view, route.sourceId, route.folder, route.chatId, route.noteId]);
+  useEffect(() => { closeAgentReadingList(); }, [route]);
+  useEffect(() => {
+    const onNavClick = (event: MouseEvent) => {
+      if ((event.target as HTMLElement | null)?.closest('.sidebar a')) closeAgentReadingList();
+    };
+    window.addEventListener('click', onNavClick, true);
+    return () => window.removeEventListener('click', onNavClick, true);
+  }, []);
   const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
   const lastUpdateCheckAt = useRef(0);
   const [panel, showPanel] = useState<SidePanel | null>(null);
@@ -161,6 +172,10 @@ export function App() {
     location.replace(`#${currentEntry(next).hash}`);
   }, [moveTrail]);
   const navigate = useCallback((hash: string, options?: { replace?: boolean; item?: string }) => {
+    closeAgentReadingList();
+    setSettingsModal(null);
+    setConnectionsModal(null);
+    setSourceSettingsId(null);
     const clean = hash.startsWith('#') ? hash.slice(1) : hash;
     if (options?.item !== undefined && !options.replace) {
       moveTrail(openAt(trail.current, hash, options.item));
@@ -516,8 +531,8 @@ export function App() {
   settingsOpenRef.current = settingsModal !== null;
   const connectionsOpenRef = useRef(false);
   connectionsOpenRef.current = connectionsModal !== null;
-  // Set-aside setup counts as open, so the shell doesn't wake for the moment between Settings closing and setup returning.
-  const modalOpen = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null || onboardingOpen || onboardingSuspended;
+  // Set-aside setup and Command Palette count as open, so the shell is inert while any modal is showing.
+  const modalOpen = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null || onboardingOpen || onboardingSuspended || paletteOpen;
 
   // Whether this library's setup should open, asked when the server is running. Once setup has shown in this window
   // or ended, the window's own state is newer, so a later answer, after a restart, changes nothing.
@@ -607,18 +622,23 @@ export function App() {
         if (/^[,r[\]0-7]$/.test(event.key)) event.preventDefault();
         return;
       }
-      if (event.key.toLowerCase() === 'k') { event.preventDefault(); setPaletteOpen(open => !open); return; }
+      if (event.key.toLowerCase() === 'k') {
+        if (onboardingSuspended) return;
+        event.preventDefault();
+        setPaletteOpen(open => !open);
+        return;
+      }
       if (event.key === ',') { event.preventDefault(); setPaletteOpen(false); if (settingsOpenRef.current) closeSettings(); else openSettings(); return; }
-      if (event.key === 'r') { event.preventDefault(); void refreshRef.current(); }
+      if (event.key === 'r') { event.preventDefault(); setPaletteOpen(false); void refreshRef.current(); }
       // In a browser these are the browser's own, and it does the same thing with them.
       const size = inApp ? textSizeKey(event.key) : null;
       if (size) { event.preventDefault(); chooseTextSize(stepTextSize(textSize(), size)); }
-      if (event.key === '[' || event.key === ']') { event.preventDefault(); step(event.key === '[' ? -1 : 1); }
-      if (event.key === '4') { event.preventDefault(); if (connectionsOpenRef.current) closeConnections(); else openConnections(); return; }
-      if (event.key === '5') { event.preventDefault(); openSettings(); return; }
+      if (event.key === '[' || event.key === ']') { event.preventDefault(); setPaletteOpen(false); step(event.key === '[' ? -1 : 1); }
+      if (event.key === '4') { event.preventDefault(); setPaletteOpen(false); if (connectionsOpenRef.current) closeConnections(); else openConnections(); return; }
+      if (event.key === '5') { event.preventDefault(); setPaletteOpen(false); openSettings(); return; }
       const place = ['today', 'everything', 'saved', 'connections', 'settings', 'agent', 'browser'][Number(event.key) - 1];
-      if (place) { event.preventDefault(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
-      if (event.key === '0') { event.preventDefault(); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
+      if (place) { event.preventDefault(); setPaletteOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
+      if (event.key === '0') { event.preventDefault(); setPaletteOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
     };
     window.addEventListener('hashchange', onHash);
     window.addEventListener(DIRECTORY_SEARCH_EVENT, onDirectorySearch);
@@ -719,7 +739,7 @@ export function App() {
         </div>
       )}
       {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
-      {paletteOpen && !showWizard && <CommandPalette onClose={() => setPaletteOpen(false)} />}
+      {paletteOpen && !showWizard && !onboardingSuspended && <CommandPalette onClose={() => setPaletteOpen(false)} />}
       <PodcastExcerpt />
       {connectionsModal && (
         <ConnectionsModal

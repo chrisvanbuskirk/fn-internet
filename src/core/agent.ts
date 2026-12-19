@@ -76,7 +76,7 @@ export interface AgentRuntime {
 export type AgentEvent =
   | { type: 'started'; chatId: string; messageId: string; runtime: string; model: string | null }
   | { type: 'text'; text: string }
-  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error' }
+  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean }
   /** Replies the person can click, offered by the agent. Clicking one sends it as their answer. */
   | { type: 'replies'; replies: string[] }
   /** Shows the agent named, each with an add button. They're stored with the answer, and nothing is looked up until the person clicks one. */
@@ -1227,7 +1227,7 @@ export class Agent {
     keeper.unref();
     const noteTool = (name: string, status: 'ok' | 'pending' | 'refused' | 'error') => {
       used.push({ name, status });
-      queue.push({ type: 'tool', name, status });
+      queue.push({ type: 'tool', name, status, ...(readStrangers ? { readUntrusted: true } : {}) });
       unsaved = true;
       keepProgress();
     };

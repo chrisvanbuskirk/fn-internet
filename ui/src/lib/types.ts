@@ -182,8 +182,13 @@ export interface SearchFeed { title: string; url: string }
 export type SearchFeedAddResult = { status: 'added'; existing: boolean; source: PublicSource; itemsCollected?: number } | { status: 'refused'; message: string };
 export interface AppSettingsChange { refreshEnabled?: boolean; keepRunning?: boolean; theme?: 'system' | 'light' | 'dark'; textSize?: 80 | 90 | 100 | 110 | 125 | 150 | 175 | 200 }
 
-export type UiNavView = import('../../../src/core/types.ts').UiNavView;
-export type UiWindowAction = import('../../../src/core/types.ts').UiWindowAction;
+export type UiNavView = 'home' | 'today' | 'everything' | 'saved' | 'podcasts' | 'youtube' | 'people' | 'agent' | 'automations' | 'connections' | 'settings' | 'source' | 'folder';
+export type UiWindowAction =
+  | { ui: 'open_item'; id: string; seconds?: number }
+  | { ui: 'show_items'; title: string; ids: string[] }
+  | { ui: 'open_note'; id: string }
+  | { ui: 'open_view'; view: UiNavView; sourceId?: string; folder?: string; settingsSection?: string }
+  | { ui: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 80 | 90 | 100 | 110 | 125 | 150 | 175 | 200 };
 
 export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; id: string; digest: string; level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes'; title: string; changes: string[]; windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null; afterReading: boolean; expiresAt: string; status?: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; outcome?: string | null }
 
@@ -224,7 +229,7 @@ export interface QuickChange { id: string; text: string; undone?: boolean; probl
 export type AgentEvent =
   | { type: 'started'; chatId: string; messageId: string; runtime: string }
   | { type: 'text'; text: string }
-  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error' }
+  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean }
   | { type: 'search'; search: DirectorySearchChange }
   | { type: 'ui'; action: UiWindowAction }
   | { type: 'feeds'; feeds: SearchFeed[] }

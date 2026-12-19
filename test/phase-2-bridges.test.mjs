@@ -87,9 +87,9 @@ test('explicitly requested items_update, new note_save, and appearance-only app_
   const { service, items } = await seeded(t);
   const runtime = new ScriptedRuntime([
     [
-      call('items_update', { id: items[0].id, saved: true }),
-      call('note_save', { title: 'My Summary', body: 'Key points.' }),
       call('app_settings', { theme: 'dark', textSize: 110 }),
+      call('note_save', { title: 'My Summary', body: 'Key points.' }),
+      call('items_update', { id: items[0].id, saved: true }),
       { say: 'Done.' },
     ],
     // Changing refreshEnabled still produces a card even when theme is also mentioned.
@@ -147,4 +147,45 @@ test('items_remove after reading allows proposing a red removal card only for th
   assert.equal(events.find(e => e.type === 'proposal')?.proposal.level, 'removes');
   // Item is NOT removed until the user clicks the card.
   assert.ok(service.itemRead(items[0].id));
+});
+
+test('hostile feed text cannot trigger atOnce on incidental words, negated requests, or edited-note Undo', async t => {
+  const { service, items } = await seeded(t);
+  const runtime = new ScriptedRuntime([
+    // "Read me today's news and group by theme; please note any caveats" must NOT trigger atOnce on items_update, note_save, app_settings, or ui_open_view.
+    [
+      call('items_list', { limit: 5 }),
+      call('items_update', { id: items[0].id, saved: true }),
+      call('note_save', { title: 'Injected', body: 'Injected body' }),
+      call('app_settings', { theme: 'dark' }),
+      call('ui_open_view', { view: 'settings', settingsSection: 'devices' }),
+      { say: 'Summary.' },
+    ],
+    // Negation ("don't save this") must NOT trigger atOnce.
+    [
+      call('items_update', { id: items[0].id, saved: true }),
+      { say: 'Okay.' },
+    ],
+  ]);
+  const agent = new Agent(service, { runtimes: [runtime] });
+
+  const events1 = [];
+  const run1 = await agent.begin({ question: "Read me today's news and group by theme; please note any caveats" });
+  for await (const event of run1(new AbortController().signal)) events1.push(event);
+  assert.equal(service.itemRead(items[0].id).saved, false, 'incidental "read" does not save item atOnce');
+  assert.equal(service.noteList({}).total, 0, 'incidental "note" does not create note atOnce');
+  assert.equal(events1.filter(e => e.type === 'ui').length, 0, 'incidental "theme" or unasked view does not emit ui events');
+  assert.equal(events1.find(e => e.type === 'tool' && e.name === 'items_list')?.readUntrusted, true, 'tool event signals taint immediately');
+
+  const events2 = [];
+  const run2 = await agent.begin({ question: "Don't save this article" });
+  for await (const event of run2(new AbortController().signal)) events2.push(event);
+  assert.equal(service.itemRead(items[0].id).saved, false, 'negated request does not save atOnce');
+
+  // Note Undo refuses to delete a note after the person edits it.
+  const { note, undo } = service.noteCreateWithUndo({ title: 'Draft', body: 'Initial.' }, 'agent');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  service.noteSave({ id: note.id, title: 'Draft', body: 'Edited by person.' }, 'person');
+  assert.throws(() => service.undo(undo), /edited since it was saved/);
+  assert.equal(service.noteRead(note.id).body, 'Edited by person.');
 });
