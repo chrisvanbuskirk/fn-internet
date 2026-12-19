@@ -78,6 +78,25 @@ test('the agent is offered exactly these tools, at these levels', async t => {
   assert.deepEqual(MODEL_READABLE_CONNECTORS, ['rss', 'podcast', 'bluesky', 'mastodon', 'x']);
 });
 
+test('the agent is told the person never sees what a read returns, or the buttons in place of an answer', async t => {
+  const { gate } = await library(t);
+  const agentFacing = Object.fromEntries(gate.list().map(entry => [entry.name, entry.description]));
+  for (const name of ['items_list', 'library_research', 'edition', 'today_read']) {
+    assert.match(agentFacing[name], /The person sees nothing this returns, and it doesn't filter or change what the app shows them/, name);
+    assert.match(agentFacing[name], /write each one in your answer with item:ID/, name);
+  }
+  // An MCP client sees what a tool returns, so its descriptions stay as they were.
+  for (const tool of TOOLS.filter(entry => entry.mcp)) assert.doesNotMatch(tool.description, /The person sees nothing/, tool.name);
+  assert.match(agentFacing.suggest_replies, /beneath your written answer/);
+  assert.match(agentFacing.suggest_replies, /write it out in full, with item:ID for each item you name, before you call this/);
+  const shown = await gate.call('suggest_replies', { replies: ['Read the first one', 'Mark them read'] });
+  assert.equal(shown.status, 'ok');
+  assert.match(shown.data.buttons, /beneath your written answer/);
+  assert.match(shown.data.note, /never what a tool returned/);
+  assert.match(shown.data.note, /If your answer isn't written out yet, write it now in full, with item:ID/);
+  assert.equal('shown' in shown.data, false, 'nothing in it can read as the answer having been shown');
+});
+
 test('every MCP tool that can start spending has to say what it refuses', () => {
   // connections_plan asks X for nothing.
   const notSpendingOnX = new Set(['connections_plan']);
