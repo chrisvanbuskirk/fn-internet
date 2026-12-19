@@ -6,6 +6,7 @@ import generate from 'css-tree/generator';
 import parse from 'css-tree/parser';
 import walk from 'css-tree/walker';
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
+import { citationParts } from './citations.js';
 import type { Item } from './types.js';
 
 export const MAX_PAGE_BYTES = 60_000;
@@ -24,6 +25,8 @@ const MAX_CSS_NESTING = 64;
 // Deeper than a real page needs. It doesn't stop a page freezing the window, which 16 levels can do, so that has its own way out.
 const MAX_DEPTH = 32;
 const MAX_LIST = 20;
+const MAX_NOTES = 4;
+const MAX_NOTE_WIDGET_CHARS = 2_000;
 const LONG_TITLE = 90;
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
@@ -49,8 +52,9 @@ function attributeNamesAddress(name: string, value: string): boolean {
 
 // What the core writes on a page as it fills it, so a page can't claim any of it for itself.
 // data-continues marks the one list the frame's script adds to as the page is scrolled.
-const RESERVED = new Set(['data-read', 'data-saved', 'data-long', 'data-kind', 'data-has-image', 'data-sensitive', 'data-picture', 'data-continues']);
-const FIELDS = new Set(['title', 'summary', 'source', 'author', 'age', 'kind', 'section', 'reason', 'image']);
+const RESERVED = new Set(['data-read', 'data-saved', 'data-long', 'data-kind', 'data-has-image', 'data-sensitive', 'data-picture', 'data-continues', 'data-note-open', 'data-open-item']);
+const FIELDS = new Set(['title', 'summary', 'source', 'author', 'age', 'kind', 'section', 'reason', 'image', 'duration', 'progress', 'folder', 'has-text', 'has-transcript']);
+const ACTIONS = new Set(['save', 'read', 'queue', 'ask']);
 // Text goes in these and shows up. A field on <hr> or <rect> would hold words nobody can see, which matters for a source.
 const NO_TEXT_TAGS = new Set(['br', 'col', 'colgroup', 'details', 'hr', 'img', 'table', 'tbody', 'tfoot', 'thead', 'tr']);
 const SVG_TEXT_TAGS = new Set(['text', 'tspan']);
@@ -58,8 +62,8 @@ const SLOT_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const ITEM_ID = /^[A-Za-z0-9._:-]{1,200}$/;
 
 // A Map, because a page chooses what's looked up here, and an object would find `constructor`.
-const CONNECTORS: ReadonlyMap<string, string> = new Map([['rss', 'rss'], ['website', 'rss'], ['websites', 'rss'], ['podcast', 'podcast'], ['podcasts', 'podcast'], ['youtube', 'youtube'], ['x', 'x'], ['bluesky', 'bluesky'], ['mastodon', 'mastodon']]);
-const SECTION_NAMES: Record<string, string> = { rss: 'Websites', podcast: 'Podcasts', youtube: 'YouTube', x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon' };
+const CONNECTORS: ReadonlyMap<string, string> = new Map([['rss', 'rss'], ['website', 'rss'], ['websites', 'rss'], ['podcast', 'podcast'], ['podcasts', 'podcast'], ['youtube', 'youtube'], ['x', 'x'], ['bluesky', 'bluesky'], ['mastodon', 'mastodon'], ['saved-page', 'saved-page'], ['people', 'people']]);
+const SECTION_NAMES: Record<string, string> = { rss: 'Websites', podcast: 'Podcasts', youtube: 'YouTube', x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon', 'saved-page': 'Saved links' };
 const SOCIAL = new Set(['x', 'bluesky', 'mastodon']);
 
 const AT_RULES = new Set(['media', 'supports', 'container', 'keyframes', '-webkit-keyframes', 'layer', 'property']);
@@ -70,12 +74,22 @@ const SELECTORS_REFUSED = new Set(['head', 'title', 'style', 'script', 'meta', '
 export interface PageElement { t: string; a?: Record<string, string>; c?: PageNode[]; image?: string }
 export type PageNode = string | PageElement;
 
-/** Which items a place on a page takes. `connector` narrows it to one kind. */
-export interface PageSource { list: 'today' | 'latest' | 'saved'; connector?: string; picture?: boolean }
+/** Which items a place on a page takes. `connector` narrows it to one kind (or `people`). */
+export interface PageSource {
+  list: 'today' | 'latest' | 'saved' | 'unread' | 'up-next' | 'folder' | 'source';
+  connector?: string;
+  folder?: string;
+  sourceId?: string;
+  picture?: boolean;
+  minMinutes?: number;
+  maxMinutes?: number;
+}
+export type PageNoteRef = { kind: 'id'; id: string } | { kind: 'automation'; automationId: string };
 export type PageScope =
   | { kind: 'slot'; key: string; from: PageSource }
   | { kind: 'list'; key: string; from: PageSource; limit: number; live: boolean; more: boolean }
-  | { kind: 'pin'; key: string; item: string };
+  | { kind: 'pin'; key: string; item: string }
+  | { kind: 'note'; key: string; ref: PageNoteRef };
 
 export interface CheckedPage { nodes: PageNode[]; css: string; scopes: PageScope[] }
 
@@ -95,13 +109,48 @@ export class HomeChoiceError extends Error {
 const safeName = (value: string) => value.toLowerCase().replace(/[^a-z0-9:_-]/g, '').slice(0, 40) || 'that';
 
 function pageSource(value: string, problems: Set<string>): PageSource {
+  if (value === 'up-next') return { list: 'up-next' };
+  if (value.startsWith('folder:')) {
+    const folder = value.slice('folder:'.length).trim();
+    if (!folder || folder.length > 60 || /[\p{Cc}"'`<>]/u.test(folder)) {
+      problems.add(`There is no list called ${safeName(value)}. Give a folder name after folder:.`);
+      return { list: 'today' };
+    }
+    return { list: 'folder', folder };
+  }
+  if (value.startsWith('source:')) {
+    const sourceId = value.slice('source:'.length);
+    if (!ITEM_ID.test(sourceId)) {
+      problems.add(`There is no list called ${safeName(value)}. Give a source ID after source:.`);
+      return { list: 'today' };
+    }
+    return { list: 'source', sourceId };
+  }
   const [list, narrowed, ...rest] = value.split(':');
   const connector = narrowed === undefined ? undefined : CONNECTORS.get(narrowed);
-  if ((list !== 'today' && list !== 'latest' && list !== 'saved') || rest.length || (narrowed !== undefined && !connector)) {
-    problems.add(`There is no list called ${safeName(value)}. Use today, latest, or saved, with :rss, :podcast, :youtube, :x, :bluesky, or :mastodon if you want one kind.`);
+  if ((list !== 'today' && list !== 'latest' && list !== 'saved' && list !== 'unread') || rest.length || (narrowed !== undefined && !connector)) {
+    problems.add(`There is no list called ${safeName(value)}. Use today, latest, saved, unread, up-next, folder:<name>, or source:<id>, with :rss, :podcast, :youtube, :x, :bluesky, :mastodon, :people, or :saved-page.`);
     return { list: 'today' };
   }
   return connector ? { list, connector } : { list };
+}
+
+function durationBounds(attributes: Record<string, string>, problems: Set<string>): { minMinutes?: number; maxMinutes?: number } {
+  const out: { minMinutes?: number; maxMinutes?: number } = {};
+  if ('data-min-minutes' in attributes) {
+    const n = Number(attributes['data-min-minutes']);
+    if (!Number.isInteger(n) || n < 1 || n > 600) problems.add('data-min-minutes is a whole number from 1 to 600.');
+    else out.minMinutes = n;
+  }
+  if ('data-max-minutes' in attributes) {
+    const n = Number(attributes['data-max-minutes']);
+    if (!Number.isInteger(n) || n < 1 || n > 600) problems.add('data-max-minutes is a whole number from 1 to 600.');
+    else out.maxMinutes = n;
+  }
+  if (out.minMinutes !== undefined && out.maxMinutes !== undefined && out.minMinutes > out.maxMinutes) {
+    problems.add('data-min-minutes cannot be greater than data-max-minutes.');
+  }
+  return out;
 }
 
 function cssTooNested(css: string): boolean {
@@ -151,7 +200,17 @@ function checkCss(css: string, problems: Set<string>): string {
 }
 
 // Part of a place's key, so a page that changes what a place holds doesn't keep showing today's items there until midnight.
-const placeOf = ({ list, connector, picture }: PageSource) => `${list}:${connector ?? ''}:${picture ? 'picture' : ''}`;
+// Keep the original 3-part format when no new selector/duration filters are set so existing stored fills stay valid.
+const placeOf = ({ list, connector, folder, sourceId, picture, minMinutes, maxMinutes }: PageSource) => {
+  const base = `${list}:${connector ?? ''}:${picture ? 'picture' : ''}`;
+  const extra = [
+    ...(folder ? [`f=${folder.toLocaleLowerCase()}`] : []),
+    ...(sourceId ? [`s=${sourceId}`] : []),
+    ...(minMinutes !== undefined ? [`min=${minMinutes}`] : []),
+    ...(maxMinutes !== undefined ? [`max=${maxMinutes}`] : []),
+  ];
+  return extra.length ? `${base}:${extra.join(':')}` : base;
+};
 
 interface Context { depth: number; scope: boolean }
 
@@ -185,6 +244,7 @@ export function checkPage(source: string): CheckedPage {
   let capacity = 0;
   let lists = 0;
   let pins = 0;
+  let notes = 0;
   let continuing = 0;
 
   const children = (node: DefaultTreeAdapterTypes.ParentNode, context: Context): PageNode[] => {
@@ -216,7 +276,7 @@ export function checkPage(source: string): CheckedPage {
     for (const { name, value, prefix } of node.attrs) {
       if (prefix || RESERVED.has(name) || !(ATTRIBUTES.has(name) || NAMED_ATTRIBUTE.test(name))) { problems.add(`A page can't use the ${safeName(name)} attribute.`); continue; }
       if (attributeNamesAddress(name, value)) { problems.add(`The ${safeName(name)} attribute can only hold plain values, and can't name an address.`); continue; }
-      if (name.startsWith('data-note')) { problems.add('A page can\'t show a kept note yet.'); continue; }
+      if (name.startsWith('data-note') && name !== 'data-note') { problems.add(`A page can't use the ${safeName(name)} attribute.`); continue; }
       attributes[name] = value;
     }
 
@@ -224,11 +284,12 @@ export function checkPage(source: string): CheckedPage {
     const slot = attributes['data-slot'];
     const list = attributes['data-list'];
     const pin = attributes['data-item'];
+    const noteAttr = attributes['data-note'];
     const field = attributes['data-field'];
-    const bound = [slot !== undefined, list !== undefined, pin !== undefined].filter(Boolean).length;
+    const bound = [slot !== undefined, list !== undefined, pin !== undefined, noteAttr !== undefined].filter(Boolean).length;
     let inner: Context = { depth: context.depth + 1, scope: context.scope };
-    if (bound > 1) problems.add('An element can be one of a slot, a list, or a pinned item.');
-    if (bound && context.scope) problems.add('A slot, list, or pinned item can\'t go inside another.');
+    if (bound > 1) problems.add('An element can be one of a slot, a list, a pinned item, or a note.');
+    if (bound && context.scope) problems.add('A slot, list, pinned item, or note can\'t go inside another.');
     if (!context.scope && slot === undefined && pin === undefined) {
       for (const name of ['data-field', 'data-open', 'data-action', 'data-if']) {
         if (has(name)) problems.add(`${name} only works inside a slot, a list, or a pinned item.`);
@@ -238,6 +299,7 @@ export function checkPage(source: string): CheckedPage {
     if (has('data-limit') && list === undefined) problems.add('data-limit goes with data-list.');
     if (has('data-live') && list === undefined) problems.add('data-live goes with data-list.');
     if (has('data-needs-picture') && slot === undefined && list === undefined) problems.add('data-needs-picture goes with data-slot or data-list.');
+    if ((has('data-min-minutes') || has('data-max-minutes')) && slot === undefined && list === undefined) problems.add('data-min-minutes and data-max-minutes go with data-slot or data-list.');
     if (field !== undefined) {
       if (!FIELDS.has(field)) problems.add(`There is no field called ${safeName(field)}.`);
       else if ((field === 'image') !== (tag === 'img')) problems.add('The image field goes on an <img>, and only there.');
@@ -246,14 +308,14 @@ export function checkPage(source: string): CheckedPage {
     } else if (tag === 'img') problems.add('An <img> needs data-field="image". A page has no addresses of its own.');
     const condition = attributes['data-if'];
     if (condition !== undefined && !FIELDS.has(condition)) problems.add(`There is no field called ${safeName(condition)}.`);
-    if (has('data-action') && (attributes['data-action'] !== 'save' || tag !== 'button')) problems.add('The only action is <button data-action="save">.');
+    if (has('data-action') && (!ACTIONS.has(attributes['data-action']!) || tag !== 'button')) problems.add('Use <button data-action="save|read|queue|ask">.');
 
     if (slot !== undefined) {
       if (!SLOT_NAME.test(slot)) problems.add('A slot\'s name is lower case letters, numbers, and hyphens.');
       if (slotNames.has(slot)) problems.add(`There are two slots called ${safeName(slot)}.`);
       slotNames.add(slot);
       capacity += 1;
-      const from = { ...pageSource(attributes['data-from'] ?? 'today', problems), ...(has('data-needs-picture') ? { picture: true } : {}) };
+      const from = { ...pageSource(attributes['data-from'] ?? 'today', problems), ...(has('data-needs-picture') ? { picture: true } : {}), ...durationBounds(attributes, problems) };
       scopes.push({ kind: 'slot', key: `slot:${slot}|${placeOf(from)}`, from });
       inner = { ...inner, scope: true };
     } else if (pin !== undefined) {
@@ -262,6 +324,19 @@ export function checkPage(source: string): CheckedPage {
       scopes.push({ kind: 'pin', key: `pin:${pins}`, item: pin });
       pins += 1;
       inner = { ...inner, scope: true };
+    } else if (noteAttr !== undefined) {
+      if (!node.childNodes.every(isBlank)) problems.add('An element with data-note must be empty, because the app fills it.');
+      if (notes >= MAX_NOTES) problems.add(`A page can show up to ${MAX_NOTES} notes.`);
+      if (noteAttr.startsWith('latest:')) {
+        const automationId = noteAttr.slice('latest:'.length);
+        if (!ITEM_ID.test(automationId)) problems.add('data-note="latest:ID" needs an automation ID.');
+        else scopes.push({ kind: 'note', key: `note:${notes}|${noteAttr}`, ref: { kind: 'automation', automationId } });
+      } else if (!ITEM_ID.test(noteAttr)) {
+        problems.add('data-note needs a note ID or latest:AUTOMATION_ID.');
+      } else {
+        scopes.push({ kind: 'note', key: `note:${notes}|${noteAttr}`, ref: { kind: 'id', id: noteAttr } });
+      }
+      notes += 1;
     }
 
     let built: PageNode[];
@@ -271,7 +346,7 @@ export function checkPage(source: string): CheckedPage {
       else capacity += limit;
       const templates = node.childNodes.filter(child => child.nodeName === 'template') as DefaultTreeAdapterTypes.Template[];
       if (templates.length !== 1) problems.add('A list needs exactly one <template> directly inside it.');
-      const from = { ...pageSource(list, problems), ...(has('data-needs-picture') ? { picture: true } : {}) };
+      const from = { ...pageSource(list, problems), ...(has('data-needs-picture') ? { picture: true } : {}), ...durationBounds(attributes, problems) };
       // Anywhere else, data-more is a data attribute like any other, and means nothing.
       const more = has('data-more');
       if (more && has('data-live')) problems.add('data-more and data-live don\'t go together, because what a list adds as it\'s scrolled is kept for the day.');
@@ -425,7 +500,7 @@ export function assign(page: CheckedPage, stored: Assignments, exists: (id: stri
   // All of what's stored first, so filling an earlier gap can't take an item a later place already has.
   const size = (scope: PageScope) => scope.kind === 'list' ? scope.limit : 1;
   for (const scope of page.scopes) {
-    if (scope.kind === 'pin' || (scope.kind === 'list' && scope.live)) continue;
+    if (scope.kind === 'pin' || scope.kind === 'note' || (scope.kind === 'list' && scope.live)) continue;
     const kept: string[] = [];
     for (const id of stored[scope.key] ?? []) {
       if (kept.length < size(scope) && exists(id) && !used.has(id)) { kept.push(id); used.add(id); }
@@ -440,7 +515,7 @@ export function assign(page: CheckedPage, stored: Assignments, exists: (id: stri
     assignments[moreKey(more)] = added;
   }
   for (const scope of page.scopes) {
-    if (scope.kind === 'pin') continue;
+    if (scope.kind === 'pin' || scope.kind === 'note') continue;
     const list = scope.kind === 'list' && scope.live ? (assignments[scope.key] = []) : assignments[scope.key] ?? (assignments[scope.key] = []);
     if (list.length >= size(scope)) continue;
     for (const id of candidates(scope.from)) {
@@ -448,7 +523,7 @@ export function assign(page: CheckedPage, stored: Assignments, exists: (id: stri
       if (!used.has(id) && exists(id)) { list.push(id); used.add(id); }
     }
   }
-  const keep = (scope: PageScope) => scope.kind !== 'pin' && !(scope.kind === 'list' && scope.live);
+  const keep = (scope: PageScope) => scope.kind !== 'pin' && scope.kind !== 'note' && !(scope.kind === 'list' && scope.live);
   const changed = page.scopes.filter(keep).some(scope => JSON.stringify(assignments[scope.key] ?? []) !== JSON.stringify(stored[scope.key] ?? []))
     || (more !== undefined && JSON.stringify(assignments[moreKey(more)] ?? []) !== JSON.stringify(stored[moreKey(more)] ?? []));
   return { assignments, changed };
@@ -457,13 +532,38 @@ export function assign(page: CheckedPage, stored: Assignments, exists: (id: stri
 /** Only what's kept from one read to the next. */
 export function storedAssignments(page: CheckedPage, assignments: Assignments): Assignments {
   const kept: Assignments = {};
-  for (const scope of page.scopes) if (scope.kind !== 'pin' && !(scope.kind === 'list' && scope.live)) kept[scope.key] = assignments[scope.key] ?? [];
+  for (const scope of page.scopes) if (scope.kind !== 'pin' && scope.kind !== 'note' && !(scope.kind === 'list' && scope.live)) kept[scope.key] = assignments[scope.key] ?? [];
   const more = continuingList(page);
   if (more && assignments[moreKey(more)]?.length) kept[moreKey(more)] = assignments[moreKey(more)]!;
   return kept;
 }
 
-export type ItemForPage = Item & { reasons?: readonly string[] };
+export type ItemForPage = Item & {
+  reasons?: readonly string[];
+  folder?: string | null;
+  podcastState?: { position: number; duration: number; completed: boolean; hasTranscript: boolean } | null;
+};
+export interface NoteForPage { id: string; title: string; body: string; updatedAt: string; createdBy: 'person' | 'agent' }
+
+function formatMinutes(seconds: number | undefined): string | undefined {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const totalMinutes = Math.max(1, Math.round(seconds / 60));
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+function formatProgress(item: ItemForPage): string | undefined {
+  const state = item.podcastState;
+  if (!state) return undefined;
+  if (state.completed) return 'Finished';
+  const total = state.duration > 0 ? state.duration : (item.podcast?.duration ?? 0);
+  if (state.position > 0 && total > state.position) {
+    return `${formatMinutes(total - state.position)} left`;
+  }
+  return undefined;
+}
 
 function age(item: Item, now: Date): string {
   const then = Date.parse(item.publishedAt ?? item.fetchedAt);
@@ -499,6 +599,11 @@ function fieldsOf(item: ItemForPage, now: Date): { text: Record<string, string |
       kind: KIND_NAMES[kindOf(item)],
       section: SECTION_NAMES[item.connectorId],
       reason: item.reasons?.[0],
+      duration: formatMinutes(item.podcastState?.duration || item.podcast?.duration),
+      progress: formatProgress(item),
+      folder: item.folder ?? undefined,
+      'has-text': item.hasText ? 'Full text' : undefined,
+      'has-transcript': item.podcastState?.hasTranscript ? 'Transcript' : undefined,
     },
     image: !item.imageUrl ? 'no' : sensitive ? 'sensitive' : 'yes',
   };
@@ -527,7 +632,9 @@ function filler(items: ReadonlyMap<string, ItemForPage>, now: Date) {
       return { t: node.t, a: { ...attributes, dir: 'auto' }, c: [text] };
     }
     if ('data-open' in attributes && node.t !== 'button') { attributes.tabindex ??= '0'; attributes.role ??= 'link'; }
+    if (attributes['data-action'] === 'queue' && item.connectorId !== 'podcast') return null;
     if (attributes['data-action'] === 'save') attributes['aria-pressed'] = String(item.saved);
+    if (attributes['data-action'] === 'read') attributes['aria-pressed'] = String(item.read);
     const made: PageElement = { t: node.t };
     if (Object.keys(attributes).length) made.a = attributes;
     const inner = (node.c ?? []).flatMap<PageNode>(child => {
@@ -535,8 +642,9 @@ function filler(items: ReadonlyMap<string, ItemForPage>, now: Date) {
       const filled = bound(child, item, fields);
       return filled ? [filled] : [];
     });
-    // The one word a page's own text changes by itself, so a saved item says so when the page opens.
+    // Only the fixed action labels flip with item state when the page opens.
     if (attributes['data-action'] === 'save' && item.saved && inner.length === 1 && inner[0] === 'Save') inner[0] = 'Saved';
+    if (attributes['data-action'] === 'read' && item.read && inner.length === 1 && inner[0] === 'Mark read') inner[0] = 'Read';
     if (inner.length) made.c = inner;
     return made;
   };
@@ -562,23 +670,71 @@ function filler(items: ReadonlyMap<string, ItemForPage>, now: Date) {
 }
 
 /**
- * Writes a day's items into a checked page. Only the core sets text here, and the frame's script builds it as text.
+ * Writes a day's items and note widgets into a checked page. Only the core sets text here, and the frame's script builds it as text.
  * `continues` marks a list with data-more for the frame's script to add to, which only Home itself does.
  */
-export function fillPage(page: CheckedPage, assignments: Assignments, items: ReadonlyMap<string, ItemForPage>, now = new Date(), continues = false): { tree: PageNode[]; shown: string[]; continues: boolean } {
+export function fillPage(
+  page: CheckedPage,
+  assignments: Assignments,
+  items: ReadonlyMap<string, ItemForPage>,
+  now = new Date(),
+  continues = false,
+  notes: ReadonlyMap<string, NoteForPage> = new Map(),
+): { tree: PageNode[]; shown: string[]; continues: boolean; notesShown: string[]; citedShown: string[] } {
   const { shown, scoped, instances } = filler(items, now);
+  const notesShown: string[] = [];
+  const citedShown: string[] = [];
   let marked = false;
+
+  const fillNote = (node: PageElement, attributes: Record<string, string>, note: NoteForPage): PageElement => {
+    delete attributes['data-note'];
+    if (!notesShown.includes(note.id)) notesShown.push(note.id);
+    const excerpt = note.body.length > MAX_NOTE_WIDGET_CHARS ? `${note.body.slice(0, MAX_NOTE_WIDGET_CHARS).trimEnd()}…` : note.body;
+    const paragraphs: PageElement[] = excerpt.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+      const childrenNodes: PageNode[] = [];
+      for (const part of citationParts(line)) {
+        if (typeof part === 'string') { childrenNodes.push(part); continue; }
+        const cited = items.get(part.id);
+        if (cited) {
+          if (!citedShown.includes(cited.id)) citedShown.push(cited.id);
+          childrenNodes.push({ t: 'button', a: { class: 'fn-note-cite', 'data-open-item': cited.id }, c: [cited.title] });
+        } else {
+          childrenNodes.push(part.id);
+        }
+      }
+      return { t: 'p', a: { dir: 'auto' }, c: childrenNodes };
+    });
+    const updated = new Date(note.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const head: PageElement = {
+      t: 'div',
+      a: { class: 'fn-note-head' },
+      c: [
+        { t: 'span', a: { class: 'fn-note-badge' }, c: ['Note'] },
+        { t: 'strong', a: { dir: 'auto' }, c: [note.title] },
+        { t: 'span', a: { class: 'fn-note-date' }, c: [updated] },
+        { t: 'button', a: { class: 'fn-note-open', 'data-note-open': note.id }, c: ['Open note'] },
+      ],
+    };
+    return { t: node.t, a: attributes, c: [head, ...paragraphs] };
+  };
 
   // Keys were handed out in document order while checking, so walking in the same order finds the same ones.
   const order = page.scopes[Symbol.iterator]();
   const walkNodes = (nodes: readonly PageNode[]): PageNode[] => nodes.flatMap<PageNode>(node => {
     if (typeof node === 'string') return [node];
     const attributes = { ...node.a };
+    if (attributes['data-note'] !== undefined) {
+      const scope = order.next().value as PageScope;
+      const found = notes.get(scope.key);
+      return found ? [fillNote(node, attributes, found)] : [];
+    }
     if (attributes['data-slot'] !== undefined || attributes['data-item'] !== undefined) {
       const scope = order.next().value as PageScope;
       const id = assignments[scope.key]?.[0];
       delete attributes['data-from'];
       delete attributes['data-needs-picture'];
+      delete attributes['data-min-minutes'];
+      delete attributes['data-max-minutes'];
       if (scope.kind === 'pin') delete attributes['data-item'];
       const filled = id === undefined ? null : scoped(node, attributes, id);
       return filled ? [filled] : [];
@@ -589,6 +745,8 @@ export function fillPage(page: CheckedPage, assignments: Assignments, items: Rea
       delete attributes['data-limit'];
       delete attributes['data-live'];
       delete attributes['data-needs-picture'];
+      delete attributes['data-min-minutes'];
+      delete attributes['data-max-minutes'];
       delete attributes['data-more'];
       const label = attributes['data-list']!;
       delete attributes['data-list'];
@@ -611,7 +769,7 @@ export function fillPage(page: CheckedPage, assignments: Assignments, items: Rea
     return [made];
   });
   const tree = walkNodes(page.nodes);
-  return { tree, shown, continues: marked };
+  return { tree, shown, continues: marked, notesShown, citedShown };
 }
 
 function moreTemplate(nodes: readonly PageNode[]): PageElement | null {

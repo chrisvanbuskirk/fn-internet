@@ -1466,6 +1466,133 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
   }),
   tool({
+    name: 'item_related',
+    description: 'Find other items and social posts in the library that share the same normalized URL across websites, Saved links, X, Bluesky, and Mastodon (for example to see who you follow shared an article). Local read only; respects agent sharing.',
+    inputSchema: z.strictObject({
+      id: identifier.optional().describe('Find items sharing a URL with this library item ID.'),
+      url: z.string().trim().min(3).max(2048).optional().describe('Or find items sharing this public URL.'),
+      limit: z.number().int().min(1).max(50).optional(),
+    }).refine(args => Boolean(args.id) !== Boolean(args.url), 'Provide either id or url, not both.'),
+    annotations: readOnly, effect: 'local_read', mcp: false,
+    agent: {
+      offered: true, confirm: 'none',
+      check: (context, { id }) => id ? itemRefusal(context, id) : null,
+    },
+    run: (context, { id, url, limit }) => {
+      const connectorIds = listable(context);
+      const result = id
+        ? context.service.itemRelated(id, { connectorIds, limit })
+        : context.service.itemRelatedByUrl(url!, { connectorIds, limit });
+      return { items: result.items.map(item => itemView(context, item)) };
+    },
+  }),
+  tool({
+    name: 'blogroll_discover',
+    description: 'Discover unfollowed publications and domains most frequently linked by sources and people you follow. Local SQL aggregation only; makes no network requests. Pair with suggest_sources to offer feeds to add.',
+    inputSchema: z.strictObject({
+      favoritesOnly: z.boolean().optional().describe('Only count links shared by favorited sources/people.'),
+      folder: folderFilterValue.optional().describe('Only count links shared by sources in this folder.'),
+      limit: z.number().int().min(1).max(25).optional(),
+    }),
+    annotations: readOnly, effect: 'local_read', mcp: false,
+    agent: { offered: true, confirm: 'none' },
+    run: (context, args) => context.service.blogrollDiscover({ ...args, readable: listable(context) ?? MODEL_READABLE_CONNECTORS }),
+  }),
+  tool({
+    name: 'thread_read',
+    description: 'Fetch and read the public conversation thread (ancestors and replies) around a Bluesky or Mastodon post in the library. Refused for X (which charges per post) and non-social items. Waits for confirmation before contacting the network.',
+    inputSchema: z.strictObject({ id: identifier }),
+    annotations: { ...readOnly, openWorldHint: true }, effect: 'outbound', mcp: false,
+    agent: {
+      offered: true, confirm: 'outbound', personApplies: () => true,
+      check: (context, { id }) => {
+        const refused = itemRefusal(context, id);
+        if (refused) return refused;
+        const item = context.service.itemRead(id);
+        if (item.connectorId === 'x') return 'Conversations on X are not fetched, because X charges per post.';
+        if (item.connectorId !== 'bluesky' && item.connectorId !== 'mastodon') return 'Only Bluesky and Mastodon posts have conversation threads.';
+        return null;
+      },
+      card: (context, { id }) => {
+        const item = context.service.itemRead(id);
+        const network = item.connectorId === 'bluesky' ? 'Bluesky' : 'Mastodon';
+        return {
+          title: `Load ${network} conversation`,
+          changes: [`Fetches public replies and parent posts around ${quoted(item.sourceName)}'s post from ${network}. Kept in memory only, never saved to the library.`],
+        };
+      },
+      done: (view: { ancestors?: unknown[]; replies?: unknown[] }) => {
+        const count = (view.ancestors?.length ?? 0) + (view.replies?.length ?? 0);
+        return count ? `Loaded ${count} related post${count === 1 ? '' : 's'}.` : 'Loaded thread (no replies yet).';
+      },
+    },
+    run: async (context, { id }) => {
+      const view = await context.service.threadLoad(id);
+      const compactNode = (node: typeof view.replies[number]): Record<string, unknown> => {
+        if (node.kind !== 'post') return { kind: node.kind };
+        return {
+          author: node.post.author?.name ?? '',
+          handle: node.post.author?.handle ?? '',
+          ...(node.publishedAt ? { publishedAt: node.publishedAt } : {}),
+          text: node.post.text.slice(0, 600),
+          ...(node.replies.length ? { replies: node.replies.slice(0, 10).map(compactNode) } : {}),
+        };
+      };
+      return {
+        itemId: view.itemId,
+        status: view.status,
+        ...(view.error ? { error: view.error } : {}),
+        ...(view.reason ? { reason: view.reason } : {}),
+        ancestors: view.ancestors.slice(0, 10).map(compactNode),
+        replies: view.replies.slice(0, 25).map(compactNode),
+      };
+    },
+  }),
+  tool({
+    name: 'items_fetch_articles',
+    description: 'Fetch and save the full plain-text articles for up to 5 stored library items in one batch so you can compare or analyze them in full. Waits for one confirmation card listing every article and host before contacting the network.',
+    inputSchema: z.strictObject({
+      ids: z.array(identifier).min(1).max(5).refine(ids => new Set(ids).size === ids.length, 'List each item ID only once.'),
+    }),
+    annotations: { ...update, openWorldHint: true }, effect: 'outbound', mcp: false,
+    agent: {
+      offered: true, confirm: 'outbound', personApplies: () => true,
+      check: (context, { ids }) => {
+        for (const id of ids) {
+          const refused = itemRefusal(context, id);
+          if (refused) return refused;
+          const item = context.service.itemRead(id);
+          if (BROWSER_ONLY_CONNECTORS.includes(item.connectorId)) return 'Signed-in sites cannot be fetched this way.';
+          const problem = pageRefusal(item.url);
+          if (problem) return problem;
+          const parsed = parsePageUrl(item.url);
+          if (hiddenProviderPage(context, parsed) || hiddenSitePage(context, parsed)) return HIDDEN_PAGE;
+        }
+        return null;
+      },
+      card: (context, { ids }) => {
+        const lines = ids.map(id => {
+          const item = context.service.itemRead(id);
+          const host = parsePageUrl(item.url).host;
+          return `${quoted(item.title, 120)} (${host})`;
+        });
+        return {
+          title: `Fetch full text for ${ids.length} article${ids.length === 1 ? '' : 's'}`,
+          changes: ['Fetches each page and keeps its plain text in your library:', ...lines],
+        };
+      },
+      done: ({ fetched, failed }: { fetched: unknown[]; failed: unknown[] }) =>
+        failed.length ? `Saved full text for ${fetched.length}; ${failed.length} could not be fetched.` : `Saved full text for ${fetched.length} article${fetched.length === 1 ? '' : 's'}.`,
+    },
+    run: (context, { ids }) => context.service.itemsFetchArticles(ids, {
+      readable: listable(context),
+      blockedConnectors: BROWSER_ONLY_CONNECTORS,
+      checkFinalUrl: url => {
+        if (hiddenProviderPage(context, url) || hiddenSitePage(context, url)) throw new AccountError(HIDDEN_PAGE);
+      },
+    }),
+  }),
+  tool({
     name: 'items_update',
     description: 'Set an item\'s read or saved state. At least one state change is required. Through MCP, an item can\'t be unsaved while its connection has a limit on how long it keeps things, because that lets it be removed for good.',
     inputSchema: z.strictObject({ id: identifier, read: z.boolean().optional(), saved: z.boolean().optional() })

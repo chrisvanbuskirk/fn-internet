@@ -2,7 +2,8 @@ import { collectionCounts, collectionQuery, collectionRun } from './collection-l
 import { canonicalUrl, selectEditionItems } from './edition.js';
 export { canonicalUrl };
 import type { Automation, AutomationScope } from './automations.js';
-import type { CollectionReason, CollectionRun, ItemReferences, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import type { CollectionReason, CollectionRun, ItemReferences, BlogrollEntry, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import { citationParts } from './citations.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync } from 'node:fs';
@@ -48,7 +49,7 @@ import { checkKey, KeyCheckError, type KeyCheckResult } from './key-check.js';
 import { BRAVE_GAP_MS, readWebPage, RequestPacer, searchNatively, searchWeb, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
 import { createRssConnector } from '../connectors/rss.js';
 import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
-import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
+import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
 import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
 import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention, type Site, type SiteList, type SiteReader, type SiteState, type SiteStop, type SiteView } from './types.js';
@@ -2862,6 +2863,62 @@ export class InternetService {
     return this.store.itemReferences(id, options);
   }
 
+  /** Other items across websites, saved links, and social posts sharing a canonical URL with this item. */
+  itemRelated(id: string, options: { connectorIds?: readonly string[]; limit?: number } = {}): { items: Item[] } {
+    this.itemRead(id);
+    return { items: this.store.itemRelated(id, { ...options, hiddenWords: this.xHiddenWords() }) };
+  }
+
+  /** Items across the library sharing a normalized URL. */
+  itemRelatedByUrl(url: string, options: { connectorIds?: readonly string[]; limit?: number } = {}): { items: Item[] } {
+    return { items: this.store.itemRelatedByUrl(url, { ...options, hiddenWords: this.xHiddenWords() }) };
+  }
+
+  /** Top unfollowed domains linked by followed sources (for blogroll discovery). */
+  blogrollDiscover(options: { readable: readonly string[]; favoritesOnly?: boolean; folder?: string; limit?: number }): { items: BlogrollEntry[] } {
+    return { items: this.store.blogrollDiscover({ ...options, hiddenWords: this.xHiddenWords() }) };
+  }
+
+  /** Fetches full plain-text articles for up to 5 stored library items and saves them into item_texts. */
+  async itemsFetchArticles(
+    ids: readonly string[],
+    options?: { checkFinalUrl?: (url: URL) => void; readable?: readonly string[]; blockedConnectors?: readonly string[] },
+  ): Promise<{ fetched: { id: string; title: string; chars: number; truncated: boolean; whole: boolean }[]; failed: { id: string; title: string; reason: string }[] }> {
+    const unique = [...new Set(ids)].slice(0, 5);
+    const fetched: { id: string; title: string; chars: number; truncated: boolean; whole: boolean }[] = [];
+    const failed: { id: string; title: string; reason: string }[] = [];
+    for (const id of unique) {
+      let item: Item;
+      try { item = this.itemRead(id); } catch { failed.push({ id, title: id, reason: 'Item not found.' }); continue; }
+      if (options?.readable && !options.readable.includes(item.connectorId)) {
+        failed.push({ id: item.id, title: item.title, reason: 'This item is not shared with the agent.' });
+        continue;
+      }
+      if (options?.blockedConnectors?.includes(item.connectorId)) {
+        failed.push({ id: item.id, title: item.title, reason: 'Signed-in sites and browser-only items cannot be fetched this way.' });
+        continue;
+      }
+      try {
+        const parsed = parsePageUrl(item.url);
+        options?.checkFinalUrl?.(parsed);
+        const page = await this.pageFetcher(parsed.href, AbortSignal.timeout(20_000));
+        options?.checkFinalUrl?.(new URL(page.url));
+        const extracted = pageContents(page.body, page.contentType);
+        const text = extracted.text.trim();
+        if (!text) {
+          failed.push({ id: item.id, title: item.title, reason: 'No readable article text was found on that page.' });
+          continue;
+        }
+        const whole = !extracted.truncated && text.length >= 200;
+        this.store.itemTextSave(item.id, { text, truncated: extracted.truncated, whole }, this.changedAt());
+        fetched.push({ id: item.id, title: item.title, chars: text.length, truncated: extracted.truncated, whole });
+      } catch (error) {
+        failed.push({ id: item.id, title: item.title, reason: error instanceof Error ? error.message : 'Could not fetch that page.' });
+      }
+    }
+    return { fetched, failed };
+  }
+
   /** Counts library items matching a research automation's scope within its time window. */
   automationScopeCount(scope: AutomationScope, since: string | undefined, readable: readonly string[]): number {
     return this.store.automationScopeCount(scope, since, readable, this.xHiddenWords());
@@ -3501,35 +3558,96 @@ export class InternetService {
     return { tree, css, items };
   }
 
-  /** Puts a day's items in a checked page. Home keeps where it put them, so nothing moves, and a preview keeps nothing. */
-  private homeFilled(pageId: string, checked: CheckedPage, date: string, keep: boolean): { tree: PageNode[]; css: string; items: { id: string; read: boolean; saved: boolean }[]; more: boolean } {
-    const { assignments, pool } = this.homeArranged(pageId, checked, date, keep);
+  /** Puts a day's items and note widgets in a checked page. Home keeps where it put them, so nothing moves, and a preview keeps nothing. */
+  private homeFilled(pageId: string, checked: CheckedPage, date: string, keep: boolean): { tree: PageNode[]; css: string; items: { id: string; read: boolean; saved: boolean }[]; notes?: string[]; more: boolean } {
+    const { assignments, pool, remember } = this.homeArranged(pageId, checked, date, keep);
+    const notesMap = new Map<string, NoteForPage>();
+    const citedIds: string[] = [];
+    for (const scope of checked.scopes) {
+      if (scope.kind !== 'note') continue;
+      let note = null;
+      if (scope.ref.kind === 'id') note = this.store.noteFind(scope.ref.id);
+      else {
+        const auto = this.store.automationFind(scope.ref.automationId);
+        if (auto?.lastNoteId) note = this.store.noteFind(auto.lastNoteId);
+      }
+      if (!note) continue;
+      notesMap.set(scope.key, note);
+      for (const part of citationParts(note.body)) {
+        if (typeof part !== 'string' && !pool.has(part.id)) citedIds.push(part.id);
+      }
+    }
+    if (citedIds.length) remember([...this.store.selectedItems(citedIds).values()]);
     // Only Home keeps going as it's scrolled. A preview shows the first part.
-    const { tree, shown, continues } = fillPage(checked, assignments, pool, new Date(), keep);
-    return { tree, css: checked.css, items: shown.map(id => { const item = pool.get(id)!; return { id, read: item.read, saved: item.saved }; }), more: continues };
+    const { tree, shown, continues, notesShown, citedShown } = fillPage(checked, assignments, pool, new Date(), keep, notesMap);
+    const allItemIds = [...new Set([...shown, ...citedShown])];
+    return {
+      tree,
+      css: checked.css,
+      items: allItemIds.map(id => { const item = pool.get(id)!; return { id, read: item.read, saved: item.saved }; }),
+      ...(notesShown.length ? { notes: notesShown } : {}),
+      more: continues,
+    };
   }
 
   /** Where a day's items go on a page, kept unless it's a preview, and the items themselves. */
   private homeArranged(pageId: string, checked: CheckedPage, date: string, keep: boolean): { assignments: Assignments; pool: Map<string, ItemForPage>; edition: DailyEdition; remember: (items: readonly ItemForPage[]) => void; wanted: (from: PageSource) => (item: Item) => boolean } {
     // The same stored selection Today shows, in the page's own arrangement.
     const edition = this.dailyEdition({ date });
-    const pool = new Map<string, ItemForPage>(edition.items.map(item => [item.id, item]));
-    const remember = (items: readonly Item[]) => { for (const item of items) if (!pool.has(item.id)) pool.set(item.id, item); };
+    const folders = this.store.sourceFoldersById();
+    const withFolder = (item: ItemForPage): ItemForPage => item.folder !== undefined ? item : { ...item, folder: folders.get(item.sourceId) ?? null };
+    const pool = new Map<string, ItemForPage>(edition.items.map(item => [item.id, withFolder(item)]));
+    const remember = (items: readonly Item[]) => { for (const item of items) if (!pool.has(item.id)) pool.set(item.id, withFolder(item)); };
     const previous = keep ? cleanAssignments(this.store.homeFill(pageId, date)) : {};
     const pinned = checked.scopes.flatMap(scope => scope.kind === 'pin' ? [scope.item] : []);
     remember([...this.store.selectedItems([...Object.values(previous).flat(), ...pinned]).values()]);
     // A sensitive picture is never shown on a page, so it can't be what makes an item worth placing for its picture.
     const pictured = (item: Item) => Boolean(item.imageUrl) && !item.post?.warning && !item.post?.sensitive;
-    const wantedFor = (from: PageSource) => (item: Item) => !from.picture || pictured(item);
+    const fitsDuration = (from: PageSource, item: Item): boolean => {
+      if (from.minMinutes === undefined && from.maxMinutes === undefined) return true;
+      const secs = item.podcast?.duration;
+      if (typeof secs !== 'number' || !Number.isFinite(secs) || secs <= 0) return false;
+      const mins = secs / 60;
+      if (from.minMinutes !== undefined && mins < from.minMinutes) return false;
+      if (from.maxMinutes !== undefined && mins > from.maxMinutes) return false;
+      return true;
+    };
+    const fitsConnector = (connector: string | undefined, item: Item): boolean => {
+      if (!connector) return true;
+      if (connector === 'people') return SOCIAL_CONNECTORS.has(item.connectorId);
+      return item.connectorId === connector;
+    };
+    const wantedFor = (from: PageSource) => (item: Item) => (!from.picture || pictured(item)) && fitsDuration(from, item);
+    const queryFrom = (from: PageSource, limit: number): Item[] => {
+      if (from.list === 'up-next') {
+        const ids = this.store.podcasts.upNext().map(row => row.id);
+        const byId = this.store.selectedItems(ids);
+        return ids.map(id => byId.get(id)).filter((item): item is Item => Boolean(item));
+      }
+      if (from.list === 'folder') return this.store.itemList({ folder: from.folder, liveOnly: true, limit, offset: 0 }).items;
+      if (from.list === 'source') return this.store.itemList({ sourceId: from.sourceId, liveOnly: true, limit, offset: 0 }).items;
+      const connectorFilter = from.connector === 'people'
+        ? { connectorIds: [...SOCIAL_CONNECTORS] }
+        : from.connector ? { connectorId: from.connector } : {};
+      if (from.list === 'unread') return this.store.itemList({ ...connectorFilter, unread: true, liveOnly: true, limit, offset: 0 }).items;
+      return this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : { liveOnly: true }), limit, offset: 0 }).items;
+    };
     const candidates = (from: PageSource): readonly string[] => {
       const wanted = wantedFor(from);
-      if (from.list === 'today') return edition.items.filter(item => (!from.connector || item.connectorId === from.connector) && wanted(item)).map(item => item.id);
-      // What's saved stays saved after its source goes. Anything else only comes from what's still collecting.
-      const rows = this.store.itemList({ ...(from.connector ? { connectorId: from.connector } : {}), ...(from.list === 'saved' ? { saved: true } : { liveOnly: true }), limit: MAX_ITEMS * 2, offset: 0 }).items;
+      if (from.list === 'today') return edition.items.filter(item => fitsConnector(from.connector, item) && wanted(item)).map(item => item.id);
+      const rows = queryFrom(from, MAX_ITEMS * 2);
       remember(rows);
       return rows.filter(wanted).map(item => item.id);
     };
     const { assignments, changed } = assign(checked, previous, id => pool.has(id), candidates);
+    const podcastIds = [...pool.values()].filter(item => item.connectorId === 'podcast').map(item => item.id);
+    if (podcastIds.length) {
+      const states = this.store.podcastHomeStates(podcastIds);
+      for (const [id, state] of states) {
+        const entry = pool.get(id);
+        if (entry) pool.set(id, { ...entry, podcastState: state });
+      }
+    }
     if (keep && changed) this.homeKeepFill(pageId, date, storedAssignments(checked, assignments));
     return { assignments, pool, edition, remember, wanted: wantedFor };
   }
@@ -3586,13 +3704,29 @@ export class InternetService {
 
   /** Past what a page placed itself: the rest of today's selection, then the same ranking further on, or more of its list. */
   private homeMoreCandidates(from: PageSource, edition: DailyEdition, remember: (items: readonly ItemForPage[]) => void, wanted: (item: Item) => boolean): string[] {
-    const fits = (item: Item) => (!from.connector || item.connectorId === from.connector) && wanted(item);
+    const fitsConnector = (item: Item) => !from.connector || (from.connector === 'people' ? SOCIAL_CONNECTORS.has(item.connectorId) : item.connectorId === from.connector);
+    const fits = (item: Item) => fitsConnector(item) && wanted(item);
     if (from.list === 'today') {
       const further = this.edition({ limit: 100, perSource: HOME_MORE_PER_SOURCE }).items;
       remember(further);
       return [...edition.items, ...further].filter(fits).map(item => item.id);
     }
-    const rows = this.store.itemList({ ...(from.connector ? { connectorId: from.connector } : {}), ...(from.list === 'saved' ? { saved: true } : { liveOnly: true }), limit: MAX_ITEMS * 2 + MORE_LIMIT, offset: 0 }).items;
+    const limit = MAX_ITEMS * 2 + MORE_LIMIT;
+    let rows: Item[];
+    if (from.list === 'up-next') {
+      const ids = this.store.podcasts.upNext().map(row => row.id);
+      const byId = this.store.selectedItems(ids);
+      rows = ids.map(id => byId.get(id)).filter((item): item is Item => Boolean(item));
+    } else if (from.list === 'folder') {
+      rows = this.store.itemList({ folder: from.folder, liveOnly: true, limit, offset: 0 }).items;
+    } else if (from.list === 'source') {
+      rows = this.store.itemList({ sourceId: from.sourceId, liveOnly: true, limit, offset: 0 }).items;
+    } else {
+      const connectorFilter = from.connector === 'people'
+        ? { connectorIds: [...SOCIAL_CONNECTORS] }
+        : from.connector ? { connectorId: from.connector } : {};
+      rows = this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true, liveOnly: true } : { liveOnly: true }), limit, offset: 0 }).items;
+    }
     remember(rows);
     return rows.filter(fits).map(item => item.id);
   }

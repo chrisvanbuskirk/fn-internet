@@ -611,6 +611,8 @@ export interface HomeView {
   css: string;
   /** The items on the page. Opening or saving anything else is refused by the window. */
   items: { id: string; read: boolean; saved: boolean }[];
+  /** Note IDs embedded on the page, when any data-note widgets resolved. Opening any other note is refused by the window. */
+  notes?: string[];
   /** Whether a list on the page keeps going as it's scrolled, so the window asks for more with GET /home/more. */
   more: boolean;
   /** Why this page isn't being shown. The tree is empty, and a client shows Today. */
@@ -969,6 +971,15 @@ export interface Note {
 export interface ItemReferences {
   notes: { id: string; title: string; updatedAt: string }[];
   chats: { id: string; title: string; origin: ChatOrigin; updatedAt: string }[];
+}
+
+/** An unfollowed domain frequently linked by sources the user follows. */
+export interface BlogrollEntry {
+  host: string;
+  links: number;
+  sources: number;
+  sampleSources: string[];
+  sampleUrls: string[];
 }
 
 export interface AgentSearchHit {

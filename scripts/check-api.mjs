@@ -114,6 +114,7 @@ function finders(read) {
     '/sources/{id}/avatar': async () => first('/people?limit=50', body => body?.items?.find(person => person.avatar)?.id),
     '/items/{id}': () => item(), '/items/{id}/thread': () => item('bluesky'),
     '/items/{id}/references': () => item(),
+    '/items/{id}/related': () => item(),
     '/items/{id}/text': async () => first('/items?limit=50', body => body?.items?.find(entry => entry.hasText)?.id),
     '/items/{id}/image': async () => first('/items?limit=50', body => body?.items?.find(entry => entry.imageUrl)?.id),
     '/people/{id}': () => first('/people?limit=1'),

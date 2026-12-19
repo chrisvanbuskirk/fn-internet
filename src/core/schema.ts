@@ -9,7 +9,7 @@ import { podcastLinks } from './podcast-audio.js';
  * up with exactly what this file makes, so the two can't drift apart. When a version ships to a real library, save its
  * schema as `test/fixtures/schema-N.sql`, definitions only, so that test keeps upgrading from it.
  */
-export const SCHEMA_VERSION = 46;
+export const SCHEMA_VERSION = 47;
 
 /**
  * The oldest version this app upgrades. Everything before it was made while the app was being built, before its first
@@ -512,6 +512,14 @@ CREATE TRIGGER items_citations_gone AFTER DELETE ON items BEGIN
   DELETE FROM note_citations WHERE item_id = OLD.id;
   DELETE FROM chat_citations WHERE item_id = OLD.id;
   END;
+CREATE TABLE item_links (
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  canonical_url TEXT NOT NULL,
+  host TEXT NOT NULL,
+  PRIMARY KEY (item_id, canonical_url)
+  ) WITHOUT ROWID;
+CREATE INDEX item_links_url ON item_links(canonical_url, item_id);
+CREATE INDEX item_links_host ON item_links(host, item_id);
 CREATE INDEX agent_chats_automation ON agent_chats(automation_id, created_at DESC);
 CREATE INDEX agent_chats_origin ON agent_chats(origin, context, updated_at DESC);
 CREATE TABLE refresh_runs (
@@ -703,6 +711,53 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
           }
         }
       } catch { /* Ignore malformed historical citations JSON. */ }
+    }
+  },
+  // Cross-medium link graph: indexed normalized URLs and hosts across articles, comments, and social posts.
+  47: db => {
+    db.exec(`CREATE TABLE item_links (
+      item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      canonical_url TEXT NOT NULL,
+      host TEXT NOT NULL,
+      PRIMARY KEY (item_id, canonical_url)
+      ) WITHOUT ROWID;
+      CREATE INDEX item_links_url ON item_links(canonical_url, item_id);
+      CREATE INDEX item_links_host ON item_links(host, item_id);`);
+    const tracking = new Set(['fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref_src', 's', 't']);
+    const norm = (raw: unknown): { canonical: string; host: string } | null => {
+      if (typeof raw !== 'string' || !raw.trim()) return null;
+      let url: URL;
+      try { url = new URL(raw.trim()); } catch { return null; }
+      if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return null;
+      const host = url.hostname.toLowerCase().replace(/^www\./, '');
+      if (!host || host === 'localhost' || /^(\d+\.){3}\d+$/.test(host) || host.includes(':')) return null;
+      url.hash = '';
+      url.hostname = url.hostname.toLowerCase();
+      for (const key of [...url.searchParams.keys()]) {
+        const lower = key.toLowerCase();
+        if (lower.startsWith('utm_') || tracking.has(lower)) url.searchParams.delete(key);
+      }
+      if (url.pathname.length > 1 && url.pathname.endsWith('/')) url.pathname = url.pathname.slice(0, -1);
+      return { canonical: url.href, host };
+    };
+    const addLink = db.prepare('INSERT OR IGNORE INTO item_links(item_id, canonical_url, host) VALUES (?, ?, ?)');
+    const rows = db.prepare('SELECT id, url, comments_url, post FROM items').all() as { id: string; url: string; comments_url: string | null; post: string | null }[];
+    for (const row of rows) {
+      const id = String(row.id);
+      const urls: unknown[] = [row.url, row.comments_url];
+      if (typeof row.post === 'string') {
+        try {
+          const post = JSON.parse(row.post) as { links?: { href?: unknown; kind?: unknown }[]; card?: { url?: unknown }; quote?: { links?: { href?: unknown; kind?: unknown }[]; url?: unknown } };
+          if (Array.isArray(post.links)) for (const entry of post.links) if (entry?.kind === 'link') urls.push(entry.href);
+          urls.push(post.card?.url);
+          if (Array.isArray(post.quote?.links)) for (const entry of post.quote.links) if (entry?.kind === 'link') urls.push(entry.href);
+          urls.push(post.quote?.url);
+        } catch { /* Ignore malformed post JSON. */ }
+      }
+      for (const raw of urls) {
+        const parsed = norm(raw);
+        if (parsed) addLink.run(id, parsed.canonical, parsed.host);
+      }
     }
   },
 };

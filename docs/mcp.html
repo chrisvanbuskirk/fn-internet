@@ -10,7 +10,7 @@
 <body class="wide">
 <main>
 <h1>MCP server</h1>
-<p>The MCP server lets an agent you run yourself, such as Claude Code, Codex, or Claude Desktop, use your library through the Model Context Protocol. It runs the same operations as the app and the CLI, from the one table of tools in <code>src/core/tools.ts</code>, and offers 18 of its 127 tools: reading, searching, notes, feed management, and chatting with the on-board agent. An MCP client has no person behind it, so account setup, schedules, retention, podcast changes, card approvals, and anything that spends money on X stay in the app or the CLI.</p>
+<p>The MCP server lets an agent you run yourself, such as Claude Code, Codex, or Claude Desktop, use your library through the Model Context Protocol. It runs the same operations as the app and the CLI, from the one table of tools in <code>src/core/tools.ts</code>, and offers 18 of its 131 tools: reading, searching, notes, feed management, and chatting with the on-board agent. An MCP client has no person behind it, so account setup, schedules, retention, podcast changes, card approvals, and anything that spends money on X stay in the app or the CLI.</p>
 <p>This page was checked against <code>src/core/tools.ts</code> and <code>src/adapters/mcp.ts</code>. Your client's tool listing is the live answer for the copy it runs. <a href="#keeping-this-page-current">A test</a> fails if a tool is offered over MCP and missing here, or listed here and not offered.</p>
 <p><strong>Pre-1.0 notice:</strong> fn internet is in early <code>0.x</code> alpha. Until a 1.0 contract freeze occurs, breaking changes to MCP tool names, schemas, and conformance remain possible.</p>
 
@@ -109,7 +109,7 @@
 </table></div>
 
 <h2 id="not-offered">Not offered over MCP</h2>
-<p>These 109 tools stay in the app, the on-board agent, or the CLI rather than the external MCP catalog, keeping MCP focused on reading, research, notes, feed management, and delegating to the on-board agent.</p>
+<p>These 113 tools stay in the app, the on-board agent, or the CLI rather than the external MCP catalog, keeping MCP focused on reading, research, notes, feed management, and delegating to the on-board agent.</p>
 <div class="scroll"><table>
 <thead><tr><th>Tools</th><th>Why</th></tr></thead>
 <tbody><tr id="not-setup"><td><code>connectors_list</code>, <code>credentials_status</code>, <code>accounts_status</code>, <code>accounts_import</code>, <code>accounts_reconcile</code>, <code>bluesky_status</code>, <code>bluesky_connect</code>, <code>bluesky_reconcile</code>, <code>bluesky_refresh</code>, <code>mastodon_status</code>, <code>mastodon_reconcile</code>, <code>mastodon_refresh</code>, <code>x_feed</code>, <code>x_feed_settings</code>, <code>x_feed_refresh</code></td><td>Account setup, follow checks, and X collection/ranking settings live in Settings and the CLI. Stored posts from every network are read through <code>items_list</code> and <code>library_research</code></td></tr>
@@ -122,7 +122,7 @@
 <tr id="not-source_add_address"><td><code>source_add_address</code>, <code>page_read</code>, <code>browser_open</code>, <code>item_save_url</code></td><td>They take only an address you wrote in that chat (or already in the library), and an MCP client has no message of yours to check it against. <code>connections_plan</code> and <code>sources_add</code> are the MCP route for a source</td></tr>
 <tr id="not-items_mark_read"><td><code>items_mark_read</code></td><td>Marks a matching set of unread items read after you confirm the count and scope on a card. Over MCP, <code>items_update</code> marks one item at a time</td></tr>
 <tr id="not-web_search"><td><code>web_search</code>, <code>firecrawl_read</code></td><td>They search with the agent's own CLI on your plan, or with your own Brave Search, Firecrawl, or Perplexity key, which costs a little each time. They run only when the message you just sent asks for a search or names the company, and an MCP client has no message of yours to check</td></tr>
-<tr id="not-item_article"><td><code>item_article</code></td><td>It reads only the item you just clicked to have read</td></tr>
+<tr id="not-item_article"><td><code>item_article</code>, <code>items_fetch_articles</code>, <code>item_related</code>, <code>blogroll_discover</code>, <code>thread_read</code></td><td>Cross-medium link discovery, blogroll analysis, thread fetching, and full-article reading stay with the on-board agent and the app</td></tr>
 <tr id="not-sources_remove"><td><code>sources_remove</code>, <code>items_remove</code>, <code>note_delete</code></td><td>They remove stored items, and run only when you click a card that says what goes</td></tr>
 <tr id="not-app_settings"><td><code>app_settings</code>, <code>app_settings_read</code>, <code>ui_open_item</code>, <code>ui_show_items</code>, <code>ui_open_note</code>, <code>ui_open_view</code></td><td><code>app_settings</code> and the local UI navigation tools act only on the open desktop window. <code>app_settings_read</code> reads the running app's refresh schedule, which an MCP server doesn't run</td></tr>
 <tr id="not-today_rebuild"><td><code>today_rebuild</code></td><td>Rebuilding Today is a person's explicit choice. <code>edition</code> previews one without changing it</td></tr>

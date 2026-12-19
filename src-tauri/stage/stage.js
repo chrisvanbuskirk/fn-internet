@@ -276,7 +276,13 @@
   /** Read and saved marks change what a page can style, and move nothing. */
   const mark = ({ item, read, saved }) => {
     for (const scope of scopesOf(item)) {
-      if (typeof read === 'boolean') scope.setAttribute('data-read', String(read));
+      if (typeof read === 'boolean') {
+        scope.setAttribute('data-read', String(read));
+        for (const button of scope.querySelectorAll('button[data-action="read"]')) {
+          button.setAttribute('aria-pressed', String(read));
+          if (button.textContent === 'Mark read' || button.textContent === 'Read') button.textContent = read ? 'Read' : 'Mark read';
+        }
+      }
       if (typeof saved === 'boolean') {
         scope.setAttribute('data-saved', String(saved));
         for (const button of scope.querySelectorAll('button[data-action="save"]')) {
@@ -299,10 +305,24 @@
 
   document.addEventListener('click', event => {
     const target = event.target instanceof Element ? event.target : null;
-    const scope = target?.closest('[data-item]');
+    if (!target) return;
+    const openNote = target.closest('[data-note-open]');
+    if (openNote) {
+      tell({ type: 'open_note', note: openNote.getAttribute('data-note-open') });
+      return;
+    }
+    const openCited = target.closest('[data-open-item]');
+    if (openCited) {
+      tell({ type: 'open', item: openCited.getAttribute('data-open-item') });
+      return;
+    }
+    const scope = target.closest('[data-item]');
     if (!scope) return;
     const item = scope.getAttribute('data-item');
     if (target.closest('[data-action="save"]')) tell({ type: 'save', item });
+    else if (target.closest('[data-action="read"]')) tell({ type: 'read', item });
+    else if (target.closest('[data-action="queue"]')) tell({ type: 'queue', item });
+    else if (target.closest('[data-action="ask"]')) tell({ type: 'ask', item });
     else if (target.closest('[data-open]')) tell({ type: 'open', item });
   });
 

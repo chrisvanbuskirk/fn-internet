@@ -14,6 +14,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import type { Keep } from './retention.js';
 import { automationScopeSchema, type Automation, type AutomationScope } from './automations.js';
 import { citationParts } from './citations.js';
+import { BLOGROLL_EXCLUDED_HOSTS, extractItemLinks, normalizeLink } from './links.js';
 import { postDetails, postWords, type PostDetails } from './posts.js';
 import { xFeedSettings, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
 import { youtubeImage } from '../connectors/images.js';
@@ -1890,6 +1891,9 @@ export class Store {
       SELECT id, ?, ?, ?, '${origin}', ? FROM items WHERE source_id = ? AND external_id = ?
       ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, truncated = excluded.truncated, whole = excluded.whole, kept_at = excluded.kept_at
       WHERE item_texts.origin = '${origin}' AND (item_texts.text IS NOT excluded.text OR item_texts.truncated IS NOT excluded.truncated OR item_texts.whole IS NOT excluded.whole)`);
+    const findItemId = this.db.prepare('SELECT id FROM items WHERE source_id = ? AND external_id = ?');
+    const clearLinks = this.db.prepare('DELETE FROM item_links WHERE item_id = ?');
+    const addLink = this.db.prepare('INSERT OR IGNORE INTO item_links(item_id, canonical_url, host) VALUES (?, ?, ?)');
     for (const incoming of items) {
       const excluded = removed.get(sourceId, incoming.externalId, sourceId, incoming.externalId);
       if (excluded) {
@@ -1907,12 +1911,13 @@ export class Store {
         item.summary ?? null, item.author ?? null, storedDate(item.publishedAt), now, item.kind).changes);
       inserted += stored;
       if (!stored) counts.existing++;
-      if (episodes) {
-        if (stored) episodes.push(id);
-        else if (existing) episodes.push(String(existing.get(sourceId, item.externalId)!.id));
-      }
+      const storedId = stored ? id : String(findItemId.get(sourceId, item.externalId)!.id);
+      if (episodes && (stored || existing)) episodes.push(storedId);
       update.run(item.url, item.title, item.summary ?? null, item.author ?? null,
         storedDate(item.publishedAt), item.kind, item.imageUrl ?? null, item.commentsUrl ?? null, item.post ? JSON.stringify(item.post) : null, item.post ? postWords(item.post) : null, item.podcast ? JSON.stringify(item.podcast) : null, item.ref ?? null, sourceId, item.externalId);
+      const links = extractItemLinks({ url: item.url, commentsUrl: item.commentsUrl, post: item.post });
+      clearLinks.run(storedId);
+      for (const link of links) addLink.run(storedId, link.canonical, link.host);
       const whole = typeof item.text === 'string' ? item.text.trim() : '';
       if (whole) {
         const cut = Boolean(item.textTruncated) || whole.length > MAX_ITEM_TEXT;
@@ -2083,8 +2088,149 @@ export class Store {
           WHERE item_texts.origin = 'saved' AND (item_texts.text IS NOT excluded.text OR item_texts.truncated IS NOT excluded.truncated OR item_texts.whole IS NOT excluded.whole)`)
           .run(id, input.text.text, Number(input.text.truncated), Number(input.text.whole), at);
       }
+      const savedLink = normalizeLink(input.url);
+      if (savedLink) {
+        this.db.prepare('INSERT OR IGNORE INTO item_links(item_id, canonical_url, host) VALUES (?, ?, ?)').run(id, savedLink.canonical, savedLink.host);
+      }
       return this.itemGet(id);
     });
+  }
+
+  /** Stores fetched article plain text beside an existing library item, updating FTS5 and change triggers automatically. */
+  itemTextSave(id: string, input: { text: string; truncated: boolean; whole: boolean }, at: string): void {
+    const trimmed = input.text.trim().slice(0, MAX_ITEM_TEXT);
+    if (!trimmed) return;
+    this.db.prepare(`INSERT INTO item_texts(item_id, text, truncated, whole, origin, kept_at)
+      VALUES (?, ?, ?, ?, 'saved', ?)
+      ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, truncated = excluded.truncated, whole = excluded.whole, origin = 'saved', kept_at = excluded.kept_at`)
+      .run(id, trimmed, Number(input.truncated), Number(input.whole), at);
+  }
+
+  /** Map of source ID -> folder name for enriching Home templates. */
+  sourceFoldersById(): Map<string, string> {
+    const rows = this.db.prepare('SELECT id, folder FROM sources WHERE folder IS NOT NULL').all();
+    return new Map(rows.map(row => [String(row.id), String(row.folder)]));
+  }
+
+  /** Compact playback + transcript presence for podcast items rendered on Home. */
+  podcastHomeStates(itemIds: readonly string[]): Map<string, { position: number; duration: number; completed: boolean; hasTranscript: boolean }> {
+    const result = new Map<string, { position: number; duration: number; completed: boolean; hasTranscript: boolean }>();
+    if (!itemIds.length) return result;
+    const rows = this.db.prepare(`SELECT e.item_id, e.position, e.duration, e.completed,
+      EXISTS(SELECT 1 FROM podcast_transcripts t WHERE t.item_id = e.item_id) AS has_transcript
+      FROM podcast_episodes e WHERE e.item_id IN (${itemIds.map(() => '?').join(', ')})`).all(...itemIds);
+    for (const row of rows) {
+      result.set(String(row.item_id), {
+        position: Number(row.position),
+        duration: Number(row.duration),
+        completed: Boolean(row.completed),
+        hasTranscript: Boolean(row.has_transcript),
+      });
+    }
+    return result;
+  }
+
+  /** Finds other items across websites, saved links, and social posts that share a canonical URL with `itemId`. */
+  itemRelated(itemId: string, options: { connectorIds?: readonly string[]; limit?: number; hiddenWords?: readonly string[] } = {}): Item[] {
+    const urls = this.db.prepare('SELECT canonical_url FROM item_links WHERE item_id = ?').all(itemId).map(row => String(row.canonical_url));
+    if (!urls.length) return [];
+    return this.itemsByCanonicalUrls(urls, { ...options, excludeItemId: itemId });
+  }
+
+  /** Finds items sharing a normalized URL across the library. */
+  itemRelatedByUrl(rawUrl: string, options: { connectorIds?: readonly string[]; limit?: number; hiddenWords?: readonly string[] } = {}): Item[] {
+    const parsed = normalizeLink(rawUrl);
+    if (!parsed) return [];
+    return this.itemsByCanonicalUrls([parsed.canonical], options);
+  }
+
+  private itemsByCanonicalUrls(urls: readonly string[], options: { connectorIds?: readonly string[]; excludeItemId?: string; limit?: number; hiddenWords?: readonly string[] }): Item[] {
+    if (!urls.length) return [];
+    const limit = Math.min(Math.max(options.limit ?? 20, 1), 50);
+    const clauses: string[] = [
+      `il.canonical_url IN (${urls.map(() => '?').join(', ')})`,
+      "((s.enabled = 1 AND s.removed_at IS NULL) OR s.connector_id = 'saved-page' OR i.is_saved = 1)",
+    ];
+    const params: (string | number)[] = [...urls];
+    if (options.excludeItemId) { clauses.push('i.id <> ?'); params.push(options.excludeItemId); }
+    if (options.connectorIds !== undefined) {
+      if (!options.connectorIds.length) return [];
+      clauses.push(`s.connector_id IN (${options.connectorIds.map(() => '?').join(', ')})`);
+      params.push(...options.connectorIds);
+    }
+    if (options.hiddenWords?.length) {
+      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
+      params.push(JSON.stringify(options.hiddenWords));
+    }
+    const rows = this.db.prepare(`SELECT DISTINCT ${ITEM_COLUMNS}
+      FROM item_links il
+      JOIN items i ON i.id = il.item_id
+      JOIN sources s ON s.id = i.source_id
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id
+      LIMIT ?`).all(...params, limit);
+    return rows.map(itemFromRow);
+  }
+
+  /** Aggregates top outbound hosts linked by followed sources that the user is not already subscribed to. */
+  blogrollDiscover(options: { readable: readonly string[]; favoritesOnly?: boolean; folder?: string; limit?: number; hiddenWords?: readonly string[] }): { host: string; links: number; sources: number; sampleSources: string[]; sampleUrls: string[] }[] {
+    if (!options.readable.length) return [];
+    const limit = Math.min(Math.max(options.limit ?? 15, 1), 25);
+    // Collect hosts already subscribed to among live sources so we surface genuinely new publications.
+    const subscribedHosts = new Set<string>(BLOGROLL_EXCLUDED_HOSTS);
+    const liveSources = this.db.prepare("SELECT config FROM sources WHERE removed_at IS NULL AND connector_id IN ('rss', 'podcast', 'site')").all();
+    for (const row of liveSources) {
+      const cfg = parseConfig(row.config);
+      for (const field of ['url', 'feedUrl', 'siteUrl']) {
+        const parsed = normalizeLink(typeof cfg[field] === 'string' ? cfg[field] : null);
+        if (parsed) subscribedHosts.add(parsed.host);
+      }
+    }
+    // Also exclude hosts of items directly published by live RSS/site sources so self-links don't crowd the list.
+    const ownHosts = this.db.prepare(`SELECT DISTINCT il.host FROM item_links il
+      JOIN items i ON i.id = il.item_id
+      JOIN sources s ON s.id = i.source_id
+      WHERE s.removed_at IS NULL AND s.connector_id IN ('rss', 'site') AND il.canonical_url = i.url`).all();
+    for (const row of ownHosts) subscribedHosts.add(String(row.host));
+
+    const clauses: string[] = [
+      `s.connector_id IN (${options.readable.map(() => '?').join(', ')})`,
+      's.enabled = 1',
+      's.removed_at IS NULL',
+    ];
+    const params: (string | number)[] = [...options.readable];
+    if (options.favoritesOnly) clauses.push('s.favorite = 1');
+    if (options.folder) { clauses.push('lower_u(s.folder) = lower_u(?)'); params.push(options.folder); }
+    if (options.hiddenWords?.length) {
+      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
+      params.push(JSON.stringify(options.hiddenWords));
+    }
+    const rows = this.db.prepare(`SELECT il.host, il.canonical_url, s.name AS source_name, s.id AS source_id
+      FROM item_links il
+      JOIN items i ON i.id = il.item_id
+      JOIN sources s ON s.id = i.source_id
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC
+      LIMIT 4000`).all(...params);
+    const byHost = new Map<string, { links: Set<string>; sources: Map<string, string> }>();
+    for (const row of rows) {
+      const host = String(row.host);
+      if (subscribedHosts.has(host)) continue;
+      let entry = byHost.get(host);
+      if (!entry) { entry = { links: new Set(), sources: new Map() }; byHost.set(host, entry); }
+      entry.links.add(String(row.canonical_url));
+      entry.sources.set(String(row.source_id), String(row.source_name));
+    }
+    return [...byHost.entries()]
+      .map(([host, data]) => ({
+        host,
+        links: data.links.size,
+        sources: data.sources.size,
+        sampleSources: [...data.sources.values()].slice(0, 5),
+        sampleUrls: [...data.links].slice(0, 3),
+      }))
+      .sort((a, b) => b.sources - a.sources || b.links - a.links || a.host.localeCompare(b.host))
+      .slice(0, limit);
   }
 
   /** The library's copies of these posts, from live sources of one connector. A conversation shows their read and saved state. */
