@@ -655,10 +655,10 @@ export function App() {
             {keysProblem && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{keysProblem}</span><button type="button" className="banner-link" onClick={() => openSettings('server', 'settings-keys')}>Settings</button></div>}
             {error && !settingsModal && !connectionsModal && <div className="banner banner-error" role="alert"><AlertCircle size={15} /><span>{error.message}</span>{error.details && <a className="banner-link" href={`#${error.details}`}>Details</a>}<button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setError(null)}><Close size={14} /></button></div>}
             {notice && route.view === 'browser' && <div className="banner" role="status"><span>{notice}</span></div>}
-            <main key={route.view === 'source' ? `source-${route.sourceId}` : route.view === 'automations' ? `automations-${route.automationId ?? ''}-${route.refreshId ?? ''}` : route.view === 'connection' ? `connection-${route.connectionId}-${route.sourceId}` : route.view}>
+            <main key={route.view === 'source' ? `source-${route.sourceId}` : route.view === 'folder' ? `folder-${route.folder ?? ''}` : route.view === 'automations' ? `automations-${route.automationId ?? ''}-${route.refreshId ?? ''}` : route.view === 'connection' ? `connection-${route.connectionId}-${route.sourceId}` : route.view}>
               {route.view === 'home' && <Home />}
               {route.view === 'today' && <Today />}
-              {['source', 'youtube', 'podcasts', 'everything', 'saved'].includes(route.view) && !personOpen && (route.transcripts ? <TranscriptSearch /> : <Archive />)}
+              {['source', 'folder', 'youtube', 'podcasts', 'everything', 'saved'].includes(route.view) && !personOpen && (route.transcripts ? <TranscriptSearch /> : <Archive />)}
               {route.view === 'agent' && <AgentView />}
               {route.view === 'automations' && <AutomationsView />}
               {route.view === 'browser' && <BrowserView />}

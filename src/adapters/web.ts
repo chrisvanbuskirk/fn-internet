@@ -1273,8 +1273,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       } else if (path === '/api/sources') {
         method(req, ['GET', 'POST']);
         if (req.method === 'GET') {
-          const values = query(url, ['limit', 'offset', 'connectorId', 'query']);
-          const page = service.sourceList({ limit: integer(values.limit, 'limit', 1, 100) ?? 100, offset: integer(values.offset, 'offset', 0, 1_000_000), ...(values.connectorId !== undefined ? { connectorId: values.connectorId } : {}), ...(values.query !== undefined ? { query: values.query } : {}) });
+          const values = query(url, ['limit', 'offset', 'connectorId', 'query', 'folder']);
+          const page = service.sourceList({ limit: integer(values.limit, 'limit', 1, 100) ?? 100, offset: integer(values.offset, 'offset', 0, 1_000_000), ...(values.connectorId !== undefined ? { connectorId: values.connectorId } : {}), ...(values.query !== undefined ? { query: values.query } : {}), ...(values.folder !== undefined ? { folder: values.folder } : {}) });
           json(res, 200, { ...page, items: service.sourceViews(page.items) });
         } else {
           query(url, []);
@@ -1502,10 +1502,10 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         json(res, 200, service.changes({ since: values.since, limit: integer(values.limit, 'limit', 1, 500) }, { chats }));
       } else if (path === '/api/items') {
         method(req, ['GET']);
-        const values = query(url, ['limit', 'offset', 'sourceId', 'connectorId', 'unread', 'saved', 'query', 'after']);
+        const values = query(url, ['limit', 'offset', 'sourceId', 'connectorId', 'folder', 'author', 'since', 'until', 'unread', 'saved', 'query', 'after']);
         json(res, 200, service.itemList({
           limit: integer(values.limit, 'limit', 1, 100), offset: integer(values.offset, 'offset', 0, 1_000_000),
-          sourceId: values.sourceId, connectorId: values.connectorId,
+          sourceId: values.sourceId, connectorId: values.connectorId, folder: values.folder, author: values.author, since: values.since, until: values.until,
           unread: boolean(values.unread, 'unread'), saved: boolean(values.saved, 'saved'), query: values.query, after: values.after,
         }));
       } else if (path === '/api/items/mark-read') {

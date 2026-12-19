@@ -64,7 +64,7 @@ test('the agent is offered exactly these tools, at these levels', async t => {
     collection_log: 'none', sources_list: 'none', items_list: 'none', edition: 'none', library_research: 'none', today_read: 'none', item_read: 'none', podcast_transcript: 'none', podcast_status: 'none', podcast_episode: 'none', podcast_markers: 'none', podcast_mark: 'review', podcast_unmark: 'one_click', podcast_transcribe_downloads: 'review', podcast_related: 'none', podcast_add_related: 'outbound', podcast_queue: 'none', podcast_queue_change: 'outbound', podcast_playback: 'one_click', podcast_preview: 'none', podcast_removal_preview: 'none', podcast_configure: 'removes', podcast_library: 'outbound', podcast_download: 'outbound', podcast_transcribe: 'outbound', podcast_cancel: 'one_click', podcast_pin: 'removes', podcast_progress: 'removes', podcast_remove_download: 'removes', podcast_remove_transcript: 'removes', podcast_remove_downloads: 'removes', catalog_search: 'none',
     schedule_read: 'none', retention_read: 'none', retention_preview: 'none', connectors_list: 'none', credentials_status: 'none', accounts_status: 'none', bluesky_status: 'none', mastodon_status: 'none', library_status: 'none', x_feed_status: 'none', app_settings_read: 'none', people_list: 'none',
     chat_list: 'none', chat_read: 'none', chat_search: 'none', notes_list: 'none', note_read: 'none', page_read: 'none', item_article: 'none', web_search: 'none', firecrawl_read: 'none',
-    items_update: 'removes', note_save: 'one_click', chat_update: 'one_click', chat_export: 'one_click', library_backup: 'one_click',
+    items_update: 'removes', items_mark_read: 'one_click', item_save_url: 'outbound', note_save: 'one_click', chat_update: 'one_click', chat_export: 'one_click', library_backup: 'one_click',
     catalog_add: 'review', today_rebuild: 'review', people_set: 'review', x_words: 'review', podcast_subscribe: 'outbound', podcast_search: 'outbound', podcast_top: 'outbound', bluesky_starter_packs: 'outbound', bluesky_starter_pack: 'outbound', youtube_search: 'outbound', youtube_subscribe: 'outbound', sources_find: 'none', suggest_replies: 'none', suggest_sources: 'none', source_add_found: 'outbound',
     source_add_address: 'outbound', browser_open: 'outbound', directory_search_open: 'outbound', bluesky_connect: 'outbound', bluesky_reconcile: 'outbound', bluesky_refresh: 'outbound', mastodon_reconcile: 'outbound', mastodon_refresh: 'outbound',
     channel_status: 'none', channel_read: 'none', channel_post: 'send', channel_message: 'send', channel_act: 'send', channel_follow_many: 'send', channel_list: 'send',
@@ -75,7 +75,7 @@ test('the agent is offered exactly these tools, at these levels', async t => {
     assert.equal(entry.jsonSchema.additionalProperties, false, entry.name);
     assert.ok(entry.description.length > 20, entry.name);
   }
-  assert.deepEqual(MODEL_READABLE_CONNECTORS, ['rss', 'podcast', 'bluesky', 'mastodon', 'x']);
+  assert.deepEqual(MODEL_READABLE_CONNECTORS, ['rss', 'podcast', 'bluesky', 'mastodon', 'x', 'saved-page']);
 });
 
 test('the agent is told the person never sees what a read returns, or the buttons in place of an answer', async t => {
@@ -220,7 +220,7 @@ test('tool results carry only the allowed fields, with no secrets or private sta
   }
   assert.ok(texts[0].data.items.every(entry => entry.summary.length === 200));
   assert.equal(texts[4].data.summary.length, 1000, 'one item carries its full stored summary');
-  assert.deepEqual(Object.keys(texts[4].data).sort(), ['author', 'connectorId', 'id', 'kind', 'publishedAt', 'read', 'saved', 'sourceId', 'sourceName', 'summary', 'title', 'url']);
+  assert.deepEqual(Object.keys(texts[4].data).sort(), ['author', 'connectorId', 'hasText', 'id', 'kind', 'publishedAt', 'read', 'saved', 'sourceId', 'sourceName', 'summary', 'title', 'url']);
   assert.ok(texts[3].data.items[0].reasons.length > 0, 'stored ranking reasons reach the model');
   assert.equal(texts[3].data.items[0].summary.length, 600);
 });

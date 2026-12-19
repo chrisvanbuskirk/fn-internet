@@ -373,7 +373,7 @@ test('what a model may read is a person\'s choice, and no tool can change it', a
   const runtime = new ScriptedRuntime([]);
   const agent = Object.assign(new Agent(service, { runtimes: [runtime] }), { script: runtime });
   const shared = () => agent.sharing().items.filter(entry => entry.shared).map(entry => entry.id).sort();
-  assert.deepEqual(shared(), ['bluesky', 'podcast', 'rss', 'x']);
+  assert.deepEqual(shared(), ['bluesky', 'podcast', 'rss', 'saved-page', 'x']);
   const read = async () => (await propose(service, [{ name: 'sources_list', args: {} }], { agent })).results.at(-1).data.items.map(source => source.name);
   assert.ok(!(await read()).includes('Channel'));
   agent.updateSharing({ readable: ['rss', 'youtube'] });

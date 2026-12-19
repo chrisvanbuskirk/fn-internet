@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { agentApi } from '../lib/agent.ts';
+import { agentApi, useAgentStatus, useChosenRuntime } from '../lib/agent.ts';
 import { inboxImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { useApp } from '../lib/context.ts';
 import { ago, refreshedText } from '../lib/format.ts';
 import { safeLink } from '../lib/links.ts';
 import type { InboxEvent, InboxPage, InboxRefresh } from '../lib/types.ts';
+import { Answers, AskField } from '../components/Ask.tsx';
 import { Section } from '../components/form.tsx';
 import { PostInThread } from '../components/Post.tsx';
+import { ChatSoFar } from '../components/StoredChat.tsx';
 import { Empty, Segmented } from '../components/ui.tsx';
 
 type Show = 'open' | 'unread' | 'done';
@@ -19,7 +21,9 @@ const SHOW: readonly (readonly [Show, string])[] = [['open', 'Open'], ['unread',
  * and Read and Done change nothing on Mastodon.
  */
 export function MentionsView() {
-  const { announce, epoch, fail, openSettings } = useApp();
+  const { announce, epoch, fail, navigate, openSettings } = useApp();
+  const agent = useAgentStatus();
+  const { runtime, ready: runtimes } = useChosenRuntime(agent);
   const [show, setShow] = useState<Show>('open');
   const [page, setPage] = useState<InboxPage | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
@@ -113,6 +117,11 @@ export function MentionsView() {
           {page.lastError && <p className="hint" role="status">{page.lastError}</p>}
           {page.moreWaiting && <p className="hint">More mentions are waiting. Refresh again to read them.</p>}
           {!page.items.length && <Empty title={show === 'done' ? 'Nothing done yet' : page.lastCheckedAt ? 'Nothing here' : 'Not refreshed yet'} detail={page.lastCheckedAt ? undefined : 'Refresh to read who mentioned you. Mentions from before the first refresh aren\'t read.'} />}
+          {agent.readable.includes('mastodon') && <>
+            <ChatSoFar threadKey="section:mentions" onOpen={item => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id })} onChanged={() => void load()} />
+            <Answers threadKey="section:mentions" onOpen={item => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id })} onChanged={() => void load()} />
+            {runtime && <AskField runtime={runtime} choices={runtimes} threadKey="section:mentions" scope={{ kind: 'section', section: 'mentions' }} placeholder="Ask about your mentions…" className="ask-bar" showNotice />}
+          </>}
           {page.items.length > 0 && <Section list footer="Public and unlisted mentions only. Direct messages and followers-only posts aren't kept. Read and Done change nothing on Mastodon.">
             {page.items.map(event => (
               <li key={event.id} className={`inbox-row${event.read ? '' : ' is-unread'}`}>

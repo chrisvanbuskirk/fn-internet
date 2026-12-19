@@ -430,6 +430,10 @@ export interface ItemQuery {
   sourceId?: string;
   connectorId?: string;
   connectorIds?: readonly string[];
+  folder?: string;
+  author?: string;
+  since?: string;
+  until?: string;
   unread?: boolean;
   saved?: boolean;
   query?: string;
@@ -875,7 +879,14 @@ export interface AgentCitation {
   url: string;
 }
 
-export type AgentScope = { kind: 'item'; itemId: string } | { kind: 'section'; section: string } | { kind: 'home' };
+export interface SectionFilter {
+  query?: string;
+  unread?: boolean;
+  favorite?: boolean;
+  connectorId?: string;
+}
+
+export type AgentScope = { kind: 'item'; itemId: string } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
 
 export interface AgentMessage {
   id: string;

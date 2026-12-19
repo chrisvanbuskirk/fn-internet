@@ -1,12 +1,13 @@
 import { useCallback, useState } from 'react';
 import { CheckCheck, ListMusic, SlidersHorizontal } from 'lucide-react';
+import { useAgentStatus } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask, type View } from '../lib/context.ts';
 import type { SettingsSection } from '../lib/settings-nav.ts';
 import { plural } from '../lib/format.ts';
 import { usePage } from '../lib/usePage.ts';
 import { SHOW_CHOICES, sectionChoices, type Show } from '../lib/list-filter.ts';
-import type { Item, ItemPage } from '../lib/types.ts';
+import type { Item, ItemPage, SectionFilter } from '../lib/types.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { CollectButton } from '../components/CollectButton.tsx';
 import { Reader } from '../components/Reader.tsx';
@@ -22,10 +23,12 @@ const SECTIONS: Partial<Record<View, { title: string; connector?: string; noun: 
 export function Archive() {
   const playback = usePodcastPlayback();
   const { route, sources, status, announce, loadStatus, openConnections, openSettings, openSourceSettings } = useApp();
+  const agent = useAgentStatus();
   const [marking, markAll] = useTask();
   const [savingUrl, runSaveUrl] = useTask();
   const [saveAddress, setSaveAddress] = useState('');
   const view = route.view;
+  const folder = view === 'folder' ? route.folder ?? null : null;
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Show>('all');
@@ -42,6 +45,7 @@ export function Archive() {
   if (section?.connector) params.set('connectorId', section.connector);
   else if (mixed && only !== 'all') params.set('connectorId', only);
   if (view === 'source' && route.sourceId) params.set('sourceId', route.sourceId);
+  if (folder) params.set('folder', folder);
   if (query) params.set('query', query);
   if (unreadOnly) params.set('unread', 'true');
   const { data: page, setData, loadMore, loadingMore, reload } = usePage<ItemPage>(`/items?${params}`);
@@ -55,9 +59,9 @@ export function Archive() {
   }), [saved, setData, unreadOnly]);
 
   const noun = section?.noun ?? 'item';
-  const title = section?.title ?? source?.name ?? page?.items[0]?.sourceName ?? 'Website';
+  const title = folder ?? section?.title ?? source?.name ?? page?.items[0]?.sourceName ?? 'Website';
   const filtering = Boolean(query || unreadOnly || (mixed && only !== 'all'));
-  const canConnect = view !== 'saved' && view !== 'everything';
+  const canConnect = view !== 'saved' && view !== 'everything' && view !== 'folder';
   const sectionSettings: SettingsSection | null =
     view === 'podcasts' ? 'podcasts'
     : view === 'youtube' ? 'account-youtube'
@@ -68,10 +72,19 @@ export function Archive() {
   // What this list can collect on its own. Everything and Saved mix sections, so the sidebar's refresh covers them, and X
   // is one shared request for everyone, so a person on X is collected from X's own list.
   const collects = section?.connector ? { section: section.connector } : source && source.connectorId !== 'x' ? { sourceId: source.id } : null;
-  // X and YouTube text is not shared with the agent, so those sections have no field.
-  const askSection = connector === 'youtube' || connector === 'x' ? undefined
-    : view === 'source' ? (source ? { section: `source:${source.id}`, label: source.name } : undefined)
-      : { section: view, label: title };
+  const screenFilter: SectionFilter | undefined = filtering ? {
+    ...(query ? { query } : {}),
+    ...(unreadOnly ? { unread: true } : {}),
+    ...(mixed && only !== 'all' ? { connectorId: only } : {}),
+  } : undefined;
+  const folderReadable = Boolean(folder && sources.some(row => row.folder?.toLowerCase() === folder.toLowerCase() && agent.readable.includes(row.connectorId)));
+  const askSection = folder
+    ? (folderReadable ? { section: `folder:${folder}`, label: folder, filter: screenFilter } : undefined)
+    : connector
+      ? (agent.readable.includes(connector)
+        ? (view === 'source' ? (source ? { section: `source:${source.id}`, label: source.name, filter: screenFilter } : undefined) : { section: view, label: title, filter: screenFilter })
+        : undefined)
+      : { section: view, label: title, filter: screenFilter };
   const hasUnread = Boolean(page && (unreadOnly ? page.total > 0 : page.items.some(item => !item.read) || page.nextAfter !== null));
   const markAllRead = () => void markAll(async () => {
     const newest = page?.items[0];
@@ -80,6 +93,7 @@ export function Archive() {
     if (section?.connector) body.connectorId = section.connector;
     else if (mixed && only !== 'all') body.connectorId = only;
     if (view === 'source' && route.sourceId) body.sourceId = route.sourceId;
+    if (folder) body.folder = folder;
     if (query) body.query = query;
     if (newest) body.before = newest.publishedAt ?? newest.fetchedAt;
     const { marked } = await api<{ marked: number }>('/items/mark-read', { method: 'POST', body });

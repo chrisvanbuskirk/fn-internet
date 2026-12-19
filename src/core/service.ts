@@ -1417,12 +1417,13 @@ export class InternetService {
     return this.store.sourceAdd({ ...parsed, config: connector.configSchema.parse(parsed.config) });
   }
 
-  /** `query` keeps sources whose name has every one of its words, and `connectorId` keeps one kind, within `connectorIds`. */
-  sourceList({ connectorIds, query, connectorId, ...paging }: { limit?: number; offset?: number; connectorIds?: readonly string[]; query?: string; connectorId?: string } = {}): Page<Source> {
+  /** `query` keeps sources whose name has every one of its words, `connectorId` keeps one kind, and `folder` keeps one folder. */
+  sourceList({ connectorIds, query, connectorId, folder, ...paging }: { limit?: number; offset?: number; connectorIds?: readonly string[]; query?: string; connectorId?: string; folder?: string } = {}): Page<Source> {
     const { limit, offset } = pagination.parse(paging);
     const kinds = connectorId === undefined ? connectorIds : (connectorIds ?? [connectorId]).filter(id => id === connectorId);
     const words = (query ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
-    return this.store.sourceList(limit, offset, kinds, words);
+    const trimmedFolder = folder === undefined ? undefined : folder.replace(/\s+/g, ' ').trim();
+    return this.store.sourceList(limit, offset, kinds, words, trimmedFolder || undefined);
   }
 
   /**
@@ -2737,10 +2738,16 @@ export class InternetService {
   }
 
   itemList(query: ItemQuery = {}, digest?: PodcastDigestWindow, options?: { summariesOnly?: boolean }): ItemPage {
-    const { after, ...parsed } = pagination.extend({
+    const dateValue = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/, 'Use a date like 2026-11-02, or a full timestamp.')
+      .refine(value => !Number.isNaN(Date.parse(value)), 'That date does not exist.');
+    const { after, since, until, ...parsed } = pagination.extend({
       sourceId: z.string().min(1).optional(), unread: z.boolean().optional(), saved: z.boolean().optional(),
       connectorId: z.string().min(1).max(100).optional(),
       connectorIds: z.array(z.string().min(1).max(100)).max(20).optional(),
+      folder: z.string().trim().min(1).max(60).optional(),
+      author: z.string().trim().min(1).max(120).optional(),
+      since: dateValue.optional(),
+      until: dateValue.optional(),
       query: z.string().trim().min(1).max(200).optional(),
       after: z.string().min(1).max(400).transform((text, context) => {
         const position = readItemPosition(text);
@@ -2748,8 +2755,11 @@ export class InternetService {
         return position ?? z.NEVER;
       }).optional(),
     }).strict().parse(query);
+    const normalizedSince = since === undefined ? undefined : since.includes('T') ? new Date(since).toISOString() : since;
+    const normalizedUntil = until === undefined ? undefined : until.includes('T') ? new Date(until).toISOString() : `${until}T23:59:59.999Z`;
+    const bounds = { ...(normalizedSince !== undefined ? { since: normalizedSince } : {}), ...(normalizedUntil !== undefined ? { until: normalizedUntil } : {}) };
     const summariesOnly = options?.summariesOnly ? { summariesOnly: true } : {};
-    return this.store.itemList(after ? { ...parsed, ...summariesOnly, after } : { ...parsed, ...summariesOnly }, digest);
+    return this.store.itemList(after ? { ...parsed, ...bounds, ...summariesOnly, after } : { ...parsed, ...bounds, ...summariesOnly }, digest);
   }
 
   /** A digest can open or cite only an episode its own list would return, even if the show was just removed. */
@@ -3052,11 +3062,31 @@ export class InternetService {
     return this.store.itemUpdate(id, values, this.changedAt(at));
   }
 
-  /** Marks every unread item matching a source, section, saved view, search query, or explicit list read in one transaction. */
-  itemsMarkRead(input: { sourceId?: string; connectorId?: string; saved?: boolean; query?: string; before?: string; ids?: string[]; at?: string } = {}): { marked: number } {
+  /** Counts unread items matching a mark-read scope without mutating anything. */
+  itemsMarkReadCount(input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[] } = {}, options?: { connectorIds?: readonly string[] }): number {
+    const { before, ...filter } = z.object({
+      sourceId: z.string().min(1).max(200).optional(),
+      connectorId: z.string().min(1).max(100).optional(),
+      folder: z.string().trim().min(1).max(60).optional(),
+      saved: z.boolean().optional(),
+      query: z.string().trim().min(1).max(200).optional(),
+      before: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for before.').optional(),
+      ids: z.array(z.string().min(1).max(200)).min(1).max(200).optional(),
+    }).strict().parse(input);
+    const normalizedBefore = before === undefined ? undefined : new Date(Date.parse(before)).toISOString();
+    return this.store.itemsMarkReadCount({
+      ...filter,
+      ...(options?.connectorIds !== undefined ? { connectorIds: options.connectorIds } : {}),
+      ...(normalizedBefore === undefined ? {} : { before: normalizedBefore }),
+    });
+  }
+
+  /** Marks every unread item matching a source, folder, section, saved view, search query, or explicit list read in one transaction. */
+  itemsMarkRead(input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[]; at?: string } = {}, options?: { connectorIds?: readonly string[] }): { marked: number } {
     const { at, before, ...filter } = z.object({
       sourceId: z.string().min(1).max(200).optional(),
       connectorId: z.string().min(1).max(100).optional(),
+      folder: z.string().trim().min(1).max(60).optional(),
       saved: z.boolean().optional(),
       query: z.string().trim().min(1).max(200).optional(),
       before: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for before.').optional(),
@@ -3064,7 +3094,11 @@ export class InternetService {
       at: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for at.').optional(),
     }).strict().parse(input);
     const normalizedBefore = before === undefined ? undefined : new Date(Date.parse(before)).toISOString();
-    return this.store.itemsMarkRead({ ...filter, ...(normalizedBefore === undefined ? {} : { before: normalizedBefore }) }, this.changedAt(at));
+    return this.store.itemsMarkRead({
+      ...filter,
+      ...(options?.connectorIds !== undefined ? { connectorIds: options.connectorIds } : {}),
+      ...(normalizedBefore === undefined ? {} : { before: normalizedBefore }),
+    }, this.changedAt(at));
   }
 
   /**

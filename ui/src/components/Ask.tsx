@@ -1,11 +1,11 @@
 import { forwardRef, Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, AudioLines, Check, Copy, Plus, RefreshCw, Rss, Square } from 'lucide-react';
+import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, Check, Copy, Plus, RefreshCw, Rss, Square } from 'lucide-react';
 import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, startNewChat, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import { native } from '../lib/native.ts';
-import type { AgentRuntimeStatus, AgentScope, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
+import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
 import { api } from '../lib/api.ts';
 import { addTitle, showMatch, SUGGESTED_NAMES, suggestionNote } from '../lib/shows.ts';
 import { citationKey, citationParts, type CitationRef } from '../../../src/core/citations.ts';
@@ -121,9 +121,47 @@ export const Question = forwardRef<HTMLDivElement, { text: string; found?: boole
   );
 });
 
+function noteTitleFrom(question: string | undefined, text: string): string {
+  const source = (question?.trim() || text.split('\n').map(line => line.trim()).find(Boolean) || 'Agent note').replace(/\s+/g, ' ');
+  return source.length <= 120 ? source : `${source.slice(0, 117).trimEnd()}…`;
+}
+
+/** Saves an answer directly to Notes, preserving item citations so they stay clickable. */
+function SaveNoteButton({ title, body }: { title?: string | undefined; body: string }) {
+  const { announce, fail } = useApp();
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => { if (timer.current !== undefined) clearTimeout(timer.current); }, []);
+  const save = async () => {
+    const trimmed = body.trim();
+    if (!trimmed || saving) return;
+    setSaving(true);
+    try {
+      await api('/notes', { method: 'POST', body: { title: noteTitleFrom(title, trimmed), body: trimmed.slice(0, 12_000) } });
+      setSaved(true);
+      announce('Saved to Notes.');
+      if (timer.current !== undefined) clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setSaved(false), 1800);
+    } catch (error) { fail(error); } finally { setSaving(false); }
+  };
+  return (
+    <button type="button" className={`icon-btn copy-btn${saved ? ' is-done' : ''}`} disabled={saving} title={saved ? 'Saved to Notes' : 'Save as note'} aria-label={saved ? 'Saved to Notes' : 'Save as note'} onClick={() => void save()}>
+      {saved ? <Check size={13} /> : <BookmarkPlus size={13} />}
+    </button>
+  );
+}
+
 /** An answer's own tools, under it. */
-export function AnswerActions({ message }: { message: CopyMessage }) {
-  return <div className="message-actions"><CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} /></div>;
+export function AnswerActions({ message, rawText, noteTitle, openInAgent }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; openInAgent?: string | undefined }) {
+  const body = (rawText ?? message.text).trim();
+  return (
+    <div className="message-actions">
+      <CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} />
+      {body && <SaveNoteButton title={noteTitle} body={body} />}
+      {openInAgent && <a className="icon-btn copy-btn" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
+    </div>
+  );
 }
 
 /** An answer still showing from the stream, as words to copy. */
@@ -382,7 +420,7 @@ function ChangeMade({ change, onUndo }: { change: QuickChange; onUndo(): Promise
   );
 }
 
-export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: Item): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
+export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
   const thread = useThread(threadKey);
   const last = useRef<HTMLDivElement>(null);
   const count = thread?.exchanges.length ?? 0;
@@ -403,7 +441,7 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
             {exchange.proposals.map(({ card, state, message }) => <ProposalCard key={card.id} card={card} state={state} message={message} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
             {exchange.running && <Working tool={exchange.tool ?? null} />}
             {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
-            {!exchange.running && (exchange.text || exchange.proposals.length > 0) && <AnswerActions message={exchangeCopy(exchange)} />}
+            {!exchange.running && (exchange.text || exchange.proposals.length > 0) && <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') ? thread.threadId : undefined} />}
           </div>
         </div>
       ))}

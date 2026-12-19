@@ -199,13 +199,20 @@ main { flex: 1; min-height: 0 }
 .side-heading:hover svg, .side-heading:focus-visible svg, .side-heading[aria-expanded="false"] svg { opacity: 1 }
 .side-heading[aria-expanded="false"] svg { transform: rotate(-90deg) }
 .sidebar nav.is-collapsed a:not([aria-current="page"]) { display: none }
-.sidebar nav.is-collapsed .side-folder-heading { display: none }
+.sidebar nav.is-collapsed .side-folder-heading,
+.sidebar nav.is-collapsed .side-folder-row { display: none }
 .sidebar nav { display: grid; gap: 1px }
 .side-folder { display: grid; gap: 1px }
+.side-folder-row { display: flex; align-items: center; gap: 2px; width: 100% }
+.side-folder-row > .side-folder-link { flex: 1; min-width: 0; height: 28px; padding: 0 6px 0 9px; color: var(--text-2); font-size: 12.5px; font-weight: 500 }
+.side-folder-row > .side-folder-link[aria-current="page"] { color: var(--text) }
+.side-folder-toggle { display: grid; place-items: center; flex: none; width: 22px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: default }
+.side-folder-toggle:hover, .side-folder-toggle:focus-visible { background: var(--hover); color: var(--text) }
 .side-folder-heading { display: flex; align-items: center; gap: 9px; width: 100%; height: 28px; padding: 0 9px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font-size: 12.5px; font-weight: 500; text-align: left; cursor: default }
 .side-folder-heading:hover, .side-folder-heading:focus-visible { background: var(--hover); color: var(--text) }
 .side-folder-chevron { flex: none; color: var(--text-3); transition: transform .15s ease }
-.side-folder-heading[aria-expanded="false"] .side-folder-chevron { transform: rotate(-90deg) }
+.side-folder-heading[aria-expanded="false"] .side-folder-chevron,
+.side-folder-toggle[aria-expanded="false"] .side-folder-chevron { transform: rotate(-90deg) }
 .side-folder-items { display: grid; gap: 1px }
 .side-folder-items a { padding-left: 20px }
 .side-folder.is-collapsed .side-folder-items a:not([aria-current="page"]) { display: none }
@@ -628,7 +635,7 @@ html[data-platform="mac"] .side-top { padding-left: 76px }
   .shell.has-panel, .shell:has(> .now-playing) { grid-template-columns: 56px minmax(0, 1fr) 280px }
   .playback-bar { grid-template-columns: minmax(0, 1fr) minmax(220px, 1.5fr) auto; gap: 12px; }
   .playing-art { width: 40px; height: 40px; }
-  .side-label, .side-count, .side-heading, .side-folder-heading, .side-status span:last-child { display: none }
+  .side-label, .side-count, .side-heading, .side-folder-heading, .side-folder-row, .side-status span:last-child { display: none }
   .side-scroll nav ~ nav { margin-top: 12px }
   /* Icons only, with no headings to open a group, so every group shows. */
   .sidebar nav.is-collapsed a:not([aria-current="page"]),
@@ -777,6 +784,11 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .chat-log { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; padding-top: 28px }
 .chat-log > .question:not(:first-child) { margin-top: 20px }
 .chat-log > .answers { gap: 26px; margin-top: 20px; padding-top: 0; border-top: 0 }
+.note-editor-form { display: flex; flex-direction: column; flex: 1; min-height: 0 }
+.note-editor { display: grid; gap: 12px }
+.note-title-input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px; font-weight: 600 }
+.note-body-input { width: 100%; min-height: 260px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 14px; line-height: 1.55; resize: vertical }
+.note-title-input:focus-visible, .note-body-input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px }
 .chat-log > .answers:first-child { margin-top: 0 }
 .is-found { padding: 6px 8px; margin: -6px -8px; border-radius: 8px; background: var(--accent-soft) }
 .question.is-found { padding: 0; margin-block: 0; margin-right: 0; background: none }

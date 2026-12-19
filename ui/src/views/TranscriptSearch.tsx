@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import type { PodcastTranscriptSearch } from '../../../src/core/types.ts';
+import { useAgentStatus, useChosenRuntime } from '../lib/agent.ts';
 import { useApp } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import { audioTime } from '../lib/podcasts.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { usePage } from '../lib/usePage.ts';
+import { Answers, AskField } from '../components/Ask.tsx';
+import { ChatSoFar } from '../components/StoredChat.tsx';
 import { Empty, SearchBox } from '../components/ui.tsx';
 
 function Matches({ query }: { query: string }) {
@@ -32,8 +35,12 @@ function Matches({ query }: { query: string }) {
 }
 
 export function TranscriptSearch() {
+  const { navigate } = useApp();
+  const agent = useAgentStatus();
+  const { runtime, ready: runtimes } = useChosenRuntime(agent);
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
+  const openItem = (item: { id: string; sourceId: string; connectorId: string }) => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
   return <div className="single form-page">
     <div className="pane-head" data-tauri-drag-region>
       <div className="pane-title"><h1>Search transcripts</h1></div>
@@ -41,6 +48,11 @@ export function TranscriptSearch() {
     </div>
     <div className="single-scroll"><div className="form-column transcript-results">
       <SearchBox placeholder="Search all podcast transcripts" value={draft} onChange={value => { setDraft(value); if (!value.trim()) setQuery(''); }} onSubmit={() => setQuery(draft.trim())} />
+      {agent.readable.includes('podcast') && <>
+        {runtime && <AskField runtime={runtime} choices={runtimes} threadKey="section:transcripts" scope={{ kind: 'section', section: 'transcripts', ...(query.length >= 2 ? { filter: { query } } : {}) }} placeholder="Ask about your podcast transcripts…" className="ask-bar" showNotice />}
+        <ChatSoFar threadKey="section:transcripts" onOpen={openItem} onChanged={() => {}} />
+        <Answers threadKey="section:transcripts" onOpen={openItem} onChanged={() => {}} />
+      </>}
       {query.length >= 2 ? <Matches key={query} query={query} /> :
         <p className="hint" role="status">{query ? 'Enter at least two characters.' : 'Search the publisher and local transcripts stored in your library.'}</p>}
     </div></div>

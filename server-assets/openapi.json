@@ -1925,6 +1925,17 @@
               "maxLength": 200
             },
             "description": "Words that all have to be in the name."
+          },
+          {
+            "name": "folder",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "description": "Keeps sources assigned to this folder (case-insensitive)."
           }
         ],
         "security": [
@@ -2305,6 +2316,50 @@
             "description": "rss, youtube, or podcast for the built-in connectors."
           },
           {
+            "name": "folder",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "description": "Keeps items from sources assigned to this folder (case-insensitive)."
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "description": "Keeps items whose author includes these words (case-insensitive)."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 40
+            },
+            "description": "Keeps items dated from this YYYY-MM-DD date or ISO timestamp onward."
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 40
+            },
+            "description": "Keeps items dated up through this YYYY-MM-DD date or ISO timestamp."
+          },
+          {
             "name": "unread",
             "in": "query",
             "required": false,
@@ -2400,6 +2455,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 100
+                  },
+                  "folder": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
                   },
                   "saved": {
                     "type": "boolean"
@@ -25135,7 +25195,30 @@
                   },
                   "section": {
                     "type": "string",
-                    "pattern": "^[a-z0-9:_-]{1,60}$"
+                    "minLength": 1,
+                    "maxLength": 67
+                  },
+                  "filter": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "unread": {
+                        "type": "boolean"
+                      },
+                      "favorite": {
+                        "type": "boolean"
+                      },
+                      "connectorId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 50
+                      }
+                    }
                   }
                 }
               },

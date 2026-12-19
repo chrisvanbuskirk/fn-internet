@@ -117,14 +117,19 @@ export function Sidebar({
         {websites.length > 0 && group('websites', 'Websites', <>
           {websiteFolders.map(folder => {
             const folderFolded = collapsedFolders.has(folder.name);
+            const active = route.view === 'folder' && route.folder === folder.name;
             return (
               <div key={folder.name} className={`side-folder${folderFolded ? ' is-collapsed' : ''}`}>
-                <button type="button" className="side-folder-heading" aria-expanded={!folderFolded} title={folderFolded ? `Show ${folder.name}` : `Hide ${folder.name}`} onClick={() => toggleWebsiteFolder(folder.name)}>
-                  <span className="side-icon"><Folder size={14} aria-hidden="true" /></span>
-                  <span className="side-label">{folder.name}</span>
-                  <span className="side-count">{folder.sources.length}</span>
-                  <ChevronDown size={12} className="side-folder-chevron" aria-hidden="true" />
-                </button>
+                <div className="side-folder-row">
+                  <a href={`#folder/${encodeURIComponent(folder.name)}`} className="side-folder-link" aria-current={active ? 'page' : undefined} title={`Read ${folder.name}`}>
+                    <span className="side-icon"><Folder size={14} aria-hidden="true" /></span>
+                    <span className="side-label">{folder.name}</span>
+                    <span className="side-count">{folder.sources.length}</span>
+                  </a>
+                  <button type="button" className="side-folder-toggle" aria-expanded={!folderFolded} aria-label={folderFolded ? `Show ${folder.name} sources` : `Hide ${folder.name} sources`} title={folderFolded ? `Show ${folder.name}` : `Hide ${folder.name}`} onClick={() => toggleWebsiteFolder(folder.name)}>
+                    <ChevronDown size={12} className="side-folder-chevron" aria-hidden="true" />
+                  </button>
+                </div>
                 <div className="side-folder-items">{folder.sources.map(websiteLink)}</div>
               </div>
             );

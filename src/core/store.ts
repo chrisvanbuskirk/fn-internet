@@ -211,7 +211,17 @@ const MATCH_END = '\uE001';
 export interface SearchTerm { value: string; quoted: boolean }
 
 /** What research limits items and transcripts to. `connectorIds` is what's shared with a model, when one is asking. */
-export interface ResearchFilter { connectorIds?: readonly string[] | undefined; connectorId?: string | undefined; sourceId?: string | undefined; saved?: boolean | undefined; since?: string | undefined }
+export interface ResearchFilter {
+  connectorIds?: readonly string[] | undefined;
+  connectorId?: string | undefined;
+  sourceId?: string | undefined;
+  folder?: string | undefined;
+  author?: string | undefined;
+  saved?: boolean | undefined;
+  unread?: boolean | undefined;
+  since?: string | undefined;
+  until?: string | undefined;
+}
 export interface ResearchChatRow { messageId: string; chatId: string; chatTitle: string; role: 'user' | 'assistant'; text: string; createdAt: string; cited: string[] }
 
 function researchWhere(filter: ResearchFilter, date: string): { where: string; params: string[] } {
@@ -220,8 +230,12 @@ function researchWhere(filter: ResearchFilter, date: string): { where: string; p
   if (filter.connectorIds !== undefined) { clauses.push(filter.connectorIds.length ? `s.connector_id IN (${filter.connectorIds.map(() => '?').join(', ')})` : '0'); params.push(...filter.connectorIds); }
   if (filter.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(filter.connectorId); }
   if (filter.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(filter.sourceId); }
+  if (filter.folder !== undefined) { clauses.push('lower(s.folder) = lower(?)'); params.push(filter.folder); }
+  if (filter.author !== undefined) { clauses.push("lower(COALESCE(i.author, '')) LIKE ? ESCAPE '\\'"); params.push(`%${filter.author.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`); }
   if (filter.saved !== undefined) clauses.push(filter.saved ? 'i.is_saved = 1' : 'i.is_saved = 0');
+  if (filter.unread !== undefined) clauses.push(filter.unread ? 'i.is_read = 0' : 'i.is_read = 1');
   if (filter.since !== undefined) { clauses.push(`${date} >= ?`); params.push(filter.since); }
+  if (filter.until !== undefined) { clauses.push(`${date} <= ?`); params.push(filter.until); }
   return { where: clauses.map(clause => ` AND ${clause}`).join(''), params };
 }
 
@@ -944,19 +958,23 @@ export class Store {
   }
 
   /** Notes whose words match, best first, with a title counting three times its body. */
-  researchNotes(match: string, since: string | undefined, limit: number): { matched: number; rows: Note[] } {
-    const from = `FROM notes_search CROSS JOIN notes ON notes.pk = notes_search.rowid WHERE notes_search MATCH ?${since === undefined ? '' : ' AND notes.updated_at >= ?'}`;
-    const params = since === undefined ? [match] : [match, since];
+  researchNotes(match: string, since: string | undefined, limit: number, until?: string | undefined): { matched: number; rows: Note[] } {
+    const clauses: string[] = [];
+    const params: string[] = [match];
+    if (since !== undefined) { clauses.push(' AND notes.updated_at >= ?'); params.push(since); }
+    if (until !== undefined) { clauses.push(' AND notes.updated_at <= ?'); params.push(until); }
+    const from = `FROM notes_search CROSS JOIN notes ON notes.pk = notes_search.rowid WHERE notes_search MATCH ?${clauses.join('')}`;
     const matched = Number(this.db.prepare(`SELECT COUNT(*) AS count ${from}`).get(...params)!.count);
     const rows = this.db.prepare(`SELECT notes.* ${from} ORDER BY bm25(notes_search, 3.0, 1.0), notes.updated_at DESC, notes.pk DESC LIMIT ?`).all(...params, limit);
     return { matched, rows: rows.map(noteFromRow) };
   }
 
   /** Finished messages in chats whose words match, best first, leaving out one chat, such as the one asking. */
-  researchChats(match: string, filter: { since?: string | undefined; excludeChat?: string | undefined }, limit: number): { matched: number; rows: ResearchChatRow[] } {
+  researchChats(match: string, filter: { since?: string | undefined; until?: string | undefined; excludeChat?: string | undefined }, limit: number): { matched: number; rows: ResearchChatRow[] } {
     const clauses: string[] = [];
     const params: string[] = [match];
     if (filter.since !== undefined) { clauses.push(' AND d.created_at >= ?'); params.push(filter.since); }
+    if (filter.until !== undefined) { clauses.push(' AND d.created_at <= ?'); params.push(filter.until); }
     if (filter.excludeChat !== undefined) { clauses.push(' AND d.chat_id != ?'); params.push(filter.excludeChat); }
     const from = `FROM agent_search CROSS JOIN agent_search_docs d ON d.doc = agent_search.rowid CROSS JOIN agent_messages m ON m.id = d.ref_id CROSS JOIN agent_chats c ON c.id = d.chat_id
       WHERE agent_search MATCH ? AND d.kind = 'message' AND m.complete = 1 AND m.text != ''${clauses.join('')}`;
@@ -1459,11 +1477,24 @@ export class Store {
     return { added, existing, removed, restored };
   }
 
-  sourceList(limit: number, offset: number, connectorIds?: readonly string[], nameWords: readonly string[] = []): Page<Source> {
+  sourceList(limit: number, offset: number, connectorIds?: readonly string[], nameWords: readonly string[] = [], folder?: string): Page<Source> {
     // Each word is matched as written, so % and _ in it are only themselves.
     const like = (word: string) => `%${word.replace(/[\\%_]/g, character => `\\${character}`)}%`;
-    const where = `WHERE removed_at IS NULL${connectorIds ? ` AND connector_id IN (${connectorIds.map(() => '?').join(', ')})` : ''}${nameWords.map(() => " AND lower(name) LIKE ? ESCAPE '\\'").join('')}`;
-    const params = [...(connectorIds ?? []), ...nameWords.map(like)];
+    const clauses = ['removed_at IS NULL'];
+    const params: string[] = [];
+    if (connectorIds) {
+      clauses.push(connectorIds.length ? `connector_id IN (${connectorIds.map(() => '?').join(', ')})` : '0');
+      params.push(...connectorIds);
+    }
+    if (folder !== undefined) {
+      clauses.push('lower(folder) = lower(?)');
+      params.push(folder);
+    }
+    for (const word of nameWords) {
+      clauses.push("lower(name) LIKE ? ESCAPE '\\'");
+      params.push(like(word));
+    }
+    const where = `WHERE ${clauses.join(' AND ')}`;
     const total = Number(this.db.prepare(`SELECT COUNT(*) AS count FROM sources ${where}`).get(...params)!.count);
     const rows = this.db.prepare(`SELECT * FROM sources ${where} ORDER BY created_at, id LIMIT ? OFFSET ?`).all(...params, limit, offset);
     return page(rows.map(sourceFromRow), total, limit, offset);
@@ -1794,7 +1825,11 @@ export class Store {
     }
     if (query.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(query.sourceId); }
     if (query.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(query.connectorId); }
-    if (query.connectorIds !== undefined) { clauses.push(`s.connector_id IN (${query.connectorIds.map(() => '?').join(', ')})`); params.push(...query.connectorIds); }
+    if (query.connectorIds !== undefined) { clauses.push(query.connectorIds.length ? `s.connector_id IN (${query.connectorIds.map(() => '?').join(', ')})` : '0'); params.push(...query.connectorIds); }
+    if (query.folder !== undefined) { clauses.push('lower(s.folder) = lower(?)'); params.push(query.folder); }
+    if (query.author !== undefined) { clauses.push("lower(COALESCE(i.author, '')) LIKE ? ESCAPE '\\'"); params.push(`%${query.author.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`); }
+    if (query.since !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) >= ?'); params.push(query.since); }
+    if (query.until !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) <= ?'); params.push(query.until); }
     if (query.unread !== undefined) { clauses.push('i.is_read = ?'); params.push(Number(!query.unread)); }
     if (query.saved !== undefined) { clauses.push('i.is_saved = ?'); params.push(Number(query.saved)); }
     if (query.liveOnly) clauses.push('s.enabled = 1');
@@ -1860,11 +1895,18 @@ export class Store {
     return { ...offsets, nextOffset: query.after ? null : offsets.nextOffset, nextAfter: more && items.length ? itemPosition(items.at(-1)!) : null };
   }
 
+  /** Counts how many unread items match a mark-read filter right now. */
+  itemsMarkReadCount(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }): number {
+    const { clauses, params } = this.itemWhere({ ...filter, unread: true });
+    const where = `WHERE ${clauses.join(' AND ')}`;
+    return Number(this.db.prepare(`SELECT COUNT(*) AS count FROM items i JOIN sources s ON s.id = i.source_id ${where}`).get(...params)!.count);
+  }
+
   /**
    * Marks every matching unread item read at `at`, respecting newer per-item read changes and advancing the change
    * sequence via the table's trigger for each updated row.
    */
-  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; saved?: boolean; query?: string; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, at: string): { marked: number } {
+  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, at: string): { marked: number } {
     return this.atomically(() => {
       const { clauses, params } = this.itemWhere({ ...filter, unread: true });
       clauses.push('(i.read_at IS NULL OR i.read_at <= ?)');
