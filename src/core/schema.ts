@@ -9,7 +9,7 @@ import { podcastLinks } from './podcast-audio.js';
  * up with exactly what this file makes, so the two can't drift apart. When a version ships to a real library, save its
  * schema as `test/fixtures/schema-N.sql`, definitions only, so that test keeps upgrading from it.
  */
-export const SCHEMA_VERSION = 45;
+export const SCHEMA_VERSION = 47;
 
 /**
  * The oldest version this app upgrades. Everything before it was made while the app was being built, before its first
@@ -491,10 +491,35 @@ CREATE TRIGGER item_search_removed AFTER DELETE ON items BEGIN
   END;
 CREATE TABLE passed_items (source_id TEXT NOT NULL, external_id TEXT NOT NULL, passed_at TEXT NOT NULL, PRIMARY KEY (source_id, external_id)) WITHOUT ROWID;
 CREATE TABLE automations (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home')),
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home', 'note')),
   hours TEXT NOT NULL, days TEXT NOT NULL, enabled INTEGER NOT NULL, runtime TEXT, armed_at TEXT NOT NULL,
-  last_run_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT
+  last_run_at TEXT, last_success_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
+  model TEXT, scope TEXT, destination_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL, last_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL
   );
+CREATE TABLE note_citations (
+  note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL,
+  PRIMARY KEY (note_id, item_id)
+  ) WITHOUT ROWID;
+CREATE INDEX note_citations_item ON note_citations(item_id, note_id);
+CREATE TABLE chat_citations (
+  chat_id TEXT NOT NULL REFERENCES agent_chats(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL,
+  PRIMARY KEY (chat_id, item_id)
+  ) WITHOUT ROWID;
+CREATE INDEX chat_citations_item ON chat_citations(item_id, chat_id);
+CREATE TRIGGER items_citations_gone AFTER DELETE ON items BEGIN
+  DELETE FROM note_citations WHERE item_id = OLD.id;
+  DELETE FROM chat_citations WHERE item_id = OLD.id;
+  END;
+CREATE TABLE item_links (
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  canonical_url TEXT NOT NULL,
+  host TEXT NOT NULL,
+  PRIMARY KEY (item_id, canonical_url)
+  ) WITHOUT ROWID;
+CREATE INDEX item_links_url ON item_links(canonical_url, item_id);
+CREATE INDEX item_links_host ON item_links(host, item_id);
 CREATE INDEX agent_chats_automation ON agent_chats(automation_id, created_at DESC);
 CREATE INDEX agent_chats_origin ON agent_chats(origin, context, updated_at DESC);
 CREATE TABLE refresh_runs (
@@ -638,4 +663,108 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
     ${CHATS_SEQ_CHANGED([...CHATS_SEQ_COLUMNS, ...CHATS_ORIGIN_COLUMNS])}
     ${PROPOSALS_SEQ}
     ${CHATS_ORIGIN_BACKFILL}`),
+  // Research automations (note target, model, structured scope, living dossier, last_success_at) and indexed note/chat -> item citation backlinks.
+  46: db => {
+    db.exec(`CREATE TABLE automations_v46 (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL, target TEXT NOT NULL CHECK(target IN ('chat', 'home', 'note')),
+      hours TEXT NOT NULL, days TEXT NOT NULL, enabled INTEGER NOT NULL, runtime TEXT, armed_at TEXT NOT NULL,
+      last_run_at TEXT, last_success_at TEXT, last_chat_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, podcast_shows TEXT,
+      model TEXT, scope TEXT, destination_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL, last_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL
+      );
+      INSERT INTO automations_v46(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_success_at, last_chat_id, last_error, created_at, updated_at, podcast_shows)
+      SELECT id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, CASE WHEN last_run_at IS NOT NULL AND last_error IS NULL THEN last_run_at ELSE NULL END, last_chat_id, last_error, created_at, updated_at, podcast_shows FROM automations;
+      DROP TABLE automations;
+      ALTER TABLE automations_v46 RENAME TO automations;
+      CREATE TABLE note_citations (
+        note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL,
+        PRIMARY KEY (note_id, item_id)
+        ) WITHOUT ROWID;
+      CREATE INDEX note_citations_item ON note_citations(item_id, note_id);
+      CREATE TABLE chat_citations (
+        chat_id TEXT NOT NULL REFERENCES agent_chats(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL,
+        PRIMARY KEY (chat_id, item_id)
+        ) WITHOUT ROWID;
+      CREATE INDEX chat_citations_item ON chat_citations(item_id, chat_id);
+      CREATE TRIGGER items_citations_gone AFTER DELETE ON items BEGIN
+        DELETE FROM note_citations WHERE item_id = OLD.id;
+        DELETE FROM chat_citations WHERE item_id = OLD.id;
+        END;`);
+    const v46Citation = /\bitem:([A-Za-z0-9_-]{1,200})(?:@\d+)?\b/g;
+    const noteRows = db.prepare('SELECT id, body FROM notes').all() as { id: string; body: string }[];
+    const addNoteCite = db.prepare('INSERT OR IGNORE INTO note_citations(note_id, item_id) VALUES (?, ?)');
+    for (const row of noteRows) {
+      for (const match of String(row.body).matchAll(v46Citation)) {
+        if (match[1]) addNoteCite.run(String(row.id), match[1]);
+      }
+    }
+    const msgRows = db.prepare("SELECT chat_id, citations FROM agent_messages WHERE citations IS NOT NULL AND citations != '[]'").all() as { chat_id: string; citations: string }[];
+    const addChatCite = db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
+    for (const row of msgRows) {
+      try {
+        const parsed = JSON.parse(String(row.citations)) as unknown;
+        if (!Array.isArray(parsed)) continue;
+        for (const entry of parsed) {
+          if (entry && typeof entry === 'object' && typeof (entry as { id?: unknown }).id === 'string') {
+            addChatCite.run(String(row.chat_id), (entry as { id: string }).id);
+          }
+        }
+      } catch { /* Ignore malformed historical citations JSON. */ }
+    }
+  },
+  // Cross-medium link graph: indexed normalized URLs and hosts across articles, comments, and social posts.
+  47: db => {
+    db.exec(`CREATE TABLE item_links (
+      item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      canonical_url TEXT NOT NULL,
+      host TEXT NOT NULL,
+      PRIMARY KEY (item_id, canonical_url)
+      ) WITHOUT ROWID;
+      CREATE INDEX item_links_url ON item_links(canonical_url, item_id);
+      CREATE INDEX item_links_host ON item_links(host, item_id);`);
+    const globalTracking = new Set(['fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref_src']);
+    const xTracking = new Set(['s', 't']);
+    const privateTlds = ['.local', '.internal', '.lan', '.localhost', '.home.arpa'];
+    const norm = (raw: unknown): { canonical: string; host: string } | null => {
+      if (typeof raw !== 'string' || !raw.trim()) return null;
+      let url: URL;
+      try { url = new URL(raw.trim()); } catch { return null; }
+      if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return null;
+      const rawHost = url.hostname.toLowerCase();
+      if (!rawHost || rawHost.endsWith('.') || !rawHost.includes('.') || rawHost === 'localhost' || /^(\d+\.){3}\d+$/.test(rawHost) || rawHost.includes(':')) return null;
+      if (privateTlds.some(suffix => rawHost.endsWith(suffix))) return null;
+      const host = rawHost.replace(/^www\./, '');
+      if (!host.includes('.')) return null;
+      url.protocol = 'https:';
+      url.hostname = host;
+      url.hash = '';
+      const isX = host === 'x.com' || host === 'twitter.com';
+      for (const key of [...url.searchParams.keys()]) {
+        const lower = key.toLowerCase();
+        if (lower.startsWith('utm_') || globalTracking.has(lower) || (isX && xTracking.has(lower))) url.searchParams.delete(key);
+      }
+      url.searchParams.sort();
+      if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, '') || '/';
+      return { canonical: url.href, host };
+    };
+    const addLink = db.prepare('INSERT OR IGNORE INTO item_links(item_id, canonical_url, host) VALUES (?, ?, ?)');
+    for (const row of db.prepare('SELECT id, url, comments_url, post FROM items').iterate() as Iterable<{ id: string; url: string; comments_url: string | null; post: string | null }>) {
+      const id = String(row.id);
+      const urls: unknown[] = [row.url, row.comments_url];
+      if (typeof row.post === 'string') {
+        try {
+          const post = JSON.parse(row.post) as { links?: { href?: unknown; kind?: unknown }[]; card?: { url?: unknown }; quote?: { links?: { href?: unknown; kind?: unknown }[]; url?: unknown } };
+          if (Array.isArray(post.links)) for (const entry of post.links) if (entry?.kind === 'link') urls.push(entry.href);
+          urls.push(post.card?.url);
+          if (Array.isArray(post.quote?.links)) for (const entry of post.quote.links) if (entry?.kind === 'link') urls.push(entry.href);
+          urls.push(post.quote?.url);
+        } catch { /* Ignore malformed post JSON. */ }
+      }
+      for (const raw of urls) {
+        const parsed = norm(raw);
+        if (parsed) addLink.run(id, parsed.canonical, parsed.host);
+      }
+    }
+  },
 };

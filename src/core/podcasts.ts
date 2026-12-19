@@ -8,13 +8,14 @@ import { uploadElevenLabsSpeechToText, type ElevenLabsTranscriber } from '../con
 import { privateDirectory } from './credentials.js';
 import { podcastAudio } from './podcast-audio.js';
 import { isDue, nextRun } from './schedule.js';
-import { PODCAST_AUTO_CHAPTERS, PODCAST_DEFAULTS, PODCAST_LIBRARY_MIB, UP_NEXT_LIMIT, queueChange, type QueueChange, type UpNext, podcastLibraryChange, podcastSettings, podcastSettingsChange, podcastSettingsPatch, transcriptSpeakersPatch, type PodcastDefaults, type PodcastSettings, type PodcastJob, type PodcastJobKind, type PodcastJobStage, type PodcastTranscriptOrigin, type PodcastTranscriptProvider, type TranscriptSegment } from './podcast-types.js';
+import { PODCAST_AUTO_CHAPTERS, PODCAST_DEFAULTS, PODCAST_LIBRARY_MIB, UP_NEXT_LIMIT, queueChange, upNextPlanInput, type QueueChange, type UpNext, type UpNextPlan, podcastLibraryChange, podcastSettings, podcastSettingsChange, podcastSettingsPatch, transcriptSpeakersPatch, type PodcastDefaults, type PodcastSettings, type PodcastJob, type PodcastJobKind, type PodcastJobStage, type PodcastTranscriptOrigin, type PodcastTranscriptProvider, type TranscriptSegment } from './podcast-types.js';
 import { elevenLabsKeyterms, ffmpegExecutable, ffprobeExecutable, parseElevenLabsTranscript, parseTranscript, podcastTools, transcribePodcast, transcriptionStatus, type PodcastTranscriber } from './podcast-transcripts.js';
 import { PLAYBACK_DEFAULTS, type EpisodePlayback, type PlaybackPatch, type PlaybackPreferences, type ShowPlayback } from './podcast-playback.js';
 import { playbackChange } from './podcast-types.js';
 import { embeddedChapters, markerEvidence, markerProblem, markerRanges, podcastAdBreaks, PROBE_DEADLINE, publisherChapters } from './podcast-chapters.js';
 import { NEW_EPISODE_MARGIN_MS, relatedShows } from './podcast-discovery.js';
 import { clipInput, cutPodcastClip } from './podcast-clips.js';
+import { MAX_CLIP_SECONDS, podcastQuote } from './podcast-excerpts.js';
 import { detectSilences, SILENCE_DEADLINE } from './podcast-silences.js';
 import { WhisperDownloads } from './whisper-models.js';
 import type { AdRange, Item, PodcastChapter } from './types.js';
@@ -452,6 +453,101 @@ export class PodcastLibrary {
       if (this.upNext().revision !== after.revision) throw new PodcastError('Up Next has changed since then.', 'stale');
       if (before.includes(id)) { this.item(id); this.store.podcasts.ensure(id); }
       this.store.podcasts.setUpNext(before, new Date(this.now()).toISOString(), before.includes(id) ? undefined : id);
+    });
+  }
+
+  /** Preview a multi-episode Up Next playlist plan, bound to queue revision and every download destination. */
+  upNextPlanPreview(input: UpNextPlan, queue = this.upNext()) {
+    const plan = upNextPlanInput.parse(input);
+    const before = queue.items.map(row => row.id);
+    const existing = new Set(before);
+    const episodes = plan.episodeIds.map(id => {
+      const item = this.item(id);
+      const state = this.store.podcasts.state(id);
+      const durationSeconds = state.duration || item.podcast?.duration || 0;
+      const alreadyQueued = existing.has(id);
+      const adding = plan.mode === 'replace' ? true : !alreadyQueued;
+      const media = adding ? this.requestPreview(id, 'download') : null;
+      const download = media && !media.downloaded ? media : null;
+      if (download && !podcastAudio(item.podcast)) {
+        throw new PodcastError(`Episode "${item.title}" has no downloadable audio link.`);
+      }
+      const transcriptSetting = this.settings(item.sourceId).transcripts;
+      return { id, title: item.title, sourceName: item.sourceName, durationSeconds, alreadyQueued, download, transcriptSetting };
+    });
+    const addedIds = plan.mode === 'replace'
+      ? [...plan.episodeIds]
+      : plan.episodeIds.filter(id => !existing.has(id));
+    const after = plan.mode === 'replace'
+      ? [...plan.episodeIds]
+      : [...before, ...addedIds];
+    const afterSet = new Set(after);
+    const droppedCount = before.filter(id => !afterSet.has(id)).length;
+    if (after.length > UP_NEXT_LIMIT) throw new PodcastError(`Up Next holds at most ${UP_NEXT_LIMIT} episodes.`, 'limit_reached');
+    const downloads = episodes.filter((entry): entry is typeof entry & { download: NonNullable<typeof entry.download> } => Boolean(entry.download));
+    const totalDurationSeconds = episodes.reduce((sum, entry) => sum + entry.durationSeconds, 0);
+    const token = hashed(JSON.stringify([plan, queue.revision, downloads.map(entry => [entry.id, entry.download.token])]));
+    return { plan, episodes, addedIds, after, droppedCount, downloads, totalDurationSeconds, token };
+  }
+
+  /** Builds a verified timestamped quote from stored transcript segments overlapping [startSeconds, endSeconds]. */
+  quoteRange(id: string, startSeconds: number, endSeconds: number) {
+    const item = this.item(id);
+    if (!Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || startSeconds < 0 || endSeconds <= startSeconds) {
+      throw new PodcastError('Choose an end time after the start time.');
+    }
+    if (endSeconds - startSeconds > MAX_CLIP_SECONDS) {
+      throw new PodcastError(`Choose a quote span of at most ${MAX_CLIP_SECONDS} seconds.`);
+    }
+    const transcript = this.store.podcasts.transcript(id);
+    if (!transcript?.segments.length) throw new PodcastError('This episode does not have a stored transcript yet.');
+    const segments = transcript.segments;
+    let firstIdx = -1;
+    let lastIdx = -1;
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index]!;
+      if (segment.start === null) continue;
+      const segStart = segment.start;
+      const segEnd = segment.end ?? segments[index + 1]?.start ?? segStart + 5;
+      if (segEnd > startSeconds && segStart < endSeconds) {
+        if (firstIdx === -1) firstIdx = index;
+        lastIdx = index;
+      }
+    }
+    if (firstIdx === -1 || lastIdx === -1) throw new PodcastError('No timed transcript passages were found in that range.');
+    const state = this.store.podcasts.state(id);
+    const duration = state.duration || item.podcast?.duration || 0;
+    const quote = podcastQuote(item, segments, firstIdx, lastIdx, duration);
+    if (!quote || !quote.words.trim()) throw new PodcastError('No transcript text was found in that range.');
+    const digest = hashed(JSON.stringify([id, quote.start, quote.end, quote.words]));
+    return { item, quote, passageCount: lastIdx - firstIdx + 1, digest };
+  }
+
+  /** Atomically apply a planned Up Next playlist and enqueue any needed audio downloads. */
+  applyUpNextPlan(input: unknown, approval?: string) {
+    const plan = upNextPlanInput.parse(input);
+    return this.store.atomically(() => {
+      const queue = this.upNext();
+      const preview = this.upNextPlanPreview(plan, queue);
+      if (approval && approval !== preview.token) throw new PodcastError('Up Next or one of these episodes changed. Request a new approval.', 'stale');
+      for (const entry of preview.downloads) this.enqueue(entry.id, 'download', false, entry.download.token);
+      for (const id of preview.after) this.store.podcasts.ensure(id);
+      this.store.podcasts.setUpNext(preview.after, new Date(this.now()).toISOString(), undefined, plan.mode === 'replace');
+      return {
+        before: queue.items.map(row => row.id),
+        queue: this.upNext(),
+        downloads: preview.downloads.length,
+        totalDurationSeconds: preview.totalDurationSeconds,
+      };
+    });
+  }
+
+  /** Restores Up Next order before a playlist plan ran, if Up Next has not changed since. */
+  undoUpNextPlan(before: readonly string[], after: UpNext) {
+    this.store.atomically(() => {
+      if (this.upNext().revision !== after.revision) throw new PodcastError('Up Next has changed since then.', 'stale');
+      for (const id of before) { this.item(id); this.store.podcasts.ensure(id); }
+      this.store.podcasts.setUpNext(before, new Date(this.now()).toISOString(), undefined, true);
     });
   }
   progress(id: string, input: unknown) {

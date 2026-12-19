@@ -1,8 +1,8 @@
 // The one script that runs in Home's frame. The frame's policy names this file's hash, so nothing a page holds can run.
 // A page arrives as a tree and is built with createElement, because a browser that never parses a page's HTML can't be
 // tricked by how it parses it. In testing, a <link> in a page caused a DNS lookup under the strictest policy, so this
-// list is part of the boundary, and the core's check comes before it. The window takes five messages from here: open,
-// save, rendered, key, and more.
+// list is part of the boundary, and the core's check comes before it. The window takes messages from here: open,
+// save, read, ask, open_note, rendered, key, and more.
 (() => {
   'use strict';
   const MAX_NODES = 20000;
@@ -25,7 +25,7 @@
   // The shortcuts the window does something with on Home, because a key pressed in a frame never reaches it. Anything
   // else, like the arrows, stays here and scrolls the page.
   const KEYS = new Set(['m', 's', 'o', 'Escape']);
-  const COMMAND_KEYS = /^[r[\]0-9,]$/;
+  const COMMAND_KEYS = /^[kKr[\]0-9,]$/;
   const THEMES = new Set(['light', 'dark']);
 
   const tell = message => parent.postMessage(message, '*');
@@ -138,22 +138,22 @@
   // page opens, and a page can still fool it: text the color of its background, something drawn on top, an animation
   // that hides it later. It raises the bar, and isn't a boundary. A page that scrolls sideways is fine, so only
   // something that cuts off what's outside it counts as hiding.
-  const hidesSource = scope => {
-    const source = scope.querySelector('[data-field="source"]');
-    if (!source) return true;
-    const box = source.getBoundingClientRect();
+  const hidesElement = (scope, selector) => {
+    const label = scope.querySelector(selector);
+    if (!label) return true;
+    const box = label.getBoundingClientRect();
     if (box.width < 1 || box.height < 1 || box.right + scrollX <= 0 || box.bottom + scrollY <= 0) return true;
     if (box.left + scrollX > FAR || box.top + scrollY > FAR) return true;
-    const own = getComputedStyle(source);
+    const own = getComputedStyle(label);
     if (parseFloat(own.fontSize) < 8 || own.clipPath !== 'none' || alphaOf(own.color) < FAINT || alphaOf(own.webkitTextFillColor) < FAINT || Math.abs(parseFloat(own.textIndent)) > 200) return true;
     let [left, top, right, bottom] = [box.left, box.top, box.right, box.bottom];
-    for (let at = source; at; at = at.parentElement) {
+    for (let at = label; at; at = at.parentElement) {
       const style = getComputedStyle(at);
       if (style.visibility !== 'visible' || style.display === 'none' || parseFloat(style.opacity) < FAINT || style.contentVisibility === 'hidden') return true;
       const faded = /opacity\(([0-9.]+)(%?)\)/.exec(style.filter);
       if (faded && parseFloat(faded[1]) / (faded[2] ? 100 : 1) < FAINT) return true;
-      if (at === source) continue;
-      if (at.localName === 'details' && !at.open && !source.closest('summary')) return true;
+      if (at === label) continue;
+      if (at.localName === 'details' && !at.open && !label.closest('summary')) return true;
       if (/hidden|clip/.test(style.overflowX + style.overflowY) && at !== document.documentElement && at !== document.body) {
         const edge = at.getBoundingClientRect();
         left = Math.max(left, edge.left);
@@ -165,6 +165,8 @@
     }
     return false;
   };
+  const hidesSource = scope => hidesElement(scope, '[data-field="source"]');
+  const hidesNoteBadge = widget => hidesElement(widget, '.fn-note-badge');
 
   const setTheme = theme => {
     if (THEMES.has(theme)) document.documentElement.setAttribute('data-theme', theme);
@@ -224,7 +226,8 @@
       refused,
       pictures: results.filter(result => result.status === 'fulfilled').length,
       missingPictures: results.filter(result => result.status === 'rejected').length,
-      hiddenSources: [...document.querySelectorAll('[data-item]')].filter(hidesSource).length,
+      hiddenSources: [...document.querySelectorAll('[data-item]')].filter(hidesSource).length
+        + [...document.querySelectorAll('[data-note-widget]')].filter(hidesNoteBadge).length,
       scrollWidth: page.scrollWidth,
       clientWidth: page.clientWidth,
       scrollHeight: page.scrollHeight,
@@ -276,7 +279,13 @@
   /** Read and saved marks change what a page can style, and move nothing. */
   const mark = ({ item, read, saved }) => {
     for (const scope of scopesOf(item)) {
-      if (typeof read === 'boolean') scope.setAttribute('data-read', String(read));
+      if (typeof read === 'boolean') {
+        scope.setAttribute('data-read', String(read));
+        for (const button of scope.querySelectorAll('button[data-action="read"]')) {
+          button.setAttribute('aria-pressed', String(read));
+          if (button.textContent === 'Mark read' || button.textContent === 'Read') button.textContent = read ? 'Read' : 'Mark read';
+        }
+      }
       if (typeof saved === 'boolean') {
         scope.setAttribute('data-saved', String(saved));
         for (const button of scope.querySelectorAll('button[data-action="save"]')) {
@@ -299,10 +308,23 @@
 
   document.addEventListener('click', event => {
     const target = event.target instanceof Element ? event.target : null;
-    const scope = target?.closest('[data-item]');
+    if (!target) return;
+    const openNote = target.closest('[data-note-open]');
+    if (openNote) {
+      tell({ type: 'open_note', note: openNote.getAttribute('data-note-open') });
+      return;
+    }
+    const openCited = target.closest('[data-open-item]');
+    if (openCited) {
+      tell({ type: 'open', item: openCited.getAttribute('data-open-item') });
+      return;
+    }
+    const scope = target.closest('[data-item]');
     if (!scope) return;
     const item = scope.getAttribute('data-item');
     if (target.closest('[data-action="save"]')) tell({ type: 'save', item });
+    else if (target.closest('[data-action="read"]')) tell({ type: 'read', item });
+    else if (target.closest('[data-action="ask"]')) tell({ type: 'ask', item });
     else if (target.closest('[data-open]')) tell({ type: 'open', item });
   });
 

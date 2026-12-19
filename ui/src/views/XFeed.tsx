@@ -1,11 +1,12 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import { CheckCheck, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { useAgentStatus } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { refreshMessage } from '../lib/x-refresh.ts';
 import { moment, plural, refreshedText } from '../lib/format.ts';
 import { usePage } from '../lib/usePage.ts';
-import type { Item, XFeedPage, XRefreshResult } from '../lib/types.ts';
+import type { Item, SectionFilter, XFeedPage, XRefreshResult } from '../lib/types.ts';
 import { NetworkStrip } from '../components/NetworkStrip.tsx';
 import { Reader } from '../components/Reader.tsx';
 import { Empty, Segmented } from '../components/ui.tsx';
@@ -19,6 +20,7 @@ const MODES = [['latest', 'Latest'], ['ranked', 'For you']] as const;
  */
 export function XFeed({ title, tools, query, favoriteOnly, unreadOnly }: { title: ReactNode; tools: ReactNode; query: string; favoriteOnly: boolean; unreadOnly: boolean }) {
   const { announce, fail, loadStatus, openSettings } = useApp();
+  const agent = useAgentStatus();
   const [collecting, setCollecting] = useState(false);
   const [marking, markAll] = useTask();
   // Newest first is what the list says it is. For you is there once favorites or topics give it something to rank by.
@@ -104,6 +106,11 @@ export function XFeed({ title, tools, query, favoriteOnly, unreadOnly }: { title
     </>
   );
   const filtering = Boolean(query || unreadOnly || favoriteOnly);
+  const screenFilter: SectionFilter | undefined = filtering ? {
+    ...(query ? { query } : {}),
+    ...(unreadOnly ? { unread: true } : {}),
+    ...(favoriteOnly ? { favorite: true } : {}),
+  } : undefined;
 
   return (
     <Reader
@@ -111,6 +118,7 @@ export function XFeed({ title, tools, query, favoriteOnly, unreadOnly }: { title
       banner={banner}
       sections={[{ id: 'posts', items: page.items }]}
       onChange={onChange}
+      ask={agent.readable.includes('x') ? { section: 'x', label: 'X', filter: screenFilter } : undefined}
       empty={filtering
         ? <Empty title={unreadOnly && !query ? 'All read' : 'No matches'} detail={unreadOnly && !query ? 'Nothing here is unread.' : 'Try other words, or show everyone.'} />
         : page.settings.enabled ? <Empty title={active ? 'No posts yet' : 'Everyone is quieted'} detail={active ? 'Use Collect to read your following timeline, up to 50 posts per request.' : 'Include people in X settings.'} /> : null}

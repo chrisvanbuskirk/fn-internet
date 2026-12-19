@@ -70,6 +70,11 @@ export const queueChange = z.strictObject({
   revision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).refine(value => (value.action === 'move') === (value.position !== undefined), 'Give a position only when moving an episode.');
 export type QueueChange = z.infer<typeof queueChange>;
+export const upNextPlanInput = z.strictObject({
+  mode: z.enum(['append', 'replace']),
+  episodeIds: z.array(z.string().min(1).max(200)).min(1).max(20).refine(ids => new Set(ids).size === ids.length, 'Episode IDs must be unique.'),
+});
+export type UpNextPlan = z.infer<typeof upNextPlanInput>;
 export type { UpNext } from './types.js';
 export type PodcastTranscriptProvider = 'local' | 'elevenlabs';
 export type PodcastTranscriptOrigin = 'publisher' | 'local' | 'elevenlabs';

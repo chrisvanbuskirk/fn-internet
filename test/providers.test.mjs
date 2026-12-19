@@ -192,8 +192,8 @@ test('redaction covers every provider key on its own', async t => {
 
 test('only storage, routing, web search, and the key test name or list a provider key', () => {
   // A feature that uses a key has to change these lists, which is when it gets reviewed.
-  assert.deepEqual(builtWith(/(?:brave|firecrawl|perplexity|openai|xai)\.apiKey/), ['adapters/web.js', 'core/credentials.js', 'core/providers.js']);
-  assert.deepEqual(builtWith(/(?:anthropic|elevenlabs)\.apiKey/), ['adapters/web.js', 'core/credentials.js', 'core/providers.js', 'core/service.js']);
+  assert.deepEqual(builtWith(/(?:brave|firecrawl|perplexity|xai)\.apiKey/), ['adapters/web.js', 'core/credentials.js', 'core/providers.js']);
+  assert.deepEqual(builtWith(/(?:anthropic|elevenlabs|openai)\.apiKey/), ['adapters/web.js', 'core/credentials.js', 'core/providers.js', 'core/service.js']);
   assert.deepEqual(builtWith(/from '[^']*providers\.js'/), ['adapters/web.js', 'core/service.js', 'core/web-search.js']);
   // Nothing in the service goes through the provider list to reach a value. Web search asks for one company's key at a
   // time, and so does a key test, for the one provider a person asked about.
@@ -207,7 +207,7 @@ test('only the web tools are about a provider, and no read a model can make retu
   const { service } = await fixture(t);
   for (const provider of KEY_PROVIDERS) service.credentialSet(provider.credentialId, keyFor(provider));
   const about = TOOLS.filter(entry => /anthropic|brave|firecrawl|perplexity|elevenlabs|openai|\bxai\b/i.test(`${entry.name} ${entry.description}`)).map(entry => entry.name);
-  assert.deepEqual(about, ['web_search', 'firecrawl_read']);
+  assert.deepEqual(about, ['note_to_audio', 'web_search', 'firecrawl_read']);
 
   const gate = new AgentToolGate(service);
   const reads = TOOLS.filter(entry => entry.agent.offered && entry.agent.confirm === 'none' && entry.effect === 'local_read');
@@ -222,24 +222,30 @@ test('only the web tools are about a provider, and no read a model can make retu
   assert.ok(ran >= 5, `only ${ran} tools answered`);
 });
 
-test('speech keys stay bounded: unused ones reach only their free check, and ElevenLabs reaches only check and Scribe v3', async () => {
+test('speech keys stay bounded: unused ones reach only their free check, and OpenAI/ElevenLabs reach only reviewed endpoints', async () => {
   const { KEYED_SEARCH_PROVIDERS, WEB_SEARCH_PROVIDERS } = await import('../dist/core/web-search.js');
   const { KEY_CHECKS } = await import('../dist/core/key-check.js');
-  const { elevenLabsSpeechToTextRequest, keyedRequest } = await import('../dist/connectors/api-http.js');
-  const unusedSpeech = KEY_PROVIDERS.filter(provider => !KEYED_SEARCH_PROVIDERS.includes(provider.id) && provider.id !== 'anthropic' && provider.id !== 'elevenlabs');
-  assert.deepEqual(unusedSpeech.map(provider => provider.id), ['openai', 'xai']);
+  const { elevenLabsSpeechRequest, elevenLabsSpeechToTextRequest, keyedRequest, openaiSpeechRequest } = await import('../dist/connectors/api-http.js');
+  const unusedSpeech = KEY_PROVIDERS.filter(provider => !KEYED_SEARCH_PROVIDERS.includes(provider.id) && provider.id !== 'anthropic' && provider.id !== 'elevenlabs' && provider.id !== 'openai');
+  assert.deepEqual(unusedSpeech.map(provider => provider.id), ['xai']);
   const search = TOOLS.find(entry => entry.name === 'web_search');
   assert.equal(WEB_SEARCH_PROVIDERS.includes('anthropic'), false);
   assert.equal(search.inputSchema.safeParse({ provider: 'anthropic', query: 'lamp repair' }).success, false);
   assert.equal(WEB_SEARCH_PROVIDERS.includes('elevenlabs'), false);
   assert.equal(search.inputSchema.safeParse({ provider: 'elevenlabs', query: 'lamp repair' }).success, false);
+  assert.equal(WEB_SEARCH_PROVIDERS.includes('openai'), false);
+  assert.equal(search.inputSchema.safeParse({ provider: 'openai', query: 'lamp repair' }).success, false);
   assert.equal(keyedRequest('anthropic', KEY_CHECKS.anthropic.url, { apiKey: keyFor({ id: 'anthropic' }) }).method, 'GET');
   assert.throws(() => keyedRequest('anthropic', 'https://api.anthropic.com/v1/messages', { apiKey: keyFor({ id: 'anthropic' }), body: { model: 'claude' } }), /not allowed/);
-  // ElevenLabs JSON keyedRequest still only reaches the free subscription check; TTS/dubbing stay blocked.
+  // ElevenLabs and OpenAI JSON keyedRequest still only reach their free checks.
   const elKey = keyFor({ id: 'elevenlabs' });
+  const oaKey = keyFor({ id: 'openai' });
   assert.equal(keyedRequest('elevenlabs', KEY_CHECKS.elevenlabs.url, { apiKey: elKey }).method, 'GET');
   for (const path of ['/v1/text-to-speech/voice', '/v1/dubbing', '/v1/speech-to-text'])
     assert.throws(() => keyedRequest('elevenlabs', `https://api.elevenlabs.io${path}`, { apiKey: elKey, body: { text: 'hello' } }), /not allowed/, `elevenlabs ${path}`);
+  assert.equal(keyedRequest('openai', KEY_CHECKS.openai.url, { apiKey: oaKey }).method, 'GET');
+  for (const path of ['/v1/audio/speech', '/v1/chat/completions', '/v1/responses'])
+    assert.throws(() => keyedRequest('openai', `https://api.openai.com${path}`, { apiKey: oaKey, body: { text: 'hello' } }), /not allowed/, `openai ${path}`);
   // ElevenLabs podcast transcription goes only to the fixed Scribe v3 endpoint with the key in xi-api-key.
   const stt = elevenLabsSpeechToTextRequest({ apiKey: elKey, mime: 'audio/mp4', keyterms: ['Hard Fork', elKey, 'Dana Kim'] });
   assert.equal(stt.url.href, 'https://api.elevenlabs.io/v1/speech-to-text');
@@ -250,6 +256,17 @@ test('speech keys stay bounded: unused ones reach only their free check, and Ele
   assert.ok(stt.fields.some(([k, v]) => k === 'infer_speaker_names' && v === 'true'));
   assert.deepEqual(stt.fields.filter(([k]) => k === 'keyterms').map(([, v]) => v), ['Hard Fork', 'Dana Kim']);
   assert.throws(() => elevenLabsSpeechToTextRequest({ apiKey: 'bad\nkey' }), /Invalid provider credential/);
+  // OpenAI and ElevenLabs TTS requests stay bound to fixed speech endpoints and reject keys in text.
+  const oaTts = openaiSpeechRequest({ apiKey: oaKey, text: 'Morning briefing.', voice: 'nova' });
+  assert.equal(oaTts.url.href, 'https://api.openai.com/v1/audio/speech');
+  assert.equal(oaTts.headers.Authorization, `Bearer ${oaKey}`);
+  assert.throws(() => openaiSpeechRequest({ apiKey: oaKey, text: `Leak ${oaKey}` }), /key cannot be sent/);
+  assert.throws(() => openaiSpeechRequest({ apiKey: oaKey, text: 'Hi', voice: 'evil' }), /Unsupported OpenAI/);
+  const elTts = elevenLabsSpeechRequest({ apiKey: elKey, text: 'Morning briefing.' });
+  assert.match(elTts.url.href, /^https:\/\/api\.elevenlabs\.io\/v1\/text-to-speech\/[A-Za-z0-9]{10,40}$/);
+  assert.equal(elTts.headers['xi-api-key'], elKey);
+  assert.throws(() => elevenLabsSpeechRequest({ apiKey: elKey, text: `Leak ${elKey}` }), /key cannot be sent/);
+  assert.throws(() => elevenLabsSpeechRequest({ apiKey: elKey, text: 'Hi', voice: '../bad' }), /Unsupported ElevenLabs/);
 
   for (const provider of unusedSpeech) {
     assert.equal(WEB_SEARCH_PROVIDERS.includes(provider.id), false, provider.id);

@@ -12,7 +12,9 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } fro
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import type { Keep } from './retention.js';
-import type { Automation } from './automations.js';
+import { automationScopeSchema, type Automation, type AutomationScope } from './automations.js';
+import { citationParts } from './citations.js';
+import { BLOGROLL_EXCLUDED_HOSTS, extractItemLinks, normalizeLink } from './links.js';
 import { postDetails, postWords, type PostDetails } from './posts.js';
 import { xFeedSettings, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
 import { youtubeImage } from '../connectors/images.js';
@@ -26,7 +28,7 @@ const parseConfig = (value: unknown): Record<string, unknown> => {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch { return {}; }
 };
-import type { AccountSourceProvider, FeedImportResult, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText } from './types.js';
+import type { AccountSourceProvider, AppSettingsChange, DirectorySearchChange, FeedImportResult, OpenPageChange, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, ItemReferences, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText, UiNavView } from './types.js';
 
 // The file keeps its original name, so a library made before the app was renamed still opens.
 export const LIBRARY_FILE = 'fn-internet.sqlite';
@@ -58,8 +60,18 @@ export const REFRESH_LOG_FAILURES = 200;
  */
 export const FIRST_COLLECTION: Readonly<Record<string, number>> = { rss: 25, podcast: 5, youtube: 10, bluesky: 20, mastodon: 20, site: 25 };
 
-// The one proposal whose action only the window can carry out.
-export const WINDOW_TOOLS: readonly string[] = ['app_settings', 'browser_open', 'directory_search_open'];
+// The proposals whose action only the window can carry out.
+export const WINDOW_TOOLS: readonly string[] = ['app_settings', 'browser_open', 'directory_search_open', 'ui_open_item', 'ui_show_items', 'ui_open_note', 'ui_open_view'];
+
+/** Normalizes a stored WINDOW_TOOLS input into the discriminated windowChange payload sent to the desktop window. */
+export function windowChangeFor(tool: string, input: unknown): AgentProposal['windowChange'] {
+  if (!WINDOW_TOOLS.includes(tool) || !input || typeof input !== 'object') return null;
+  if (tool === 'ui_open_item') return { ui: 'open_item', ...(input as { id: string; seconds?: number }) };
+  if (tool === 'ui_show_items') return { ui: 'show_items', ...(input as { title: string; ids: string[] }) };
+  if (tool === 'ui_open_note') return { ui: 'open_note', ...(input as { id: string }) };
+  if (tool === 'ui_open_view') return { ui: 'open_view', ...(input as { view: UiNavView; sourceId?: string; folder?: string; settingsSection?: string }) };
+  return input as AppSettingsChange | OpenPageChange | DirectorySearchChange;
+}
 
 export interface HomePageRow { currentVersion: number | null; drawVersion: number | null; refusedVersion: number | null; refusedReason: string | null }
 export interface HomeVersionRow { id: number; source: string; author: string; label: string; basedOn: number | null; afterReading: boolean; pinned: boolean; createdAt: string }
@@ -166,11 +178,23 @@ function refreshRunFromRow(row: Row): RefreshRun {
 
 function automationFromRow(row: Row): Automation {
   const text = (value: unknown) => typeof value === 'string' ? value : null;
+  let scope: AutomationScope | null = null;
+  if (typeof row.scope === 'string') {
+    try {
+      const parsed = automationScopeSchema.safeParse(JSON.parse(row.scope));
+      if (parsed.success) scope = parsed.data;
+    } catch { scope = null; }
+  }
   return {
-    id: String(row.id), name: String(row.name), instruction: String(row.instruction), target: row.target === 'home' ? 'home' : 'chat',
+    id: String(row.id), name: String(row.name), instruction: String(row.instruction),
+    target: row.target === 'home' ? 'home' : row.target === 'note' ? 'note' : 'chat',
     ...(typeof row.podcast_shows === 'string' ? { podcastShows: JSON.parse(row.podcast_shows) as string[] } : {}),
+    model: text(row.model),
+    scope,
+    destinationNoteId: text(row.destination_note_id),
+    lastNoteId: text(row.last_note_id),
     hours: JSON.parse(String(row.hours)), days: JSON.parse(String(row.days)), enabled: Boolean(row.enabled), runtime: text(row.runtime),
-    armedAt: String(row.armed_at), lastRunAt: text(row.last_run_at), lastChatId: text(row.last_chat_id), lastError: text(row.last_error),
+    armedAt: String(row.armed_at), lastRunAt: text(row.last_run_at), lastSuccessAt: text(row.last_success_at), lastChatId: text(row.last_chat_id), lastError: text(row.last_error),
     createdAt: String(row.created_at), updatedAt: String(row.updated_at),
   };
 }
@@ -195,7 +219,7 @@ function noteFromRow(row: Row): Note {
 function proposalFromRow(row: Row, podcasts: PodcastStore): AgentProposal {
   const marker = row.tool === 'podcast_mark' ? JSON.parse(String(row.input)) as { id: string; token: string } : null;
   const canUndo = marker && (row.status === 'open' || (row.status === 'applied' && podcasts.markerState(marker.id).batches.some(b => b.batch === marker.token)));
-  return { ...(canUndo ? { markerUndo: { id: marker.id, batch: marker.token } } : {}), id: String(row.id), chatId: String(row.chat_id), messageId: String(row.message_id), digest: String(row.digest), level: row.level as AgentProposal['level'], title: String(row.title), changes: JSON.parse(String(row.changes)), windowChange: WINDOW_TOOLS.includes(String(row.tool)) ? JSON.parse(String(row.input)) : null, afterReading: Boolean(row.after_reading), status: row.status as AgentProposal['status'], outcome: row.outcome === null ? null : String(row.outcome), createdAt: String(row.created_at), expiresAt: String(row.expires_at), decidedAt: row.decided_at === null ? null : String(row.decided_at) };
+  return { ...(canUndo ? { markerUndo: { id: marker.id, batch: marker.token } } : {}), id: String(row.id), chatId: String(row.chat_id), messageId: String(row.message_id), digest: String(row.digest), level: row.level as AgentProposal['level'], title: String(row.title), changes: JSON.parse(String(row.changes)), windowChange: windowChangeFor(String(row.tool), JSON.parse(String(row.input))), afterReading: Boolean(row.after_reading), status: row.status as AgentProposal['status'], outcome: row.outcome === null ? null : String(row.outcome), createdAt: String(row.created_at), expiresAt: String(row.expires_at), decidedAt: row.decided_at === null ? null : String(row.decided_at) };
 }
 
 const CHAT_COLUMNS = `*, (SELECT COUNT(*) FROM agent_messages m WHERE m.chat_id = agent_chats.id) AS message_count,
@@ -211,7 +235,17 @@ const MATCH_END = '\uE001';
 export interface SearchTerm { value: string; quoted: boolean }
 
 /** What research limits items and transcripts to. `connectorIds` is what's shared with a model, when one is asking. */
-export interface ResearchFilter { connectorIds?: readonly string[] | undefined; connectorId?: string | undefined; sourceId?: string | undefined; saved?: boolean | undefined; since?: string | undefined }
+export interface ResearchFilter {
+  connectorIds?: readonly string[] | undefined;
+  connectorId?: string | undefined;
+  sourceId?: string | undefined;
+  folder?: string | undefined;
+  author?: string | undefined;
+  saved?: boolean | undefined;
+  unread?: boolean | undefined;
+  since?: string | undefined;
+  until?: string | undefined;
+}
 export interface ResearchChatRow { messageId: string; chatId: string; chatTitle: string; role: 'user' | 'assistant'; text: string; createdAt: string; cited: string[] }
 
 function researchWhere(filter: ResearchFilter, date: string): { where: string; params: string[] } {
@@ -220,8 +254,12 @@ function researchWhere(filter: ResearchFilter, date: string): { where: string; p
   if (filter.connectorIds !== undefined) { clauses.push(filter.connectorIds.length ? `s.connector_id IN (${filter.connectorIds.map(() => '?').join(', ')})` : '0'); params.push(...filter.connectorIds); }
   if (filter.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(filter.connectorId); }
   if (filter.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(filter.sourceId); }
+  if (filter.folder !== undefined) { clauses.push('lower_u(s.folder) = lower_u(?)'); params.push(filter.folder); }
+  if (filter.author !== undefined) { clauses.push("lower_u(COALESCE(i.author, '')) LIKE ? ESCAPE '\\'"); params.push(`%${filter.author.toLocaleLowerCase().replace(/[\\%_]/g, '\\$&')}%`); }
   if (filter.saved !== undefined) clauses.push(filter.saved ? 'i.is_saved = 1' : 'i.is_saved = 0');
+  if (filter.unread !== undefined) clauses.push(filter.unread ? 'i.is_read = 0' : 'i.is_read = 1');
   if (filter.since !== undefined) { clauses.push(`${date} >= ?`); params.push(filter.since); }
+  if (filter.until !== undefined) { clauses.push(`${date} <= ?`); params.push(filter.until); }
   return { where: clauses.map(clause => ` AND ${clause}`).join(''), params };
 }
 
@@ -409,6 +447,8 @@ export class Store {
       if (hiding?.words !== words) hiding = { words, test: hidesWords(JSON.parse(words) as string[]) };
       return Number(hiding.test(text));
     });
+    // Unicode-aware lowercasing for folder and author matching (SQLite's built-in lower() folds ASCII only).
+    this.db.function('lower_u', { deterministic: true }, value => typeof value === 'string' ? value.toLocaleLowerCase() : null);
     const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
     if (version > SCHEMA_VERSION) {
       this.db.close();
@@ -540,14 +580,26 @@ export class Store {
     await backup(this.db, path);
   }
 
-  /** Everything in `work` happens, or none of it does. */
+  private txDepth = 0;
+
+  /** Everything in `work` happens, or none of it does. Nested calls use SQLite savepoints. */
   atomically<T>(work: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
+    const nested = this.txDepth > 0;
+    const sp = nested ? `sp_${this.txDepth}` : '';
+    this.db.exec(nested ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE');
+    this.txDepth += 1;
     try {
       const result = work();
-      this.db.exec('COMMIT');
+      this.txDepth -= 1;
+      this.db.exec(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT');
       return result;
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    } catch (error) {
+      this.txDepth -= 1;
+      try {
+        this.db.exec(nested ? `ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}` : 'ROLLBACK');
+      } catch { /* Keep the original error if rollback itself fails. */ }
+      throw error;
+    }
   }
 
   settingGet(key: string): unknown {
@@ -575,8 +627,22 @@ export class Store {
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
+  private syncNoteCitations(noteId: string, body: string): void {
+    this.db.prepare('DELETE FROM note_citations WHERE note_id = ?').run(noteId);
+    const seen = new Set<string>();
+    const add = this.db.prepare('INSERT OR IGNORE INTO note_citations(note_id, item_id) VALUES (?, ?)');
+    for (const part of citationParts(body)) {
+      if (typeof part === 'string' || seen.has(part.id)) continue;
+      seen.add(part.id);
+      add.run(noteId, part.id);
+    }
+  }
+
   noteAdd(note: Note): Note {
-    this.db.prepare('INSERT INTO notes(id, title, body, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(note.id, note.title, note.body, note.createdBy, note.createdAt, note.updatedAt);
+    this.atomically(() => {
+      this.db.prepare('INSERT INTO notes(id, title, body, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(note.id, note.title, note.body, note.createdBy, note.createdAt, note.updatedAt);
+      this.syncNoteCitations(note.id, note.body);
+    });
     return note;
   }
 
@@ -587,7 +653,67 @@ export class Store {
 
   /** Whoever last wrote a note is who it says wrote it. */
   noteChange(id: string, change: { title: string; body: string; createdBy: Note['createdBy']; now: string }): boolean {
-    return Number(this.db.prepare('UPDATE notes SET title = ?, body = ?, created_by = ?, updated_at = ? WHERE id = ?').run(change.title, change.body, change.createdBy, change.now, id).changes) === 1;
+    return this.atomically(() => {
+      const changed = Number(this.db.prepare('UPDATE notes SET title = ?, body = ?, created_by = ?, updated_at = ? WHERE id = ?').run(change.title, change.body, change.createdBy, change.now, id).changes) === 1;
+      if (changed) this.syncNoteCitations(id, change.body);
+      return changed;
+    });
+  }
+
+  /** Notes and chats that cite or focus on a specific library item, newest first. */
+  itemReferences(itemId: string, options: { includeChats: boolean }): ItemReferences {
+    const notes = this.db.prepare(`SELECT n.id, n.title, n.updated_at
+      FROM note_citations nc JOIN notes n ON n.id = nc.note_id
+      WHERE nc.item_id = ?
+      ORDER BY n.updated_at DESC, n.id LIMIT 20`).all(itemId).map(row => ({
+      id: String(row.id), title: String(row.title), updatedAt: String(row.updated_at),
+    }));
+    const chats = options.includeChats
+      ? this.db.prepare(`SELECT c.id, c.title, c.origin, c.updated_at
+          FROM agent_chats c
+          WHERE c.archived = 0 AND (
+            (c.origin = 'item' AND c.context = ? AND EXISTS (SELECT 1 FROM agent_messages m WHERE m.chat_id = c.id))
+            OR EXISTS (SELECT 1 FROM chat_citations cc WHERE cc.chat_id = c.id AND cc.item_id = ?)
+          )
+          ORDER BY c.updated_at DESC, c.id LIMIT 20`).all(itemId, itemId).map(row => ({
+          id: String(row.id), title: String(row.title), origin: chatOrigin(row.origin), updatedAt: String(row.updated_at),
+        }))
+      : [];
+    return { notes, chats };
+  }
+
+  /** Counts library items matching a research automation's scope within its time window, so empty scheduled runs can skip the model. */
+  automationScopeCount(scope: AutomationScope, since: string | undefined, readable: readonly string[], hiddenWords: readonly string[] = []): number {
+    const allowedConnectors = scope.connectors?.length
+      ? scope.connectors.filter(connector => readable.includes(connector))
+      : [...readable];
+    if (!allowedConnectors.length) return 0;
+    const clauses: string[] = [
+      `s.connector_id IN (${allowedConnectors.map(() => '?').join(', ')})`,
+      scope.savedOnly
+        ? "(i.is_saved = 1 AND ((s.enabled = 1 AND s.removed_at IS NULL) OR s.connector_id = 'saved-page' OR i.is_saved = 1))"
+        : "((s.enabled = 1 AND s.removed_at IS NULL) OR s.connector_id = 'saved-page')",
+    ];
+    const params: (string | number)[] = [...allowedConnectors];
+    if (hiddenWords.length) {
+      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
+      params.push(JSON.stringify(hiddenWords));
+    }
+    if (scope.folders?.length) {
+      clauses.push(`(${scope.folders.map(() => 'lower_u(s.folder) = lower_u(?)').join(' OR ')})`);
+      params.push(...scope.folders);
+    }
+    if (scope.sourceIds?.length) {
+      clauses.push(`i.source_id IN (${scope.sourceIds.map(() => '?').join(', ')})`);
+      params.push(...scope.sourceIds);
+    }
+    if (scope.unreadOnly) clauses.push('i.is_read = 0');
+    if (since !== undefined) {
+      clauses.push(scope.window === 'sinceLastRun' ? 'i.fetched_at >= ?' : 'COALESCE(i.published_at, i.fetched_at) >= ?');
+      params.push(since);
+    }
+    const row = this.db.prepare(`SELECT COUNT(*) AS count FROM items i JOIN sources s ON s.id = i.source_id WHERE ${clauses.join(' AND ')}`).get(...params);
+    return Number(row?.count ?? 0);
   }
 
   noteRemove(id: string): boolean {
@@ -689,19 +815,20 @@ export class Store {
   }
 
   automationAdd(automation: Automation): void {
-    this.db.prepare('INSERT INTO automations(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_chat_id, last_error, created_at, updated_at, podcast_shows) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(automation.id, automation.name, automation.instruction, automation.target, JSON.stringify(automation.hours), JSON.stringify(automation.days), Number(automation.enabled), automation.runtime, automation.armedAt, automation.lastRunAt, automation.lastChatId, automation.lastError, automation.createdAt, automation.updatedAt, automation.podcastShows ? JSON.stringify(automation.podcastShows) : null);
+    this.db.prepare('INSERT INTO automations(id, name, instruction, target, hours, days, enabled, runtime, armed_at, last_run_at, last_success_at, last_chat_id, last_error, created_at, updated_at, podcast_shows, model, scope, destination_note_id, last_note_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(automation.id, automation.name, automation.instruction, automation.target, JSON.stringify(automation.hours), JSON.stringify(automation.days), Number(automation.enabled), automation.runtime, automation.armedAt, automation.lastRunAt, automation.lastSuccessAt ?? null, automation.lastChatId, automation.lastError, automation.createdAt, automation.updatedAt, automation.podcastShows ? JSON.stringify(automation.podcastShows) : null, automation.model ?? null, automation.scope ? JSON.stringify(automation.scope) : null, automation.destinationNoteId ?? null, automation.lastNoteId ?? null);
   }
 
   /** What a person changed. Its runs stay as they are. */
   automationUpdate(automation: Automation): void {
-    this.db.prepare('UPDATE automations SET name = ?, instruction = ?, target = ?, hours = ?, days = ?, enabled = ?, runtime = ?, armed_at = ?, updated_at = ?, podcast_shows = ? WHERE id = ?')
-      .run(automation.name, automation.instruction, automation.target, JSON.stringify(automation.hours), JSON.stringify(automation.days), Number(automation.enabled), automation.runtime, automation.armedAt, automation.updatedAt, automation.podcastShows ? JSON.stringify(automation.podcastShows) : null, automation.id);
+    this.db.prepare('UPDATE automations SET name = ?, instruction = ?, target = ?, hours = ?, days = ?, enabled = ?, runtime = ?, armed_at = ?, updated_at = ?, podcast_shows = ?, model = ?, scope = ?, destination_note_id = ? WHERE id = ?')
+      .run(automation.name, automation.instruction, automation.target, JSON.stringify(automation.hours), JSON.stringify(automation.days), Number(automation.enabled), automation.runtime, automation.armedAt, automation.updatedAt, automation.podcastShows ? JSON.stringify(automation.podcastShows) : null, automation.model ?? null, automation.scope ? JSON.stringify(automation.scope) : null, automation.destinationNoteId ?? null, automation.id);
   }
 
   /** A run started, or finished. Kept apart from a person's changes, so a run ending can't undo one made while it ran. */
-  automationRan(id: string, run: { at: string; chatId: string | null; error: string | null }): void {
-    this.db.prepare('UPDATE automations SET last_run_at = ?, last_chat_id = COALESCE(?, last_chat_id), last_error = ? WHERE id = ?').run(run.at, run.chatId, run.error, id);
+  automationRan(id: string, run: { at: string; chatId: string | null; error: string | null; noteId?: string | null; succeeded?: boolean }): void {
+    this.db.prepare('UPDATE automations SET last_run_at = ?, last_success_at = CASE WHEN ? THEN ? ELSE last_success_at END, last_chat_id = COALESCE(?, last_chat_id), last_error = ?, last_note_id = COALESCE(?, last_note_id) WHERE id = ?')
+      .run(run.at, Number(Boolean(run.succeeded)), run.at, run.chatId, run.error, run.noteId ?? null, id);
   }
 
   automationDelete(id: string): boolean {
@@ -800,9 +927,15 @@ export class Store {
   }
 
   messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; shows?: SuggestedShow[] }, now: string): void {
-    this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, shows = ?, error = ?, complete = 1 WHERE id = ?')
-      .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.shows ?? []), result.error, id);
-    this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(now, chatId);
+    this.atomically(() => {
+      this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, shows = ?, error = ?, complete = 1 WHERE id = ?')
+        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.shows ?? []), result.error, id);
+      if (result.citations.length) {
+        const addCite = this.db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
+        for (const cited of result.citations) addCite.run(chatId, cited.id);
+      }
+      this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(now, chatId);
+    });
   }
 
   /** An unfinished answer in a chat nobody holds was left by a process that died. */
@@ -944,19 +1077,23 @@ export class Store {
   }
 
   /** Notes whose words match, best first, with a title counting three times its body. */
-  researchNotes(match: string, since: string | undefined, limit: number): { matched: number; rows: Note[] } {
-    const from = `FROM notes_search CROSS JOIN notes ON notes.pk = notes_search.rowid WHERE notes_search MATCH ?${since === undefined ? '' : ' AND notes.updated_at >= ?'}`;
-    const params = since === undefined ? [match] : [match, since];
+  researchNotes(match: string, since: string | undefined, limit: number, until?: string | undefined): { matched: number; rows: Note[] } {
+    const clauses: string[] = [];
+    const params: string[] = [match];
+    if (since !== undefined) { clauses.push(' AND notes.updated_at >= ?'); params.push(since); }
+    if (until !== undefined) { clauses.push(' AND notes.updated_at <= ?'); params.push(until); }
+    const from = `FROM notes_search CROSS JOIN notes ON notes.pk = notes_search.rowid WHERE notes_search MATCH ?${clauses.join('')}`;
     const matched = Number(this.db.prepare(`SELECT COUNT(*) AS count ${from}`).get(...params)!.count);
     const rows = this.db.prepare(`SELECT notes.* ${from} ORDER BY bm25(notes_search, 3.0, 1.0), notes.updated_at DESC, notes.pk DESC LIMIT ?`).all(...params, limit);
     return { matched, rows: rows.map(noteFromRow) };
   }
 
   /** Finished messages in chats whose words match, best first, leaving out one chat, such as the one asking. */
-  researchChats(match: string, filter: { since?: string | undefined; excludeChat?: string | undefined }, limit: number): { matched: number; rows: ResearchChatRow[] } {
+  researchChats(match: string, filter: { since?: string | undefined; until?: string | undefined; excludeChat?: string | undefined }, limit: number): { matched: number; rows: ResearchChatRow[] } {
     const clauses: string[] = [];
     const params: string[] = [match];
     if (filter.since !== undefined) { clauses.push(' AND d.created_at >= ?'); params.push(filter.since); }
+    if (filter.until !== undefined) { clauses.push(' AND d.created_at <= ?'); params.push(filter.until); }
     if (filter.excludeChat !== undefined) { clauses.push(' AND d.chat_id != ?'); params.push(filter.excludeChat); }
     const from = `FROM agent_search CROSS JOIN agent_search_docs d ON d.doc = agent_search.rowid CROSS JOIN agent_messages m ON m.id = d.ref_id CROSS JOIN agent_chats c ON c.id = d.chat_id
       WHERE agent_search MATCH ? AND d.kind = 'message' AND m.complete = 1 AND m.text != ''${clauses.join('')}`;
@@ -977,8 +1114,10 @@ export class Store {
       this.db.prepare('INSERT INTO agent_chats(id, title, named, runtime, model, archived, imported, origin, context, context_day, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)')
         .run(chat.id, chat.title, Number(chat.named), chat.runtime, chat.model ?? null, Number(chat.archived), chat.place.origin, chat.place.context ?? null, chat.place.day ?? null, chat.createdAt, chat.updatedAt);
       const addMessage = this.db.prepare('INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)');
+      const addCite = this.db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
       for (const message of messages) {
         addMessage.run(message.id, chat.id, message.seq, message.role, message.text, message.scope ? JSON.stringify(message.scope) : null, JSON.stringify(message.citations), JSON.stringify(message.tools), message.runtime, message.model ?? null, Number(message.complete), message.error, message.createdAt);
+        for (const cited of message.citations) addCite.run(chat.id, cited.id);
       }
       const addProposal = this.db.prepare(`INSERT INTO agent_proposals(id, chat_id, message_id, tool, input, digest, level, title, changes, after_reading, status, outcome, created_at, expires_at, decided_at) VALUES (?, ?, ?, '', 'null', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`);
       for (const proposal of proposals) {
@@ -1459,11 +1598,24 @@ export class Store {
     return { added, existing, removed, restored };
   }
 
-  sourceList(limit: number, offset: number, connectorIds?: readonly string[], nameWords: readonly string[] = []): Page<Source> {
+  sourceList(limit: number, offset: number, connectorIds?: readonly string[], nameWords: readonly string[] = [], folder?: string): Page<Source> {
     // Each word is matched as written, so % and _ in it are only themselves.
     const like = (word: string) => `%${word.replace(/[\\%_]/g, character => `\\${character}`)}%`;
-    const where = `WHERE removed_at IS NULL${connectorIds ? ` AND connector_id IN (${connectorIds.map(() => '?').join(', ')})` : ''}${nameWords.map(() => " AND lower(name) LIKE ? ESCAPE '\\'").join('')}`;
-    const params = [...(connectorIds ?? []), ...nameWords.map(like)];
+    const clauses = ['removed_at IS NULL'];
+    const params: string[] = [];
+    if (connectorIds) {
+      clauses.push(connectorIds.length ? `connector_id IN (${connectorIds.map(() => '?').join(', ')})` : '0');
+      params.push(...connectorIds);
+    }
+    if (folder !== undefined) {
+      clauses.push('lower_u(folder) = lower_u(?)');
+      params.push(folder);
+    }
+    for (const word of nameWords) {
+      clauses.push("lower(name) LIKE ? ESCAPE '\\'");
+      params.push(like(word));
+    }
+    const where = `WHERE ${clauses.join(' AND ')}`;
     const total = Number(this.db.prepare(`SELECT COUNT(*) AS count FROM sources ${where}`).get(...params)!.count);
     const rows = this.db.prepare(`SELECT * FROM sources ${where} ORDER BY created_at, id LIMIT ? OFFSET ?`).all(...params, limit, offset);
     return page(rows.map(sourceFromRow), total, limit, offset);
@@ -1596,8 +1748,7 @@ export class Store {
   }
 
   sourceUpdate(id: string, change: { enabled?: boolean; weight?: number; name?: string; folder?: string | null }): Source {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       this.sourceGet(id);
       const hasFolder = change.folder !== undefined;
       this.db.prepare(`UPDATE sources SET enabled = COALESCE(?, enabled), weight = COALESCE(?, weight),
@@ -1611,9 +1762,8 @@ export class Store {
           id,
         );
       if (change.enabled !== undefined) this.db.prepare('UPDATE account_sources SET restore_enabled = NULL WHERE source_id = ?').run(id);
-      this.db.exec('COMMIT');
       return this.sourceGet(id);
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** `leaseMs` is for a source whose refresh can legitimately run longer than the usual two minutes. */
@@ -1739,6 +1889,9 @@ export class Store {
       SELECT id, ?, ?, ?, '${origin}', ? FROM items WHERE source_id = ? AND external_id = ?
       ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, truncated = excluded.truncated, whole = excluded.whole, kept_at = excluded.kept_at
       WHERE item_texts.origin = '${origin}' AND (item_texts.text IS NOT excluded.text OR item_texts.truncated IS NOT excluded.truncated OR item_texts.whole IS NOT excluded.whole)`);
+    const findItemRow = this.db.prepare('SELECT id, url, comments_url, post FROM items WHERE source_id = ? AND external_id = ?');
+    const clearLinks = this.db.prepare('DELETE FROM item_links WHERE item_id = ?');
+    const addLink = this.db.prepare('INSERT OR IGNORE INTO item_links(item_id, canonical_url, host) VALUES (?, ?, ?)');
     for (const incoming of items) {
       const excluded = removed.get(sourceId, incoming.externalId, sourceId, incoming.externalId);
       if (excluded) {
@@ -1756,12 +1909,21 @@ export class Store {
         item.summary ?? null, item.author ?? null, storedDate(item.publishedAt), now, item.kind).changes);
       inserted += stored;
       if (!stored) counts.existing++;
-      if (episodes) {
-        if (stored) episodes.push(id);
-        else if (existing) episodes.push(String(existing.get(sourceId, item.externalId)!.id));
-      }
       update.run(item.url, item.title, item.summary ?? null, item.author ?? null,
         storedDate(item.publishedAt), item.kind, item.imageUrl ?? null, item.commentsUrl ?? null, item.post ? JSON.stringify(item.post) : null, item.post ? postWords(item.post) : null, item.podcast ? JSON.stringify(item.podcast) : null, item.ref ?? null, sourceId, item.externalId);
+      // Read back the merged row so COALESCE-preserved comments_url and post links are never wiped on partial re-sync.
+      const savedRow = findItemRow.get(sourceId, item.externalId)!;
+      const storedId = String(savedRow.id);
+      if (episodes && (stored || existing)) episodes.push(storedId);
+      let storedPost: PostDetails | null = null;
+      if (typeof savedRow.post === 'string') { try { storedPost = JSON.parse(savedRow.post) as PostDetails; } catch { storedPost = null; } }
+      const links = extractItemLinks({
+        url: String(savedRow.url),
+        commentsUrl: typeof savedRow.comments_url === 'string' ? savedRow.comments_url : null,
+        post: storedPost,
+      });
+      clearLinks.run(storedId);
+      for (const link of links) addLink.run(storedId, link.canonical, link.host);
       const whole = typeof item.text === 'string' ? item.text.trim() : '';
       if (whole) {
         const cut = Boolean(item.textTruncated) || whole.length > MAX_ITEM_TEXT;
@@ -1785,7 +1947,7 @@ export class Store {
     return Boolean(this.db.prepare(`SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id WHERE i.id = ? AND ${IN_PODCAST_DIGEST}`).get(id, ...digestParams(digest)));
   }
 
-  private itemWhere(query: Omit<ItemQuery, 'after'> & { liveOnly?: boolean; summariesOnly?: boolean; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): { clauses: string[]; params: (string | number)[] } {
+  private itemWhere(query: Omit<ItemQuery, 'after'> & { liveOnly?: boolean; summariesOnly?: boolean; before?: string; fetchedBefore?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): { clauses: string[]; params: (string | number)[] } {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
     if (digest) {
@@ -1794,7 +1956,11 @@ export class Store {
     }
     if (query.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(query.sourceId); }
     if (query.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(query.connectorId); }
-    if (query.connectorIds !== undefined) { clauses.push(`s.connector_id IN (${query.connectorIds.map(() => '?').join(', ')})`); params.push(...query.connectorIds); }
+    if (query.connectorIds !== undefined) { clauses.push(query.connectorIds.length ? `s.connector_id IN (${query.connectorIds.map(() => '?').join(', ')})` : '0'); params.push(...query.connectorIds); }
+    if (query.folder !== undefined) { clauses.push('lower_u(s.folder) = lower_u(?)'); params.push(query.folder); }
+    if (query.author !== undefined) { clauses.push("lower_u(COALESCE(i.author, '')) LIKE ? ESCAPE '\\'"); params.push(`%${query.author.toLocaleLowerCase().replace(/[\\%_]/g, '\\$&')}%`); }
+    if (query.since !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) >= ?'); params.push(query.since); }
+    if (query.until !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) <= ?'); params.push(query.until); }
     if (query.unread !== undefined) { clauses.push('i.is_read = ?'); params.push(Number(!query.unread)); }
     if (query.saved !== undefined) { clauses.push('i.is_saved = ?'); params.push(Number(query.saved)); }
     if (query.liveOnly) clauses.push('s.enabled = 1');
@@ -1809,6 +1975,7 @@ export class Store {
       }
     }
     if (query.before !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) <= ?'); params.push(query.before); }
+    if (query.fetchedBefore !== undefined) { clauses.push('i.fetched_at <= ?'); params.push(query.fetchedBefore); }
     if (query.ids !== undefined) {
       if (!query.ids.length) clauses.push('0 = 1');
       else { clauses.push(`i.id IN (${query.ids.map(() => '?').join(', ')})`); params.push(...query.ids); }
@@ -1860,11 +2027,18 @@ export class Store {
     return { ...offsets, nextOffset: query.after ? null : offsets.nextOffset, nextAfter: more && items.length ? itemPosition(items.at(-1)!) : null };
   }
 
+  /** Counts how many unread items match a mark-read filter right now. */
+  itemsMarkReadCount(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean; ids?: readonly string[]; people?: PeopleFilter | undefined }): number {
+    const { clauses, params } = this.itemWhere({ ...filter, unread: true });
+    const where = `WHERE ${clauses.join(' AND ')}`;
+    return Number(this.db.prepare(`SELECT COUNT(*) AS count FROM items i JOIN sources s ON s.id = i.source_id ${where}`).get(...params)!.count);
+  }
+
   /**
    * Marks every matching unread item read at `at`, respecting newer per-item read changes and advancing the change
    * sequence via the table's trigger for each updated row.
    */
-  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; saved?: boolean; query?: string; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, at: string): { marked: number } {
+  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean; ids?: readonly string[]; people?: PeopleFilter | undefined }, at: string): { marked: number } {
     return this.atomically(() => {
       const { clauses, params } = this.itemWhere({ ...filter, unread: true });
       clauses.push('(i.read_at IS NULL OR i.read_at <= ?)');
@@ -1920,8 +2094,292 @@ export class Store {
           WHERE item_texts.origin = 'saved' AND (item_texts.text IS NOT excluded.text OR item_texts.truncated IS NOT excluded.truncated OR item_texts.whole IS NOT excluded.whole)`)
           .run(id, input.text.text, Number(input.text.truncated), Number(input.text.whole), at);
       }
+      const savedLink = normalizeLink(input.url);
+      this.db.prepare('DELETE FROM item_links WHERE item_id = ?').run(id);
+      if (savedLink) {
+        this.db.prepare('INSERT OR IGNORE INTO item_links(item_id, canonical_url, host) VALUES (?, ?, ?)').run(id, savedLink.canonical, savedLink.host);
+      }
       return this.itemGet(id);
     });
+  }
+
+  /** Stores fetched article plain text beside an existing library item without ever overwriting feed/site whole text or claiming whole: true. */
+  itemTextSave(id: string, input: { text: string; truncated: boolean }, at: string): boolean {
+    const raw = input.text.trim();
+    if (!raw) return false;
+    const truncated = input.truncated || raw.length > MAX_ITEM_TEXT;
+    const trimmed = raw.slice(0, MAX_ITEM_TEXT);
+    const changes = Number(this.db.prepare(`INSERT INTO item_texts(item_id, text, truncated, whole, origin, kept_at)
+      VALUES (?, ?, ?, 0, 'saved', ?)
+      ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, truncated = excluded.truncated, whole = 0, kept_at = excluded.kept_at
+      WHERE item_texts.origin = 'saved'`).run(id, trimmed, Number(truncated), at).changes);
+    return changes > 0;
+  }
+
+  /** Looks up items by ID including Saved links and saved items from disabled sources, excluding X hidden words. */
+  itemsByIdsVisible(ids: readonly string[], hiddenWords: readonly string[] = []): Map<string, Item> {
+    const unique = [...new Set(ids)].slice(0, 100);
+    if (!unique.length) return new Map();
+    const clauses = [
+      `i.id IN (${unique.map(() => '?').join(', ')})`,
+      "((s.enabled = 1 AND s.removed_at IS NULL) OR s.connector_id = 'saved-page' OR i.is_saved = 1)",
+    ];
+    const params: (string | number)[] = [...unique];
+    if (hiddenWords.length) {
+      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
+      params.push(JSON.stringify(hiddenWords));
+    }
+    const rows = this.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items i JOIN sources s ON s.id = i.source_id WHERE ${clauses.join(' AND ')}`).all(...params);
+    return new Map(rows.map(row => { const item = itemFromRow(row); return [item.id, item]; }));
+  }
+
+  /** Map of source ID -> folder name for enriching Home templates. */
+  sourceFoldersById(): Map<string, string> {
+    const rows = this.db.prepare('SELECT id, folder FROM sources WHERE folder IS NOT NULL').all();
+    return new Map(rows.map(row => [String(row.id), String(row.folder)]));
+  }
+
+  /** Compact playback + transcript presence for podcast items rendered on Home. */
+  podcastHomeStates(itemIds: readonly string[]): Map<string, { position: number; duration: number; completed: boolean; hasTranscript: boolean }> {
+    const result = new Map<string, { position: number; duration: number; completed: boolean; hasTranscript: boolean }>();
+    if (!itemIds.length) return result;
+    const rows = this.db.prepare(`SELECT e.item_id, e.position, e.duration, e.completed,
+      EXISTS(SELECT 1 FROM podcast_transcripts t WHERE t.item_id = e.item_id) AS has_transcript
+      FROM podcast_episodes e WHERE e.item_id IN (${itemIds.map(() => '?').join(', ')})`).all(...itemIds);
+    for (const row of rows) {
+      result.set(String(row.item_id), {
+        position: Number(row.position),
+        duration: Number(row.duration),
+        completed: Boolean(row.completed),
+        hasTranscript: Boolean(row.has_transcript),
+      });
+    }
+    return result;
+  }
+
+  /** Finds other items across websites, saved links, and social posts that share a canonical URL with `itemId`, excluding items from the same source. */
+  itemRelated(itemId: string, options: { connectorIds?: readonly string[]; limit?: number; hiddenWords?: readonly string[] } = {}): Item[] {
+    const selfRow = this.db.prepare('SELECT source_id FROM items WHERE id = ?').get(itemId);
+    const urls = this.db.prepare('SELECT canonical_url FROM item_links WHERE item_id = ?').all(itemId).map(row => String(row.canonical_url));
+    if (!urls.length) return [];
+    return this.itemsByCanonicalUrls(urls, { ...options, excludeItemId: itemId, excludeSourceId: selfRow ? String(selfRow.source_id) : undefined });
+  }
+
+  /** Finds items sharing a normalized URL across the library. */
+  itemRelatedByUrl(rawUrl: string, options: { connectorIds?: readonly string[]; limit?: number; hiddenWords?: readonly string[] } = {}): Item[] {
+    const parsed = normalizeLink(rawUrl);
+    if (!parsed) return [];
+    return this.itemsByCanonicalUrls([parsed.canonical], options);
+  }
+
+  private itemsByCanonicalUrls(urls: readonly string[], options: { connectorIds?: readonly string[]; excludeItemId?: string; excludeSourceId?: string; limit?: number; hiddenWords?: readonly string[] }): Item[] {
+    if (!urls.length) return [];
+    const limit = Math.min(Math.max(options.limit ?? 20, 1), 50);
+    const clauses: string[] = [
+      `il.canonical_url IN (${urls.map(() => '?').join(', ')})`,
+      "((s.enabled = 1 AND s.removed_at IS NULL) OR s.connector_id = 'saved-page' OR i.is_saved = 1)",
+    ];
+    const params: (string | number)[] = [...urls];
+    if (options.excludeItemId) { clauses.push('i.id <> ?'); params.push(options.excludeItemId); }
+    if (options.excludeSourceId) { clauses.push('i.source_id <> ?'); params.push(options.excludeSourceId); }
+    if (options.connectorIds !== undefined) {
+      if (!options.connectorIds.length) return [];
+      clauses.push(`s.connector_id IN (${options.connectorIds.map(() => '?').join(', ')})`);
+      params.push(...options.connectorIds);
+    }
+    if (options.hiddenWords?.length) {
+      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
+      params.push(JSON.stringify(options.hiddenWords));
+    }
+    const rows = this.db.prepare(`SELECT DISTINCT ${ITEM_COLUMNS}
+      FROM item_links il
+      JOIN items i ON i.id = il.item_id
+      JOIN sources s ON s.id = i.source_id
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id
+      LIMIT ?`).all(...params, limit);
+    return rows.map(itemFromRow);
+  }
+
+  /** Aggregates top outbound hosts linked by followed sources that the user is not already subscribed to (scoped strictly to readable connectors). */
+  blogrollDiscover(options: { readable: readonly string[]; favoritesOnly?: boolean; folder?: string; limit?: number; hiddenWords?: readonly string[] }): { host: string; links: number; sources: number; sampleSources: string[]; sampleUrls: string[] }[] {
+    if (!options.readable.length) return [];
+    const limit = Math.min(Math.max(options.limit ?? 15, 1), 25);
+    // Only exclude hosts from readable sources + built-in platform hosts so unshared sources are never leaked by omission.
+    const excludedHosts = new Set<string>(BLOGROLL_EXCLUDED_HOSTS);
+    const liveSources = this.db.prepare(`SELECT connector_id, config FROM sources WHERE removed_at IS NULL AND connector_id IN (${options.readable.map(() => '?').join(', ')})`).all(...options.readable);
+    for (const row of liveSources) {
+      const cfg = parseConfig(row.config);
+      for (const field of ['url', 'feedUrl', 'siteUrl', 'instance']) {
+        const raw = typeof cfg[field] === 'string' ? cfg[field] : null;
+        if (!raw) continue;
+        const parsed = normalizeLink(raw.includes('://') ? raw : `https://${raw}`);
+        if (parsed) excludedHosts.add(parsed.host);
+      }
+    }
+    // Also exclude own publication hosts from readable RSS, podcast, and Mastodon items by normalizing i.url directly.
+    const ownUrls = this.db.prepare(`SELECT DISTINCT i.url FROM items i
+      JOIN sources s ON s.id = i.source_id
+      WHERE s.removed_at IS NULL AND s.connector_id IN (${options.readable.map(() => '?').join(', ')})
+        AND s.connector_id IN ('rss', 'podcast', 'mastodon')
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC
+      LIMIT 4000`).all(...options.readable);
+    for (const row of ownUrls) {
+      const parsed = normalizeLink(String(row.url));
+      if (parsed) excludedHosts.add(parsed.host);
+    }
+
+    const excludedList = [...excludedHosts];
+    const clauses: string[] = [
+      `s.connector_id IN (${options.readable.map(() => '?').join(', ')})`,
+      's.enabled = 1',
+      's.removed_at IS NULL',
+    ];
+    const params: (string | number)[] = [...options.readable];
+    if (excludedList.length && excludedList.length <= 500) {
+      clauses.push(`il.host NOT IN (${excludedList.map(() => '?').join(', ')})`);
+      params.push(...excludedList);
+    }
+    if (options.favoritesOnly) clauses.push('s.favorite = 1');
+    if (options.folder) { clauses.push('lower_u(s.folder) = lower_u(?)'); params.push(options.folder); }
+    if (options.hiddenWords?.length) {
+      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
+      params.push(JSON.stringify(options.hiddenWords));
+    }
+    const rows = this.db.prepare(`SELECT il.host, il.canonical_url, s.name AS source_name, s.id AS source_id
+      FROM item_links il
+      JOIN items i ON i.id = il.item_id
+      JOIN sources s ON s.id = i.source_id
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC
+      LIMIT 4000`).all(...params);
+    const byHost = new Map<string, { links: Set<string>; sources: Map<string, string> }>();
+    for (const row of rows) {
+      const host = String(row.host);
+      if (excludedHosts.has(host)) continue;
+      let entry = byHost.get(host);
+      if (!entry) { entry = { links: new Set(), sources: new Map() }; byHost.set(host, entry); }
+      entry.links.add(String(row.canonical_url));
+      entry.sources.set(String(row.source_id), String(row.source_name));
+    }
+    return [...byHost.entries()]
+      .map(([host, data]) => ({
+        host,
+        links: data.links.size,
+        sources: data.sources.size,
+        sampleSources: [...data.sources.values()].slice(0, 5),
+        sampleUrls: [...data.links].slice(0, 3).map(u => u.slice(0, 300)),
+      }))
+      .sort((a, b) => b.sources - a.sources || b.links - a.links || a.host.localeCompare(b.host))
+      .slice(0, limit);
+  }
+
+  /** Read-only source health & reading stats across live non-virtual sources, for library gardening. */
+  sourcesAudit(options: {
+    connectorIds?: readonly string[];
+    connectorId?: string;
+    folder?: string;
+    sort?: 'unread' | 'stale' | 'low_read' | 'most_saved' | 'volume';
+    staleDays?: number;
+    limit?: number;
+    nowMs: number;
+  }) {
+    const readable = (options.connectorIds ?? ['rss', 'podcast', 'youtube', 'bluesky', 'mastodon', 'x'])
+      .filter(id => id !== 'saved-page' && id !== 'site');
+    if (!readable.length) return { total: 0, summary: { totalSources: 0, enabledSources: 0, staleSources: 0, totalUnread: 0 }, items: [] };
+    if (options.connectorId && !readable.includes(options.connectorId)) {
+      return { total: 0, summary: { totalSources: 0, enabledSources: 0, staleSources: 0, totalUnread: 0 }, items: [] };
+    }
+    const clauses: string[] = ['s.removed_at IS NULL'];
+    const params: (string | number)[] = [];
+    if (options.connectorId) {
+      clauses.push('s.connector_id = ?');
+      params.push(options.connectorId);
+    } else {
+      clauses.push(`s.connector_id IN (${readable.map(() => '?').join(', ')})`);
+      params.push(...readable);
+    }
+    if (options.folder) {
+      clauses.push('lower_u(s.folder) = lower_u(?)');
+      params.push(options.folder);
+    }
+    const rows = this.db.prepare(`
+      SELECT
+        s.id, s.name, s.connector_id, s.enabled, s.favorite, s.weight, s.folder,
+        s.last_synced_at, (s.last_error IS NOT NULL AND s.last_error != '') AS has_error,
+        COUNT(i.id) AS total_items,
+        SUM(CASE WHEN i.id IS NOT NULL AND i.is_read = 0 THEN 1 ELSE 0 END) AS unread_items,
+        SUM(CASE WHEN i.id IS NOT NULL AND i.is_read = 1 THEN 1 ELSE 0 END) AS read_items,
+        SUM(CASE WHEN i.id IS NOT NULL AND i.is_saved = 1 THEN 1 ELSE 0 END) AS saved_items,
+        MAX(COALESCE(i.published_at, i.fetched_at)) AS last_published_at
+      FROM sources s
+      LEFT JOIN items i ON i.source_id = s.id
+      WHERE ${clauses.join(' AND ')}
+      GROUP BY s.id
+    `).all(...params);
+
+    const staleDays = options.staleDays ?? 60;
+    const dayMs = 86_400_000;
+    const mapped = rows.map(row => {
+      const totalItems = Number(row.total_items) || 0;
+      const unreadItems = Number(row.unread_items) || 0;
+      const readItems = Number(row.read_items) || 0;
+      const savedItems = Number(row.saved_items) || 0;
+      const lastPublishedAt = typeof row.last_published_at === 'string' ? row.last_published_at : null;
+      const pubMs = lastPublishedAt ? Date.parse(lastPublishedAt) : NaN;
+      const daysSincePublished = Number.isFinite(pubMs) ? Math.max(0, Math.floor((options.nowMs - pubMs) / dayMs)) : null;
+      const readRate = totalItems > 0 ? Math.round((readItems / totalItems) * 100) : null;
+      return {
+        id: String(row.id),
+        name: String(row.name),
+        connectorId: String(row.connector_id),
+        enabled: Boolean(row.enabled),
+        favorite: Boolean(row.favorite),
+        weight: Number(row.weight),
+        folder: typeof row.folder === 'string' ? row.folder : null,
+        totalItems,
+        unreadItems,
+        readItems,
+        savedItems,
+        readRate,
+        lastPublishedAt,
+        daysSincePublished,
+        lastSyncedAt: typeof row.last_synced_at === 'string' ? row.last_synced_at : null,
+        hasError: Boolean(row.has_error),
+      };
+    });
+
+    const summary = {
+      totalSources: mapped.length,
+      enabledSources: mapped.filter(r => r.enabled).length,
+      staleSources: mapped.filter(r => r.daysSincePublished === null || r.daysSincePublished >= staleDays).length,
+      totalUnread: mapped.reduce((sum, r) => sum + r.unreadItems, 0),
+    };
+
+    const sort = options.sort ?? 'unread';
+    const sorted = [...mapped].sort((a, b) => {
+      if (sort === 'stale') {
+        const aDays = a.daysSincePublished ?? Number.MAX_SAFE_INTEGER;
+        const bDays = b.daysSincePublished ?? Number.MAX_SAFE_INTEGER;
+        return bDays - aDays || a.name.localeCompare(b.name);
+      }
+      if (sort === 'low_read') {
+        // Put high-volume sources with lowest read rate first; empty sources last.
+        const aRate = a.readRate ?? 101;
+        const bRate = b.readRate ?? 101;
+        return aRate - bRate || b.totalItems - a.totalItems || a.name.localeCompare(b.name);
+      }
+      if (sort === 'most_saved') {
+        return b.savedItems - a.savedItems || b.readItems - a.readItems || a.name.localeCompare(b.name);
+      }
+      if (sort === 'volume') {
+        return b.totalItems - a.totalItems || b.unreadItems - a.unreadItems || a.name.localeCompare(b.name);
+      }
+      return b.unreadItems - a.unreadItems || b.totalItems - a.totalItems || a.name.localeCompare(b.name);
+    });
+
+    const limit = Math.min(Math.max(options.limit ?? 25, 1), 50);
+    return { total: sorted.length, summary, items: sorted.slice(0, limit) };
   }
 
   /** The library's copies of these posts, from live sources of one connector. A conversation shows their read and saved state. */

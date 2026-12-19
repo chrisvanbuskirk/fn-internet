@@ -8,6 +8,7 @@ import type { FeedRead, FeedReadJob, FeedReadReply } from './feed-reader.js';
 import { articleUrl } from './http.js';
 import { feedArtwork, htmlArtwork } from './images.js';
 import { articleText, firstTitle, plainText, stopsEarly } from './markup.js';
+import { plainYoutubeDescription } from '../core/youtube-chapters.js';
 import { podcastAddress, podcastLinks } from '../core/podcast-audio.js';
 import { podcastDetails, type PodcastDetails } from '../core/podcast-types.js';
 import { parseFeedUrl } from './http.js';
@@ -131,6 +132,18 @@ function showDiscovery(feed: Record<string, any>) {
   return { hosts: [...hosts.values()], recommendations: [...recommendations.values()] };
 }
 
+function mediaGroupDescription(group: unknown): string | undefined {
+  if (!group || typeof group !== 'object') return undefined;
+  const raw = (group as Record<string, unknown>)['media:description'];
+  if (typeof raw === 'string') return raw;
+  if (Array.isArray(raw)) {
+    const first = raw[0];
+    if (typeof first === 'string') return first;
+    if (first && typeof first === 'object' && typeof (first as Record<string, unknown>)._ === 'string') return (first as Record<string, string>)._;
+  }
+  return undefined;
+}
+
 async function read({ body, url: base, audioLinks }: FeedReadJob): Promise<FeedRead> {
   if (/<!DOCTYPE|<!ENTITY/i.test(body)) throw new Error('Feed document types and custom entities are not supported.');
   const feed = await parser.parseString(body);
@@ -146,16 +159,23 @@ async function read({ body, url: base, audioLinks }: FeedReadJob): Promise<FeedR
     const externalId = stableId(entry.guid ?? entry.id, originalUrl);
     if (seen.has(externalId)) continue;
     seen.add(externalId);
-    const rawSummary = plainText(entry['content:encoded'] ?? entry.content ?? entry.summary ?? entry.contentSnippet, 1_000);
+    const mediaDesc = audioLinks ? undefined : mediaGroupDescription(entry['media:group']);
+    const isYoutubeFeed = /^https?:\/\/(?:www\.)?youtube\.com\//i.test(base);
+    const rawSummary = plainText(entry['content:encoded'] ?? entry.content ?? entry.summary ?? entry.contentSnippet ?? mediaDesc, 1_000);
     // What the feed carries of the article: content:encoded, an Atom entry's content, or an RSS description. It's kept
     // only when it says more than the summary does, or has paragraphs the summary ran together. A podcast's notes are
-    // kept as its notes.
-    const whole = audioLinks ? undefined : articleText(entry['content:encoded'] ?? entry.content, MOST_TEXT);
+    // kept as its notes. For YouTube Atom feeds, media:group/media:description holds the line-broken description; for
+    // other feeds, any media:description goes through articleText so HTML tags are always stripped.
+    const rawBody = entry['content:encoded'] ?? entry.content;
+    const whole = audioLinks ? undefined
+      : rawBody ? articleText(rawBody, MOST_TEXT)
+        : mediaDesc ? (isYoutubeFeed ? plainYoutubeDescription(mediaDesc, MOST_TEXT) : articleText(mediaDesc, MOST_TEXT))
+          : undefined;
     const text = whole && (whole.text.length > rawSummary.length || whole.text.includes('\n')) ? whole : undefined;
     // It's called the whole article only when that's clear: it came from where feeds put whole articles, which an RSS
-    // description isn't, none of it was cut, and it doesn't end the way an excerpt does. Anything else is kept as what
-    // the feed carries, so the article itself stays on offer.
-    const fromArticle = typeof entry['content:encoded'] === 'string' || entry.rssDescription === undefined;
+    // description or media:description isn't, none of it was cut, and it doesn't end the way an excerpt does. Anything
+    // else is kept as what the feed carries, so the article itself stays on offer.
+    const fromArticle = Boolean(rawBody) && (typeof entry['content:encoded'] === 'string' || entry.rssDescription === undefined);
     const textWhole = Boolean(text) && fromArticle && !text!.truncated && !stopsEarly(text!.text);
     const author = plainText(entry.creator ?? entry.author, 200);
     const timestamp = dateOf(entry);

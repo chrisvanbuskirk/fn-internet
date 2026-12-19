@@ -1,14 +1,25 @@
-const READS_LIBRARY = new Set(['items_list', 'item_read', 'today_read', 'edition', 'sources_list', 'catalog_search', 'chat_list', 'chat_read', 'chat_search', 'notes_list', 'note_read', 'library_status']);
+const READS_LIBRARY = new Set(['items_list', 'item_read', 'today_read', 'edition', 'sources_list', 'sources_find', 'catalog_search', 'chat_list', 'chat_read', 'chat_search', 'notes_list', 'note_read', 'library_status', 'collection_log', 'schedule_read', 'retention_read', 'app_settings_read', 'x_feed_status']);
 
 /** What the agent is doing, from the last tool it used. A model writing a page streams nothing for a minute, so this is all there is to go on. */
 export function workingLabel(tool: string | null): string {
+  if (!tool) return 'Working';
   if (tool === 'home_publish' || tool === 'home_patch' || tool === 'home_undo') return 'Changing the page';
-  if (tool?.startsWith('home_')) return 'Working on the page';
+  if (tool.startsWith('home_')) return 'Working on the page';
+  if (tool === 'library_research') return 'Researching your library';
+  if (tool === 'podcast_search' || tool === 'podcast_top') return 'Searching podcasts';
+  if (tool === 'podcast_transcript') return 'Reading a transcript';
+  if (tool.startsWith('podcast_')) return 'Checking podcasts';
   if (tool === 'page_read' || tool === 'item_article' || tool === 'firecrawl_read') return 'Reading a page';
   if (tool === 'web_search') return 'Searching the web';
-  if (tool === 'podcast_search') return 'Searching podcasts';
   if (tool === 'youtube_search') return 'Searching YouTube';
-  if (tool && READS_LIBRARY.has(tool)) return 'Reading your library';
+  if (tool === 'people_list' || tool === 'people_set' || tool === 'x_words') return 'Checking people';
+  if (tool.startsWith('channel_')) return 'Checking your account';
+  if (tool.startsWith('ui_')) return 'Opening in the app';
+  if (tool === 'items_mark_read') return 'Marking items read';
+  if (tool === 'item_save_url') return 'Saving a link';
+  if (tool === 'note_save') return 'Saving a note';
+  if (tool === 'sources_update') return 'Updating a source';
+  if (READS_LIBRARY.has(tool)) return 'Reading your library';
   return 'Working';
 }
 

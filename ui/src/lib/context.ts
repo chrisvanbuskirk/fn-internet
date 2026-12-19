@@ -3,8 +3,8 @@ import type { KeysStatus, PublicSource, ServerStatus, Status } from './types.ts'
 import type { SettingsSection } from './settings-nav.ts';
 import type { ConnectionsSection } from './connections-nav.ts';
 
-export type View = 'home' | 'today' | 'source' | 'youtube' | 'podcasts' | 'everything' | 'saved' | 'agent' | 'automations' | 'browser' | 'connections' | 'connection' | 'settings' | 'people' | 'mentions';
-export interface Route { view: View; transcripts?: boolean; collectionHistory?: boolean; sourceId: string | null; chatId?: string | null; automationId?: string | null; refreshId?: string | null; connectionId?: string | null; from?: string | null; settingsSection?: SettingsSection | null; /** In People: the one network shown, or null for all of them. */ network?: 'x' | 'bluesky' | 'mastodon' | null; /** In People: everyone as a list, with one person's page beside it, where `sourceId` says whose. */ everyone?: boolean }
+export type View = 'home' | 'today' | 'source' | 'folder' | 'youtube' | 'podcasts' | 'everything' | 'saved' | 'agent' | 'automations' | 'browser' | 'connections' | 'connection' | 'settings' | 'people' | 'mentions';
+export interface Route { view: View; transcripts?: boolean; collectionHistory?: boolean; sourceId: string | null; folder?: string | null; chatId?: string | null; noteId?: string | null; automationId?: string | null; refreshId?: string | null; connectionId?: string | null; from?: string | null; settingsSection?: SettingsSection | null; /** In People: the one network shown, or null for all of them. */ network?: 'x' | 'bluesky' | 'mastodon' | null; /** In People: everyone as a list, with one person's page beside it, where `sourceId` says whose. */ everyone?: boolean }
 
 /** The panels that can show on the window's right edge: a refresh as it runs, and what ran on a schedule. */
 export type SidePanel = 'refresh' | 'runs';
