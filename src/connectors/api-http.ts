@@ -485,16 +485,24 @@ export interface SpeechSynthesisOptions {
 }
 export type SpeechSynthesizer = (options: SpeechSynthesisOptions) => Promise<{ bytes: Buffer; mime: 'audio/mpeg' }>;
 
-const TTS_MAX_CHARS = 12_000;
+const OPENAI_TTS_MAX_CHARS = 4_000;
+const ELEVENLABS_TTS_MAX_CHARS = 10_000;
 const TTS_MAX_BYTES = 32 * 1024 * 1024;
 const TTS_TIMEOUT_MS = 90_000;
+
+/** Validates that a binary audio response looks like an MP3 (ID3 tag or MPEG audio frame sync). */
+function looksLikeMp3(buffer: Buffer): boolean {
+  if (buffer.length < 16) return false;
+  if (buffer[0] === 0x49 && buffer[1] === 0x44 && buffer[2] === 0x33) return true; // 'ID3'
+  return buffer[0] === 0xFF && (buffer[1]! & 0xE0) === 0xE0;
+}
 
 /** What an OpenAI TTS request sends and where. Exported so tests can verify it without a network. */
 export function openaiSpeechRequest(options: { apiKey: string; text: string; voice?: string }) {
   const { apiKey, text } = options;
   if (!apiKey || apiKey.length > 8_192 || /[\r\n\x00]/.test(apiKey)) throw new ApiRequestError('Invalid provider credential.');
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > TTS_MAX_CHARS) throw new ApiRequestError('Speech text must be between 1 and 12,000 characters.');
+  if (!trimmed || trimmed.length > OPENAI_TTS_MAX_CHARS) throw new ApiRequestError(`OpenAI speech text must be between 1 and ${OPENAI_TTS_MAX_CHARS.toLocaleString('en-US')} characters.`);
   if (trimmed.includes(apiKey)) throw new ApiRequestError('A key cannot be sent as part of a request.');
   const voice = (options.voice ?? 'nova') as OpenAiTtsVoice;
   if (!(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) throw new ApiRequestError('Unsupported OpenAI speech voice.');
@@ -511,12 +519,14 @@ export function elevenLabsSpeechRequest(options: { apiKey: string; text: string;
   const { apiKey, text } = options;
   if (!apiKey || apiKey.length > 8_192 || /[\r\n\x00]/.test(apiKey)) throw new ApiRequestError('Invalid provider credential.');
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > TTS_MAX_CHARS) throw new ApiRequestError('Speech text must be between 1 and 12,000 characters.');
+  if (!trimmed || trimmed.length > ELEVENLABS_TTS_MAX_CHARS) throw new ApiRequestError(`ElevenLabs speech text must be between 1 and ${ELEVENLABS_TTS_MAX_CHARS.toLocaleString('en-US')} characters.`);
   if (trimmed.includes(apiKey)) throw new ApiRequestError('A key cannot be sent as part of a request.');
   const voice = options.voice ?? ELEVENLABS_DEFAULT_VOICE;
   if (!/^[A-Za-z0-9]{10,40}$/.test(voice)) throw new ApiRequestError('Unsupported ElevenLabs voice ID.');
+  const url = new URL(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`);
+  if (url.href.includes(apiKey)) throw new ApiRequestError('A key cannot be sent as part of a request.');
   return {
-    url: new URL(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`),
+    url,
     voice,
     headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
     body: JSON.stringify({ text: trimmed, model_id: 'eleven_multilingual_v2' }),
@@ -556,7 +566,8 @@ export const synthesizeSpeech: SpeechSynthesizer = async options => {
         if (status !== 200) {
           res.destroy();
           if (status === 401 || status === 403) reject(new ProviderRefusedError(`${company} rejected the API key. Check your key in Connections.`, status));
-          else if (status === 402 || status === 422 || status === 429) reject(new ProviderBusyError(`${company} declined or rate-limited this request. Check your credits or plan limits.`, status));
+          else if (status === 422) reject(new ProviderRefusedError(`${company} rejected the speech request parameters. Check the voice ID or text.`, status));
+          else if (status === 402 || status === 429) reject(new ProviderBusyError(`${company} declined or rate-limited this request. Check your credits or plan limits.`, status));
           else if (status >= 400 && status < 500) reject(new ProviderRefusedError(`${company} returned HTTP ${status}.`, status));
           else reject(new ProviderUnavailableError(`${company} could not generate speech right now. You can retry.`));
           return;
@@ -566,8 +577,8 @@ export const synthesizeSpeech: SpeechSynthesizer = async options => {
           reject(new ApiRequestError(`${company} returned an unsupported response encoding.`));
           return;
         }
-        const contentType = String(res.headers['content-type'] ?? '').toLowerCase();
-        if (contentType && !contentType.startsWith('audio/') && !contentType.startsWith('application/octet-stream')) {
+        const contentType = String(res.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+        if (!['audio/mpeg', 'audio/mp3', 'application/octet-stream'].includes(contentType)) {
           res.destroy();
           reject(new ApiRequestError(`${company} returned an unexpected audio content type.`));
           return;
@@ -591,7 +602,7 @@ export const synthesizeSpeech: SpeechSynthesizer = async options => {
         res.on('aborted', () => reject(new ProviderUnavailableError(`${company} audio response was interrupted.`)));
         res.on('end', () => {
           const audio = Buffer.concat(chunks);
-          if (!audio.length) reject(new ApiRequestError(`${company} returned empty audio.`));
+          if (!looksLikeMp3(audio)) reject(new ApiRequestError(`${company} returned invalid MP3 audio.`));
           else resolve({ bytes: audio, mime: 'audio/mpeg' });
         });
       });

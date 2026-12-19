@@ -124,8 +124,16 @@ export class PodcastStore {
       }));
   }
   /** Called in a transaction. Only changed positions advance the device change sequence. */
-  setUpNext(ids: readonly string[], now: string, removed?: string) {
-    if (removed) this.db.prepare('UPDATE podcast_episodes SET queue_position = NULL WHERE item_id = ? AND queue_position IS NOT NULL').run(removed);
+  setUpNext(ids: readonly string[], now: string, removed?: string, clearOthers = false) {
+    if (clearOthers) {
+      if (ids.length === 0) {
+        this.db.prepare('UPDATE podcast_episodes SET queue_position = NULL WHERE queue_position IS NOT NULL').run();
+      } else {
+        this.db.prepare(`UPDATE podcast_episodes SET queue_position = NULL WHERE queue_position IS NOT NULL AND item_id NOT IN (${ids.map(() => '?').join(', ')})`).run(...ids);
+      }
+    } else if (removed) {
+      this.db.prepare('UPDATE podcast_episodes SET queue_position = NULL WHERE item_id = ? AND queue_position IS NOT NULL').run(removed);
+    }
     const set = this.db.prepare(`UPDATE podcast_episodes SET queue_added_at = CASE WHEN queue_position IS NULL THEN ? ELSE queue_added_at END,
       queue_position = ? WHERE item_id = ? AND queue_position IS NOT ?`);
     for (const [index, id] of ids.entries()) set.run(now, index + 1, id, index + 1);

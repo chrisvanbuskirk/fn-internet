@@ -13308,6 +13308,17 @@
       "get": {
         "operationId": "streamNoteAudio",
         "summary": "Stream a note's local audio briefing MP3",
+        "parameters": [
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "description": "Optional byte range, such as bytes=0-1023.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The full audio briefing.",
@@ -13373,12 +13384,32 @@
       "head": {
         "operationId": "headNoteAudio",
         "summary": "Check a note's local audio briefing headers",
+        "parameters": [
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "description": "Optional byte range, such as bytes=0-1023.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Audio headers."
           },
+          "206": {
+            "description": "Partial range audio headers."
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back."
+          },
           "404": {
             "description": "Note or generated audio briefing not found."
+          },
+          "416": {
+            "description": "Requested byte range cannot be satisfied."
           }
         },
         "security": [
@@ -13413,7 +13444,7 @@
             "name": "Idempotency-Key",
             "in": "header",
             "required": false,
-            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID.",
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -13423,7 +13454,7 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -13439,6 +13470,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NoteAudioMeta"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid provider, voice, or empty note text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -13472,8 +13523,55 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Idempotency-Key reused with a different request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Speech provider rate-limited or declined for insufficient credits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Speech provider request failed or returned invalid audio.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Credential store is locked or unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "device": [
+              "library.write"
+            ]
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteNoteAudio",
@@ -13499,7 +13597,7 @@
             "name": "Idempotency-Key",
             "in": "header",
             "required": false,
-            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID.",
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -13527,6 +13625,16 @@
               }
             }
           },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Only available on this computer with the app token.",
             "content": {
@@ -13547,7 +13655,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "device": [
+              "library.write"
+            ]
+          }
+        ]
       }
     },
     "/agent/sending": {

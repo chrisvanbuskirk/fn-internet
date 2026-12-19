@@ -63,7 +63,7 @@ export function createYoutubeConnector(fetcher?: FeedFetcher, apiFetcher: ApiFet
           const date = details.videoPublishedAt ?? snippet.publishedAt;
           const timestamp = typeof date === 'string' ? Date.parse(date) : NaN;
           const summary = plainText(snippet.description, 1000);
-          const fullDesc = plainYoutubeDescription(snippet.description, 100_000);
+          const fullDesc = plainYoutubeDescription(snippet.description);
           const text = fullDesc && (fullDesc.text.length > summary.length || fullDesc.text.includes('\n')) ? fullDesc : undefined;
           const author = plainText(snippet.videoOwnerChannelTitle ?? snippet.channelTitle, 200);
           items.push({ externalId: `yt:video:${videoId}`, kind: 'video', title, url: `https://www.youtube.com/watch?v=${videoId}`,

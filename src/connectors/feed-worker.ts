@@ -160,12 +160,17 @@ async function read({ body, url: base, audioLinks }: FeedReadJob): Promise<FeedR
     if (seen.has(externalId)) continue;
     seen.add(externalId);
     const mediaDesc = audioLinks ? undefined : mediaGroupDescription(entry['media:group']);
+    const isYoutubeFeed = /^https?:\/\/(?:www\.)?youtube\.com\//i.test(base);
     const rawSummary = plainText(entry['content:encoded'] ?? entry.content ?? entry.summary ?? entry.contentSnippet ?? mediaDesc, 1_000);
     // What the feed carries of the article: content:encoded, an Atom entry's content, or an RSS description. It's kept
     // only when it says more than the summary does, or has paragraphs the summary ran together. A podcast's notes are
-    // kept as its notes. For YouTube Atom feeds, media:group/media:description holds the line-broken description.
+    // kept as its notes. For YouTube Atom feeds, media:group/media:description holds the line-broken description; for
+    // other feeds, any media:description goes through articleText so HTML tags are always stripped.
     const rawBody = entry['content:encoded'] ?? entry.content;
-    const whole = audioLinks ? undefined : rawBody ? articleText(rawBody, MOST_TEXT) : mediaDesc ? plainYoutubeDescription(mediaDesc, MOST_TEXT) : undefined;
+    const whole = audioLinks ? undefined
+      : rawBody ? articleText(rawBody, MOST_TEXT)
+        : mediaDesc ? (isYoutubeFeed ? plainYoutubeDescription(mediaDesc, MOST_TEXT) : articleText(mediaDesc, MOST_TEXT))
+          : undefined;
     const text = whole && (whole.text.length > rawSummary.length || whole.text.includes('\n')) ? whole : undefined;
     // It's called the whole article only when that's clear: it came from where feeds put whole articles, which an RSS
     // description or media:description isn't, none of it was cut, and it doesn't end the way an excerpt does. Anything

@@ -19,6 +19,7 @@ import { holdLibrary, HomeConflict } from '../core/store.js';
 import { AgentRequestError, agentTokenMatches, createAgentToken, type Agent } from '../core/agent.js';
 import { DeviceError, type Device } from '../core/devices.js';
 import { KeyCheckError } from '../core/key-check.js';
+import { ApiRequestError, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError } from '../connectors/api-http.js';
 import { ClientLogin, LoginPageError, LoginTokenError } from '../core/client-login.js';
 import { DirectorySearchError, type DirectorySearchInput, type DirectoryTopInput } from '../core/directory-search.js';
 import { POST_IMAGE_SLOTS } from '../core/posts.js';
@@ -428,9 +429,9 @@ function sendImage(req: IncomingMessage, res: ServerResponse, image: { body: Buf
 const KEEP_PICTURE = { item: 86_400, person: 3_600, mention: 3_600, conversation: 900, icon: 86_400 } as const;
 
 /** An episode's audio, whole or a range of it. Its headers come from the core, which never caches it. */
-function sendAudio(req: IncomingMessage, res: ServerResponse, audio: ReturnType<InternetService['podcasts']['audio']>): void {
+function sendAudio(req: IncomingMessage, res: ServerResponse, audio: ReturnType<InternetService['podcasts']['audio']> & { close?: () => void }): void {
   res.writeHead(audio.status, audio.headers);
-  if (req.method === 'HEAD') { res.end(); return; }
+  if (req.method === 'HEAD') { audio.close?.(); res.end(); return; }
   const stream = audio.stream();
   res.once('close', () => stream.destroy());
   stream.on('error', () => res.destroy());
@@ -1015,13 +1016,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, service.noteAudioDelete(id));
         } else {
           if (req.headers['x-fn-internet'] !== '1') throw new HttpError(403, 'Mutation requests require X-Fn-Internet: 1.', 'marker_missing');
-          const controller = new AbortController(), abort = () => controller.abort();
-          res.once('close', abort);
           try {
-            json(res, 201, await service.noteAudioGenerate(id, await readJson(req), controller.signal));
+            // Do not abort synthesis on client disconnect: the provider may already bill for the request.
+            json(res, 201, await service.noteAudioGenerate(id, await readJson(req)));
           } catch (error) {
-            throw error instanceof KeyCheckError ? new HttpError(409, error.message, error.code) : error;
-          } finally { res.off('close', abort); }
+            if (error instanceof KeyCheckError) throw new HttpError(409, error.message, error.code);
+            if (error instanceof ProviderBusyError) throw new HttpError(429, error.message, 'rate_limited');
+            if (error instanceof ProviderRefusedError) throw new HttpError(error.status === 422 ? 400 : 502, error.message, error.status === 422 ? 'invalid_request' : 'provider_failed');
+            if (error instanceof ProviderUnavailableError || error instanceof ApiRequestError) throw new HttpError(502, error.message, 'provider_failed');
+            if (error instanceof Error && error.message === 'Speech request timed out.') throw new HttpError(502, error.message, 'provider_failed');
+            throw error;
+          }
         }
       } else if (/^\/api\/notes\/[^/]+$/.test(path)) {
         method(req, ['GET', 'PATCH', 'DELETE']); query(url, []);

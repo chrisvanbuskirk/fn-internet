@@ -353,46 +353,71 @@ function NoteEditor({ initial, onSave, onCancel }: { initial: { id?: string; tit
   );
 }
 
-function NoteAudioBar({ noteId, updatedAt }: { noteId: string; updatedAt: string }) {
+function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; noteBodyLength: number; refreshKey: number }) {
   const { fail, announce } = useApp();
   const [status, setStatus] = useState<NoteAudioStatus | null>(null);
-  const [working, setWorking] = useState(false);
+  const [busyAction, setBusyAction] = useState<'openai' | 'elevenlabs' | 'remove' | null>(null);
+  const [confirmProvider, setConfirmProvider] = useState<'openai' | 'elevenlabs' | null>(null);
   const [revision, setRevision] = useState(0);
+  const activeNote = useRef(noteId);
+  activeNote.current = noteId;
+
+  const loadMeta = useCallback(() => {
+    const target = noteId;
+    void api<NoteAudioStatus>(`/notes/${encodeURIComponent(target)}/audio/meta`)
+      .then(data => { if (activeNote.current === target) setStatus(data); }, () => { if (activeNote.current === target) setStatus(null); });
+  }, [noteId]);
 
   useEffect(() => {
-    let current = true;
-    setStatus(null);
-    void api<NoteAudioStatus>(`/notes/${encodeURIComponent(noteId)}/audio/meta`)
-      .then(data => { if (current) setStatus(data); }, () => { if (current) setStatus(null); });
-    return () => { current = false; };
-  }, [noteId, updatedAt]);
+    loadMeta();
+  }, [loadMeta, refreshKey]);
 
   if (!status || (!status.audio && !status.providers.length)) return null;
 
+  const regenerateProvider = status.audio
+    ? (status.providers.includes(status.audio.provider) ? status.audio.provider : status.providers[0] ?? null)
+    : null;
+
+  const costNote = (provider: 'openai' | 'elevenlabs') => {
+    const capped = Math.min(noteBodyLength, provider === 'openai' ? 4_000 : 10_000);
+    if (provider === 'openai') {
+      const ceilCents = Math.max(1, Math.ceil((capped / 1_000_000) * 15 * 100));
+      return `Sends up to ${capped.toLocaleString('en-US')} characters to OpenAI (at most $${(ceilCents / 100).toFixed(2)}).`;
+    }
+    const ceilCents = Math.max(1, Math.ceil((capped / 1_000) * 0.30 * 100));
+    return `Sends up to ${capped.toLocaleString('en-US')} characters to ElevenLabs (at most $${(ceilCents / 100).toFixed(2)}).`;
+  };
+
   const generate = async (provider: 'openai' | 'elevenlabs') => {
-    setWorking(true);
+    const target = noteId;
+    setConfirmProvider(null);
+    setBusyAction(provider);
     try {
-      const audio = await agentApi<NoteAudioMeta>(`/notes/${encodeURIComponent(noteId)}/audio`, { method: 'POST', body: { provider } });
+      const audio = await agentApi<NoteAudioMeta>(`/notes/${encodeURIComponent(target)}/audio`, { method: 'POST', body: { provider } });
+      if (activeNote.current !== target) return;
       setStatus(prev => ({ audio, providers: prev?.providers ?? [provider] }));
       setRevision(n => n + 1);
       announce('Audio briefing ready.');
     } catch (error) {
-      fail(error);
+      if (activeNote.current === target) fail(error);
     } finally {
-      setWorking(false);
+      if (activeNote.current === target) setBusyAction(null);
     }
   };
 
   const remove = async () => {
-    setWorking(true);
+    const target = noteId;
+    setConfirmProvider(null);
+    setBusyAction('remove');
     try {
-      await agentApi(`/notes/${encodeURIComponent(noteId)}/audio`, { method: 'DELETE' });
+      await agentApi(`/notes/${encodeURIComponent(target)}/audio`, { method: 'DELETE' });
+      if (activeNote.current !== target) return;
       setStatus(prev => prev ? { ...prev, audio: null } : null);
       announce('Audio briefing removed.');
     } catch (error) {
-      fail(error);
+      if (activeNote.current === target) fail(error);
     } finally {
-      setWorking(false);
+      if (activeNote.current === target) setBusyAction(null);
     }
   };
 
@@ -401,19 +426,27 @@ function NoteAudioBar({ noteId, updatedAt }: { noteId: string; updatedAt: string
       <div className="note-audio-head">
         <span className="note-audio-label"><Headphones size={13} aria-hidden="true" /> Audio briefing</span>
         <div className="note-audio-actions">
-          {status.audio ? (
+          {confirmProvider ? (
             <>
-              {status.providers.length > 0 && (
-                <button type="button" className="btn btn-small" disabled={working} onClick={() => void generate(status.audio!.provider)}>
-                  {working ? 'Generating…' : 'Regenerate'}
+              <span className="hint">{costNote(confirmProvider)}</span>
+              <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => void generate(confirmProvider)}>Confirm</button>
+              <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => setConfirmProvider(null)}>Cancel</button>
+            </>
+          ) : status.audio ? (
+            <>
+              {regenerateProvider && (
+                <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => setConfirmProvider(regenerateProvider)}>
+                  {busyAction === regenerateProvider ? 'Generating…' : 'Regenerate'}
                 </button>
               )}
-              <button type="button" className="btn btn-small" disabled={working} onClick={() => void remove()}>Remove audio</button>
+              <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => void remove()}>
+                {busyAction === 'remove' ? 'Removing…' : 'Remove audio'}
+              </button>
             </>
           ) : (
             status.providers.map(provider => (
-              <button key={provider} type="button" className="btn btn-small" disabled={working} onClick={() => void generate(provider)}>
-                {working ? 'Generating…' : `Listen with ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'}`}
+              <button key={provider} type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => setConfirmProvider(provider)}>
+                {busyAction === provider ? 'Generating…' : `Listen with ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'}`}
               </button>
             ))
           )}
@@ -421,7 +454,14 @@ function NoteAudioBar({ noteId, updatedAt }: { noteId: string; updatedAt: string
       </div>
       {status.audio && (
         <div className="note-audio-player">
-          <audio key={`${noteId}-${revision}-${status.audio.generatedAt}`} controls preload="none" src={noteAudioUrl(noteId)} />
+          <audio
+            key={`${noteId}-${revision}-${status.audio.generatedAt}`}
+            aria-label="Audio briefing"
+            controls
+            preload="none"
+            src={noteAudioUrl(noteId)}
+            onError={() => loadMeta()}
+          />
           <p className="row-meta">
             {status.audio.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} · {status.audio.chars.toLocaleString('en-US')} characters · {ago(status.audio.generatedAt)}
           </p>
@@ -439,6 +479,7 @@ function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Not
   const { runtime, ready: runtimes } = useChosenRuntime(status);
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [audioRefreshKey, setAudioRefreshKey] = useState(0);
   const openItem = (item: Item, seconds?: number) => {
     if (item.connectorId === 'podcast' && seconds !== undefined) {
       void player.openPassage(item, seconds).catch(fail);
@@ -448,6 +489,7 @@ function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Not
   };
   const refreshNote = () => {
     onChanged();
+    setAudioRefreshKey(n => n + 1);
     void api<Note>(`/notes/${encodeURIComponent(note.id)}`).then(onUpdated, error => {
       if (isNotFound(error)) onDeleted();
     });
@@ -472,7 +514,7 @@ function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Not
       <div className="detail-scroll">
         <div className="detail">
           <p className="row-meta">{note.createdBy === 'agent' ? 'Written by the agent' : 'Written by you'} · {ago(note.updatedAt)}</p>
-          <NoteAudioBar noteId={note.id} updatedAt={note.updatedAt} />
+          <NoteAudioBar key={note.id} noteId={note.id} noteBodyLength={note.title.length + note.body.length} refreshKey={audioRefreshKey} />
           <NoteBody body={note.body} onOpen={openItem} />
           <ChatSoFar threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={refreshNote} />
           <Answers threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={refreshNote} />
