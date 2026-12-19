@@ -42,10 +42,11 @@ async function seeded(t) {
         summary: 'New electric trains enter service.',
       },
     ],
+    ecole: [],
   };
   const rss = {
     id: 'rss', name: 'Websites', description: 'Synthetic websites',
-    configSchema: z.strictObject({ key: z.enum(['tech', 'news']) }),
+    configSchema: z.strictObject({ key: z.enum(['tech', 'news', 'ecole']) }),
     sync: async source => ({ items: itemsBySource[source.config.key] }),
   };
   const youtube = {
@@ -64,7 +65,7 @@ async function seeded(t) {
   const news = service.sourceAdd({ connectorId: 'rss', name: 'Daily Transit', config: { key: 'news' }, folder: 'Cities' });
   const yt = service.sourceAdd({ connectorId: 'youtube', name: 'Chip Talks', config: {} });
   await service.sync();
-  return { dir, service, sources: { tech, news, yt } };
+  return { dir, service, itemsBySource, sources: { tech, news, yt } };
 }
 
 test('Read-Later saved links are shared with the person\'s agent by default, toggleable, and still hidden from MCP', async t => {
@@ -174,7 +175,7 @@ test('folder, author, date bounds, unread, commentsUrl, and hasText work across 
 });
 
 test('items_mark_read marks matching unread items on one card and respects connector sharing', async t => {
-  const { service, sources } = await seeded(t);
+  const { service, itemsBySource, sources } = await seeded(t);
   // YouTube is NOT in default MODEL_READABLE_CONNECTORS.
   const gate = new AgentToolGate(service);
 
@@ -192,13 +193,14 @@ test('items_mark_read marks matching unread items on one card and respects conne
   // A new item arriving in a refresh BEFORE Apply must NOT be marked read (TOCTOU guard via pinned asOf).
   const beforeCount = service.itemList({ folder: 'Tech & AI', unread: true }).total;
   assert.equal(beforeCount, 2);
-  // Wait 5ms so fetched_at is strictly after asOf, then insert a newly synced item into Tech & AI.
+  // Wait 10ms so fetched_at is strictly after asOf, then sync a newly arrived item into Tech & AI.
   await new Promise(resolve => setTimeout(resolve, 10));
-  service.agentStore().itemUpsert(sources.tech.id, [{
+  itemsBySource.tech.push({
     externalId: 't-late', url: 'https://stratechery.example/late-arrival',
     title: 'Late Arrival Article', publishedAt: '2026-12-09T12:00:00.000Z', kind: 'article',
     summary: 'Arrived after the card was created.',
-  }]);
+  });
+  await service.sync(sources.tech.id);
   assert.equal(service.itemList({ folder: 'Tech & AI', unread: true }).total, 3);
 
   const applied = await gate.apply('items_mark_read', pending.input);
@@ -274,9 +276,9 @@ test('item_save_url requires person-named address before & after reading, blocks
 });
 
 test('Unicode folder/author matching, invalid calendar dates, program commentsUrl/whole-text hiding, and HTTP mark-read folder', async t => {
-  const { service } = await seeded(t);
-  const src = service.sourceAdd({ connectorId: 'rss', name: 'Écrits', config: { key: 'news' }, folder: 'École' });
-  service.agentStore().itemUpsert(src.id, [{
+  const { service, itemsBySource } = await seeded(t);
+  const src = service.sourceAdd({ connectorId: 'rss', name: 'Écrits', config: { key: 'ecole' }, folder: 'École' });
+  itemsBySource.ecole.push({
     externalId: 'u1', url: 'https://example.org/emile',
     commentsUrl: 'https://news.ycombinator.com/item?id=99999',
     title: 'Local-First Essays', author: 'Émile Zola',
@@ -284,7 +286,8 @@ test('Unicode folder/author matching, invalid calendar dates, program commentsUr
     summary: 'Public summary only.',
     text: 'Secret whole-text phrase xylophone-quasar-99.',
     textWhole: true,
-  }]);
+  });
+  await service.sync(src.id);
 
   // Unicode case-insensitive folder & author queries work in SQLite.
   assert.equal(service.itemList({ folder: 'école', author: 'émile' }).items.length, 1);

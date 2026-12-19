@@ -101,7 +101,7 @@ test('explicitly requested items_update, new note_save, and appearance-only app_
   const agent = new Agent(service, { runtimes: [runtime] });
 
   const events = [];
-  const run = await agent.begin({ question: 'Save that article, save a note with the summary, and switch to dark mode' });
+  const run = await agent.begin({ question: 'Save that article, save a note with the summary, and switch to dark mode', scope: { kind: 'item', itemId: items[0].id } });
   for await (const event of run(new AbortController().signal)) events.push(event);
 
   assert.equal(service.itemRead(items[0].id).saved, true, 'item saved immediately');

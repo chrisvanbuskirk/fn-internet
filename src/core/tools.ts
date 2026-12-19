@@ -435,7 +435,7 @@ const ASKED_SAVE_ITEM = /\b(?:save|bookmark)\b/i;
 const ASKED_UNSAVE_ITEM = /\b(?:unsave|remove\b.{0,24}\bsaved)\b/i;
 const ASKED_MARK_READ = /\bmark\b.{0,30}\b(?:read|seen)\b/i;
 const ASKED_MARK_UNREAD = /\bmark\b.{0,30}\b(?:unread|unseen)\b/i;
-const ASKED_TO_SAVE_NOTE = /\b(?:save|keep|create|make|turn|put)\b.{0,30}\b(?:as\s+a\s+|into\s+a\s+|to\s+|in\s+)?notes?\b|\bnew\s+note\b/i;
+const ASKED_TO_SAVE_NOTE = /\b(?:save|create|make|turn|put)\b.{0,30}\b(?:as\s+a\s+|into\s+a\s+|to\s+|in\s+)?notes?\b|\bnew\s+note\b/i;
 const ASKED_APPEARANCE = /\b(?:dark\s*mode|light\s*mode|system\s*(?:theme|appearance)|(?:switch|change|set)\b.{0,24}\b(?:theme|appearance|dark|light)|text\s*size|font\s*size|(?:bigger|larger|smaller)\s*(?:text|font))\b/i;
 const ASKED_TO_OPEN = /\b(?:open|pull\s+up|bring\s+up|go\s+to|take\s+me\s+to|switch\s+to|navigate\s+to)\b/i;
 const ASKED_TO_SHOW_LIST = /\b(?:reading\s+list|(?:open|show|pull\s+up|bring\s+up)\b.{0,24}\blist|browse\b.{0,24}\blist)\b/i;
@@ -1627,10 +1627,9 @@ export const TOOLS: readonly ToolDefinition[] = [
       description: 'Mark an item seen/unread or saved/unsaved. When the person explicitly asks to save or mark an item read/unread in their latest message (and unsaving will not remove it under retention), it happens at once with Undo. Otherwise it proposes a card.',
       check: (context, { id }) => itemRefusal(context, id),
       level: ({ service }, { id, saved }) => saved === false && service.savedItemLimit(id) !== null ? 'removes' : 'one_click',
-      atOnce: ({ service }, { id, read, saved }, { program, latest, readStrangers, scopeItemId }) => {
-        if (program || (saved === false && service.savedItemLimit(id) !== null)) return false;
+      atOnce: ({ service }, { id, read, saved }, { program, latest, scopeItemId }) => {
+        if (program || saved === false) return false;
         if (!askedItemUpdate(latest, { ...(read !== undefined ? { read } : {}), ...(saved !== undefined ? { saved } : {}) })) return false;
-        if (!readStrangers) return true;
         return scopeItemId === id || personMentioned(latest, plainName(service.itemRead(id).title));
       },
       card: ({ service }, { id, read, saved }) => {
@@ -3823,7 +3822,8 @@ export class AgentToolGate {
     // A program sent this message, or it was imported, so no person has just said anything.
     if (strict && !turn.latest) return { status: 'refused', reason: AFTER_READING };
     const needed = [agent.spoken?.(decision.input as never, this.context) ?? []].flat();
-    const latestOnly = strict || (turn.readStrangers && agent.latestAfterReading === true && needed.length > 0);
+    const namedFields = agent.named?.(this.context, decision.input as never, turn.readStrangers) ?? [];
+    const latestOnly = strict || (turn.readStrangers && agent.latestAfterReading === true && (needed.length > 0 || namedFields.length > 0));
     if (latestOnly && !turn.latest) return { status: 'refused', reason: AFTER_READING };
     const said = latestOnly ? turn.latest ?? '' : turn.said;
     if (strict && agent.askedFor && (agent.askedForOnly?.(this.context, decision.input as never, { program: turn.program ?? false }) ?? true) && !agent.askedFor.test(said)) return { status: 'refused', reason: agent.nameRefusal ?? AFTER_READING };
