@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
 import { agentApi, agentFree, ask, chooseRuntime, clearExchanges, clearUnsent, composerDraft, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread } from '../lib/agent.ts';
-import { api } from '../lib/api.ts';
+import { api, isNotFound } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
 import { excerptTime } from '../../../src/core/podcast-excerpts.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
@@ -37,7 +37,7 @@ const EMPTY: Record<Exclude<Tab, 'notes'>, { title: string; detail?: string }> =
 /** Where a message goes before it has a chat. The server makes the chat once it has taken the message. */
 const NEW_CHAT = 'agent:new';
 /** The names the window's sections go by, as their fields ask about them. */
-const PLACES: Record<string, string> = { ...SECTION_NAMES, ...NETWORK_NAMES, today: 'Today', everything: 'Everything', saved: 'Saved', websites: 'Websites', podcasts: 'Podcasts', youtube: 'YouTube', people: 'People', mentions: 'Mentions', transcripts: 'Transcripts' };
+const PLACES: Record<string, string> = { ...SECTION_NAMES, ...NETWORK_NAMES, today: 'Today', everything: 'Everything', saved: 'Saved', websites: 'Websites', podcasts: 'Podcasts', youtube: 'YouTube', people: 'People', transcripts: 'Transcripts' };
 const dayLabel = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 /** A section's name. One source's own page goes by the source's name, or says it's gone. */
 const placeName = (section: string, sources: readonly { id: string; name: string }[]): string => {
@@ -241,9 +241,11 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
     navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
   };
   const openCitation = (cited: { id: string; url: string; seconds?: number }) => {
-    void api<Item>(`/items/${encodeURIComponent(cited.id)}`).then(item => openItemInReader(item, cited.seconds), () => {
+    void api<Item>(`/items/${encodeURIComponent(cited.id)}`).then(item => openItemInReader(item, cited.seconds), error => {
+      if (!isNotFound(error)) { fail(error); return; }
       const link = safeLink(cited.url);
       if (link) void openPage(link).catch(fail);
+      else fail(new Error('That item is no longer in your library.'));
     });
   };
   return (
@@ -267,18 +269,21 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
 /** Renders a note's body with every inline item:ID and item:ID@seconds citation as a clickable local link. */
 function NoteBody({ body, onOpen }: { body: string; onOpen(item: Item, seconds?: number): void }) {
   const parts = citationParts(body);
-  const ids = [...new Set(parts.flatMap(part => typeof part === 'string' ? [] : [part.id]))];
+  const ids = [...new Set(parts.flatMap(part => typeof part === 'string' ? [] : [part.id]))].slice(0, 20);
   const idsKey = ids.join(',');
   const [items, setItems] = useState<Map<string, Item>>(new Map());
+  const [loaded, setLoaded] = useState(!idsKey);
   useEffect(() => {
-    if (!idsKey) { setItems(new Map()); return; }
+    if (!idsKey) { setItems(new Map()); setLoaded(true); return; }
     let current = true;
+    setLoaded(false);
     void Promise.all(idsKey.split(',').map(id => api<Item>(`/items/${encodeURIComponent(id)}`).then(item => [id, item] as const, () => null)))
       .then(entries => {
         if (!current) return;
         const found = new Map<string, Item>();
         for (const entry of entries) if (entry) found.set(entry[0], entry[1]);
         setItems(found);
+        setLoaded(true);
       });
     return () => { current = false; };
   }, [idsKey]);
@@ -287,9 +292,12 @@ function NoteBody({ body, onOpen }: { body: string; onOpen(item: Item, seconds?:
       {parts.map((part, index) => {
         if (typeof part === 'string') return part;
         const found = items.get(part.id);
-        if (!found) return <span key={index} className="cite cite-gone" title="No longer in your library">{part.raw}</span>;
+        if (!found) {
+          if (!loaded) return <span key={index} className="citation citation-gone">{part.raw}</span>;
+          return <span key={index} className="citation citation-gone" title="No longer in your library">{part.raw}</span>;
+        }
         const label = part.seconds === undefined ? found.title : `${found.title} · ${excerptTime(part.seconds)}`;
-        return <button key={index} type="button" className="cite" title={`${found.sourceName}: ${found.title}`} onClick={() => onOpen(found, part.seconds)}>{label}</button>;
+        return <button key={index} type="button" className="citation citation-btn" title={`${found.sourceName}: ${found.title}`} onClick={() => onOpen(found, part.seconds)}>{label}</button>;
       })}
     </p>
   );
@@ -334,7 +342,7 @@ function NoteEditor({ initial, onSave, onCancel }: { initial: { id?: string; tit
   );
 }
 
-function NoteView({ note, status, onUpdated, onDeleted }: { note: Note; status: AgentStatus; onUpdated(note: Note): void; onDeleted(): void }) {
+function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Note; status: AgentStatus; onUpdated(note: Note): void; onDeleted(): void; onChanged(): void }) {
   const { fail, navigate } = useApp();
   const [busy, run] = useTask();
   const copy = useCopy();
@@ -348,6 +356,12 @@ function NoteView({ note, status, onUpdated, onDeleted }: { note: Note; status: 
       return;
     }
     navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
+  };
+  const refreshNote = () => {
+    onChanged();
+    void api<Note>(`/notes/${encodeURIComponent(note.id)}`).then(onUpdated, error => {
+      if (isNotFound(error)) onDeleted();
+    });
   };
   if (editing) {
     return <NoteEditor initial={note} onSave={saved => { setEditing(false); onUpdated(saved); }} onCancel={() => setEditing(false)} />;
@@ -370,8 +384,8 @@ function NoteView({ note, status, onUpdated, onDeleted }: { note: Note; status: 
         <div className="detail">
           <p className="row-meta">{note.createdBy === 'agent' ? 'Written by the agent' : 'Written by you'} · {ago(note.updatedAt)}</p>
           <NoteBody body={note.body} onOpen={openItem} />
-          <ChatSoFar threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={() => {}} />
-          <Answers threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={() => {}} />
+          <ChatSoFar threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={refreshNote} />
+          <Answers threadKey={`section:note:${note.id}`} onOpen={openItem} onChanged={refreshNote} />
         </div>
       </div>
       {runtime && (
@@ -410,6 +424,15 @@ export function AgentView() {
   const copy = useCopy();
   const trimmed = query.trim();
   const changed = () => setReload(value => value + 1);
+  // Navigating to a specific chat (for example via Open in Agent or Back/Forward) leaves any open note view.
+  useEffect(() => {
+    if (chatId) { setNote(null); setCreatingNote(false); }
+  }, [chatId]);
+  useEffect(() => {
+    const onNotesChanged = () => setReload(value => value + 1);
+    window.addEventListener('fn:notes-changed', onNotesChanged);
+    return () => window.removeEventListener('fn:notes-changed', onNotesChanged);
+  }, []);
   const unsent = useThread(chatId ? null : NEW_CHAT);
   // Cards waiting under Activity, counted whichever tab is showing, so one a program asked for is never out of sight.
   const [waiting, setWaiting] = useState(0);
@@ -558,7 +581,7 @@ export function AgentView() {
           {!onNotes && !hits && !chats.length && <Empty {...EMPTY[tab]} />}
         </div>
       </section>
-      {creatingNote ? <NoteEditor initial={{ title: '', body: '' }} onSave={saved => { setCreatingNote(false); setNote(saved); changed(); }} onCancel={() => setCreatingNote(false)} /> : note ? <NoteView key={note.id} note={note} status={status} onUpdated={saved => { setNote(saved); changed(); }} onDeleted={() => { setNote(null); changed(); }} /> : chatId
+      {creatingNote ? <NoteEditor initial={{ title: '', body: '' }} onSave={saved => { setCreatingNote(false); setNote(saved); changed(); }} onCancel={() => setCreatingNote(false)} /> : note ? <NoteView key={note.id} note={note} status={status} onUpdated={saved => { setNote(saved); changed(); }} onDeleted={() => { setNote(null); changed(); }} onChanged={changed} /> : chatId
         ? <Conversation key={chatId} chatId={chatId} foundMessage={found} status={status} reload={reload} editing={editing} actions={actions} onMenu={(chat, place) => openMenu(chat, place, 'bar')} onSend={send} onDecided={changed} />
         : (
           <section className="detail-pane" aria-label="New chat">

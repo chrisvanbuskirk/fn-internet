@@ -100,7 +100,16 @@ export function Today() {
       ) : undefined}
       sections={sections}
       onChange={onChange}
-      ask={{ section: 'today', label: 'Today' }}
+      ask={{
+        section: 'today',
+        label: 'Today',
+        ...(filtering ? {
+          filter: {
+            ...(show === 'unread' ? { unread: true } : {}),
+            ...(only !== 'all' ? { connectorId: only } : {}),
+          },
+        } : {}),
+      }}
       empty={edition ? (
         edition.items.length > 0 && filtering
           ? <Empty title="No matches" detail="Nothing in today’s selection matches. Show all sections and all items to see the rest." />

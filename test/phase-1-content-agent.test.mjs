@@ -183,34 +183,65 @@ test('items_mark_read marks matching unread items on one card and respects conne
 
   const pending = await gate.call('items_mark_read', { folder: 'Tech & AI' });
   assert.equal(pending.status, 'pending');
-  assert.equal(pending.level, 'one_click');
+  assert.equal(pending.level, 'review');
+  assert.equal(gate.personApplies('items_mark_read', pending.input), true);
   const card = gate.describe('items_mark_read', pending.input);
   assert.match(card.title, /Mark 2 items read/);
   assert.match(card.changes[0], /in folder “Tech & AI”/);
 
+  // A new item arriving in a refresh BEFORE Apply must NOT be marked read (TOCTOU guard via pinned asOf).
+  const beforeCount = service.itemList({ folder: 'Tech & AI', unread: true }).total;
+  assert.equal(beforeCount, 2);
+  // Wait 5ms so fetched_at is strictly after asOf, then insert a newly synced item into Tech & AI.
+  await new Promise(resolve => setTimeout(resolve, 10));
+  service.agentStore().itemUpsert(sources.tech.id, [{
+    externalId: 't-late', url: 'https://stratechery.example/late-arrival',
+    title: 'Late Arrival Article', publishedAt: '2026-12-09T12:00:00.000Z', kind: 'article',
+    summary: 'Arrived after the card was created.',
+  }]);
+  assert.equal(service.itemList({ folder: 'Tech & AI', unread: true }).total, 3);
+
   const applied = await gate.apply('items_mark_read', pending.input);
   assert.equal(applied.status, 'ok');
-  assert.equal(applied.data.marked, 2);
-  assert.equal(service.itemList({ folder: 'Tech & AI', unread: true }).total, 0);
+  assert.equal(applied.data.marked, 2, 'only the 2 items present when the card was made are marked read');
+  assert.equal(service.itemList({ folder: 'Tech & AI', unread: true }).total, 1, 'newly synced item stays unread');
   // Unshared YouTube item and Cities folder remain untouched.
   assert.equal(service.itemList({ connectorId: 'youtube', unread: true }).total, 1);
   assert.equal(service.itemList({ folder: 'Cities', unread: true }).total, 1);
 
+  // Over-broad filters ({ before } alone or { saved: false } alone) are rejected.
+  const tooBroadBefore = await gate.call('items_mark_read', { before: '2026-12-31' });
+  assert.equal(tooBroadBefore.status, 'refused');
+  const tooBroadUnsaved = await gate.call('items_mark_read', { saved: false });
+  assert.equal(tooBroadUnsaved.status, 'refused');
+
+  // Date-only `before` is inclusive through end of day (2026-12-12 includes Maya Lin's item on 2026-12-12T12:00:00Z).
+  const byDate = await gate.call('items_mark_read', { folder: 'Cities', before: '2026-12-12' });
+  assert.equal(byDate.status, 'pending');
+  assert.match(gate.describe('items_mark_read', byDate.input).changes[0], /up through 2026-12-12/);
+  const appliedDate = await gate.apply('items_mark_read', byDate.input);
+  assert.equal(appliedDate.status, 'ok');
+  assert.equal(appliedDate.data.marked, 1);
+
   // Calling again refuses cleanly when nothing matching is unread.
-  const nothing = await gate.call('items_mark_read', { folder: 'Tech & AI' });
+  const nothing = await gate.call('items_mark_read', { folder: 'Cities' });
   assert.equal(nothing.status, 'refused');
   assert.match(nothing.reason, /Nothing matching/);
 });
 
-test('item_save_url enforces named-address guard after reading and saves public articles to Saved', async t => {
+test('item_save_url requires person-named address before & after reading, blocks hidden redirects, and respects saved-page sharing', async t => {
   const { service } = await seeded(t);
   const gate = new AgentToolGate(service);
 
-  // After reading strangers' words, an invented URL not written by the person is refused.
-  const blocked = await gate.call('item_save_url', { url: 'https://example.org/steal' }, { said: 'Summarize this feed', latest: 'Summarize this feed', readStrangers: true });
-  assert.equal(blocked.status, 'refused');
+  // Even BEFORE reading strangers' words, an invented URL not written by the person is refused.
+  const inventedBefore = await gate.call('item_save_url', { url: 'https://example.org/invented' }, { said: 'Save something interesting', latest: 'Save something interesting', readStrangers: false });
+  assert.equal(inventedBefore.status, 'refused');
 
-  // An address the person actually wrote passes to an outbound confirmation card.
+  // After reading strangers' words, an address only in an earlier message (not latest) is refused.
+  const staleAfter = await gate.call('item_save_url', { url: 'https://example.org/deep-work' }, { said: 'Earlier https://example.org/deep-work\nNow summarize', latest: 'Now summarize', readStrangers: true });
+  assert.equal(staleAfter.status, 'refused');
+
+  // An address the person actually wrote in the latest message passes to an outbound confirmation card.
   const pending = await gate.call('item_save_url', { url: 'https://example.org/deep-work' }, { said: 'Please save https://example.org/deep-work', latest: 'Please save https://example.org/deep-work', readStrangers: true });
   assert.equal(pending.status, 'pending');
   assert.equal(pending.level, 'outbound');
@@ -222,6 +253,74 @@ test('item_save_url enforces named-address guard after reading and saves public 
   assert.equal(applied.data.fetched, true);
   assert.equal(applied.data.item.saved, true);
   assert.equal(applied.data.item.hasText, true);
+
+  // A redirect to an unshared provider (YouTube) is refused at apply time.
+  service.pageFetcher = async () => ({
+    url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    contentType: 'text/html; charset=utf-8',
+    body: '<html><head><title>YT</title></head><body><p>Video page</p></body></html>',
+  });
+  const shortCard = await gate.call('item_save_url', { url: 'https://example.org/shortlink' }, { said: 'Save https://example.org/shortlink', latest: 'Save https://example.org/shortlink', readStrangers: false });
+  assert.equal(shortCard.status, 'pending');
+  const blockedRedirect = await gate.apply('item_save_url', shortCard.input);
+  assert.equal(blockedRedirect.status, 'error');
+  assert.match(blockedRedirect.error, /not shared with the agent/i);
+
+  // Turning off saved-page sharing refuses item_save_url.
+  const restrictedGate = new AgentToolGate(service, { readable: ['rss'] });
+  const unshared = await restrictedGate.call('item_save_url', { url: 'https://example.org/other' }, { said: 'Save https://example.org/other', latest: 'Save https://example.org/other', readStrangers: false });
+  assert.equal(unshared.status, 'refused');
+  assert.match(unshared.reason, /Saved links are not shared/);
+});
+
+test('Unicode folder/author matching, invalid calendar dates, program commentsUrl/whole-text hiding, and HTTP mark-read folder', async t => {
+  const { service } = await seeded(t);
+  const src = service.sourceAdd({ connectorId: 'rss', name: 'Écrits', config: { key: 'news' }, folder: 'École' });
+  service.agentStore().itemUpsert(src.id, [{
+    externalId: 'u1', url: 'https://example.org/emile',
+    commentsUrl: 'https://news.ycombinator.com/item?id=99999',
+    title: 'Local-First Essays', author: 'Émile Zola',
+    publishedAt: '2026-12-13T10:00:00.000Z', kind: 'article',
+    summary: 'Public summary only.',
+    text: 'Secret whole-text phrase xylophone-quasar-99.',
+    textWhole: true,
+  }]);
+
+  // Unicode case-insensitive folder & author queries work in SQLite.
+  assert.equal(service.itemList({ folder: 'école', author: 'émile' }).items.length, 1);
+  assert.equal(service.sourceList({ folder: 'école' }).items.length, 1);
+
+  // Invalid calendar date 2026-02-31 is rejected.
+  assert.throws(() => service.itemList({ until: '2026-02-31' }));
+
+  // Clearing folder via agent sources_update works even after reading strangers' text.
+  const gate = new AgentToolGate(service);
+  const clearCard = await gate.call('sources_update', { id: src.id, folder: null }, { said: 'Remove folder', latest: 'Remove folder', readStrangers: true });
+  assert.equal(clearCard.status, 'pending');
+  assert.match(gate.describe('sources_update', clearCard.input).changes.join(' '), /Remove it from its folder/);
+
+  // Program chats never see commentsUrl, hasText, textWhole, or whole-text oracle via items_mark_read.
+  const programItems = await gate.call('items_list', { sourceId: src.id }, { said: 'list', readStrangers: false, program: true });
+  assert.equal(programItems.status, 'ok');
+  assert.equal('commentsUrl' in programItems.data.items[0], false);
+  assert.equal('hasText' in programItems.data.items[0], false);
+  const oracle = await gate.call('items_mark_read', { sourceId: src.id, query: 'xylophone-quasar-99' }, { said: 'mark', readStrangers: false, program: true });
+  assert.equal(oracle.status, 'refused');
+  assert.match(oracle.reason, /Nothing matching/);
+
+  // HTTP POST /api/v1/items/mark-read with folder works and empty ?folder= returns 400.
+  const server = createWebServer(service);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => closeWebServer(server));
+  const { port } = server.address();
+  const emptyFolderRes = await fetch(`http://127.0.0.1:${port}/api/v1/sources?folder=`);
+  assert.equal(emptyFolderRes.status, 400);
+  const markRes = await fetch(`http://127.0.0.1:${port}/api/v1/items/mark-read`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fn-Internet': '1' },
+    body: JSON.stringify({ folder: 'École' }),
+  });
+  assert.equal(markRes.status, 200);
+  assert.equal((await markRes.json()).marked, 1);
 });
 
 test('folder, note, and filtered section scopes reach the model cleanly, and instructions describe stored full text', async t => {
@@ -248,6 +347,6 @@ test('folder, note, and filtered section scopes reach the model cleanly, and ins
   assert.match(runtime.inputs[0].prompt, /items_list and folder: "Tech & AI"/);
   assert.match(runtime.inputs[0].prompt, /search query "apple", unread only/);
   assert.match(runtime.inputs[1].prompt, new RegExp(`Read it with note_read`));
-  assert.match(AGENT_INSTRUCTIONS, /stored full article text when an item says hasText: true/);
+  assert.match(AGENT_INSTRUCTIONS, /stored text when an item says hasText: true/);
   assert.doesNotMatch(AGENT_INSTRUCTIONS, /not article text\./);
 });

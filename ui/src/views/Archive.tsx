@@ -78,13 +78,14 @@ export function Archive() {
     ...(mixed && only !== 'all' ? { connectorId: only } : {}),
   } : undefined;
   const folderReadable = Boolean(folder && sources.some(row => row.folder?.toLowerCase() === folder.toLowerCase() && agent.readable.includes(row.connectorId)));
+  const mixedReadable = agent.readable.length > 0 && (only === 'all' || agent.readable.includes(only));
   const askSection = folder
     ? (folderReadable ? { section: `folder:${folder}`, label: folder, filter: screenFilter } : undefined)
-    : connector
-      ? (agent.readable.includes(connector)
-        ? (view === 'source' ? (source ? { section: `source:${source.id}`, label: source.name, filter: screenFilter } : undefined) : { section: view, label: title, filter: screenFilter })
-        : undefined)
-      : { section: view, label: title, filter: screenFilter };
+    : view === 'source'
+      ? (source && agent.readable.includes(source.connectorId) ? { section: `source:${source.id}`, label: source.name, filter: screenFilter } : undefined)
+      : connector
+        ? (agent.readable.includes(connector) ? { section: view, label: title, filter: screenFilter } : undefined)
+        : (mixedReadable ? { section: view, label: title, filter: screenFilter } : undefined);
   const hasUnread = Boolean(page && (unreadOnly ? page.total > 0 : page.items.some(item => !item.read) || page.nextAfter !== null));
   const markAllRead = () => void markAll(async () => {
     const newest = page?.items[0];
@@ -168,7 +169,7 @@ export function Archive() {
       ask={askSection}
       empty={page ? (filtering
         ? <Empty title="No matches" detail={mixed ? 'Try a different search, or show all sections and all items.' : 'Try a different search or show all items.'} />
-        : <Empty title={`No ${noun}s yet`} detail={section?.empty ?? 'Refresh this source to collect its latest items.'}>
+        : <Empty title={`No ${noun}s yet`} detail={section?.empty ?? (folder ? 'Refresh a website in this folder to collect its latest items.' : 'Refresh this source to collect its latest items.')}>
             {canConnect && <button type="button" className="btn btn-primary" onClick={() => openConnections(view === 'podcasts' ? 'podcasts' : view === 'youtube' ? 'youtube' : 'all')}>Open Connections</button>}
           </Empty>) : null}
       foot={loadingMore ? <p className="list-end">Loading…</p> : null}

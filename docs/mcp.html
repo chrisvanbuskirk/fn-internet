@@ -63,9 +63,9 @@
 <div class="scroll"><table>
 <thead><tr><th>Tool</th><th>What it does</th><th>Effect</th><th>Over MCP</th></tr></thead>
 <tbody><tr id="tool-connections_plan"><td><code>connections_plan</code></td><td>Turns an address or handle into a proposed source and what it needs. Adds nothing</td><td><span class="chip spends">Spends</span></td><td>Allowed for an X handle, because it asks X for nothing</td></tr>
-<tr id="tool-sources_list"><td><code>sources_list</code></td><td>Sources and their refresh status, filtered by words in the name or by kind</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tr id="tool-sources_list"><td><code>sources_list</code></td><td>Sources and their refresh status, filtered by words in the name, by kind, or by folder</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
 <tr id="tool-sources_add"><td><code>sources_add</code></td><td>Adds a source with a configuration that <code>connections_plan</code> resolves. Collected on the schedule</td><td><span class="chip">Changes</span></td><td>An X source is refused</td></tr>
-<tr id="tool-sources_update"><td><code>sources_update</code></td><td>Renames a source, pauses or resumes it, or changes its weight</td><td><span class="chip">Changes</span></td><td>Resuming someone on X is refused</td></tr>
+<tr id="tool-sources_update"><td><code>sources_update</code></td><td>Renames a source, pauses or resumes it, changes its weight, or sets/clears its folder</td><td><span class="chip">Changes</span></td><td>Resuming someone on X is refused</td></tr>
 <tr id="tool-sync"><td><code>sync</code></td><td>Collects from one source, one section, or every enabled source now</td><td><span class="chip spends">Spends</span></td><td>Refused for someone on X, and for every source while X is collected. A section, or a source not on X, works</td></tr>
 </tbody>
 </table></div>
@@ -73,7 +73,7 @@
 <h3 id="items">Items</h3>
 <div class="scroll"><table>
 <thead><tr><th>Tool</th><th>What it does</th><th>Effect</th><th>Over MCP</th></tr></thead>
-<tbody><tr id="tool-items_list"><td><code>items_list</code></td><td>Stored items, newest first, filtered by source, kind, unread, saved, or words. Pass each page's <code>nextAfter</code> as <code>after</code> until it's null</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
+<tbody><tr id="tool-items_list"><td><code>items_list</code></td><td>Stored items, newest first, filtered by source, kind, folder, author, date bounds (<code>since</code>/<code>until</code>), unread, saved, or words. Pass each page's <code>nextAfter</code> as <code>after</code> until it's null</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
 <tr id="tool-items_update"><td><code>items_update</code></td><td>Marks an item read or unread, saved or unsaved</td><td><span class="chip">Changes</span></td><td>Unsaving is refused while the item's connection has a limit on how long it keeps things, because that would let it be removed</td></tr>
 <tr id="tool-edition"><td><code>edition</code></td><td>A finite preview of unread items, with scores and reasons. It doesn't change Today or mark anything read</td><td><span class="chip anyone">Reads</span></td><td></td></tr>
 </tbody>

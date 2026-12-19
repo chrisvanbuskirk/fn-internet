@@ -230,8 +230,8 @@ function researchWhere(filter: ResearchFilter, date: string): { where: string; p
   if (filter.connectorIds !== undefined) { clauses.push(filter.connectorIds.length ? `s.connector_id IN (${filter.connectorIds.map(() => '?').join(', ')})` : '0'); params.push(...filter.connectorIds); }
   if (filter.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(filter.connectorId); }
   if (filter.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(filter.sourceId); }
-  if (filter.folder !== undefined) { clauses.push('lower(s.folder) = lower(?)'); params.push(filter.folder); }
-  if (filter.author !== undefined) { clauses.push("lower(COALESCE(i.author, '')) LIKE ? ESCAPE '\\'"); params.push(`%${filter.author.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`); }
+  if (filter.folder !== undefined) { clauses.push('lower_u(s.folder) = lower_u(?)'); params.push(filter.folder); }
+  if (filter.author !== undefined) { clauses.push("lower_u(COALESCE(i.author, '')) LIKE ? ESCAPE '\\'"); params.push(`%${filter.author.toLocaleLowerCase().replace(/[\\%_]/g, '\\$&')}%`); }
   if (filter.saved !== undefined) clauses.push(filter.saved ? 'i.is_saved = 1' : 'i.is_saved = 0');
   if (filter.unread !== undefined) clauses.push(filter.unread ? 'i.is_read = 0' : 'i.is_read = 1');
   if (filter.since !== undefined) { clauses.push(`${date} >= ?`); params.push(filter.since); }
@@ -423,6 +423,8 @@ export class Store {
       if (hiding?.words !== words) hiding = { words, test: hidesWords(JSON.parse(words) as string[]) };
       return Number(hiding.test(text));
     });
+    // Unicode-aware lowercasing for folder and author matching (SQLite's built-in lower() folds ASCII only).
+    this.db.function('lower_u', { deterministic: true }, value => typeof value === 'string' ? value.toLocaleLowerCase() : null);
     const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
     if (version > SCHEMA_VERSION) {
       this.db.close();
@@ -1487,7 +1489,7 @@ export class Store {
       params.push(...connectorIds);
     }
     if (folder !== undefined) {
-      clauses.push('lower(folder) = lower(?)');
+      clauses.push('lower_u(folder) = lower_u(?)');
       params.push(folder);
     }
     for (const word of nameWords) {
@@ -1816,7 +1818,7 @@ export class Store {
     return Boolean(this.db.prepare(`SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id WHERE i.id = ? AND ${IN_PODCAST_DIGEST}`).get(id, ...digestParams(digest)));
   }
 
-  private itemWhere(query: Omit<ItemQuery, 'after'> & { liveOnly?: boolean; summariesOnly?: boolean; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): { clauses: string[]; params: (string | number)[] } {
+  private itemWhere(query: Omit<ItemQuery, 'after'> & { liveOnly?: boolean; summariesOnly?: boolean; before?: string; fetchedBefore?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): { clauses: string[]; params: (string | number)[] } {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
     if (digest) {
@@ -1826,8 +1828,8 @@ export class Store {
     if (query.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(query.sourceId); }
     if (query.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(query.connectorId); }
     if (query.connectorIds !== undefined) { clauses.push(query.connectorIds.length ? `s.connector_id IN (${query.connectorIds.map(() => '?').join(', ')})` : '0'); params.push(...query.connectorIds); }
-    if (query.folder !== undefined) { clauses.push('lower(s.folder) = lower(?)'); params.push(query.folder); }
-    if (query.author !== undefined) { clauses.push("lower(COALESCE(i.author, '')) LIKE ? ESCAPE '\\'"); params.push(`%${query.author.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`); }
+    if (query.folder !== undefined) { clauses.push('lower_u(s.folder) = lower_u(?)'); params.push(query.folder); }
+    if (query.author !== undefined) { clauses.push("lower_u(COALESCE(i.author, '')) LIKE ? ESCAPE '\\'"); params.push(`%${query.author.toLocaleLowerCase().replace(/[\\%_]/g, '\\$&')}%`); }
     if (query.since !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) >= ?'); params.push(query.since); }
     if (query.until !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) <= ?'); params.push(query.until); }
     if (query.unread !== undefined) { clauses.push('i.is_read = ?'); params.push(Number(!query.unread)); }
@@ -1844,6 +1846,7 @@ export class Store {
       }
     }
     if (query.before !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) <= ?'); params.push(query.before); }
+    if (query.fetchedBefore !== undefined) { clauses.push('i.fetched_at <= ?'); params.push(query.fetchedBefore); }
     if (query.ids !== undefined) {
       if (!query.ids.length) clauses.push('0 = 1');
       else { clauses.push(`i.id IN (${query.ids.map(() => '?').join(', ')})`); params.push(...query.ids); }
@@ -1896,7 +1899,7 @@ export class Store {
   }
 
   /** Counts how many unread items match a mark-read filter right now. */
-  itemsMarkReadCount(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }): number {
+  itemsMarkReadCount(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean; ids?: readonly string[]; people?: PeopleFilter | undefined }): number {
     const { clauses, params } = this.itemWhere({ ...filter, unread: true });
     const where = `WHERE ${clauses.join(' AND ')}`;
     return Number(this.db.prepare(`SELECT COUNT(*) AS count FROM items i JOIN sources s ON s.id = i.source_id ${where}`).get(...params)!.count);
@@ -1906,7 +1909,7 @@ export class Store {
    * Marks every matching unread item read at `at`, respecting newer per-item read changes and advancing the change
    * sequence via the table's trigger for each updated row.
    */
-  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, at: string): { marked: number } {
+  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean; ids?: readonly string[]; people?: PeopleFilter | undefined }, at: string): { marked: number } {
     return this.atomically(() => {
       const { clauses, params } = this.itemWhere({ ...filter, unread: true });
       clauses.push('(i.read_at IS NULL OR i.read_at <= ?)');

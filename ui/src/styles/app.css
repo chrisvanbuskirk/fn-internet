@@ -200,7 +200,8 @@ main { flex: 1; min-height: 0 }
 .side-heading[aria-expanded="false"] svg { transform: rotate(-90deg) }
 .sidebar nav.is-collapsed a:not([aria-current="page"]) { display: none }
 .sidebar nav.is-collapsed .side-folder-heading,
-.sidebar nav.is-collapsed .side-folder-row { display: none }
+.sidebar nav.is-collapsed .side-folder-row:not(:has([aria-current="page"])) { display: none }
+.sidebar nav.is-collapsed .side-folder-row:has([aria-current="page"]) .side-folder-toggle { display: none }
 .sidebar nav { display: grid; gap: 1px }
 .side-folder { display: grid; gap: 1px }
 .side-folder-row { display: flex; align-items: center; gap: 2px; width: 100% }
@@ -635,7 +636,9 @@ html[data-platform="mac"] .side-top { padding-left: 76px }
   .shell.has-panel, .shell:has(> .now-playing) { grid-template-columns: 56px minmax(0, 1fr) 280px }
   .playback-bar { grid-template-columns: minmax(0, 1fr) minmax(220px, 1.5fr) auto; gap: 12px; }
   .playing-art { width: 40px; height: 40px; }
-  .side-label, .side-count, .side-heading, .side-folder-heading, .side-folder-row, .side-status span:last-child { display: none }
+  .side-label, .side-count, .side-heading, .side-folder-heading, .side-folder-toggle, .side-status span:last-child { display: none }
+  .side-folder-row { justify-content: center }
+  .side-folder-row > .side-folder-link { justify-content: center; padding: 0 }
   .side-scroll nav ~ nav { margin-top: 12px }
   /* Icons only, with no headings to open a group, so every group shows. */
   .sidebar nav.is-collapsed a:not([aria-current="page"]),
@@ -709,11 +712,16 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 /* A citation is a link in the sentence, so it wraps with the words around it. */
 .citation { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent); text-decoration-thickness: 1.5px; text-underline-offset: 3px; border-radius: 3px; cursor: pointer }
 .citation:hover { color: var(--accent); text-decoration-color: currentColor }
+.citation-btn { display: inline; padding: 0; border: 0; background: transparent; font: inherit; text-align: left }
+.citation-gone { color: var(--text-3); text-decoration-color: var(--line-strong); cursor: default }
+.citation-gone:hover { color: var(--text-3); text-decoration-color: var(--line-strong) }
 .message-actions { display: flex; gap: 2px; margin: -6px -4px 0 }
 .question .message-actions { flex: none; margin: 0; opacity: 0; transition: opacity .12s }
 .question:hover .message-actions, .question:focus-within .message-actions { opacity: 1 }
 .message-action { display: inline-grid; place-items: center; width: 26px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3) }
 .message-action:hover { background: var(--hover); color: var(--text) }
+.message-action.is-done { color: var(--ok) }
+.ask-inline { padding: 4px 0 }
 .detail-bar-title { margin: 0; color: var(--text-2); font-size: 12.5px; font-weight: 600 }
 /* What the agent wants to do, as its question to the person, and the replies it offers. */
 .proposal { display: grid; gap: 6px; padding: 12px 14px 13px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); font-size: 13px; box-shadow: 0 1px 2px rgba(0, 0, 0, .04) }
@@ -786,9 +794,9 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .chat-log > .answers { gap: 26px; margin-top: 20px; padding-top: 0; border-top: 0 }
 .note-editor-form { display: flex; flex-direction: column; flex: 1; min-height: 0 }
 .note-editor { display: grid; gap: 12px }
-.note-title-input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px; font-weight: 600 }
-.note-body-input { width: 100%; min-height: 260px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 14px; line-height: 1.55; resize: vertical }
-.note-title-input:focus-visible, .note-body-input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px }
+.note-editor input.note-title-input { width: 100%; height: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px; font-weight: 600; user-select: text; -webkit-user-select: text }
+.note-editor textarea.note-body-input { width: 100%; min-height: 260px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 14px; line-height: 1.55; resize: vertical; user-select: text; -webkit-user-select: text }
+.note-editor input.note-title-input:focus, .note-editor input.note-title-input:focus-visible, .note-editor textarea.note-body-input:focus, .note-editor textarea.note-body-input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent) }
 .chat-log > .answers:first-child { margin-top: 0 }
 .is-found { padding: 6px 8px; margin: -6px -8px; border-radius: 8px; background: var(--accent-soft) }
 .question.is-found { padding: 0; margin-block: 0; margin-right: 0; background: none }

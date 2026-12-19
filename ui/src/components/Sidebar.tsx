@@ -117,7 +117,7 @@ export function Sidebar({
         {websites.length > 0 && group('websites', 'Websites', <>
           {websiteFolders.map(folder => {
             const folderFolded = collapsedFolders.has(folder.name);
-            const active = route.view === 'folder' && route.folder === folder.name;
+            const active = route.view === 'folder' && route.folder?.toLowerCase() === folder.name.toLowerCase();
             return (
               <div key={folder.name} className={`side-folder${folderFolded ? ' is-collapsed' : ''}`}>
                 <div className="side-folder-row">

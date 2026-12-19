@@ -11558,9 +11558,10 @@
             "required": false,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z0-9:_-]{1,60}$"
+              "minLength": 1,
+              "maxLength": 67
             },
-            "description": "A section's name, as a `section` scope takes it."
+            "description": "A section's name, as a `section` scope takes it (including `source:<id>`, `note:<id>`, or `folder:<name>`)."
           }
         ],
         "responses": {
@@ -26176,7 +26177,38 @@
                       },
                       "section": {
                         "type": "string",
-                        "pattern": "^[a-z0-9:_-]{1,60}$"
+                        "minLength": 1,
+                        "maxLength": 67
+                      },
+                      "filter": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "query": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          "unread": {
+                            "type": "boolean"
+                          },
+                          "favorite": {
+                            "type": "boolean"
+                          },
+                          "connectorId": {
+                            "type": "string",
+                            "enum": [
+                              "rss",
+                              "podcast",
+                              "youtube",
+                              "x",
+                              "bluesky",
+                              "mastodon",
+                              "site",
+                              "saved-page"
+                            ]
+                          }
+                        }
                       }
                     }
                   },

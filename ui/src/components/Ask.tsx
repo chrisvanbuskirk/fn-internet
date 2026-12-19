@@ -131,22 +131,26 @@ function SaveNoteButton({ title, body }: { title?: string | undefined; body: str
   const { announce, fail } = useApp();
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const busy = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => { if (timer.current !== undefined) clearTimeout(timer.current); }, []);
   const save = async () => {
     const trimmed = body.trim();
-    if (!trimmed || saving) return;
+    if (!trimmed || busy.current) return;
+    busy.current = true;
     setSaving(true);
     try {
-      await api('/notes', { method: 'POST', body: { title: noteTitleFrom(title, trimmed), body: trimmed.slice(0, 12_000) } });
+      const truncated = trimmed.length > 12_000;
+      await api('/notes', { method: 'POST', body: { title: noteTitleFrom(title, trimmed), body: truncated ? `${trimmed.slice(0, 11_990).trimEnd()}…` : trimmed } });
+      window.dispatchEvent(new Event('fn:notes-changed'));
       setSaved(true);
-      announce('Saved to Notes.');
+      announce(truncated ? 'Saved to Notes (truncated to 12,000 characters).' : 'Saved to Notes.');
       if (timer.current !== undefined) clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setSaved(false), 1800);
-    } catch (error) { fail(error); } finally { setSaving(false); }
+    } catch (error) { fail(error); } finally { busy.current = false; setSaving(false); }
   };
   return (
-    <button type="button" className={`icon-btn copy-btn${saved ? ' is-done' : ''}`} disabled={saving} title={saved ? 'Saved to Notes' : 'Save as note'} aria-label={saved ? 'Saved to Notes' : 'Save as note'} onClick={() => void save()}>
+    <button type="button" className={`message-action${saved ? ' is-done' : ''}`} disabled={saving} title={saved ? 'Saved to Notes' : 'Save as note'} aria-label={saved ? 'Saved to Notes' : 'Save as note'} onClick={() => void save()}>
       {saved ? <Check size={13} /> : <BookmarkPlus size={13} />}
     </button>
   );
@@ -159,7 +163,7 @@ export function AnswerActions({ message, rawText, noteTitle, openInAgent }: { me
     <div className="message-actions">
       <CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} />
       {body && <SaveNoteButton title={noteTitle} body={body} />}
-      {openInAgent && <a className="icon-btn copy-btn" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
+      {openInAgent && <a className="message-action" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
     </div>
   );
 }
@@ -441,7 +445,7 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
             {exchange.proposals.map(({ card, state, message }) => <ProposalCard key={card.id} card={card} state={state} message={message} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
             {exchange.running && <Working tool={exchange.tool ?? null} />}
             {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
-            {!exchange.running && (exchange.text || exchange.proposals.length > 0) && <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') ? thread.threadId : undefined} />}
+            {!exchange.running && (exchange.text || exchange.proposals.length > 0) && <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !threadKey.startsWith('onboarding:') ? thread.threadId : undefined} />}
           </div>
         </div>
       ))}

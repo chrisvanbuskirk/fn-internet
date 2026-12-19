@@ -49,7 +49,7 @@ export function TranscriptSearch() {
     <div className="single-scroll"><div className="form-column transcript-results">
       <SearchBox placeholder="Search all podcast transcripts" value={draft} onChange={value => { setDraft(value); if (!value.trim()) setQuery(''); }} onSubmit={() => setQuery(draft.trim())} />
       {agent.readable.includes('podcast') && <>
-        {runtime && <AskField runtime={runtime} choices={runtimes} threadKey="section:transcripts" scope={{ kind: 'section', section: 'transcripts', ...(query.length >= 2 ? { filter: { query } } : {}) }} placeholder="Ask about your podcast transcripts…" className="ask-bar" showNotice />}
+        {runtime && <AskField runtime={runtime} choices={runtimes} threadKey="section:transcripts" scope={{ kind: 'section', section: 'transcripts', ...(query.length >= 2 ? { filter: { query } } : {}) }} placeholder="Ask about your podcast transcripts…" className="ask-inline" showNotice />}
         <ChatSoFar threadKey="section:transcripts" onOpen={openItem} onChanged={() => {}} />
         <Answers threadKey="section:transcripts" onOpen={openItem} onChanged={() => {}} />
       </>}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { agentApi, decideCard, useThread, type Proposal } from '../lib/agent.ts';
-import { api } from '../lib/api.ts';
+import { api, isNotFound } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import type { CopyMessage } from '../lib/chat-copy.ts';
 import { useApp } from '../lib/context.ts';
@@ -101,10 +101,12 @@ export function ChatSoFar({ threadKey, onOpen, onChanged }: { threadKey: string;
   if (!stored || stored.chatId !== chatId) return null;
   const earlier = settledMessages(stored.messages, thread?.exchanges ?? []);
   if (!earlier.length) return null;
-  // A cited story opens here in the reader. One that has left the library opens as its page.
-  const cited = (item: ChatMessage['citations'][number]) => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen, () => {
+  // A cited story opens here in the reader. One that has left the library (404) opens as its page.
+  const cited = (item: ChatMessage['citations'][number]) => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen, error => {
+    if (!isNotFound(error)) { fail(error); return; }
     const link = safeLink(item.url);
     if (link) void openPage(link).catch(fail);
+    else fail(new Error('That item is no longer in your library.'));
   });
   const decided = (outcome: ConfirmationOutcome) => {
     void load(stored.chatId).catch(() => {});

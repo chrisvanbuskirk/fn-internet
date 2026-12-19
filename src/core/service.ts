@@ -17,7 +17,7 @@ import type { QueueChange } from './podcast-types.js';
 import { PodcastLibrary, AudioMissing, PodcastError } from './podcasts.js';
 import { Threads } from './threads.js';
 import { Inbox } from './inbox.js';
-import { researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
+import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
 import { imageUrl } from '../connectors/images.js';
 import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { pageContents } from './pages.js';
@@ -134,8 +134,10 @@ const onboardingUpdateSchema = z.object({
   selectedKinds: z.array(onboardingKindSchema).max(4).optional(),
   selectedSocial: z.array(onboardingSocialSchema).max(3).optional(),
 }).strict();
-/** Single-line folder label; whitespace or empty clears the folder to null. */
-const folderName = z.string().transform(value => value.replace(/\s+/g, ' ').trim())
+/** Single-line folder label; whitespace or empty clears the folder to null. Rejects control characters and prompt delimiters. */
+const folderName = z.string()
+  .refine(value => !/[\p{Cc}]/u.test(value), 'Folder name cannot contain control characters.')
+  .transform(value => value.replace(/\s+/g, ' ').trim())
   .refine(value => value.length <= 60, 'Folder name must be 60 characters or fewer.')
   .transform(value => value || null);
 const folderInput = z.union([folderName, z.null()]).optional();
@@ -1422,8 +1424,8 @@ export class InternetService {
     const { limit, offset } = pagination.parse(paging);
     const kinds = connectorId === undefined ? connectorIds : (connectorIds ?? [connectorId]).filter(id => id === connectorId);
     const words = (query ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
-    const trimmedFolder = folder === undefined ? undefined : folder.replace(/\s+/g, ' ').trim();
-    return this.store.sourceList(limit, offset, kinds, words, trimmedFolder || undefined);
+    const normalizedFolder = folder === undefined ? undefined : folderFilterValue.parse(folder);
+    return this.store.sourceList(limit, offset, kinds, words, normalizedFolder);
   }
 
   /**
@@ -2738,16 +2740,14 @@ export class InternetService {
   }
 
   itemList(query: ItemQuery = {}, digest?: PodcastDigestWindow, options?: { summariesOnly?: boolean }): ItemPage {
-    const dateValue = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/, 'Use a date like 2026-11-02, or a full timestamp.')
-      .refine(value => !Number.isNaN(Date.parse(value)), 'That date does not exist.');
     const { after, since, until, ...parsed } = pagination.extend({
       sourceId: z.string().min(1).optional(), unread: z.boolean().optional(), saved: z.boolean().optional(),
       connectorId: z.string().min(1).max(100).optional(),
       connectorIds: z.array(z.string().min(1).max(100)).max(20).optional(),
-      folder: z.string().trim().min(1).max(60).optional(),
+      folder: folderFilterValue.optional(),
       author: z.string().trim().min(1).max(120).optional(),
-      since: dateValue.optional(),
-      until: dateValue.optional(),
+      since: isoDateValue.optional(),
+      until: isoDateValue.optional(),
       query: z.string().trim().min(1).max(200).optional(),
       after: z.string().min(1).max(400).transform((text, context) => {
         const position = readItemPosition(text);
@@ -2755,8 +2755,8 @@ export class InternetService {
         return position ?? z.NEVER;
       }).optional(),
     }).strict().parse(query);
-    const normalizedSince = since === undefined ? undefined : since.includes('T') ? new Date(since).toISOString() : since;
-    const normalizedUntil = until === undefined ? undefined : until.includes('T') ? new Date(until).toISOString() : `${until}T23:59:59.999Z`;
+    const normalizedSince = since === undefined ? undefined : normalizeIsoBound(since, false);
+    const normalizedUntil = until === undefined ? undefined : normalizeIsoBound(until, true);
     const bounds = { ...(normalizedSince !== undefined ? { since: normalizedSince } : {}), ...(normalizedUntil !== undefined ? { until: normalizedUntil } : {}) };
     const summariesOnly = options?.summariesOnly ? { summariesOnly: true } : {};
     return this.store.itemList(after ? { ...parsed, ...bounds, ...summariesOnly, after } : { ...parsed, ...bounds, ...summariesOnly }, digest);
@@ -2896,7 +2896,10 @@ export class InternetService {
    * marks that existing item saved instead of duplicating it. When the page can be fetched, stores its extracted plain
    * text in item_texts (origin = 'saved'); if fetching fails, still keeps the link so Save to Read Later stays reliable.
    */
-  async itemSaveUrl(input: { url: string; title?: string }): Promise<{ item: Item; existing: boolean; fetched: boolean }> {
+  async itemSaveUrl(
+    input: { url: string; title?: string },
+    options?: { checkFinalUrl?: (url: URL) => void; readable?: readonly string[] },
+  ): Promise<{ item: Item; existing: boolean; fetched: boolean }> {
     const parsedInput = z.object({
       url: z.string().trim().min(1).max(2048),
       title: z.string().trim().min(1).max(300).optional(),
@@ -2904,11 +2907,13 @@ export class InternetService {
     const raw = parsedInput.url.includes('://') ? parsedInput.url : `https://${parsedInput.url}`;
     const parsed = parsePageUrl(raw);
     parsed.hash = '';
+    options?.checkFinalUrl?.(parsed);
     const canonical = canonicalUrl(parsed.href);
     const at = this.changedAt();
 
     const already = this.store.itemFindByUrl([parsed.href, canonical]);
     if (already) {
+      if (options?.readable && !options.readable.includes(already.connectorId)) throw new AccountError('That page belongs to a section not shared with the agent.');
       const item = already.saved ? already : this.store.itemUpdate(already.id, { saved: true }, at);
       return { item, existing: true, fetched: false };
     }
@@ -2919,9 +2924,11 @@ export class InternetService {
     try {
       const page = await this.pageFetcher(parsed.href, AbortSignal.timeout(20_000));
       finalUrl = page.url;
+      options?.checkFinalUrl?.(new URL(finalUrl));
       extracted = pageContents(page.body, page.contentType);
       fetched = true;
-    } catch {
+    } catch (error) {
+      if (error instanceof AccountError) throw error;
       // Save the link even when the publisher blocks non-browser requests or times out.
     }
 
@@ -2929,6 +2936,7 @@ export class InternetService {
     if (finalCanonical !== canonical) {
       const redirected = this.store.itemFindByUrl([finalUrl, finalCanonical]);
       if (redirected) {
+        if (options?.readable && !options.readable.includes(redirected.connectorId)) throw new AccountError('That page belongs to a section not shared with the agent.');
         const item = redirected.saved ? redirected : this.store.itemUpdate(redirected.id, { saved: true }, at);
         return { item, existing: true, fetched };
       }
@@ -3063,40 +3071,52 @@ export class InternetService {
   }
 
   /** Counts unread items matching a mark-read scope without mutating anything. */
-  itemsMarkReadCount(input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[] } = {}, options?: { connectorIds?: readonly string[] }): number {
+  itemsMarkReadCount(
+    input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[] } = {},
+    options?: { connectorIds?: readonly string[]; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean },
+  ): number {
     const { before, ...filter } = z.object({
       sourceId: z.string().min(1).max(200).optional(),
       connectorId: z.string().min(1).max(100).optional(),
-      folder: z.string().trim().min(1).max(60).optional(),
+      folder: folderFilterValue.optional(),
       saved: z.boolean().optional(),
       query: z.string().trim().min(1).max(200).optional(),
-      before: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for before.').optional(),
+      before: isoDateValue.optional(),
       ids: z.array(z.string().min(1).max(200)).min(1).max(200).optional(),
     }).strict().parse(input);
-    const normalizedBefore = before === undefined ? undefined : new Date(Date.parse(before)).toISOString();
+    const normalizedBefore = before === undefined ? undefined : normalizeIsoBound(before, true);
     return this.store.itemsMarkReadCount({
       ...filter,
       ...(options?.connectorIds !== undefined ? { connectorIds: options.connectorIds } : {}),
+      ...(options?.fetchedBefore !== undefined ? { fetchedBefore: options.fetchedBefore } : {}),
+      ...(options?.liveOnly ? { liveOnly: true } : {}),
+      ...(options?.summariesOnly ? { summariesOnly: true } : {}),
       ...(normalizedBefore === undefined ? {} : { before: normalizedBefore }),
     });
   }
 
   /** Marks every unread item matching a source, folder, section, saved view, search query, or explicit list read in one transaction. */
-  itemsMarkRead(input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[]; at?: string } = {}, options?: { connectorIds?: readonly string[] }): { marked: number } {
+  itemsMarkRead(
+    input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[]; at?: string } = {},
+    options?: { connectorIds?: readonly string[]; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean },
+  ): { marked: number } {
     const { at, before, ...filter } = z.object({
       sourceId: z.string().min(1).max(200).optional(),
       connectorId: z.string().min(1).max(100).optional(),
-      folder: z.string().trim().min(1).max(60).optional(),
+      folder: folderFilterValue.optional(),
       saved: z.boolean().optional(),
       query: z.string().trim().min(1).max(200).optional(),
-      before: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for before.').optional(),
+      before: isoDateValue.optional(),
       ids: z.array(z.string().min(1).max(200)).min(1).max(200).optional(),
       at: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)), 'Use an ISO timestamp for at.').optional(),
     }).strict().parse(input);
-    const normalizedBefore = before === undefined ? undefined : new Date(Date.parse(before)).toISOString();
+    const normalizedBefore = before === undefined ? undefined : normalizeIsoBound(before, true);
     return this.store.itemsMarkRead({
       ...filter,
       ...(options?.connectorIds !== undefined ? { connectorIds: options.connectorIds } : {}),
+      ...(options?.fetchedBefore !== undefined ? { fetchedBefore: options.fetchedBefore } : {}),
+      ...(options?.liveOnly ? { liveOnly: true } : {}),
+      ...(options?.summariesOnly ? { summariesOnly: true } : {}),
       ...(normalizedBefore === undefined ? {} : { before: normalizedBefore }),
     }, this.changedAt(at));
   }
