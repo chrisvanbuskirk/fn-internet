@@ -27,3 +27,18 @@ export const articleToFetch = (item: { kind: string; connectorId?: string; textW
 
 /** Whether typed words could be an address or a handle, which is all Look up can use. A name with spaces can't. */
 export const couldBeAddress = (words: string) => !/\s/.test(words.trim()) || /[./@:]/.test(words);
+
+/** Returns a safe YouTube timestamp deep-link (`&t=Ns`) for a YouTube video URL, or null for non-YouTube URLs. */
+export function youtubeUrlAt(value: string | undefined | null, seconds: number): string | null {
+  const link = safeLink(value);
+  if (!link || !Number.isFinite(seconds) || seconds < 0) return null;
+  try {
+    const url = new URL(link);
+    const host = url.hostname.toLowerCase();
+    if (host !== 'www.youtube.com' && host !== 'youtube.com' && host !== 'm.youtube.com' && host !== 'youtu.be') return null;
+    url.searchParams.set('t', `${Math.floor(seconds)}s`);
+    return url.href;
+  } catch {
+    return null;
+  }
+}

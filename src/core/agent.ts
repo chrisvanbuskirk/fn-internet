@@ -95,7 +95,7 @@ export type AgentEvent =
   | { type: 'done'; readUntrusted?: boolean };
 
 export type ProposalOutcome =
-  | { status: 'applied'; title: string; detail?: string; podcastsChanged?: true; item?: Item; removed?: { itemId?: string; sourceId?: string } }
+  | { status: 'applied'; title: string; detail?: string; podcastsChanged?: true; queueChanged?: true; audioNoteId?: string; notesChanged?: true; item?: Item; removed?: { itemId?: string; sourceId?: string } }
   | { status: 'declined'; title: string }
   | { status: 'failed'; message: string }
   | { status: 'unavailable'; message: string };
@@ -1193,7 +1193,20 @@ export class Agent {
       // The window shows items itself, so it needs the whole updated one.
       const changed = tool === 'items_update' ? this.service.itemRead((stored as { id: string }).id) : undefined;
       const removed = tool === 'items_remove' ? { itemId: (stored as { id: string }).id } : tool === 'sources_remove' ? { sourceId: (stored as { id: string }).id } : undefined;
-      return { status: 'applied', title: proposal.title, ...(tool.startsWith('podcast_') ? { podcastsChanged: true as const } : {}), ...(detail ? { detail } : {}), ...(changed ? { item: changed } : {}), ...(removed ? { removed } : {}) };
+      const audioNoteId = tool === 'note_to_audio' ? (stored as { id: string }).id : undefined;
+      const notesChanged = tool === 'note_save' || tool === 'note_delete' || tool === 'note_to_audio' || tool === 'note_audio_delete' || tool === 'podcast_quote_note';
+      const queueChanged = tool === 'podcast_queue_plan' || tool === 'podcast_queue_change';
+      return {
+        status: 'applied',
+        title: proposal.title,
+        ...(tool.startsWith('podcast_') ? { podcastsChanged: true as const } : {}),
+        ...(queueChanged ? { queueChanged: true as const } : {}),
+        ...(audioNoteId ? { audioNoteId } : {}),
+        ...(notesChanged ? { notesChanged: true as const } : {}),
+        ...(detail ? { detail } : {}),
+        ...(changed ? { item: changed } : {}),
+        ...(removed ? { removed } : {}),
+      };
     }
     const message = result.status === 'refused' ? result.reason : result.status === 'error' ? result.error : 'That change could not be made.';
     this.chats.proposalFinish(id, 'failed', message, this.iso());

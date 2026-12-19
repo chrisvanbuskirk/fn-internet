@@ -6,7 +6,8 @@ import { api, itemImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { useApp } from '../lib/context.ts';
 import { dateText, monogram, tone } from '../lib/format.ts';
-import { safeLink } from '../lib/links.ts';
+import { safeLink, youtubeUrlAt } from '../lib/links.ts';
+import { parseYoutubeChapters } from '../../../src/core/youtube-chapters.ts';
 import type { EditionItem, Item, ItemReferences, ItemText } from '../lib/types.ts';
 import { PostInDetail } from './Post.tsx';
 import { Conversation } from './Conversation.tsx';
@@ -63,7 +64,8 @@ function textNote({ whole, truncated, origin }: ItemText): string {
  * text is strangers' words, so each paragraph is a text node and nothing in it is ever markup. The summary shows until
  * the text arrives, and stays if it doesn't.
  */
-function Words({ item, summary }: { item: Item; summary: string | undefined }) {
+function Words({ item, summary, onLink }: { item: Item; summary: string | undefined; onLink?: ((href: string) => void) | undefined }) {
+  const { fail } = useApp();
   const [whole, setWhole] = useState<ItemText | null>(null);
   const { id, hasText } = item;
   useEffect(() => {
@@ -73,9 +75,38 @@ function Words({ item, summary }: { item: Item; summary: string | undefined }) {
     void api<ItemText>(`/items/${encodeURIComponent(id)}/text`, { signal: controller.signal }).then(setWhole).catch(() => {});
     return () => controller.abort();
   }, [id, hasText]);
-  if (!whole || whole.itemId !== id) return summary ? <p className="detail-text">{summary}</p> : null;
+  const textForChapters = whole && whole.itemId === id ? whole.text : summary ?? '';
+  const chapters = item.kind === 'video' ? parseYoutubeChapters(textForChapters) : [];
+  const openChapter = (seconds: number) => {
+    const ytUrl = youtubeUrlAt(item.url, seconds);
+    if (!ytUrl) return;
+    if (onLink) onLink(ytUrl);
+    else void openPage(ytUrl).catch(fail);
+  };
+  const chapterSection = chapters.length > 0 && youtubeUrlAt(item.url, 0) ? (
+    <section className="detail-chapters" aria-label="Video chapters">
+      <h2>Chapters</h2>
+      <div className="detail-chapter-list">
+        {chapters.map(chapter => (
+          <button key={`${chapter.seconds}-${chapter.title}`} type="button" className="detail-chapter-btn" onClick={() => openChapter(chapter.seconds)}>
+            <span className="detail-chapter-time">{chapter.label}</span>
+            <span className="detail-chapter-title">{chapter.title}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  ) : null;
+  if (!whole || whole.itemId !== id) {
+    return (
+      <>
+        {chapterSection}
+        {summary ? <p className="detail-text">{summary}</p> : null}
+      </>
+    );
+  }
   return (
     <div className="detail-whole">
+      {chapterSection}
       {whole.text.split('\n').map((paragraph, index) => <p key={index} className="detail-text">{paragraph}</p>)}
       <p className="detail-from">{textNote(whole)}</p>
     </div>
@@ -207,7 +238,7 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
             </button>
           )}
           {kind === 'podcast' && <><Picture item={item} className="detail-cover" fallback={<AudioLines size={34} />} /><PodcastPlayer key={item.id} item={item} /></>}
-          {kind !== 'post' && <Words item={item} summary={text} />}
+          {kind !== 'post' && <Words item={item} summary={text} onLink={onLink} />}
           {href && <p className="detail-host">{hostOf(href)}</p>}
           {post && <Conversation key={item.id} item={item} onOpenItem={onOpenItem} />}
           {reasons.length > 0 && (

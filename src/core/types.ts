@@ -965,6 +965,7 @@ export interface Note {
   createdBy: 'person' | 'agent';
   createdAt: string;
   updatedAt: string;
+  hasAudio?: boolean;
 }
 
 /** Notes and chats that cite or focus on a specific library item. */

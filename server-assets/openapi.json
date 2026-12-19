@@ -26158,6 +26158,20 @@
             "type": "boolean",
             "const": true,
             "description": "Refresh podcast controls after applying a podcast proposal."
+          },
+          "queueChanged": {
+            "type": "boolean",
+            "const": true,
+            "description": "Up Next queue changed after applying a queue proposal."
+          },
+          "audioNoteId": {
+            "type": "string",
+            "description": "Note ID whose local MP3 audio briefing was just generated."
+          },
+          "notesChanged": {
+            "type": "boolean",
+            "const": true,
+            "description": "Refresh notes list and audio metadata after applying a note proposal."
           }
         }
       },
@@ -27686,6 +27700,10 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "hasAudio": {
+            "type": "boolean",
+            "description": "Present and true when a local MP3 audio briefing is saved for this note."
           }
         }
       },

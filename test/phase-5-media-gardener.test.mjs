@@ -454,6 +454,22 @@ test('Personal Audio Briefings: OpenAI/ElevenLabs, bound digest, HTTP 201/idempo
   // Authorized DELETE removes the audio files on disk and returns { deleted: true }, then { deleted: false }.
   const audioDir = join(dir, 'audio', 'briefings');
   assert.equal(readdirSync(audioDir).length, 2, 'mp3 and json present before delete');
+  assert.equal(service.noteRead(note.id).hasAudio, true);
+  assert.equal(service.noteList({ limit: 10 }).items.find(entry => entry.id === note.id)?.hasAudio, true);
+
+  // note_audio_delete tool proposes a one_click removal card and deletes audio on apply while keeping the note.
+  const delProp = await gate.call('note_audio_delete', { id: note.id });
+  assert.equal(delProp.status, 'pending');
+  assert.equal(delProp.level, 'one_click');
+  const delApplied = await gate.apply('note_audio_delete', delProp.input);
+  assert.equal(delApplied.status, 'ok');
+  assert.equal(readdirSync(audioDir).length, 0, 'note_audio_delete removes mp3 and json on disk');
+  assert.equal(service.noteRead(note.id).hasAudio, undefined);
+  assert.equal((await gate.call('note_audio_delete', { id: note.id })).status, 'refused');
+
+  // Re-generate via HTTP and verify HTTP DELETE as well.
+  await request(`/notes/${note.id}/audio`, { method: 'POST', json: { provider: 'openai' }, headers: authHeaders });
+  assert.equal(readdirSync(audioDir).length, 2);
   const del1 = await request(`/notes/${note.id}/audio`, { method: 'DELETE', headers: authHeaders });
   assert.equal(del1.status, 200);
   assert.deepEqual(del1.data, { deleted: true });

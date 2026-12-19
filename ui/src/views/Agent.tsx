@@ -11,9 +11,9 @@ import { useApp, useTask } from '../lib/context.ts';
 import { ago, plural } from '../lib/format.ts';
 import { SECTION_NAMES } from '../lib/refresh.ts';
 import { NETWORK_NAMES } from '../lib/people.ts';
-import { safeLink } from '../lib/links.ts';
+import { safeLink, youtubeUrlAt } from '../lib/links.ts';
 import { settledMessages } from '../lib/live-turn.ts';
-import type { AgentChat, AgentRuntimeStatus, AgentStatus, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
+import type { AgentChat, AgentRuntimeStatus, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
 import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy } from '../components/Ask.tsx';
 import { ChatSoFar, loadChat, Message, messageCopy } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
@@ -172,7 +172,7 @@ function DeleteConfirm({ chat, onDelete, onKeep, compact }: { chat: AgentChat; o
   </>;
 }
 
-function ChatBar({ chat, editing, actions, onMenu }: { chat: AgentChat; editing: Editing | null; actions: ChatActions; onMenu(place: MenuPlace): void }) {
+function ChatBar({ chat, automationNoteId, editing, actions, onMenu }: { chat: AgentChat; automationNoteId?: string | null; editing: Editing | null; actions: ChatActions; onMenu(place: MenuPlace): void }) {
   const copy = useCopy();
   const { fail, navigate, sources } = useApp();
   const about = aboutLabel(chat, sources);
@@ -188,6 +188,7 @@ function ChatBar({ chat, editing, actions, onMenu }: { chat: AgentChat; editing:
         {about && (story
           ? <button type="button" className="text-btn chat-about" title="Open this story" onClick={() => openStory(story)}>{about}</button>
           : <span className="hint chat-about">{about}</span>)}
+        {automationNoteId && <a className="text-btn" href={`#agent/note/${encodeURIComponent(automationNoteId)}`} title="Open the note written by this automation">Open note</a>}
         {chat.automationId && <a className="text-btn" href={`#automations/${encodeURIComponent(chat.automationId)}`} title="This chat is one run of an automation">Automation</a>}
         <button type="button" className="icon-btn" title="Copy chat" aria-label="Copy chat" onClick={() => void copy(actions.words(chat, 'text'), 'Chat copied.')}><Copy size={14} /></button>
         <button type="button" className="icon-btn" title="More" aria-label="Chat actions" aria-haspopup="menu" onClick={event => onMenu({ x: 0, y: 0, under: event.currentTarget.getBoundingClientRect() })}><Ellipsis size={16} /></button>
@@ -201,6 +202,8 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const player = usePodcastPlayback();
   const [chat, setChat] = useState<AgentChat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [automationNoteId, setAutomationNoteId] = useState<string | null>(null);
+  const hadIncomplete = useRef(false);
   const threadKey = `chat:${chatId}`;
   const thread = useThread(threadKey);
   const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
@@ -221,7 +224,14 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
         // What's on screen is the stored record once a turn has finished.
         if (running) return;
         clearExchanges(threadKey);
-        if (rows.some(message => !message.complete)) timer = setTimeout(() => poll(false), 800);
+        const incomplete = rows.some(message => !message.complete);
+        if (incomplete) {
+          hadIncomplete.current = true;
+          timer = setTimeout(() => poll(false), 800);
+        } else if (hadIncomplete.current) {
+          hadIncomplete.current = false;
+          window.dispatchEvent(new Event('fn:notes-changed'));
+        }
       }).catch(error => {
         if (!active) return;
         if (error instanceof Error && error.message === 'Chat not found.') navigate('agent', { replace: true });
@@ -233,6 +243,15 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   // A running turn reloads when it ends, by way of `reload`.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apply, chatId, epoch, reload, running, threadKey]);
+  const hasIncomplete = messages.some(message => !message.complete);
+  useEffect(() => {
+    if (!chat?.automationId) { setAutomationNoteId(null); return; }
+    let active = true;
+    void agentApi<{ automation: Automation }>(`/agent/automations/${encodeURIComponent(chat.automationId)}?limit=1`)
+      .then(read => { if (active) setAutomationNoteId(read.automation.lastNoteId ?? null); })
+      .catch(() => { if (active) setAutomationNoteId(null); });
+    return () => { active = false; };
+  }, [chat?.automationId, hasIncomplete, messages.length, reload]);
   const decided = () => {
     onDecided();
     void load().catch(fail);
@@ -241,26 +260,31 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   };
   const last = useRef<HTMLDivElement>(null);
   const latest = thread?.exchanges.at(-1);
-  useEffect(() => { if (latest?.running) last.current?.scrollIntoView({ block: 'end' }); }, [latest?.running, latest?.text]);
+  const latestProposals = latest?.proposals.length ?? 0;
+  useEffect(() => { if (latest?.running || latestProposals > 0) last.current?.scrollIntoView({ block: 'end' }); }, [latest?.running, latest?.text, latestProposals]);
   useEffect(() => { if (!foundMessage) last.current?.scrollIntoView({ block: 'end' }); }, [foundMessage, messages.length]);
   const openItemInReader = (item: Item, seconds?: number) => {
     if (item.connectorId === 'podcast' && seconds !== undefined) {
       void player.openPassage(item, seconds).catch(fail);
       return;
     }
+    if (item.connectorId === 'youtube' && seconds !== undefined) {
+      const ytUrl = youtubeUrlAt(item.url, seconds);
+      if (ytUrl) { void openPage(ytUrl).catch(fail); return; }
+    }
     navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
   };
   const openCitation = (cited: { id: string; url: string; seconds?: number }) => {
     void api<Item>(`/items/${encodeURIComponent(cited.id)}`).then(item => openItemInReader(item, cited.seconds), error => {
       if (!isNotFound(error)) { fail(error); return; }
-      const link = safeLink(cited.url);
+      const link = cited.seconds !== undefined ? youtubeUrlAt(cited.url, cited.seconds) ?? safeLink(cited.url) : safeLink(cited.url);
       if (link) void openPage(link).catch(fail);
       else fail(new Error('That item is no longer in your library.'));
     });
   };
   return (
     <section className="detail-pane" aria-label="Chat">
-      {chat && <ChatBar chat={chat} editing={editing} actions={actions} onMenu={place => onMenu(chat, place)} />}
+      {chat && <ChatBar chat={chat} automationNoteId={automationNoteId} editing={editing} actions={actions} onMenu={place => onMenu(chat, place)} />}
       <div className="detail-scroll">
         <div className="detail chat-log">
           {settledMessages(messages, thread?.exchanges ?? []).map((message, index, all) => {
@@ -372,6 +396,15 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
     loadMeta();
   }, [loadMeta, refreshKey]);
 
+  useEffect(() => {
+    const onNotesChanged = () => {
+      setRevision(n => n + 1);
+      loadMeta();
+    };
+    window.addEventListener('fn:notes-changed', onNotesChanged);
+    return () => window.removeEventListener('fn:notes-changed', onNotesChanged);
+  }, [loadMeta]);
+
   if (!status || (!status.audio && !status.providers.length)) return null;
 
   const regenerateProvider = status.audio
@@ -397,6 +430,7 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
       if (activeNote.current !== target) return;
       setStatus(prev => ({ audio, providers: prev?.providers ?? [provider] }));
       setRevision(n => n + 1);
+      window.dispatchEvent(new Event('fn:notes-changed'));
       announce('Audio briefing ready.');
     } catch (error) {
       if (activeNote.current === target) fail(error);
@@ -413,6 +447,7 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
       await agentApi(`/notes/${encodeURIComponent(target)}/audio`, { method: 'DELETE' });
       if (activeNote.current !== target) return;
       setStatus(prev => prev ? { ...prev, audio: null } : null);
+      window.dispatchEvent(new Event('fn:notes-changed'));
       announce('Audio briefing removed.');
     } catch (error) {
       if (activeNote.current === target) fail(error);
@@ -484,6 +519,10 @@ function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Not
     if (item.connectorId === 'podcast' && seconds !== undefined) {
       void player.openPassage(item, seconds).catch(fail);
       return;
+    }
+    if (item.connectorId === 'youtube' && seconds !== undefined) {
+      const ytUrl = youtubeUrlAt(item.url, seconds);
+      if (ytUrl) { void openPage(ytUrl).catch(fail); return; }
     }
     navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
   };
@@ -718,7 +757,14 @@ export function AgentView() {
         <div className="list-scroll">
           {onNotes && notes.map(entry => (
             <button key={entry.id} type="button" className="row" aria-current={note?.id === entry.id ? 'true' : undefined} onClick={() => { setCreatingNote(false); setNote(entry); navigate(`agent/note/${encodeURIComponent(entry.id)}`); }}>
-              <span className="row-text"><span className="row-title">{entry.title}</span><span className="row-excerpt">{entry.body}</span><span className="row-meta"><time dateTime={entry.updatedAt}>{ago(entry.updatedAt)}</time></span></span>
+              <span className="row-text">
+                <span className="row-title">{entry.title}</span>
+                <span className="row-excerpt">{entry.body}</span>
+                <span className="row-meta">
+                  <time dateTime={entry.updatedAt}>{ago(entry.updatedAt)}</time>
+                  {entry.hasAudio && <span className="note-audio-badge" title="Saved audio briefing"><Headphones size={12} aria-hidden="true" /> Audio</span>}
+                </span>
+              </span>
             </button>
           ))}
           {onNotes && !notes.length && <Empty title={trimmed ? 'No matching notes' : 'No notes yet'} detail={trimmed ? undefined : 'Write a note yourself, save an answer as a note, or ask the agent to keep a digest here.'} />}

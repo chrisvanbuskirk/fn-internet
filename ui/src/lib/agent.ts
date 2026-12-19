@@ -9,7 +9,7 @@ import { dispatchUiAction } from './ui-actions.ts';
 import { turnEnded } from './live-turn.ts';
 import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
 
-export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null }
+export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null; audioNoteId?: string | undefined; queueChanged?: true | undefined }
 
 export interface Exchange {
   id: number;
@@ -389,6 +389,8 @@ export async function decideCard(card: ConfirmationCard, decision: 'apply' | 'de
       catch (error) { return { status: 'failed', message: error instanceof Error ? error.message : typeof error === 'string' ? error : 'The app could not complete that action.' }; }
     }
     if (data.status === 'applied' && data.podcastsChanged) window.dispatchEvent(new Event('podcast-playback-changed'));
+    if (data.status === 'applied' && data.queueChanged) window.dispatchEvent(new Event('fn:open-up-next'));
+    if (data.status === 'applied' && (data.notesChanged || data.audioNoteId)) window.dispatchEvent(new Event('fn:notes-changed'));
     return response.ok ? data : { status: 'failed', message: data.error || 'That change could not be made.' };
   } catch (error) {
     return { status: 'failed', message: typeof error === 'string' ? error : 'The local server could not be reached.' };
@@ -396,10 +398,10 @@ export async function decideCard(card: ConfirmationCard, decision: 'apply' | 'de
 }
 
 export async function decide(key: string, exchangeId: number, card: ConfirmationCard, decision: 'apply' | 'decline'): Promise<ConfirmationOutcome> {
-  const mark = (state: Proposal['state'], message: string | null = null) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id !== exchangeId ? exchange : { ...exchange, proposals: exchange.proposals.map(proposal => proposal.card.id === card.id ? { ...proposal, state, message } : proposal) }) }));
+  const mark = (state: Proposal['state'], message: string | null = null, extra: Pick<Proposal, 'audioNoteId' | 'queueChanged'> = {}) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id !== exchangeId ? exchange : { ...exchange, proposals: exchange.proposals.map(proposal => proposal.card.id === card.id ? { ...proposal, state, message, ...extra } : proposal) }) }));
   mark('working');
   const outcome = await decideCard(card, decision);
-  if (outcome.status === 'applied') mark('applied', outcome.detail ?? null);
+  if (outcome.status === 'applied') mark('applied', outcome.detail ?? null, { ...(outcome.audioNoteId ? { audioNoteId: outcome.audioNoteId } : {}), ...(outcome.queueChanged ? { queueChanged: true } : {}) });
   else if (outcome.status === 'declined') mark('declined');
   else mark('failed', outcome.message);
   return outcome;

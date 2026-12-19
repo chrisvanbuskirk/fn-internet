@@ -2850,7 +2850,9 @@ export class InternetService {
     const { query: text, limit, offset, after } = z.object({ query: z.string().trim().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(50), offset: z.number().int().min(0).max(1_000_000).default(0), after: afterField })
       .strict().refine(value => !(value.after && value.query !== undefined), { message: 'Search results page by offset only.', path: ['after'] }).parse(query);
     const terms = text === undefined ? null : searchTerms(text);
-    return terms?.length === 0 ? { items: [], total: 0, limit, offset, nextOffset: null, nextAfter: null } : this.store.noteList({ terms, limit, offset, ...(after ? { after } : {}) });
+    if (terms?.length === 0) return { items: [], total: 0, limit, offset, nextOffset: null, nextAfter: null };
+    const page = this.store.noteList({ terms, limit, offset, ...(after ? { after } : {}) });
+    return { ...page, items: page.items.map(note => this.briefingAudio.meta(note.id) ? { ...note, hasAudio: true } : note) };
   }
 
   searchPodcastTranscripts(input: unknown) { return searchPodcastTranscripts(this.store, input); }
@@ -2863,7 +2865,7 @@ export class InternetService {
   noteRead(id: string): Note {
     const note = this.store.noteFind(id);
     if (!note) throw new Error('Note not found.');
-    return note;
+    return this.briefingAudio.meta(id) ? { ...note, hasAudio: true } : note;
   }
 
   noteSave(input: unknown, createdBy: Note['createdBy']): Note {

@@ -77,3 +77,30 @@ test('never creates links, images, or HTML from Markdown syntax', () => {
     },
   ]);
 });
+
+test('parses GFM pipe tables and leaves non-tables as paragraphs', () => {
+  const md = [
+    '| Source | Type | Unread / Total | Read rate |',
+    '|---|---|---:|---|',
+    '| Bloomberg News | Bluesky | 323 / 324 | 0% |',
+    '| Hacker News | RSS | 322 / 323 | 0% |',
+    '',
+    'After table.',
+  ].join('\n');
+
+  assert.deepEqual(parseAnswerBlocks(md), [
+    {
+      type: 'table',
+      headers: ['Source', 'Type', 'Unread / Total', 'Read rate'],
+      rows: [
+        ['Bloomberg News', 'Bluesky', '323 / 324', '0%'],
+        ['Hacker News', 'RSS', '322 / 323', '0%'],
+      ],
+    },
+    { type: 'paragraph', text: 'After table.' },
+  ]);
+
+  assert.deepEqual(parseAnswerBlocks('| Not a table |\njust text'), [
+    { type: 'paragraph', text: '| Not a table |\njust text' },
+  ]);
+});

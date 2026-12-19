@@ -7,7 +7,7 @@ import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
 import { settledMessages } from '../lib/live-turn.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
-import { AnswerActions, AnswerText, ProposalCard, Question, SearchFeeds, SuggestedShows } from './Ask.tsx';
+import { AnswerActions, AnswerText, ProposalCard, Question, SearchFeeds, SuggestedShows, Working } from './Ask.tsx';
 
 const MAX_MESSAGES = 2000;
 
@@ -39,18 +39,18 @@ export const messageCopy = (message: ChatMessage): CopyMessage => ({
 function StoredCard({ card, onDecided }: { card: ConfirmationCard; onDecided(outcome: ConfirmationOutcome): void }) {
   const [working, setWorking] = useState(false);
   // What the click did shows at once, whatever the reload that follows finds.
-  const [settled, setSettled] = useState<{ state: Proposal['state']; message: string | null } | null>(null);
+  const [settled, setSettled] = useState<{ state: Proposal['state']; message: string | null; audioNoteId?: string | undefined; queueChanged?: boolean | undefined } | null>(null);
   const choose = (decision: 'apply' | 'decline') => {
     setWorking(true);
     void decideCard(card, decision).then(outcome => {
       setWorking(false);
-      if (outcome.status === 'applied') setSettled({ state: 'applied', message: outcome.detail ?? null });
+      if (outcome.status === 'applied') setSettled({ state: 'applied', message: outcome.detail ?? null, audioNoteId: outcome.audioNoteId, queueChanged: outcome.queueChanged });
       else if (outcome.status === 'declined') setSettled({ state: 'declined', message: null });
       else setSettled({ state: 'failed', message: outcome.message });
       onDecided(outcome);
     });
   };
-  return <ProposalCard card={card} state={working ? 'working' : settled?.state ?? storedState(card)} message={settled ? settled.message : card.outcome ?? null} onChoose={choose} />;
+  return <ProposalCard card={card} state={working ? 'working' : settled?.state ?? storedState(card)} message={settled ? settled.message : card.outcome ?? null} audioNoteId={settled?.audioNoteId} queueChanged={settled?.queueChanged} onChoose={choose} />;
 }
 
 /** One stored message. A citation opens its page, unless `onCited` says where it opens instead. */
@@ -70,6 +70,7 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
       {message.feeds && message.feeds.length > 0 && <SearchFeeds feeds={message.feeds} chatId={chatId} messageId={message.id} />}
       {message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} />}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} onDecided={onDecided} />)}
+      {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} />}
       {message.error && <p className="error-text answer-error" role="alert">{message.error}</p>}
       {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
     </div>
