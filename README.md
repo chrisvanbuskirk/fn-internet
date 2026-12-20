@@ -96,14 +96,14 @@ Reading one article or listening to one podcast now means fighting through pop-u
 
 ---
 
-## Latest release: v0.3.0
+## Latest release: v0.3.1
 
-> **What's new in v0.3.0** · [Full release notes & downloads](https://github.com/chrisvanbuskirk/fn-internet/releases/tag/v0.3.0)
+> **What's new in v0.3.1** · [Full release notes & downloads](https://github.com/chrisvanbuskirk/fn-internet/releases/tag/v0.3.1)
 >
-> - **Cohesive on-board agent & persistent story chats:** Ask about any story and pick up the same conversation across restarts. Type `@` for people or `#` for sources, folders, and notes; save any answer as a cited note or turn it into an automation; apply explicit everyday edits right away with one-click **Undo**; and jump straight into feeds from formatted Markdown audit tables.
-> - **Scoped automations & living dossiers:** Narrow automations to specific sections, folders, sources, or unread/saved windows (with skip-when-empty), pick a model per automation, and append dated updates to a living dossier note.
-> - **Living Home & story graph:** Embed your latest agent briefing note, a website folder, or a saved search directly in Home's locked frame. Open stories now show **Referenced in** backlinks from your notes and chats plus **Shared by people you follow** link clusters.
-> - **Smart Podcast DJ, Library Gardener, YouTube chapters & audio briefings:** Build time-budgeted Up Next queues with Undo, save timestamped podcast quotes into notes, audit and tune stale or noisy sources, jump directly into YouTube video chapters, and turn any note into a saved private MP3 audio briefing with OpenAI or ElevenLabs.
+> - **Android Custom Tabs OAuth sign-in & desktop approval banner:** Allows top-level cross-site GET document navigations for `/oauth/authorize` and `/oauth/authorize/wait` so Android phones can sign in via Chrome Custom Tabs, and pins the desktop device-approval banner at the top of the window so incoming iPhone, iPad, and Android sign-in requests are immediately visible.
+> - **Cohesive on-board agent & persistent story chats (0.3.0):** Ask about any story and pick up the same conversation across restarts. Type `@` for people or `#` for sources, folders, and notes; save any answer as a cited note or turn it into an automation; apply explicit everyday edits right away with one-click **Undo**; and jump straight into feeds from formatted Markdown audit tables.
+> - **Scoped automations, Living Home & story graph (0.3.0):** Narrow automations to specific sections, folders, sources, or unread/saved windows, append dated updates to a living dossier note, embed briefings or folders in Home, and browse **Referenced in** backlinks and link clusters.
+> - **Smart Podcast DJ, Library Gardener, YouTube chapters & audio briefings (0.3.0):** Build time-budgeted Up Next queues with Undo, save timestamped podcast quotes into notes, audit and tune stale or noisy sources, jump directly into YouTube video chapters, and turn any note into a saved private MP3 audio briefing with OpenAI or ElevenLabs.
 
 ---
 
