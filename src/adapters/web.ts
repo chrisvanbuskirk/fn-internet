@@ -247,11 +247,15 @@ function requestUrl(req: IncomingMessage, server: Server, tailOrigin?: URL, appO
   if (tailOrigin) validHosts.add(tailOrigin.host);
   const hostCount = req.rawHeaders.filter((_, index) => index % 2 === 0 && req.rawHeaders[index]?.toLowerCase() === 'host').length;
   if (!host || !validHosts.has(host) || hostCount !== 1) throw new HttpError(403, 'Only the local server origin is allowed.', 'origin_refused');
-  // A link from another site may open the reader, but must never fetch its private API.
-  const entryNavigation = (req.method === 'GET' || req.method === 'HEAD') &&
-    (['/', '/privacy', '/terms', '/api/v1/openapi.json', '/api/openapi.json'].includes(req.url ?? '') ||
-      /^\/api\/v1\/accounts\/(?:x|youtube)\/callback(?:\?|$)/.test(req.url ?? '')) &&
-    req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
+  // A link from another site, or an Android Custom Tab launched from our app, may open an entry page or sign-in page,
+  // but must never fetch the private API.
+  const topLevelDoc = req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
+  const entryNavigation = topLevelDoc && (
+    ((req.method === 'GET' || req.method === 'HEAD') &&
+      (['/', '/privacy', '/terms', '/api/v1/openapi.json', '/api/openapi.json'].includes(req.url ?? '') ||
+        /^\/api\/v1\/accounts\/(?:x|youtube)\/callback(?:\?|$)/.test(req.url ?? ''))) ||
+    (req.method === 'GET' && /^\/oauth\/authorize(?:\/wait)?(?:\?|$)/.test(req.url ?? ''))
+  );
   const fromApp = req.headers.origin !== undefined && appOrigins.has(req.headers.origin);
   if (req.headers['sec-fetch-site'] === 'cross-site' && !entryNavigation && !fromApp) throw new HttpError(403, 'Cross-site requests are not allowed.', 'origin_refused');
   const expectedOrigin = tailOrigin?.host === host ? tailOrigin.origin : new URL(`http://${host}`).origin;
