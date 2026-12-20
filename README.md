@@ -1,6 +1,6 @@
 # fn internet
 
-**Take back your internet.** One private desktop app on your own computer for the websites, podcasts, YouTube channels, and social accounts you choose, with your own AI agent working beside you.
+**A functional internet.** One private desktop app on your own computer for the websites, podcasts, YouTube channels, and social accounts you choose, with your own AI agent working beside you.
 
 [Website](https://fninter.net) · [User Guides](https://fninter.net/docs/) · [Download Releases](https://github.com/chrisvanbuskirk/fn-internet/releases) · [OpenAPI](server-assets/openapi.json)
 
