@@ -481,3 +481,42 @@ test('the iPhone reader can ask to change the library, and is held to what was a
   // It was never asked for the agent, so it can't reach it.
   assert.equal((await call('/api/v1/agent/chats', { headers: bearer(writer.tokens.json.access_token) })).status, 403);
 });
+
+test('Android Custom Tabs top-level cross-site navigation can open OAuth sign-in, while cross-site fetches are still refused', async t => {
+  const { call } = await setup(t);
+  const { challenge } = pkce();
+  const path = authorizePath({ client_id: 'fn-internet-android', code_challenge: challenge, device_name: 'Pixel' });
+  const nav = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+
+  const start = await call(path, { headers: nav });
+  assert.equal(start.status, 302);
+  assert.match(start.headers.location, /^\/oauth\/authorize\/wait\?request=/);
+  const cookie = String(Array.isArray(start.headers['set-cookie']) ? start.headers['set-cookie'][0] : start.headers['set-cookie']).split(';')[0];
+
+  const wait = await call(start.headers.location, { headers: { ...nav, cookie } });
+  assert.equal(wait.status, 200);
+  assert.match(wait.text, /Approve this device on your computer/);
+
+  const cors = await call(path, { headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' } });
+  assert.equal(cors.status, 403);
+  assert.equal(cors.json.code, 'origin_refused');
+
+  const iframe = await call(path, { headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe' } });
+  assert.equal(iframe.status, 403);
+  assert.equal(iframe.json.code, 'origin_refused');
+
+  const post = await call(path, { method: 'POST', headers: nav });
+  assert.equal(post.status, 403);
+  assert.equal(post.json.code, 'origin_refused');
+
+  const head = await call(path, { method: 'HEAD', headers: nav });
+  assert.equal(head.status, 403);
+
+  const tokenNav = await call('/oauth/token', { headers: nav });
+  assert.equal(tokenNav.status, 403);
+  assert.equal(tokenNav.json.code, 'origin_refused');
+
+  const typoNav = await call('/oauth/authorizeX', { headers: nav });
+  assert.equal(typoNav.status, 403);
+  assert.equal(typoNav.json.code, 'origin_refused');
+});
