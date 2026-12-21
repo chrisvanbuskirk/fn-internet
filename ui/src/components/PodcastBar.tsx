@@ -1,9 +1,10 @@
 import { PLAYBACK_SPEEDS } from '../../../src/core/podcast-playback.ts';
-import { useMemo, useState } from 'react';
-import { AudioLines, ListMusic, Pause, Play, RotateCcw, RotateCw, Volume2, VolumeX, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { AudioLines, Check, ListMusic, Moon, Pause, Play, Plus, RotateCcw, RotateCw, Volume2, VolumeX, X } from 'lucide-react';
 import { itemImage } from '../lib/api.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { audioTime } from '../lib/podcasts.ts';
+import { SLEEP_TIMED_PRESETS, isTimedSleepOption, type SleepTimerOption } from '../lib/sleep-timer.ts';
 import { currentPassage } from '../lib/transcript-timeline.ts';
 import { nowPlayingTab } from './NowPlaying.tsx';
 
@@ -25,8 +26,19 @@ function Artwork({ id }: { id: string }) {
 export function PodcastBar() {
   const p = usePodcastPlayback();
   const { track, queue, panel } = p;
+  const sleepMenu = useRef<HTMLDetailsElement>(null);
   const chapterTimes = useMemo(() => (track?.detail.chapters ?? []).map(({ startTime }, index) => ({ time: startTime, index })), [track?.detail.chapters]);
   if (!track) return null;
+  const chooseSleep = (option: SleepTimerOption) => {
+    p.setSleepTimer(option);
+    if (sleepMenu.current) sleepMenu.current.open = false;
+  };
+  const extendSleep = () => {
+    p.extendSleepTimer(5 * 60);
+    if (sleepMenu.current) sleepMenu.current.open = false;
+  };
+  const hasChapters = track.detail.chapters.length > 0;
+  const sleepActive = p.sleepTimer.option !== 'off';
   const chapterIndex = currentPassage(chapterTimes, p.time);
   const chapter = track.detail.chapters[chapterIndex];
   const chapterTitle = chapter && (chapter.endTime === undefined || p.time < chapter.endTime) ? chapter.title : undefined;
@@ -81,6 +93,48 @@ export function PodcastBar() {
       <select className="playback-speed" aria-label="Playback speed" title="Speed for this show" value={p.speed} onChange={e => p.setSpeed(Number(e.currentTarget.value))}>
         {[...new Set([...PLAYBACK_SPEEDS, p.speed])].sort((a, b) => a - b).map(speed => <option key={speed} value={speed}>{speed}×</option>)}
       </select>
+      <details className="playback-sleep" ref={sleepMenu}>
+        <summary
+          className={sleepActive ? 'icon-btn playback-sleep-trigger is-active' : 'icon-btn playback-sleep-trigger'}
+          aria-label={p.sleepTimerLabel ? `Sleep timer, ${p.sleepTimerLabel}` : 'Sleep timer'}
+          title={p.sleepTimerLabel ? `Sleep timer: ${p.sleepTimerLabel}` : 'Sleep timer'}
+        >
+          <Moon size={15} fill={sleepActive ? 'currentColor' : 'none'} />
+          {p.sleepTimerLabel && <span className="playback-sleep-label">{p.sleepTimerLabel}</span>}
+        </summary>
+        <div className="playback-sleep-menu" role="menu" aria-label="Sleep timer options">
+          {isTimedSleepOption(p.sleepTimer.option) && (
+            <button type="button" role="menuitem" onClick={extendSleep}>
+              <Plus size={14} /><span>Add 5 minutes</span>
+            </button>
+          )}
+          {sleepActive && (
+            <>
+              <button type="button" role="menuitem" className="is-danger" onClick={() => chooseSleep('off')}>
+                <span>Turn off sleep timer</span>
+              </button>
+              <hr />
+            </>
+          )}
+          {SLEEP_TIMED_PRESETS.map(preset => (
+            <button type="button" role="menuitem" key={preset.option} aria-checked={p.sleepTimer.option === preset.option} onClick={() => chooseSleep(preset.option)}>
+              <span>{preset.label}</span>
+              {p.sleepTimer.option === preset.option && <Check size={14} />}
+            </button>
+          ))}
+          <hr />
+          {hasChapters && (
+            <button type="button" role="menuitem" aria-checked={p.sleepTimer.option === 'end_of_chapter'} onClick={() => chooseSleep('end_of_chapter')}>
+              <span>End of chapter</span>
+              {p.sleepTimer.option === 'end_of_chapter' && <Check size={14} />}
+            </button>
+          )}
+          <button type="button" role="menuitem" aria-checked={p.sleepTimer.option === 'end_of_episode'} onClick={() => chooseSleep('end_of_episode')}>
+            <span>End of episode</span>
+            {p.sleepTimer.option === 'end_of_episode' && <Check size={14} />}
+          </button>
+        </div>
+      </details>
       <details className="playback-volume"><summary className="icon-btn" aria-label="Volume" title="Volume">{p.volume ? <Volume2 size={16} /> : <VolumeX size={16} />}</summary>
         <label>Volume<input type="range" aria-label="Playback volume" min={0} max={1} step={0.05} value={p.volume} onChange={e => p.setVolume(e.currentTarget.valueAsNumber)} /></label>
       </details>
