@@ -224,51 +224,82 @@ final class AgentChatModel {
 
         var assistantID: String?
         do {
-            let chat: AgentChat
-            if let existing = activeChat {
-                chat = existing
-            } else {
-                let created = try await library.createAgentChat(runtime: selectedRuntime)
-                guard !Task.isCancelled, activeSendID == sendID else { return }
-                activeChat = created
-                chats.insert(created, at: 0)
-                chat = created
-            }
-
-            let chatId = chat.id
+            let existingChat = activeChat
+            var resolvedChatId: String? = existingChat?.id
+            let placeholderChatId = existingChat?.id ?? "pending-chat"
             let userID = "local-user-\(UUID().uuidString)"
             let localAssistantID = "local-assistant-\(UUID().uuidString)"
             assistantID = localAssistantID
             let nextSeq = (messages.last?.seq ?? 0) + 1
-            messages.append(AgentMessage(id: userID, chatId: chatId, seq: nextSeq, role: "user", text: question))
-            messages.append(AgentMessage(id: localAssistantID, chatId: chatId, seq: nextSeq + 1, role: "assistant", text: "", complete: false))
+            messages.append(AgentMessage(id: userID, chatId: placeholderChatId, seq: nextSeq, role: "user", text: question))
+            messages.append(AgentMessage(id: localAssistantID, chatId: placeholderChatId, seq: nextSeq + 1, role: "assistant", text: "", complete: false))
 
-            let chosenRuntime = chat.runtime ?? selectedRuntime
-            let chosenModel = selectedModel
+            let chosenRuntime = existingChat?.runtime ?? selectedRuntime
+            let chosenModel: AgentModelSelection
+            if library.canApproveAgent {
+                if let existingChat {
+                    if selectedModel != existingChat.model {
+                        chosenModel = selectedModel.map { .specific($0) } ?? .defaultModel
+                    } else {
+                        chosenModel = .unchanged
+                    }
+                } else if let model = selectedModel {
+                    chosenModel = .specific(model)
+                } else {
+                    chosenModel = .unchanged
+                }
+            } else {
+                chosenModel = .unchanged
+            }
 
             try await library.streamAgentMessage(
-                chatId: chatId,
+                chatId: existingChat?.id,
                 question: question,
                 scope: scope,
                 runtime: chosenRuntime,
                 model: chosenModel,
-                suggested: suggested
+                suggested: suggested,
+                fresh: existingChat == nil
             ) { [weak self] event in
                 await MainActor.run {
-                    guard let self, self.activeSendID == sendID, self.activeChat?.id == chatId else { return }
+                    guard let self, self.activeSendID == sendID else { return }
+                    if case .started(let startedChatId, _, let runtime, let model) = event {
+                        resolvedChatId = startedChatId
+                        if self.activeChat == nil {
+                            let created = AgentChat(
+                                id: startedChatId,
+                                title: String(question.prefix(60)),
+                                named: false,
+                                runtime: runtime,
+                                model: model,
+                                archived: false,
+                                messageCount: 1,
+                                automationId: nil,
+                                createdAt: "",
+                                updatedAt: ""
+                            )
+                            self.activeChat = created
+                            self.chats.insert(created, at: 0)
+                        }
+                    } else if case .repeated(let repeatedChatId, _) = event, let repeatedChatId {
+                        resolvedChatId = repeatedChatId
+                    }
+                    guard self.activeChat?.id == resolvedChatId || resolvedChatId == nil else { return }
                     self.applyStreamEvent(event, assistantLocalID: localAssistantID)
                 }
             }
 
-            guard !Task.isCancelled, activeSendID == sendID, activeChat?.id == chatId else { return }
+            guard !Task.isCancelled, activeSendID == sendID else { return }
             isStreaming = false
             activeTool = nil
+
+            guard let chatId = resolvedChatId ?? activeChat?.id, activeChat?.id == chatId || activeChat == nil else { return }
 
             // Reload settled chat + chat list so titles, server message IDs, and citations are canonical,
             // preserving any ephemeral stream-only undo actions attached to the last assistant message.
             let liveUndos = messages.last(where: { $0.role == "assistant" })?.undos ?? []
             if let detail = try? await library.readAgentChat(id: chatId) {
-                guard !Task.isCancelled, activeSendID == sendID, activeChat?.id == chatId else { return }
+                guard !Task.isCancelled, activeSendID == sendID, (activeChat?.id == chatId || activeChat == nil) else { return }
                 activeChat = detail.chat
                 var settled = detail.messages.items
                 if !liveUndos.isEmpty, let lastAssistant = settled.lastIndex(where: { $0.role == "assistant" }) {
@@ -344,6 +375,9 @@ final class AgentChatModel {
         case .started(_, _, let runtime, let model):
             messages[idx].runtime = runtime
             messages[idx].model = model
+        case .repeated:
+            activeTool = nil
+            messages[idx].complete = true
         case .text(let chunk):
             activeTool = nil
             messages[idx].text += chunk

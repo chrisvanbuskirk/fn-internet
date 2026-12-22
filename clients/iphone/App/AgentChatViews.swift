@@ -34,7 +34,9 @@ struct AgentChatSheet: View {
                 }
                 if library.canUseAgent {
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        modelMenu
+                        if library.canApproveAgent || ((agent.status?.readyRuntimes.count ?? 0) > 1 && agent.activeChat == nil) {
+                            modelMenu
+                        }
                         Button("Chats", systemImage: "bubble.left.and.bubble.right") {
                             showingChatList = true
                         }
@@ -75,7 +77,7 @@ struct AgentChatSheet: View {
             ContentUnavailableView(
                 "Agent access not enabled",
                 systemImage: "sparkles",
-                description: Text("Turn on Chat with the agent for this device in Settings → Remote access on your Mac, then tap Refresh permissions — or sign in again to request access.")
+                description: Text("Turn on Chat with the agent for this device in Settings → Other devices on your Mac, then tap Refresh permissions, or sign in again to request access.")
             )
             VStack(spacing: 10) {
                 Button {
@@ -308,25 +310,27 @@ struct AgentChatSheet: View {
                     }
                 }
             }
-            Section("Model") {
-                Button {
-                    agent.selectedModel = nil
-                } label: {
-                    if agent.selectedModel == nil {
-                        Label("Default", systemImage: "checkmark")
-                    } else {
-                        Text("Default")
-                    }
-                }
-                ForEach(agent.models) { model in
+            if library.canApproveAgent {
+                Section("Model") {
                     Button {
-                        agent.selectedModel = model.id
+                        agent.selectedModel = nil
                     } label: {
-                        let label = model.isDefault ? "\(model.name) (default)" : model.name
-                        if agent.selectedModel == model.id {
-                            Label(label, systemImage: "checkmark")
+                        if agent.selectedModel == nil {
+                            Label("Default", systemImage: "checkmark")
                         } else {
-                            Text(label)
+                            Text("Default")
+                        }
+                    }
+                    ForEach(agent.models) { model in
+                        Button {
+                            agent.selectedModel = model.id
+                        } label: {
+                            let label = model.isDefault ? "\(model.name) (default)" : model.name
+                            if agent.selectedModel == model.id {
+                                Label(label, systemImage: "checkmark")
+                            } else {
+                                Text(label)
+                            }
                         }
                     }
                 }

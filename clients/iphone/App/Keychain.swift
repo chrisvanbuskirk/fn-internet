@@ -71,7 +71,7 @@ struct PhoneKeychain: GrantStore {
 
     func save(_ grant: Grant) throws {
         let data = try JSONEncoder().encode(grant)
-        let values: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let values: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
 
         // Add into the default (shared) access group first so a Keychain write failure never deletes an existing grant.
         var addQuery = query.merging(values) { _, new in new }
@@ -141,7 +141,7 @@ struct PhoneKeychain: GrantStore {
     private func migrateToDefaultGroup(data: Data, legacyGroup: String) throws {
         var deleteLegacy = query
         deleteLegacy[kSecAttrAccessGroup as String] = legacyGroup
-        let values: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let values: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         let (added, _) = backend.add(query.merging(values) { _, new in new })
         if added == errSecSuccess || added == errSecDuplicateItem {
             _ = backend.delete(deleteLegacy)
