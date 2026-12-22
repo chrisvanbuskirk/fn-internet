@@ -1010,6 +1010,15 @@ export interface BackupFile {
   path: string;
   bytes: number;
   createdAt: string;
+  automatic?: boolean;
+}
+
+export interface BackupSettings {
+  schedule: 'off' | 'daily' | 'weekly';
+  keep: number;
+  copyTo: string | null;
+  lastAutoAt: string | null;
+  lastAutoError: string | null;
 }
 
 export type LibraryBackup = BackupFile & ChatRecordCounts;

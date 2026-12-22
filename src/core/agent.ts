@@ -1015,7 +1015,10 @@ export class Agent {
       }
       let started: { chatId: string; finished: Promise<void> };
       try { started = await this.startAutomation(due.id, signal, { scheduled: true }); }
-      catch { return null; }
+      catch (error) {
+        if (error instanceof AgentRequestError && error.message === BUSY) return null;
+        continue;
+      }
       onStarted?.(started.chatId);
       await started.finished;
       return started.chatId;

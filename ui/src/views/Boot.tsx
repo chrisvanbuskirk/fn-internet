@@ -6,7 +6,8 @@ import type { ServerStatus } from '../lib/types.ts';
 const FAILURES: Record<string, { title: string; detail: string }> = {
   port_in_use: { title: 'Port in use', detail: 'Another program is using the server’s port. An older background copy of the fn internet server may still be running. Stop it, or choose another port.' },
   missing_binary: { title: 'Server missing', detail: 'This copy of the app is incomplete. Reinstall it. Your library was not touched.' },
-  startup_failed: { title: 'The server could not start', detail: 'Your library was not changed. The log has the details.' },
+  startup_failed: { title: 'The server could not start', detail: 'Your library was not changed. Check the message below or open the log for details.' },
+  startup_timeout: { title: 'The server took too long to start', detail: 'Startup did not finish in time. Try again, or open the log to see where it stopped.' },
   crashed: { title: 'The server stopped', detail: 'Your library is safe on disk. Try again, and check the log if this keeps happening.' },
 };
 
@@ -30,7 +31,7 @@ export function Boot({ server, onChange }: { server: ServerStatus | null; onChan
       {failure && (
         <div className="boot-card">
           <h1>{failure.title}</h1>
-          <p>{failure.detail}</p>
+          <p>{server?.errorDetail || failure.detail}</p>
           {server?.error === 'port_in_use' && (
             <form className="inline-form" onSubmit={event => { event.preventDefault(); void act(() => native.updateSettings({ port })); }}>
               <label htmlFor="boot-port">Port</label>

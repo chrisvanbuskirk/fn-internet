@@ -144,8 +144,15 @@ function mediaGroupDescription(group: unknown): string | undefined {
   return undefined;
 }
 
+function hasDisallowedDeclaration(body: string): boolean {
+  // Strip closed CDATA sections so article code blocks quoting `<!DOCTYPE html>` do not break valid feeds,
+  // while still rejecting XML prolog DTDs and any `<!DOCTYPE` / `<!ENTITY` declarations outside CDATA.
+  const withoutCdata = body.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
+  return /<!DOCTYPE|<!ENTITY/i.test(withoutCdata);
+}
+
 async function read({ body, url: base, audioLinks }: FeedReadJob): Promise<FeedRead> {
-  if (/<!DOCTYPE|<!ENTITY/i.test(body)) throw new Error('Feed document types and custom entities are not supported.');
+  if (hasDisallowedDeclaration(body)) throw new Error('Feed document types and custom entities are not supported.');
   const feed = await parser.parseString(body);
   const items: IncomingItem[] = [];
   const seen = new Set<string>();

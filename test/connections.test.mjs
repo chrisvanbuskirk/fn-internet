@@ -89,8 +89,10 @@ test('a found feed has to be a feed the connector can read, and nothing else is 
   const page = await check('<html><head><title>A page</title><link rel="alternate" type="application/rss+xml" href="https://evil.testsite.org/feed.xml"></head></html>');
   assert.deepEqual([page.status, page.message], ['refused', 'That address is not a feed.']);
   assert.deepEqual(page.calls, ['https://podcasts.testsite.org/feed.xml'], 'an advertised address is not fetched');
-  const cdata = await check('<rss version="2.0"><channel><title>T</title><item><title>One</title><description><![CDATA[<!DOCTYPE html>]]></description></item></channel></rss>');
-  assert.deepEqual([cdata.status, cdata.message], ['refused', 'The app cannot read that feed.'], 'planning alone would accept this, and the first refresh would fail');
+  const entity = await check('<rss version="2.0"><!ENTITY x "1"><channel><title>T</title><item><title>One</title><description>Hi</description></item></channel></rss>');
+  assert.deepEqual([entity.status, entity.message], ['refused', 'The app cannot read that feed.'], 'planning alone would accept this, and the first refresh would fail');
+  const cdata = await check('<rss version="2.0"><channel><title>T</title><item><title>One</title><link>https://podcasts.testsite.org/1</link><description><![CDATA[<!DOCTYPE html>]]></description></item></channel></rss>');
+  assert.equal(cdata.status, 'ready', '<!DOCTYPE html> inside CDATA article content is allowed');
   const unversioned = await check('<rss><channel><title>T</title></channel></rss>');
   assert.equal(unversioned.status, 'refused');
   const hidden = await check('<rss version="2.0"><channel><title>T</title></channel></rss>', 'http://printer.local/feed.xml');
@@ -108,7 +110,7 @@ test('planning says a feed is ready only when a refresh could read it', async ()
   for (const [why, body] of [
     ['no version', '<rss><channel><title>T</title></channel></rss>'],
     ['never closes', '<rss version="2.0"><channel><title>T</title><item>'],
-    ['a document type further down', '<rss version="2.0"><channel><title>T</title><item><title>One</title><description><![CDATA[<!DOCTYPE html>]]></description></item></channel></rss>'],
+    ['a document type in prolog', '<!DOCTYPE rss [<!ENTITY x "1">]><rss version="2.0"><channel><title>T</title><item><title>One</title><description>Hi</description></item></channel></rss>'],
     ['a custom entity', '<rss version="2.0"><!ENTITY a "b"><channel><title>T</title></channel></rss>'],
     ['not an RSS or Atom document', '<rdf:RDF><title>T</title>'],
   ]) {
@@ -116,7 +118,7 @@ test('planning says a feed is ready only when a refresh could read it', async ()
     assert.equal(result.status, 'needs_input', why);
     assert.equal(result.source, undefined, why);
   }
-  assert.match((await plan('<rss version="2.0"><channel><title>T</title><item><description><![CDATA[<!DOCTYPE html>]]></description></item></channel></rss>')).message, /cannot read that feed/);
+  assert.match((await plan('<rss version="2.0"><!ENTITY x "1"><channel><title>T</title><item><description>Hi</description></item></channel></rss>')).message, /unsupported document entities|cannot read that feed/);
   // Parsing this takes seconds, so an answer this quick means a limit stopped it.
   const started = performance.now();
   const hanging = await plan(`<rss version="2.0"><channel><title>T</title><!${'a'.repeat(64 * 1024)}`, { readDeadlineMs: 300 });

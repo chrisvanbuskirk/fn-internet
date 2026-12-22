@@ -213,8 +213,8 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
     let ver_done = target_version.clone();
     let notes_done = notes.clone();
 
-    let result = update
-        .download_and_install(
+    let bytes = match update
+        .download(
             move |chunk_len, content_length| {
                 let total_so_far = downloaded_cb.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
                 app_chunk.state::<AppState>().updater.set(
@@ -246,9 +246,32 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
                 );
             },
         )
-        .await;
+        .await
+    {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let message = friendly_error(&error.to_string());
+            state.updater.set(
+                app,
+                UpdateState {
+                    status: "error".into(),
+                    current_version,
+                    version: Some(target_version),
+                    notes,
+                    downloaded: 0,
+                    total: None,
+                    error: Some(message.clone()),
+                },
+            );
+            return Err(message);
+        }
+    };
 
-    if let Err(error) = result {
+    // Stop the local SQLite sidecar BEFORE installing so Windows never hits locked binary files and macOS never mixes versions.
+    state.server.stop();
+    if let Err(error) = update.install(bytes) {
+        let settings = state.current();
+        state.server.start(&settings);
         let message = friendly_error(&error.to_string());
         state.updater.set(
             app,
@@ -265,8 +288,6 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
         return Err(message);
     }
 
-    // Flush and shut down the local SQLite server cleanly before restarting into the new build.
-    state.server.stop();
     app.restart();
 }
 

@@ -1,13 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { privateDirectory } from './credentials.js';
 import { keepEverything, LIBRARY_FILE, sealLibraryFile, type Store } from './store.js';
 import type { BackupFile, LibraryBackup, RestoredLibrary } from './types.js';
 
 const FOLDER = 'backups';
-// A copy the app made before an upgrade is a library backup like any other, with the version it was at in its name.
-const NAMES = /^fn-internet-(chats-|before-upgrade-\d{1,4}-)?(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})\.(?:sqlite|ndjson)$/;
+// A copy the app made before an upgrade or automatically on a schedule is a library backup like any other.
+const NAMES = /^fn-internet-(chats-|auto-|before-upgrade-\d{1,4}-)?(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})\.(?:sqlite|ndjson)$/;
+const AUTO_NAME = /^fn-internet-auto-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})\.sqlite$/;
+
+export function isBackupFilename(name: string): boolean {
+  return typeof name === 'string' && basename(name) === name && NAMES.test(name);
+}
 
 function stamp(now: Date): string {
   return now.toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
@@ -28,22 +33,93 @@ function destination(dataDir: string, name: string, out: string | undefined): st
 /** Claiming the name first means a finished copy can never replace a file that appeared in the meantime. */
 function moveIntoPlace(partial: string, path: string): void {
   closeSync(openSync(path, 'wx', 0o600));
-  renameSync(partial, path);
+  try {
+    renameSync(partial, path);
+  } catch (error) {
+    // Do not leave a 0-byte placeholder behind if the rename fails (e.g. locked by an indexer/AV).
+    try { rmSync(path, { force: true }); } catch { /* Best effort. */ }
+    throw error;
+  }
 }
 
 /** A consistent copy of the whole library, taken while others may be writing. It holds no credentials. */
-export async function createBackup(store: Store, dataDir: string, now: Date, out?: string): Promise<LibraryBackup> {
-  const path = destination(dataDir, `fn-internet-${stamp(now)}.sqlite`, out);
+export async function createBackup(store: Store, dataDir: string, now: Date, out?: string, options?: { automatic?: boolean }): Promise<LibraryBackup> {
+  const prefix = options?.automatic ? 'fn-internet-auto-' : 'fn-internet-';
+  let chosen = now;
+  let path = destination(dataDir, `${prefix}${stamp(chosen)}.sqlite`, out);
+  if (!out) {
+    while (existsSync(path)) {
+      chosen = new Date(chosen.getTime() + 1);
+      path = destination(dataDir, `${prefix}${stamp(chosen)}.sqlite`, out);
+    }
+  }
   const partial = `${path}.${randomUUID()}.partial`;
   try {
     closeSync(openSync(partial, 'wx', 0o600));
     await store.backupTo(partial);
     const facts = sealLibraryFile(partial);
     moveIntoPlace(partial, path);
-    return { kind: 'library', name: basename(path), path, bytes: statSync(path).size, createdAt: now.toISOString(), ...facts };
+    return { kind: 'library', name: basename(path), path, bytes: statSync(path).size, createdAt: chosen.toISOString(), ...(options?.automatic ? { automatic: true } : {}), ...facts };
   } finally {
     rmSync(partial, { force: true });
   }
+}
+
+/** Validate an optional user-chosen external backup copy folder (must be an existing non-symlink directory outside dataDir). */
+export function checkedBackupFolder(folder: string, dataDir: string): string {
+  const trimmed = folder.trim();
+  if (!trimmed || trimmed.length > 4096 || /[\x00-\x1f]/.test(trimmed) || !isAbsolute(trimmed)) {
+    throw new Error('Choose an existing folder on this computer.');
+  }
+  const resolved = resolve(trimmed);
+  const root = resolve(dataDir);
+  if (resolved === root || resolved.startsWith(`${root}/`) || resolved.startsWith(`${root}\\`)) {
+    throw new Error('Choose a folder outside the library folder.');
+  }
+  let stat;
+  try { stat = lstatSync(resolved); } catch { throw new Error('That backup folder does not exist.'); }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Choose a real folder, not a link or file.');
+  return resolved;
+}
+
+/** Atomically copy a finished backup into an external folder (e.g. iCloud Drive or an external drive). */
+export function copyBackupToFolder(backupPath: string, folder: string, dataDir: string): string {
+  const targetDir = checkedBackupFolder(folder, dataDir);
+  const name = basename(backupPath);
+  if (!isBackupFilename(name)) throw new Error('Invalid backup file name.');
+  const target = join(targetDir, name);
+  const partial = `${target}.${randomUUID()}.partial`;
+  try {
+    copyFileSync(backupPath, partial, constants.COPYFILE_EXCL);
+    chmodSync(partial, 0o600);
+    moveIntoPlace(partial, target);
+    return target;
+  } finally {
+    rmSync(partial, { force: true });
+  }
+}
+
+/** Remove only the oldest automatic backups beyond `keep`, leaving manual and pre-upgrade snapshots untouched. */
+export function pruneAutomaticBackups(folder: string, keep: number): number {
+  if (!existsSync(folder)) return 0;
+  const max = Math.max(1, Math.floor(keep));
+  const autos = readdirSync(folder)
+    .filter(name => AUTO_NAME.test(name))
+    .sort((a, b) => b.localeCompare(a));
+  let removed = 0;
+  for (const name of autos.slice(max)) {
+    try { rmSync(join(folder, name), { force: true }); removed += 1; } catch { /* Best effort. */ }
+  }
+  return removed;
+}
+
+/** Delete one named backup file inside the library's own backups folder. */
+export function deleteBackup(dataDir: string, name: string): boolean {
+  if (!isBackupFilename(name)) throw new Error('Invalid backup file name.');
+  const path = join(dataDir, FOLDER, name);
+  if (!existsSync(path)) return false;
+  rmSync(path, { force: true });
+  return true;
 }
 
 /** Every chat as one JSON line each, for moving chats between libraries. */
@@ -75,9 +151,11 @@ export function listBackups(dataDir: string): BackupFile[] {
   return readdirSync(folder).flatMap((name): BackupFile[] => {
     const found = NAMES.exec(name);
     if (!found) return [];
-    const [, chats, year, month, day, hour, minute, second, millis] = found;
+    const [, prefix, year, month, day, hour, minute, second, millis] = found;
     const path = join(folder, name);
-    return [{ kind: chats === 'chats-' ? 'chats' : 'library', name, path, bytes: statSync(path).size, createdAt: `${year}-${month}-${day}T${hour}:${minute}:${second}.${millis}Z` }];
+    let size: number;
+    try { size = statSync(path).size; } catch { return []; }
+    return [{ kind: prefix === 'chats-' ? 'chats' : 'library', name, path, bytes: size, createdAt: `${year}-${month}-${day}T${hour}:${minute}:${second}.${millis}Z`, ...(prefix === 'auto-' ? { automatic: true } : {}) }];
   }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 

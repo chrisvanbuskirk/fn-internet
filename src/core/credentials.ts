@@ -1108,6 +1108,12 @@ export class CredentialStore {
             } catch (error) { if (!missing(error)) throw error; }
           } catch (error) {
             if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+            // Clear a stale recovery guard left by a process that crashed mid-recovery.
+            try {
+              const recoveryStat = lstatSync(recovery);
+              this.checkFile(recoveryStat);
+              if (Date.now() - recoveryStat.mtimeMs > 60_000) unlinkSync(recovery);
+            } catch (cleanupError) { if (!missing(cleanupError)) throw cleanupError; }
           } finally {
             if (guard !== undefined) { closeSync(guard); unlinkSync(recovery); }
           }
