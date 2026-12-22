@@ -244,7 +244,7 @@ test('closing the server does not wait for a hostile feed', async t => {
 test('a refused feed adds nothing, and says why', async t => {
   const { service } = library(t);
   const before = service.status().sourceCount;
-  for (const [body, message] of [['<html><title>A page</title></html>', /not a feed/], ['<rss version="2.0"><channel><title>T</title><item><title>One</title><description><![CDATA[<!DOCTYPE html>]]></description></item></channel></rss>', /cannot read/]]) {
+  for (const [body, message] of [['<html><title>A page</title></html>', /not a feed/], ['<rss version="2.0"><!ENTITY x "1"><channel><title>T</title><item><title>One</title><description>Hi</description></item></channel></rss>', /cannot read/]]) {
     service.feedFetcher = async url => ({ status: 200, url, body });
     const outcome = await service.directoryAdd({ kind: 'podcast', feedUrl: 'https://podcasts.testsite.org/feed.xml' });
     assert.equal(outcome.status, 'refused');

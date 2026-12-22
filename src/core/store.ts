@@ -325,6 +325,16 @@ export function keepEverything(path: string): void {
     // The sign-ins were in the app's Chrome profile, which no backup holds. Every site needs signing in to again, and
     // none is shared with the agent until a person says so here.
     if (tables.has('sites')) db.exec("UPDATE sites SET state = 'needs_sign_in', share_text = 0, checked_at = NULL");
+    // Clear any in-flight leases and working states so the restored library starts completely idle.
+    const cols = (table: string) => tables.has(table) ? new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => String(column.name))) : new Set<string>();
+    const sourceCols = cols('sources');
+    if (sourceCols.has('sync_token') && sourceCols.has('sync_lease_until')) db.exec('UPDATE sources SET sync_token = NULL, sync_lease_until = NULL');
+    if (tables.has('account_reconcile_leases')) db.exec('DELETE FROM account_reconcile_leases');
+    const xFeedCols = cols('x_feed_state');
+    if (xFeedCols.has('lease_token') && xFeedCols.has('lease_until')) db.exec('UPDATE x_feed_state SET lease_token = NULL, lease_until = NULL');
+    const chatCols = cols('agent_chats');
+    if (chatCols.has('turn_token') && chatCols.has('turn_until')) db.exec('UPDATE agent_chats SET turn_token = NULL, turn_until = NULL');
+    if (tables.has('agent_proposals')) db.exec("UPDATE agent_proposals SET status = 'failed', outcome = 'Interrupted before restore.' WHERE status = 'working'");
   } finally {
     db.close();
   }
@@ -336,6 +346,7 @@ export function sealLibraryFile(path: string): ChatRecordCounts {
     db = new DatabaseSync(path);
     const schemaVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version);
     if (schemaVersion > SCHEMA_VERSION) throw new Error('This backup needs a newer version of fn internet.');
+    if (schemaVersion > 0 && schemaVersion < OLDEST_UPGRADABLE) throw new Error('This backup is from before fn internet\'s first release, and this version can\'t restore it.');
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").all().map(row => String(row.name)));
     if (!tables.has('sources') || !tables.has('items')) throw new Error('This file is not an fn internet library.');
     db.exec('PRAGMA journal_mode = DELETE');
@@ -449,7 +460,9 @@ export class Store {
     });
     // Unicode-aware lowercasing for folder and author matching (SQLite's built-in lower() folds ASCII only).
     this.db.function('lower_u', { deterministic: true }, value => typeof value === 'string' ? value.toLocaleLowerCase() : null);
-    const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
+    // Check and initialize or upgrade inside BEGIN IMMEDIATE so two processes opening the same library at once never race.
+    const readVersion = () => Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
+    let version = readVersion();
     if (version > SCHEMA_VERSION) {
       this.db.close();
       throw new Error('This database needs a newer version of fn internet.');
@@ -468,20 +481,34 @@ export class Store {
       // A new library is made whole, as the schema says, with the one design Home starts with.
       this.db.exec('BEGIN IMMEDIATE');
       try {
-        this.db.exec(SCHEMA);
-        this.db.prepare('INSERT INTO home_designs(page_id, name, created_at) VALUES (?, ?, ?)').run(HOME_FIRST_DESIGN, 'Home page', new Date().toISOString());
-        // Only newly created libraries opt in when local transcription is set up, and start onboarding pending.
-        this.settingSet(PODCAST_DEFAULTS, { transcripts: 'prefer-local' });
-        this.settingSet(ONBOARDING_STATE, { status: 'pending', step: null, selectedKinds: [], selectedSocial: [], completedAt: null });
-        this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
+        const current = readVersion();
+        if (current === 0) {
+          this.db.exec(SCHEMA);
+          this.db.prepare('INSERT INTO home_designs(page_id, name, created_at) VALUES (?, ?, ?)').run(HOME_FIRST_DESIGN, 'Home page', new Date().toISOString());
+          // Only newly created libraries opt in when local transcription is set up, and start onboarding pending.
+          this.settingSet(PODCAST_DEFAULTS, { transcripts: 'prefer-local' });
+          this.settingSet(ONBOARDING_STATE, { status: 'pending', step: null, selectedKinds: [], selectedSocial: [], completedAt: null });
+          this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
+          version = SCHEMA_VERSION;
+        } else {
+          this.db.exec('COMMIT;');
+          version = current;
+        }
       } catch (error) { this.db.exec('ROLLBACK'); this.db.close(); throw error; }
     }
     // One step for each version an existing library is behind, each whole or not at all, so stopping part way leaves a
-    // library at a version this can pick up from.
+    // library at a version this can pick up from. Recheck PRAGMA user_version under the write lock in case another process
+    // already finished this step while we waited.
     for (let next = Math.max(version, OLDEST_UPGRADABLE) + 1; version > 0 && next <= SCHEMA_VERSION; next += 1) {
       const step = STEPS[next];
       this.db.exec('BEGIN IMMEDIATE');
       try {
+        const current = readVersion();
+        if (current > SCHEMA_VERSION) throw new Error('This database needs a newer version of fn internet.');
+        if (current >= next) {
+          this.db.exec('COMMIT;');
+          continue;
+        }
         if (!step) throw new Error(`There is no step to version ${next}.`);
         step(this.db);
         this.db.exec(`PRAGMA user_version = ${next}; COMMIT;`);

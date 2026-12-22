@@ -15,6 +15,8 @@ const COMMANDS: &[&str] = &[
     "get_autostart",
     "set_autostart",
     "reveal_data_dir",
+    "pick_backup_folder",
+    "export_backup_file",
     "reveal_logs",
     "browser_open",
     "browser_place",

@@ -240,9 +240,10 @@ function AutomationList() {
             {!(list.scheduled && others.scheduled) && <Section><StatusRow aligned state="off" hint={`Nothing on this page runs on its own while Refresh automatically is off, in Settings${others.items.some(item => item.kind === 'home') ? ', except Home’s designs, which follow the clock' : ''}. Run now and refreshing by hand still work.`}>Not running on a schedule</StatusRow></Section>}
             <Section footer={list.items.length ? RUNS_ON_PLAN : `A request you write once, that the agent runs at the times you choose. ${RUNS_ON_PLAN}`}>
               {list.items.map(automation => (
-                <LinkRow key={automation.id} icon={automation.target === 'home' ? House : automation.target === 'note' ? FileText : MessageSquare} href={`#automations/${encodeURIComponent(automation.id)}`} detail={automation.running ? 'Running…' : automation.waiting ? `${plural(automation.waiting, 'card')} waiting` : automation.enabled ? (automation.nextRunAt ? `Next ${moment(automation.nextRunAt)}` : '') : 'Off'}>
+                <LinkRow key={automation.id} icon={automation.lastError ? CircleAlert : automation.target === 'home' ? House : automation.target === 'note' ? FileText : MessageSquare} href={`#automations/${encodeURIComponent(automation.id)}`} detail={automation.running ? 'Running…' : automation.lastError ? 'Failed' : automation.waiting ? `${plural(automation.waiting, 'card')} waiting` : automation.enabled ? (automation.nextRunAt ? `Next ${moment(automation.nextRunAt)}` : '') : 'Off'}>
                   <span className="form-link-title">{automation.name}</span>
                   <span className="hint">{scheduleText(automation)}{automation.target === 'home' ? ' · Home' : automation.target === 'note' ? ' · Note' : ''}</span>
+                  {automation.lastError && <span className="error-text">{automation.lastError}</span>}
                 </LinkRow>
               ))}
               {!list.items.length && <LinkRow icon={Plus} href="#automations/new"><span className="form-link-title">New automation</span></LinkRow>}

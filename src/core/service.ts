@@ -2,7 +2,7 @@ import { collectionCounts, collectionQuery, collectionRun } from './collection-l
 import { canonicalUrl, selectEditionItems } from './edition.js';
 export { canonicalUrl };
 import type { Automation, AutomationScope } from './automations.js';
-import type { CollectionReason, CollectionRun, ItemReferences, BlogrollEntry, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
+import type { BackupSettings, CollectionReason, CollectionRun, ItemReferences, BlogrollEntry, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId, OnboardingView, YouTubeChannelImportItem, YouTubeChannelImportResult } from './types.js';
 import { citationParts } from './citations.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -10,7 +10,7 @@ import { existsSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { createBackup, listBackups } from './backups.js';
+import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, listBackups, pruneAutomaticBackups } from './backups.js';
 import { DeviceAccess } from './devices.js';
 import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
@@ -1945,7 +1945,8 @@ export class InternetService {
     const facts: SiteRunFacts = { reader: () => { throw new SiteError('closed'); } };
     try {
       let run;
-      try { run = await this.siteBrowser.run(site.id, siteScope(site.host), new URL(site.signInUrl).hostname); }
+      const signInHost = new URL(site.signInUrl).hostname.toLowerCase();
+      try { run = await this.siteBrowser.run(site.id, siteScope(site.host), signInHost === site.host ? null : signInHost); }
       catch (error) {
         if (!(error instanceof SiteError)) throw error;
         if (error.code === 'browser_busy') throw new SiteBusy(error.message);
@@ -3187,13 +3188,95 @@ export class InternetService {
     });
   }
 
-  /** A consistent, private copy of the whole library, chats included. Only the CLI may choose where it goes. */
-  backupCreate(out?: string): Promise<LibraryBackup> {
-    return createBackup(this.store, this.dataPath, new Date(), out);
+  private backupRunning = false;
+
+  backupSettings(): BackupSettings {
+    const raw = this.store.settingGet('backup.settings') as Partial<BackupSettings> | undefined;
+    const schedule = raw?.schedule === 'daily' || raw?.schedule === 'weekly' ? raw.schedule : 'off';
+    const keep = typeof raw?.keep === 'number' && Number.isInteger(raw.keep) && raw.keep >= 3 && raw.keep <= 30 ? raw.keep : 7;
+    const copyTo = typeof raw?.copyTo === 'string' && raw.copyTo.trim() ? raw.copyTo.trim() : null;
+    const lastAutoAt = typeof raw?.lastAutoAt === 'string' ? raw.lastAutoAt : null;
+    const lastAutoError = typeof raw?.lastAutoError === 'string' ? raw.lastAutoError : null;
+    return { schedule, keep, copyTo, lastAutoAt, lastAutoError };
   }
 
-  backupList(): { items: BackupFile[] } {
-    return { items: listBackups(this.dataPath) };
+  backupSettingsSet(input: unknown): BackupSettings {
+    const patch = z.object({
+      schedule: z.enum(['off', 'daily', 'weekly']).optional(),
+      keep: z.number().int().min(3).max(30).optional(),
+      copyTo: z.string().max(4096).nullable().optional(),
+    }).strict().parse(input);
+    const current = this.backupSettings();
+    const copyTo = patch.copyTo === undefined
+      ? current.copyTo
+      : patch.copyTo === null || !patch.copyTo.trim()
+        ? null
+        : checkedBackupFolder(patch.copyTo, this.dataPath);
+    const next: BackupSettings = {
+      schedule: patch.schedule ?? current.schedule,
+      keep: patch.keep ?? current.keep,
+      copyTo,
+      lastAutoAt: current.lastAutoAt,
+      lastAutoError: patch.copyTo !== undefined || patch.schedule !== undefined ? null : current.lastAutoError,
+    };
+    this.store.settingSet('backup.settings', next);
+    return next;
+  }
+
+  /** A consistent, private copy of the whole library, chats included. Only the CLI may choose where it goes. */
+  async backupCreate(out?: string, options?: { automatic?: boolean }): Promise<LibraryBackup> {
+    const now = new Date(this.now());
+    const backup = await createBackup(this.store, this.dataPath, now, out, options);
+    if (!out) {
+      const settings = this.backupSettings();
+      if (options?.automatic) {
+        pruneAutomaticBackups(join(this.dataPath, 'backups'), settings.keep);
+      }
+      if (settings.copyTo) {
+        try {
+          copyBackupToFolder(backup.path, settings.copyTo, this.dataPath);
+          if (options?.automatic) pruneAutomaticBackups(settings.copyTo, settings.keep);
+          if (settings.lastAutoError) this.store.settingSet('backup.settings', { ...settings, lastAutoError: null });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Could not copy the backup to the chosen folder.';
+          this.store.settingSet('backup.settings', { ...settings, lastAutoError: message });
+          if (!options?.automatic) throw new AccountError(message);
+        }
+      }
+    }
+    return backup;
+  }
+
+  backupList(): { items: BackupFile[]; settings: BackupSettings } {
+    return { items: listBackups(this.dataPath), settings: this.backupSettings() };
+  }
+
+  backupDelete(name: string): { deleted: boolean } {
+    return { deleted: deleteBackup(this.dataPath, name) };
+  }
+
+  /** Runs an automatic backup when enabled and due (daily = 24h, weekly = 7d). */
+  async backupAutoTick(): Promise<LibraryBackup | null> {
+    if (this.backupRunning) return null;
+    const settings = this.backupSettings();
+    if (settings.schedule === 'off') return null;
+    const intervalMs = settings.schedule === 'weekly' ? 7 * 86_400_000 : 86_400_000;
+    const lastMs = settings.lastAutoAt ? Date.parse(settings.lastAutoAt) : Number.NaN;
+    if (Number.isFinite(lastMs) && this.now() - lastMs < intervalMs) return null;
+    this.backupRunning = true;
+    try {
+      const created = await this.backupCreate(undefined, { automatic: true });
+      const latest = this.backupSettings();
+      this.store.settingSet('backup.settings', { ...latest, lastAutoAt: created.createdAt });
+      return created;
+    } catch (error) {
+      const latest = this.backupSettings();
+      const message = error instanceof Error ? error.message : 'Automatic backup failed.';
+      this.store.settingSet('backup.settings', { ...latest, lastAutoError: message });
+      return null;
+    } finally {
+      this.backupRunning = false;
+    }
   }
 
   /** Lets local programs reach the agent's API. It is replaced at each server start and never returned. */

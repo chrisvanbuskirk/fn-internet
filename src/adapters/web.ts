@@ -39,8 +39,10 @@ import { xFeedSettings } from '../core/x-feed.js';
 import { refuseIfServedElsewhere } from './installed-jobs.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
+/** Notes allow up to 12,000 characters, which can reach ~48 KB in UTF-8 (e.g. CJK or emoji). */
+const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.74.0';
+export const CONTRACT_VERSION = '1.75.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -345,7 +347,7 @@ function loginCookie(req: IncomingMessage): string | undefined {
   return (req.headers.cookie ?? '').split(';').map(part => part.trim()).find(part => part.startsWith(`${LOGIN_COOKIE}=`))?.slice(LOGIN_COOKIE.length + 1);
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
   const early = readBodies.get(req);
   if (early) return early;
   if (req.headers['x-fn-internet'] !== '1') throw new HttpError(403, 'Mutation requests require X-Fn-Internet: 1.', 'marker_missing');
@@ -353,7 +355,8 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
     throw new HttpError(415, 'Mutation requests require application/json.');
   }
   if (req.headers['content-encoding'] && req.headers['content-encoding'] !== 'identity') throw new HttpError(415, 'Encoded request bodies are not supported.');
-  if (Number(req.headers['content-length']) > MAX_BODY_BYTES) throw new HttpError(413, 'JSON body exceeds the 16 KB limit.');
+  const limitLabel = `${Math.round(limit / 1024)} KB`;
+  if (Number(req.headers['content-length']) > limit) throw new HttpError(413, `JSON body exceeds the ${limitLabel} limit.`);
   return new Promise((resolveBody, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -362,7 +365,7 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
     req.on('data', (chunk: Buffer) => {
       if (done) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) { error(new HttpError(413, 'JSON body exceeds the 16 KB limit.')); return; }
+      if (size > limit) { error(new HttpError(413, `JSON body exceeds the ${limitLabel} limit.`)); return; }
       chunks.push(chunk);
     });
     req.on('error', () => error(new HttpError(400, 'Could not read the request body.')));
@@ -508,6 +511,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   const launchTickets = new Map<string, { provider: string; state: string; authorizationUrl: string; expiresAt: number }>();
   const turns = new Map<string, RunningTurn>();
   let syncing = false;
+  let activeRefresh: Promise<void> | null = null;
   // Nothing is running yet, so a key still marked running was left by a server that stopped.
   service.requestKeysAbandoned();
   if (options.refreshHours?.length) service.scheduleSeed(options.refreshHours);
@@ -517,7 +521,10 @@ export function createWebServer(service: InternetService, options: WebServerOpti
     run: async () => {
       if (syncing) return null;
       syncing = true;
-      try { return await service.refresh(); } finally { syncing = false; }
+      let finish!: () => void;
+      activeRefresh = new Promise<void>(resolve => { finish = resolve; });
+      try { return await service.refresh(); }
+      finally { syncing = false; activeRefresh = null; finish(); }
     },
   }) : undefined;
   const server = http.createServer((req, res) => {
@@ -555,6 +562,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
     const automations = new AutomationScheduler({
       track,
       runDue: async signal => {
+        // Wait for an in-flight scheduled refresh (e.g. both scheduled at 07:00) so briefings see fresh items.
+        if (activeRefresh) {
+          await Promise.race([
+            activeRefresh,
+            new Promise<void>(resolve => {
+              if (signal.aborted) { resolve(); return; }
+              signal.addEventListener('abort', () => resolve(), { once: true });
+            }),
+          ]);
+          if (signal.aborted) return;
+        }
         const own = new AbortController();
         const leave = () => own.abort(signal.reason);
         signal.addEventListener('abort', leave, { once: true });
@@ -575,6 +593,18 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   const detection = options.agentClis;
   if (scheduler && releases && detection) {
     server.once('listening', () => releaseChecks.set(server, releases.startDaily(async () => installedClis(await detection.status()))));
+  }
+  const backupTimers = new WeakMap<Server, NodeJS.Timeout>();
+  if (scheduler) {
+    server.once('listening', () => {
+      const runAutoBackup = () => { track(service.backupAutoTick().then(() => undefined, () => undefined)); };
+      const initial = setTimeout(runAutoBackup, 60_000);
+      initial.unref();
+      const timer = setInterval(runAutoBackup, 15 * 60_000);
+      timer.unref();
+      backupTimers.set(server, timer);
+      server.once('close', () => { clearTimeout(initial); clearInterval(timer); });
+    });
   }
   if (service.podcasts) {
     podcastWorkers.set(server, service.podcasts);
@@ -692,7 +722,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       if (requestKey !== undefined && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method ?? '')) {
         if (open || exportingClip || UNKEYED.test(path)) throw new HttpError(400, 'This route doesn\'t take Idempotency-Key.', 'invalid_request', { field: 'Idempotency-Key' });
         const who = caller?.id ?? 'here';
-        const body = req.method === 'DELETE' ? null : await readJson(req);
+        const bodyLimit = path === '/api/notes' || /^\/api\/notes\/[^/]+$/.test(path) ? MAX_NOTE_BODY_BYTES : MAX_BODY_BYTES;
+        const body = req.method === 'DELETE' ? null : await readJson(req, bodyLimit);
         if (body) readBodies.set(req, body);
         let claim: ReturnType<InternetService['requestKeyClaim']>;
         try { claim = service.requestKeyClaim({ caller: who, key: requestKey, method: req.method!, path, body }); }
@@ -1000,6 +1031,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           z.object({}).strict().parse(await readJson(req));
           json(res, 201, await service.backupCreate());
         }
+      } else if (path === '/api/library/backups/settings') {
+        if (!onThisComputer(url, req, tailOrigin) || !agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent'])) throw new HttpError(403, 'Backups are only available on this computer, with the agent token.', 'this_computer_only');
+        method(req, ['PATCH']); query(url, []);
+        json(res, 200, service.backupSettingsSet(await readJson(req)));
+      } else if (/^\/api\/library\/backups\/[^/]+$/.test(path)) {
+        if (!onThisComputer(url, req, tailOrigin) || !agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent'])) throw new HttpError(403, 'Backups are only available on this computer, with the agent token.', 'this_computer_only');
+        method(req, ['DELETE']); query(url, []);
+        const name = decodeURIComponent(path.split('/')[4]!);
+        const result = service.backupDelete(name);
+        if (!result.deleted) throw new HttpError(404, 'Backup not found.', 'not_found');
+        json(res, 200, result);
       } else if (path === '/api/notes') {
         method(req, ['GET', 'POST']);
         if (req.method === 'GET') {
@@ -1007,7 +1049,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, service.noteList({ query: values.query, limit: integer(values.limit, 'limit', 1, 100) ?? 50, offset: integer(values.offset, 'offset', 0, 1_000_000) ?? 0, ...(values.after === undefined ? {} : { after: values.after }) }));
         } else {
           query(url, []);
-          json(res, 201, service.noteSave(noteBody.parse(await readJson(req)), 'person'));
+          json(res, 201, service.noteSave(noteBody.parse(await readJson(req, MAX_NOTE_BODY_BYTES)), 'person'));
         }
       } else if (/^\/api\/notes\/[^/]+\/audio\/meta$/.test(path)) {
         method(req, ['GET']); query(url, []);
@@ -1039,7 +1081,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         method(req, ['GET', 'PATCH', 'DELETE']); query(url, []);
         const id = decodeURIComponent(path.slice('/api/notes/'.length));
         if (req.method === 'GET') json(res, 200, service.noteRead(id));
-        else if (req.method === 'PATCH') json(res, 200, service.noteSave({ id, ...noteBody.parse(await readJson(req)) }, 'person'));
+        else if (req.method === 'PATCH') json(res, 200, service.noteSave({ id, ...noteBody.parse(await readJson(req, MAX_NOTE_BODY_BYTES)) }, 'person'));
         else {
           if (req.headers['x-fn-internet'] !== '1') throw new HttpError(403, 'Mutation requests require X-Fn-Internet: 1.', 'marker_missing');
           service.noteDelete(id);
@@ -1761,6 +1803,8 @@ export async function closeWebServer(server: Server): Promise<void> {
   await siteServices.get(server)?.sitesStop();
   // A hostile feed could otherwise outlast the time the shell gives this server to close.
   stopFeedReads();
+  // Drop idle HTTP keep-alive sockets immediately so graceful shutdown finishes well within the shell's stop timeout.
+  server.closeIdleConnections?.();
   await new Promise<void>((resolveClosed, reject) => server.close(error => error ? reject(error) : resolveClosed()));
   const pending = pendingRequests.get(server);
   while (pending?.size) await Promise.allSettled([...pending]);
@@ -1895,7 +1939,12 @@ async function main(args: string[]): Promise<void> {
     closing = true;
     if (notices) clearInterval(notices);
     // A credential prompt nobody has answered would otherwise keep this process open.
-    void closeWebServer(server).then(() => service.close(), () => { process.exitCode = 1; }).finally(() => { if (values.desktop || service.credentialsWaiting) process.exit(); });
+    void closeWebServer(server)
+      .catch(() => { process.exitCode = 1; })
+      .finally(() => {
+        try { service.close(); } catch { process.exitCode = 1; }
+        if (values.desktop || service.credentialsWaiting) process.exit();
+      });
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
@@ -1903,10 +1952,23 @@ async function main(args: string[]): Promise<void> {
   if (values.desktop) { process.stdin.once('end', shutdown); process.stdin.once('close', shutdown); process.stdin.resume(); }
 }
 
+function safeStartupDetail(error: unknown): string | null {
+  if (error instanceof HttpError) return error.message;
+  if (!(error instanceof Error)) return null;
+  const text = error.message.replace(/[\r\n]+/g, ' ').trim();
+  if (/needs a newer version of fn internet|from before fn internet|Could not back up|not a usable fn internet library|writable by others|already running|data directory/i.test(text)) {
+    return text.slice(0, 240);
+  }
+  return null;
+}
+
 function startupFailure(error: unknown): void {
   const inUse = error instanceof Error && 'code' in error && error.code === 'EADDRINUSE';
-  if (process.argv.includes('--desktop')) desktopEvent({ event: 'error', code: inUse ? 'port_in_use' : 'startup_failed' });
-  process.stderr.write(`${error instanceof HttpError ? error.message : inUse ? 'That local port is already in use.' : 'Could not start the local server. Check the arguments and data directory.'}\n`);
+  const detail = inUse ? 'That local port is already in use.' : safeStartupDetail(error);
+  if (process.argv.includes('--desktop')) {
+    desktopEvent({ event: 'error', code: inUse ? 'port_in_use' : 'startup_failed', ...(detail ? { message: detail } : {}) });
+  }
+  process.stderr.write(`${detail ?? 'Could not start the local server. Check the arguments and data directory.'}\n`);
   process.exitCode = 1;
 }
 

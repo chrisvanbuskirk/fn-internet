@@ -310,7 +310,6 @@ export async function mastodonFollows(instance: string, token: string, accountId
     return { id: row.id, username: handle, name, ...(avatar ? { avatarUrl: avatar } : {}) };
   });
   const nextMaxId = mastodonNextPage(page.link);
-  // A full page always has another after it, even an empty one, so this list was cut short.
-  if (!nextMaxId && rows.length === FOLLOWS_PER_PAGE) throw new Error('Mastodon left out the next page.');
+  // Some Mastodon-compatible servers omit Link: rel="next" when the final page happens to hold exactly 80 accounts.
   return { people, nextMaxId };
 }

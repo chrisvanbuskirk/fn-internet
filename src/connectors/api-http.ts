@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto';
 import dns from 'node:dns/promises';
 import { createReadStream, statSync } from 'node:fs';
 import https from 'node:https';
-import { isPublicAddress } from './http.js';
+import type { Readable } from 'node:stream';
+import { createGunzip, createInflate } from 'node:zlib';
+import { addressCandidates, isPublicAddress, type PublicAddress } from './http.js';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
@@ -98,7 +100,7 @@ function checkedUrl(value: string, options: ApiFetchOptions): URL {
   return url;
 }
 
-async function resolvePublic(hostname: string, signal: AbortSignal): Promise<{ address: string; family: number }> {
+async function resolvePublicCandidates(hostname: string, signal: AbortSignal): Promise<PublicAddress[]> {
   signal.throwIfAborted();
   let abort: (() => void) | undefined;
   try {
@@ -111,10 +113,14 @@ async function resolvePublic(hostname: string, signal: AbortSignal): Promise<{ a
       }),
     ]);
     if (!answers.length || answers.some(answer => !isPublicAddress(answer.address))) throw new ApiRequestError('Provider host resolves to a non-public address.');
-    return answers[0]!;
+    return addressCandidates(answers);
   } finally {
     if (abort) signal.removeEventListener('abort', abort);
   }
+}
+
+async function resolvePublic(hostname: string, signal: AbortSignal): Promise<PublicAddress> {
+  return (await resolvePublicCandidates(hostname, signal))[0]!;
 }
 
 /** Bounded JSON GET with DNS pinning, no redirects, and no secret-bearing diagnostics. */
@@ -401,67 +407,121 @@ export function oauthRefusal(error: unknown, grant: 'refresh' | 'code'): OAuthTo
   return grant === 'refresh' && error === 'invalid_request' ? 'invalid_grant' : 'request_failed';
 }
 
+function requestJsonOnce(url: URL, pinned: PublicAddress, signal: AbortSignal, extraHeaders: Record<string, string>, body: string | undefined, method: 'GET' | 'POST' | 'DELETE', onLink: ((link: string | null) => void) | undefined, tokenRequest: false | 'refresh' | 'code', timeoutMs: number, keepRefusal: boolean): Promise<unknown> {
+  return new Promise<unknown>((resolve, reject) => {
+    let gotResponse = false;
+    let settled = false;
+    const fail = (error: unknown, canFallback = false) => {
+      if (settled) return;
+      settled = true;
+      if (canFallback && error instanceof Error) (error as Error & { preResponse?: boolean }).preResponse = true;
+      reject(error);
+    };
+    const succeed = (value: unknown) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const headers: Record<string, string> = { Accept: 'application/json', 'Accept-Encoding': 'identity', 'User-Agent': 'fn-internet/0.1', ...extraHeaders };
+    if (body !== undefined) headers['Content-Length'] = String(Buffer.byteLength(body));
+    const req = https.request(url, {
+      method, headers, signal, agent: false, family: pinned.family,
+      lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
+    }, res => {
+      gotResponse = true;
+      // X answers a new post with 201, and Bluesky answers a mute with nothing at all.
+      const writing = method !== 'GET';
+      const succeeded = res.statusCode === 200 || (writing && res.statusCode === 201);
+      // Only a token request's refusal is worth reading, for the reason it gives, and a key check's, for what it says about the key.
+      const refusal = keepRefusal && (res.statusCode ?? 0) >= 400 && (res.statusCode ?? 0) < 500 && res.statusCode !== 429 ? res.statusCode! : 0;
+      if (!succeeded && !refusal && !(tokenRequest && [400, 401, 403].includes(res.statusCode ?? 0))) {
+        res.destroy();
+        const status = res.statusCode ?? 0;
+        fail(status === 429 ? new ProviderBusyError(`Provider returned HTTP ${status}.`, status) : status >= 400 && status < 500 ? new ProviderRefusedError(`Provider returned HTTP ${status}.`, status) : status >= 500 ? new ProviderUnavailableError(`Provider returned HTTP ${status}.`) : new ApiRequestError(`Provider returned HTTP ${status}.`));
+        return;
+      }
+      if (succeeded) onLink?.([res.headers.link ?? []].flat().join(', ') || null);
+      const encoding = (res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
+      if (!['identity', 'gzip', 'x-gzip', 'deflate'].includes(encoding)) {
+        res.destroy(); fail(new ApiRequestError('Provider returned an unsupported response encoding.')); return;
+      }
+      if (Number(res.headers['content-length']) > MAX_BYTES) {
+        res.destroy(); fail(new ApiRequestError('Provider response exceeds the 2 MB limit.')); return;
+      }
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      let wireBytes = 0;
+      let stream: Readable = res;
+      if (encoding === 'gzip' || encoding === 'x-gzip' || encoding === 'deflate') {
+        const decoder = encoding === 'deflate' ? createInflate() : createGunzip();
+        res.on('data', (chunk: Buffer) => {
+          wireBytes += chunk.length;
+          if (wireBytes > MAX_BYTES) {
+            fail(new ApiRequestError('Provider response exceeds the 2 MB limit.'));
+            decoder.destroy();
+            res.destroy();
+          }
+        });
+        res.on('error', error => { decoder.destroy(); fail(error); });
+        res.on('aborted', () => { decoder.destroy(); fail(new ProviderUnavailableError('Provider response was interrupted.')); });
+        stream = res.pipe(decoder);
+      }
+      const stopStreams = () => {
+        if (stream !== res) stream.destroy();
+        res.destroy();
+      };
+      stream.on('data', (chunk: Buffer) => {
+        if (settled) return;
+        bytes += chunk.length;
+        if (bytes > MAX_BYTES) {
+          fail(new ApiRequestError('Provider response exceeds the 2 MB limit.'));
+          stopStreams();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      stream.on('error', error => { stopStreams(); fail(error); });
+      if (stream === res) res.on('aborted', () => fail(new ProviderUnavailableError('Provider response was interrupted.')));
+      stream.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        if (refusal) {
+          let data: unknown;
+          try { data = JSON.parse(text); } catch { data = undefined; }
+          fail(new ProviderRefusedError(`Provider returned HTTP ${refusal}.`, refusal, data));
+          return;
+        }
+        try {
+          const data = succeeded && writing && !text.trim() ? {} : JSON.parse(text);
+          if (!succeeded) fail(new OAuthTokenError(oauthRefusal(data?.error, tokenRequest || 'code')));
+          else succeed(data);
+        }
+        catch { fail(new ApiRequestError('Provider returned invalid JSON.')); }
+      });
+    });
+    req.setTimeout(timeoutMs, () => req.destroy(new ApiRequestError('Provider request timed out.')));
+    req.on('error', error => fail(error, !gotResponse && method === 'GET'));
+    req.end(body);
+  });
+}
+
 async function requestJson(url: URL, parentSignal: AbortSignal, extraHeaders: Record<string, string>, body?: string, method: 'GET' | 'POST' | 'DELETE' = body === undefined ? 'GET' : 'POST', onLink?: (link: string | null) => void, tokenRequest: false | 'refresh' | 'code' = false, timeoutMs = TIMEOUT_MS, keepRefusal = false): Promise<unknown> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = AbortSignal.any([parentSignal, timeout]);
   try {
     signal.throwIfAborted();
-    const pinned = await resolvePublic(url.hostname, signal);
+    const candidates = await resolvePublicCandidates(url.hostname, signal);
     signal.throwIfAborted();
-    return await new Promise<unknown>((resolve, reject) => {
-      const headers: Record<string, string> = { Accept: 'application/json', 'Accept-Encoding': 'identity', 'User-Agent': 'fn-internet/0.1', ...extraHeaders };
-      if (body !== undefined) headers['Content-Length'] = String(Buffer.byteLength(body));
-      const req = https.request(url, {
-        method, headers, signal, agent: false, family: pinned.family,
-        lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
-      }, res => {
-        // X answers a new post with 201, and Bluesky answers a mute with nothing at all.
-        const writing = method !== 'GET';
-        const succeeded = res.statusCode === 200 || (writing && res.statusCode === 201);
-        // Only a token request's refusal is worth reading, for the reason it gives, and a key check's, for what it says about the key.
-        const refusal = keepRefusal && (res.statusCode ?? 0) >= 400 && (res.statusCode ?? 0) < 500 && res.statusCode !== 429 ? res.statusCode! : 0;
-        if (!succeeded && !refusal && !(tokenRequest && [400, 401, 403].includes(res.statusCode ?? 0))) {
-          res.destroy();
-          const status = res.statusCode ?? 0;
-          reject(status === 429 ? new ProviderBusyError(`Provider returned HTTP ${status}.`, status) : status >= 400 && status < 500 ? new ProviderRefusedError(`Provider returned HTTP ${status}.`, status) : status >= 500 ? new ProviderUnavailableError(`Provider returned HTTP ${status}.`) : new ApiRequestError(`Provider returned HTTP ${status}.`));
-          return;
-        }
-        if (succeeded) onLink?.([res.headers.link ?? []].flat().join(', ') || null);
-        if (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity') {
-          res.destroy(); reject(new ApiRequestError('Provider returned an unsupported response encoding.')); return;
-        }
-        if (Number(res.headers['content-length']) > MAX_BYTES) {
-          res.destroy(); reject(new ApiRequestError('Provider response exceeds the 2 MB limit.')); return;
-        }
-        const chunks: Buffer[] = [];
-        let bytes = 0;
-        res.on('data', (chunk: Buffer) => {
-          bytes += chunk.length;
-          if (bytes > MAX_BYTES) { res.destroy(new ApiRequestError('Provider response exceeds the 2 MB limit.')); return; }
-          chunks.push(chunk);
-        });
-        res.on('error', reject);
-        res.on('aborted', () => reject(new ProviderUnavailableError('Provider response was interrupted.')));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          if (refusal) {
-            let data: unknown;
-            try { data = JSON.parse(text); } catch { data = undefined; }
-            reject(new ProviderRefusedError(`Provider returned HTTP ${refusal}.`, refusal, data));
-            return;
-          }
-          try {
-            const data = succeeded && writing && !text.trim() ? {} : JSON.parse(text);
-            if (!succeeded) reject(new OAuthTokenError(oauthRefusal(data?.error, tokenRequest || 'code')));
-            else resolve(data);
-          }
-          catch { reject(new ApiRequestError('Provider returned invalid JSON.')); }
-        });
-      });
-      req.setTimeout(timeoutMs, () => req.destroy(new ApiRequestError('Provider request timed out.')));
-      req.on('error', reject);
-      req.end(body);
-    });
+    let lastError: unknown;
+    for (let i = 0; i < candidates.length; i += 1) {
+      try {
+        return await requestJsonOnce(url, candidates[i]!, signal, extraHeaders, body, method, onLink, tokenRequest, timeoutMs, keepRefusal);
+      } catch (error) {
+        lastError = error;
+        const preResponse = Boolean(error && typeof error === 'object' && 'preResponse' in error && (error as { preResponse?: boolean }).preResponse);
+        if (!preResponse || signal.aborted || i + 1 >= candidates.length) throw error;
+      }
+    }
+    throw lastError;
   } catch (error) {
     if (parentSignal.aborted) throw new Error('Provider request canceled.');
     if (timeout.aborted) throw new Error('Provider request timed out.');

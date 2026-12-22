@@ -171,8 +171,8 @@ test('a list that can\'t be trusted changes nothing', async t => {
   // It says there are follows, and shows none, or far fewer.
   await fails({ pages: [[]], followingCount: 2 });
   await fails({ pages: [[person('1'), person('2')]], followingCount: 200 });
-  // A full page with nothing after it was cut short.
-  await fails({ pages: [Array.from({ length: 80 }, (_, index) => person(String(index + 1)))] });
+  // A truncated list where the server reports far more follows than the returned page is rejected.
+  await fails({ pages: [Array.from({ length: 80 }, (_, index) => person(String(index + 1)))], followingCount: 160 });
   // The token turns out to be someone else's.
   await fails({ me: '999' });
   // A count can drift a little.

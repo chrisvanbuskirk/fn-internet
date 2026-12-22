@@ -63,7 +63,8 @@ export interface ServerStatus {
   port: number;
   url: string;
   dataDir: string | null;
-  error: 'port_in_use' | 'startup_failed' | 'missing_binary' | 'crashed' | null;
+  error: 'port_in_use' | 'startup_failed' | 'startup_timeout' | 'missing_binary' | 'crashed' | null;
+  errorDetail?: string | null;
   version: string;
 }
 export interface UpdateState {
@@ -225,7 +226,8 @@ export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId:
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string; hasAudio?: boolean }
 export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; mime: 'audio/mpeg'; bytes: number; chars: number; generatedAt: string }
 export interface NoteAudioStatus { audio: NoteAudioMeta | null; providers: ('openai' | 'elevenlabs')[] }
-export interface BackupFile { kind: 'library' | 'chats'; name: string; path: string; bytes: number; createdAt: string }
+export interface BackupFile { kind: 'library' | 'chats'; name: string; path: string; bytes: number; createdAt: string; automatic?: boolean }
+export interface BackupSettings { schedule: 'off' | 'daily' | 'weekly'; keep: number; copyTo: string | null; lastAutoAt: string | null; lastAutoError: string | null }
 export interface AgentSending {
   x: { allowed: boolean; connected: boolean; username?: string; fullAccess: boolean; allowance: { limitCents: number; usedOrReservedCents: number } | null; attemptedToday: number; dailyLimit: number };
   bluesky: { allowed: boolean; appPassword: boolean; connected: boolean; username?: string; attemptedToday: number; dailyLimit: number };
