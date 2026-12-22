@@ -52,8 +52,8 @@ final class PrivateHTTP: HTTPClient {
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 18
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 45
         session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
 
         let streamConfig = URLSessionConfiguration.ephemeral

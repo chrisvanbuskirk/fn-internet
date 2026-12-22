@@ -70,9 +70,12 @@ struct PodcastEpisodePlayback: Codable, Hashable, Sendable {
 }
 
 struct PodcastDetails: Codable, Hashable, Sendable {
+    var duration: Double? = nil
     var durationSeconds: Double? = nil
     var episodeNumber: Int? = nil
     var seasonNumber: Int? = nil
+
+    var effectiveDuration: Double? { duration ?? durationSeconds }
 }
 
 struct PodcastEpisode: Codable, Hashable, Sendable {
@@ -97,7 +100,7 @@ struct PodcastPlayLink: Codable, Hashable, Sendable {
     var mime: String? = nil
     var bytes: Int? = nil
 
-    var resolvedURL: URL? { URL(string: url) }
+    var resolvedURL: URL? { LibraryItem.safeWebURL(url) }
     var isFromLibrary: Bool { from == "library" }
 }
 

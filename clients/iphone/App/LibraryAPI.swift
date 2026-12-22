@@ -483,14 +483,14 @@ struct LibraryAPI {
         return try reply.decoded(SaveURLResult.self)
     }
 
-    func thread(of id: String, refresh: Bool, origin: ServerOrigin, access: String) async throws -> ThreadView {
+    func thread(of id: String, refresh: Bool, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> ThreadView {
         var request = URLRequest(url: try address(of: id, "/thread", at: origin))
         request.httpMethod = refresh ? "POST" : "GET"
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         if refresh {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
-            request.setValue(UUID().uuidString, forHTTPHeaderField: "Idempotency-Key")
+            request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
             request.httpBody = Data("{}".utf8)
         }
         let reply = try await http.send(request, limit: 2 * 1024 * 1024)
@@ -620,6 +620,9 @@ struct LibraryAPI {
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         let reply = try await http.send(request, limit: 4 * 1024 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }
+        if reply.status == 410 {
+            return ChangeFeed(cursor: "", reset: true, more: false, items: [], gone: [])
+        }
         guard reply.status == 200 else { throw problem(reply) }
         return try reply.decoded(ChangeFeed.self)
     }
@@ -670,13 +673,14 @@ struct LibraryAPI {
         return try reply.decoded(AgentChatPage.self)
     }
 
-    func createAgentChat(title: String? = nil, runtime: String? = nil, origin: ServerOrigin, access: String) async throws -> AgentChat {
+    func createAgentChat(title: String? = nil, runtime: String? = nil, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> AgentChat {
         struct Body: Encodable { let title: String?; let runtime: String? }
         var request = URLRequest(url: origin.endpoint("api/v1/agent/chats"))
         request.httpMethod = "POST"
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try JSONEncoder().encode(Body(title: title, runtime: runtime))
         let reply = try await http.send(request, limit: 256 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }
@@ -696,7 +700,7 @@ struct LibraryAPI {
         return try reply.decoded(AgentChatDetail.self)
     }
 
-    func updateAgentChat(_ id: String, title: String? = nil, archived: Bool? = nil, origin: ServerOrigin, access: String) async throws -> AgentChat {
+    func updateAgentChat(_ id: String, title: String? = nil, archived: Bool? = nil, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> AgentChat {
         guard let seg = Self.encodedSegment(id),
               let url = URL(string: origin.id + "/api/v1/agent/chats/" + seg) else { throw ReaderError.response }
         struct Body: Encodable { let title: String?; let archived: Bool? }
@@ -705,6 +709,7 @@ struct LibraryAPI {
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try JSONEncoder().encode(Body(title: title, archived: archived))
         let reply = try await http.send(request, limit: 256 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }
@@ -712,49 +717,82 @@ struct LibraryAPI {
         return try reply.decoded(AgentChat.self)
     }
 
-    func deleteAgentChat(_ id: String, origin: ServerOrigin, access: String) async throws {
+    func deleteAgentChat(_ id: String, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws {
         guard let seg = Self.encodedSegment(id),
               let url = URL(string: origin.id + "/api/v1/agent/chats/" + seg) else { throw ReaderError.response }
         var request = URLRequest(url: url)
         request.httpMethod = "DELETE"
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         let reply = try await http.send(request, limit: 64 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }
         guard reply.status == 200 else { throw problem(reply) }
     }
 
     func streamAgentMessage(
-        chatId: String,
+        chatId: String?,
         question: String,
         scope: AgentRequestScope? = nil,
         runtime: String? = nil,
-        model: String? = nil,
+        model: AgentModelSelection = .unchanged,
         suggested: Bool = false,
+        fresh: Bool = false,
+        key: String = UUID().uuidString,
         origin: ServerOrigin,
         access: String,
         onEvent: @Sendable (AgentStreamEvent) async -> Void
     ) async throws {
-        guard let seg = Self.encodedSegment(chatId),
-              let url = URL(string: origin.id + "/api/v1/agent/chats/" + seg + "/messages") else { throw ReaderError.response }
+        let url: URL
+        if let chatId {
+            guard let seg = Self.encodedSegment(chatId),
+                  let named = URL(string: origin.id + "/api/v1/agent/chats/" + seg + "/messages") else { throw ReaderError.response }
+            url = named
+        } else {
+            url = origin.endpoint("api/v1/agent/messages")
+        }
         struct Body: Encodable {
             let question: String
             let scope: AgentRequestScope?
             let runtime: String?
-            let model: String?
+            let model: AgentModelSelection
             let suggested: Bool?
+            let fresh: Bool?
+
+            enum CodingKeys: String, CodingKey {
+                case question, scope, runtime, model, suggested, fresh
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(question, forKey: .question)
+                try c.encodeIfPresent(scope, forKey: .scope)
+                try c.encodeIfPresent(runtime, forKey: .runtime)
+                switch model {
+                case .unchanged:
+                    break
+                case .defaultModel:
+                    try c.encodeNil(forKey: .model)
+                case .specific(let id):
+                    try c.encode(id, forKey: .model)
+                }
+                try c.encodeIfPresent(suggested, forKey: .suggested)
+                try c.encodeIfPresent(fresh, forKey: .fresh)
+            }
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try JSONEncoder().encode(Body(
             question: question,
             scope: scope,
             runtime: runtime,
             model: model,
-            suggested: suggested ? true : nil
+            suggested: suggested ? true : nil,
+            fresh: chatId == nil && fresh ? true : nil
         ))
         let reply = try await http.streamLines(request) { line in
             if let event = AgentStreamEvent.decode(line: line) {
@@ -765,7 +803,7 @@ struct LibraryAPI {
         guard reply.status == 200 else { throw problem(reply) }
     }
 
-    func stopAgentChat(_ id: String, origin: ServerOrigin, access: String) async throws -> Bool {
+    func stopAgentChat(_ id: String, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> Bool {
         guard let seg = Self.encodedSegment(id),
               let url = URL(string: origin.id + "/api/v1/agent/chats/" + seg + "/stop") else { throw ReaderError.response }
         struct StopReply: Decodable { let stopped: Bool }
@@ -774,6 +812,7 @@ struct LibraryAPI {
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = Data("{}".utf8)
         let reply = try await http.send(request, limit: 64 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }
@@ -785,6 +824,7 @@ struct LibraryAPI {
         _ id: String,
         digest: String,
         decision: String,
+        key: String = UUID().uuidString,
         origin: ServerOrigin,
         access: String
     ) async throws -> ProposalOutcome {
@@ -796,6 +836,7 @@ struct LibraryAPI {
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try JSONEncoder().encode(Body(digest: digest, decision: decision))
         let reply = try await http.send(request, limit: 256 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }
@@ -803,7 +844,7 @@ struct LibraryAPI {
         return try reply.decoded(ProposalOutcome.self)
     }
 
-    func undoAgentChange(_ id: String, origin: ServerOrigin, access: String) async throws -> Bool {
+    func undoAgentChange(_ id: String, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> Bool {
         struct Body: Encodable { let id: String }
         struct Reply: Decodable { let undone: Bool? }
         var request = URLRequest(url: origin.endpoint("api/v1/agent/undo"))
@@ -811,6 +852,7 @@ struct LibraryAPI {
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try JSONEncoder().encode(Body(id: id))
         let reply = try await http.send(request, limit: 64 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }
@@ -822,6 +864,7 @@ struct LibraryAPI {
         chatId: String,
         messageId: String,
         url feedURL: String,
+        key: String = UUID().uuidString,
         origin: ServerOrigin,
         access: String
     ) async throws -> SearchFeedAddResult {
@@ -833,6 +876,7 @@ struct LibraryAPI {
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         request.httpBody = try encoder.encode(Body(messageId: messageId, url: feedURL))
@@ -842,13 +886,14 @@ struct LibraryAPI {
         return try reply.decoded(SearchFeedAddResult.self)
     }
 
-    func planConnection(input: String, kind: String? = nil, origin: ServerOrigin, access: String) async throws -> ConnectionPlan {
+    func planConnection(input: String, kind: String? = nil, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> ConnectionPlan {
         struct Body: Encodable { let input: String; let kind: String? }
         var request = URLRequest(url: origin.endpoint("api/v1/connections/plan"))
         request.httpMethod = "POST"
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         request.httpBody = try encoder.encode(Body(input: input, kind: kind))
@@ -858,12 +903,13 @@ struct LibraryAPI {
         return try reply.decoded(ConnectionPlan.self)
     }
 
-    func addSource(_ planned: PlannedSource, origin: ServerOrigin, access: String) async throws -> AddedSourceRef {
+    func addSource(_ planned: PlannedSource, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> AddedSourceRef {
         var request = URLRequest(url: origin.endpoint("api/v1/sources"))
         request.httpMethod = "POST"
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         request.httpBody = try encoder.encode(planned)
@@ -873,13 +919,14 @@ struct LibraryAPI {
         return try reply.decoded(AddedSourceRef.self)
     }
 
-    func directorySearch(query: String, kind: String, origin: ServerOrigin, access: String) async throws -> DirectorySearchResult {
+    func directorySearch(query: String, kind: String, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> DirectorySearchResult {
         struct Body: Encodable { let query: String; let kind: String }
         var request = URLRequest(url: origin.endpoint("api/v1/directory/search"))
         request.httpMethod = "POST"
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try JSONEncoder().encode(Body(query: query, kind: kind))
         let reply = try await http.send(request, limit: 1024 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }
@@ -887,13 +934,14 @@ struct LibraryAPI {
         return try reply.decoded(DirectorySearchResult.self)
     }
 
-    func directoryAdd(kind: String, feedUrl: String, origin: ServerOrigin, access: String) async throws -> DirectoryAddResult {
+    func directoryAdd(kind: String, feedUrl: String, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> DirectoryAddResult {
         struct Body: Encodable { let kind: String; let feedUrl: String }
         var request = URLRequest(url: origin.endpoint("api/v1/directory/add"))
         request.httpMethod = "POST"
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         request.httpBody = try encoder.encode(Body(kind: kind, feedUrl: feedUrl))
@@ -903,13 +951,14 @@ struct LibraryAPI {
         return try reply.decoded(DirectoryAddResult.self)
     }
 
-    func syncSource(_ sourceId: String, origin: ServerOrigin, access: String) async throws {
+    func syncSource(_ sourceId: String, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws {
         struct Body: Encodable { let sourceId: String }
         var request = URLRequest(url: origin.endpoint("api/v1/sync"))
         request.httpMethod = "POST"
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try JSONEncoder().encode(Body(sourceId: sourceId))
         let reply = try await http.send(request, limit: 512 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }
@@ -925,7 +974,7 @@ struct LibraryAPI {
         return try reply.decoded(CatalogResponse.self)
     }
 
-    func updateSource(_ id: String, enabled: Bool? = nil, folder: String?? = nil, origin: ServerOrigin, access: String) async throws -> AddedSourceRef {
+    func updateSource(_ id: String, enabled: Bool? = nil, folder: String?? = nil, key: String = UUID().uuidString, origin: ServerOrigin, access: String) async throws -> AddedSourceRef {
         guard let seg = Self.encodedSegment(id),
               let url = URL(string: origin.id + "/api/v1/sources/" + seg) else { throw ReaderError.response }
         var body: [String: Any] = [:]
@@ -936,6 +985,7 @@ struct LibraryAPI {
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Fn-Internet")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let reply = try await http.send(request, limit: 256 * 1024)
         if reply.status == 401 { throw ReaderError.signedOut }

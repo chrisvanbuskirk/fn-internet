@@ -217,6 +217,7 @@ struct ReaderView: View {
         }
         .onChange(of: scene) { _, phase in
             if phase == .active && library.connected && !library.busy {
+                library.reloadSharedGrantIfNewer()
                 Task {
                     await library.flushPendingChanges()
                     await library.syncChanges()
