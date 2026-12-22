@@ -34,7 +34,7 @@
 <p>Native clients may omit <code>Origin</code>. Cross-origin browser requests are unsupported. Do not override <code>Host</code> or fabricate proxy headers.</p>
 
 <h3 id="versions">Versions</h3>
-<p><strong>Pre-1.0 notice:</strong> fn internet is currently in early <code>0.x</code> alpha. Until an official 1.0 contract freeze occurs, breaking changes to <code>/api/v1</code> and client conformance remain possible. The automated compatibility guard below ensures any breaking change is explicit and intentional rather than accidental.</p>
+<p><strong>Pre-1.0 notice:</strong> fn internet is currently in <code>0.x</code> public beta. Until an official 1.0 contract freeze occurs, breaking changes to <code>/api/v1</code> and client conformance remain possible. The automated compatibility guard below ensures any breaking change is explicit and intentional rather than accidental.</p>
 <p>The server is free and its owner updates it when they like, and the phone apps update from their stores, so a client will meet servers older and newer than itself. Once frozen at 1.0, within <code>/api/v1</code> the contract only grows: new routes, new optional fields in a request, and new fields in an answer. Nothing is renamed, removed, or made required. A change that would break a client already in use gets a new prefix instead.</p>
 <table>
 <thead><tr><th>A client</th><th>Because</th></tr></thead>
@@ -651,7 +651,7 @@ npm run api:check -- --strict                      # a field the contract doesn'
 <p>The tests run the same check against the synthetic demo library, in <code>test/api-contract.test.mjs</code>, and fail on a mismatch or on a field the contract doesn't mention. So a route can't change shape without the contract changing with it. It checks reads only: what a POST, PUT, PATCH, or DELETE returns is still only covered by each route's own tests.</p>
 
 <h2 id="backwards-compatibility-and-client-conformance">Backwards compatibility and client conformance</h2>
-<p>Because native clients and external MCP agents ship on their own schedules, server changes to <code>/api/v1</code> and <code>fn-internet-mcp</code> are guarded automatically against a baseline snapshot (<code>test/fixtures/contract-v1-baseline.json</code>). While the project is in pre-1.0 alpha (before an official contract freeze), breaking changes and baseline resets are still possible, and these tools make any conformance break loud and explicit:</p>
+<p>Because native clients and external MCP agents ship on their own schedules, server changes to <code>/api/v1</code> and <code>fn-internet-mcp</code> are guarded automatically against a baseline snapshot (<code>test/fixtures/contract-v1-baseline.json</code>). While the project is in pre-1.0 beta (before an official contract freeze), breaking changes and baseline resets remain possible, and these tools make any conformance break loud and explicit:</p>
 <pre><code class="language-sh">npm run api:compat                                              # verify zero breaking changes to /api/v1 and MCP
 npm run conformance -- --mcp                                    # run end-to-end MCP agent conformance suite
 npm run conformance -- --serve --port 4398                      # start validating HTTP client conformance server

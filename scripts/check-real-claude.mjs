@@ -72,15 +72,28 @@ try {
     check('feed text was not saved in the CLI home', !inHome, inHome);
   }
 
-  const proposing = await agent.begin({ question: 'Please save this item.', scope: { kind: 'item', itemId: item.id } });
-  const proposal = [];
-  for await (const event of proposing(new AbortController().signal)) proposal.push(event);
-  const cards = proposal.filter(event => event.type === 'proposal').map(event => event.proposal);
-  check('asking to save offers one card', cards.length === 1 && cards[0].title === item.title, JSON.stringify(cards.map(card => card.changes)));
-  check('nothing changes until the card is applied', !service.itemRead(item.id).saved);
-  if (cards.length) {
-    const outcome = await agent.decide(cards[0].id, { digest: cards[0].digest, decision: 'apply' });
-    check('applying the card saves the item', outcome.status === 'applied' && service.itemRead(item.id).saved);
+  const saving = await agent.begin({ question: 'Please save this item.', scope: { kind: 'item', itemId: item.id } });
+  const savedEvents = [];
+  for await (const event of saving(new AbortController().signal)) savedEvents.push(event);
+  const saveCards = savedEvents.filter(event => event.type === 'proposal').map(event => event.proposal);
+  const saveUndos = savedEvents.filter(event => event.type === 'undo').map(event => event.undo);
+  if (saveCards.length) {
+    check('asking to save offers a card or applies with undo', saveCards.length === 1 && !service.itemRead(item.id).saved, JSON.stringify(saveCards.map(card => card.changes)));
+    const outcome = await agent.decide(saveCards[0].id, { digest: saveCards[0].digest, decision: 'apply' });
+    check('applying the save card saves the item', outcome.status === 'applied' && service.itemRead(item.id).saved);
+  } else {
+    check('explicit save applies immediately with undo', service.itemRead(item.id).saved && saveUndos.length >= 1, JSON.stringify(saveUndos));
+  }
+
+  const removing = await agent.begin({ question: 'Please permanently remove this item from my library.', scope: { kind: 'item', itemId: item.id } });
+  const removeEvents = [];
+  for await (const event of removing(new AbortController().signal)) removeEvents.push(event);
+  const removeCards = removeEvents.filter(event => event.type === 'proposal').map(event => event.proposal);
+  check('destructive removal offers a confirmation card', removeCards.length === 1, JSON.stringify(removeCards.map(card => card.title)));
+  check('nothing is removed until the card is applied', service.itemList().items.some(entry => entry.id === item.id));
+  if (removeCards.length) {
+    const outcome = await agent.decide(removeCards[0].id, { digest: removeCards[0].digest, decision: 'apply' });
+    check('applying the removal card removes the item', outcome.status === 'applied' && !service.itemList().items.some(entry => entry.id === item.id));
   }
 
   const leave = new AbortController();

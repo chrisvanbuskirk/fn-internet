@@ -21,37 +21,37 @@ const downloads = [
   },
   {
     name: 'Windows',
-    note: 'Windows 10 or 11 (64-bit). Unsigned in early alpha, so SmartScreen may ask you to confirm on first run.',
+    note: 'Windows 10 or 11 (64-bit). Preview build (unsigned), so SmartScreen may ask you to confirm on first run.',
     primary: { label: 'Windows installer (.exe)', href: asset(`fn-internet_${VERSION}_x64-setup.exe`) },
     more: [],
   },
   {
     name: 'Linux',
-    note: '64-bit x86_64. AppImage supports in-app updates; .deb and .rpm update by reinstalling.',
+    note: '64-bit x86_64 preview build. AppImage supports signed in-app updates; .deb and .rpm update by reinstalling.',
     primary: { label: 'AppImage', href: asset(`fn-internet_${VERSION}_amd64.AppImage`) },
     more: [
       { label: '.deb', href: asset(`fn-internet_${VERSION}_amd64.deb`) },
-      { label: '.rpm', href: asset(`fn-internet-${VERSION}-1.x86_64.rpm`) },
+      { label: '.rpm', href: VERSION.includes('-') ? `${RELEASES}/tag/${TAG}` : asset(`fn-internet-${VERSION}-1.x86_64.rpm`) },
     ],
   },
 ];
 
 const releaseHighlights = [
   {
-    title: 'Cohesive agent & persistent story chats',
-    text: 'Story chats stay tied to their story across restarts. Use @ for people and # for sources, folders, or notes, save answers as cited notes, turn prompts into automations, and undo explicit quick edits in one click.',
+    title: 'Automatic library backups & export',
+    text: 'Schedule daily or weekly backups with 7, 14, or 30 retained copies, mirror snapshots to a second folder such as iCloud Drive or an external drive, and back up, export, or delete old copies from Settings.',
   },
   {
-    title: 'Scoped automations & living dossiers',
-    text: 'Target automations to chosen sections, folders, or sources with time windows and skip-when-empty, pick a model per routine, and append dated briefings into a single living dossier note.',
+    title: 'Hardened core, connectors & desktop shell',
+    text: 'Concurrent migration locking, IPv4/IPv6 network fallback, streaming feed decompression limits, crash-loop protection, Tailscale port-conflict recovery, and clean sidecar shutdown before in-app updates.',
   },
   {
-    title: 'Living Home & story backlinks',
-    text: 'Embed your latest agent briefing note, a website folder, or a saved search right inside Home’s locked frame. Open stories show Referenced in backlinks and people who shared the same link.',
+    title: 'Smarter agent engine & desktop polish',
+    text: 'Context-scoped tool budgets, clean-chat note lookup, automation deletion and Home theme switching, persistent one-click Undo buttons, sleep timer in the podcast player, and two-step confirmation for paid transcription.',
   },
   {
-    title: 'Podcast DJ, Library Gardener, chapters & audio briefings',
-    text: 'Build time-budgeted Up Next queues, audit and tune noisy or stale sources, jump straight to YouTube chapters, and turn any note into a saved private MP3 audio briefing with OpenAI or ElevenLabs.',
+    title: 'Companion app reliability & Beta bug tracker',
+    text: 'Fixed silent iPhone/iPad sign-out on Share Extension refresh and locked-screen playback, added full idempotency across mobile writes, and opened GitHub Issues for Beta bug reports.',
   },
 ];
 
@@ -111,7 +111,7 @@ const features = [
 >
   <section class="hero">
     <div class="wrap">
-      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>{TAG} · Early alpha · open source · MIT</p>
+      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>{TAG} · Public beta · open source · MIT</p>
       <h1>A functional internet.</h1>
       <p class="lede">fn internet gathers the websites, podcasts, videos, and people you choose into one quiet app on your own computer. Strip out the ads, trackers, and algorithmic clutter, keep your data private, and work alongside your own AI agent.</p>
       <div class="actions">
@@ -216,7 +216,7 @@ const features = [
   <section class="band" id="download">
     <div class="wrap">
       <h2>Download fn internet</h2>
-      <p class="sub">Version {VERSION} (early alpha, built solo, and moving fast). Free, open source, and MIT licensed. Every release includes SHA256 checksums and signed in-app updates. Until a 1.0 freeze occurs, breaking changes to the HTTP API, MCP tools, and client conformance are possible.</p>
+      <p class="sub">Version {VERSION} (macOS Beta; Windows &amp; Linux preview). Free, open source, and MIT licensed. Every release includes SHA256 checksums and signed in-app updates. Until a 1.0 contract freeze occurs, breaking changes to the HTTP API, MCP tools, and client conformance remain possible.</p>
       <div class="release-card" aria-labelledby="release-card-heading">
         <div class="release-card-head">
           <div>
@@ -251,9 +251,10 @@ const features = [
       <div class="get get-source">
         <div>
           <h3>Or build from source</h3>
-          <p class="sub">Want to inspect the code, run headless, or build the Apple companion app? Clone the repository or browse all release files and checksums on GitHub. Issues and pull requests open with the first stable release.</p>
+          <p class="sub">Want to inspect the code, run headless, or build the Apple companion app? Clone the repository or browse all release files and checksums on GitHub. Bug reports are open on GitHub Issues during Beta; external pull requests remain closed during solo maintenance before 1.0.</p>
           <div class="actions">
             <a class="btn" href={`${RELEASES}/latest`}>All downloads &amp; checksums</a>
+            <a class="btn" href={`${GITHUB}/issues`}>Report a bug</a>
             <a class="btn" href="/docs/overview">Start with the overview</a>
           </div>
         </div>
