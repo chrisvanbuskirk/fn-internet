@@ -10,14 +10,14 @@
 <body>
 <main>
 <h1>Read on your phone and iPad with Tailscale</h1>
-<p>fn internet keeps your library on your own computer instead of a cloud server. When you want to read, listen to podcasts, or chat with your agent from your iPhone, iPad, or another Mac, you connect them over <strong>Tailscale</strong>.</p>
+<p>fn internet keeps your library on your own computer instead of a cloud server. When you want to read, listen to podcasts, or chat with your agent from your iPhone, iPad, Android phone, or another Mac, you connect them over <strong>Tailscale</strong>.</p>
 <p>Tailscale creates a private network (called a tailnet) that only your own devices can join. Your library never goes on the public internet, and you do not have to touch your home router or open any ports.</p>
 
 <h2 id="what-you-need">What you need</h2>
 <ul>
 <li>A free personal <a href="https://tailscale.com/">Tailscale</a> account.</li>
 <li>Tailscale installed and turned on on the Mac running fn internet.</li>
-<li>Tailscale installed and turned on on your iPhone, iPad, or second Mac, signed in to the <strong>same</strong> Tailscale account.</li>
+<li>Tailscale installed and turned on on your iPhone, iPad, Android phone, or second Mac, signed in to the <strong>same</strong> Tailscale account.</li>
 </ul>
 
 <h2 id="step-1-turn-on-sharing">1. Turn on sharing on your Mac</h2>
@@ -29,11 +29,11 @@
 <p>If this is your first time using Tailscale Serve on your account, Tailscale opens a short confirmation page in your browser. Approve it, return to fn internet, and your private HTTPS address appears in Settings.</p>
 <p>fn internet only ever uses private Tailscale Serve. It never turns on public Tailscale Funnel.</p>
 
-<h2 id="step-2-pair-your-device">2. Connect your iPhone, iPad, or other Mac</h2>
+<h2 id="step-2-pair-your-device">2. Connect your phone, iPad, or other Mac</h2>
 <ol>
 <li>Make sure Tailscale is turned on on your phone or tablet.</li>
 <li>In fn internet on your Mac, stay in <strong>Settings → Remote Access &amp; Devices</strong> and click <strong>Pair a device</strong> (or open the companion app on your phone and tap the discovered Mac).</li>
-<li>On iPhone or iPad, scan the QR code shown on your Mac. On another Mac, copy and paste the private address shown in Settings.</li>
+<li>On iPhone, iPad, or Android, scan the QR code shown on your Mac. On another Mac, copy and paste the private address shown in Settings.</li>
 <li>Give the device a name (like "My iPhone") and choose what it is allowed to do.</li>
 <li>Approve the pairing request on your Mac when it pops up.</li>
 </ol>
@@ -43,7 +43,7 @@
 <p>You control each device's permissions from <strong>Settings → Remote Access &amp; Devices</strong> on your Mac:</p>
 <ul>
 <li><strong>Read only:</strong> browse articles, podcasts, videos, and social posts without changing anything.</li>
-<li><strong>Read and save:</strong> mark items read or saved, update podcast playback progress, and save links from the iOS Share Sheet.</li>
+<li><strong>Read and save:</strong> mark items read or saved, update podcast playback progress, and save links from the iOS or Android Share Sheet.</li>
 <li><strong>Agent chat:</strong> ask questions about your library from your phone. By default, remote devices can only decline action cards unless you explicitly allow approval.</li>
 </ul>
 <p>If you lose a phone or stop using a device, click <strong>Revoke</strong> next to it in <strong>Settings → Remote Access &amp; Devices</strong>. Its access stops immediately.</p>
