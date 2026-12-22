@@ -21,7 +21,7 @@
 </tbody>
 </table>
 <p>The port and address can differ, and the app's Settings page shows the real ones. Existing <code>/api</code> paths remain aliases of <code>/api/v1</code>. New clients should use the versioned prefix. There is no route at <code>/api/v1</code> itself.</p>
-<p>The server listens only on <code>127.0.0.1</code>. <code>--tailscale-origin</code> allows one exact HTTPS <code>.ts.net</code> origin, including its port, behind Serve. It is an allowlist, not a credential. Passing <code>--tailscale-user &lt;login&gt;</code> (turned on via <strong>Limit access to your Tailscale account</strong> in Settings) also requires every non-local tailnet request to carry a matching <code>Tailscale-User-Login</code> header from Serve, returning 403 otherwise. Use Tailscale <strong>Serve</strong>, without public Funnel. Setup is in <a href="desktop.html#sharing-with-your-tailnet">the desktop guide</a>.</p>
+<p>The server listens only on <code>127.0.0.1</code>. <code>--tailscale-origin</code> allows one exact HTTPS <code>.ts.net</code> origin, including its port, behind Serve. It is an allowlist, not a credential. Passing <code>--tailscale-user &lt;login&gt;</code> (turned on via <strong>Limit access to your Tailscale account</strong> in Settings) also requires every non-local tailnet request to carry a matching <code>Tailscale-User-Login</code> header from Serve, returning 403 <code>owner_account_only</code> otherwise. Use Tailscale <strong>Serve</strong>, without public Funnel. Setup is in <a href="desktop.html#sharing-with-your-tailnet">the desktop guide</a>.</p>
 <p>Before any route runs, the server checks each request:</p>
 <table>
 <thead><tr><th>Check</th><th>Refused with</th></tr></thead>
@@ -34,7 +34,7 @@
 <p>Native clients may omit <code>Origin</code>. Cross-origin browser requests are unsupported. Do not override <code>Host</code> or fabricate proxy headers.</p>
 
 <h3 id="versions">Versions</h3>
-<p><strong>Pre-1.0 notice:</strong> fn internet is currently in early <code>0.x</code> alpha. Until an official 1.0 contract freeze occurs, breaking changes to <code>/api/v1</code> and client conformance remain possible. The automated compatibility guard below ensures any breaking change is explicit and intentional rather than accidental.</p>
+<p><strong>Pre-1.0 notice:</strong> fn internet is currently in <code>0.x</code> public beta. Until an official 1.0 contract freeze occurs, breaking changes to <code>/api/v1</code> and client conformance remain possible. The automated compatibility guard below ensures any breaking change is explicit and intentional rather than accidental.</p>
 <p>The server is free and its owner updates it when they like, and the phone apps update from their stores, so a client will meet servers older and newer than itself. Once frozen at 1.0, within <code>/api/v1</code> the contract only grows: new routes, new optional fields in a request, and new fields in an answer. Nothing is renamed, removed, or made required. A change that would break a client already in use gets a new prefix instead.</p>
 <table>
 <thead><tr><th>A client</th><th>Because</th></tr></thead>
@@ -246,6 +246,7 @@ Idempotency-Key: 4f0c2a8e-6b1d-4e57-9a3c-2d8f7e1b5c60
 <tr><td><code>unavailable</code></td><td>503</td><td>The credential store or its lock can't be used, or the server isn't ready. Nothing was saved</td><td>Try again later. The store may need unlocking on that computer</td></tr>
 <tr><td><code>internal</code></td><td>500</td><td>The server failed</td><td>Try again later</td></tr>
 <tr><td><code>key_reused</code></td><td>422</td><td>An <a href="#sending-a-change-again"><code>Idempotency-Key</code></a> that came before with a different request</td><td>A bug in the client. Make a new key for each change</td></tr>
+<tr><td><code>owner_account_only</code></td><td>403</td><td>The library is limited to its owner's Tailscale account, and the request came from another account on the tailnet. Every route answers this way, <code>GET /server</code> included</td><td>Say that the owner can turn the limit off in Settings on the computer running fn internet. Signing in again won't help. A server from before contract 1.74.0 answers <code>not_allowed</code> here</td></tr>
 </tbody>
 </table>
 
@@ -521,8 +522,10 @@ Idempotency-Key: 4f0c2a8e-6b1d-4e57-9a3c-2d8f7e1b5c60
 <h3 id="backups-and-agent-programs">Backups and agent programs</h3>
 <table class="routes">
 <thead><tr><th>Route</th><th>Purpose</th><th>Who</th><th>Effects</th><th>Request and response</th></tr></thead>
-<tbody><tr><td><span class="verb get">GET</span> <code>/library/backups</code></td><td>Copies in the library's backups folder, newest first</td><td><span class="chip">Token</span></td><td></td><td><code>{ "items": [...] }</code> of <code>BackupFile</code></td></tr>
+<tbody><tr><td><span class="verb get">GET</span> <code>/library/backups</code></td><td>Copies in the library's backups folder, newest first, along with automatic backup settings</td><td><span class="chip">Token</span></td><td></td><td><code>{ "items": [...], "settings": BackupSettings }</code></td></tr>
 <tr><td><span class="verb post">POST</span> <code>/library/backups</code></td><td>Make a private, checked copy of the whole library, without credentials. It holds the whole text of every article the library kept, and <code>counts.texts</code> says how many. A request can't choose where it goes</td><td><span class="chip">Token</span></td><td></td><td><code>{}</code>. 201, <code>LibraryBackup</code></td></tr>
+<tr><td><span class="verb patch">PATCH</span> <code>/library/backups/settings</code></td><td>Configure automatic library backups (<code>off</code>, <code>daily</code>, or <code>weekly</code>), how many automatic copies to keep, and an optional secondary copy folder on this computer</td><td><span class="chip">Token</span></td><td>Local</td><td><code>{schedule?, keep?, copyTo?}</code>. <code>BackupSettings</code></td></tr>
+<tr><td><span class="verb delete">DELETE</span> <code>/library/backups/{name}</code></td><td>Delete one named backup copy from the library's backups folder</td><td><span class="chip">Token</span></td><td>Local</td><td><code>{ "deleted": true }</code></td></tr>
 <tr><td><span class="verb post">POST</span> <code>/library/subscriptions/import</code></td><td>Check and add one public website or podcast feed from an OPML file</td><td><span class="chip">This computer + app token</span></td><td><span class="chip leaves">Leaves</span> to read the feed</td><td><code>{url, name?, folder?}</code>. <code>FeedImportResult</code></td></tr>
 <tr><td><span class="verb post">POST</span> <code>/library/subscriptions/import-youtube</code></td><td>Add up to 50 validated YouTube channels from Google Takeout’s <code>subscriptions.csv</code>, skipping any already in the library</td><td><span class="chip">This computer + app token</span></td><td>Local</td><td><code>{channels: [{channelId, name}]}</code>. <code>YouTubeChannelImportResult</code></td></tr>
 <tr><td><span class="verb post">POST</span> <code>/library/subscriptions/export</code></td><td>Write active and paused subscriptions to an OPML file in the library’s exports folder</td><td><span class="chip">This computer + app token</span></td><td>Local</td><td><code>{kind?: "all" | "rss" | "podcast"}</code>. <code>{name, count}</code></td></tr>
@@ -648,7 +651,7 @@ npm run api:check -- --strict                      # a field the contract doesn'
 <p>The tests run the same check against the synthetic demo library, in <code>test/api-contract.test.mjs</code>, and fail on a mismatch or on a field the contract doesn't mention. So a route can't change shape without the contract changing with it. It checks reads only: what a POST, PUT, PATCH, or DELETE returns is still only covered by each route's own tests.</p>
 
 <h2 id="backwards-compatibility-and-client-conformance">Backwards compatibility and client conformance</h2>
-<p>Because native clients and external MCP agents ship on their own schedules, server changes to <code>/api/v1</code> and <code>fn-internet-mcp</code> are guarded automatically against a baseline snapshot (<code>test/fixtures/contract-v1-baseline.json</code>). While the project is in pre-1.0 alpha (before an official contract freeze), breaking changes and baseline resets are still possible, and these tools make any conformance break loud and explicit:</p>
+<p>Because native clients and external MCP agents ship on their own schedules, server changes to <code>/api/v1</code> and <code>fn-internet-mcp</code> are guarded automatically against a baseline snapshot (<code>test/fixtures/contract-v1-baseline.json</code>). While the project is in pre-1.0 beta (before an official contract freeze), breaking changes and baseline resets remain possible, and these tools make any conformance break loud and explicit:</p>
 <pre><code class="language-sh">npm run api:compat                                              # verify zero breaking changes to /api/v1 and MCP
 npm run conformance -- --mcp                                    # run end-to-end MCP agent conformance suite
 npm run conformance -- --serve --port 4398                      # start validating HTTP client conformance server

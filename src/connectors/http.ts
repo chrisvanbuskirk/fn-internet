@@ -1,5 +1,7 @@
 import dns from 'node:dns/promises';
 import https from 'node:https';
+import type { Readable } from 'node:stream';
+import { createGunzip, createInflate } from 'node:zlib';
 import ipaddr from 'ipaddr.js';
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
@@ -110,7 +112,17 @@ function safeHeader(value: string | undefined): string | undefined {
   return value && value.length <= 1_024 && !/[\r\n\x00]/.test(value) ? value : undefined;
 }
 
-export async function resolvePublic(hostname: string, signal: AbortSignal): Promise<{ address: string; family: number }> {
+export interface PublicAddress { address: string; family: number }
+
+/** Pick the primary validated address plus the first validated address of the alternate IP family (e.g. IPv4 fallback for broken IPv6). */
+export function addressCandidates(addresses: readonly PublicAddress[]): PublicAddress[] {
+  const first = addresses[0];
+  if (!first) return [];
+  const alternate = addresses.find(entry => entry.family !== first.family);
+  return alternate ? [first, alternate] : [first];
+}
+
+export async function resolvePublicCandidates(hostname: string, signal: AbortSignal): Promise<PublicAddress[]> {
   signal.throwIfAborted();
   const host = hostname.replace(/^\[|\]$/g, '');
   const literal = ipaddr.isValid(host);
@@ -131,19 +143,33 @@ export async function resolvePublic(hostname: string, signal: AbortSignal): Prom
     if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
       throw new Error('Feed host resolves to a non-public address.');
     }
-    return addresses[0]!;
+    return addressCandidates(addresses);
   } finally {
     if (abort) signal.removeEventListener('abort', abort);
   }
 }
 
+export async function resolvePublic(hostname: string, signal: AbortSignal): Promise<PublicAddress> {
+  return (await resolvePublicCandidates(hostname, signal))[0]!;
+}
+
 interface HttpResult extends Omit<FeedResponse, 'body'> { body: Buffer; location?: string; contentType?: string }
 
-async function request(url: URL, options: FeedFetchOptions, accept: string): Promise<HttpResult> {
-  const maxBytes = feedByteLimit(options.maxBytes);
-  const pinned = await resolvePublic(url.hostname, options.signal);
-  options.signal.throwIfAborted();
+function requestOnce(url: URL, pinned: PublicAddress, options: FeedFetchOptions, accept: string, maxBytes: number): Promise<HttpResult> {
   return new Promise((resolve, reject) => {
+    let gotResponse = false;
+    let settled = false;
+    const fail = (error: Error, canFallback = false) => {
+      if (settled) return;
+      settled = true;
+      if (canFallback) (error as Error & { preResponse?: boolean }).preResponse = true;
+      reject(error);
+    };
+    const succeed = (value: HttpResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
     const headers: Record<string, string> = {
       Accept: accept,
       'Accept-Encoding': 'identity',
@@ -159,6 +185,7 @@ async function request(url: URL, options: FeedFetchOptions, accept: string): Pro
       // Keep the original hostname for TLS validation while connecting only to the checked address.
       lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
     }, res => {
+      gotResponse = true;
       const status = res.statusCode ?? 0;
       const response: HttpResult = {
         status, body: Buffer.alloc(0), url: url.href, contentType: res.headers['content-type']?.split(';')[0]?.trim().toLowerCase(),
@@ -168,40 +195,61 @@ async function request(url: URL, options: FeedFetchOptions, accept: string): Pro
       };
       if (status === 304 || [301, 302, 303, 307, 308].includes(status)) {
         res.destroy();
-        resolve(response);
+        succeed(response);
         return;
       }
       if (status !== 200) {
         res.destroy();
-        reject(new Error(`Feed returned HTTP ${status}.`));
+        fail(new Error(`Feed returned HTTP ${status}.`));
         return;
       }
-      if (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity') {
+      const encoding = (res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
+      if (!['identity', 'gzip', 'x-gzip', 'deflate'].includes(encoding)) {
         res.destroy();
-        reject(new Error('Feed server ignored the uncompressed response request.'));
+        fail(new Error('Feed server ignored the uncompressed response request.'));
         return;
       }
       // A page is read only to its head, so its stated length doesn't matter. Anything else is held to the limit.
       const headOnly = options.page === true && PAGE_TYPES_READ_TO_HEAD.has(response.contentType ?? '');
       if (!headOnly && Number(res.headers['content-length']) > maxBytes) {
         res.destroy();
-        reject(feedSizeError(maxBytes));
+        fail(feedSizeError(maxBytes));
         return;
       }
       const headLimit = Math.min(PAGE_HEAD_BYTES, maxBytes);
       const chunks: Buffer[] = [];
       let bytes = 0;
+      let wireBytes = 0;
       let finished = false;
       // The end of the last chunk, so a closing tag split between two chunks is still found. Latin-1 keeps one character per byte.
       let tail = '';
+      let stream: Readable = res;
+      if (encoding === 'gzip' || encoding === 'x-gzip' || encoding === 'deflate') {
+        const decoder = encoding === 'deflate' ? createInflate() : createGunzip();
+        res.on('data', (chunk: Buffer) => {
+          wireBytes += chunk.length;
+          if (!headOnly && wireBytes > maxBytes) {
+            fail(feedSizeError(maxBytes));
+            decoder.destroy();
+            res.destroy();
+          }
+        });
+        res.on('error', error => { decoder.destroy(); fail(error instanceof Error ? error : new Error('Feed response failed.')); });
+        res.on('aborted', () => { decoder.destroy(); fail(new Error('Feed response was interrupted.')); });
+        stream = res.pipe(decoder);
+      }
+      const stopStreams = () => {
+        if (stream !== res) stream.destroy();
+        res.destroy();
+      };
       const finish = (end: number) => {
         finished = true;
         // Before the destroy, which would otherwise report this as an interrupted response.
-        resolve({ ...response, body: Buffer.concat(chunks).subarray(0, end), partial: true });
-        res.destroy();
+        succeed({ ...response, body: Buffer.concat(chunks).subarray(0, end), partial: true });
+        stopStreams();
       };
-      res.on('data', (chunk: Buffer) => {
-        if (finished) return;
+      stream.on('data', (chunk: Buffer) => {
+        if (finished || settled) return;
         if (headOnly) {
           const before = bytes - tail.length;
           const text = tail + chunk.toString('latin1');
@@ -216,20 +264,37 @@ async function request(url: URL, options: FeedFetchOptions, accept: string): Pro
         bytes += chunk.length;
         if (bytes > maxBytes) {
           // Before the destroy, which would otherwise report this as an interrupted response.
-          reject(feedSizeError(maxBytes));
-          res.destroy();
+          fail(feedSizeError(maxBytes));
+          stopStreams();
           return;
         }
         chunks.push(chunk);
       });
-      res.on('error', reject);
-      res.on('aborted', () => reject(new Error('Feed response was interrupted.')));
-      res.on('end', () => resolve({ ...response, body: Buffer.concat(chunks) }));
+      stream.on('error', error => { stopStreams(); fail(error instanceof Error ? error : new Error('Feed response failed.')); });
+      if (stream === res) res.on('aborted', () => fail(new Error('Feed response was interrupted.')));
+      stream.on('end', () => succeed({ ...response, body: Buffer.concat(chunks) }));
     });
     req.setTimeout(TIMEOUT_MS, () => req.destroy(new Error('Feed request timed out.')));
-    req.on('error', reject);
+    req.on('error', error => fail(error instanceof Error ? error : new Error('Feed request failed.'), !gotResponse));
     req.end();
   });
+}
+
+async function request(url: URL, options: FeedFetchOptions, accept: string): Promise<HttpResult> {
+  const maxBytes = feedByteLimit(options.maxBytes);
+  const candidates = await resolvePublicCandidates(url.hostname, options.signal);
+  options.signal.throwIfAborted();
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i += 1) {
+    try {
+      return await requestOnce(url, candidates[i]!, options, accept, maxBytes);
+    } catch (error) {
+      lastError = error;
+      const preResponse = Boolean(error && typeof error === 'object' && 'preResponse' in error && (error as { preResponse?: boolean }).preResponse);
+      if (!preResponse || options.signal.aborted || i + 1 >= candidates.length) throw error;
+    }
+  }
+  throw lastError;
 }
 
 async function fetchResource(value: string, options: FeedFetchOptions, accept: string): Promise<HttpResult> {

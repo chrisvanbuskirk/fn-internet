@@ -47,7 +47,7 @@ function failureOf(error: unknown, platform: NodeJS.Platform): KeyStoreFailure {
   const text = error instanceof Error ? error.message : '';
   // Linux, both seen in a container: no session bus, and a bus with no Secret Service on it. Any other D-Bus
   // error could come from a working store, such as a timeout or a refusal.
-  if (platform === 'linux' && /DBUS_SESSION_BUS_ADDRESS|Secret Service: no result found/.test(text)) return 'no-store';
+  if (platform === 'linux' && /DBUS_SESSION_BUS_ADDRESS|Secret Service: no result found|org\.freedesktop\.secrets was not provided/i.test(text)) return 'no-store';
   // Windows, from Microsoft's documentation: a network logon, such as over SSH, has no credential set. Not run.
   if (platform === 'win32' && /logon session|0x80070520/i.test(text)) return 'no-store';
   return 'refused';

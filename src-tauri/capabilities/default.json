@@ -23,6 +23,8 @@
     "allow-get-autostart",
     "allow-set-autostart",
     "allow-reveal-data-dir",
+    "allow-pick-backup-folder",
+    "allow-export-backup-file",
     "allow-reveal-logs",
     "allow-browser-open",
     "allow-browser-place",

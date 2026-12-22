@@ -220,7 +220,7 @@ test('tools that never start stop the session instead of running without them', 
 
 test('signed out, usage limits, and too many steps end the turn with plain messages', { timeout: 30_000 }, async t => {
   const cases = [
-    [{ signedOut: true }, { type: 'failed', code: 'refused_start', message: 'Grok Build is not signed in. Run grok login in a terminal, then check again in Connections.' }],
+    [{ signedOut: true }, { type: 'failed', code: 'refused_start', message: 'Grok Build is not signed in. Run grok login in a terminal, then check again in Settings → Agent.' }],
     [{ fail: { code: -32003, message: 'rate limited, private detail' } }, { type: 'failed', code: 'usage_limit', message: 'Your Grok usage limit has been reached. Try again later.' }],
     [{ fail: { code: -32603, message: 'private detail' } }, { type: 'failed', code: 'runtime_failed', message: 'Grok Build stopped unexpectedly. Try again.' }],
     [{ stopReason: 'max_turn_requests' }, { type: 'failed', code: 'runtime_failed', message: 'The agent used too many steps and was stopped.' }],

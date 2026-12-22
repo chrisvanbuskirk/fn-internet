@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
 const MAX_RESTARTS: u32 = 5;
+const CRASH_WINDOW: Duration = Duration::from_secs(60);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
@@ -25,8 +27,9 @@ pub struct ServerStatus {
     pub port: u16,
     pub url: String,
     pub data_dir: Option<String>,
-    /// port_in_use, startup_failed, missing_binary, or crashed.
+    /// port_in_use, startup_failed, startup_timeout, missing_binary, or crashed.
     pub error: Option<String>,
+    pub error_detail: Option<String>,
     pub version: String,
 }
 
@@ -41,7 +44,7 @@ struct Inner {
     sign_in: SignIn,
     run: Option<Run>,
     generation: u64,
-    restarts: u32,
+    crash_times: Vec<Instant>,
 }
 
 impl Inner {
@@ -63,12 +66,17 @@ impl Inner {
         }
         self.run = None;
         let error = self.status.error.clone().unwrap_or_else(|| "crashed".to_string());
-        // A busy port needs a person's decision; retrying would only repeat the failure.
-        let restart = error != "port_in_use" && self.restarts < MAX_RESTARTS;
-        if restart {
-            self.restarts += 1;
+        // A busy port or deterministic startup failure needs a person's decision; retrying only loops.
+        if error == "port_in_use" || error == "startup_failed" || error == "startup_timeout" {
+            return Some((None, error));
         }
-        Some((restart.then_some(self.restarts), error))
+        let now = Instant::now();
+        self.crash_times.retain(|at| now.saturating_duration_since(*at) < CRASH_WINDOW);
+        let restart = (self.crash_times.len() as u32) < MAX_RESTARTS;
+        if restart {
+            self.crash_times.push(now);
+        }
+        Some((restart.then_some(self.crash_times.len() as u32), error))
     }
 }
 
@@ -208,12 +216,13 @@ impl ServerManager {
             url: format!("http://127.0.0.1:{}", settings.port),
             data_dir: paths.data_dir.as_ref().map(|path| path.to_string_lossy().into_owned()),
             error: None,
+            error_detail: None,
             version: app.package_info().version.to_string(),
         };
         Self {
             app,
             paths: Arc::new(paths),
-            inner: Arc::new(Mutex::new(Inner { status, agent_token: None, sign_in: SignIn::default(), run: None, generation: 0, restarts: 0 })),
+            inner: Arc::new(Mutex::new(Inner { status, agent_token: None, sign_in: SignIn::default(), run: None, generation: 0, crash_times: Vec::new() })),
             lifecycle: Arc::new(Mutex::new(())),
         }
     }
@@ -255,6 +264,7 @@ impl ServerManager {
             inner.sign_in.update(None);
             inner.status.state = "starting".into();
             inner.status.error = None;
+            inner.status.error_detail = None;
             inner.status.port = settings.port;
             inner.status.url = format!("http://127.0.0.1:{}", settings.port);
             (previous, inner.generation, inner.status.clone())
@@ -350,11 +360,17 @@ impl ServerManager {
                 Some("listening") => {
                     inner.status.state = "running".into();
                     inner.status.error = None;
+                    inner.status.error_detail = None;
                     inner.status.data_dir = event["dataDir"].as_str().map(str::to_string).or(inner.status.data_dir.take());
                     inner.agent_token = agent_token(&event);
-                    inner.restarts = 0;
                 }
-                Some("error") => inner.status.error = event["code"].as_str().map(str::to_string),
+                Some("error") => {
+                    inner.status.error = event["code"].as_str().map(str::to_string);
+                    inner.status.error_detail = event["message"]
+                        .as_str()
+                        .map(|text| text.chars().filter(|c| !c.is_control()).take(240).collect::<String>())
+                        .filter(|text| !text.is_empty());
+                }
                 Some("podcast-release") if inner.status.state == "running" => {
                     let (Some(title), Some(body)) = (event["title"].as_str(), event["body"].as_str()) else { return };
                     if title.is_empty() || title.chars().count() > 150 || body.len() > 40 || title.chars().chain(body.chars()).any(char::is_control) { return; }
@@ -387,11 +403,32 @@ impl ServerManager {
         mut reader: Option<(thread::JoinHandle<()>, mpsc::Receiver<()>)>,
         settings: Settings,
     ) {
+        let started_at = Instant::now();
         loop {
             thread::sleep(Duration::from_millis(250));
             let exited = child.lock().unwrap().try_wait().unwrap_or(None).is_some();
             if !exited {
-                if self.inner.lock().unwrap().generation != generation {
+                let hung_starting = {
+                    let inner = self.inner.lock().unwrap();
+                    if inner.generation != generation {
+                        return;
+                    }
+                    inner.status.state == "starting" && started_at.elapsed() >= STARTUP_TIMEOUT
+                };
+                if hung_starting {
+                    let timed_out_run = {
+                        let mut inner = self.inner.lock().unwrap();
+                        if inner.generation != generation || inner.status.state != "starting" {
+                            return;
+                        }
+                        inner.status.error = Some("startup_timeout".into());
+                        inner.run.take()
+                    };
+                    if let Some(run) = timed_out_run {
+                        terminate_run(run);
+                    }
+                    join_reader(reader.take());
+                    self.fail(generation, "startup_timeout");
                     return;
                 }
                 continue;
@@ -415,7 +452,7 @@ impl ServerManager {
         let run = {
             let mut inner = self.inner.lock().unwrap();
             inner.generation += 1;
-            inner.restarts = 0;
+            inner.crash_times.clear();
             inner.status.state = "stopped".into();
             inner.agent_token = None;
             inner.sign_in.update(None);
@@ -514,13 +551,14 @@ mod tests {
                 url: "http://127.0.0.1:4317".into(),
                 data_dir: None,
                 error: None,
-                version: "0.1.0".into(),
+                error_detail: None,
+                version: "0.3.1".into(),
             },
             agent_token: None,
             sign_in: SignIn::default(),
             run: None,
             generation,
-            restarts: 0,
+            crash_times: Vec::new(),
         }
     }
 
@@ -596,7 +634,12 @@ mod tests {
         // Stale generation is ignored.
         assert_eq!(inner.lock().unwrap().finish_exit(99), None);
 
-        // An exit with no reported error classifies as crashed and retries up to MAX_RESTARTS.
+        // Deterministic startup failures do not loop.
+        let mut startup = test_inner(1);
+        startup.status.error = Some("startup_failed".into());
+        assert_eq!(startup.finish_exit(1), Some((None, "startup_failed".into())));
+
+        // An exit with no reported error classifies as crashed and retries up to MAX_RESTARTS within the window.
         let mut crashed = test_inner(1);
         for attempt in 1..=MAX_RESTARTS {
             let (restart, error) = crashed.finish_exit(1).unwrap();

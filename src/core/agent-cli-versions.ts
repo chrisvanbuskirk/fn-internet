@@ -18,7 +18,13 @@ export interface CliVersions { floor: CliFloor | null; versions: Readonly<Record
  * review PR that says why, so each CLI starts with none. The owner decided this on November 25, 2026.
  */
 export const CLI_VERSIONS: Readonly<Record<AgentCliId, CliVersions>> = {
-  claude: { floor: null, versions: {} },
+  claude: {
+    floor: null,
+    versions: {
+      // Verified live with scripts/check-real-claude.mjs (session-start isolation, citations, atOnce undo, removal card, abort cleanup).
+      '2.1.354': { reviewed: '2026-12-22', checked: '2026-12-22' },
+    },
+  },
   codex: {
     floor: null,
     versions: {
@@ -27,6 +33,8 @@ export const CLI_VERSIONS: Readonly<Record<AgentCliId, CliVersions>> = {
       // Each turns on features the app hadn't reviewed. PR 198 turns all 19 off, and with them off both pass the start check.
       '0.167.1': { reviewed: '2026-11-25' },
       '0.172.0': { reviewed: '2026-11-25' },
+      // Reviewed 18 new 0.179.0 flags (12 explicitly off, 6 non-configurable internal/TUI flags reviewed) and verified live with scripts/check-real-codex.mjs.
+      '0.179.0': { reviewed: '2026-12-22', checked: '2026-12-22' },
     },
   },
   grok: { floor: null, versions: {} },
@@ -65,5 +73,5 @@ export function cliVersionState(id: AgentCliId, version: string | null | undefin
 
 /** The one refusal for a version below its floor, which names the version to install. */
 export function brokenVersionProblem(name: string, version: string, floor: CliFloor): string {
-  return `${name} ${version} doesn't work with this version of fn internet. ${floor.reason} Update ${name} to ${floor.below} or newer, as Connections shows, then check again.`;
+  return `${name} ${version} doesn't work with this version of fn internet. ${floor.reason} Update ${name} to ${floor.below} or newer, as Settings → Agent shows, then check again.`;
 }

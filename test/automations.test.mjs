@@ -233,7 +233,7 @@ test('a busy agent leaves a run due for the next look, and a failure to start wa
   broken.clock.now = at(2, 7, 1);
   assert.equal(await broken.agent.runDueAutomation(signal()), null);
   const after = broken.agent.readAutomation(failing.id).automation;
-  assert.equal(after.lastError, 'Set up an agent in Connections first.');
+  assert.equal(after.lastError, 'Set up an agent in Settings → Agent first.');
   assert.equal(after.lastRunAt, new Date(at(2, 7, 1)).toISOString());
   broken.clock.now = at(2, 7, 2);
   assert.equal(automationDue(after, broken.clock.now), false, 'so it isn\'t tried every minute');

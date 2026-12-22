@@ -404,7 +404,8 @@ final class LibraryModel {
     }
 
     func thread(for item: LibraryItem, refresh: Bool = false) async throws -> ThreadView {
-        try await authorized { try await api.thread(of: item.id, refresh: refresh, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        return try await authorized { try await api.thread(of: item.id, refresh: refresh, key: key, origin: $0, access: $1) }
     }
 
     func podcastEpisode(id: String) async throws -> PodcastEpisode {
@@ -491,7 +492,7 @@ final class LibraryModel {
         }
     }
 
-    /// Refreshes the OAuth token to pick up any permission changes toggled on the Mac in Settings → Remote access.
+    /// Refreshes the OAuth token to pick up any permission changes toggled on the Mac in Settings → Other devices.
     func refreshPermissions() async {
         guard ready, !busy, let current = grant, let server = ServerOrigin(current.origin) else { return }
         busy = true
@@ -550,7 +551,8 @@ final class LibraryModel {
     }
 
     func createAgentChat(title: String? = nil, runtime: String? = nil) async throws -> AgentChat {
-        try await authorized { try await api.createAgentChat(title: title, runtime: runtime, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        return try await authorized { try await api.createAgentChat(title: title, runtime: runtime, key: key, origin: $0, access: $1) }
     }
 
     func readAgentChat(id: String) async throws -> AgentChatDetail {
@@ -558,22 +560,26 @@ final class LibraryModel {
     }
 
     func updateAgentChat(id: String, title: String? = nil, archived: Bool? = nil) async throws -> AgentChat {
-        try await authorized { try await api.updateAgentChat(id, title: title, archived: archived, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        return try await authorized { try await api.updateAgentChat(id, title: title, archived: archived, key: key, origin: $0, access: $1) }
     }
 
     func deleteAgentChat(id: String) async throws {
-        try await authorized { try await api.deleteAgentChat(id, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        try await authorized { try await api.deleteAgentChat(id, key: key, origin: $0, access: $1) }
     }
 
     func streamAgentMessage(
-        chatId: String,
+        chatId: String?,
         question: String,
         scope: AgentRequestScope? = nil,
         runtime: String? = nil,
-        model: String? = nil,
+        model: AgentModelSelection = .unchanged,
         suggested: Bool = false,
+        fresh: Bool = false,
         onEvent: @Sendable (AgentStreamEvent) async -> Void
     ) async throws {
+        let key = UUID().uuidString
         try await authorized { origin, access in
             try await api.streamAgentMessage(
                 chatId: chatId,
@@ -582,6 +588,8 @@ final class LibraryModel {
                 runtime: runtime,
                 model: model,
                 suggested: suggested,
+                fresh: fresh,
+                key: key,
                 origin: origin,
                 access: access,
                 onEvent: onEvent
@@ -590,44 +598,54 @@ final class LibraryModel {
     }
 
     func stopAgentChat(id: String) async throws -> Bool {
-        try await authorized { try await api.stopAgentChat(id, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        return try await authorized { try await api.stopAgentChat(id, key: key, origin: $0, access: $1) }
     }
 
     func decideProposal(id: String, digest: String, decision: String) async throws -> ProposalOutcome {
-        try await authorized { try await api.decideProposal(id, digest: digest, decision: decision, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        return try await authorized { try await api.decideProposal(id, digest: digest, decision: decision, key: key, origin: $0, access: $1) }
     }
 
     func undoAgentChange(id: String) async throws -> Bool {
-        let undone = try await authorized { try await api.undoAgentChange(id, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        let undone = try await authorized { try await api.undoAgentChange(id, key: key, origin: $0, access: $1) }
         if undone { await loadSources() }
         return undone
     }
 
     func addSearchFeed(chatId: String, messageId: String, url: String) async throws -> SearchFeedAddResult {
-        let outcome = try await authorized { try await api.addSearchFeed(chatId: chatId, messageId: messageId, url: url, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        let outcome = try await authorized { try await api.addSearchFeed(chatId: chatId, messageId: messageId, url: url, key: key, origin: $0, access: $1) }
         if outcome.status == "added" { await loadSources() }
         return outcome
     }
 
     func planConnection(input: String, kind: String? = nil) async throws -> ConnectionPlan {
-        try await authorized { try await api.planConnection(input: input, kind: kind, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        return try await authorized { try await api.planConnection(input: input, kind: kind, key: key, origin: $0, access: $1) }
     }
 
     func addPlannedSource(_ planned: PlannedSource) async throws -> AddedSourceRef {
-        let source = try await authorized { try await api.addSource(planned, origin: $0, access: $1) }
-        _ = try? await authorized { try await api.syncSource(source.id, origin: $0, access: $1) }
+        let addKey = UUID().uuidString
+        let source = try await authorized { try await api.addSource(planned, key: addKey, origin: $0, access: $1) }
+        let syncKey = UUID().uuidString
+        _ = try? await authorized { try await api.syncSource(source.id, key: syncKey, origin: $0, access: $1) }
         await loadSources()
         return source
     }
 
     func directorySearch(query: String, kind: String) async throws -> DirectorySearchResult {
-        try await authorized { try await api.directorySearch(query: query, kind: kind, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        return try await authorized { try await api.directorySearch(query: query, kind: kind, key: key, origin: $0, access: $1) }
     }
 
     func directoryAdd(kind: String, feedUrl: String) async throws -> DirectoryAddResult {
-        let outcome = try await authorized { try await api.directoryAdd(kind: kind, feedUrl: feedUrl, origin: $0, access: $1) }
+        let addKey = UUID().uuidString
+        let outcome = try await authorized { try await api.directoryAdd(kind: kind, feedUrl: feedUrl, key: addKey, origin: $0, access: $1) }
         if outcome.status == "added", let source = outcome.source, outcome.existing != true {
-            _ = try? await authorized { try await api.syncSource(source.id, origin: $0, access: $1) }
+            let syncKey = UUID().uuidString
+            _ = try? await authorized { try await api.syncSource(source.id, key: syncKey, origin: $0, access: $1) }
         }
         if outcome.status == "added" { await loadSources() }
         return outcome
@@ -643,7 +661,8 @@ final class LibraryModel {
     }
 
     func setSourceEnabled(_ source: LibrarySource, enabled: Bool) async throws {
-        _ = try await authorized { try await api.updateSource(source.id, enabled: enabled, origin: $0, access: $1) }
+        let key = UUID().uuidString
+        _ = try await authorized { try await api.updateSource(source.id, enabled: enabled, key: key, origin: $0, access: $1) }
         await loadSources()
     }
 
@@ -846,6 +865,13 @@ final class LibraryModel {
         }
     }
 
+    /// Reloads the shared Keychain grant if another process (such as the Share Extension) rotated the refresh token.
+    func reloadSharedGrantIfNewer() {
+        guard let held = grant, let stored = try? store.load(),
+              stored.origin == held.origin, stored.refresh != held.refresh else { return }
+        grant = stored
+    }
+
     /// The tokens to use in place of `old`: what's held when that's already newer, or a swap. One swap at a time,
     /// because two at once with the same token leave only the second answer's tokens working, so a list and an article
     /// asking together share the one.
@@ -853,6 +879,11 @@ final class LibraryModel {
         // Another library's tokens are never this request's to send.
         guard let held = grant, held.origin == old.origin else { throw Superseded() }
         if held.refresh != old.refresh { return held }
+        // Adopt tokens already rotated in the shared Keychain by the Share Extension so we never replay a stale refresh token.
+        if let stored = try? store.load(), stored.origin == old.origin, stored.refresh != old.refresh {
+            grant = stored
+            return stored
+        }
         if let renewing, renewing.token == old.refresh { return try await renewing.task.value }
         let began = session
         let task = Task {
@@ -1029,8 +1060,11 @@ final class LibraryModel {
         defer { busy = false }
         // A swap on its way finishes first, so the token given up is one the Mac still knows.
         _ = try? await renewing?.task.value
+        reloadSharedGrantIfNewer()
         guard let current = grant, let origin = ServerOrigin(current.origin) else { return }
-        do { try await api.revoke(origin, token: current.refresh); try clear() }
+        // Best-effort revoke on the Mac; always allow disconnecting locally even if the Mac is unreachable.
+        try? await api.revoke(origin, token: current.refresh)
+        do { try clear() }
         catch { show(error) }
     }
 
@@ -1052,6 +1086,9 @@ final class LibraryModel {
         gone.removeAll()
         cache.clear()
         Task { await images.clear() }
+        if cache.persistsOffline {
+            Task { await PodcastAudioStore().removeAll() }
+        }
         do { try store.remove() }
         catch { ready = false; throw error }
     }

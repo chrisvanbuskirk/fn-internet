@@ -45,10 +45,56 @@ export interface AgentThread {
 
 // Conversations last until the app closes, like the server's own copy. Nothing here is saved.
 let threads = new Map<string, AgentThread>();
+// One-click Undo handles keyed by stored messageId so they survive post-turn chat reload in Agent.tsx.
+let messageChanges = new Map<string, QuickChange[]>();
 let active: AbortController | null = null;
 let nextExchange = 1;
 const listeners = new Set<() => void>();
+const EMPTY_CHANGES: QuickChange[] = [];
 let pendingAutomationDraft: { name: string; instruction: string; target?: 'note' | 'home' | 'chat' } | null = null;
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+export function useMessageChanges(messageId: string): QuickChange[] {
+  return useSyncExternalStore(
+    listener => { listeners.add(listener); return () => listeners.delete(listener); },
+    () => messageChanges.get(messageId) ?? EMPTY_CHANGES,
+  );
+}
+
+function recordMessageChange(messageId: string, change: QuickChange): void {
+  const existing = messageChanges.get(messageId) ?? [];
+  if (existing.some(entry => entry.id === change.id)) return;
+  messageChanges = new Map(messageChanges);
+  messageChanges.set(messageId, [...existing, change]);
+  if (messageChanges.size > 40) {
+    const oldest = messageChanges.keys().next().value;
+    if (oldest) messageChanges.delete(oldest);
+  }
+  notify();
+}
+
+export async function undoMessageChange(messageId: string, changeId: string): Promise<boolean> {
+  const mark = (result: Pick<QuickChange, 'undone' | 'problem'>) => {
+    const existing = messageChanges.get(messageId);
+    if (!existing) return;
+    messageChanges = new Map(messageChanges);
+    messageChanges.set(messageId, existing.map(change => change.id === changeId ? { ...change, ...result } : change));
+    notify();
+  };
+  try {
+    const response = await agentFetch('/undo', 'POST', { id: changeId });
+    const data = await response.json() as { undone?: string; error?: string };
+    if (response.ok) mark({ undone: true });
+    else mark({ problem: data.error || 'That could not be taken back.' });
+    return response.ok;
+  } catch {
+    mark({ problem: 'The local server could not be reached.' });
+    return false;
+  }
+}
 
 export function setPendingAutomationDraft(draft: { name: string; instruction: string; target?: 'note' | 'home' | 'chat' }): void {
   pendingAutomationDraft = draft;
@@ -269,8 +315,8 @@ async function startTurn(scope: AgentScope | null, question: string, runtime: st
   // The chat may have been deleted elsewhere. The story's or section's next chat carries on, or a new one.
   if (response.status === 404 && threadId) return startTurn(scope, question, runtime, model, null, false, signal, suggested);
   if (response.ok) return response;
-  if (response.status === 409) setBusyElsewhere(true);
-  const data = await response.json().catch(() => null) as { error?: string } | null;
+  const data = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+  if (response.status === 409 && (!data?.code || data.code === 'busy')) setBusyElsewhere(true);
   throw new Error(data?.error || 'The agent could not start.');
 }
 
@@ -304,7 +350,12 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     else if (event.type === 'search') openDirectorySearch(event.search);
     else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
-    else if (event.type === 'undo') update(exchange => ({ ...exchange, changes: [...(exchange.changes ?? []), event.undo] }));
+    else if (event.type === 'undo') {
+      update(exchange => {
+        if (exchange.messageId) recordMessageChange(exchange.messageId, event.undo);
+        return { ...exchange, changes: [...(exchange.changes ?? []), event.undo] };
+      });
+    }
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
     else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope, runtime, model } }));
     else if (event.type === 'text') update(exchange => ({ ...exchange, text: exchange.text + event.text }));

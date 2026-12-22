@@ -44,10 +44,11 @@ struct PodcastPlayerTests {
             UIColor.systemBlue.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
         }
-        let artwork = PodcastPlayer.makeNowPlayingArtwork(from: image)
+        struct SendableArtworkBox: @unchecked Sendable { let artwork: MPMediaItemArtwork }
+        let box = SendableArtworkBox(artwork: PodcastPlayer.makeNowPlayingArtwork(from: image))
         let resolvedSize: CGSize? = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = artwork.image(at: CGSize(width: 32, height: 32))
+                let result = box.artwork.image(at: CGSize(width: 32, height: 32))
                 continuation.resume(returning: result?.size)
             }
         }

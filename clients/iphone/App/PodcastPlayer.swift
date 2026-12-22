@@ -8,10 +8,24 @@ import UIKit
 /// Manages on-device offline audio downloads for podcast episodes.
 actor PodcastAudioStore {
     private let directory: URL
+    private let session: URLSession
 
     init(directory: URL? = nil) {
         self.directory = directory ?? (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory).appending(path: "fn-internet-audio", directoryHint: .isDirectory)
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 600
+        self.session = URLSession(configuration: config)
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
     }
 
     private func fileURL(for itemId: String, ext: String = "mp3") -> URL {
@@ -31,7 +45,7 @@ actor PodcastAudioStore {
         let ext = Self.fileExtension(mime: mime, url: remoteURL)
         let target = fileURL(for: itemId, ext: ext)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let (tempURL, response) = try await URLSession.shared.download(from: remoteURL)
+        let (tempURL, response) = try await session.download(from: remoteURL)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             try? FileManager.default.removeItem(at: tempURL)
             throw ReaderError.unavailable
@@ -47,6 +61,10 @@ actor PodcastAudioStore {
         if let existing = existingFile(for: itemId) {
             try? FileManager.default.removeItem(at: existing)
         }
+    }
+
+    func removeAll() {
+        try? FileManager.default.removeItem(at: directory)
     }
 
     private static func fileExtension(mime: String?, url: URL) -> String {
@@ -169,7 +187,7 @@ final class PodcastPlayer {
             guard playRequestID == requestID else { return }
 
             episode = detail
-            duration = max(detail?.duration ?? 0, detail?.details?.durationSeconds ?? 0)
+            duration = max(detail?.duration ?? 0, detail?.details?.effectiveDuration ?? 0)
             speed = detail?.playback?.settings.speed ?? 1.0
             skipSponsors = detail?.playback?.settings.skipSponsors ?? false
 

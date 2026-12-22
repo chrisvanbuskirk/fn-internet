@@ -696,7 +696,7 @@ export function ConnectionsModal({
                   section="podcasts"
                   matches={matches}
                   onOpenPodcastsSettings={() => switchToSettings('podcasts')}
-                  onOpenWebsitesDetail={() => { onClose(); navigate('connection/websites'); }}
+                  onOpenWebsitesDetail={() => switchToSettings('library')}
                 />
                 <SourceRows
                   title="Websites"
@@ -704,7 +704,7 @@ export function ConnectionsModal({
                   section="websites"
                   matches={matches}
                   onOpenPodcastsSettings={() => switchToSettings('podcasts')}
-                  onOpenWebsitesDetail={() => { onClose(); navigate('connection/websites'); }}
+                  onOpenWebsitesDetail={() => switchToSettings('library')}
                 />
               </div>
             ) : (

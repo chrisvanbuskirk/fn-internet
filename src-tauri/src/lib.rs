@@ -240,9 +240,16 @@ async fn update_settings(app: AppHandle, change: SettingsChange) -> Result<Setti
         }
         to_save.validate()?;
         to_save.check_new_cli_paths(&saved)?;
-        let next = state.overrides.effective(&to_save);
+        let mut next = state.overrides.effective(&to_save);
         if next.port != current.port && current.tailscale_origin.is_some() {
-            return Err("Turn off tailnet sharing before changing the port.".to_string());
+            if state.server.status().state == "failed" {
+                // Recovering from a port conflict on boot: turn off tailnet sharing so the user isn't trapped.
+                let _ = tailscale::disable(current.tailnet_port, current.port);
+                to_save.tailscale_origin = None;
+                next = state.overrides.effective(&to_save);
+            } else {
+                return Err("Turn off tailnet sharing before changing the port.".to_string());
+            }
         }
         state.store(to_save)?;
         if current.restart_required(&next) {
@@ -326,10 +333,68 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<Autostart, String> {
 }
 
 #[tauri::command]
-fn reveal_data_dir(app: AppHandle, feed_exports: Option<bool>) -> Result<(), String> {
+fn reveal_data_dir(app: AppHandle, feed_exports: Option<bool>, backups: Option<bool>) -> Result<(), String> {
     let path = server::from_app(&app).data_dir().ok_or("The library folder is not known yet.")?;
-    let path = if feed_exports == Some(true) { path.join("exports") } else { path };
+    let path = if backups == Some(true) {
+        let dir = path.join("backups");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    } else if feed_exports == Some(true) {
+        path.join("exports")
+    } else {
+        path
+    };
     app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|_| "Could not open the library folder.".to_string())
+}
+
+fn valid_backup_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 120
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && name.starts_with("fn-internet-")
+        && (name.ends_with(".sqlite") || name.ends_with(".ndjson"))
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+}
+
+#[tauri::command]
+async fn pick_backup_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Choose backup copy folder")
+        .pick_folder()
+        .await;
+    Ok(picked.map(|folder| folder.path().to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn export_backup_file(window: tauri::WebviewWindow, app: AppHandle, name: String) -> Result<bool, String> {
+    if !valid_backup_filename(&name) {
+        return Err("Invalid backup file name.".to_string());
+    }
+    let dir = server::from_app(&app).data_dir().ok_or("The library folder is not known yet.")?;
+    let source = dir.join("backups").join(&name);
+    if !source.is_file() {
+        return Err("That backup file no longer exists.".to_string());
+    }
+    let ext = if name.ends_with(".ndjson") { "ndjson" } else { "sqlite" };
+    let Some(target) = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Export library backup")
+        .set_file_name(&name)
+        .add_filter("fn internet backup", &[ext])
+        .save_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    let dest = target.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || std::fs::copy(&source, &dest).map(|_| ()))
+        .await
+        .map_err(|_| "Could not export the backup.".to_string())?
+        .map_err(|_| "Could not write the backup file.".to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -530,7 +595,7 @@ pub fn run() {
                             }
                         }
                     }
-                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    std::thread::sleep(std::time::Duration::from_secs(30));
                 }
             });
             // No other system can show a page yet, so nothing there can freeze the window this way.
@@ -582,6 +647,8 @@ pub fn run() {
             get_autostart,
             set_autostart,
             reveal_data_dir,
+            pick_backup_folder,
+            export_backup_file,
             reveal_logs,
             browser_open,
             browser_place,

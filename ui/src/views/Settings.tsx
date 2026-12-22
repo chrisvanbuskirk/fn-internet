@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
+import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
@@ -8,7 +8,7 @@ import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
 import { chooseTheme as saveTheme, onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
-import type { AgentSharing, BackupFile, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
+import type { AgentSharing, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
 import { AgentClisPanel, ApiProvidersPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
 import { HomeThemes } from '../components/HomeThemes.tsx';
@@ -86,7 +86,7 @@ export function GeneralPane({ host }: { host: HostState }) {
             onChange={next => void run(async () => host.setSettings(await native.updateSettings({ keepRunning: next })))} />
         )}
       </Section>
-      <Section id="settings-setup" title="Setup guide" footer="Walk through agent CLIs, OPML and YouTube imports, social accounts, and Home themes again.">
+      <Section id="settings-setup" title="Setup guide" footer="Walk through choosing sections, OPML and YouTube imports, social accounts, and connecting an agent again.">
         <ActionRow onClick={openOnboarding}>Run setup guide</ActionRow>
       </Section>
     </div>
@@ -277,24 +277,102 @@ function StorageSection() {
 }
 
 function BackupSection() {
-  const { announce, epoch, server } = useApp();
-  const [files, setFiles] = useState<BackupFile[] | null>(null);
+  const { announce, epoch, fail, server } = useApp();
+  const [data, setData] = useState<{ items: BackupFile[]; settings: BackupSettings } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [busy, run] = useTask();
-  const load = useCallback(async () => setFiles((await agentApi<{ items: BackupFile[] }>('/library/backups')).items), []);
+  const load = useCallback(async () => {
+    setFailed(false);
+    setData(await agentApi<{ items: BackupFile[]; settings: BackupSettings }>('/library/backups'));
+  }, []);
   useEffect(() => {
     if (server.state !== 'running') return;
     let active = true;
-    void agentApi<{ items: BackupFile[] }>('/library/backups')
-      .then(result => { if (active) setFiles(result.items); })
-      .catch(() => { if (active) setFiles(null); });
+    void agentApi<{ items: BackupFile[]; settings: BackupSettings }>('/library/backups')
+      .then(result => { if (active) { setFailed(false); setData(result); } })
+      .catch(() => { if (active) { setData(null); setFailed(true); } });
     return () => { active = false; };
   }, [epoch, server.state]);
-  if (!files) return <div id="settings-backups" />;
-  const latest = files.find(file => file.kind === 'library');
+  if (failed) {
+    return (
+      <Section id="settings-backups" title="Backups">
+        <Row label="Could not load backups" />
+        <ActionRow icon={RotateCw} disabled={busy} onClick={() => void run(load)}>Retry</ActionRow>
+      </Section>
+    );
+  }
+  if (!data) {
+    return (
+      <Section id="settings-backups" title="Backups">
+        <Row label="Loading backups…" />
+      </Section>
+    );
+  }
+  const { items: files, settings } = data;
+  const libraryBackups = files.filter(file => file.kind === 'library');
+  const latest = libraryBackups[0];
+  const updateSettings = (patch: Partial<Pick<BackupSettings, 'schedule' | 'keep' | 'copyTo'>>) => void run(async () => {
+    const next = await agentApi<BackupSettings>('/library/backups/settings', { method: 'PATCH', body: patch });
+    setData(current => current ? { ...current, settings: next } : current);
+    announce('Backup settings saved.');
+  });
   return (
-    <Section id="settings-backups" title="Backups" footer="A private copy of the whole library, chats included, in its backups folder. It leaves out keys and sign-ins, and a chat you delete stays in copies made before that.">
-      <Row icon={History} label={latest ? `Last backup ${moment(latest.createdAt)}` : 'No backups yet'} />
+    <Section id="settings-backups" title="Backups" footer="Private snapshots of your whole library, chats and notes included, with provider keys and sign-ins left out. Automatic backups prune older automatic copies once the limit is reached; a chat you delete stays in older copies until they age out or you remove them.">
+      <Row icon={History} label={latest ? `Last backup ${moment(latest.createdAt)}` : 'No backups yet'} hint={settings.lastAutoError ?? undefined} />
+      <Row icon={Clock} label="Automatic backups" hint="Runs quietly while the app is open and refresh scheduling is on.">
+        <select aria-label="Automatic backups" disabled={busy} value={settings.schedule} onChange={event => updateSettings({ schedule: event.currentTarget.value as BackupSettings['schedule'] })}>
+          <option value="off">Off</option>
+          <option value="daily">Daily</option>
+          <option value="weekly">Weekly</option>
+        </select>
+      </Row>
+      {settings.schedule !== 'off' && (
+        <Row icon={Archive} label="Keep automatic copies">
+          <select aria-label="Keep automatic copies" disabled={busy} value={settings.keep} onChange={event => updateSettings({ keep: Number(event.currentTarget.value) })}>
+            <option value={7}>Last 7</option>
+            <option value={14}>Last 14</option>
+            <option value={30}>Last 30</option>
+          </select>
+        </Row>
+      )}
+      {inApp && (
+        <Row icon={Folder} label="Also copy to folder" hint={settings.copyTo ? settings.copyTo : 'Optional second folder such as iCloud Drive or an external drive.'} stacked={Boolean(settings.copyTo)}>
+          <div className="btn-row">
+            <button type="button" className="btn btn-small" disabled={busy} onClick={() => void run(async () => {
+              const folder = await native.pickBackupFolder();
+              if (folder) updateSettings({ copyTo: folder });
+            })}>{settings.copyTo ? 'Change…' : 'Choose folder…'}</button>
+            {settings.copyTo && <button type="button" className="btn btn-small" disabled={busy} onClick={() => updateSettings({ copyTo: null })}>Clear</button>}
+          </div>
+        </Row>
+      )}
       <ActionRow icon={DatabaseBackup} disabled={busy} onClick={() => void run(async () => { await agentApi('/library/backups', { method: 'POST', body: {} }); await load(); announce('Backed up.'); })}>Back up now</ActionRow>
+      {inApp && <ActionRow icon={FolderOpen} onClick={() => void native.revealDataDir(false, true).catch(fail)}>Open backups folder</ActionRow>}
+      {libraryBackups.slice(0, 6).map(file => (
+        <Row key={file.name} label={moment(file.createdAt)} hint={`${file.automatic ? 'Automatic' : file.name.includes('before-upgrade') ? 'Pre-upgrade' : 'Manual'} · ${sizeText(file.bytes)}`}>
+          <div className="btn-row">
+            {inApp && (
+              <button type="button" className="btn btn-small" disabled={busy} title="Export a copy of this backup" onClick={() => void run(async () => {
+                if (await native.exportBackupFile(file.name)) announce('Backup exported.');
+              })}><Download size={13} /> Export</button>
+            )}
+            {confirmDelete === file.name ? (
+              <>
+                <button type="button" className="btn btn-small btn-remove" disabled={busy} onClick={() => void run(async () => {
+                  await agentApi(`/library/backups/${encodeURIComponent(file.name)}`, { method: 'DELETE' });
+                  setConfirmDelete(null);
+                  await load();
+                  announce('Backup deleted.');
+                })}>Delete</button>
+                <button type="button" className="btn btn-small" disabled={busy} onClick={() => setConfirmDelete(null)}>Cancel</button>
+              </>
+            ) : (
+              <button type="button" className="btn btn-small" disabled={busy} aria-label={`Delete backup from ${file.createdAt}`} onClick={() => setConfirmDelete(file.name)}><Trash2 size={13} /></button>
+            )}
+          </div>
+        </Row>
+      ))}
     </Section>
   );
 }
@@ -531,14 +609,14 @@ function DevicesSection({ tailnetOrigin, approvedDevice, qrTrigger }: { tailnetO
     <Section id="settings-devices" title="Connected devices" footer={`Approve or pair only your own devices.${tailnetOrigin ? '' : ' Turn on Remote access above so phones and tablets can reach this computer.'}`}>
       {qr && qrUrl && (
         <div className="qr-panel">
-          <QrCode value={qrUrl} label="Scan with your iPhone to connect to fn internet" size={188} />
+          <QrCode value={qrUrl} label="Scan with your iPhone or Android phone to connect to fn internet" size={188} />
           <div className="qr-panel-info">
             <strong>Scan to connect your phone</strong>
-            <p className="hint">Point your iPhone Camera or tap <strong>Scan QR code</strong> in fn internet. Works once until {moment(qr.expiresAt)}.</p>
+            <p className="hint">Point your camera or tap <strong>Scan QR code</strong> in the fn internet iPhone or Android app. Works once until {moment(qr.expiresAt)}.</p>
             <div className="qr-scopes">
-              <label><input type="checkbox" checked={qrWrite} onChange={e => { const next = e.currentTarget.checked; setQrWrite(next); startQr(['library.read', ...(next ? ['library.write'] : []), ...(qrAgent ? ['agent'] : []), ...(qrAgent && qrApprove ? ['agent.approve'] : [])]); }} />Mark read &amp; saved</label>
-              <label><input type="checkbox" checked={qrAgent} onChange={e => { const next = e.currentTarget.checked; setQrAgent(next); if (!next) setQrApprove(false); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), ...(next ? ['agent'] : [])]); }} />Chat with agent</label>
-              {qrAgent && <label><input type="checkbox" checked={qrApprove} onChange={e => { const next = e.currentTarget.checked; setQrApprove(next); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), 'agent', ...(next ? ['agent.approve'] : [])]); }} />Approve cards</label>}
+              <label><input type="checkbox" disabled={busy} checked={qrWrite} onChange={e => { const next = e.currentTarget.checked; setQrWrite(next); startQr(['library.read', ...(next ? ['library.write'] : []), ...(qrAgent ? ['agent'] : []), ...(qrAgent && qrApprove ? ['agent.approve'] : [])]); }} />Mark read &amp; saved</label>
+              <label><input type="checkbox" disabled={busy} checked={qrAgent} onChange={e => { const next = e.currentTarget.checked; setQrAgent(next); if (!next) setQrApprove(false); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), ...(next ? ['agent'] : [])]); }} />Chat with agent</label>
+              {qrAgent && <label><input type="checkbox" disabled={busy} checked={qrApprove} onChange={e => { const next = e.currentTarget.checked; setQrApprove(next); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), 'agent', ...(next ? ['agent.approve'] : [])]); }} />Approve cards</label>}
             </div>
             <CopyValue value={qrUrl} label="pairing link" />
             <div className="actions">

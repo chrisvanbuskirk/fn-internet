@@ -26,6 +26,8 @@ struct AgentChatTests {
     @Test func streamEventDecoderHandlesAllEventsAndIgnoresUnknownOnes() throws {
         #expect(AgentStreamEvent.decode(line: #"{"type":"started","chatId":"c1","messageId":"m1","runtime":"claude","model":"claude-sonnet-4"}"#)
                 == .started(chatId: "c1", messageId: "m1", runtime: "claude", model: "claude-sonnet-4"))
+        #expect(AgentStreamEvent.decode(line: #"{"type":"repeated","chatId":"c1","messageId":"m1"}"#)
+                == .repeated(chatId: "c1", messageId: "m1"))
         #expect(AgentStreamEvent.decode(line: #"{"type":"text","text":"Hello "}"#) == .text("Hello "))
         #expect(AgentStreamEvent.decode(line: #"{"type":"tool","name":"library_research","status":"ok"}"#) == .tool(name: "library_research", status: "ok"))
         #expect(AgentStreamEvent.decode(line: #"{"type":"replies","replies":["Tell me more","Save it"]}"#) == .replies(["Tell me more", "Save it"]))
@@ -76,9 +78,7 @@ struct AgentChatTests {
             response(200, #"{"items":[],"nextAfter":null}"#),
             // models
             response(200, #"{"runtime":"claude","available":true,"items":[{"id":"sonnet","name":"Claude Sonnet","description":null,"isDefault":true}]}"#),
-            // create chat
-            response(201, #"{"id":"chat-1","title":"New chat","named":false,"runtime":"claude","model":null,"archived":false,"messageCount":0,"createdAt":"2026-12-07T00:00:00Z","updatedAt":"2026-12-07T00:00:00Z"}"#),
-            // stream message
+            // stream message (starts chat atomically via POST /api/v1/agent/messages)
             response(200, streamNDJSON),
             // reload settled chat
             response(200, settledChat),
@@ -306,6 +306,7 @@ struct AgentChatTests {
             }
 
             func streamLines(_ request: URLRequest, onLine: @Sendable (String) async -> Void) async throws -> HTTPReply {
+                await onLine(#"{"type":"started","chatId":"chat-1","messageId":"m1","runtime":"claude","model":null}"#)
                 await onLine(#"{"type":"text","text":"First chunk"}"#)
                 chunkSent = true
                 if !streamReleased {
@@ -407,5 +408,99 @@ struct AgentChatTests {
         #expect(chatModel.chats.isEmpty)
         #expect(!chatModel.isLoadingChats)
         #expect(!chatModel.isLoadingMessages)
+    }
+
+    @MainActor @Test func sharedKeychainTokenRotationIsAdoptedWithoutReplayingStaleRefreshToken() async throws {
+        let store = MemoryStore()
+        store.stored = try grant("old-access", "old-refresh", scope: "library.read", expiresIn: 3600)
+        let http = FixtureHTTP([
+            response(200, #"{"items":[]}"#),
+            response(401, #"{"code":"invalid_token"}"#),
+            response(200, #"{"items":[{"id":"s2","title":"Adopted","sourceName":"Site"}]}"#)
+        ])
+        let model = LibraryModel(api: .init(http: http), store: store)
+        await model.restore()
+        // Share Extension rotates tokens in the shared Keychain
+        store.stored = try grant("ext-access", "ext-refresh", scope: "library.read", expiresIn: 3600)
+        await model.read(.today)
+        let requests = await http.requests
+        #expect(!requests.contains { $0.url?.path == "/oauth/token" })
+        #expect(requests.last?.value(forHTTPHeaderField: "Authorization") == "Bearer ext-access")
+        #expect(model.items.first?.id == "s2")
+    }
+
+    @MainActor @Test func signOutDisconnectsLocallyEvenWhenMacIsUnreachable() async throws {
+        let store = MemoryStore()
+        store.stored = try grant("access-1", "refresh-1", scope: "library.read")
+        let http = FixtureHTTP([
+            response(200, #"{"items":[]}"#),
+            response(503, #"{"code":"unavailable"}"#)
+        ])
+        let model = LibraryModel(api: .init(http: http), store: store)
+        await model.restore()
+        #expect(model.connected)
+
+        await model.signOut()
+        #expect(!model.connected)
+        #expect(store.stored == nil)
+    }
+
+    @MainActor @Test func askOnlyOmitsModelAndApprovingDeviceEncodesExplicitNullOnDefaultReset() async throws {
+        // Ask-only device omits model
+        let askStore = MemoryStore()
+        askStore.stored = try grant("ask-access", "ask-refresh", scope: "library.read agent")
+        let askHttp = FixtureHTTP([
+            response(200, #"{"items":[]}"#),
+            response(200, #"{"type":"started","chatId":"c-ask","messageId":"m-1","runtime":"claude","model":null}\n{"type":"done"}"#),
+            response(200, #"{"chat":{"id":"c-ask","title":"Ask","named":false,"runtime":"claude","model":null,"archived":false,"messageCount":2,"createdAt":"","updatedAt":""},"messages":{"items":[]}}"#)
+        ])
+        let askLibrary = LibraryModel(api: .init(http: askHttp), store: askStore)
+        await askLibrary.restore()
+        let askChat = AgentChatModel()
+        askChat.attach(library: askLibrary)
+        askChat.selectedModel = "claude-opus"
+        await askChat.send(question: "Hello")
+        let askReqs = await askHttp.requests
+        let askMsgReq = try #require(askReqs.first { $0.url?.path == "/api/v1/agent/messages" })
+        #expect(askMsgReq.value(forHTTPHeaderField: "Idempotency-Key")?.isEmpty == false)
+        #expect(!sent(askMsgReq).contains(#""model""#))
+
+        // Approving device sends explicit null when clearing back to default on an existing chat
+        let appStore = MemoryStore()
+        appStore.stored = try grant("app-access", "app-refresh", scope: "library.read agent agent.approve")
+        let appHttp = FixtureHTTP([
+            response(200, #"{"items":[]}"#),
+            response(200, #"{"chat":{"id":"c-app","title":"App","named":false,"runtime":"claude","model":"claude-opus","archived":false,"messageCount":1,"createdAt":"","updatedAt":""},"messages":{"items":[]}}"#),
+            response(200, #"{"type":"started","chatId":"c-app","messageId":"m-2","runtime":"claude","model":null}\n{"type":"done"}"#),
+            response(200, #"{"chat":{"id":"c-app","title":"App","named":false,"runtime":"claude","model":null,"archived":false,"messageCount":2,"createdAt":"","updatedAt":""},"messages":{"items":[]}}"#)
+        ])
+        let appLibrary = LibraryModel(api: .init(http: appHttp), store: appStore)
+        await appLibrary.restore()
+        let appChat = AgentChatModel()
+        appChat.attach(library: appLibrary)
+        await appChat.openChat(AgentChat(id: "c-app", title: "App", named: false, runtime: "claude", model: "claude-opus", archived: false, messageCount: 1, createdAt: "", updatedAt: ""))
+        appChat.selectedModel = nil
+        await appChat.send(question: "Back to default")
+        let appReqs = await appHttp.requests
+        let appMsgReq = try #require(appReqs.first { $0.url?.path == "/api/v1/agent/chats/c-app/messages" })
+        #expect(sent(appMsgReq).contains(#""model":null"#))
+    }
+
+    @Test func changes410ReturnsResetFeedAndPodcastDetailsDecodesDurationAndSafePlayURL() async throws {
+        let http = FixtureHTTP([response(410, #"{"code":"cursor_expired"}"#)])
+        let api = LibraryAPI(http: http)
+        let origin = try #require(ServerOrigin("https://studio.example.ts.net"))
+        let feed = try await api.changes(since: "old-cursor", origin: origin, access: "tok")
+        #expect(feed.reset == true)
+
+        let details = try JSONDecoder().decode(PodcastDetails.self, from: Data(#"{"duration":1845,"episodeNumber":12}"#.utf8))
+        #expect(details.effectiveDuration == 1845)
+
+        let badLink = PodcastPlayLink(from: "library", url: "file:///etc/passwd")
+        #expect(badLink.resolvedURL == nil)
+        let credLink = PodcastPlayLink(from: "library", url: "https://user:pass@example.com/a.mp3")
+        #expect(credLink.resolvedURL == nil)
+        let goodLink = PodcastPlayLink(from: "library", url: "https://studio.example.ts.net/api/v1/media/tok")
+        #expect(goodLink.resolvedURL?.host == "studio.example.ts.net")
     }
 }

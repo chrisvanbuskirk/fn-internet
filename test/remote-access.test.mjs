@@ -182,11 +182,13 @@ test('tailscaleUser restricts remote tailnet requests to the matching Tailscale 
   // Tailnet request with no Tailscale-User-Login header is rejected.
   const noHeader = await call('/api/v1/server', { from: 'device' });
   assert.equal(noHeader.status, 403);
-  assert.equal(noHeader.json.code, 'not_allowed');
+  // Its own code, so a client can say the owner has to lift the limit, where signing in again would not help.
+  assert.equal(noHeader.json.code, 'owner_account_only');
 
   // Tailnet request with a different Tailscale user is rejected.
   const wrongUser = await call('/api/v1/server', { from: 'device', headers: { 'tailscale-user-login': 'someone-else@example.org' } });
   assert.equal(wrongUser.status, 403);
+  assert.equal(wrongUser.json.code, 'owner_account_only');
 
   // Case-insensitive match succeeds.
   const matchingUser = await call('/api/v1/server', { from: 'device', headers: { 'tailscale-user-login': 'owner@example.org' } });

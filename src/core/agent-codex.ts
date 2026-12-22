@@ -10,7 +10,7 @@ export type CodexSpawn = (path: string, args: string[], options: { cwd: string; 
 
 const START_TIMEOUT_MS = 20_000;
 const MAX_LINE_CHARS = 4 * 1024 * 1024;
-const SIGNED_OUT = 'Codex is not signed in. Run codex login in a terminal, then check again in Connections.';
+const SIGNED_OUT = 'Codex is not signed in. Run codex login in a terminal, then check again in Settings → Agent.';
 const USAGE_LIMIT = 'Your Codex usage limit has been reached. Try again later.';
 const GENERIC = 'Codex stopped unexpectedly. Try again.';
 
@@ -30,14 +30,20 @@ export const CODEX_FEATURES_OFF: readonly string[] = [
   'mcp_oauth_refresh_coordination', 'plugin_discovery_prefetch', 'prediction_preserve_parent_tools', 'reasoning_effort_override',
   'tui_workspace', 'untrusted_as_tool_output', 'code_mode_host_output_truncation', 'mcp_lazy_stdio_startup', 'incremental_tools_legacy',
   'incremental_tools_legacy_gcp', 'unified_image_budget', 'guardian_include_additional_context', 'retain_client_tool_outputs',
+  // 0.179.0 turns these on by default; keep them explicitly off so Codex stays within the reviewed surface.
+  'command_sessions_world_state', 'concurrent_reasoning_summaries', 'daemon_updates', 'external_agent_memory_import',
+  'gateway_setup_wizard', 'gcp_setup_wizard', 'mcp_connection_sharing', 'mcp_shared_repl_cwd', 'model_catalog_in_context',
+  'omit_skill_descriptions', 'tui_extensions_statusline', 'tui_multi_backend',
 ];
 
 /** Features reviewed as harmless here. A feature that is on and not listed stops the session, because Codex updates itself. */
 const REVIEWED_FEATURES: ReadonlySet<string> = new Set([
   'api_key_model_discovery', 'auth_elicitation', 'code_mode_host', 'compaction_image_budget', 'content_item_kinds', 'daemon_auto_start', 'enable_request_compression', 'fast_mode', 'ultrafast_mode',
   'guardian_reuse_parent_compaction', 'in_app_updates', 'instant_interrupt', 'personality', 'system_proxy_fallback', 'unbounded_connection_retries',
-  // The feature list reports this as on even when config/read shows it off, and shell_tool is off regardless.
-  'unified_exec',
+  // The feature list reports these as on even when config/read shows them off; shell_tool is off and daemon_auto_start/in_app_updates are already reviewed.
+  'unified_exec', 'daemon_updates',
+  // 0.179.0 reports these internal/TUI flags as enabled and rejects `-c features.<name>=false`; goals is off and ALLOWED_ITEMS/DECLINED enforce tool boundaries.
+  'defer_async_user_messaging', 'defer_goal_tools', 'hide_model_catalog_in_context', 'model_catalog_lookup', 'pets', 'pets_creation',
 ]);
 
 /**
@@ -223,12 +229,12 @@ export class CodexRuntime implements AgentRuntime {
     const cli = (await this.detector.status()).items.find(item => item.id === 'codex');
     const version = cli?.version ?? null;
     const known = cliVersionState('codex', version);
-    const problem = !cli?.installed ? 'Codex is not installed. Set it up in Connections.'
+    const problem = !cli?.installed ? 'Codex is not installed. Set it up in Settings → Agent.'
       : process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cli.path ?? '') ? 'This copy of Codex was installed through npm, which the agent cannot start.'
-        : cli.problem ? 'Codex could not be run. Check it in Connections.'
+        : cli.problem ? 'Codex could not be run. Check it in Settings → Agent.'
           : known.broken && version ? brokenVersionProblem('Codex', version, known.broken)
           : cli.signedIn === false ? SIGNED_OUT
-            : cli.signedIn === null ? 'Could not read whether Codex is signed in. Check it in Connections.'
+            : cli.signedIn === null ? 'Could not read whether Codex is signed in. Check it in Settings → Agent.'
               // Codex has no spending limit to set, so a key could run up a bill.
               : cli.method === 'apiKey' ? 'Codex is signed in with an API key, and the agent only runs Codex on a ChatGPT plan, because Codex has no spending limit to set.' : null;
     return {
@@ -412,7 +418,7 @@ export class CodexRuntime implements AgentRuntime {
       const { data: features } = await client.request('experimentalFeature/list', { limit: 500 });
       const configProblem = checkCodexConfig(config ?? {}, features ?? []);
       if (configProblem) throw new Refused(configProblem);
-      if (!input.model) await this.listModels(client);
+      if (!input.model || !this.efforts.has(input.model)) await this.listModels(client);
       const model = input.model || this.defaultModel;
       const thread = await client.request('thread/start', {
         cwd: this.workDirectory, sandbox: 'read-only', approvalPolicy: 'untrusted', ephemeral: true, developerInstructions: input.system,

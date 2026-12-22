@@ -146,7 +146,7 @@ test('a version below a floor is refused with the version to install, and the ta
   assert.deepEqual(cliVersionState('codex', '0.162.1', table), { reviewed: true, checked: false, broken: null });
   assert.deepEqual(cliVersionState('codex', null, table), { reviewed: false, checked: false, broken: null });
   assert.deepEqual(cliVersionState('codex', 'unknown', table), { reviewed: false, checked: false, broken: null }, 'a version that can\'t be read is never below a floor');
-  assert.equal(brokenVersionProblem('Codex', '0.150.3', table.codex.floor), 'Codex 0.150.3 doesn\'t work with this version of fn internet. Its app server cannot take this app\'s tools. Update Codex to 0.156.0 or newer, as Connections shows, then check again.');
+  assert.equal(brokenVersionProblem('Codex', '0.150.3', table.codex.floor), 'Codex 0.150.3 doesn\'t work with this version of fn internet. Its app server cannot take this app\'s tools. Update Codex to 0.156.0 or newer, as Settings → Agent shows, then check again.');
   assert.equal(compareVersions('1.0.94', '1.0.100') < 0, true);
   assert.equal(compareVersions('2.1.332', '2.1.332'), 0);
   assert.equal(compareVersions('x', '1.0.0'), null);

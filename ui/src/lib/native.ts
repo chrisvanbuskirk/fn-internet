@@ -27,7 +27,7 @@ export const native = {
   exportPodcastClip: (id: string, revision: string, start: number, end: number): Promise<boolean> => inApp
     ? invoke('export_podcast_clip', { request: { id, revision, start, end } })
     : Promise.reject(new Error('Open the desktop app to export an audio clip.')),
-  serverStatus: (): Promise<ServerStatus> => inApp ? invoke('server_status') : Promise.resolve({ state: 'running', port: 4399, url: previewUrl, dataDir: '/Users/you/Library/Application Support/fn internet', error: null, version: '0.1.0' }),
+  serverStatus: (): Promise<ServerStatus> => inApp ? invoke('server_status') : Promise.resolve({ state: 'running', port: 4399, url: previewUrl, dataDir: '/Users/you/Library/Application Support/fn internet', error: null, errorDetail: null, version: '0.3.1' }),
   // Required by the agent's routes. A preview runs against the synthetic demo server's fixed token.
   agentToken: (): Promise<string | null> => inApp ? invoke('agent_token') : Promise.resolve('demo-agent-token'),
   restartServer: (): Promise<void> => inApp ? invoke('restart_server') : Promise.resolve(),
@@ -83,7 +83,9 @@ export const native = {
     previewPageListeners.add(handler);
     return () => previewPageListeners.delete(handler);
   },
-  revealDataDir: (feedExports = false): Promise<void> => inApp ? invoke('reveal_data_dir', { feedExports }) : Promise.resolve(),
+  revealDataDir: (feedExports = false, backups = false): Promise<void> => inApp ? invoke('reveal_data_dir', { feedExports, backups }) : Promise.resolve(),
+  pickBackupFolder: (): Promise<string | null> => inApp ? invoke('pick_backup_folder') : Promise.resolve(null),
+  exportBackupFile: (name: string): Promise<boolean> => inApp ? invoke('export_backup_file', { name }) : Promise.reject(new Error('Open the desktop app to export a backup.')),
   revealLogs: (): Promise<void> => inApp ? invoke('reveal_logs') : Promise.resolve(),
   updateStatus: (): Promise<UpdateState> => inApp
     ? invoke('update_status')

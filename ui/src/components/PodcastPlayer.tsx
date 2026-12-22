@@ -201,7 +201,11 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
               : 'Set up local transcription in Settings → Podcasts, or add an ElevenLabs key in Settings → API Providers.'}</p>
         <div className="actions">
           {(usesPublisher(state) || state.transcription.available || !canElevenLabs) && <button className="btn" disabled={busy || working || (!usesPublisher(state) && !state.transcription.available)} onClick={() => void action('transcribe')}>{usesPublisher(state) ? 'Get transcript' : 'Transcribe on this computer'}</button>}
-          {canElevenLabs && <button className="btn" disabled={busy || working} onClick={() => void action('transcribe', { provider: 'elevenlabs' })}>Transcribe with ElevenLabs ({elevenCost})</button>}
+          {canElevenLabs && !confirmElevenLabs && <button className="btn" disabled={busy || working} onClick={() => setConfirmElevenLabs(true)}>Transcribe with ElevenLabs ({elevenCost})</button>}
+          {canElevenLabs && confirmElevenLabs && <>
+            <button className="btn btn-primary" disabled={busy || working} onClick={() => { setConfirmElevenLabs(false); void action('transcribe', { provider: 'elevenlabs' }); }}>Confirm ElevenLabs ({elevenCost})</button>
+            <button className="btn" disabled={busy || working} onClick={() => setConfirmElevenLabs(false)}>Cancel</button>
+          </>}
         </div>
         {canElevenLabs && <p className="hint">ElevenLabs Scribe v3 identifies speakers and names from the audio, and sends this episode’s audio to ElevenLabs ({elevenCost}).</p>}
       </>}

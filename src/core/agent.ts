@@ -53,6 +53,8 @@ export interface TurnInput {
   prompt: string;
   /** The model a person chose. Null means whatever the CLI defaults to. */
   model?: string | null;
+  /** Maximum LLM turns for this run (higher for multi-step automations/digests). */
+  maxTurns?: number;
   tools: AgentToolSpec[];
   /** The only way a runtime reaches the library. The result is JSON for the model. */
   callTool(name: unknown, args: unknown): Promise<unknown>;
@@ -1015,7 +1017,10 @@ export class Agent {
       }
       let started: { chatId: string; finished: Promise<void> };
       try { started = await this.startAutomation(due.id, signal, { scheduled: true }); }
-      catch { return null; }
+      catch (error) {
+        if (error instanceof AgentRequestError && error.message === BUSY) return null;
+        continue;
+      }
       onStarted?.(started.chatId);
       await started.finished;
       return started.chatId;
@@ -1248,7 +1253,7 @@ export class Agent {
   private async chooseRuntime(id?: string, scheduled = false): Promise<AgentRuntime> {
     // Unattended scheduled runs must not draw on a Claude consumer subscription; use an Anthropic API key or another runtime.
     const blocked = (runtime: AgentRuntime, status: RuntimeStatus) => scheduled && runtime.id === 'claude-code' && status.method === 'subscription';
-    const blockedMessage = 'Scheduled automations cannot run on a Claude consumer subscription. Add an Anthropic API key in Connections (or sign in to Claude Code with an API key), or choose another agent.';
+    const blockedMessage = 'Scheduled automations cannot run on a Claude consumer subscription. Add an Anthropic API key in Settings → Agent (or sign in to Claude Code with an API key), or choose another agent.';
     if (id) {
       const runtime = this.runtimes.get(id);
       if (!runtime) throw new AgentRequestError(400, 'That agent is not available.');
@@ -1264,7 +1269,7 @@ export class Agent {
       if (blocked(runtime, status)) { blockedClaude = true; continue; }
       return runtime;
     }
-    throw new AgentRequestError(409, blockedClaude ? blockedMessage : 'Set up an agent in Connections first.', 'not_set_up');
+    throw new AgentRequestError(409, blockedClaude ? blockedMessage : 'Set up an agent in Settings → Agent first.', 'not_set_up');
   }
 
   private propose(chatId: string, messageId: string, tool: string, level: AgentProposal['level'], input: unknown, afterReading: boolean): AgentProposal | null {
@@ -1304,7 +1309,7 @@ export class Agent {
     const queue = new EventQueue<AgentEvent>();
     const digest = turn.digest;
     const gate = digest ? new AgentToolGate(this.service, { digest, readable: () => this.readable, ...(this.programHidden ? { programHidden: this.programHidden } : {}) }) : this.gate;
-    const tools = gate.list();
+    const tools = gate.listForTurn({ scopeKind: parsed.scope?.kind ?? null, question: `${said}\n${parsed.question}` });
     const offered = new Set(tools.map(tool => tool.name));
     let failure: { code: string; message: string } | null = null;
     let answer = '';
@@ -1484,7 +1489,7 @@ export class Agent {
       return result;
     };
 
-    const input: TurnInput = { model: turn.model, system: AGENT_INSTRUCTIONS, tools, callTool, prompt: turnPrompt(parsed, earlier, decided, turn.author, digest, turn.automation, this.now()) };
+    const input: TurnInput = { model: turn.model, maxTurns: heavyAutomation ? 32 : 16, system: AGENT_INSTRUCTIONS, tools, callTool, prompt: turnPrompt(parsed, earlier, decided, turn.author, digest, turn.automation, this.now()) };
     const pump = (async () => {
       try {
         if (needsAppTarget(parsed.question, earlier.at(-1)?.text)) {
@@ -1541,6 +1546,8 @@ export class Agent {
       clearTimeout(deadline);
       signal.removeEventListener('abort', leave);
       controller.abort();
+      // Wait briefly for runtime/tool teardown before releasing the active lock so a rapid next turn cannot overlap.
+      await Promise.race([pump.catch(() => {}), new Promise<void>(resolve => { const t = setTimeout(resolve, 4_000); t.unref?.(); })]);
       if (this.active === controller) this.active = null;
       // The library can already be closed when a server stops. The claim then runs out, and the next read marks the answer as stopped.
       try {

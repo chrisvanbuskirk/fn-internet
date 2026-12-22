@@ -2,6 +2,19 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import type { UpNextEdit, QueuedEpisode, UpNext } from '../../../src/core/types.ts';
 import { PLAYBACK_DEFAULTS, playbackSkip, playbackStart, sponsorSkipTarget, type ShowPlayback } from '../../../src/core/podcast-playback.ts';
 import { SkipBumper } from './skip-bumper.ts';
+import {
+  IDLE_SLEEP_TIMER,
+  chooseSleepTimer,
+  effectiveSleepVolume,
+  extendSleepTimer,
+  pauseSleepTimer,
+  resumeSleepTimer,
+  seekSleepTimer,
+  sleepTimerShortLabel,
+  tickSleepTimer,
+  type SleepTimerOption,
+  type SleepTimerState,
+} from './sleep-timer.ts';
 import { VoiceBoost } from './voice-boost.ts';
 import { api, apiBase } from './api.ts';
 import { useApp } from './context.ts';
@@ -36,6 +49,29 @@ function usePlayback() {
   const [volume, setVolume] = useState(1);
   const volumeRef = useRef(volume);
   volumeRef.current = volume;
+  const [sleepTimer, setSleepTimerState] = useState<SleepTimerState>(IDLE_SLEEP_TIMER);
+  const sleepRef = useRef(sleepTimer);
+  sleepRef.current = sleepTimer;
+  const applySleepState = useCallback((next: SleepTimerState, isPlayingNow: boolean) => {
+    sleepRef.current = next;
+    setSleepTimerState(next);
+    if (audio.current) audio.current.volume = effectiveSleepVolume(next, volumeRef.current, isPlayingNow);
+  }, []);
+  const setSleepTimer = useCallback((option: SleepTimerOption) => {
+    const isPlayingNow = Boolean(audio.current && !audio.current.paused);
+    const next = chooseSleepTimer(option, {
+      playing: isPlayingNow,
+      nowMs: Date.now(),
+      currentTime: audio.current?.currentTime ?? 0,
+      chapters: active.current?.detail.chapters ?? [],
+    });
+    applySleepState(next, isPlayingNow);
+  }, [applySleepState]);
+  const addSleepTime = useCallback((extraSeconds = 5 * 60) => {
+    const isPlayingNow = Boolean(audio.current && !audio.current.paused);
+    const next = extendSleepTimer(sleepRef.current, extraSeconds, { playing: isPlayingNow, nowMs: Date.now() });
+    applySleepState(next, isPlayingNow);
+  }, [applySleepState]);
   const [savedProgress, setSavedProgress] = useState<Pick<PodcastEpisode, 'itemId' | 'position' | 'duration' | 'completed'> | null>(null);
   const [passage, setPassage] = useState<{ item: Item; seconds: number | null } | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
@@ -101,8 +137,9 @@ function usePlayback() {
     audio.current?.pause();
     audio.current?.removeAttribute('src');
     audio.current?.load();
+    applySleepState(IDLE_SLEEP_TIMER, false);
     setTrack(null); setPlaying(false); setTime(0); setDuration(0); setWaiting(false); setPanel(null);
-  }, [save]);
+  }, [save, applySleepState]);
   const updateDetail = useCallback((detail: PodcastEpisode) => {
     if (active.current?.item.id !== detail.itemId) return;
     if (active.current.detail.audioRevision && detail.audioRevision !== active.current.detail.audioRevision) {
@@ -131,6 +168,9 @@ function usePlayback() {
       player.defaultPlaybackRate = detail.playback?.settings.speed ?? 1;
       finished.current = false;
       setTime(requestedTime.current); setDuration(detail.duration || detail.details?.duration || 0);
+      if (sleepRef.current.option === 'end_of_chapter') {
+        applySleepState(seekSleepTimer(sleepRef.current, requestedTime.current, detail.chapters), false);
+      }
       const revision = detail.audioRevision ? `?revision=${encodeURIComponent(detail.audioRevision)}` : '';
       player.src = `${apiBase()}/api/v1${episodePath(item.id)}/audio${revision}`;
       lastWrite.current = Date.now();
@@ -173,6 +213,9 @@ function usePlayback() {
       player.currentTime = chosenTime.current;
       setTime(player.currentTime);
       finished.current = false;
+      if (sleepRef.current.option === 'end_of_chapter') {
+        applySleepState(seekSleepTimer(sleepRef.current, player.currentTime, active.current?.detail.chapters ?? []), !player.paused);
+      }
     }
   };
   const skipAd = (seconds: number) => {
@@ -183,9 +226,18 @@ function usePlayback() {
     const request = selection.current;
     setPlaying(false);
     finished.current = true;
+    const stopForSleep = sleepRef.current.option === 'end_of_episode' || sleepRef.current.option === 'end_of_chapter';
+    const sleepEndNotice = sleepRef.current.option === 'end_of_chapter'
+      ? 'Sleep timer paused at end of chapter.'
+      : 'Sleep timer paused at end of episode.';
+    if (stopForSleep) applySleepState(IDLE_SLEEP_TIMER, false);
     await save(true);
     const next = await refreshQueue();
     if (request !== selection.current) return;
+    if (stopForSleep) {
+      announce(sleepEndNotice);
+      return;
+    }
     announce('Episode finished.');
     const first = next.items[0];
     if (first?.downloaded) await play(first);
@@ -299,7 +351,30 @@ function usePlayback() {
   }, [track, playing]);
   useEffect(() => { if (audio.current) audio.current.playbackRate = speed; }, [speed]);
 
-  useEffect(() => { if (audio.current) audio.current.volume = volume; }, [volume]);
+  useEffect(() => {
+    if (audio.current) audio.current.volume = effectiveSleepVolume(sleepRef.current, volume, playing);
+  }, [volume, playing]);
+  useEffect(() => {
+    if (!playing || sleepTimer.option === 'off') return;
+    const timer = setInterval(() => {
+      const player = audio.current;
+      if (!player || player.paused) return;
+      const { next, triggeredNotice } = tickSleepTimer(sleepRef.current, {
+        playing: true,
+        nowMs: Date.now(),
+        currentTime: player.currentTime,
+      });
+      if (triggeredNotice) {
+        applySleepState(IDLE_SLEEP_TIMER, false);
+        player.pause();
+        player.volume = volumeRef.current;
+        announce(triggeredNotice);
+      } else {
+        applySleepState(next, true);
+      }
+    }, 250);
+    return () => clearInterval(timer);
+  }, [playing, sleepTimer.option, applySleepState, announce]);
 
   const audioEvents = {
     onLoadedMetadata: () => {
@@ -310,9 +385,17 @@ function usePlayback() {
       requestedTime.current = null;
       player.playbackRate = settings.speed; setDuration(player.duration); setTime(player.currentTime);
     },
-    onPlay: () => setPlaying(true),
+    onPlay: () => {
+      setPlaying(true);
+      if (sleepRef.current.option !== 'off') {
+        applySleepState(resumeSleepTimer(sleepRef.current, Date.now()), true);
+      }
+    },
     onPause: () => {
       setPlaying(false);
+      if (sleepRef.current.option !== 'off') {
+        applySleepState(pauseSleepTimer(sleepRef.current, Date.now()), false);
+      }
       if (!audio.current?.ended) void save(false).catch(() => {});
     },
     onTimeUpdate: () => {
@@ -334,7 +417,8 @@ function usePlayback() {
     onEnded: () => void ended().catch(fail),
     onError: () => { if (active.current) { setPlaying(false); fail(new Error('This audio could not be played. Check the episode’s download.')); } },
   };
-  return { audio, audioEvents, excerpt, setExcerpt, track, playing, time, duration, speed, setSpeed, skipSponsors, setSkipSponsors, volume, setVolume, savedProgress, queue, change, refreshQueue, waiting,
+  const sleepTimerLabel = sleepTimerShortLabel(sleepTimer);
+  return { audio, audioEvents, excerpt, setExcerpt, track, playing, time, duration, speed, setSpeed, skipSponsors, setSkipSponsors, volume, setVolume, sleepTimer, sleepTimerLabel, setSleepTimer, extendSleepTimer: addSleepTime, savedProgress, queue, change, refreshQueue, waiting,
     play, openPassage, passage, toggle, seek, skipAd, stop, markCompleted, panel, setPanel, updateDetail };
 }
 

@@ -265,6 +265,9 @@ export class AccountManager {
         if (error instanceof AccountError && ['invalid_grant', 'invalid_client', 'insufficient_scope'].includes(error.reason ?? '')) {
           const latest = this.read(provider);
           if (latest && latest.tokens?.refreshToken === record.tokens.refreshToken) this.store.accountWrite(provider, { client: latest.client });
+          if (provider === 'youtube' && error.reason === 'invalid_grant') {
+            throw new AccountError('YouTube authorization expired or was revoked. Reconnect YouTube in Settings. If your Google Cloud OAuth app is still in Testing mode, Google expires refresh tokens every 7 days.', 'invalid_grant');
+          }
         }
         throw error;
       }
@@ -329,7 +332,8 @@ export class AccountManager {
     if (next !== undefined && (typeof next !== 'string' || next.length > 2048 || !/^[\x21-\x7e]+$/.test(next))) throw new AccountError('The provider returned an invalid pagination token.');
     if (next && rows.length === 0) throw new AccountError('The provider returned an empty continuation page.');
     const total = provider === 'youtube' ? object(response.pageInfo).totalResults : undefined;
-    if (total !== undefined && (typeof total !== 'number' || !Number.isInteger(total) || total < rows.length)) throw new AccountError('The provider returned an invalid subscription count.');
+    // YouTube Data API v3 documents pageInfo.totalResults as an approximate estimate that can be slightly below rows.length.
+    if (total !== undefined && (typeof total !== 'number' || !Number.isInteger(total) || total < 0)) throw new AccountError('The provider returned an invalid subscription count.');
     return { items, nextCursor: typeof next === 'string' ? next : null, ...(typeof total === 'number' ? { reportedTotal: total } : {}) };
   }
 }

@@ -537,8 +537,15 @@ enum AgentRequestScope: Encodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case kind, itemId }
 }
 
+enum AgentModelSelection: Equatable, Sendable {
+    case unchanged
+    case defaultModel
+    case specific(String)
+}
+
 enum AgentStreamEvent: Equatable, Sendable {
     case started(chatId: String, messageId: String, runtime: String, model: String?)
+    case repeated(chatId: String?, messageId: String?)
     case text(String)
     case tool(name: String, status: String)
     case replies([String])
@@ -576,6 +583,8 @@ enum AgentStreamEvent: Equatable, Sendable {
         case "started":
             guard let chatId = env.chatId, let messageId = env.messageId, let runtime = env.runtime else { return .ignored }
             return .started(chatId: chatId, messageId: messageId, runtime: runtime, model: env.model)
+        case "repeated":
+            return .repeated(chatId: env.chatId, messageId: env.messageId)
         case "text":
             return .text(env.text ?? "")
         case "tool":

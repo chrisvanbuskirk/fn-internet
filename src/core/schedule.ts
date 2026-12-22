@@ -203,9 +203,14 @@ export class RefreshScheduler {
 
   private async tick(): Promise<void> {
     if (this.stopped) return;
-    // A schedule changed since the last look can bring the next run closer, or give it its first one.
-    const soonest = nextRun(this.options.hours(), this.now());
-    if (soonest !== null && (this.due === null || soonest < this.due)) this.due = soonest;
+    const now = this.now();
+    // Follow schedule changes in either direction: earlier, later, or turned off.
+    const soonest = nextRun(this.options.hours(), now);
+    if (soonest === null) {
+      if (this.due !== null && this.due > now) this.due = null;
+    } else if (this.due === null || (this.due > now && soonest !== this.due)) {
+      this.due = soonest;
+    }
     if (this.due !== null && this.now() >= this.due) {
       const work = this.fire();
       this.options.track?.(work);
@@ -220,15 +225,22 @@ export class RefreshScheduler {
 
   private async fire(): Promise<void> {
     this.running = true;
+    let deferred = false;
     try {
       const outcome = await this.options.run();
-      if (outcome) { this.lastRunAt = new Date(this.now()).toISOString(); this.lastOk = outcome.ok; }
+      if (outcome) {
+        this.lastRunAt = new Date(this.now()).toISOString();
+        this.lastOk = outcome.ok;
+      } else {
+        // Another refresh held the lock; retry on the next tick instead of skipping until the next scheduled hour.
+        deferred = true;
+      }
     } catch {
       this.lastRunAt = new Date(this.now()).toISOString();
       this.lastOk = false;
     } finally {
       this.running = false;
-      if (!this.stopped) this.due = nextRun(this.options.hours(), this.now());
+      if (!this.stopped) this.due = deferred ? this.now() + TICK_MS : nextRun(this.options.hours(), this.now());
     }
   }
 }

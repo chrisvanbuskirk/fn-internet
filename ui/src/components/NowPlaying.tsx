@@ -63,6 +63,7 @@ function UpNext() {
   const p = usePodcastPlayback();
   const { epoch, fail } = useApp();
   const [busy, run] = useTask();
+  const [confirmEleven, setConfirmEleven] = useState(false);
   const [jobs, setJobs] = useState<PodcastJob[]>([]);
   const loadJobs = useCallback(() => api<{ items: PodcastJob[] }>('/podcasts/jobs').then(res => setJobs(res.items)), []);
   useEffect(() => { void loadJobs().catch(() => {}); }, [loadJobs, epoch, p.queue?.revision]);
@@ -142,6 +143,7 @@ function Transcript() {
   const p = usePodcastPlayback();
   const { fail } = useApp();
   const [busy, run] = useTask();
+  const [confirmEleven, setConfirmEleven] = useState(false);
   const track = p.track;
   const transcript = track?.detail.transcript;
   const activeJob = track?.detail.jobs.find(job => job.kind === 'transcript' && ['queued', 'running'].includes(job.state));
@@ -183,8 +185,13 @@ function Transcript() {
     <div className="actions">
       {(usesPublisher(track.detail) || track.detail.transcription.available) && <button type="button" className="btn" disabled={busy} onClick={() => startTranscript()}>
         {usesPublisher(track.detail) ? 'Get transcript' : 'Transcribe on this computer'}</button>}
-      {canElevenLabs && <button type="button" className="btn" disabled={busy} onClick={() => startTranscript({ provider: 'elevenlabs' })}>
+      {canElevenLabs && !confirmEleven && <button type="button" className="btn" disabled={busy} onClick={() => setConfirmEleven(true)}>
         Transcribe with ElevenLabs ({elevenCost})</button>}
+      {canElevenLabs && confirmEleven && <>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => { setConfirmEleven(false); startTranscript({ provider: 'elevenlabs' }); }}>
+          Confirm ElevenLabs ({elevenCost})</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => setConfirmEleven(false)}>Cancel</button>
+      </>}
     </div>
     {canElevenLabs && <p className="hint">Sends this episode’s audio to ElevenLabs ({elevenCost}).</p>}
   </div>;
@@ -194,6 +201,7 @@ function Chapters() {
   const p = usePodcastPlayback();
   const { fail } = useApp();
   const [busy, run] = useTask();
+  const [confirmEleven, setConfirmEleven] = useState(false);
   const track = p.track;
   const generating = Boolean(track?.detail.chapterGenerating);
   const trackId = track?.item.id;

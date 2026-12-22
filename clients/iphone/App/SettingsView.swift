@@ -95,7 +95,7 @@ struct SettingsView: View {
         Section("Sync & Storage") {
             LabeledContent("Last synced") {
                 if let synced = library.lastSyncedAt {
-                    Text(synced, style: .relative) + Text(" ago")
+                    Text("\(Text(synced, style: .relative)) ago")
                 } else {
                     Text("Not yet")
                         .foregroundStyle(.secondary)
