@@ -30,14 +30,20 @@ export const CODEX_FEATURES_OFF: readonly string[] = [
   'mcp_oauth_refresh_coordination', 'plugin_discovery_prefetch', 'prediction_preserve_parent_tools', 'reasoning_effort_override',
   'tui_workspace', 'untrusted_as_tool_output', 'code_mode_host_output_truncation', 'mcp_lazy_stdio_startup', 'incremental_tools_legacy',
   'incremental_tools_legacy_gcp', 'unified_image_budget', 'guardian_include_additional_context', 'retain_client_tool_outputs',
+  // 0.179.0 turns these on by default; keep them explicitly off so Codex stays within the reviewed surface.
+  'command_sessions_world_state', 'concurrent_reasoning_summaries', 'daemon_updates', 'external_agent_memory_import',
+  'gateway_setup_wizard', 'gcp_setup_wizard', 'mcp_connection_sharing', 'mcp_shared_repl_cwd', 'model_catalog_in_context',
+  'omit_skill_descriptions', 'tui_extensions_statusline', 'tui_multi_backend',
 ];
 
 /** Features reviewed as harmless here. A feature that is on and not listed stops the session, because Codex updates itself. */
 const REVIEWED_FEATURES: ReadonlySet<string> = new Set([
   'api_key_model_discovery', 'auth_elicitation', 'code_mode_host', 'compaction_image_budget', 'content_item_kinds', 'daemon_auto_start', 'enable_request_compression', 'fast_mode', 'ultrafast_mode',
   'guardian_reuse_parent_compaction', 'in_app_updates', 'instant_interrupt', 'personality', 'system_proxy_fallback', 'unbounded_connection_retries',
-  // The feature list reports this as on even when config/read shows it off, and shell_tool is off regardless.
-  'unified_exec',
+  // The feature list reports these as on even when config/read shows them off; shell_tool is off and daemon_auto_start/in_app_updates are already reviewed.
+  'unified_exec', 'daemon_updates',
+  // 0.179.0 reports these internal/TUI flags as enabled and rejects `-c features.<name>=false`; goals is off and ALLOWED_ITEMS/DECLINED enforce tool boundaries.
+  'defer_async_user_messaging', 'defer_goal_tools', 'hide_model_catalog_in_context', 'model_catalog_lookup', 'pets', 'pets_creation',
 ]);
 
 /**
