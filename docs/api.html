@@ -21,7 +21,7 @@
 </tbody>
 </table>
 <p>The port and address can differ, and the app's Settings page shows the real ones. Existing <code>/api</code> paths remain aliases of <code>/api/v1</code>. New clients should use the versioned prefix. There is no route at <code>/api/v1</code> itself.</p>
-<p>The server listens only on <code>127.0.0.1</code>. <code>--tailscale-origin</code> allows one exact HTTPS <code>.ts.net</code> origin, including its port, behind Serve. It is an allowlist, not a credential. Passing <code>--tailscale-user &lt;login&gt;</code> (turned on via <strong>Limit access to your Tailscale account</strong> in Settings) also requires every non-local tailnet request to carry a matching <code>Tailscale-User-Login</code> header from Serve, returning 403 otherwise. Use Tailscale <strong>Serve</strong>, without public Funnel. Setup is in <a href="desktop.html#sharing-with-your-tailnet">the desktop guide</a>.</p>
+<p>The server listens only on <code>127.0.0.1</code>. <code>--tailscale-origin</code> allows one exact HTTPS <code>.ts.net</code> origin, including its port, behind Serve. It is an allowlist, not a credential. Passing <code>--tailscale-user &lt;login&gt;</code> (turned on via <strong>Limit access to your Tailscale account</strong> in Settings) also requires every non-local tailnet request to carry a matching <code>Tailscale-User-Login</code> header from Serve, returning 403 <code>owner_account_only</code> otherwise. Use Tailscale <strong>Serve</strong>, without public Funnel. Setup is in <a href="desktop.html#sharing-with-your-tailnet">the desktop guide</a>.</p>
 <p>Before any route runs, the server checks each request:</p>
 <table>
 <thead><tr><th>Check</th><th>Refused with</th></tr></thead>
@@ -246,6 +246,7 @@ Idempotency-Key: 4f0c2a8e-6b1d-4e57-9a3c-2d8f7e1b5c60
 <tr><td><code>unavailable</code></td><td>503</td><td>The credential store or its lock can't be used, or the server isn't ready. Nothing was saved</td><td>Try again later. The store may need unlocking on that computer</td></tr>
 <tr><td><code>internal</code></td><td>500</td><td>The server failed</td><td>Try again later</td></tr>
 <tr><td><code>key_reused</code></td><td>422</td><td>An <a href="#sending-a-change-again"><code>Idempotency-Key</code></a> that came before with a different request</td><td>A bug in the client. Make a new key for each change</td></tr>
+<tr><td><code>owner_account_only</code></td><td>403</td><td>The library is limited to its owner's Tailscale account, and the request came from another account on the tailnet. Every route answers this way, <code>GET /server</code> included</td><td>Say that the owner can turn the limit off in Settings on the computer running fn internet. Signing in again won't help. A server from before contract 1.74.0 answers <code>not_allowed</code> here</td></tr>
 </tbody>
 </table>
 

@@ -527,7 +527,7 @@ export const ERROR_CODES = [
   'invalid_request', 'unknown_parameter', 'sign_in_required', 'invalid_token', 'scope_missing', 'this_computer_only',
   'marker_missing', 'origin_refused', 'not_allowed', 'not_found', 'method_not_allowed', 'busy', 'stale', 'limit_reached',
   'not_set_up', 'conflict', 'too_large', 'unsupported_media_type', 'range_not_satisfiable', 'rate_limited',
-  'provider_failed', 'unavailable', 'internal', 'key_reused',
+  'provider_failed', 'unavailable', 'internal', 'key_reused', 'owner_account_only',
 ] as const;
 export type ErrorCode = typeof ERROR_CODES[number];
 
