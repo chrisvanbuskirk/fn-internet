@@ -1,24 +1,91 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
     <linearGradient id="field" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#25382a"/>
-      <stop offset="1" stop-color="#0e150f"/>
+      <stop offset="0%" stop-color="#1d2b44"/>
+      <stop offset="56%" stop-color="#121c2e"/>
+      <stop offset="100%" stop-color="#090e18"/>
     </linearGradient>
-    <radialGradient id="planet" cx=".36" cy=".3" r=".85">
-      <stop offset="0" stop-color="#f1ffa6"/>
-      <stop offset=".55" stop-color="#d3ee6c"/>
-      <stop offset="1" stop-color="#8fb13a"/>
+    <radialGradient id="glow" cx="512" cy="336" r="176" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffd166" stop-opacity=".46"/>
+      <stop offset="38%" stop-color="#f5a623" stop-opacity=".18"/>
+      <stop offset="100%" stop-color="#f5a623" stop-opacity="0"/>
     </radialGradient>
-    <clipPath id="front"><rect x="-512" y="0" width="1024" height="512"/></clipPath>
+    <linearGradient id="horizon" x1="196" y1="0" x2="828" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2c384b" stop-opacity=".15"/>
+      <stop offset="22%" stop-color="#5d6c82" stop-opacity=".85"/>
+      <stop offset="50%" stop-color="#8494ac"/>
+      <stop offset="78%" stop-color="#5d6c82" stop-opacity=".85"/>
+      <stop offset="100%" stop-color="#2c384b" stop-opacity=".15"/>
+    </linearGradient>
+    <linearGradient id="tower" x1="512" y1="354" x2="512" y2="778" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f3eee2"/>
+      <stop offset="60%" stop-color="#dfd8c7"/>
+      <stop offset="100%" stop-color="#c9c1ae"/>
+    </linearGradient>
+    <radialGradient id="beacon" cx="505" cy="328" r="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff8cc"/>
+      <stop offset="48%" stop-color="#ffc53d"/>
+      <stop offset="100%" stop-color="#eb8c16"/>
+    </radialGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffe169"/>
+      <stop offset="55%" stop-color="#ffb82e"/>
+      <stop offset="100%" stop-color="#f08c18"/>
+    </linearGradient>
+    <clipPath id="tower-frame">
+      <polygon points="478,420 546,420 651,774 373,774"/>
+    </clipPath>
   </defs>
+
+  <!-- Rounded macOS icon tile -->
   <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#field)"/>
-  <rect x="100.5" y="100.5" width="823" height="823" rx="185.5" fill="none" stroke="#fff" stroke-opacity=".09"/>
-  <g transform="translate(512 512) rotate(-27)">
-    <ellipse rx="318" ry="104" fill="none" stroke="#e7f7a6" stroke-opacity=".5" stroke-width="20"/>
-    <circle r="166" transform="rotate(27)" fill="url(#planet)"/>
-    <g clip-path="url(#front)">
-      <ellipse rx="318" ry="104" fill="none" stroke="#f3ffc4" stroke-width="26"/>
-    </g>
-    <circle cx="249" cy="65" r="44" fill="#ff6b3d"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="185.5" fill="none" stroke="#fff" stroke-opacity=".1"/>
+
+  <!-- Soft beacon glow -->
+  <circle cx="512" cy="336" r="176" fill="url(#glow)"/>
+
+  <!-- Curved horizon arc -->
+  <path d="M196 814 Q512 728 828 814 Q512 756 196 814 Z" fill="url(#horizon)"/>
+
+  <!-- 3-bay Art Deco A-frame radio tower -->
+  <g fill="url(#tower)">
+    <!-- Tapered spire needle -->
+    <polygon points="507,352 517,352 526,422 498,422"/>
+    <!-- Top shoulder bar -->
+    <polygon points="478,420 546,420 551,439 473,439"/>
+    <!-- Left and right tapered legs -->
+    <polygon points="478,420 499,420 400,774 373,774"/>
+    <polygon points="525,420 546,420 651,774 624,774"/>
+    <!-- Middle horizontal tie bars -->
+    <polygon points="452,534 572,534 577,553 447,553"/>
+    <polygon points="421,642 603,642 609,662 415,662"/>
+  </g>
+
+  <!-- Crisp geometric X-braces clipped cleanly inside the A-frame silhouette -->
+  <g clip-path="url(#tower-frame)" stroke="url(#tower)" stroke-linecap="butt" fill="none">
+    <!-- Top bay X -->
+    <line x1="487" y1="436" x2="560" y2="538" stroke-width="17"/>
+    <line x1="537" y1="436" x2="464" y2="538" stroke-width="17"/>
+    <!-- Middle bay X -->
+    <line x1="461" y1="549" x2="590" y2="646" stroke-width="19"/>
+    <line x1="563" y1="549" x2="434" y2="646" stroke-width="19"/>
+    <!-- Bottom bay X -->
+    <line x1="429" y1="658" x2="629" y2="768" stroke-width="22"/>
+    <line x1="595" y1="658" x2="395" y2="768" stroke-width="22"/>
+  </g>
+
+  <!-- Glowing apex beacon -->
+  <circle cx="512" cy="336" r="25" fill="url(#beacon)"/>
+
+  <!-- Four symmetrical golden-amber lightning bolts -->
+  <g fill="url(#bolt)">
+    <!-- Upper-left -->
+    <polygon points="480,312 406,238 412,268 326,210 398,302 394,274"/>
+    <!-- Upper-right -->
+    <polygon points="544,312 618,238 612,268 698,210 626,302 630,274"/>
+    <!-- Lower-left -->
+    <polygon points="476,356 382,390 399,405 326,452 426,412 409,398"/>
+    <!-- Lower-right -->
+    <polygon points="548,356 642,390 625,405 698,452 598,412 615,398"/>
   </g>
 </svg>
