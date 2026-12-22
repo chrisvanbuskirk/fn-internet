@@ -232,10 +232,28 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          BUNDLES="${{ matrix.bundles }}"
+          RPM_CONFIG=""
+          if [ "${RUNNER_OS}" = "Linux" ] && [[ "${BUNDLES}" == *rpm* ]]; then
+            APP_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+            if [[ "${APP_VER}" == *-* ]]; then
+              BUNDLES=$(printf '%s' "${BUNDLES}" | sed 's/,rpm//;s/rpm,//;s/^rpm$//')
+              RPM_CONFIG=$(node -e "
+                const ver = require('./src-tauri/tauri.conf.json').version;
+                const dash = ver.indexOf('-');
+                const base = ver.slice(0, dash);
+                const pre = ver.slice(dash + 1).replace(/[^0-9A-Za-z._]/g, '.');
+                process.stdout.write(JSON.stringify({ version: base, bundle: { linux: { rpm: { release: '0.' + pre } } } }));
+              ")
+            fi
+          fi
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
-            npx tauri build --bundles "${{ matrix.bundles }}" --config '{"bundle":{"createUpdaterArtifacts":true}}'
+            npx tauri build --bundles "${BUNDLES}" --config '{"bundle":{"createUpdaterArtifacts":true}}'
           else
-            npx tauri build --bundles "${{ matrix.bundles }}"
+            npx tauri build --bundles "${BUNDLES}"
+          fi
+          if [ -n "${RPM_CONFIG}" ]; then
+            npx tauri build --bundles rpm --config "${RPM_CONFIG}"
           fi
           if [ "${RUNNER_OS}" = "macOS" ]; then
             if [ -f "src-tauri/target/release/bundle/macos/fn internet.app.tar.gz" ]; then
