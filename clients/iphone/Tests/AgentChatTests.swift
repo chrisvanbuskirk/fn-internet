@@ -412,29 +412,21 @@ struct AgentChatTests {
 
     @MainActor @Test func sharedKeychainTokenRotationIsAdoptedWithoutReplayingStaleRefreshToken() async throws {
         let store = MemoryStore()
-        store.stored = try grant("old-access", "old-refresh", scope: "library.read", expiresIn: 10)
+        store.stored = try grant("old-access", "old-refresh", scope: "library.read", expiresIn: 3600)
         let http = FixtureHTTP([
-            // restore -> today succeeds on initial load (wait: expiresIn 10 triggers renewed() first)
-            response(200, #"{"items":[{"id":"s1","title":"Fresh Story","sourceName":"Site"}]}"#)
-        ])
-        let model = LibraryModel(api: .init(http: http), store: store)
-        // Simulate Share Extension rotating tokens in shared Keychain after restore started
-        let initialGrant = try grant("old-access", "old-refresh", scope: "library.read", expiresIn: 3600)
-        store.stored = initialGrant
-        let http2 = FixtureHTTP([
             response(200, #"{"items":[]}"#),
             response(401, #"{"code":"invalid_token"}"#),
             response(200, #"{"items":[{"id":"s2","title":"Adopted","sourceName":"Site"}]}"#)
         ])
-        let model2 = LibraryModel(api: .init(http: http2), store: store)
-        await model2.restore()
+        let model = LibraryModel(api: .init(http: http), store: store)
+        await model.restore()
         // Share Extension rotates tokens in the shared Keychain
         store.stored = try grant("ext-access", "ext-refresh", scope: "library.read", expiresIn: 3600)
-        await model2.read(.today)
-        let requests = await http2.requests
+        await model.read(.today)
+        let requests = await http.requests
         #expect(!requests.contains { $0.url?.path == "/oauth/token" })
         #expect(requests.last?.value(forHTTPHeaderField: "Authorization") == "Bearer ext-access")
-        #expect(model2.items.first?.id == "s2")
+        #expect(model.items.first?.id == "s2")
     }
 
     @MainActor @Test func signOutDisconnectsLocallyEvenWhenMacIsUnreachable() async throws {
