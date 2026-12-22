@@ -39,8 +39,23 @@ export function OnboardingModal({
   const stageRef = useRef<HTMLElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // Snapshot IDs that already existed before the wizard opened so Finish only collects sources added here.
-  const baselineSourceIdsRef = useRef<ReadonlySet<string>>(new Set(sources.map(source => source.id)));
+  // Persist baseline source IDs across wizard resumes in this browser session so opening Settings/Connections
+  // or navigating away mid-wizard never forgets sources added earlier in the same setup flow.
+  const baselineSourceIdsRef = useRef<ReadonlySet<string>>((() => {
+    const key = 'fn.onboarding.baselineIds';
+    try {
+      const saved = sessionStorage.getItem(key);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return new Set(parsed.filter((v): v is string => typeof v === 'string'));
+      }
+      const ids = sources.map(source => source.id);
+      sessionStorage.setItem(key, JSON.stringify(ids));
+      return new Set(ids);
+    } catch {
+      return new Set(sources.map(source => source.id));
+    }
+  })());
 
   const [selectedKinds, setSelectedKinds] = useState<OnboardingKind[]>(initialState.selectedKinds ?? []);
   const [step, setStep] = useState<WizardStepId>(() =>
@@ -102,10 +117,11 @@ export function OnboardingModal({
     await Promise.all([loadCatalog(), loadStatus(), loadSources()]);
   }, [loadCatalog, loadSources, loadStatus]);
 
-  // Sources added during this wizard session (never pre-existing sources, never X).
+  // Sources added during this wizard session (or never collected yet after a restart), never X.
   const addedSources = useMemo(
     () => sources.filter(source =>
-      !baselineSourceIdsRef.current.has(source.id)
+      source.enabled
+      && (!baselineSourceIdsRef.current.has(source.id) || source.lastSyncedAt === null)
       && (source.connectorId === 'rss' || source.connectorId === 'podcast' || source.connectorId === 'youtube'),
     ),
     [sources],
@@ -118,24 +134,28 @@ export function OnboardingModal({
       sourceId: source.id,
       name: source.name,
     }));
-    if (blueskyCount > 0) {
+    const uncollectedBluesky = sources.filter(source => source.connectorId === 'bluesky' && source.enabled && (!baselineSourceIdsRef.current.has(source.id) || source.lastSyncedAt === null)).length;
+    const uncollectedMastodon = sources.filter(source => source.connectorId === 'mastodon' && source.enabled && (!baselineSourceIdsRef.current.has(source.id) || source.lastSyncedAt === null)).length;
+    const bskyTotal = Math.max(blueskyCount, uncollectedBluesky);
+    const mastoTotal = Math.max(mastodonCount, uncollectedMastodon);
+    if (bskyTotal > 0) {
       targets.push({
         id: 'section:bluesky',
         kind: 'section',
         section: 'bluesky',
-        name: `${plural(blueskyCount, 'person', 'people')} on Bluesky`,
+        name: `${plural(bskyTotal, 'person', 'people')} on Bluesky`,
       });
     }
-    if (mastodonCount > 0) {
+    if (mastoTotal > 0) {
       targets.push({
         id: 'section:mastodon',
         kind: 'section',
         section: 'mastodon',
-        name: `${plural(mastodonCount, 'person', 'people')} on Mastodon`,
+        name: `${plural(mastoTotal, 'person', 'people')} on Mastodon`,
       });
     }
     return targets;
-  }, [addedSources, blueskyCount, mastodonCount]);
+  }, [addedSources, blueskyCount, mastodonCount, sources]);
 
   // If resuming directly on 'finish', freeze targets once.
   const initializedFinishRef = useRef(false);

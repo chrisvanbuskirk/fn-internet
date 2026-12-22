@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { agentApi, decideCard, useThread, type Proposal } from '../lib/agent.ts';
+import { agentApi, decideCard, undoMessageChange, useMessageChanges, useThread, type Proposal } from '../lib/agent.ts';
 import { api, isNotFound } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import type { CopyMessage } from '../lib/chat-copy.ts';
@@ -7,7 +7,7 @@ import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
 import { settledMessages } from '../lib/live-turn.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
-import { AnswerActions, AnswerText, ProposalCard, Question, SearchFeeds, SuggestedShows, Working } from './Ask.tsx';
+import { AnswerActions, AnswerText, ChangeMade, ProposalCard, Question, SearchFeeds, SuggestedShows, Working } from './Ask.tsx';
 
 const MAX_MESSAGES = 2000;
 
@@ -63,12 +63,14 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
     const link = safeLink(item.url);
     if (link) void openPage(link).catch(fail);
   };
+  const changes = useMessageChanges(message.id);
   if (message.role === 'user') return <Question ref={ref} text={message.text} found={found} />;
   return (
     <div ref={ref} className={`answer${found ? ' is-found' : ''}`}>
       {message.text && <AnswerText text={message.text} running={false} cited={message.citations} onOpen={open} />}
       {message.feeds && message.feeds.length > 0 && <SearchFeeds feeds={message.feeds} chatId={chatId} messageId={message.id} />}
       {message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} />}
+      {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} onDecided={onDecided} />)}
       {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} />}
       {message.error && <p className="error-text answer-error" role="alert">{message.error}</p>}

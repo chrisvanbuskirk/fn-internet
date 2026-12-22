@@ -717,8 +717,9 @@ const markerTime = (value: number) => `${Math.floor(value / 60)}:${String(value 
 const markerLine = ({ start, end }: { start: number; end: number }) => `${markerTime(start)}–${markerTime(end)}`;
 const podcastChange = z.strictObject({ sourceId: identifier, settings: podcastSettingsChange, token: podcastToken });
 const podcastProgress = z.strictObject({ id: identifier, position: z.number().min(0).max(604800), duration: z.number().min(0).max(604800), completed: z.boolean() });
-const PODCAST_REQUEST = ' Through MCP this creates an approval card in a Podcast request chat, without running a model. The person must approve it in the app; MCP cannot approve its own request.';
-const PODCAST_REMOVAL = ' After reading, the person must name the episode/show and ask for removal in their latest message. MCP cannot supply that personal instruction: use the app or CLI for destructive requests.';
+// Non-MCP podcast tools do not run through MCP, so keep agent descriptions free of MCP boilerplate.
+const PODCAST_REQUEST = '';
+const PODCAST_REMOVAL = ' After reading, the person must name the episode/show and ask for removal in their latest message.';
 const changedPodcast = (token: string | undefined, current: string) => token && token !== current ? 'This podcast changed. Read its state and request a new approval.' : null;
 function podcastItemRefusal(context: ToolContext, id: string) {
   return itemRefusal(context, id) ?? (context.service.itemRead(id).connectorId === 'podcast' ? null : 'Choose a podcast episode.');
@@ -983,6 +984,45 @@ export const TOOLS: readonly ToolDefinition[] = [
       service.homeUndo({ design });
       const now = service.homeSource(undefined, design);
       return { version: now?.version ?? 0, label: now?.label ?? '' };
+    },
+  }),
+  tool({
+    name: 'home_use',
+    description: 'Apply one of the built-in Home starter themes (by starter id from home_designs/home_versions) or restore an earlier saved version number on a Home design. Much faster and safer than rewriting HTML from scratch.',
+    inputSchema: z.strictObject({
+      starter: z.string().trim().min(1).max(60).optional(),
+      version: z.number().int().min(1).max(1_000_000).optional(),
+      design: homeDesignInput,
+    }).refine(value => (value.starter !== undefined) !== (value.version !== undefined), 'Provide either starter or version.'),
+    annotations: { ...update, idempotentHint: false }, effect: 'changes_home', mcp: false,
+    agent: {
+      offered: true, confirm: 'one_click', ownText: true, personApplies: () => true,
+      check: ({ service }, { starter, version, design }) => {
+        const designProblem = homeDesignRefusal(service, design);
+        if (designProblem) return designProblem;
+        if (starter !== undefined) {
+          const found = HOME_STARTERS.some(entry => entry.id === starter);
+          if (!found) return `Unknown starter theme "${starter}". Available starter ids: ${HOME_STARTERS.map(entry => entry.id).join(', ')}.`;
+        } else if (version !== undefined) {
+          const found = service.homeVersions(design).items.some(entry => entry.id === version);
+          if (!found) return `Version ${version} does not exist on that design.`;
+        }
+        return null;
+      },
+      atOnce: (_context, _input, { program, fromHome }) => !program && fromHome,
+      card: ({ service }, { starter, version, design }) => {
+        const label = homeDesignLabel(service, design);
+        if (starter !== undefined) {
+          const name = HOME_STARTERS.find(entry => entry.id === starter)?.name ?? starter;
+          return { title: `Apply ${quoted(name)} to Home`, changes: [`Switches ${label} to the built-in ${quoted(name)} theme.`] };
+        }
+        return { title: `Restore Home version ${version}`, changes: [`Restores ${label} to saved version ${version}.`] };
+      },
+      done: () => 'Home updated.',
+    },
+    run: ({ service }, { starter, version, design }) => {
+      const view = service.homeUse({ ...(starter !== undefined ? { starter } : {}), ...(version !== undefined ? { version } : {}), ...(design !== undefined ? { design } : {}) });
+      return { version: view.version, label: view.label };
     },
   }),
   tool({
@@ -2299,7 +2339,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'automation_list',
-    description: 'List the person\'s saved automations, their schedules, targets (chat, note, or home), and recent run or note IDs. Read-only; nothing runs.',
+    description: 'List the person\'s saved automations, their instructions, schedules, scope filters, targets (chat, note, or home), recent run or note IDs, and any last error. Read-only; nothing runs.',
     inputSchema: z.strictObject({}),
     annotations: readOnly, effect: 'local_read', mcp: false,
     agent: { offered: true, confirm: 'none', ownText: true },
@@ -2307,17 +2347,17 @@ export const TOOLS: readonly ToolDefinition[] = [
       const { scheduled, items } = chatAgent(context).listAutomations();
       return {
         scheduled,
-        items: items.map(({ id, name, target, hours, days, enabled, runtime, model, scope, destinationNoteId, lastRunAt, lastSuccessAt, lastChatId, lastNoteId, lastError, nextRunAt }) => ({
-          id, name, target, hours, days, enabled, runtime, model: model ?? null,
-          hasScope: Boolean(scope),
-          destinationNoteId: destinationNoteId ?? null, lastRunAt, lastSuccessAt: lastSuccessAt ?? null, lastChatId, lastNoteId: lastNoteId ?? null, hasError: Boolean(lastError), nextRunAt,
+        items: items.map(({ id, name, instruction, target, hours, days, enabled, runtime, model, scope, podcastShows, destinationNoteId, lastRunAt, lastSuccessAt, lastChatId, lastNoteId, lastError, nextRunAt }) => ({
+          id, name, instruction, target, hours, days, enabled, runtime, model: model ?? null,
+          hasScope: Boolean(scope), scope: scope ?? null, podcastShows: podcastShows ?? null,
+          destinationNoteId: destinationNoteId ?? null, lastRunAt, lastSuccessAt: lastSuccessAt ?? null, lastChatId, lastNoteId: lastNoteId ?? null, hasError: Boolean(lastError), lastError: lastError ?? null, nextRunAt,
         })),
       };
     },
   }),
   tool({
     name: 'automation_propose',
-    description: 'Propose creating or updating a scheduled note or chat automation for the person to review and approve on this computer. Refused after reading untrusted feed text so strangers\' words can never set a schedule. Always shows a cost card with the schedule, output target, scope, and full instruction.',
+    description: 'Propose creating or updating a scheduled note or chat automation for the person to review and approve on this computer. Use notes_find (not notes_list) and sources_find (not sources_list) in a clean chat to look up destinationNoteId or sourceIds without tainting the chat. Always shows a cost card with the schedule, output target, scope, and full instruction.',
     inputSchema: automationProposeSchema,
     annotations: { ...update, idempotentHint: false }, effect: 'sets_spending', mcp: false,
     agent: {
@@ -2401,6 +2441,35 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
   }),
   tool({
+    name: 'automation_delete',
+    description: 'Propose permanently deleting a saved automation. Past run chats and saved briefing notes stay in the library.',
+    inputSchema: z.strictObject({ id: identifier }),
+    annotations: { ...update, idempotentHint: false, destructiveHint: true }, effect: 'local_change', mcp: false,
+    agent: {
+      offered: true, confirm: 'removes', ownText: true, personOnly: true,
+      personOnlyReason: {
+        scheduled: 'An automation cannot delete automations. Ask in a chat instead.',
+        program: 'Only a person can delete an automation, and a program sent this message.',
+      },
+      personApplies: () => true, needsThisComputer: () => true,
+      spokenAfterReading: (context, { id }) => plainName(chatAgent(context).readAutomation(id, { limit: 1 }).automation.name),
+      nameRefusal: 'Once this chat has read anything, the person has to name the automation to delete.',
+      check: (context, { id }) => {
+        try { chatAgent(context).readAutomation(id, { limit: 1 }); return null; }
+        catch { return 'That automation does not exist.'; }
+      },
+      card: (context, { id }) => {
+        const current = chatAgent(context).readAutomation(id, { limit: 1 }).automation;
+        return { title: `Delete automation ${quoted(current.name)}`, changes: ['Removes this scheduled automation. Existing briefing notes and run chats stay in your library.'] };
+      },
+      done: () => 'Deleted automation.',
+    },
+    run: (context, { id }) => {
+      chatAgent(context).deleteAutomation(id);
+      return { id, deleted: true };
+    },
+  }),
+  tool({
     name: 'chat_start',
     description: 'Start an empty chat with the on-board agent. Sends nothing to any model.',
     inputSchema: z.strictObject({ title: z.string().trim().min(1).max(120).optional(), runtime: z.string().min(1).max(40).optional() }),
@@ -2429,13 +2498,30 @@ export const TOOLS: readonly ToolDefinition[] = [
     run: (context, { id, ...decision }) => chatAgent(context).decide(id, decision, 'mcp'),
   }),
   tool({
+    name: 'notes_find',
+    description: 'Find saved notes matching query words (or the most recent notes when query is omitted). Returns only each note\'s id, whether it has audio, and timestamps—never titles or body text—so it reads nothing untrusted. Use this before note_to_audio or automation_propose in a clean chat.',
+    inputSchema: z.strictObject({ query: searchWords.optional(), limit: z.number().int().min(1).max(20).optional() }),
+    annotations: readOnly, effect: 'local_read', mcp: false,
+    agent: { offered: true, confirm: 'none', ownText: true },
+    run: ({ service }, { query, limit }) => {
+      const page = service.noteList({ ...(query ? { query } : {}), limit: limit ?? 10, offset: 0 });
+      return {
+        total: page.total,
+        items: page.items.map(note => ({ id: note.id, hasAudio: service.noteAudioMeta(note.id).audio !== null, updatedAt: note.updatedAt })),
+      };
+    },
+  }),
+  tool({
     name: 'notes_list',
     description: 'List notes kept in the library, most recently changed first, or search them with query. Notes are written by the person or an agent. Each has its title, length, and the start of its text. Read one whole with note_read.',
     inputSchema: z.strictObject({ ...pagination, query: z.string().trim().min(1).max(200).optional() }), annotations: readOnly, effect: 'local_read', mcp: true,
-    agent: { offered: true, confirm: 'none' },
+    agent: {
+      offered: true, confirm: 'none',
+      description: 'List notes kept in the library, most recently changed first, or search them with query. Notes are written by the person or an agent. Each has its title, length, audio status, and the start of its text. Read one whole with note_read. To look up a note id before note_to_audio or automation_propose without reading note text, use notes_find instead.',
+    },
     run: ({ service }, args) => {
       const page = service.noteList({ ...args, offset: args.offset ?? 0 });
-      return boundedPage({ ...page, items: page.items.map(({ body, ...note }) => ({ ...note, length: body.length, excerpt: Array.from(body).slice(0, NOTE_EXCERPT).join('') })) });
+      return boundedPage({ ...page, items: page.items.map(({ body, ...note }) => ({ ...note, hasAudio: service.noteAudioMeta(note.id).audio !== null, length: body.length, excerpt: Array.from(body).slice(0, NOTE_EXCERPT).join('') })) });
     },
   }),
   tool({
@@ -2445,7 +2531,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     agent: { offered: true, confirm: 'none' },
     run: ({ service }, { id, from }) => {
       const { body, ...note } = service.noteRead(id);
-      return { ...note, length: body.length, ...textPart(body, from ?? 0) };
+      return { ...note, hasAudio: service.noteAudioMeta(id).audio !== null, length: body.length, ...textPart(body, from ?? 0) };
     },
   }),
   tool({
@@ -2482,7 +2568,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'note_to_audio',
-    description: 'Propose generating a local MP3 audio briefing for an existing note using the person’s configured OpenAI or ElevenLabs API key on this computer. Sends the note’s plain text (up to 4,000 characters on OpenAI or 10,000 on ElevenLabs) to that provider and charges that account; waits for a cost confirmation card and is refused after reading strangers’ text.',
+    description: 'Propose generating a local MP3 audio briefing for an existing note using the person’s configured OpenAI or ElevenLabs API key on this computer. Use notes_find (not notes_list) first in a clean chat to get the note id without tainting the chat. Sends the note’s plain text (up to 4,000 characters on OpenAI or 10,000 on ElevenLabs) to that provider and charges that account; waits for a cost confirmation card and is refused after reading strangers’ text.',
     inputSchema: z.strictObject({
       id: identifier,
       provider: z.enum(['openai', 'elevenlabs']).optional(),
@@ -3722,6 +3808,70 @@ export class AgentToolGate {
         jsonSchema: z.toJSONSchema(inputSchema, { io: 'input' }) as Record<string, unknown>, confirm: entry.agent.confirm,
       };
     });
+  }
+
+  /**
+   * Context-scoped tool list for an active turn. Keeps tool count well under OpenAI's 128-tool API limit
+   * (max 115) and trims irrelevant domain schemas so every turn uses fewer tokens and never breaks Codex.
+   */
+  listForTurn(turn: { scopeKind?: string | null; question?: string } = {}): AgentToolSpec[] {
+    const all = this.list();
+    if (all.length <= 20) return all;
+    const text = turn.question ?? '';
+    const isHome = turn.scopeKind === 'home';
+    const wantsHome = isHome || /\b(home|theme|themes|layout|design|designs|widget|widgets|newspaper|broadsheet|front\s*page|dashboard|starter)\b/i.test(text);
+    const wantsPodcast = /\b(podcast|podcasts|episode|episodes|transcript|transcripts|show|shows|queue|up\s*next|chapter|chapters|sponsor|sponsors|ad\s*break|clip|listen|listening|audio|playback)\b/i.test(text);
+    const wantsChannel = /\b(post|posts|tweet|tweets|reply|replies|dm|dms|direct\s*message|channel|channels|follow|unfollow|mute|block|bookmark|like|repost|quote|poll|list|lists)\b/i.test(text);
+    const wantsX = /\b(x|twitter|tweet|tweets)\b/i.test(text);
+    const wantsBluesky = /\b(bluesky|bsky|starter\s*pack)\b/i.test(text);
+    const wantsMastodon = /\b(mastodon|fediverse|threads|toot)\b/i.test(text);
+    const wantsYoutube = /\b(youtube|video|videos|channel|channels)\b/i.test(text);
+
+    const status = this.context.service.status();
+    const sections = status.sections ?? {};
+    const hasPodcasts = Boolean(sections.podcast);
+    const hasX = Boolean(sections.x);
+    const hasBluesky = Boolean(sections.bluesky);
+    const hasMastodon = Boolean(sections.mastodon);
+    const hasYoutube = Boolean(sections.youtube);
+    const sending = this.context.service.sendingStatus();
+    const hasChannels = sending.x.allowed || sending.bluesky.allowed || sending.mastodon.allowed;
+
+    const PODCAST_DISCOVERY = new Set(['podcast_search', 'podcast_top', 'podcast_subscribe']);
+    const include = (name: string): boolean => {
+      if (name.startsWith('home_')) return wantsHome;
+      if (name.startsWith('podcast_')) {
+        if (isHome && !wantsPodcast) return false;
+        if (PODCAST_DISCOVERY.has(name)) return hasPodcasts || wantsPodcast || /\b(add|discover|find|fill|recommend|subscribe)\b/i.test(text);
+        return hasPodcasts || wantsPodcast;
+      }
+      if (name.startsWith('channel_')) return hasChannels || wantsChannel;
+      if (name.startsWith('x_')) return hasX || wantsX || sending.x.connected;
+      if (name.startsWith('bluesky_')) return hasBluesky || wantsBluesky || sending.bluesky.connected;
+      if (name.startsWith('mastodon_')) return hasMastodon || wantsMastodon || sending.mastodon.connected;
+      if (name.startsWith('youtube_')) return hasYoutube || wantsYoutube;
+      return true;
+    };
+
+    const MAX_TURN_TOOLS = 115;
+    let filtered = all.filter(tool => include(tool.name));
+    if (filtered.length > MAX_TURN_TOOLS) {
+      // Deterministic trim order if a user has every connector enabled and mentions every domain at once.
+      const dropOrder: ((name: string) => boolean)[] = [
+        name => !isHome && name.startsWith('home_'),
+        name => !wantsPodcast && name.startsWith('podcast_') && !['podcast_queue', 'podcast_queue_change', 'podcast_queue_plan', 'podcast_transcript', 'podcast_episode', 'podcast_search', 'podcast_subscribe'].includes(name),
+        name => !wantsChannel && name.startsWith('channel_'),
+        name => !wantsBluesky && name.startsWith('bluesky_'),
+        name => !wantsMastodon && name.startsWith('mastodon_'),
+        name => !wantsX && name.startsWith('x_'),
+      ];
+      for (const shouldDrop of dropOrder) {
+        if (filtered.length <= MAX_TURN_TOOLS) break;
+        filtered = filtered.filter(tool => !shouldDrop(tool.name));
+      }
+      if (filtered.length > MAX_TURN_TOOLS) filtered = filtered.slice(0, MAX_TURN_TOOLS);
+    }
+    return filtered;
   }
 
   /** The card for a change this gate has already allowed. */

@@ -155,10 +155,10 @@ test('a search runs only when the message the person just sent names the company
   assert.equal(webSearchRefusal('Try Firecrawl for that search', 'firecrawl', 'Canal Street Chronicles RSS', 'Search Brave for Canal Street Chronicles RSS\n\u0000\nTry Firecrawl for that search'), null);
   assert.match(webSearchRefusal('Try Firecrawl for that search', 'brave', 'Canal Street Chronicles RSS', 'Search Brave for Canal Street Chronicles RSS\n\u0000\nTry Firecrawl for that search'), /names Brave/, 'the company still has to be in the latest message');
   assert.match(webSearchRefusal('Be brave and search lamps', 'perplexity', 'lamps'), /names Perplexity/);
-  // Refusals name the rejected word(s) so a model can retry cleanly with the person's exact words.
+  // Refusals name the rejected word(s) so a model can retry cleanly; simple singular/plural ("feed"/"feeds") is accepted.
   const extraWord = webSearchRefusal("Find RSS feeds that are covering today's Saints game.", 'native', 'New Orleans Saints RSS feed');
-  assert.match(extraWord, /"new", "orleans", "feed"/);
-  assert.doesNotMatch(extraWord, /"saints"|"rss"/);
+  assert.match(extraWord, /"new", "orleans"/);
+  assert.doesNotMatch(extraWord, /"saints"|"rss"|"feed"/);
   const capped = webSearchRefusal('Find Saints feeds', 'native', 'alpha beta gamma delta epsilon zeta eta alpha');
   assert.match(capped, /"alpha", "beta", "gamma", "delta", "epsilon" \(and 2 more\)/);
 });

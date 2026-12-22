@@ -86,7 +86,7 @@ export function GeneralPane({ host }: { host: HostState }) {
             onChange={next => void run(async () => host.setSettings(await native.updateSettings({ keepRunning: next })))} />
         )}
       </Section>
-      <Section id="settings-setup" title="Setup guide" footer="Walk through agent CLIs, OPML and YouTube imports, social accounts, and Home themes again.">
+      <Section id="settings-setup" title="Setup guide" footer="Walk through choosing sections, OPML and YouTube imports, social accounts, and connecting an agent again.">
         <ActionRow onClick={openOnboarding}>Run setup guide</ActionRow>
       </Section>
     </div>
@@ -609,14 +609,14 @@ function DevicesSection({ tailnetOrigin, approvedDevice, qrTrigger }: { tailnetO
     <Section id="settings-devices" title="Connected devices" footer={`Approve or pair only your own devices.${tailnetOrigin ? '' : ' Turn on Remote access above so phones and tablets can reach this computer.'}`}>
       {qr && qrUrl && (
         <div className="qr-panel">
-          <QrCode value={qrUrl} label="Scan with your iPhone to connect to fn internet" size={188} />
+          <QrCode value={qrUrl} label="Scan with your iPhone or Android phone to connect to fn internet" size={188} />
           <div className="qr-panel-info">
             <strong>Scan to connect your phone</strong>
-            <p className="hint">Point your iPhone Camera or tap <strong>Scan QR code</strong> in fn internet. Works once until {moment(qr.expiresAt)}.</p>
+            <p className="hint">Point your camera or tap <strong>Scan QR code</strong> in the fn internet iPhone or Android app. Works once until {moment(qr.expiresAt)}.</p>
             <div className="qr-scopes">
-              <label><input type="checkbox" checked={qrWrite} onChange={e => { const next = e.currentTarget.checked; setQrWrite(next); startQr(['library.read', ...(next ? ['library.write'] : []), ...(qrAgent ? ['agent'] : []), ...(qrAgent && qrApprove ? ['agent.approve'] : [])]); }} />Mark read &amp; saved</label>
-              <label><input type="checkbox" checked={qrAgent} onChange={e => { const next = e.currentTarget.checked; setQrAgent(next); if (!next) setQrApprove(false); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), ...(next ? ['agent'] : [])]); }} />Chat with agent</label>
-              {qrAgent && <label><input type="checkbox" checked={qrApprove} onChange={e => { const next = e.currentTarget.checked; setQrApprove(next); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), 'agent', ...(next ? ['agent.approve'] : [])]); }} />Approve cards</label>}
+              <label><input type="checkbox" disabled={busy} checked={qrWrite} onChange={e => { const next = e.currentTarget.checked; setQrWrite(next); startQr(['library.read', ...(next ? ['library.write'] : []), ...(qrAgent ? ['agent'] : []), ...(qrAgent && qrApprove ? ['agent.approve'] : [])]); }} />Mark read &amp; saved</label>
+              <label><input type="checkbox" disabled={busy} checked={qrAgent} onChange={e => { const next = e.currentTarget.checked; setQrAgent(next); if (!next) setQrApprove(false); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), ...(next ? ['agent'] : [])]); }} />Chat with agent</label>
+              {qrAgent && <label><input type="checkbox" disabled={busy} checked={qrApprove} onChange={e => { const next = e.currentTarget.checked; setQrApprove(next); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), 'agent', ...(next ? ['agent.approve'] : [])]); }} />Approve cards</label>}
             </div>
             <CopyValue value={qrUrl} label="pairing link" />
             <div className="actions">

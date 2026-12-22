@@ -65,5 +65,5 @@ export function cliVersionState(id: AgentCliId, version: string | null | undefin
 
 /** The one refusal for a version below its floor, which names the version to install. */
 export function brokenVersionProblem(name: string, version: string, floor: CliFloor): string {
-  return `${name} ${version} doesn't work with this version of fn internet. ${floor.reason} Update ${name} to ${floor.below} or newer, as Connections shows, then check again.`;
+  return `${name} ${version} doesn't work with this version of fn internet. ${floor.reason} Update ${name} to ${floor.below} or newer, as Settings → Agent shows, then check again.`;
 }

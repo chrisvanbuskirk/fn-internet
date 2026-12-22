@@ -24,7 +24,7 @@ import { useMentions } from './Mentions.tsx';
 const ACCOUNT_LOGIN_LABEL: Record<string, string> = {
   'claude-code': 'Claude account',
   codex: 'ChatGPT account',
-  grok: 'Grok account',
+  'grok-build': 'Grok account',
 };
 
 export function loginLabel({ id, method, plan }: AgentRuntimeStatus): string {
@@ -546,7 +546,7 @@ export function SearchFeeds({ feeds, chatId, messageId }: { feeds: SearchFeed[];
 }
 
 /** A change the agent made at once, because the person asked for it by name, with one click to take it back. The core decides what Undo does. */
-function ChangeMade({ change, onUndo }: { change: QuickChange; onUndo(): Promise<boolean> }) {
+export function ChangeMade({ change, onUndo }: { change: QuickChange; onUndo(): Promise<boolean> }) {
   const { announce, loadSources, loadStatus } = useApp();
   const [busy, run] = useTask();
   const undo = () => void run(async () => {
@@ -631,7 +631,7 @@ export function ModelMenu({ runtime, value, disabled, onChange }: { runtime: str
 export function BusyElsewhere() {
   const { fail } = useApp();
   if (!useBusyElsewhere()) return null;
-  return <p className="ask-state" role="status">The agent is answering on another device. <button type="button" className="text-btn" onClick={() => void stopElsewhere().catch(fail)}>Stop it</button></p>;
+  return <p className="ask-state" role="status">The agent is busy running an automation or answering on another device. <button type="button" className="text-btn" onClick={() => void stopElsewhere().catch(fail)}>Stop it</button></p>;
 }
 
 /**

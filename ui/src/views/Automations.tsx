@@ -268,7 +268,7 @@ function AutomationList() {
   );
 }
 
-const CONNECTION: Record<string, string> = { rss: 'websites', podcast: 'podcasts', youtube: 'youtube', x: 'x', bluesky: 'bluesky', mastodon: 'mastodon' };
+const CONNECTION_SETTINGS: Record<string, string> = { rss: 'library', podcast: 'podcasts', youtube: 'account-youtube', x: 'account-x', bluesky: 'account-bluesky', mastodon: 'account-mastodon' };
 const SECTION_ICONS: Record<string, RowIcon> = { rss: Rss, podcast: AudioLines, youtube: YouTubeGlyph, x: XGlyph, bluesky: BlueskyGlyph, mastodon: MastodonGlyph };
 const STOPPED: Record<string, string> = { x_collection_off: 'Off, because X collection is off', x_schedule_off: 'Off, because X only refreshes when you ask' };
 const hoursText = (hours: readonly number[]) => hours.length ? `Every day at ${hours.map(hourLabel).join(', ')}` : 'Only when you ask';
@@ -281,7 +281,7 @@ const clockText = (at: string) => {
 
 /** What the app's schedule does by itself besides automations. Each row opens the place it's set, because this only shows them. */
 function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
-  const { openSourceSettings } = useApp();
+  const { openSettings, openSourceSettings } = useApp();
   const of = <K extends ScheduledJob['kind']>(kind: K) => items.filter((item): item is Extract<ScheduledJob, { kind: K }> => item.kind === kind);
   const refresh = [...of('refresh'), ...of('section'), ...of('source')];
   const downloads = of('downloads');
@@ -301,12 +301,12 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
               <span className="hint">{hoursText(item.hours)}</span>
             </LinkRow>
           ) : item.kind === 'section' ? (
-            <LinkRow key={`section:${item.section}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#connection/${CONNECTION[item.section]}`} detail={nextText(item.nextAt)}>
+            <LinkRow key={`section:${item.section}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#settings/${CONNECTION_SETTINGS[item.section] ?? 'library'}`} onClick={event => { event.preventDefault(); openSettings((CONNECTION_SETTINGS[item.section] ?? 'library') as never); }} detail={nextText(item.nextAt)}>
               <span className="form-link-title">{SECTION_NAMES[item.section]}</span>
               <span className="hint">{item.from === 'default' ? 'Same as default' : hoursText(item.hours)}</span>
             </LinkRow>
           ) : (
-            <LinkRow key={`source:${item.sourceId}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#connection/source/${encodeURIComponent(item.sourceId)}?from=${CONNECTION[item.section] ?? 'websites'}`} onClick={event => { event.preventDefault(); openSourceSettings(item.sourceId); }} detail={nextText(item.nextAt)}>
+            <LinkRow key={`source:${item.sourceId}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#connection/source/${encodeURIComponent(item.sourceId)}`} onClick={event => { event.preventDefault(); openSourceSettings(item.sourceId); }} detail={nextText(item.nextAt)}>
               <span className="form-link-title">{item.name}</span>
               <span className="hint">{hoursText(item.hours)}</span>
             </LinkRow>
@@ -326,7 +326,7 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
       {follows.length > 0 && (
         <Section title="Account checks" footer={footer(2)}>
           {follows.map(item => (
-            <LinkRow key={item.provider} icon={SECTION_ICONS[item.provider] ?? Clock} href={`#connection/${CONNECTION[item.provider]}`} detail={item.stopped ? 'Off' : nextText(item.nextAt)}>
+            <LinkRow key={item.provider} icon={SECTION_ICONS[item.provider] ?? Clock} href={`#settings/${CONNECTION_SETTINGS[item.provider] ?? 'library'}`} onClick={event => { event.preventDefault(); openSettings((CONNECTION_SETTINGS[item.provider] ?? 'library') as never); }} detail={item.stopped ? 'Off' : nextText(item.nextAt)}>
               <span className="form-link-title">{FOLLOW_CHECKS[item.provider]}</span>
               <span className="hint">{item.stopped ? STOPPED[item.stopped] : `${item.everyHours >= 168 ? 'Once a week' : 'Once a day'}, with a refresh`}{item.provider === 'x' && !item.stopped ? ' · X charges for each person' : ''}</span>
             </LinkRow>
@@ -398,7 +398,7 @@ function RefreshPage({ id }: { id: string }) {
               <Section key={`${group.kind}:${group.section}:${group.error}`} title={group.kind === 'follows' ? 'Account checks' : SECTION_NAMES[group.section] ?? group.section}>
                 <StatusRow aligned state="problem" hint={group.error}>{groupTitle(group)}</StatusRow>
                 {shown.map(failure => (
-                  <LinkRow key={failure.sourceId} icon={SECTION_ICONS[group.section] ?? Clock} href={`#connection/source/${encodeURIComponent(failure.sourceId!)}?from=${CONNECTION[group.section] ?? 'websites'}`} onClick={event => { event.preventDefault(); openSourceSettings(failure.sourceId!); }}>{failure.name}</LinkRow>
+                  <LinkRow key={failure.sourceId} icon={SECTION_ICONS[group.section] ?? Clock} href={`#connection/source/${encodeURIComponent(failure.sourceId!)}`} onClick={event => { event.preventDefault(); openSourceSettings(failure.sourceId!); }}>{failure.name}</LinkRow>
                 ))}
                 {shown.length < linked.length && <ActionRow onClick={() => setOpen(current => new Set([...current, index]))}>Show all {linked.length.toLocaleString()}</ActionRow>}
               </Section>
@@ -695,6 +695,14 @@ function AutomationPage({ id }: { id: string }) {
               ))}
             </div>
             <p className="hint">{draft.hours.length && draft.days.length ? scheduleText(draft) : 'Choose at least one day and one hour.'}</p>
+            {(() => {
+              const selectedRuntime = draft.runtime ? agentStatus.runtimes.find(r => r.id === draft.runtime) : agentStatus.runtimes.find(r => r.ready);
+              const claudeSubOnly = selectedRuntime?.id === 'claude-code' && selectedRuntime.method === 'subscription'
+                && (draft.runtime === 'claude-code' || !agentStatus.runtimes.some(r => r.ready && !(r.id === 'claude-code' && r.method === 'subscription')));
+              return claudeSubOnly ? (
+                <p className="hint">Scheduled runs cannot use a Claude consumer subscription. Add an Anthropic API key in Settings → Agent, or choose another agent for scheduled runs (Run now still works).</p>
+              ) : null;
+            })()}
           </Section>
 
           {(creating || changed) && (

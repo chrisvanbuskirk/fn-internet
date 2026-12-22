@@ -30,12 +30,12 @@ const HOOK_TIMEOUT_S = 600;
 const TOOLS_READY_MS = 15_000;
 const EXIT_TIMEOUT_MS = 3_000;
 const MAX_LINE_CHARS = 4 * 1024 * 1024;
-const MAX_MODEL_TURNS = 8;
+const MAX_MODEL_TURNS = 16;
 // A run's folder this old belongs to a run that ended without removing it, such as when a server stopped.
 const STALE_RUN_MS = 6 * 60 * 60 * 1000;
 const RATE_LIMITED = -32003;
 const AUTH_REQUIRED = -32000;
-const SIGNED_OUT = 'Grok Build is not signed in. Run grok login in a terminal, then check again in Connections.';
+const SIGNED_OUT = 'Grok Build is not signed in. Run grok login in a terminal, then check again in Settings → Agent.';
 const USAGE_LIMIT = 'Your Grok usage limit has been reached. Try again later.';
 const GENERIC = 'Grok Build stopped unexpectedly. Try again.';
 const TOO_MANY_STEPS = 'The agent used too many steps and was stopped.';
@@ -47,16 +47,16 @@ export const grokArguments = (model?: string | null) => ['--permission-mode', 'd
  * The agent definition the session runs. Any tool list Grok can't parse, or a name it doesn't know, falls back to its full
  * toolset, so `mcp__` keeps the list valid and the session-start check confirms it held.
  */
-export function grokProfile(system: string) {
+export function grokProfile(system: string, maxTurns = MAX_MODEL_TURNS) {
   const prompt = `${system}\n\nYour tools are on the ${SERVER} server. Call one with use_tool, naming it ${SERVER}__ and the tool's name, such as ${grokToolName('item_read')}.`;
-  return { name: PROFILE, description: 'The on-board agent of fn internet.', tools: [`mcp__${SERVER}`], injectDefaultTools: false, discoverSkills: false, agentsMd: false, maxTurns: MAX_MODEL_TURNS, promptMode: 'full', promptBody: prompt };
+  return { name: PROFILE, description: 'The on-board agent of fn internet.', tools: [`mcp__${SERVER}`], injectDefaultTools: false, discoverSkills: false, agentsMd: false, maxTurns, promptMode: 'full', promptBody: prompt };
 }
 
-export function grokSessionParams(cwd: string, system: string) {
+export function grokSessionParams(cwd: string, system: string, maxTurns = MAX_MODEL_TURNS) {
   return {
     cwd, mcpServers: [],
     _meta: {
-      agentProfile: grokProfile(system),
+      agentProfile: grokProfile(system, maxTurns),
       'x.ai/mcp/servers': [{ name: SERVER, serverId: SERVER_ID }],
       // Asked before every tool call, ahead of Grok's own permission check. Grok lets a call through when its hook doesn't answer
       // in time, so this is the longest it takes. Only tools in the session could get through that way, and those are ours.
@@ -241,13 +241,13 @@ export class GrokRuntime implements AgentRuntime {
     const version = cli?.version ?? null;
     const known = cliVersionState('grok', version);
     const authPath = this.detector.launch('grok')?.grok?.authPath ?? null;
-    const problem = !cli?.installed ? 'Grok Build is not installed. Set it up in Connections.'
+    const problem = !cli?.installed ? 'Grok Build is not installed. Set it up in Settings → Agent.'
       : process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cli.path ?? '') ? 'This copy of Grok Build is a script launcher, which the agent cannot start.'
-        : cli.problem ? 'Grok Build could not be run. Check it in Connections.'
+        : cli.problem ? 'Grok Build could not be run. Check it in Settings → Agent.'
           : known.broken && version ? brokenVersionProblem('Grok Build', version, known.broken)
           : authPath && grokAuthIsLink(authPath) ? 'Grok Build keeps its sign-in in a linked file, which the agent cannot use safely. Sign in again with grok login.'
             : cli.signedIn === false ? SIGNED_OUT
-              : cli.signedIn === null ? 'Could not read whether Grok Build is signed in. Check it in Connections.'
+              : cli.signedIn === null ? 'Could not read whether Grok Build is signed in. Check it in Settings → Agent.'
                 // Grok has no spending limit to set, so a key could run up a bill.
                 : cli.method === 'apiKey' ? 'Grok Build is signed in with an API key, and the agent only runs Grok on a SuperGrok or X Premium+ plan, because Grok has no spending limit to set.'
                   : cli.method !== 'subscription' ? 'Grok Build is signed in without a Grok plan, and the agent only runs Grok on a SuperGrok or X Premium+ plan.' : null;
@@ -345,7 +345,7 @@ export class GrokRuntime implements AgentRuntime {
       const initialized = await this.initialize(client);
       const initProblem = checkGrokInitialize(initialized);
       if (initProblem) throw new Refused(initProblem);
-      const created = await client.request('session/new', grokSessionParams(this.workDirectory, input.system)).catch((error: { code?: unknown }) => {
+      const created = await client.request('session/new', grokSessionParams(this.workDirectory, input.system, input.maxTurns ?? MAX_MODEL_TURNS)).catch((error: { code?: unknown }) => {
         throw error?.code === AUTH_REQUIRED ? new Refused('it is not signed in') : error;
       });
       sessionId = typeof created?.sessionId === 'string' ? created.sessionId : null;

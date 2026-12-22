@@ -72,7 +72,7 @@ test('a session starts with every required setting, and only the tools it was gi
   const { abortController, hooks, mcpServers, env, ...settings } = options;
   assert.deepEqual(settings, {
     pathToClaudeCodeExecutable: '/opt/claude', cwd: '/work', tools: [], allowedTools: ours, strictMcpConfig: true, settingSources: [], persistSession: false,
-    permissionMode: 'dontAsk', permissionPrompts: 'none', includePartialMessages: true, maxTurns: 8, systemPrompt: 'Fixed instructions.',
+    permissionMode: 'dontAsk', permissionPrompts: 'none', includePartialMessages: true, maxTurns: 16, systemPrompt: 'Fixed instructions.',
   });
   assert.equal(prompt, 'A question');
   assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/home/person', ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_AGENT_SDK_CLIENT_APP: 'fn-internet/1.2.3' });
@@ -295,7 +295,7 @@ test('the real SDK starts the program with exact arguments, a clean environment,
   assert.equal(value('--permission-mode'), 'dontAsk');
   assert.equal(value('--output-format'), 'stream-json');
   assert.equal(value('--input-format'), 'stream-json');
-  assert.equal(value('--max-turns'), '8');
+  assert.equal(value('--max-turns'), '16');
   assert.ok(!args.includes('--bare'), 'it would lose the login');
   assert.ok(!args.join(' ').includes(question), 'the question is not in the arguments');
   assert.ok(lines.some(line => line.includes(question)), 'the question arrives on stdin');
