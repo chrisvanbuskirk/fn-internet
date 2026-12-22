@@ -90,12 +90,22 @@ export function webSearchRefusal(latest: string, provider: WebSearchProvider, qu
   return wordsRefusal(query, said);
 }
 
+function wordForms(word: string): string[] {
+  const forms = [word];
+  if (word.length >= 4 && word.endsWith('ies')) forms.push(`${word.slice(0, -3)}y`);
+  else if (word.length >= 4 && word.endsWith('es')) forms.push(word.slice(0, -2), word.slice(0, -1));
+  else if (word.length >= 3 && word.endsWith('s')) forms.push(word.slice(0, -1));
+  if (word.length >= 3 && word.endsWith('y')) forms.push(`${word.slice(0, -1)}ies`);
+  if (word.length >= 3) forms.push(`${word}s`, `${word}es`);
+  return forms;
+}
+
 function wordsRefusal(query: string, said: string): string | null {
   if (UNSENDABLE.test(query)) return 'Those words hold characters that cannot be sent.';
   const words = wordsOf(query);
   if (!words.length) return 'Search only for words the person wrote.';
   const theirs = new Set(wordsOf(said));
-  const extra = [...new Set(words.filter(word => !theirs.has(word)))];
+  const extra = [...new Set(words.filter(word => !wordForms(word).some(form => theirs.has(form))))];
   if (extra.length) {
     const shown = extra.slice(0, 5).map(word => `"${word}"`).join(', ');
     const more = extra.length > 5 ? ` (and ${extra.length - 5} more)` : '';

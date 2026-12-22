@@ -362,7 +362,7 @@ test('writing a page gets longer than an answer, and only then', async t => {
 
 test('MCP has no way to write Home', () => {
   const home = TOOLS.filter(tool => tool.name.startsWith('home_'));
-  assert.deepEqual(home.map(tool => tool.name).sort(), ['home_choose', 'home_design_add', 'home_designs', 'home_patch', 'home_publish', 'home_read', 'home_schedule_set', 'home_schedule_undo', 'home_shapes', 'home_undo', 'home_versions']);
+  assert.deepEqual(home.map(tool => tool.name).sort(), ['home_choose', 'home_design_add', 'home_designs', 'home_patch', 'home_publish', 'home_read', 'home_schedule_set', 'home_schedule_undo', 'home_shapes', 'home_undo', 'home_use', 'home_versions']);
   for (const tool of home) assert.equal(tool.mcp, false, tool.name);
 });
 

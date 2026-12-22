@@ -543,7 +543,7 @@ function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Not
         <h1 className="chat-title">{note.title}</h1>
         {confirming ? <>
           <span className="hint">Delete this note?</span>
-          <button type="button" className="btn btn-small" disabled={busy} onClick={() => void run(async () => { await api(`/notes/${encodeURIComponent(note.id)}`, { method: 'DELETE' }); onDeleted(); })}>Delete</button>
+          <button type="button" className="btn btn-small btn-remove" disabled={busy} onClick={() => void run(async () => { await api(`/notes/${encodeURIComponent(note.id)}`, { method: 'DELETE' }); onDeleted(); })}>Delete</button>
           <button type="button" className="btn btn-small" onClick={() => setConfirming(false)}>Keep</button>
         </> : <>
           <button type="button" className="icon-btn" title="Copy note" aria-label="Copy note" onClick={() => void copy(`${note.title}\n\n${note.body}`, 'Note copied.')}><Copy size={14} /></button>

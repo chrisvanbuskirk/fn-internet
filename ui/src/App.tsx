@@ -771,6 +771,8 @@ export function App() {
       {sourceSettingsId && (
         <SourceSettingsSheet
           sourceId={sourceSettingsId}
+          error={error?.message ?? null}
+          onDismissError={() => setError(null)}
           onClose={closeSourceSettings}
         />
       )}

@@ -51,7 +51,7 @@ const TAB_META: Record<SourceTab, { title: string; description: string }> = {
  * Unified two-pane per-source settings modal matching SettingsModal and ConnectionsModal.
  * Stacks cleanly over the reader, Settings, or Connections without losing the view underneath.
  */
-export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; onClose(): void }) {
+export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }: { sourceId: string; error: string | null; onDismissError(): void; onClose(): void }) {
   const { announce, loadSources, loadStatus, navigate, openConnections, openSettings, refreshSource, route, sources } = useApp();
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -224,17 +224,19 @@ export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; o
             <div className="settings-pane-actions">
               {source && (
                 <>
-                  <button
-                    type="button"
-                    className="btn btn-small"
-                    disabled={refreshing}
-                    onClick={() => void refresh(async () => {
-                      await refreshSource(source.id, source.name);
-                      await loadSources();
-                    })}
-                  >
-                    <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now
-                  </button>
+                  {source.connectorId !== 'x' && (
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      disabled={refreshing}
+                      onClick={() => void refresh(async () => {
+                        await refreshSource(source.id, source.name);
+                        await loadSources();
+                      })}
+                    >
+                      <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-small"
@@ -251,6 +253,12 @@ export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; o
           </header>
 
           <div ref={bodyRef} className="settings-pane-body">
+            {error && (
+              <div className="banner settings-modal-banner" role="alert">
+                <span>{error}</span>
+                <button type="button" className="icon-btn" onClick={onDismissError} aria-label="Dismiss error"><Close size={14} /></button>
+              </div>
+            )}
             <div className="settings-pane-column">
               {!source ? (
                 <p className="hint">This source is no longer in your library.</p>
@@ -276,10 +284,12 @@ export function SourceSettingsSheet({ sourceId, onClose }: { sourceId: string; o
                   <Field id={`name-${source.id}`} label="Name">
                     <input id={`name-${source.id}`} value={name} required maxLength={200} onChange={event => setName(event.currentTarget.value)} />
                   </Field>
-                  <Field id={`folder-${source.id}`} label="Folder" hint="Group websites together in the sidebar.">
-                    <input id={`folder-${source.id}`} list={`folders-${source.id}`} value={folder} maxLength={60} placeholder="None" onChange={event => setFolder(event.currentTarget.value)} />
-                    <datalist id={`folders-${source.id}`}>{folders.map(existing => <option key={existing} value={existing} />)}</datalist>
-                  </Field>
+                  {source.connectorId === 'rss' && (
+                    <Field id={`folder-${source.id}`} label="Folder" hint="Group websites together in the sidebar.">
+                      <input id={`folder-${source.id}`} list={`folders-${source.id}`} value={folder} maxLength={60} placeholder="None" onChange={event => setFolder(event.currentTarget.value)} />
+                      <datalist id={`folders-${source.id}`}>{folders.map(existing => <option key={existing} value={existing} />)}</datalist>
+                    </Field>
+                  )}
                   <Row label="Priority (0–10)" htmlFor={`weight-${source.id}`}>
                     <input id={`weight-${source.id}`} type="number" min={0} max={10} step={0.5} value={weight} required onChange={event => setWeight(Number(event.currentTarget.value))} />
                   </Row>

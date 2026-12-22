@@ -10,7 +10,7 @@ export type CodexSpawn = (path: string, args: string[], options: { cwd: string; 
 
 const START_TIMEOUT_MS = 20_000;
 const MAX_LINE_CHARS = 4 * 1024 * 1024;
-const SIGNED_OUT = 'Codex is not signed in. Run codex login in a terminal, then check again in Connections.';
+const SIGNED_OUT = 'Codex is not signed in. Run codex login in a terminal, then check again in Settings → Agent.';
 const USAGE_LIMIT = 'Your Codex usage limit has been reached. Try again later.';
 const GENERIC = 'Codex stopped unexpectedly. Try again.';
 
@@ -223,12 +223,12 @@ export class CodexRuntime implements AgentRuntime {
     const cli = (await this.detector.status()).items.find(item => item.id === 'codex');
     const version = cli?.version ?? null;
     const known = cliVersionState('codex', version);
-    const problem = !cli?.installed ? 'Codex is not installed. Set it up in Connections.'
+    const problem = !cli?.installed ? 'Codex is not installed. Set it up in Settings → Agent.'
       : process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cli.path ?? '') ? 'This copy of Codex was installed through npm, which the agent cannot start.'
-        : cli.problem ? 'Codex could not be run. Check it in Connections.'
+        : cli.problem ? 'Codex could not be run. Check it in Settings → Agent.'
           : known.broken && version ? brokenVersionProblem('Codex', version, known.broken)
           : cli.signedIn === false ? SIGNED_OUT
-            : cli.signedIn === null ? 'Could not read whether Codex is signed in. Check it in Connections.'
+            : cli.signedIn === null ? 'Could not read whether Codex is signed in. Check it in Settings → Agent.'
               // Codex has no spending limit to set, so a key could run up a bill.
               : cli.method === 'apiKey' ? 'Codex is signed in with an API key, and the agent only runs Codex on a ChatGPT plan, because Codex has no spending limit to set.' : null;
     return {
@@ -412,7 +412,7 @@ export class CodexRuntime implements AgentRuntime {
       const { data: features } = await client.request('experimentalFeature/list', { limit: 500 });
       const configProblem = checkCodexConfig(config ?? {}, features ?? []);
       if (configProblem) throw new Refused(configProblem);
-      if (!input.model) await this.listModels(client);
+      if (!input.model || !this.efforts.has(input.model)) await this.listModels(client);
       const model = input.model || this.defaultModel;
       const thread = await client.request('thread/start', {
         cwd: this.workDirectory, sandbox: 'read-only', approvalPolicy: 'untrusted', ephemeral: true, developerInstructions: input.system,

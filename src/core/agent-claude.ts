@@ -9,7 +9,7 @@ type Sdk = Pick<typeof import('@anthropic-ai/claude-agent-sdk'), 'query' | 'tool
 
 const SERVER = 'fn-internet';
 const LIST_MODELS_MS = 15_000;
-const MAX_MODEL_TURNS = 8;
+const MAX_MODEL_TURNS = 16;
 const API_KEY_BUDGET_USD = 0.5;
 /** The one built-in tool a search session has. WebFetch stays off, because it would fetch from this computer, outside the app's address checks. */
 export const SEARCH_TOOL = 'WebSearch';
@@ -22,7 +22,7 @@ const STOPPED: Record<string, string> = {
   error_max_turns: 'The agent used too many steps and was stopped.',
   error_max_budget_usd: `This question reached the $${API_KEY_BUDGET_USD.toFixed(2)} limit for API key use and was stopped.`,
 };
-const SIGNED_OUT = 'Claude Code is not signed in. Run claude auth login in a terminal or add an Anthropic API key in Connections, then check again.';
+const SIGNED_OUT = 'Claude Code is not signed in. Run claude auth login in a terminal or add an Anthropic API key in Settings → Agent, then check again.';
 const USAGE_LIMIT = 'Your Claude usage limit has been reached. Try again later.';
 const GENERIC = 'Claude Code stopped unexpectedly. Try again.';
 const SEARCH_FAILED = 'Claude could not search the web just now. Try again.';
@@ -120,13 +120,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const version = cli?.version ?? null;
     const known = cliVersionState('claude', version);
     const savedKey = Boolean(this.savedApiKey());
-    const problem = !cli?.installed ? 'Claude Code is not installed. Set it up in Connections.'
+    const problem = !cli?.installed ? 'Claude Code is not installed. Set it up in Settings → Agent.'
       : process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cli.path ?? '') ? 'This copy of Claude Code was installed through npm, which the agent cannot start. Use the native installer.'
-        : cli.problem ? 'Claude Code could not be run. Check it in Connections.'
+        : cli.problem ? 'Claude Code could not be run. Check it in Settings → Agent.'
           : known.broken && version ? brokenVersionProblem('Claude Code', version, known.broken)
           : savedKey ? null
           : cli.signedIn === false ? SIGNED_OUT
-            : cli.signedIn === null ? 'Could not read whether Claude Code is signed in. Check it in Connections.' : null;
+            : cli.signedIn === null ? 'Could not read whether Claude Code is signed in. Check it in Settings → Agent.' : null;
     return {
       id: this.id, name: this.name, provider: 'Anthropic', dataUrl: 'https://code.claude.com/docs/en/data-usage',
       ready: !problem, version,
@@ -152,7 +152,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       permissionMode: 'dontAsk',
       permissionPrompts: 'none',
       includePartialMessages: true,
-      maxTurns: MAX_MODEL_TURNS,
+      maxTurns: input.maxTurns ?? MAX_MODEL_TURNS,
       ...(input.model ? { model: input.model } : {}),
       ...(apiKey ? { maxBudgetUsd: API_KEY_BUDGET_USD } : {}),
       systemPrompt: input.system,
