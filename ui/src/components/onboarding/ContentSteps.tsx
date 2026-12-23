@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FeedImportResult, YouTubeChannelImportResult } from '../../../../src/core/types.ts';
-import { MAX_YOUTUBE_IMPORT_BATCH, parseYouTubeSubscriptionsCsv, type ParsedYouTubeCsv } from '../../../../src/core/youtube-csv.ts';
+import { parseYouTubeSubscriptionsCsv, type ParsedYouTubeCsv } from '../../../../src/core/youtube-csv.ts';
 import { readYouTubeTakeoutFile } from '../../lib/takeout-zip.ts';
-import { agentApi } from '../../lib/agent.ts';
 import { api } from '../../lib/api.ts';
 import { useApp, useTask } from '../../lib/context.ts';
 import { windowCountry } from '../../lib/directory-search.ts';
 import { plural } from '../../lib/format.ts';
+import { importYouTubeChannels, useOpmlImport } from '../../lib/imports.ts';
 import { native } from '../../lib/native.ts';
 import { KIND_META } from '../../lib/onboarding.ts';
-import { readOpmlFile, type OpmlFile } from '../../lib/opml.ts';
 import type {
   Catalog, CatalogEntry, ConnectionPlan, ConnectorInfo, DirectoryAddResult,
   DirectorySearchResult, FeedSearchResult, PublicSource,
@@ -18,30 +16,11 @@ import { KindIcon, WizardIcon, WizardNameAvatar, WizardTileAvatar } from './Wiza
 
 type ContentKind = 'websites' | 'podcasts' | 'youtube';
 const WEBSITE_SECTION_IDS = new Set(['news', 'technology', 'science', 'business', 'culture']);
-const MAX_YOUTUBE_BATCH_BYTES = 12_000;
 
 function connectorFor(kind: ContentKind): 'rss' | 'podcast' | 'youtube' {
   if (kind === 'websites') return 'rss';
   if (kind === 'podcasts') return 'podcast';
   return 'youtube';
-}
-
-function chunkChannels(channels: ParsedYouTubeCsv['channels']): ParsedYouTubeCsv['channels'][] {
-  const batches: ParsedYouTubeCsv['channels'][] = [];
-  let current: ParsedYouTubeCsv['channels'] = [];
-  let bytes = 16;
-  for (const entry of channels) {
-    const size = new Blob([JSON.stringify(entry)]).size + 1;
-    if (current.length >= MAX_YOUTUBE_IMPORT_BATCH || (current.length > 0 && bytes + size > MAX_YOUTUBE_BATCH_BYTES)) {
-      batches.push(current);
-      current = [];
-      bytes = 16;
-    }
-    current.push(entry);
-    bytes += size;
-  }
-  if (current.length) batches.push(current);
-  return batches;
 }
 
 /** Drag-and-drop file importer for reader/podcast lists, keeping OPML/RSS jargon out of main headlines. */
@@ -57,77 +36,24 @@ function WizardFeedFileImport({
   onImporting(importing: boolean): void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<OpmlFile | null>(null);
-  const [busy, setBusy] = useState<'reading' | 'importing' | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [done, setDone] = useState<{ websites: number; podcasts: number; existing: number; skipped: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const stopRef = useRef(false);
-  const tellRef = useRef(onImporting);
-  tellRef.current = onImporting;
-
-  useEffect(() => () => { stopRef.current = true; }, []);
-  const importing = busy === 'importing';
-  useEffect(() => {
-    tellRef.current(importing);
-    return () => { if (importing) tellRef.current(false); };
-  }, [importing]);
-
-  const runImport = useCallback(async (parsed: OpmlFile) => {
-    stopRef.current = false;
-    setBusy('importing');
-    setError(null);
-    setProgress(0);
-    setDone(null);
-    let websites = 0;
-    let podcasts = 0;
-    let existing = 0;
-    let skipped = 0;
-    try {
-      for (let i = 0; i < parsed.feeds.length; i++) {
-        if (stopRef.current) break;
-        const { label, url, folder } = parsed.feeds[i]!;
-        const body = { url, ...(label ? { name: label } : {}), ...(folder ? { folder } : {}) };
-        const result: FeedImportResult = url.length > 8192 || new Blob([JSON.stringify(body)]).size > 16_384
-          ? { status: 'skipped', message: 'This feed address is too long.' }
-          : await agentApi('/library/subscriptions/import', { method: 'POST', body });
-        if (result.status === 'added') {
-          if (result.connectorId === 'podcast') podcasts += 1;
-          else websites += 1;
-        } else if (result.status === 'existing') {
-          existing += 1;
-        } else {
-          skipped += 1;
-        }
-        setProgress(i + 1);
-      }
-      setDone({ websites, podcasts, existing, skipped });
-    } catch (caught) {
-      setError(`Import stopped. ${(caught as Error).message} You can safely try this file again.`);
-    } finally {
-      setBusy(null);
-      if (websites + podcasts > 0) {
-        try { await onChanged(); } catch { /* Refresh surfaces separately. */ }
-      }
+  const { file, busy, error, progress, results, choose, stop } = useOpmlImport({
+    onChanged,
+    onImporting,
+    autoImport: true,
+    retryHint: 'You can safely try this file again.',
+    surfaceChangeError: false,
+  });
+  const done = useMemo(() => {
+    if (!results) return null;
+    let websites = 0, podcasts = 0, existing = 0, skipped = 0;
+    for (const { result } of results) {
+      if (result.status === 'added') { if (result.connectorId === 'podcast') podcasts += 1; else websites += 1; }
+      else if (result.status === 'existing') existing += 1;
+      else skipped += 1;
     }
-  }, [onChanged]);
-
-  const choose = async (picked: File | undefined) => {
-    if (!picked || busy) return;
-    setError(null);
-    setDone(null);
-    setFile(null);
-    setBusy('reading');
-    try {
-      const parsed = await readOpmlFile(picked);
-      setFile(parsed);
-      await runImport(parsed);
-    } catch (caught) {
-      setError((caught as Error).message);
-      setBusy(null);
-    }
-  };
+    return { websites, podcasts, existing, skipped };
+  }, [results]);
 
   if (done && done.websites + done.podcasts > 0) {
     const parts = [
@@ -180,7 +106,7 @@ function WizardFeedFileImport({
         {busy === 'importing' && file ? (
           <>
             <span>Checking {Math.min(progress + 1, file.feeds.length)} of {file.feeds.length}…</span>
-            <button type="button" className="wiz-btn is-small" onClick={() => { stopRef.current = true; }}>
+            <button type="button" className="wiz-btn is-small" onClick={stop}>
               Stop
             </button>
           </>
@@ -285,23 +211,14 @@ function WizardYouTubeFileImport({
     if (chosen.length === 0) return;
     setError(null);
     setBusy(true);
-    let added = 0;
-    let existing = 0;
     try {
-      for (const batch of chunkChannels(chosen)) {
-        const result = await agentApi<YouTubeChannelImportResult>('/library/subscriptions/import-youtube', {
-          method: 'POST',
-          body: { channels: batch },
-        });
-        added += result.added;
-        existing += result.existing;
-      }
-      setOutcome({ added, existing });
+      const result = await importYouTubeChannels(chosen);
+      setOutcome(result);
       setParsed(null);
-      if (added > 0) await onChanged();
+      if (result.added > 0) await onChanged();
     } catch (caught) {
       setError((caught as Error).message);
-      if (added > 0) await onChanged();
+      if ((caught as { added?: number }).added) await onChanged();
     } finally {
       setBusy(false);
     }

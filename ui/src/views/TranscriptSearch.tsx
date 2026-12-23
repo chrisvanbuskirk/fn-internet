@@ -4,6 +4,7 @@ import type { PodcastTranscriptSearch } from '../../../src/core/types.ts';
 import { useAgentStatus, useChosenRuntime } from '../lib/agent.ts';
 import { useApp } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
+import { useOpenItem } from '../lib/open-item.ts';
 import { audioTime } from '../lib/podcasts.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { usePage } from '../lib/usePage.ts';
@@ -35,12 +36,11 @@ function Matches({ query }: { query: string }) {
 }
 
 export function TranscriptSearch() {
-  const { navigate } = useApp();
   const agent = useAgentStatus();
   const { runtime, ready: runtimes } = useChosenRuntime(agent);
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
-  const openItem = (item: { id: string; sourceId: string; connectorId: string }) => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
+  const { openItem } = useOpenItem();
   return <div className="single form-page">
     <div className="pane-head" data-tauri-drag-region>
       <div className="pane-title"><h1>Search transcripts</h1></div>

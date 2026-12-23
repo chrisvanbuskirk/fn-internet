@@ -16,14 +16,17 @@ pub struct AgentCliPaths {
     pub grok: Option<String>,
 }
 
+fn clean_path(value: Option<String>) -> Option<String> {
+    value.map(|path| path.trim().to_string()).filter(|path| !path.is_empty())
+}
+
 impl AgentCliPaths {
     fn all(&self) -> [&Option<String>; 3] {
         [&self.claude, &self.codex, &self.grok]
     }
 
     fn cleaned(self) -> Self {
-        let clean = |value: Option<String>| value.map(|path| path.trim().to_string()).filter(|path| !path.is_empty());
-        Self { claude: clean(self.claude), codex: clean(self.codex), grok: clean(self.grok) }
+        Self { claude: clean_path(self.claude), codex: clean_path(self.codex), grok: clean_path(self.grok) }
     }
 }
 
@@ -39,8 +42,7 @@ pub struct PodcastTools {
 impl PodcastTools {
     fn all(&self) -> [&Option<String>; 4] { [&self.ffmpeg, &self.ffprobe, &self.whisper, &self.model] }
     fn cleaned(self) -> Self {
-        let clean = |value: Option<String>| value.map(|path| path.trim().to_string()).filter(|path| !path.is_empty());
-        Self { ffmpeg: clean(self.ffmpeg), ffprobe: clean(self.ffprobe), whisper: clean(self.whisper), model: clean(self.model) }
+        Self { ffmpeg: clean_path(self.ffmpeg), ffprobe: clean_path(self.ffprobe), whisper: clean_path(self.whisper), model: clean_path(self.model) }
     }
 }
 

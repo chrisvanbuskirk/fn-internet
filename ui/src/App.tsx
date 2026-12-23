@@ -38,6 +38,7 @@ import { ConnectionDetail } from './views/ConnectionDetail.tsx';
 import { ConnectionsModal } from './components/ConnectionsModal.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
 import { OnboardingSaver, type OnboardingPatch } from './lib/onboarding.ts';
+import { useOpenItem } from './lib/open-item.ts';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { SourceSettingsSheet } from './components/SourceSettingsSheet.tsx';
 import { PeopleView } from './views/People.tsx';
@@ -49,17 +50,12 @@ const isOverlayHash = (hash: string) => settingsSectionFromHash(hash) !== null |
 /** Wires safe local UI actions from the agent (`ui_open_item`, `ui_open_note`, `ui_open_view`) into app navigation and playback. */
 function UiActionBridge() {
   const { navigate, openSettings, openConnections, fail } = useApp();
-  const player = usePodcastPlayback();
+  const { openItemById } = useOpenItem();
   useEffect(() => {
     setUiActionHandler(async action => {
       try {
         if (action.ui === 'open_item') {
-          const item = await api<Item>(`/items/${encodeURIComponent(action.id)}`);
-          if (item.connectorId === 'podcast' && action.seconds !== undefined) {
-            await player.openPassage(item, action.seconds);
-            return;
-          }
-          navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
+          await openItemById(action.id, action.seconds);
           return;
         }
         if (action.ui === 'open_note') {
@@ -78,7 +74,7 @@ function UiActionBridge() {
       }
     });
     return () => setUiActionHandler(null);
-  }, [fail, navigate, openConnections, openSettings, player]);
+  }, [fail, navigate, openConnections, openItemById, openSettings]);
   return null;
 }
 

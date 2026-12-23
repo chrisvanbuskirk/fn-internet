@@ -306,23 +306,19 @@ export function ApiProvidersPanel() {
   const [providers, setProviders] = useState<KeyProvider[] | null>(null);
   const [agentsAvailable, setAgentsAvailable] = useState<boolean | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (isActive: () => boolean = () => true) => {
     if (server.state !== 'running') return;
     await Promise.all([
-      api<{ items: KeyProvider[] }>('/providers').then(rows => setProviders(rows.items)).catch(fail),
-      api<AgentCliReport>('/agent-clis').then(report => setAgentsAvailable(report.available)).catch(() => setAgentsAvailable(false)),
+      api<{ items: KeyProvider[] }>('/providers').then(rows => { if (isActive()) setProviders(rows.items); }).catch(fail),
+      api<AgentCliReport>('/agent-clis').then(report => { if (isActive()) setAgentsAvailable(report.available); }).catch(() => { if (isActive()) setAgentsAvailable(false); }),
     ]);
   }, [fail, server.state]);
 
   useEffect(() => {
-    if (server.state !== 'running') return;
     let active = true;
-    void Promise.all([
-      api<{ items: KeyProvider[] }>('/providers').then(rows => { if (active) setProviders(rows.items); }).catch(fail),
-      api<AgentCliReport>('/agent-clis').then(report => { if (active) setAgentsAvailable(report.available); }).catch(() => { if (active) setAgentsAvailable(false); }),
-    ]);
+    void load(() => active);
     return () => { active = false; };
-  }, [epoch, fail, server.state]);
+  }, [epoch, load]);
 
   return (
     <Section

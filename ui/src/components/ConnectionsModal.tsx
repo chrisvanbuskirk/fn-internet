@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertCircle, ArrowLeftRight, Atom, AudioLines, BookOpen, Briefcase, Check, ChevronRight, Compass, Cpu,
+  ArrowLeftRight, Atom, AudioLines, BookOpen, Briefcase, Check, ChevronRight, Compass, Cpu,
   Globe, Link2, MonitorPlay, Newspaper, Plus, RefreshCw, Search, Settings, X as Close,
 } from 'lucide-react';
 import { api, apiBase } from '../lib/api.ts';
@@ -16,6 +16,7 @@ import type {
 } from '../lib/types.ts';
 import { FeedSubscriptions } from './FeedSubscriptions.tsx';
 import { DisclosureRow, Section } from './form.tsx';
+import { TwoPaneModal } from './TwoPaneModal.tsx';
 import { ExternalLink, Field } from './ui.tsx';
 
 const NAMES: Record<string, string> = { rss: 'Website', youtube: 'YouTube', podcast: 'Podcast', x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon' };
@@ -378,8 +379,6 @@ export function ConnectionsModal({
 }) {
   const { epoch, fail, sources, loadStatus, loadSources, openSettings, server } = useApp();
   const titleId = useId();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
@@ -391,16 +390,6 @@ export function ConnectionsModal({
   const [addedFeeds, setAddedFeeds] = useState<Record<string, string>>({});
   const [chart, setChart] = useState<ChartState | null>(null);
   const chartRequest = useRef(0);
-
-  // Move focus into the dialog on mount so Home's iframe or Reader never retains keyboard focus behind it.
-  useEffect(() => {
-    dialogRef.current?.focus();
-  }, []);
-
-  // Scroll right pane back to top when switching sections.
-  useEffect(() => {
-    bodyRef.current?.scrollTo({ top: 0 });
-  }, [section]);
 
   const chooseChart = useCallback(async (kind: OnlineDirectory['kind'], genre: string | null) => {
     const request = ++chartRequest.current;
@@ -453,31 +442,6 @@ export function ConnectionsModal({
     return () => window.removeEventListener(DIRECTORY_SEARCH_EVENT, take);
   }, [onSelect, searchOnline]);
 
-  // Bubble-phase Escape & ⌘F only when ConnectionsModal is topmost (and no <dialog> or menu is open above it).
-  useEffect(() => {
-    if (!topModal) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f') {
-        const input = searchInputRef.current;
-        if (input) {
-          event.preventDefault();
-          input.focus();
-          input.select();
-        }
-        return;
-      }
-      if (event.key === 'Escape') {
-        if (document.querySelector('dialog[open], [role="menu"]')) return;
-        event.preventDefault();
-        if (query.length > 0) setQuery('');
-        else onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, query, topModal]);
-
   const words = query.trim();
   const needle = words.toLowerCase();
   const needleWords = needle.split(/\s+/).filter(Boolean);
@@ -527,9 +491,23 @@ export function ConnectionsModal({
         : activeCategory ? `Suggested ${activeCategory.title.toLowerCase()} feeds and channels` : 'Featured websites, podcasts, and YouTube channels';
 
   return (
-    <div className="sheet-backdrop settings-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div ref={dialogRef} tabIndex={-1} className="sheet settings-modal connections-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <aside className="settings-nav" aria-label="Connections sections">
+    <TwoPaneModal
+      titleId={titleId}
+      className="connections-modal"
+      navLabel="Connections sections"
+      paneTitle={paneTitle}
+      paneSubtitle={paneDescription}
+      closeLabel="Close Connections"
+      topModal={topModal}
+      scrollResetKey={section}
+      wrapColumn={false}
+      searchInputRef={searchInputRef}
+      onEscapeOverride={() => { if (query.length > 0) { setQuery(''); return true; } return false; }}
+      error={error?.message ?? null}
+      onClearError={onClearError}
+      onClose={onClose}
+      nav={
+        <>
           <div className="settings-nav-head">
             <h1 id={titleId}>Connections</h1>
             <div className="settings-search">
@@ -602,123 +580,103 @@ export function ConnectionsModal({
               </button>
             </div>
           </div>
-        </aside>
-
-        <div className="settings-pane">
-          <header className="settings-pane-head">
-            <div className="settings-pane-title">
-              <h2>{paneTitle}</h2>
-              <p>{paneDescription}</p>
-            </div>
-            <button type="button" className="icon-btn" aria-label="Close Connections" onClick={onClose}><Close size={16} /></button>
-          </header>
-
-          {error && (
-            <div className="banner banner-error settings-modal-banner" role="alert">
-              <AlertCircle size={15} />
-              <span>{error.message}</span>
-              <button type="button" className="icon-btn" aria-label="Dismiss" onClick={onClearError}><Close size={14} /></button>
-            </div>
-          )}
-
-          <div ref={bodyRef} className="settings-pane-body">
-            {server.state !== 'running' ? (
-              <div className="settings-pane-column">
-                <p className="hint">Waiting for the local server…</p>
-              </div>
-            ) : isDiscover ? (
-              <div className="connections-pane-column">
-                {needle && couldBeAddress(words) && (
-                  <button type="button" className="lookup" onClick={() => startLookup('', words)}>
-                    <span className="tile tile-glyph"><Globe size={18} /></span>
-                    <span className="dir-copy"><strong>Look up “{words}”</strong><span>Find a website, feed, channel, or person by address or handle</span></span>
-                    <ChevronRight size={16} />
-                  </button>
-                )}
-                {onlineSearches.filter(search => searching === search.kind || shownFound?.kind !== search.kind).map(search => (
-                  <button key={search.kind} type="button" className="lookup" aria-busy={searching === search.kind} onClick={() => { if (!searching) void searchOnline(search.kind, words); }}>
-                    <span className="tile tile-glyph">{search.kind === 'youtube' ? <MonitorPlay size={18} /> : <AudioLines size={18} />}</span>
-                    <span className="dir-copy"><strong>Search {search.noun} for “{words}”</strong><span>Sends these words to {search.provider}</span></span>
-                    {searching === search.kind ? <RefreshCw size={16} className="spinning" /> : <ChevronRight size={16} />}
-                  </button>
-                ))}
-                {shownFound && (
-                  <section className="dir-section">
-                    {shownFound.result && <h2><span className="dir-heading">{shownFound.result.noun}</span> from {shownFound.result.provider}</h2>}
-                    {shownFound.result?.fallbackCountry && <p className="hint dir-top-note">{shownFound.result.provider} has no catalog for your country, so these are from the {shownFound.result.fallbackCountry} one.</p>}
-                    {shownFound.error && <p className="hint dir-none">{shownFound.error}</p>}
-                    {shownFound.result && !shownFound.result.items.length && <p className="hint dir-none">{NOTHING_FOUND[shownFound.kind]}</p>}
-                    {shownFound.result && shownFound.result.items.length > 0 && (
-                      <ul className="dir-grid connections-grid">{shownFound.result.items.map(feed => <FoundRow key={feed.id} feed={feed} kind={shownFound.result!.kind} sourceId={sourceFor(feed)} onAdded={feedAdded} />)}</ul>
-                    )}
-                  </section>
-                )}
-                {topShows && <TopShows directory={topShows} chart={chart} onChoose={genre => void chooseChart(topShows.kind, genre)} sourceFor={sourceFor} onAdded={feedAdded} />}
-                {shownSections.map(cat => (
-                  <section key={cat.id} className="dir-section">
-                    {effectiveChip === 'all' && cat.items.length > PREVIEW_ROWS && !needle
-                      ? <h2><button type="button" className="dir-more" onClick={() => onSelect(cat.id)}>{cat.title}<ChevronRight size={16} /></button></h2>
-                      : <h2>{cat.title}</h2>}
-                    <ul className="dir-grid connections-grid">
-                      {(effectiveChip === 'all' && !needle ? cat.items.slice(0, PREVIEW_ROWS) : cat.items).map(entry => <CatalogRow key={entry.id} entry={entry} onAdded={load} />)}
-                    </ul>
-                  </section>
-                ))}
-                {needle && !shownFound && !shownSections.length && (
-                  <p className="hint dir-none">
-                    {couldBeAddress(words) ? 'Nothing in the directory matches. Look it up above to add it by address.' : onlineSearches.length ? 'Nothing in the directory matches. Search online above, or paste its address.' : 'Nothing in the directory matches. Paste its address to add it.'}
-                  </p>
-                )}
-              </div>
-            ) : section === 'add' ? (
-              <AddSourcePane
-                connectors={connectors}
-                initialKind={addDraft.kind}
-                initialInput={addDraft.input}
-                lookupNonce={addDraft.nonce}
-                onConnected={load}
-                onOpenSettings={switchToSettings}
-              />
-            ) : section === 'connected' ? (
-              <div className="connections-pane-column">
-                {!connectedCount && (
-                  <p className="hint">No websites or podcasts added yet. Pick something in Discover, add by address, or connect social accounts in Settings.</p>
-                )}
-                {connectedCount > 0 && needle && connectedMatchesCount === 0 && (
-                  <p className="hint dir-none">
-                    No connected websites or podcasts match “{words}”.{' '}
-                    <button type="button" className="text-btn" onClick={() => onSelect('all')}>Search Discover instead</button>
-                  </p>
-                )}
-                <SourceRows
-                  title="Podcasts"
-                  connectorId="podcast"
-                  section="podcasts"
-                  matches={matches}
-                  onOpenPodcastsSettings={() => switchToSettings('podcasts')}
-                  onOpenWebsitesDetail={() => switchToSettings('library')}
-                />
-                <SourceRows
-                  title="Websites"
-                  connectorId="rss"
-                  section="websites"
-                  matches={matches}
-                  onOpenPodcastsSettings={() => switchToSettings('podcasts')}
-                  onOpenWebsitesDetail={() => switchToSettings('library')}
-                />
-              </div>
-            ) : (
-              <div className="settings-pane-column">
-                <Section>
-                  <div className="form-sub">
-                    <FeedSubscriptions onChanged={async () => { await Promise.all([loadStatus(), loadSources(), load()]); }} />
-                  </div>
-                </Section>
-              </div>
-            )}
-          </div>
+        </>
+      }
+    >
+      {server.state !== 'running' ? (
+        <div className="settings-pane-column">
+          <p className="hint">Waiting for the local server…</p>
         </div>
-      </div>
-    </div>
+      ) : isDiscover ? (
+        <div className="connections-pane-column">
+          {needle && couldBeAddress(words) && (
+            <button type="button" className="lookup" onClick={() => startLookup('', words)}>
+              <span className="tile tile-glyph"><Globe size={18} /></span>
+              <span className="dir-copy"><strong>Look up “{words}”</strong><span>Find a website, feed, channel, or person by address or handle</span></span>
+              <ChevronRight size={16} />
+            </button>
+          )}
+          {onlineSearches.filter(search => searching === search.kind || shownFound?.kind !== search.kind).map(search => (
+            <button key={search.kind} type="button" className="lookup" aria-busy={searching === search.kind} onClick={() => { if (!searching) void searchOnline(search.kind, words); }}>
+              <span className="tile tile-glyph">{search.kind === 'youtube' ? <MonitorPlay size={18} /> : <AudioLines size={18} />}</span>
+              <span className="dir-copy"><strong>Search {search.noun} for “{words}”</strong><span>Sends these words to {search.provider}</span></span>
+              {searching === search.kind ? <RefreshCw size={16} className="spinning" /> : <ChevronRight size={16} />}
+            </button>
+          ))}
+          {shownFound && (
+            <section className="dir-section">
+              {shownFound.result && <h2><span className="dir-heading">{shownFound.result.noun}</span> from {shownFound.result.provider}</h2>}
+              {shownFound.result?.fallbackCountry && <p className="hint dir-top-note">{shownFound.result.provider} has no catalog for your country, so these are from the {shownFound.result.fallbackCountry} one.</p>}
+              {shownFound.error && <p className="hint dir-none">{shownFound.error}</p>}
+              {shownFound.result && !shownFound.result.items.length && <p className="hint dir-none">{NOTHING_FOUND[shownFound.kind]}</p>}
+              {shownFound.result && shownFound.result.items.length > 0 && (
+                <ul className="dir-grid connections-grid">{shownFound.result.items.map(feed => <FoundRow key={feed.id} feed={feed} kind={shownFound.result!.kind} sourceId={sourceFor(feed)} onAdded={feedAdded} />)}</ul>
+              )}
+            </section>
+          )}
+          {topShows && <TopShows directory={topShows} chart={chart} onChoose={genre => void chooseChart(topShows.kind, genre)} sourceFor={sourceFor} onAdded={feedAdded} />}
+          {shownSections.map(cat => (
+            <section key={cat.id} className="dir-section">
+              {effectiveChip === 'all' && cat.items.length > PREVIEW_ROWS && !needle
+                ? <h2><button type="button" className="dir-more" onClick={() => onSelect(cat.id)}>{cat.title}<ChevronRight size={16} /></button></h2>
+                : <h2>{cat.title}</h2>}
+              <ul className="dir-grid connections-grid">
+                {(effectiveChip === 'all' && !needle ? cat.items.slice(0, PREVIEW_ROWS) : cat.items).map(entry => <CatalogRow key={entry.id} entry={entry} onAdded={load} />)}
+              </ul>
+            </section>
+          ))}
+          {needle && !shownFound && !shownSections.length && (
+            <p className="hint dir-none">
+              {couldBeAddress(words) ? 'Nothing in the directory matches. Look it up above to add it by address.' : onlineSearches.length ? 'Nothing in the directory matches. Search online above, or paste its address.' : 'Nothing in the directory matches. Paste its address to add it.'}
+            </p>
+          )}
+        </div>
+      ) : section === 'add' ? (
+        <AddSourcePane
+          connectors={connectors}
+          initialKind={addDraft.kind}
+          initialInput={addDraft.input}
+          lookupNonce={addDraft.nonce}
+          onConnected={load}
+          onOpenSettings={switchToSettings}
+        />
+      ) : section === 'connected' ? (
+        <div className="connections-pane-column">
+          {!connectedCount && (
+            <p className="hint">No websites or podcasts added yet. Pick something in Discover, add by address, or connect social accounts in Settings.</p>
+          )}
+          {connectedCount > 0 && needle && connectedMatchesCount === 0 && (
+            <p className="hint dir-none">
+              No connected websites or podcasts match “{words}”.{' '}
+              <button type="button" className="text-btn" onClick={() => onSelect('all')}>Search Discover instead</button>
+            </p>
+          )}
+          <SourceRows
+            title="Podcasts"
+            connectorId="podcast"
+            section="podcasts"
+            matches={matches}
+            onOpenPodcastsSettings={() => switchToSettings('podcasts')}
+            onOpenWebsitesDetail={() => switchToSettings('library')}
+          />
+          <SourceRows
+            title="Websites"
+            connectorId="rss"
+            section="websites"
+            matches={matches}
+            onOpenPodcastsSettings={() => switchToSettings('podcasts')}
+            onOpenWebsitesDetail={() => switchToSettings('library')}
+          />
+        </div>
+      ) : (
+        <div className="settings-pane-column">
+          <Section>
+            <div className="form-sub">
+              <FeedSubscriptions onChanged={async () => { await Promise.all([loadStatus(), loadSources(), load()]); }} />
+            </div>
+          </Section>
+        </div>
+      )}
+    </TwoPaneModal>
   );
 }
