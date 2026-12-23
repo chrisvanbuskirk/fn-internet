@@ -960,6 +960,8 @@ select.playback-speed { width: auto; padding: 2px 4px; }
 .queue-moves { display: flex; flex: none; }
 .playing-queue, .playing-cues { list-style: none; padding: 0; margin: 0; max-height: min(32vh, 260px); overflow: auto; overscroll-behavior: contain; }
 .playing-queue li { display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--line); }
+.playing-queue li.is-current-track .queue-episode svg { color: var(--tint); }
+.playing-queue li.is-current-track .queue-episode strong { color: var(--tint); }
 .queue-episode, .playing-cues button { display: flex; gap: 10px; align-items: center; padding: 7px 4px; min-width: 0; border: 0; background: transparent; color: inherit; text-align: start; }
 .queue-episode { flex: 1; }
 .queue-episode svg { flex: none; }

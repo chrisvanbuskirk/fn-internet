@@ -1417,3 +1417,38 @@ test('clip export requires the host, the current file and a bounded range, and n
   service.podcasts.removeDownload(id); await download('a'); gate.resolve();
   assert.equal((await first).status, 404);
 });
+
+test('recently played returns episodes with saved progress or completion newest first over HTTP', async t => {
+  const { service, item, download, clock } = await library(t);
+  const a = item('a').id, b = item('b').id, c = item('c').id;
+  await download('a');
+  // Unplayed episode at position 0 is excluded.
+  service.podcasts.progress(c, { position: 0, duration: 600, completed: false, at: new Date(clock.now - 300_000).toISOString() });
+  service.podcasts.progress(a, { position: 95, duration: 600, completed: false, at: new Date(clock.now - 200_000).toISOString() });
+  service.podcasts.progress(b, { position: 600, duration: 600, completed: true, at: new Date(clock.now - 100_000).toISOString() });
+
+  const server = createWebServer(service, { tailscaleOrigin: 'https://reader.tailtest.ts.net:8444' });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => closeWebServer(server));
+  const { otherDevice } = await import('./fixtures/other-device.mjs');
+  const phone = await otherDevice(service, ['library.read']);
+
+  const read = async (path, headers = {}) => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { headers });
+    return { status: res.status, body: await res.json() };
+  };
+  const local = await read('/api/v1/podcasts/recent');
+  assert.equal(local.status, 200);
+  assert.deepEqual(local.body.items.map(row => ({ id: row.id, completed: row.completed, downloaded: row.downloaded, position: row.position })), [
+    { id: b, completed: true, downloaded: false, position: 600 },
+    { id: a, completed: false, downloaded: true, position: 95 },
+  ]);
+  const limited = await read('/api/v1/podcasts/recent?limit=1');
+  assert.equal(limited.status, 200);
+  assert.deepEqual(limited.body.items.map(row => row.id), [b]);
+  const remote = await read('/api/v1/podcasts/recent', { host: 'reader.tailtest.ts.net:8444', 'x-forwarded-for': '100.64.0.2', ...phone });
+  assert.equal(remote.status, 200);
+  assert.equal(remote.body.items.length, 2);
+  const bad = await read('/api/v1/podcasts/recent?limit=99');
+  assert.equal(bad.status, 400);
+});
