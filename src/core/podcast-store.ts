@@ -123,6 +123,26 @@ export class PodcastStore {
         download: row.download === null ? null : { automatic: Number(row.automatic) === 1 && row.local_file === null },
       }));
   }
+  recentlyPlayed(limit = 20) {
+    return this.db.prepare(`SELECT p.item_id, i.source_id, s.name AS source_name, i.title,
+      p.position, p.duration, p.completed, p.progress_at, p.file
+      FROM podcast_episodes p
+      JOIN items i ON i.id = p.item_id
+      JOIN sources s ON s.id = i.source_id
+      WHERE p.progress_at IS NOT NULL AND (p.position > 0 OR p.completed = 1)
+      ORDER BY p.progress_at DESC, p.item_id
+      LIMIT ?`).all(limit).map(row => ({
+        id: String(row.item_id),
+        sourceId: String(row.source_id),
+        sourceName: String(row.source_name),
+        title: String(row.title),
+        position: Number(row.position),
+        duration: Number(row.duration),
+        completed: Boolean(row.completed),
+        playedAt: String(row.progress_at),
+        file: row.file as string | null,
+      }));
+  }
   /** Called in a transaction. Only changed positions advance the device change sequence. */
   setUpNext(ids: readonly string[], now: string, removed?: string, clearOthers = false) {
     if (clearOthers) {

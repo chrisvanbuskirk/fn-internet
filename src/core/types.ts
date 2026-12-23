@@ -497,6 +497,8 @@ export interface EditionItem extends Item { score: number; reasons: string[] }
 export interface QueuedEpisode { id: string; title: string; sourceName: string; downloaded: boolean; downloading: boolean }
 export interface UpNext { items: QueuedEpisode[]; revision: string }
 export interface UpNextEdit { id: string; action: 'add' | 'move' | 'remove'; position?: number; revision?: string }
+export interface RecentlyPlayedEpisode { id: string; sourceId: string; sourceName: string; title: string; position: number; duration: number; completed: boolean; downloaded: boolean; playedAt: string }
+export interface RecentlyPlayedPodcasts { items: RecentlyPlayedEpisode[] }
 export interface EpisodeChange { itemId: string; position: number; duration: number; completed: boolean; pinned: boolean; downloaded: boolean; queuePosition: number | null }
 
 /**

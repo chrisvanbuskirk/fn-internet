@@ -18,7 +18,7 @@ import { clipInput, cutPodcastClip } from './podcast-clips.js';
 import { MAX_CLIP_SECONDS, podcastQuote } from './podcast-excerpts.js';
 import { detectSilences, SILENCE_DEADLINE } from './podcast-silences.js';
 import { WhisperDownloads } from './whisper-models.js';
-import type { AdRange, Item, PodcastChapter } from './types.js';
+import type { AdRange, Item, PodcastChapter, RecentlyPlayedPodcasts } from './types.js';
 import type { Store } from './store.js';
 
 const MiB = 1024 * 1024;
@@ -403,6 +403,18 @@ export class PodcastLibrary {
       // An automatic job only runs where the schedule does, so without it nothing is coming and a player shouldn't wait.
       return { id, title, sourceName, downloaded, downloading: !downloaded && download !== null && (!download.automatic || this.automatic) };
     }) };
+  }
+  /** Most recently played podcast episodes across all shows, newest first. */
+  recentlyPlayed(limit = 20): RecentlyPlayedPodcasts {
+    const safe = Math.min(50, Math.max(1, Math.trunc(limit)));
+    const rows = this.store.podcasts.recentlyPlayed(safe);
+    return {
+      items: rows.map(({ id, sourceId, sourceName, title, position, duration, completed, playedAt, file }) => ({
+        id, sourceId, sourceName, title, position, duration, completed,
+        downloaded: Boolean(file && existsSync(this.path(file))),
+        playedAt,
+      })),
+    };
   }
   /** Active, paused, and failed podcast download and transcription jobs across the whole library. */
   jobs() {

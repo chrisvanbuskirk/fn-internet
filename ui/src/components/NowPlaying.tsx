@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Play, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ListPlus, Pause, Play, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
+import { ago } from '../lib/format.ts';
 import { episodePath, usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { audioTime, chapterCredit, elevenLabsEstimate, transcriptTiming, usesPublisher, type PodcastEpisode, type PodcastJob } from '../lib/podcasts.ts';
 import { currentPassage, transcriptTimeline } from '../lib/transcript-timeline.ts';
@@ -61,9 +62,8 @@ export function NowPlaying() {
 
 function UpNext() {
   const p = usePodcastPlayback();
-  const { epoch, fail } = useApp();
+  const { announce, epoch, fail } = useApp();
   const [busy, run] = useTask();
-  const [confirmEleven, setConfirmEleven] = useState(false);
   const [jobs, setJobs] = useState<PodcastJob[]>([]);
   const loadJobs = useCallback(() => api<{ items: PodcastJob[] }>('/podcasts/jobs').then(res => setJobs(res.items)), []);
   useEffect(() => { void loadJobs().catch(() => {}); }, [loadJobs, epoch, p.queue?.revision]);
@@ -78,7 +78,12 @@ function UpNext() {
   }, [activeRunning, loadJobs, p]);
 
   const rows = p.queue?.items ?? [];
+  const queuedIds = useMemo(() => new Set(rows.map(row => row.id)), [rows]);
   const edit = (id: string, position?: number) => void run(() => p.change(position === undefined ? { action: 'remove', id } : { action: 'move', id, position }));
+  const addToUpNext = (id: string, title: string) => void run(async () => {
+    await p.change({ action: 'add', id });
+    announce(`Added ${title} to Up Next.`);
+  });
   const startJob = (job: PodcastJob) => void run(async () => {
     const endpoint = job.kind === 'download' ? 'download' : 'transcribe';
     const body = job.kind === 'transcript' && (job.provider === 'local' || job.provider === 'elevenlabs') ? { provider: job.provider } : {};
@@ -107,6 +112,58 @@ function UpNext() {
         <button type="button" className="icon-btn" disabled={busy} aria-label={`Remove ${row.title} from Up Next`} onClick={() => edit(row.id)}><X size={14} /></button>
       </span>
     </li>)}</ol> : <p className="hint">Up Next is empty. Add an episode from its page.</p>}
+    {p.recent.length > 0 && (
+      <section className="queue-jobs" aria-label="Recently played podcasts">
+        <h3 className="queue-jobs-heading">Recently played</h3>
+        <ol className="playing-queue">
+          {p.recent.map(row => {
+            const isCurrent = p.track?.item.id === row.id;
+            const isPlaying = isCurrent && p.playing;
+            const left = row.duration > 0 ? Math.max(0, row.duration - row.position) : 0;
+            const stateText = isPlaying
+              ? 'Playing'
+              : row.completed
+                ? 'Finished'
+                : left > 0
+                  ? `${audioTime(left)} left`
+                  : audioTime(row.position);
+            const meta = [row.sourceName, stateText, !row.downloaded ? 'Not downloaded' : null, ago(row.playedAt)].filter(Boolean).join(' · ');
+            return (
+              <li key={row.id} className={isCurrent ? 'is-current-track' : undefined}>
+                <button
+                  type="button"
+                  className="queue-episode"
+                  onClick={() => {
+                    if (isCurrent) p.toggle();
+                    else if (row.downloaded) void p.play(row).catch(fail);
+                    else void p.openPassage(row, null).catch(fail);
+                  }}
+                  aria-label={isPlaying ? `Pause ${row.title}` : row.downloaded ? `Resume ${row.title}` : `Open ${row.title}`}
+                >
+                  {isPlaying ? <Pause size={13} /> : row.completed ? <Check size={13} /> : <Play size={13} />}
+                  <span>
+                    <strong>{row.title}</strong>
+                    <small>{meta}</small>
+                  </span>
+                </button>
+                {!queuedIds.has(row.id) && !isCurrent && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    disabled={busy}
+                    title="Add to Up Next"
+                    aria-label={`Add ${row.title} to Up Next`}
+                    onClick={() => addToUpNext(row.id, row.title)}
+                  >
+                    <ListPlus size={14} />
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+    )}
     {jobs.length > 0 && (
       <section className="queue-jobs" aria-label="Downloads and transcription queue">
         <h3 className="queue-jobs-heading">Downloads &amp; jobs ({jobs.length})</h3>

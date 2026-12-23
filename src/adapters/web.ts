@@ -1369,6 +1369,10 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       } else if (path === '/api/podcasts/jobs') {
         method(req, ['GET']); query(url, []);
         json(res, 200, service.podcasts.jobs());
+      } else if (path === '/api/podcasts/recent') {
+        method(req, ['GET']);
+        const values = query(url, ['limit']);
+        json(res, 200, service.podcasts.recentlyPlayed(integer(values.limit, 'limit', 1, 50) ?? 20));
       } else if (path === '/api/podcasts/queue') {
         query(url, []); method(req, ['GET', 'PATCH']);
         if (req.method === 'GET') json(res, 200, service.podcasts.upNext());
