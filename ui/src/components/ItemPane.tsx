@@ -1,16 +1,17 @@
 import { PodcastPlayer } from './PodcastPlayer.tsx';
-import { useEffect, useState, type ReactNode } from 'react';
-import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, FileText, Link2, MessageSquare, Play, X } from 'lucide-react';
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
+import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, Copy, FileText, Link2, MessageSquare, Play, X } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
 import { api, itemImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { useApp } from '../lib/context.ts';
-import { dateText, monogram, tone } from '../lib/format.ts';
+import { dateText, monogram, readingTime, tone } from '../lib/format.ts';
 import { safeLink, youtubeUrlAt } from '../lib/links.ts';
 import { parseYoutubeChapters } from '../../../src/core/youtube-chapters.ts';
 import type { EditionItem, Item, ItemReferences, ItemText } from '../lib/types.ts';
 import { PostInDetail } from './Post.tsx';
 import { Conversation } from './Conversation.tsx';
+import { SelectionBar } from './SelectionBar.tsx';
 
 export type Kind = 'article' | 'video' | 'podcast' | 'post';
 
@@ -64,17 +65,9 @@ function textNote({ whole, truncated, origin }: ItemText): string {
  * text is strangers' words, so each paragraph is a text node and nothing in it is ever markup. The summary shows until
  * the text arrives, and stays if it doesn't.
  */
-function Words({ item, summary, onLink }: { item: Item; summary: string | undefined; onLink?: ((href: string) => void) | undefined }) {
+function Words({ item, whole, summary, onLink }: { item: Item; whole: ItemText | null; summary: string | undefined; onLink?: ((href: string) => void) | undefined }) {
   const { fail } = useApp();
-  const [whole, setWhole] = useState<ItemText | null>(null);
-  const { id, hasText } = item;
-  useEffect(() => {
-    setWhole(null);
-    if (!hasText) return;
-    const controller = new AbortController();
-    void api<ItemText>(`/items/${encodeURIComponent(id)}/text`, { signal: controller.signal }).then(setWhole).catch(() => {});
-    return () => controller.abort();
-  }, [id, hasText]);
+  const { id } = item;
   const textForChapters = whole && whole.itemId === id ? whole.text : summary ?? '';
   const chapters = item.kind === 'video' ? parseYoutubeChapters(textForChapters) : [];
   const openChapter = (seconds: number) => {
@@ -193,15 +186,36 @@ function RelatedShares({ itemId, onOpenItem }: { itemId: string; onOpenItem?: ((
 }
 
 /** The open item, wherever it was opened from. */
-export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
+export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
   const kind = kindOf(item);
   const when = item.publishedAt ?? item.fetchedAt;
   const reasons = 'reasons' in item && Array.isArray(item.reasons) ? item.reasons : [];
   const href = safeLink(item.url);
   const commentsHref = safeLink(item.commentsUrl);
   const text = kind === 'post' ? item.summary || item.title : item.summary;
-  const { fail } = useApp();
+  const { announce, fail } = useApp();
   const post = kind === 'post' ? item.post : undefined;
+  const [whole, setWhole] = useState<ItemText | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [scrollBox, setScrollBox] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    setWhole(null);
+    if (kind === 'post' || !item.hasText) return;
+    const controller = new AbortController();
+    void api<ItemText>(`/items/${encodeURIComponent(item.id)}/text`, { signal: controller.signal }).then(setWhole).catch(() => {});
+    return () => controller.abort();
+  }, [item.id, item.hasText, kind]);
+  useEffect(() => { setCopied(false); }, [item.id]);
+  const activeWhole = whole && whole.itemId === item.id ? whole : null;
+  const readTime = kind === 'article' ? readingTime(activeWhole ? activeWhole.text : item.summary) : null;
+  const copyLink = () => {
+    if (!href) return;
+    void navigator.clipboard?.writeText(href).then(() => {
+      setCopied(true);
+      announce('Link copied.');
+      window.setTimeout(() => setCopied(false), 1800);
+    }, () => fail(new Error('Could not copy link.')));
+  };
   const openComments = () => {
     if (!commentsHref) return;
     if (onLink) onLink(commentsHref);
@@ -214,12 +228,28 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
         <button type="button" className={`btn${item.read ? ' is-on' : ''}`} aria-pressed={item.read} title="Toggle seen (M)" onClick={() => onToggle(item, 'read')}><Check size={14} />{item.read ? 'Seen' : 'Mark seen'}</button>
         <button type="button" className={`btn${item.saved ? ' is-on' : ''}`} aria-pressed={item.saved} title="Toggle saved (S)" onClick={() => onToggle(item, 'saved')}><Bookmark size={14} fill={item.saved ? 'currentColor' : 'none'} />{item.saved ? 'Saved' : 'Save'}</button>
         <span className="spacer" data-tauri-drag-region />
-        {commentsHref && <button type="button" className="btn" title="Open comments" onClick={openComments}><MessageSquare size={14} />Comments</button>}
+        {commentsHref && <button type="button" className="btn" title="Open comments (C)" onClick={openComments}><MessageSquare size={14} />Comments</button>}
         {href && <button type="button" className="btn btn-primary" title="Open here (O)" onClick={() => onOpen(item)}>{OPEN_LABEL[kind]}</button>}
-        {href && <button type="button" className="icon-btn" title="Open in your browser" aria-label="Open in your browser" onClick={() => onOpenOutside(item)}><ArrowUpRight size={15} /></button>}
+        {href && <button type="button" className="icon-btn" title={copied ? 'Copied' : 'Copy link'} aria-label={copied ? 'Copied' : 'Copy link'} onClick={copyLink}>{copied ? <Check size={15} /> : <Copy size={15} />}</button>}
+        {href && <button type="button" className="icon-btn" title="Open in your browser (V)" aria-label="Open in your browser" onClick={() => onOpenOutside(item)}><ArrowUpRight size={15} /></button>}
         {onClose && <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={onClose}><X size={15} /></button>}
       </div>
-      <div className="detail-scroll">
+      <div
+        ref={setScrollBox}
+        className="detail-scroll"
+        onContextMenu={event => {
+          // Leave native macOS text menus intact whenever the user has text selected or right-clicked an input.
+          if (window.getSelection()?.toString().trim()) return;
+          const target = event.target as HTMLElement | null;
+          if (target?.closest('input, textarea, [contenteditable="true"], a[href]')) return;
+          onContextMenu?.(event);
+        }}
+      >
+        <SelectionBar
+          container={scrollBox}
+          attribution={{ title: item.title, source: item.sourceName, url: href }}
+          onAskSelection={onAskSelection}
+        />
         <article className={`detail detail-${kind}`} key={item.id}>
           {post && <PostInDetail item={item} post={post} onLink={onLink ?? (link => void openPage(link).catch(fail))} />}
           {!post && <header>
@@ -227,8 +257,19 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
               {kind === 'post' && <Avatar name={item.sourceName} />}
               <span className="detail-source">{item.sourceName}</span>
               <span>{dateText(when, { dateStyle: 'medium', timeStyle: 'short' })}</span>
+              {readTime && <span>{readTime}</span>}
             </p>
-            {kind !== 'post' && <h1>{href ? <button type="button" className="title-link" onClick={() => onOpen(item)}>{item.title}</button> : item.title}</h1>}
+            {kind !== 'post' && (
+              <h1
+                className={href ? 'detail-headline is-clickable' : 'detail-headline'}
+                onClick={href ? () => {
+                  if (window.getSelection()?.toString().trim()) return;
+                  onOpen(item);
+                } : undefined}
+              >
+                {item.title}
+              </h1>
+            )}
             {item.author && kind !== 'post' && <p className="detail-author">{item.author}</p>}
           </header>}
           {kind === 'post' && !post && <p className="detail-post">{text}</p>}
@@ -238,7 +279,7 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
             </button>
           )}
           {kind === 'podcast' && <><Picture item={item} className="detail-cover" fallback={<AudioLines size={34} />} /><PodcastPlayer key={item.id} item={item} /></>}
-          {kind !== 'post' && <Words item={item} summary={text} onLink={onLink} />}
+          {kind !== 'post' && <Words item={item} whole={activeWhole} summary={text} onLink={onLink} />}
           {href && <p className="detail-host">{hostOf(href)}</p>}
           {post && <Conversation key={item.id} item={item} onOpenItem={onOpenItem} />}
           {reasons.length > 0 && (

@@ -1,11 +1,20 @@
-import { ArrowLeft, ArrowRight, AudioLines, Bookmark, Download, History, CalendarClock, CalendarDays, ChevronDown, Folder, Globe, House, Layers, Link2, MessageSquare, Moon, RefreshCw, Search, Settings, Sun, Users, AtSign } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { ArrowLeft, ArrowRight, AudioLines, Bookmark, CheckCheck, Download, History, CalendarClock, CalendarDays, ChevronDown, Folder, Globe, House, Layers, Link2, MessageSquare, Moon, Pause, RefreshCw, Search, Settings, SlidersHorizontal, Sun, Users, AtSign } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
-import { monogram, refreshedText } from '../lib/format.ts';
+import { monogram, plural, refreshedText } from '../lib/format.ts';
 import { groupWebsitesByFolder, loadCollapsed, loadCollapsedFolders, saveCollapsed, saveCollapsedFolders, toggleFolder, toggleGroup, type SideGroup } from '../lib/side-groups.ts';
 import { chooseTheme, effectiveTheme, onThemeChange, oppositeTheme, storedTheme, systemPrefersDark, type Theme } from '../lib/theme.ts';
 import { YouTubeGlyph } from './glyphs.tsx';
 import { isNetwork } from '../lib/people.ts';
+import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from './Menu.tsx';
+
+type SideSource = ReturnType<typeof useApp>['sources'][number];
+
+type SideMenuTarget =
+  | { kind: 'source'; source: SideSource }
+  | { kind: 'folder'; name: string; sources: SideSource[] }
+  | { kind: 'section'; view: 'people' | 'youtube' | 'podcasts' | 'everything' };
 
 export function Sidebar({
   availableUpdateVersion = null,
@@ -16,11 +25,12 @@ export function Sidebar({
   onInstallUpdate?(): void;
   onOpenPalette?(): void;
 } = {}) {
-  const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections } = useApp();
+  const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, bumpEpoch, announce, fail, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections, openSourceSettings } = useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [collapsedFolders, setCollapsedFolders] = useState(loadCollapsedFolders);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const [systemDark, setSystemDark] = useState(systemPrefersDark);
+  const [sideMenu, setSideMenu] = useState<{ target: SideMenuTarget; place: MenuPlace } | null>(null);
   useEffect(() => {
     const stopTheme = onThemeChange(setTheme);
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return stopTheme;
@@ -53,8 +63,17 @@ export function Sidebar({
   };
   // A link to a person from elsewhere opens their page in People.
   const onPerson = route.view === 'source' && sources.some(source => source.id === route.sourceId && isNetwork(source.connectorId));
-  const item = (view: string, label: string, icon: React.ReactNode, count?: number) => (
-    <a key={view} href={`#${view}`} aria-current={route.view === view || (view === 'connections' && route.view === 'connection') || (view === 'people' && onPerson) ? 'page' : undefined} title={label}>
+  const item = (view: string, label: string, icon: React.ReactNode, count?: number, menuSection?: 'people' | 'youtube' | 'podcasts' | 'everything') => (
+    <a
+      key={view}
+      href={`#${view}`}
+      aria-current={route.view === view || (view === 'connections' && route.view === 'connection') || (view === 'people' && onPerson) ? 'page' : undefined}
+      title={label}
+      onContextMenu={menuSection ? event => {
+        event.preventDefault();
+        setSideMenu({ target: { kind: 'section', view: menuSection }, place: { x: event.clientX, y: event.clientY } });
+      } : undefined}
+    >
       <span className="side-icon">{icon}</span>
       <span className="side-label">{label}</span>
       {Boolean(count) && <span className="side-count">{count! > 999 ? '999+' : count}</span>}
@@ -65,7 +84,16 @@ export function Sidebar({
   const websites = sources.filter(source => source.connectorId === 'rss' && source.enabled);
   const { folders: websiteFolders, unfiled: unfiledWebsites } = groupWebsitesByFolder(websites);
   const websiteLink = (source: typeof websites[number]) => (
-    <a key={source.id} href={`#source/${encodeURIComponent(source.id)}`} aria-current={route.view === 'source' && route.sourceId === source.id ? 'page' : undefined} title={source.name}>
+    <a
+      key={source.id}
+      href={`#source/${encodeURIComponent(source.id)}`}
+      aria-current={route.view === 'source' && route.sourceId === source.id ? 'page' : undefined}
+      title={source.name}
+      onContextMenu={event => {
+        event.preventDefault();
+        setSideMenu({ target: { kind: 'source', source }, place: { x: event.clientX, y: event.clientY } });
+      }}
+    >
       <span className="side-icon"><span className="side-monogram">{monogram(source.name)}</span></span>
       <span className="side-label">{source.name}</span>
     </a>
@@ -74,14 +102,126 @@ export function Sidebar({
   const hasPeople = sources.some(source => isNetwork(source.connectorId));
   const social = [
     // One row for everyone on X, Bluesky, and Mastodon. A network is a way to narrow People, not a page of its own.
-    hasPeople && item('people', 'People', <Users size={16} />, peopleUnread),
+    hasPeople && item('people', 'People', <Users size={16} />, peopleUnread, 'people'),
     // Mentions come from a connected Mastodon account, read on this computer only.
     sources.some(source => source.connectorId === 'mastodon') && item('mentions', 'Mentions', <AtSign size={16} />),
   ].filter(Boolean);
   const media = [
-    collecting.has('youtube') && item('youtube', 'YouTube', <YouTubeGlyph size={16} />),
-    collecting.has('podcast') && item('podcasts', 'Podcasts', <AudioLines size={16} />),
+    collecting.has('youtube') && item('youtube', 'YouTube', <YouTubeGlyph size={16} />, undefined, 'youtube'),
+    collecting.has('podcast') && item('podcasts', 'Podcasts', <AudioLines size={16} />, undefined, 'podcasts'),
   ].filter(Boolean);
+
+  const sideMenuEntries = useMemo<(MenuEntry | typeof SEPARATOR)[]>(() => {
+    if (!sideMenu) return [];
+    const { target } = sideMenu;
+    if (target.kind === 'source') {
+      const { source } = target;
+      return [
+        { label: 'Collect now', icon: <RefreshCw size={14} />, onSelect: () => { void refreshSource(source.id, source.name); } },
+        {
+          label: 'Mark all read',
+          icon: <CheckCheck size={14} />,
+          onSelect: () => {
+            void api<{ marked: number }>('/items/mark-read', { method: 'POST', body: { sourceId: source.id } })
+              .then(({ marked }) => {
+                bumpEpoch();
+                void loadStatus().catch(() => {});
+                announce(marked ? `Marked ${plural(marked, 'item')} read.` : `${source.name} is already read.`);
+              })
+              .catch(fail);
+          },
+        },
+        SEPARATOR,
+        { label: 'Source settings…', icon: <SlidersHorizontal size={14} />, onSelect: () => openSourceSettings(source.id) },
+        {
+          label: `Pause ${source.name}`,
+          icon: <Pause size={14} />,
+          onSelect: () => {
+            void api(`/sources/${encodeURIComponent(source.id)}`, { method: 'PATCH', body: { enabled: false } })
+              .then(() => {
+                void loadSources().catch(() => {});
+                announce(`Paused ${source.name}.`);
+              })
+              .catch(fail);
+          },
+        },
+      ];
+    }
+    if (target.kind === 'folder') {
+      return [
+        {
+          label: 'Collect folder',
+          icon: <RefreshCw size={14} />,
+          onSelect: () => {
+            void (async () => {
+              for (const source of target.sources) await refreshSource(source.id, source.name);
+            })().catch(fail);
+          },
+        },
+        {
+          label: 'Mark folder read',
+          icon: <CheckCheck size={14} />,
+          onSelect: () => {
+            void api<{ marked: number }>('/items/mark-read', { method: 'POST', body: { folder: target.name } })
+              .then(({ marked }) => {
+                bumpEpoch();
+                void loadStatus().catch(() => {});
+                announce(marked ? `Marked ${plural(marked, 'item')} read.` : `${target.name} is already read.`);
+              })
+              .catch(fail);
+          },
+        },
+      ];
+    }
+    const entries: (MenuEntry | typeof SEPARATOR)[] = [];
+    if (target.view === 'youtube' || target.view === 'podcasts') {
+      const connector = target.view === 'podcasts' ? 'podcast' : 'youtube';
+      const label = target.view === 'podcasts' ? 'Podcasts' : 'YouTube';
+      const settingsSection = target.view === 'podcasts' ? 'podcasts' : 'account-youtube';
+      entries.push(
+        { label: `Collect ${label}`, icon: <RefreshCw size={14} />, onSelect: () => { void refreshSection(connector, label); } },
+        {
+          label: `Mark all ${label} read`,
+          icon: <CheckCheck size={14} />,
+          onSelect: () => {
+            void api<{ marked: number }>('/items/mark-read', { method: 'POST', body: { connectorId: connector } })
+              .then(({ marked }) => {
+                bumpEpoch();
+                void loadStatus().catch(() => {});
+                announce(marked ? `Marked ${plural(marked, 'item')} read.` : `${label} is already read.`);
+              })
+              .catch(fail);
+          },
+        },
+        SEPARATOR,
+        { label: `${label} settings…`, icon: <SlidersHorizontal size={14} />, onSelect: () => openSettings(settingsSection) },
+      );
+    } else if (target.view === 'people') {
+      entries.push({
+        label: 'Mark all posts read',
+        icon: <CheckCheck size={14} />,
+        onSelect: () => {
+          void api<{ marked: number }>('/people/posts/mark-read', { method: 'POST', body: {} })
+            .then(({ marked }) => {
+              bumpEpoch();
+              void loadStatus().catch(() => {});
+              announce(marked ? `Marked ${plural(marked, 'post')} read.` : 'People is already read.');
+            })
+            .catch(fail);
+        },
+      });
+    } else if (target.view === 'everything') {
+      entries.push({
+        label: 'Refresh all feeds',
+        icon: <RefreshCw size={14} />,
+        onSelect: () => {
+          void refreshAll();
+          showPanel('refresh');
+        },
+      });
+    }
+    return entries;
+  }, [announce, bumpEpoch, fail, loadSources, loadStatus, openSettings, openSourceSettings, refreshAll, refreshSection, refreshSource, showPanel, sideMenu]);
   return (
     <aside className="sidebar">
       <div className="side-top" data-tauri-drag-region>
@@ -113,7 +253,7 @@ export function Sidebar({
         <nav aria-label="Library">
           {homeFrame?.available && item('home', 'Home', <House size={16} />)}
           {item('today', 'Today', <CalendarDays size={16} />)}
-          {item('everything', 'Everything', <Layers size={16} />, status?.unread)}
+          {item('everything', 'Everything', <Layers size={16} />, status?.unread, 'everything')}
           {item('saved', 'Saved', <Bookmark size={16} />, status?.saved)}
           {item('agent', 'Agent', <MessageSquare size={16} />)}
           {item('automations', 'Automations', <CalendarClock size={16} />)}
@@ -128,7 +268,16 @@ export function Sidebar({
             return (
               <div key={folder.name} className={`side-folder${folderFolded ? ' is-collapsed' : ''}`}>
                 <div className="side-folder-row">
-                  <a href={`#folder/${encodeURIComponent(folder.name)}`} className="side-folder-link" aria-current={active ? 'page' : undefined} title={`Read ${folder.name}`}>
+                  <a
+                    href={`#folder/${encodeURIComponent(folder.name)}`}
+                    className="side-folder-link"
+                    aria-current={active ? 'page' : undefined}
+                    title={`Read ${folder.name}`}
+                    onContextMenu={event => {
+                      event.preventDefault();
+                      setSideMenu({ target: { kind: 'folder', name: folder.name, sources: folder.sources }, place: { x: event.clientX, y: event.clientY } });
+                    }}
+                  >
                     <span className="side-icon"><Folder size={14} aria-hidden="true" /></span>
                     <span className="side-label">{folder.name}</span>
                     <span className="side-count">{folder.sources.length}</span>
@@ -182,6 +331,7 @@ export function Sidebar({
           </button>
         </div>
       </div>
+      {sideMenu && sideMenuEntries.length > 0 && <Menu label="Sidebar actions" place={sideMenu.place} entries={sideMenuEntries} onClose={() => setSideMenu(null)} />}
     </aside>
   );
 }

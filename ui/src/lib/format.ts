@@ -66,3 +66,11 @@ export function hourLabel(hour: number): string {
   const suffix = hour < 12 ? 'am' : 'pm';
   return `${hour % 12 === 0 ? 12 : hour % 12}${suffix}`;
 }
+
+/** Rough reading-time label for full article text, omitted for very short excerpts. */
+export function readingTime(text: string | null | undefined, minWords = 80): string | null {
+  if (!text) return null;
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  if (words < minWords) return null;
+  return `${Math.max(1, Math.round(words / 230))} min read`;
+}

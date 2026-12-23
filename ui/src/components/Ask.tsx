@@ -680,6 +680,21 @@ export const AskField = forwardRef<HTMLInputElement, {
   const busy = useAgentBusy();
   const input = useRef<HTMLInputElement | null>(null);
   const mentions = useMentions(draft, setDraft, input);
+  useEffect(() => {
+    const onPrefill = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadKey?: string; text?: string }>).detail;
+      if (!detail || detail.threadKey !== threadKey || typeof detail.text !== 'string') return;
+      setDraft(detail.text);
+      requestAnimationFrame(() => {
+        const el = input.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      });
+    };
+    window.addEventListener('fn:ask-prefill', onPrefill);
+    return () => window.removeEventListener('fn:ask-prefill', onPrefill);
+  }, [threadKey]);
   // The notice shows once, beside the item. The list's field waits for it.
   if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that is not ready here. {newChat}</p>;
   if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;

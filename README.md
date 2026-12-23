@@ -163,12 +163,12 @@ Google can take a few minutes to email a Takeout link, and it defaults to your b
 <summary><strong>Everyday reading</strong></summary>
 
 - Full-text library search built on SQLite FTS5
-- **Mark all read**, and **Save any URL** without adding a feed
+- **Mark all read**, right-click **Mark items above read**, estimated reading times, one-click **Copy link**, and **Save any URL** (including pasting links right into `⌘K`) without adding a feed
 - Collapsible website folders and nested OPML import and export
 - A built-in page pane for opening originals beside your list
 - **Referenced in** backlinks and shared-link clusters across sources
 - Clickable YouTube chapters
-- Keyboard navigation with `J`/`K`, `M`, `S`, `O`, and `⌘R`
+- Command Palette (`⌘K`), keyboard shortcuts cheat sheet (`?`), and reading keys (`J`/`K`, `M`, `S`, `O`, `V`, `C`, `A`, `Space`, `⌘R`)
 - Configurable retention limits, keeping everything by default
 - Early support for sites you sign in to, collected on request from this computer through the CLI or local API
 

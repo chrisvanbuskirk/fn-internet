@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { AudioLines, Bookmark, CalendarClock, CalendarDays, Folder, Globe, House, Layers, MessageSquare, Plug, Rss, Search, Settings, StickyNote, Users } from 'lucide-react';
+import { AudioLines, Bookmark, BookmarkPlus, CalendarClock, CalendarDays, Folder, Globe, House, Keyboard, Layers, MessageSquare, Plug, Rss, Search, Settings, StickyNote, Users } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { agentFree, ask, clearUnsent, setComposerDraft, useAgentStatus, useChosenRuntime, useNoticeSeen } from '../lib/agent.ts';
 import { useApp } from '../lib/context.ts';
-import type { Note, Page } from '../lib/types.ts';
+import { linkHost, safeLink } from '../lib/links.ts';
+import type { Item, Note, Page } from '../lib/types.ts';
 import { closeAgentReadingList } from '../lib/ui-actions.ts';
 import { YouTubeGlyph } from './glyphs.tsx';
 
@@ -21,8 +22,8 @@ interface PaletteAction {
  * Global Cmd+K / Ctrl+K navigation and Quick-Ask palette. Jumps to any view, folder, source, or note,
  * or sends a typed question straight to the on-board agent.
  */
-export function CommandPalette({ onClose }: { onClose(): void }) {
-  const { navigate, openSettings, openConnections, sources, homeFrame, fail } = useApp();
+export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; onOpenShortcuts?: () => void }) {
+  const { navigate, openSettings, openConnections, sources, homeFrame, announce, bumpEpoch, loadStatus, fail } = useApp();
   const agent = useAgentStatus();
   const { runtime } = useChosenRuntime(agent);
   const noticeSeen = useNoticeSeen(runtime?.id ?? '');
@@ -92,8 +93,21 @@ export function CommandPalette({ onClose }: { onClose(): void }) {
     }).catch(fail);
   }, [fail, go, navigate, noticeSeen, onClose, prefillAgent, runtime]);
 
+  const saveUrl = useCallback((url: string) => {
+    onClose();
+    announce('Saving link…');
+    void api<{ item: Item; existing: boolean; fetched: boolean }>('/items/save-url', { method: 'POST', body: { url } })
+      .then(result => {
+        bumpEpoch();
+        void loadStatus().catch(() => {});
+        announce(result.existing ? 'Already in Saved.' : result.fetched ? 'Saved with article text.' : 'Saved link.');
+      })
+      .catch(fail);
+  }, [announce, bumpEpoch, fail, loadStatus, onClose]);
+
   const actions = useMemo<PaletteAction[]>(() => {
     const trimmed = query.trim();
+    const pastedUrl = /^https?:\/\/\S+$/i.test(trimmed) ? safeLink(trimmed) : null;
     const list: PaletteAction[] = [
       ...(homeFrame?.available ? [{ id: 'v:home', group: 'Views', label: 'Home', keywords: 'home start page', icon: <House size={15} />, run: () => go('home') }] : []),
       { id: 'v:today', group: 'Views', label: 'Today', keywords: 'today edition daily', icon: <CalendarDays size={15} />, run: () => go('today') },
@@ -108,6 +122,7 @@ export function CommandPalette({ onClose }: { onClose(): void }) {
       { id: 'v:browser', group: 'Views', label: 'Browser', keywords: 'browser web page', icon: <Globe size={15} />, run: () => go('browser') },
       { id: 'v:connections', group: 'Views', label: 'Connections', keywords: 'connections add feeds sources directory', icon: <Plug size={15} />, run: () => { onClose(); openConnections(); } },
       { id: 'v:settings', group: 'Views', label: 'Settings', keywords: 'settings preferences sharing', icon: <Settings size={15} />, run: () => { onClose(); openSettings('general'); } },
+      ...(onOpenShortcuts ? [{ id: 'v:shortcuts', group: 'Help', label: 'Keyboard shortcuts', detail: '?', keywords: 'keyboard shortcuts keys help cheat sheet', icon: <Keyboard size={15} />, run: () => { onClose(); onOpenShortcuts(); } }] : []),
     ];
 
     const seenFolders = new Map<string, number>();
@@ -153,6 +168,18 @@ export function CommandPalette({ onClose }: { onClose(): void }) {
     if (!trimmed) return list.slice(0, 20);
     const words = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
     const matched = list.filter(entry => words.every(word => entry.label.toLowerCase().includes(word) || entry.keywords.includes(word))).slice(0, 19);
+    if (pastedUrl) {
+      const host = linkHost(pastedUrl);
+      matched.unshift({
+        id: 'save-url',
+        group: 'Saved',
+        label: host ? `Save link from ${host}` : 'Save link to Saved',
+        detail: 'Read later',
+        keywords: pastedUrl.toLowerCase(),
+        icon: <BookmarkPlus size={15} />,
+        run: () => saveUrl(pastedUrl),
+      });
+    }
     // Navigation matches come first so typing "saved" + Enter jumps to Saved; Ask Agent appears below (or first when nothing local matched).
     if (runtime) {
       matched.push({
@@ -166,7 +193,7 @@ export function CommandPalette({ onClose }: { onClose(): void }) {
       });
     }
     return matched;
-  }, [askNow, go, homeFrame?.available, notes, noticeSeen, onClose, openConnections, openSettings, query, runtime, sources]);
+  }, [askNow, go, homeFrame?.available, notes, noticeSeen, onClose, onOpenShortcuts, openConnections, openSettings, query, runtime, saveUrl, sources]);
 
   useEffect(() => { setActive(0); }, [query]);
   useEffect(() => {
@@ -194,7 +221,7 @@ export function CommandPalette({ onClose }: { onClose(): void }) {
             ref={inputRef}
             type="text"
             value={query}
-            placeholder={runtime ? 'Jump to a view, folder, source, note, or ask the agent…' : 'Jump to a view, folder, source, or note…'}
+            placeholder={runtime ? 'Jump, paste a link to save, or ask the agent…' : 'Jump to a view, source, note, or paste a link to save…'}
             aria-label="Jump or ask"
             onChange={event => setQuery(event.currentTarget.value)}
           />
