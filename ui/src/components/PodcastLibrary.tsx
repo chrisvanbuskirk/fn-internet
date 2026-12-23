@@ -21,7 +21,6 @@ export function PodcastLibrarySettings() {
   const [limit, setLimit] = useState('');
   const [busy, run] = useTask();
   const shown = useCallback((next: PodcastLibrary) => { setLibrary(next); setLatest(String(next.defaults.latest)); setLimit(String(Math.round(next.limitMiB / GiB))); }, []);
-  const load = useCallback(() => api<PodcastLibrary>('/podcasts/library').then(shown), [shown]);
   useEffect(() => {
     if (server.state !== 'running') return;
     let active = true;

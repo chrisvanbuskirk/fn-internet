@@ -376,7 +376,7 @@ export function ConnectionsModal({
   onSelect(section: ConnectionsSection): void;
   onClose(): void;
 }) {
-  const { epoch, fail, sources, loadStatus, loadSources, navigate, openSettings, server } = useApp();
+  const { epoch, fail, sources, loadStatus, loadSources, openSettings, server } = useApp();
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);

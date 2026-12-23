@@ -7,7 +7,7 @@ import { imageUrl } from '../connectors/images.js';
 import { plainText } from '../connectors/rss.js';
 
 import type { AccountProvider, AccountStatus } from './types.js';
-export type { AccountProvider, AccountStatus } from './types.js';
+export type { AccountProvider } from './types.js';
 type ProviderAccountStatus = Omit<AccountStatus, 'reconciliation'>;
 export class AccountError extends Error {
   constructor(message: string, readonly reason?: string) { super(message); }

@@ -258,7 +258,6 @@ function Chapters() {
   const p = usePodcastPlayback();
   const { fail } = useApp();
   const [busy, run] = useTask();
-  const [confirmEleven, setConfirmEleven] = useState(false);
   const track = p.track;
   const generating = Boolean(track?.detail.chapterGenerating);
   const trackId = track?.item.id;
