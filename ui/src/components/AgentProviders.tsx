@@ -227,7 +227,7 @@ export function AgentClisPanel() {
 }
 
 function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onChanged(): Promise<void> }) {
-  const { announce, keys } = useApp();
+  const { announce, bumpEpoch, keys } = useApp();
   const [secret, setSecret] = useState('');
   const [busy, run] = useTask();
   const [testing, runTest] = useTask();
@@ -239,6 +239,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
     await api(path, { method: 'DELETE' });
     await onChanged();
     refreshAgentStatus();
+    bumpEpoch();
     announce(`${provider.name} key removed.`);
   });
 
@@ -282,6 +283,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
               setSecret('');
               await onChanged();
               refreshAgentStatus();
+              bumpEpoch();
               announce(`${provider.name} key saved.`);
             });
           }}>

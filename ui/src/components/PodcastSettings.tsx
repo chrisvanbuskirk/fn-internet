@@ -12,7 +12,7 @@ import { PlaybackSettings } from './PlaybackSettings.tsx';
 import { Switch } from './ui.tsx';
 
 export function PodcastSettings({ sourceId, includeExtras = true }: { sourceId: string; includeExtras?: boolean }) {
-  const { fail, announce, epoch, openSettings } = useApp();
+  const { fail, announce, epoch, openSettings, server } = useApp();
   const [status, setStatus] = useState<PodcastStatus | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [preview, setPreview] = useState<DownloadPreview | null>(null);
@@ -21,7 +21,11 @@ export function PodcastSettings({ sourceId, includeExtras = true }: { sourceId: 
   const [busy, run] = useTask();
   const path = `/podcasts/sources/${encodeURIComponent(sourceId)}`;
   const load = useCallback(() => api<PodcastStatus>(path).then(setStatus), [path]);
-  useEffect(() => { void load().catch(fail); void native.getSettings().then(settings => setScheduler(settings.refreshEnabled)).catch(fail); }, [load, fail, epoch]);
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    void load().catch(fail);
+    void native.getSettings().then(settings => setScheduler(settings.refreshEnabled)).catch(fail);
+  }, [load, fail, epoch, server.state]);
   const saved = JSON.stringify(status?.settings);
   useEffect(() => { if (saved) setDraft(JSON.parse(saved) as Settings); }, [saved]);
   const proposed = JSON.stringify(draft);
@@ -34,7 +38,7 @@ export function PodcastSettings({ sourceId, includeExtras = true }: { sourceId: 
     return () => controller.abort();
   }, [proposed, saved, path, changed, fail]); // The serialized draft is the request identity.
   const working = status?.jobs.some(job => ['queued', 'running'].includes(job.state));
-  useEffect(() => { if (!working) return; const timer = setInterval(() => void load().catch(fail), 2000); return () => clearInterval(timer); }, [working, load, fail]);
+  useEffect(() => { if (!working || server.state !== 'running') return; const timer = setInterval(() => void load().catch(fail), 2000); return () => clearInterval(timer); }, [working, load, fail, server.state]);
   const save = async (settings: Settings, token?: string) => {
     try { setStatus(await api<PodcastStatus>(path, { method: 'PUT', body: { settings, token } })); announce('Podcast settings saved.'); }
     catch (error) { setPreview(await api<DownloadPreview>(`${path}/preview`, { method: 'POST', body: { settings } })); throw error; }
