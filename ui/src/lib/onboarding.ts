@@ -1,4 +1,4 @@
-import type { AgentCliStatus, Catalog, OnboardingKind, OnboardingSocial, OnboardingState, OnboardingStepId } from './types.ts';
+import type { AgentCliStatus, Catalog, OnboardingKind, OnboardingState, OnboardingStepId } from './types.ts';
 
 /**
  * The agent runtime each detected CLI runs as, by the core's runtime IDs (`readonly id` in `src/core/agent-*.ts`).
@@ -96,7 +96,6 @@ export interface OnboardingKindMeta {
 }
 
 export const ONBOARDING_KIND_ORDER: readonly OnboardingKind[] = ['websites', 'podcasts', 'youtube', 'people'];
-export const ONBOARDING_SOCIAL_ORDER: readonly OnboardingSocial[] = ['bluesky', 'mastodon', 'x'];
 
 export const KIND_META: Readonly<Record<OnboardingKind, OnboardingKindMeta>> = {
   websites: {

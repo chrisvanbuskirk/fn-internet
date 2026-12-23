@@ -58,7 +58,7 @@ import { chromeEngine, SITE_WORDS, SiteBrowser, SiteError, type SiteEngine, type
 import { allowedAddress, notPublicName, REFUSED_SITE_MESSAGE, refusedSite, siteScope, trimSlashes } from './site-recipes.js';
 import { FIRST_COLLECTION } from './store.js';
 
-export { HomeChoiceError, HomeRefused } from './home.js';
+export { HomeChoiceError } from './home.js';
 const HOME_PAGE = HOME_FIRST_DESIGN;
 const HOME_DESIGNS_MAX = 12;
 const HOME_SCHEDULE = 'home.schedule';
