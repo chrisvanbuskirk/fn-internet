@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { UpNextEdit, QueuedEpisode, UpNext } from '../../../src/core/types.ts';
+import type { UpNextEdit, QueuedEpisode, RecentlyPlayedEpisode, UpNext } from '../../../src/core/types.ts';
 import { PLAYBACK_DEFAULTS, playbackSkip, playbackStart, sponsorSkipTarget, type ShowPlayback } from '../../../src/core/podcast-playback.ts';
 import { SkipBumper } from './skip-bumper.ts';
 import {
@@ -30,6 +30,26 @@ type Playing = { item: Episode; detail: PodcastEpisode };
 export type ExcerptTarget = Playing & { at: number; duration: number; first?: number };
 type Panel = 'queue' | 'transcript' | 'chapters' | 'passage' | null;
 export const episodePath = (id: string) => `/podcasts/episodes/${encodeURIComponent(id)}`;
+
+const LAST_EPISODE_KEY = 'fn-podcast-last-episode';
+function readRememberedEpisode(): Episode | null {
+  try {
+    const raw = localStorage.getItem(LAST_EPISODE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<Episode>;
+    if (typeof parsed.id === 'string' && parsed.id && typeof parsed.title === 'string' && typeof parsed.sourceName === 'string') {
+      return { id: parsed.id, title: parsed.title, sourceName: parsed.sourceName };
+    }
+  } catch { /* Ignore corrupt storage. */ }
+  return null;
+}
+function writeRememberedEpisode(item: Episode) {
+  try { localStorage.setItem(LAST_EPISODE_KEY, JSON.stringify({ id: item.id, title: item.title, sourceName: item.sourceName })); }
+  catch { /* Private mode or quota. */ }
+}
+function clearRememberedEpisode() {
+  try { localStorage.removeItem(LAST_EPISODE_KEY); } catch { /* Ignore. */ }
+}
 
 function usePlayback() {
   const { fail, announce, epoch, server } = useApp();
@@ -76,9 +96,12 @@ function usePlayback() {
   const [passage, setPassage] = useState<{ item: Item; seconds: number | null } | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [queue, setQueue] = useState<UpNext | null>(null);
+  const [recent, setRecent] = useState<RecentlyPlayedEpisode[]>([]);
   const [waiting, setWaiting] = useState(false);
   const selection = useRef(0);
   const queueRead = useRef(0);
+  const recentRead = useRef(0);
+  const restored = useRef(false);
   const requestedTime = useRef<number | null>(null);
   const lastWrite = useRef(0);
   const writes = useRef(Promise.resolve());
@@ -90,20 +113,41 @@ function usePlayback() {
     if (request === queueRead.current) setQueue(result);
     return result;
   }, []);
+  const refreshRecent = useCallback(async () => {
+    const request = ++recentRead.current;
+    try {
+      const result = await api<{ items: RecentlyPlayedEpisode[] }>('/podcasts/recent?limit=20');
+      if (request === recentRead.current) setRecent(result.items);
+      return result.items;
+    } catch {
+      return [];
+    }
+  }, []);
   useEffect(() => {
     if (server.state !== 'running') return;
-    const refresh = () => { void refreshQueue().catch(fail); };
+    const refresh = () => {
+      void refreshQueue().catch(fail);
+      void refreshRecent();
+    };
     refresh();
     window.addEventListener('focus', refresh);
+    window.addEventListener('podcast-playback-changed', refresh);
     const stop = onTurnEnded(refresh);
-    return () => { ++queueRead.current; stop(); window.removeEventListener('focus', refresh); };
-  }, [server.state, epoch, fail, refreshQueue]);
+    return () => {
+      ++queueRead.current;
+      ++recentRead.current;
+      stop();
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('podcast-playback-changed', refresh);
+    };
+  }, [server.state, epoch, fail, refreshQueue, refreshRecent]);
   useEffect(() => {
     if (!waiting && panel !== 'queue') return;
     void refreshQueue().catch(fail);
+    void refreshRecent();
     const timer = setInterval(() => void refreshQueue().catch(fail), 4000);
     return () => clearInterval(timer);
-  }, [panel, waiting, refreshQueue, fail]);
+  }, [panel, waiting, refreshQueue, refreshRecent, fail]);
 
   const change = async (input: UpNextEdit) => {
     ++queueRead.current;
@@ -120,10 +164,13 @@ function usePlayback() {
     const body = { position: player.currentTime, duration: player.duration, completed: complete, at: new Date(lastWrite.current).toISOString() };
     const path = episodePath(current.item.id);
     const write = writes.current.then(() => api<PodcastEpisode>(`${path}/progress`, { method: 'PATCH', body, keepalive: true }))
-      .then(({ itemId, position, duration, completed }) => setSavedProgress({ itemId, position, duration, completed }));
+      .then(({ itemId, position, duration, completed }) => {
+        setSavedProgress({ itemId, position, duration, completed });
+        void refreshRecent();
+      });
     writes.current = write.catch(fail);
     return write;
-  }, [fail]);
+  }, [fail, refreshRecent]);
   useEffect(() => {
     const flush = () => { if (!audio.current?.paused) void save(false).catch(() => {}); };
     window.addEventListener('pagehide', flush);
@@ -133,6 +180,7 @@ function usePlayback() {
   const stop = useCallback(() => {
     ++selection.current;
     void save(false).catch(() => {});
+    clearRememberedEpisode();
     active.current = null;
     audio.current?.pause();
     audio.current?.removeAttribute('src');
@@ -140,6 +188,34 @@ function usePlayback() {
     applySleepState(IDLE_SLEEP_TIMER, false);
     setTrack(null); setPlaying(false); setTime(0); setDuration(0); setWaiting(false); setPanel(null);
   }, [save, applySleepState]);
+  // Restore the last active in-progress episode paused in the bar when reopening the window.
+  useEffect(() => {
+    if (server.state !== 'running' || restored.current || active.current) return;
+    restored.current = true;
+    const saved = readRememberedEpisode();
+    if (!saved) return;
+    const request = selection.current;
+    void api<PodcastEpisode>(episodePath(saved.id)).then(detail => {
+      if (request !== selection.current || active.current) return;
+      if (!detail.downloaded || detail.completed) {
+        clearRememberedEpisode();
+        return;
+      }
+      const player = audio.current;
+      if (!player) return;
+      active.current = { item: saved, detail };
+      setTrack(active.current);
+      chosenTime.current = null;
+      requestedTime.current = detail.position;
+      player.defaultPlaybackRate = detail.playback?.settings.speed ?? 1;
+      finished.current = false;
+      setTime(detail.position);
+      setDuration(detail.duration || detail.details?.duration || 0);
+      const revision = detail.audioRevision ? `?revision=${encodeURIComponent(detail.audioRevision)}` : '';
+      player.src = `${apiBase()}/api/v1${episodePath(saved.id)}/audio${revision}`;
+      lastWrite.current = Date.now();
+    }).catch(() => {});
+  }, [server.state]);
   const updateDetail = useCallback((detail: PodcastEpisode) => {
     if (active.current?.item.id !== detail.itemId) return;
     if (active.current.detail.audioRevision && detail.audioRevision !== active.current.detail.audioRevision) {
@@ -163,6 +239,7 @@ function usePlayback() {
       player.pause();
       active.current = { item, detail };
       setTrack(active.current);
+      writeRememberedEpisode(item);
       chosenTime.current = at ?? null;
       requestedTime.current = at ?? (detail.completed ? 0 : detail.position);
       player.defaultPlaybackRate = detail.playback?.settings.speed ?? 1;
@@ -173,7 +250,7 @@ function usePlayback() {
       }
       const revision = detail.audioRevision ? `?revision=${encodeURIComponent(detail.audioRevision)}` : '';
       player.src = `${apiBase()}/api/v1${episodePath(item.id)}/audio${revision}`;
-      lastWrite.current = Date.now();
+      lastWrite.current = 0;
     } else if (at !== undefined || finished.current) {
       chosenTime.current = at ?? null;
       const position = playbackStart(at ?? 0, player.duration, active.current!.detail.playback?.settings ?? PLAYBACK_DEFAULTS, at !== undefined, active.current!.detail.adBreaks, active.current!.detail.chapterSource ?? null);
@@ -246,6 +323,8 @@ function usePlayback() {
       // Wait only for a download that's on its way. Otherwise Up Next shows the episode with its Download button.
       if (first.downloading) setWaiting(true);
       else announce(`Download ${first.title} to keep listening.`);
+    } else {
+      clearRememberedEpisode();
     }
   };
   useEffect(() => {
@@ -266,7 +345,7 @@ function usePlayback() {
       const result = await write;
       const { itemId, position, duration, completed: saved } = result;
       setSavedProgress({ itemId, position, duration, completed: saved });
-      updateDetail(result); await refreshQueue(); return result;
+      updateDetail(result); await Promise.all([refreshQueue(), refreshRecent()]); return result;
     } catch (error) {
       if (current && active.current?.item.id === id) finished.current = detail.completed;
       throw error;
@@ -277,24 +356,24 @@ function usePlayback() {
   const scanPending = track?.detail.chapterScanPending || track?.detail.playback?.silenceState === 'pending';
   const processing = track?.detail.jobs.some(job => job.state === 'queued' || job.state === 'running');
   useEffect(() => {
-    if (!detailId) return;
+    if (!detailId || server.state !== 'running') return;
     let current = true, sequence = 0;
     const read = () => {
       const request = ++sequence;
       void api<PodcastEpisode>(episodePath(detailId)).then(detail => { if (current && request === sequence) updateDetail(detail); }).catch(error => { if (current) fail(error); });
     };
-    if (panel === 'transcript' || panel === 'chapters' || scanPending || processing) read();
+    read();
     const timer = scanPending || processing ? setInterval(read, 2500) : undefined;
     window.addEventListener('podcast-playback-changed', read);
     window.addEventListener('focus', read);
     const unsubscribe = onTurnEnded(read);
     return () => { current = false; clearInterval(timer); unsubscribe(); window.removeEventListener('podcast-playback-changed', read); window.removeEventListener('focus', read); };
-  }, [detailId, panel, processing, scanPending, fail, updateDetail]);
+  }, [detailId, panel, processing, scanPending, fail, updateDetail, epoch, server.state]);
   useEffect(() => {
-    const openQueue = () => { void refreshQueue(); setPanel('queue'); };
+    const openQueue = () => { void refreshQueue(); void refreshRecent(); setPanel('queue'); };
     window.addEventListener('fn:open-up-next', openQueue);
     return () => window.removeEventListener('fn:open-up-next', openQueue);
-  }, [refreshQueue]);
+  }, [refreshQueue, refreshRecent]);
   const setSpeed = (value: number) => {
     const id = active.current?.detail.playback?.sourceId;
     if (!id) return;
@@ -411,14 +490,14 @@ function usePlayback() {
         }
       }
       setTime(player.currentTime);
-      if (!player.paused && Date.now() - lastWrite.current > 10000) void save(false).catch(() => {});
+      if (!player.paused && player.currentTime >= 1 && (lastWrite.current === 0 || Date.now() - lastWrite.current > 10000)) void save(false).catch(() => {});
     },
     onSeeked: () => { if (audio.current?.paused && !audio.current.ended) void save(false).catch(() => {}); },
     onEnded: () => void ended().catch(fail),
     onError: () => { if (active.current) { setPlaying(false); fail(new Error('This audio could not be played. Check the episode’s download.')); } },
   };
   const sleepTimerLabel = sleepTimerShortLabel(sleepTimer);
-  return { audio, audioEvents, excerpt, setExcerpt, track, playing, time, duration, speed, setSpeed, skipSponsors, setSkipSponsors, volume, setVolume, sleepTimer, sleepTimerLabel, setSleepTimer, extendSleepTimer: addSleepTime, savedProgress, queue, change, refreshQueue, waiting,
+  return { audio, audioEvents, excerpt, setExcerpt, track, playing, time, duration, speed, setSpeed, skipSponsors, setSkipSponsors, volume, setVolume, sleepTimer, sleepTimerLabel, setSleepTimer, extendSleepTimer: addSleepTime, savedProgress, queue, recent, change, refreshQueue, refreshRecent, waiting,
     play, openPassage, passage, toggle, seek, skipAd, stop, markCompleted, panel, setPanel, updateDetail };
 }
 

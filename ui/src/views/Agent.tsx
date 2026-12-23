@@ -4,14 +4,12 @@ import { agentApi, agentFree, ask, chooseRuntime, clearExchanges, clearUnsent, c
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
 import { excerptTime } from '../../../src/core/podcast-excerpts.ts';
-import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
-import { openPage } from '../lib/browser.ts';
 import { chatCopy, type CopyFormat } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { ago, plural } from '../lib/format.ts';
 import { SECTION_NAMES } from '../lib/refresh.ts';
 import { NETWORK_NAMES } from '../lib/people.ts';
-import { safeLink, youtubeUrlAt } from '../lib/links.ts';
+import { useOpenItem } from '../lib/open-item.ts';
 import { settledMessages } from '../lib/live-turn.ts';
 import type { AgentChat, AgentRuntimeStatus, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
 import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy } from '../components/Ask.tsx';
@@ -174,11 +172,12 @@ function DeleteConfirm({ chat, onDelete, onKeep, compact }: { chat: AgentChat; o
 
 function ChatBar({ chat, automationNoteId, editing, actions, onMenu }: { chat: AgentChat; automationNoteId?: string | null; editing: Editing | null; actions: ChatActions; onMenu(place: MenuPlace): void }) {
   const copy = useCopy();
-  const { fail, navigate, sources } = useApp();
+  const { fail, sources } = useApp();
+  const { openItemById } = useOpenItem();
   const about = aboutLabel(chat, sources);
   const story = chat.context?.kind === 'item' && !chat.context.removed ? chat.context.itemId : null;
   // The story opens in its source's list (or Saved for saved links), where podcasts play and stored article text shows.
-  const openStory = (id: string) => void api<Item>(`/items/${encodeURIComponent(id)}`).then(item => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id })).catch(fail);
+  const openStory = (id: string) => void openItemById(id).catch(fail);
   const mine = editing?.chatId === chat.id && editing.where === 'bar' ? editing.kind : null;
   if (mine === 'rename') return <RenameForm chat={chat} className="detail-bar chat-bar" onSave={title => actions.rename(chat, title)} onCancel={actions.stopEditing} />;
   return (
@@ -199,7 +198,7 @@ function ChatBar({ chat, automationNoteId, editing, actions, onMenu }: { chat: A
 
 function Conversation({ chatId, foundMessage, status, reload, editing, actions, onMenu, onSend, onDecided }: { chatId: string; foundMessage: string | null; status: AgentStatus; reload: number; editing: Editing | null; actions: ChatActions; onMenu(chat: AgentChat, place: MenuPlace): void; onSend(question: string, runtime: string, model: string | null): void; /** A card here was decided, so the list's waiting marks change. */ onDecided(): void }) {
   const { epoch, fail, loadStatus, loadSources, navigate } = useApp();
-  const player = usePodcastPlayback();
+  const { openItem, openCitation } = useOpenItem();
   const [chat, setChat] = useState<AgentChat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [automationNoteId, setAutomationNoteId] = useState<string | null>(null);
@@ -263,25 +262,6 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const latestProposals = latest?.proposals.length ?? 0;
   useEffect(() => { if (latest?.running || latestProposals > 0) last.current?.scrollIntoView({ block: 'end' }); }, [latest?.running, latest?.text, latestProposals]);
   useEffect(() => { if (!foundMessage) last.current?.scrollIntoView({ block: 'end' }); }, [foundMessage, messages.length]);
-  const openItemInReader = (item: Item, seconds?: number) => {
-    if (item.connectorId === 'podcast' && seconds !== undefined) {
-      void player.openPassage(item, seconds).catch(fail);
-      return;
-    }
-    if (item.connectorId === 'youtube' && seconds !== undefined) {
-      const ytUrl = youtubeUrlAt(item.url, seconds);
-      if (ytUrl) { void openPage(ytUrl).catch(fail); return; }
-    }
-    navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
-  };
-  const openCitation = (cited: { id: string; url: string; seconds?: number }) => {
-    void api<Item>(`/items/${encodeURIComponent(cited.id)}`).then(item => openItemInReader(item, cited.seconds), error => {
-      if (!isNotFound(error)) { fail(error); return; }
-      const link = cited.seconds !== undefined ? youtubeUrlAt(cited.url, cited.seconds) ?? safeLink(cited.url) : safeLink(cited.url);
-      if (link) void openPage(link).catch(fail);
-      else fail(new Error('That item is no longer in your library.'));
-    });
-  };
   return (
     <section className="detail-pane" aria-label="Chat">
       {chat && <ChatBar chat={chat} automationNoteId={automationNoteId} editing={editing} actions={actions} onMenu={place => onMenu(chat, place)} />}
@@ -292,7 +272,7 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
             const canAutomate = !chat?.automationId && chat?.origin !== 'item';
             return <Message key={message.id} message={message} chatId={chatId} found={message.id === foundMessage} onDecided={decided} onCited={openCitation} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={chat?.origin === 'home' ? 'home' : 'note'} />;
           })}
-          <Answers threadKey={threadKey} onOpen={item => openItemInReader(item, item.seconds)} onChanged={decided} />
+          <Answers threadKey={threadKey} onOpen={item => openItem(item, item.seconds)} onChanged={decided} />
           <div ref={last} aria-hidden="true" />
         </div>
       </div>
@@ -508,25 +488,13 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
 }
 
 function NoteView({ note, status, onUpdated, onDeleted, onChanged }: { note: Note; status: AgentStatus; onUpdated(note: Note): void; onDeleted(): void; onChanged(): void }) {
-  const { fail, navigate } = useApp();
   const [busy, run] = useTask();
   const copy = useCopy();
-  const player = usePodcastPlayback();
+  const { openItem } = useOpenItem();
   const { runtime, ready: runtimes } = useChosenRuntime(status);
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
   const [audioRefreshKey, setAudioRefreshKey] = useState(0);
-  const openItem = (item: Item, seconds?: number) => {
-    if (item.connectorId === 'podcast' && seconds !== undefined) {
-      void player.openPassage(item, seconds).catch(fail);
-      return;
-    }
-    if (item.connectorId === 'youtube' && seconds !== undefined) {
-      const ytUrl = youtubeUrlAt(item.url, seconds);
-      if (ytUrl) { void openPage(ytUrl).catch(fail); return; }
-    }
-    navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id });
-  };
   const refreshNote = () => {
     onChanged();
     setAudioRefreshKey(n => n + 1);
@@ -579,6 +547,7 @@ interface ChatActions {
 /** Chats with the agent, from the same stored record the API, CLI, and MCP use. */
 export function AgentView() {
   const { route, navigate, fail, epoch, announce, sources } = useApp();
+  const { openItem } = useOpenItem();
   const status = useAgentStatus();
   const { runtime: activeRuntime } = useChosenRuntime(status);
   const starterNoticeSeen = useNoticeSeen(activeRuntime?.id ?? '');
@@ -857,7 +826,7 @@ export function AgentView() {
           <section className="detail-pane" aria-label="New chat">
             <div className="detail-bar" data-tauri-drag-region><h1 className="chat-title">New chat</h1></div>
             <div className="detail-scroll">{unsent?.exchanges.length
-              ? <div className="detail chat-log"><Answers threadKey={NEW_CHAT} onOpen={item => navigate(item.connectorId === 'saved-page' ? 'saved' : `source/${encodeURIComponent(item.sourceId)}`, { item: item.id })} onChanged={changed} /></div>
+              ? <div className="detail chat-log"><Answers threadKey={NEW_CHAT} onOpen={item => openItem(item, item.seconds)} onChanged={changed} /></div>
               : (
                 <Empty title="Ask about your library, or ask it to change something" detail="Type @ for people or # for sources, folders, and notes. Changes wait for confirmation unless explicitly requested with Undo.">
                   {activeRuntime && starterNoticeSeen && starterPrompts.length > 0 && (

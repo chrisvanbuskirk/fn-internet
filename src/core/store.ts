@@ -127,6 +127,12 @@ const storedPost = (value: unknown) => {
 /** Which posts People shows: from these networks, from people who aren't quieted, without what X's hidden words leave out. */
 export interface PeopleFilter { networks: readonly string[]; favorite?: boolean | undefined; hiddenWords: readonly string[] }
 
+function pushHiddenWords(clauses: string[], params: (string | number)[], hiddenWords?: readonly string[]): void {
+  if (!hiddenWords?.length) return;
+  clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
+  params.push(JSON.stringify(hiddenWords));
+}
+
 const ITEM_COLUMNS = 'i.*, s.name AS source_name, s.connector_id, s.image_url AS source_image_url, (SELECT CASE WHEN t.truncated = 1 THEN 3 WHEN t.whole = 1 THEN 2 ELSE 1 END FROM item_texts t WHERE t.item_id = i.id) AS has_text';
 const itemFromRow = (r: Row): Item => {
   const post = storedPost(r.post);
@@ -644,14 +650,12 @@ export class Store {
 
   /** Counts an attempt before it happens, so a failure can't make room for another one. */
   settingCount(key: string, limit: number): boolean {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const used = Number(this.settingGet(key) ?? 0);
-      if (used >= limit) { this.db.exec('ROLLBACK'); return false; }
+      if (used >= limit) return false;
       this.settingSet(key, used + 1);
-      this.db.exec('COMMIT');
       return true;
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   private syncNoteCitations(noteId: string, body: string): void {
@@ -722,10 +726,7 @@ export class Store {
         : "((s.enabled = 1 AND s.removed_at IS NULL) OR s.connector_id = 'saved-page')",
     ];
     const params: (string | number)[] = [...allowedConnectors];
-    if (hiddenWords.length) {
-      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
-      params.push(JSON.stringify(hiddenWords));
-    }
+    pushHiddenWords(clauses, params, hiddenWords);
     if (scope.folders?.length) {
       clauses.push(`(${scope.folders.map(() => 'lower_u(s.folder) = lower_u(?)').join(' OR ')})`);
       params.push(...scope.folders);
@@ -1136,8 +1137,7 @@ export class Store {
   /** Adds a whole chat or nothing. What arrives is never able to run: only the record of it is kept. */
   chatImport(record: { chat: Omit<AgentChat, 'messageCount' | 'origin' | 'context' | 'waiting'> & { place: ChatPlace }; messages: Omit<AgentMessage, 'chatId'>[]; proposals: Omit<AgentProposal, 'chatId' | 'windowChange'>[] }): void {
     const { chat, messages, proposals } = record;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    this.atomically(() => {
       this.db.prepare('INSERT INTO agent_chats(id, title, named, runtime, model, archived, imported, origin, context, context_day, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)')
         .run(chat.id, chat.title, Number(chat.named), chat.runtime, chat.model ?? null, Number(chat.archived), chat.place.origin, chat.place.context ?? null, chat.place.day ?? null, chat.createdAt, chat.updatedAt);
       const addMessage = this.db.prepare('INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)');
@@ -1150,11 +1150,7 @@ export class Store {
       for (const proposal of proposals) {
         addProposal.run(proposal.id, chat.id, proposal.messageId, proposal.digest, proposal.level, proposal.title, JSON.stringify(proposal.changes), proposal.status, proposal.outcome, proposal.createdAt, proposal.expiresAt, proposal.decidedAt);
       }
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   /** Takes a proposal once, across every process sharing this library. */
@@ -1176,22 +1172,15 @@ export class Store {
   }
 
   blueskyConnect(identity:{id:string;username:string;name:string},now:Date){
-    this.db.exec('BEGIN IMMEDIATE');
-    try{
+    this.atomically(()=>{
       const previous=this.blueskyIdentity();
-      if(previous&&previous.id!==identity.id){
-        const owned=this.db.prepare("SELECT source_id FROM account_sources WHERE provider='bluesky' AND account_id=? AND present=1").all(previous.id);
-        for(const row of owned){
-          this.db.prepare('UPDATE account_sources SET present=0,restore_enabled=(SELECT enabled FROM sources WHERE id=?) WHERE source_id=?').run(String(row.source_id),String(row.source_id));
-          this.db.prepare('UPDATE sources SET enabled=0 WHERE id=?').run(String(row.source_id));
-        }
-        this.db.prepare("DELETE FROM account_reconcile_leases WHERE provider='bluesky'").run();
+      if(previous?.id!==identity.id){
+        this.accountSourcesRelease('bluesky',identity.id);
+        if(previous)this.db.prepare("DELETE FROM account_reconcile_leases WHERE provider='bluesky'").run();
       }
-      if(previous?.id!==identity.id)this.db.prepare("UPDATE account_reconciliation SET next_check_at=NULL WHERE provider='bluesky' AND account_id=?").run(identity.id);
       this.db.prepare(`INSERT INTO public_connections(provider,account_id,username,name,connected_at) VALUES ('bluesky',?,?,?,?)
         ON CONFLICT(provider) DO UPDATE SET account_id=excluded.account_id,username=excluded.username,name=excluded.name,connected_at=excluded.connected_at`).run(identity.id,identity.username,identity.name,now.toISOString());
-      this.db.exec('COMMIT');
-    }catch(error){this.db.exec('ROLLBACK');throw error;}
+    });
   }
 
   blueskyCounts(accountId:string){
@@ -1257,16 +1246,14 @@ export class Store {
 
   /** Takes what the agent is about to spend from the same allowance as collecting posts. Near midnight it counts against both days, as collecting does. */
   reserveXSpend(accountId: string, micros: number, now: number): { days: string[] } | null {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const limit = this.xFeedState(accountId).settings.dailyBudgetCents * 10000;
       const days = [...new Set([budgetDay(now), budgetDay(now + 120000)])];
       const used = (day: string) => Number(this.db.prepare('SELECT used_micros FROM x_post_budget WHERE account_id=? AND day=?').get(accountId, day)?.used_micros ?? 0);
-      if (days.some(day => used(day) + micros > limit)) { this.db.exec('COMMIT'); return null; }
+      if (days.some(day => used(day) + micros > limit)) return null;
       for (const day of days) this.db.prepare('INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros').run(accountId, day, micros);
-      this.db.exec('COMMIT');
       return { days };
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** Gives back what a read turned out not to need. A failure gives back nothing, because X may still have charged. */
@@ -1275,38 +1262,34 @@ export class Store {
   }
 
   xConfigure(accountId: string, settings: XFeedSettings, activateFollows: boolean) {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    this.atomically(() => {
       // Favorites are kept on each person, so the settings never hold a second list of them.
       this.db.prepare(`INSERT INTO x_feed_state(account_id, settings) VALUES (?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`).run(accountId, JSON.stringify({ ...settings, favorites: [] }));
       const chosen = new Set(settings.favorites);
       for (const id of this.favoriteIds('x')) if (!chosen.has(id)) this.db.prepare('UPDATE sources SET favorite = 0 WHERE id = ?').run(id);
       for (const id of chosen) this.db.prepare("UPDATE sources SET favorite = 1 WHERE id = ? AND connector_id = 'x'").run(id);
       if (activateFollows) this.db.prepare(`UPDATE sources SET enabled=1 WHERE removed_at IS NULL AND id IN (SELECT source_id FROM account_sources WHERE provider='x' AND account_id=? AND present=1)`).run(accountId);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   reserveXPosts(accountId: string, token: string, now: number, force: boolean, requested: number) {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const state = this.xFeedState(accountId), budget = this.xBudget(accountId, now);
       const days = [...new Set([budget.day,budgetDay(now+120000)])];
       const available = Math.min(...days.map(day=>Math.max(0,Math.floor((state.settings.dailyBudgetCents*10000-Number(this.db.prepare('SELECT used_micros FROM x_post_budget WHERE account_id=? AND day=?').get(accountId,day)?.used_micros??0))/POST_COST_MICROS))));
       const reason: 'paused' | 'no_people' | 'busy' | 'cooldown' | 'budget_exhausted' | null = !state.settings.enabled ? 'paused' : !this.xSources(accountId).some(source=>source.enabled) ? 'no_people' : state.leaseUntil && Date.parse(state.leaseUntil) > now ? 'busy'
         : !force && state.lastAttemptAt && now - Date.parse(state.lastAttemptAt) < X_COOLDOWN_MS ? 'cooldown' : available < 5 ? 'budget_exhausted' : null;
       const limit = Math.min(requested, 50, available);
-      if (reason) { this.db.exec('COMMIT'); return { reason, limit: 0, cursor: state.cursor, days }; }
+      if (reason) return { reason, limit: 0, cursor: state.cursor, days };
       for(const day of days)this.db.prepare(`INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros`).run(accountId,day,limit*POST_COST_MICROS);
       this.db.prepare(`UPDATE x_feed_state SET lease_token=?,lease_until=?,last_attempt_at=? WHERE account_id=?`).run(token,new Date(now+120000).toISOString(),new Date(now).toISOString(),accountId);
-      this.db.exec('COMMIT'); return { reason: null, limit, cursor: state.cursor, days };
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      return { reason: null, limit, cursor: state.cursor, days };
+    });
   }
 
   commitXPosts(accountId: string, token: string, now: number, days: string[], reserved: number, returned: number, cursor: string | null, posts: { authorId: string; item: IncomingItem }[],
       log: { run: CollectionRun; people: Source[]; filtered: ReadonlyMap<string, { excluded: number; outsideRetention: number }> }) {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const lock = this.db.prepare('SELECT * FROM x_feed_state WHERE account_id=?').get(accountId);
       if (lock?.lease_token !== token || Date.parse(String(lock.lease_until)) <= now) throw new Error('X collection lease expired.');
       if (returned > reserved || returned < 0) throw new Error('X exceeded its reserved post allowance.');
@@ -1356,8 +1339,8 @@ export class Store {
       this.collection.finish(log.run.id, '', returned ? 'checked' : 'empty', now, total);
       for(const day of days)this.db.prepare('UPDATE x_post_budget SET used_micros=used_micros-? WHERE account_id=? AND day=?').run((reserved-returned)*POST_COST_MICROS,accountId,day);
       this.db.prepare('UPDATE x_feed_state SET cursor=?,last_checked_at=?,last_error=NULL,lease_token=NULL,lease_until=NULL WHERE account_id=?').run(cursor,new Date(now).toISOString(),accountId);
-      this.db.exec('COMMIT'); return total.inserted;
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      return total.inserted;
+    });
   }
 
   xFeedError(accountId: string, token: string, error: string) {
@@ -1402,13 +1385,11 @@ export class Store {
 
   /** Recheck both addresses under the write lock. A repeated import never revives a removal or changes a paused source. */
   importSubscription(original: string, resolved: string, connectorId: SubscriptionKind, name: string, folder?: string | null): FeedImportResult {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const known = this.knownSubscription(original) ?? this.knownSubscription(resolved);
       if (!known) this.sourceAdd({ name, connectorId, config: { url: resolved }, weight: 1, folder });
-      this.db.exec('COMMIT');
       return known ?? { status: 'added', name, connectorId };
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   sourceAdd(input: { connectorId: string; name: string; config: Record<string, unknown>; weight: number; folder?: string | null }): Source {
@@ -1423,16 +1404,14 @@ export class Store {
       .get(input.connectorId, config)!);
     if (!this.sourceRemoved(existing.id)) return existing;
     // Adding it again is a person changing their mind, so it starts fresh under the name they gave.
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    this.atomically(() => {
       // Its first collection runs again, so it brings its newest items and not everything it once passed over.
       this.db.prepare('UPDATE sources SET removed_at = NULL, enabled = 1, name = ?, weight = ?, folder = ?, last_error = NULL, last_synced_at = NULL WHERE id = ?').run(input.name, input.weight, folder, existing.id);
       this.db.prepare('DELETE FROM removed_items WHERE source_id = ?').run(existing.id);
       this.db.prepare('DELETE FROM passed_items WHERE source_id = ?').run(existing.id);
       // Adding it by hand is the latest word, so an old follow can't pause it again later.
       this.db.prepare('UPDATE account_sources SET restore_enabled = NULL WHERE source_id = ?').run(existing.id);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
     return this.sourceGet(existing.id);
   }
 
@@ -1448,25 +1427,21 @@ export class Store {
 
   /** Takes it out of the library, with everything it collected except what was saved. Adding it again starts fresh. */
   sourceRemove(id: string, now: string): number {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const removed = Number(this.db.prepare('DELETE FROM items WHERE source_id = ? AND is_saved = 0').run(id).changes);
       this.db.prepare('DELETE FROM removed_items WHERE source_id = ?').run(id);
       this.db.prepare('DELETE FROM passed_items WHERE source_id = ?').run(id);
       this.db.prepare('UPDATE sources SET removed_at = ?, enabled = 0, podcast_discovery = NULL, podcast_notify = 0, cursor = NULL, last_error = NULL, sync_token = NULL, sync_lease_until = NULL, schedule = NULL, retention = NULL, folder = NULL WHERE id = ?').run(now, id);
-      this.db.exec('COMMIT');
       return removed;
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** Remembers it, so a refresh can't bring it back as new and unread. */
   itemRemove(item: { id: string; sourceId: string; externalId: string }, now: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    this.atomically(() => {
       this.db.prepare('INSERT OR IGNORE INTO removed_items(source_id, external_id, removed_at) VALUES (?, ?, ?)').run(item.sourceId, item.externalId, now);
       this.db.prepare('DELETE FROM items WHERE id = ?').run(item.id);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   sourceGet(id: string): Source {
@@ -1484,8 +1459,7 @@ export class Store {
 
   /** A database lease serializes web, CLI and scheduled reconciliation before any paid reads. */
   acquireReconciliation(provider: AccountSourceProvider, accountId: string, token: string, now: Date, force: boolean): 'acquired' | 'not_due' | 'in_progress' {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const lock = this.db.prepare('SELECT * FROM account_reconcile_leases WHERE provider = ?').get(provider);
       let result: 'acquired' | 'not_due' | 'in_progress' = 'acquired';
       if (lock && String(lock.lease_until) > now.toISOString()) result = 'in_progress';
@@ -1500,45 +1474,38 @@ export class Store {
           ON CONFLICT(provider, account_id) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, next_check_at = excluded.next_check_at`)
           .run(provider, accountId, now.toISOString(), new Date(now.getTime() + 3_600_000).toISOString());
       }
-      this.db.exec('COMMIT');
       return result;
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   reconciliationError(provider: AccountSourceProvider, accountId: string, token: string, now: Date, error: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    this.atomically(() => {
       if (this.db.prepare('SELECT token FROM account_reconcile_leases WHERE provider = ?').get(provider)?.token === token) {
         this.db.prepare(`UPDATE account_reconciliation SET last_error = ?, next_check_at = ? WHERE provider = ? AND account_id = ?`)
           .run(error, new Date(now.getTime() + 3_600_000).toISOString(), provider, accountId);
         this.db.prepare('DELETE FROM account_reconcile_leases WHERE provider = ? AND token = ?').run(provider, token);
       }
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** A page import registers only newly created sources; it never removes follows. */
   sourceImport(inputs: AccountSourceProposal[], provider: AccountSourceProvider, accountId: string): { added: number; existing: number } {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const result = this.applyAccountSources(inputs, provider, accountId, false, false);
-      this.db.exec('COMMIT');
       return { added: result.added, existing: result.existing };
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   commitReconciliation(inputs: AccountSourceProposal[], provider: AccountSourceProvider, accountId: string, token: string, now: Date, intervalHours: number, adoptExisting: boolean): { added: number; existing: number; removed: number; restored: number } {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const lease = this.db.prepare('SELECT * FROM account_reconcile_leases WHERE provider = ?').get(provider);
       if (lease?.token !== token || lease.account_id !== accountId || String(lease.lease_until) <= now.toISOString()) throw new Error('Reconciliation lease expired.');
       const result = this.applyAccountSources(inputs, provider, accountId, true, adoptExisting);
       this.db.prepare(`UPDATE account_reconciliation SET last_checked_at = ?, next_check_at = ?, last_error = NULL
         WHERE provider = ? AND account_id = ?`).run(now.toISOString(), new Date(now.getTime() + intervalHours * 3_600_000).toISOString(), provider, accountId);
       this.db.prepare('DELETE FROM account_reconcile_leases WHERE provider = ? AND token = ?').run(provider, token);
-      this.db.exec('COMMIT');
       return result;
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   private applyAccountSources(inputs: AccountSourceProposal[], provider: AccountSourceProvider, accountId: string, fullList: boolean, adoptExisting: boolean) {
@@ -1671,8 +1638,7 @@ export class Store {
    * An event already here keeps its read and done state, and the position only moves forward.
    */
   inboxAdd(account: string, events: { id: string; kind: string; actor: unknown; externalId: string; ref: string; url: string; post: unknown; at: string }[], newestId: string | null, moreWaiting: boolean, at: string): number {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       let added = 0;
       const insert = this.db.prepare(`INSERT OR IGNORE INTO inbox_events(account, id, kind, actor, external_id, ref, url, post, event_at, collected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       for (const event of events) added += Number(insert.run(account, event.id, event.kind, JSON.stringify(event.actor), event.externalId, event.ref, event.url, JSON.stringify(event.post), event.at, at).changes);
@@ -1681,9 +1647,8 @@ export class Store {
       this.db.prepare(`INSERT INTO inbox_state(account, newest_id, last_checked_at, last_attempt_at, last_error, more_waiting) VALUES (?, ?, ?, ?, NULL, ?)
         ON CONFLICT(account) DO UPDATE SET newest_id = excluded.newest_id, last_checked_at = excluded.last_checked_at, last_attempt_at = excluded.last_attempt_at, last_error = NULL, more_waiting = excluded.more_waiting`)
         .run(account, newest, at, at, Number(moreWaiting));
-      this.db.exec('COMMIT');
       return added;
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** One account's mentions, newest first, continuing after a position so that marking one read while paging skips nothing. */
@@ -1833,8 +1798,7 @@ export class Store {
 
   /** Store the feed and its automatic podcast jobs under the same sync lease. */
   commitSync(source: Source, token: string, batch: SyncBatch & { remembered?: string[]; failed?: boolean }, run: CollectionRun, counts: CollectionCounts, at: number, queueEpisodes: (ids: string[]) => void): number {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomically(() => {
       const lock = this.db.prepare('SELECT sync_token FROM sources WHERE id = ?').get(source.id);
       if (lock?.sync_token !== token) throw new Error('Sync lease expired; retry this source.');
       const now = new Date().toISOString();
@@ -1855,9 +1819,7 @@ export class Store {
         if (episodes.length) {
           if (source.lastSyncedAt) this.podcasts.recordRelease(run.id, source.id, episodes, source.lastSyncedAt, Date.parse(now));
           // Media jobs can fail independently of a successful feed read. Keep the feed and discard any partial queue changes.
-          this.db.exec('SAVEPOINT podcast_jobs');
-          try { queueEpisodes(episodes); } catch { this.db.exec('ROLLBACK TO podcast_jobs'); }
-          this.db.exec('RELEASE podcast_jobs');
+          try { this.atomically(() => queueEpisodes(episodes)); } catch { /* Savepoint rolled back by atomically(). */ }
         }
       }
       this.db.prepare(`UPDATE sources SET cursor = ?, last_synced_at = ?, image_url = COALESCE(?, image_url), avatar_url = COALESCE(?, avatar_url),
@@ -1867,12 +1829,8 @@ export class Store {
       const reason = batch.stopped ?? (batch.failed ? 'failed' : batch.slowedDown ? 'partial_rate_limit' : batch.incomplete ? 'partial_read'
         : batch.notModified ? 'unchanged' : counts.found ? 'checked' : 'empty');
       this.collection.finish(run.id, source.id, reason, at, counts);
-      this.db.exec('COMMIT');
       return inserted;
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   /**
@@ -1996,10 +1954,7 @@ export class Store {
       clauses.push(`s.connector_id IN (${query.people.networks.map(() => '?').join(', ')})`, 's.enabled = 1', 's.removed_at IS NULL');
       params.push(...query.people.networks);
       if (query.people.favorite !== undefined) { clauses.push('s.favorite = ?'); params.push(Number(query.people.favorite)); }
-      if (query.people.hiddenWords.length) {
-        clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
-        params.push(JSON.stringify(query.people.hiddenWords));
-      }
+      pushHiddenWords(clauses, params, query.people.hiddenWords);
     }
     if (query.before !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) <= ?'); params.push(query.before); }
     if (query.fetchedBefore !== undefined) { clauses.push('i.fetched_at <= ?'); params.push(query.fetchedBefore); }
@@ -2152,10 +2107,7 @@ export class Store {
       "((s.enabled = 1 AND s.removed_at IS NULL) OR s.connector_id = 'saved-page' OR i.is_saved = 1)",
     ];
     const params: (string | number)[] = [...unique];
-    if (hiddenWords.length) {
-      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
-      params.push(JSON.stringify(hiddenWords));
-    }
+    pushHiddenWords(clauses, params, hiddenWords);
     const rows = this.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items i JOIN sources s ON s.id = i.source_id WHERE ${clauses.join(' AND ')}`).all(...params);
     return new Map(rows.map(row => { const item = itemFromRow(row); return [item.id, item]; }));
   }
@@ -2214,10 +2166,7 @@ export class Store {
       clauses.push(`s.connector_id IN (${options.connectorIds.map(() => '?').join(', ')})`);
       params.push(...options.connectorIds);
     }
-    if (options.hiddenWords?.length) {
-      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
-      params.push(JSON.stringify(options.hiddenWords));
-    }
+    pushHiddenWords(clauses, params, options.hiddenWords);
     const rows = this.db.prepare(`SELECT DISTINCT ${ITEM_COLUMNS}
       FROM item_links il
       JOIN items i ON i.id = il.item_id
@@ -2269,10 +2218,7 @@ export class Store {
     }
     if (options.favoritesOnly) clauses.push('s.favorite = 1');
     if (options.folder) { clauses.push('lower_u(s.folder) = lower_u(?)'); params.push(options.folder); }
-    if (options.hiddenWords?.length) {
-      clauses.push(`NOT (s.connector_id = 'x' AND hides_words(i.title || ' ' || COALESCE(i.summary, '') || ' ' || COALESCE(i.post_words, ''), ?))`);
-      params.push(JSON.stringify(options.hiddenWords));
-    }
+    pushHiddenWords(clauses, params, options.hiddenWords);
     const rows = this.db.prepare(`SELECT il.host, il.canonical_url, s.name AS source_name, s.id AS source_id
       FROM item_links il
       JOIN items i ON i.id = il.item_id

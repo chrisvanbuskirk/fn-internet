@@ -20,7 +20,7 @@ import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
 import { CopyValue, ExternalLink, Field, Switch } from '../components/ui.tsx';
-import { BlueskyPage, ChildList, CollectNow, Latest, MastodonPage, SectionKeep, SectionOverview, SectionRefresh, XPage, YouTubePage } from './ConnectionDetail.tsx';
+import { ChildList, CollectNow, Latest, SectionKeep, SectionOverview, SectionRefresh } from './ConnectionDetail.tsx';
 
 function uptimeLabel(startedAt?: string): string | null {
   if (!startedAt) return null;
@@ -813,22 +813,6 @@ export function AboutPane({ version }: { version: string }) {
       <LinkRow url={`${apiBase()}/terms`} icon={FileText}>Terms</LinkRow>
     </Section>
   );
-}
-
-export function AccountXPane() {
-  return <div id="settings-account-x"><XPage embedded /></div>;
-}
-
-export function AccountYouTubePane() {
-  return <div id="settings-account-youtube"><YouTubePage embedded /></div>;
-}
-
-export function AccountBlueskyPane() {
-  return <div id="settings-account-bluesky"><BlueskyPage embedded /></div>;
-}
-
-export function AccountMastodonPane() {
-  return <div id="settings-account-mastodon"><MastodonPage embedded /></div>;
 }
 
 export function useHostState(): HostState {

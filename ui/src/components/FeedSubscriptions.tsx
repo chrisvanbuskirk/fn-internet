@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import type { FeedImportResult, SubscriptionKind } from '../../../src/core/types.ts';
+import { useState } from 'react';
+import type { SubscriptionKind } from '../../../src/core/types.ts';
 import { agentApi } from '../lib/agent.ts';
+import { useOpmlImport } from '../lib/imports.ts';
 import { inApp, native } from '../lib/native.ts';
-import { readOpmlFile, type OpmlFile } from '../lib/opml.ts';
 import { Field } from './ui.tsx';
 
 export function OpmlImporter({
@@ -25,53 +25,11 @@ export function OpmlImporter({
    */
   onImporting?(importing: boolean): void;
 }) {
-  const [file, setFile] = useState<OpmlFile | null>(null);
-  const [busy, setBusy] = useState<'reading' | 'importing' | null>(null);
-  const [error, setError] = useState('');
-  const [progress, setProgress] = useState(0);
-  const [results, setResults] = useState<{ label: string; result: FeedImportResult }[] | null>(null);
-  const stop = useRef(false);
-  const tell = useRef(onImporting);
-  tell.current = onImporting;
-  useEffect(() => () => { stop.current = true; }, []);
-  const importing = busy === 'importing';
-  useEffect(() => {
-    tell.current?.(importing);
-    return () => { if (importing) tell.current?.(false); };
-  }, [importing]);
-
-  async function choose(input: File | undefined) {
-    setFile(null); setResults(null); setError(''); setProgress(0);
-    if (!input) return;
-    setBusy('reading');
-    try { setFile(await readOpmlFile(input)); }
-    catch (e) { setError((e as Error).message); }
-    finally { setBusy(null); }
-  }
-
-  async function importFeeds() {
-    if (!file || busy || blocked) return;
-    stop.current = false;
-    setBusy('importing'); setError(''); setProgress(0); setResults(null);
-    const done: { label: string; result: FeedImportResult }[] = [];
-    try {
-      for (const { label, url, folder } of file.feeds) {
-        if (stop.current) break;
-        const body = { url, ...(label ? { name: label } : {}), ...(folder ? { folder } : {}) };
-        const result: FeedImportResult = url.length > 8192 || new Blob([JSON.stringify(body)]).size > 16_384
-          ? { status: 'skipped', message: 'This feed address is too long.' }
-          : await agentApi('/library/subscriptions/import', { method: 'POST', body });
-        done.push({ label: label || `Feed ${done.length + 1}`, result });
-        setProgress(done.length);
-      }
-    } catch (e) { setError(`Import stopped. ${(e as Error).message} You can safely import this file again.`); }
-    finally {
-      setResults(done); setBusy(null);
-      if (done.some(row => row.result.status === 'added')) {
-        try { await onChanged(); } catch (e) { setError(`Feeds were added. ${(e as Error).message}`); }
-      }
-    }
-  }
+  const { file, busy, error, progress, results, choose, startImport, stop } = useOpmlImport({
+    onChanged,
+    onImporting,
+    blocked,
+  });
 
   return (
     <section>
@@ -80,8 +38,8 @@ export function OpmlImporter({
       <Field id={id} label="OPML file"><input id={id} type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml" disabled={busy !== null || blocked} onChange={event => void choose(event.currentTarget.files?.[0])} /></Field>
       {file && <>
         <p className="hint">{file.feeds.length} feed{file.feeds.length === 1 ? '' : 's'} to check{file.repeated ? ` · ${file.repeated} repeated in the file` : ''}. Each new feed is checked before it is added.</p>
-        <div className="actions"><button type="button" className="btn btn-primary" disabled={busy !== null || blocked} onClick={() => void importFeeds()}>Import feeds</button>
-          {busy === 'importing' && <button type="button" className="btn" onClick={() => { stop.current = true; }}>Stop after this feed</button>}</div>
+        <div className="actions"><button type="button" className="btn btn-primary" disabled={busy !== null || blocked} onClick={startImport}>Import feeds</button>
+          {busy === 'importing' && <button type="button" className="btn" onClick={stop}>Stop after this feed</button>}</div>
       </>}
       {busy === 'importing' && file && <p role="status">Checking feed {Math.min(progress + 1, file.feeds.length)} of {file.feeds.length}…</p>}
       {results && <>

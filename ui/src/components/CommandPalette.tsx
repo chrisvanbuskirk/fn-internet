@@ -115,6 +115,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
       { id: 'v:saved', group: 'Views', label: 'Saved', keywords: 'saved bookmarks read later', icon: <Bookmark size={15} />, run: () => go('saved') },
       { id: 'v:people', group: 'Views', label: 'People', keywords: 'people social x bluesky mastodon', icon: <Users size={15} />, run: () => go('people') },
       { id: 'v:podcasts', group: 'Views', label: 'Podcasts', keywords: 'podcasts audio episodes', icon: <AudioLines size={15} />, run: () => go('podcasts') },
+      { id: 'v:podcast-queue', group: 'Views', label: 'Podcast queue & recently played', keywords: 'up next queue recently played history listening podcasts', icon: <AudioLines size={15} />, run: () => { onClose(); window.dispatchEvent(new Event('fn:open-up-next')); } },
       { id: 'v:transcripts', group: 'Views', label: 'Search transcripts', keywords: 'transcripts podcasts search', icon: <AudioLines size={15} />, run: () => go('podcasts/transcripts') },
       { id: 'v:youtube', group: 'Views', label: 'YouTube', keywords: 'youtube videos channels', icon: <YouTubeGlyph size={15} />, run: () => go('youtube') },
       { id: 'v:agent', group: 'Views', label: 'Agent', keywords: 'agent chat assistant', icon: <MessageSquare size={15} />, run: () => go('agent') },

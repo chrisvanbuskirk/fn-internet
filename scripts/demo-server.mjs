@@ -590,11 +590,16 @@ service.providerWrite = async url => url.endsWith('createSession') ? { did: serv
 const agent = new Agent(service, { runtimes: [demoRuntime, demoCodex] });
 // One queued episode gives the contract check a row and the listening bar a playable transcript in the preview.
 if (!values.empty) {
-  const episode = service.itemList({ connectorId: 'podcast', limit: 1 }).items[0];
+  const episodes = service.itemList({ connectorId: 'podcast', limit: 2 }).items;
+  const episode = episodes[0];
   if (episode) {
     service.podcasts.changeUpNext({ id: episode.id, action: 'add' });
     service.podcasts.queue(episode.id, 'transcript');
     await service.podcasts.start();
+  }
+  const previous = episodes[1];
+  if (previous) {
+    service.podcasts.progress(previous.id, { position: 3, duration: 8, completed: false, at: new Date(Date.now() - 1800_000).toISOString() });
   }
 }
 // Two synthetic automations, one already run with a card waiting, so the Automations section has something to show.

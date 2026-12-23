@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tailscale::{EnableResult, TailscaleStatus};
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuBuilder, MenuItem, MenuItemBuilder, MenuItemKind};
+#[cfg(target_os = "macos")]
+use tauri::menu::{Menu, MenuItemKind};
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -222,6 +224,17 @@ fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
     state.current()
 }
 
+impl AppState {
+    fn store_and_restart(&self, previous: &Settings, to_save: Settings) -> Result<Settings, String> {
+        self.store(to_save)?;
+        let next = self.current();
+        if previous.restart_required(&next) {
+            self.server.restart(&next);
+        }
+        Ok(next)
+    }
+}
+
 #[tauri::command]
 async fn update_settings(app: AppHandle, change: SettingsChange) -> Result<Settings, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -240,22 +253,17 @@ async fn update_settings(app: AppHandle, change: SettingsChange) -> Result<Setti
         }
         to_save.validate()?;
         to_save.check_new_cli_paths(&saved)?;
-        let mut next = state.overrides.effective(&to_save);
+        let next = state.overrides.effective(&to_save);
         if next.port != current.port && current.tailscale_origin.is_some() {
             if state.server.status().state == "failed" {
                 // Recovering from a port conflict on boot: turn off tailnet sharing so the user isn't trapped.
                 let _ = tailscale::disable(current.tailnet_port, current.port);
                 to_save.tailscale_origin = None;
-                next = state.overrides.effective(&to_save);
             } else {
                 return Err("Turn off tailnet sharing before changing the port.".to_string());
             }
         }
-        state.store(to_save)?;
-        if current.restart_required(&next) {
-            state.server.restart(&next);
-        }
-        Ok(next)
+        state.store_and_restart(&current, to_save)
     })
     .await
     .map_err(|_| "Could not save settings.".to_string())?
@@ -282,11 +290,7 @@ async fn tailscale_enable(app: AppHandle) -> Result<EnableResult, String> {
             let origin = result.status.origin.clone().ok_or("Tailscale did not report this computer's address.")?;
             let saved = state.saved();
             let user_login = result.status.user_login.clone().or(saved.tailscale_user_login.clone());
-            state.store(Settings { tailscale_origin: Some(origin), tailscale_user_login: user_login, ..saved })?;
-            let next = state.current();
-            if current.restart_required(&next) {
-                state.server.restart(&next);
-            }
+            state.store_and_restart(&current, Settings { tailscale_origin: Some(origin), tailscale_user_login: user_login, ..saved })?;
         }
         Ok(result)
     })
@@ -301,11 +305,7 @@ async fn tailscale_disable(app: AppHandle) -> Result<TailscaleStatus, String> {
         let _edit = state.settings_edit.lock().unwrap();
         let current = state.current();
         let status = tailscale::disable(current.tailnet_port, current.port)?;
-        state.store(Settings { tailscale_origin: None, ..state.saved() })?;
-        let next = state.current();
-        if current.restart_required(&next) {
-            state.server.restart(&next);
-        }
+        state.store_and_restart(&current, Settings { tailscale_origin: None, ..state.saved() })?;
         Ok(status)
     })
     .await

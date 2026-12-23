@@ -24,6 +24,7 @@ test('settings groups and items cover every section without duplicates and every
 test('every SETTINGS_ENTRIES anchor exists as a DOM id in the Settings pane components', () => {
   const sources = [
     'ui/src/views/Settings.tsx',
+    'ui/src/components/SettingsModal.tsx',
     'ui/src/components/AgentProviders.tsx',
     'ui/src/components/HomeThemes.tsx',
     'ui/src/components/PodcastLibrary.tsx',

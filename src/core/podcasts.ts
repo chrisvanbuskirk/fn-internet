@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, statSync, unlinkSync, readdirSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, statSync, unlinkSync, readdirSync } from 'node:fs';
 import { chmod, rename, rm, statfs } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
@@ -18,7 +18,7 @@ import { clipInput, cutPodcastClip } from './podcast-clips.js';
 import { MAX_CLIP_SECONDS, podcastQuote } from './podcast-excerpts.js';
 import { detectSilences, SILENCE_DEADLINE } from './podcast-silences.js';
 import { WhisperDownloads } from './whisper-models.js';
-import type { AdRange, Item, PodcastChapter } from './types.js';
+import type { AdRange, Item, PodcastChapter, RecentlyPlayedPodcasts } from './types.js';
 import type { Store } from './store.js';
 
 const MiB = 1024 * 1024;
@@ -38,6 +38,53 @@ export class PodcastClipBusy extends PodcastError {}
 export class AudioMissing extends Error {}
 /** A range the file can't give. `size` is the file's, for the answer's `Content-Range`. */
 export class AudioRangeError extends Error { constructor(readonly size: number) { super('The requested range is outside the audio file.'); } }
+
+/** Opens a local audio file once and prepares a full or HTTP byte-range stream without a stat/open race. */
+export function openAudioRange(file: string, mime: string, range: string | undefined, missingMessage: string) {
+  let fd: number;
+  try { fd = openSync(file, 'r'); }
+  catch { throw new AudioMissing(missingMessage); }
+  try {
+    const size = fstatSync(fd).size;
+    if (!size) { closeSync(fd); throw new AudioMissing(missingMessage); }
+    let start = 0;
+    let end = size - 1;
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+      if (!match || (!match[1] && !match[2])) { closeSync(fd); throw new AudioRangeError(size); }
+      if (!match[1]) start = Math.max(0, size - Number(match[2]));
+      else { start = Number(match[1]); if (match[2]) end = Math.min(end, Number(match[2])); }
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= size) {
+        closeSync(fd);
+        throw new AudioRangeError(size);
+      }
+    }
+    let consumed = false;
+    const openedFd = fd;
+    return {
+      status: range ? 206 : 200,
+      headers: {
+        'Content-Type': mime,
+        'Content-Length': String(end - start + 1),
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, no-store',
+        ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
+      },
+      stream: () => {
+        consumed = true;
+        return createReadStream('', { fd: openedFd, autoClose: true, start, end });
+      },
+      close: () => {
+        if (!consumed) { consumed = true; try { closeSync(openedFd); } catch { /* Already closed. */ } }
+      },
+    };
+  } catch (error) {
+    if (!(error instanceof AudioMissing) && !(error instanceof AudioRangeError)) {
+      try { closeSync(fd); } catch { /* Already closed. */ }
+    }
+    throw error;
+  }
+}
 
 /** How long a link to play an episode works: long enough for a long episode, paused and picked up again. */
 export const AUDIO_LINK_HOURS = 12;
@@ -403,6 +450,18 @@ export class PodcastLibrary {
       // An automatic job only runs where the schedule does, so without it nothing is coming and a player shouldn't wait.
       return { id, title, sourceName, downloaded, downloading: !downloaded && download !== null && (!download.automatic || this.automatic) };
     }) };
+  }
+  /** Most recently played podcast episodes across all shows, newest first. */
+  recentlyPlayed(limit = 20): RecentlyPlayedPodcasts {
+    const safe = Math.min(50, Math.max(1, Math.trunc(limit)));
+    const rows = this.store.podcasts.recentlyPlayed(safe);
+    return {
+      items: rows.map(({ id, sourceId, sourceName, title, position, duration, completed, playedAt, file }) => ({
+        id, sourceId, sourceName, title, position, duration, completed,
+        downloaded: Boolean(file && existsSync(this.path(file))),
+        playedAt,
+      })),
+    };
   }
   /** Active, paused, and failed podcast download and transcription jobs across the whole library. */
   jobs() {
@@ -996,7 +1055,7 @@ export class PodcastLibrary {
       }, 2000);
       heartbeat.unref();
       const temporary = this.path(`${randomUUID()}.partial`);
-      let unpublished: string | null = null;
+      const cleanup = { unpublished: null as string | null };
       try {
         const { item, settings, tools, approval } = this.store.atomically(() => {
           const item = this.item(job.itemId);
@@ -1007,134 +1066,9 @@ export class PodcastLibrary {
         });
         if (job.automatic && !job.localFile && (!this.source(item.sourceId).enabled || (!settings.hours.length && !settings.newEpisodes && !settings.queueNewEpisodes))) throw new PodcastError('Automatic downloads are paused.');
         if (job.kind === 'download') {
-          const current = this.store.podcasts.state(item.id);
-          if (!current.file || !existsSync(this.path(current.file))) {
-            const address = podcastAudio(item.podcast);
-            if (!address || !item.podcast) throw new PodcastError('No audio link is available. Refresh the show first.');
-            if (job.automatic && this.libraryFull(item.podcast.bytes ?? 0)) throw new PodcastError(LIBRARY_FULL);
-            const maxBytes = await this.capacity(item.sourceId, item.podcast.bytes ?? 0);
-            this.setProgress('download', token, { stage: 'downloading', progress: null });
-            const fetched = await this.fetcher(address, temporary, {
-              signal: controller.signal, maxBytes, audio: true,
-              onProgress: (loaded, total) => this.setProgress('download', token, { stage: 'downloading', progress: total ? Math.min(99, Math.floor((loaded / total) * 100)) : null }),
-            });
-            if (!this.closed && this.store.podcasts.owns(token)) {
-              const file = `${randomUUID()}.media`;
-              unpublished = this.path(file);
-              await rename(temporary, this.path(file));
-              await chmod(this.path(file), 0o600);
-              await this.capacity(item.sourceId, fetched.bytes, true);
-              this.store.atomically(() => {
-                if (!this.closed && this.store.podcasts.owns(token)) {
-                  this.store.podcasts.file(item.id, file, fetched.bytes, fetched.mime, new Date(this.now()).toISOString());
-                  if (this.effectivePlayback(item.sourceId).shortenSilences) this.store.podcasts.queueSilences(item.sourceId, item.id);
-                  unpublished = null;
-                }
-              });
-            }
-          }
-          if (!this.closed && this.store.podcasts.owns(token)) {
-            if (approval && JSON.stringify(this.requestContext(item.id)) !== approval) throw new PodcastError('This episode changed after approval. Request the follow-up again.');
-            await this.chapters(item.id, item.podcast?.chaptersUrl, token, controller.signal);
-            const context = this.requestContext(item.id);
-            const followUp = context.settings.transcripts;
-            const needsTranscript = followUp === 'local-only'
-              ? this.store.podcasts.transcriptFile(item.id) !== this.store.podcasts.state(item.id).file
-              : !this.store.podcasts.transcript(item.id) && (followUp === 'local' || Boolean(item.podcast?.transcripts.length));
-            if (followUp !== 'manual' && needsTranscript && !this.store.settingGet(`podcast.noTranscript.${item.id}`)) this.store.atomically(() => {
-              if (approval && JSON.stringify(this.requestContext(item.id)) !== approval) throw new PodcastError('This episode changed after approval. Request the follow-up again.');
-              const token = approval || context.preference === 'prefer-local' ? this.requestPreview(item.id, 'transcript', context).token : undefined;
-              this.enqueue(item.id, 'transcript', job.automatic, token);
-            });
-          }
+          await this.runDownloadJob(job, item, approval, token, temporary, controller.signal, cleanup);
         } else {
-          const preferred = [...(item.podcast?.transcripts ?? [])].sort((a, b) => Number(!['text/vtt', 'application/x-subrip', 'application/json'].includes(a.type)) - Number(!['text/vtt', 'application/x-subrip', 'application/json'].includes(b.type)))[0];
-          const requestedProvider = !job.localFile && !job.automatic ? this.store.settingGet(`podcast.provider.${item.id}`) : undefined;
-          let segments;
-          let speakers: Record<string, string> | undefined;
-          let recordedFile: string | null = null;
-          let origin: PodcastTranscriptOrigin = 'publisher';
-          if (requestedProvider === 'elevenlabs') {
-            origin = 'elevenlabs';
-            this.setProgress('transcript', token, { provider: 'elevenlabs', stage: 'downloading', progress: null });
-            const apiKey = this.elevenLabsKey();
-            if (!apiKey) throw new PodcastError('Add your ElevenLabs API key in Connections first.', 'not_set_up');
-            const current = this.store.podcasts.state(item.id);
-            let audio = current.file && existsSync(this.path(current.file)) ? this.path(current.file) : null;
-            let mime = audio ? current.mime : null;
-            recordedFile = audio ? current.file : basename(temporary);
-            if (!audio) {
-              const address = podcastAudio(item.podcast);
-              if (!address || !item.podcast) throw new PodcastError('This episode has no audio to transcribe.');
-              const fetched = await this.fetcher(address, temporary, {
-                signal: controller.signal, maxBytes: await this.capacity(item.sourceId, item.podcast.bytes ?? 0), audio: true,
-                onProgress: (loaded, total) => this.setProgress('transcript', token, { stage: 'downloading', progress: total ? Math.min(99, Math.floor((loaded / total) * 100)) : null }),
-              });
-              audio = temporary;
-              mime = fetched.mime;
-            }
-            const show = this.source(item.sourceId);
-            const credits = this.store.podcasts.discovery(item.sourceId);
-            const keyterms = elevenLabsKeyterms({ showName: show.name, hosts: credits.hosts, episodeTitle: item.title });
-            this.setProgress('transcript', token, { stage: 'uploading', progress: 0 });
-            const response = await this.elevenLabsTranscriber({
-              apiKey,
-              filePath: audio,
-              mime,
-              keyterms,
-              signal: controller.signal,
-              onUploadProgress: (loaded, total) => {
-                if (total > 0 && loaded >= total) this.setProgress('transcript', token, { stage: 'transcribing', progress: null });
-                else this.setProgress('transcript', token, { stage: 'uploading', progress: total > 0 ? Math.min(99, Math.floor((loaded / total) * 100)) : null });
-              },
-            });
-            this.setProgress('transcript', token, { stage: 'transcribing', progress: null });
-            const parsed = parseElevenLabsTranscript(response);
-            segments = parsed.segments;
-            speakers = parsed.speakers;
-          } else if (!job.localFile && requestedProvider !== 'local' && this.publisherFirst(item, settings.transcripts) && preferred) {
-            this.setProgress('transcript', token, { provider: 'publisher', stage: 'fetching', progress: null });
-            this.folder();
-            const fetched = await this.fetcher(preferred.url, temporary, { signal: controller.signal, maxBytes: 2 * MiB, audio: false });
-            segments = parseTranscript(readFileSync(temporary, 'utf8'), fetched.mime);
-          } else {
-            origin = 'local';
-            this.setProgress('transcript', token, { provider: 'local', stage: 'converting', progress: null });
-            if (!transcriptionStatus(tools).available) throw new PodcastError('Set up local transcription in Settings first.', 'not_set_up');
-            if (job.automatic && !job.localFile && settings.transcripts !== 'local' && settings.transcripts !== 'local-only') throw new PodcastError('Local transcription is not enabled for this show.');
-            const current = this.store.podcasts.state(item.id);
-            let audio = current.file && existsSync(this.path(current.file)) ? this.path(current.file) : null;
-            if (job.localFile && (!audio || current.file !== job.localFile || this.store.podcasts.transcript(item.id) || this.store.settingGet(`podcast.noTranscript.${item.id}`))) {
-              throw new PodcastError('This episode changed after you queued its local audio.');
-            }
-            recordedFile = audio ? current.file : basename(temporary);
-            if (!audio) {
-              if (job.automatic && settings.transcripts === 'local-only') throw new PodcastError('This episode’s local download is missing.');
-              const address = podcastAudio(item.podcast);
-              if (!address || !item.podcast) throw new PodcastError('This episode has no audio to transcribe.');
-              this.setProgress('transcript', token, { stage: 'downloading', progress: null });
-              await this.fetcher(address, temporary, {
-                signal: controller.signal, maxBytes: await this.capacity(item.sourceId, item.podcast.bytes ?? 0), audio: true,
-                onProgress: (loaded, total) => this.setProgress('transcript', token, { stage: 'downloading', progress: total ? Math.min(99, Math.floor((loaded / total) * 100)) : null }),
-              });
-              audio = temporary;
-            }
-            const deadline = Math.min(TRANSCRIBE_MOST_MS, Math.max(TRANSCRIBE_LEAST_MS, (item.podcast?.duration ?? 0) * 1000));
-            segments = await this.transcriber(
-              audio,
-              this.path(randomUUID() + '.partial').slice(0, -8),
-              tools,
-              AbortSignal.any([controller.signal, AbortSignal.timeout(deadline)]),
-              ({ stage, progress }) => this.setProgress('transcript', token, { stage, progress }),
-            );
-          }
-          this.store.atomically(() => {
-            if (this.closed || !this.store.podcasts.owns(token)) return;
-            if (recordedFile?.endsWith('.media') && recordedFile !== this.store.podcasts.state(item.id).file) throw new PodcastError('This episode’s audio changed during transcription. Try again with the current download.');
-            this.store.podcasts.setTranscript(item.id, { origin, createdAt: new Date(this.now()).toISOString(), segments, ...(speakers ? { speakers } : {}) }, recordedFile);
-            this.store.settingRemove(`podcast.provider.${item.id}`);
-          });
-          this.maybeGenerateChapters(item.id, job.automatic);
+          await this.runTranscriptJob(job, item, settings, tools, token, temporary, controller.signal);
         }
         if (!this.closed) this.store.podcasts.finish(token, null);
       } catch (error) {
@@ -1144,13 +1078,159 @@ export class PodcastLibrary {
         }
       } finally {
         clearInterval(heartbeat); this.active.delete(lane);
-        if (unpublished) await rm(unpublished, { force: true });
+        if (cleanup.unpublished) await rm(cleanup.unpublished, { force: true });
         await rm(temporary, { force: true });
         // A finished download can leave a transcript for the other lane, which may have stopped for want of one.
         if (lane === 'download') { this.kick('silence'); this.kick('chapters'); }
         for (const other of LANES) if (other !== lane) this.kick(other);
       }
     }
+  }
+  private async runDownloadJob(
+    job: { automatic: boolean; localFile: string | null },
+    item: Item,
+    approval: string | null,
+    token: string,
+    temporary: string,
+    signal: AbortSignal,
+    cleanup: { unpublished: string | null },
+  ) {
+    const current = this.store.podcasts.state(item.id);
+    if (!current.file || !existsSync(this.path(current.file))) {
+      const address = podcastAudio(item.podcast);
+      if (!address || !item.podcast) throw new PodcastError('No audio link is available. Refresh the show first.');
+      if (job.automatic && this.libraryFull(item.podcast.bytes ?? 0)) throw new PodcastError(LIBRARY_FULL);
+      const maxBytes = await this.capacity(item.sourceId, item.podcast.bytes ?? 0);
+      this.setProgress('download', token, { stage: 'downloading', progress: null });
+      const fetched = await this.fetcher(address, temporary, {
+        signal, maxBytes, audio: true,
+        onProgress: (loaded, total) => this.setProgress('download', token, { stage: 'downloading', progress: total ? Math.min(99, Math.floor((loaded / total) * 100)) : null }),
+      });
+      if (!this.closed && this.store.podcasts.owns(token)) {
+        const file = `${randomUUID()}.media`;
+        cleanup.unpublished = this.path(file);
+        await rename(temporary, this.path(file));
+        await chmod(this.path(file), 0o600);
+        await this.capacity(item.sourceId, fetched.bytes, true);
+        this.store.atomically(() => {
+          if (!this.closed && this.store.podcasts.owns(token)) {
+            this.store.podcasts.file(item.id, file, fetched.bytes, fetched.mime, new Date(this.now()).toISOString());
+            if (this.effectivePlayback(item.sourceId).shortenSilences) this.store.podcasts.queueSilences(item.sourceId, item.id);
+            cleanup.unpublished = null;
+          }
+        });
+      }
+    }
+    if (this.closed || !this.store.podcasts.owns(token)) return;
+    if (approval && JSON.stringify(this.requestContext(item.id)) !== approval) throw new PodcastError('This episode changed after approval. Request the follow-up again.');
+    await this.chapters(item.id, item.podcast?.chaptersUrl, token, signal);
+    const context = this.requestContext(item.id);
+    const followUp = context.settings.transcripts;
+    const needsTranscript = followUp === 'local-only'
+      ? this.store.podcasts.transcriptFile(item.id) !== this.store.podcasts.state(item.id).file
+      : !this.store.podcasts.transcript(item.id) && (followUp === 'local' || Boolean(item.podcast?.transcripts.length));
+    if (followUp !== 'manual' && needsTranscript && !this.store.settingGet(`podcast.noTranscript.${item.id}`)) this.store.atomically(() => {
+      if (approval && JSON.stringify(this.requestContext(item.id)) !== approval) throw new PodcastError('This episode changed after approval. Request the follow-up again.');
+      const previewToken = approval || context.preference === 'prefer-local' ? this.requestPreview(item.id, 'transcript', context).token : undefined;
+      this.enqueue(item.id, 'transcript', job.automatic, previewToken);
+    });
+  }
+  private async resolveTranscriptAudio(
+    item: Item,
+    token: string,
+    temporary: string,
+    signal: AbortSignal,
+    options: { requireLocalFile?: string | null; forbidDownload?: boolean; announceDownloading?: boolean } = {},
+  ): Promise<{ audio: string; mime: string | null; recordedFile: string }> {
+    const current = this.store.podcasts.state(item.id);
+    const existing = current.file && existsSync(this.path(current.file)) ? this.path(current.file) : null;
+    if (options.requireLocalFile && (!existing || current.file !== options.requireLocalFile || this.store.podcasts.transcript(item.id) || this.store.settingGet(`podcast.noTranscript.${item.id}`))) {
+      throw new PodcastError('This episode changed after you queued its local audio.');
+    }
+    if (existing) return { audio: existing, mime: current.mime, recordedFile: current.file! };
+    if (options.forbidDownload) throw new PodcastError('This episode’s local download is missing.');
+    const address = podcastAudio(item.podcast);
+    if (!address || !item.podcast) throw new PodcastError('This episode has no audio to transcribe.');
+    if (options.announceDownloading) this.setProgress('transcript', token, { stage: 'downloading', progress: null });
+    const fetched = await this.fetcher(address, temporary, {
+      signal, maxBytes: await this.capacity(item.sourceId, item.podcast.bytes ?? 0), audio: true,
+      onProgress: (loaded, total) => this.setProgress('transcript', token, { stage: 'downloading', progress: total ? Math.min(99, Math.floor((loaded / total) * 100)) : null }),
+    });
+    return { audio: temporary, mime: fetched.mime, recordedFile: basename(temporary) };
+  }
+  private async runTranscriptJob(
+    job: { automatic: boolean; localFile: string | null },
+    item: Item,
+    settings: ReturnType<PodcastLibrary['requestContext']>['settings'],
+    tools: ReturnType<typeof podcastTools>,
+    token: string,
+    temporary: string,
+    signal: AbortSignal,
+  ) {
+    const preferred = [...(item.podcast?.transcripts ?? [])].sort((a, b) => Number(!['text/vtt', 'application/x-subrip', 'application/json'].includes(a.type)) - Number(!['text/vtt', 'application/x-subrip', 'application/json'].includes(b.type)))[0];
+    const requestedProvider = !job.localFile && !job.automatic ? this.store.settingGet(`podcast.provider.${item.id}`) : undefined;
+    let segments;
+    let speakers: Record<string, string> | undefined;
+    let recordedFile: string | null = null;
+    let origin: PodcastTranscriptOrigin = 'publisher';
+    if (requestedProvider === 'elevenlabs') {
+      origin = 'elevenlabs';
+      this.setProgress('transcript', token, { provider: 'elevenlabs', stage: 'downloading', progress: null });
+      const apiKey = this.elevenLabsKey();
+      if (!apiKey) throw new PodcastError('Add your ElevenLabs API key in Connections first.', 'not_set_up');
+      const resolved = await this.resolveTranscriptAudio(item, token, temporary, signal);
+      recordedFile = resolved.recordedFile;
+      const show = this.source(item.sourceId);
+      const credits = this.store.podcasts.discovery(item.sourceId);
+      const keyterms = elevenLabsKeyterms({ showName: show.name, hosts: credits.hosts, episodeTitle: item.title });
+      this.setProgress('transcript', token, { stage: 'uploading', progress: 0 });
+      const response = await this.elevenLabsTranscriber({
+        apiKey,
+        filePath: resolved.audio,
+        mime: resolved.mime,
+        keyterms,
+        signal,
+        onUploadProgress: (loaded, total) => {
+          if (total > 0 && loaded >= total) this.setProgress('transcript', token, { stage: 'transcribing', progress: null });
+          else this.setProgress('transcript', token, { stage: 'uploading', progress: total > 0 ? Math.min(99, Math.floor((loaded / total) * 100)) : null });
+        },
+      });
+      this.setProgress('transcript', token, { stage: 'transcribing', progress: null });
+      const parsed = parseElevenLabsTranscript(response);
+      segments = parsed.segments;
+      speakers = parsed.speakers;
+    } else if (!job.localFile && requestedProvider !== 'local' && this.publisherFirst(item, settings.transcripts) && preferred) {
+      this.setProgress('transcript', token, { provider: 'publisher', stage: 'fetching', progress: null });
+      this.folder();
+      const fetched = await this.fetcher(preferred.url, temporary, { signal, maxBytes: 2 * MiB, audio: false });
+      segments = parseTranscript(readFileSync(temporary, 'utf8'), fetched.mime);
+    } else {
+      origin = 'local';
+      this.setProgress('transcript', token, { provider: 'local', stage: 'converting', progress: null });
+      if (!transcriptionStatus(tools).available) throw new PodcastError('Set up local transcription in Settings first.', 'not_set_up');
+      if (job.automatic && !job.localFile && settings.transcripts !== 'local' && settings.transcripts !== 'local-only') throw new PodcastError('Local transcription is not enabled for this show.');
+      const resolved = await this.resolveTranscriptAudio(item, token, temporary, signal, {
+        requireLocalFile: job.localFile,
+        forbidDownload: job.automatic && settings.transcripts === 'local-only',
+        announceDownloading: true,
+      });
+      recordedFile = resolved.recordedFile;
+      const deadline = Math.min(TRANSCRIBE_MOST_MS, Math.max(TRANSCRIBE_LEAST_MS, (item.podcast?.duration ?? 0) * 1000));
+      segments = await this.transcriber(
+        resolved.audio,
+        this.path(randomUUID() + '.partial').slice(0, -8),
+        tools,
+        AbortSignal.any([signal, AbortSignal.timeout(deadline)]),
+        ({ stage, progress }) => this.setProgress('transcript', token, { stage, progress }),
+      );
+    }
+    this.store.atomically(() => {
+      if (this.closed || !this.store.podcasts.owns(token)) return;
+      if (recordedFile?.endsWith('.media') && recordedFile !== this.store.podcasts.state(item.id).file) throw new PodcastError('This episode’s audio changed during transcription. Try again with the current download.');
+      this.store.podcasts.setTranscript(item.id, { origin, createdAt: new Date(this.now()).toISOString(), segments, ...(speakers ? { speakers } : {}) }, recordedFile);
+      this.store.settingRemove(`podcast.provider.${item.id}`);
+    });
+    this.maybeGenerateChapters(item.id, job.automatic);
   }
   private async chapters(id: string, url: string | undefined, token: string, signal: AbortSignal) {
     if (!url) return;
@@ -1228,18 +1308,8 @@ export class PodcastLibrary {
   audio(id: string, range?: string, revision?: string) {
     this.item(id);
     const state = this.store.podcasts.state(id);
-    if (!state.file || !existsSync(this.path(state.file))) throw new AudioMissing('Download this episode before playing it.');
+    if (!state.file) throw new AudioMissing('Download this episode before playing it.');
     if (revision !== undefined && hashed(state.file) !== revision) throw new AudioMissing('This download has changed. Open the episode again.');
-    const file = this.path(state.file);
-    const size = statSync(file).size;
-    let start = 0, end = size - 1;
-    if (range) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-      if (!match || (!match[1] && !match[2])) throw new AudioRangeError(size);
-      if (!match[1]) start = Math.max(0, size - Number(match[2]));
-      else { start = Number(match[1]); if (match[2]) end = Math.min(end, Number(match[2])); }
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= size) throw new AudioRangeError(size);
-    }
-    return { status: range ? 206 : 200, headers: { 'Content-Type': state.mime ?? 'audio/mpeg', 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) }, stream: () => createReadStream(file, { start, end }) };
+    return openAudioRange(this.path(state.file), state.mime ?? 'audio/mpeg', range, 'Download this episode before playing it.');
   }
 }

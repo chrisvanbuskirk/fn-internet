@@ -24,8 +24,12 @@ pub struct UpdateState {
 
 impl UpdateState {
     pub fn idle(current_version: impl Into<String>) -> Self {
+        Self::with_status("idle", current_version)
+    }
+
+    fn with_status(status: &str, current_version: impl Into<String>) -> Self {
         Self {
-            status: "idle".into(),
+            status: status.into(),
             current_version: current_version.into(),
             version: None,
             notes: None,
@@ -33,6 +37,35 @@ impl UpdateState {
             total: None,
             error: None,
         }
+    }
+
+    fn error(current_version: impl Into<String>, message: String) -> Self {
+        Self { status: "error".into(), error: Some(message), ..Self::idle(current_version) }
+    }
+}
+
+struct UpdateTarget {
+    app: AppHandle,
+    current_version: String,
+    version: String,
+    notes: Option<String>,
+}
+
+impl UpdateTarget {
+    fn state(&self, status: &str, downloaded: u64, total: Option<u64>, error: Option<String>) -> UpdateState {
+        UpdateState {
+            status: status.into(),
+            current_version: self.current_version.clone(),
+            version: Some(self.version.clone()),
+            notes: self.notes.clone(),
+            downloaded,
+            total,
+            error,
+        }
+    }
+
+    fn emit(&self, status: &str, downloaded: u64, total: Option<u64>, error: Option<String>) -> UpdateState {
+        self.app.state::<AppState>().updater.set(&self.app, self.state(status, downloaded, total, error))
     }
 }
 
@@ -97,33 +130,20 @@ pub async fn check(app: &AppHandle, silent: bool) -> UpdateState {
     }
     let current_version = app.package_info().version.to_string();
     if !silent {
-        state.updater.set(
-            app,
-            UpdateState {
-                status: "checking".into(),
-                ..UpdateState::idle(current_version.clone())
-            },
-        );
+        state.updater.set(app, UpdateState::with_status("checking", current_version.clone()));
     }
+    let fail_check = |prefix: &str, raw: &str| {
+        eprintln!("{prefix}: {raw}");
+        if silent {
+            state.updater.snapshot()
+        } else {
+            state.updater.set(app, UpdateState::error(current_version.clone(), friendly_error(raw)))
+        }
+    };
 
     let updater = match app.updater() {
         Ok(u) => u,
-        Err(error) => {
-            let err_text = error.to_string();
-            eprintln!("Updater initialization failed: {err_text}");
-            return if silent {
-                state.updater.snapshot()
-            } else {
-                state.updater.set(
-                    app,
-                    UpdateState {
-                        status: "error".into(),
-                        error: Some(friendly_error(&err_text)),
-                        ..UpdateState::idle(current_version)
-                    },
-                )
-            };
-        }
+        Err(error) => return fail_check("Updater initialization failed", &error.to_string()),
     };
 
     match updater.check().await {
@@ -135,12 +155,9 @@ pub async fn check(app: &AppHandle, silent: bool) -> UpdateState {
                 app,
                 UpdateState {
                     status: "available".into(),
-                    current_version,
                     version: Some(version),
                     notes,
-                    downloaded: 0,
-                    total: None,
-                    error: None,
+                    ..UpdateState::idle(current_version)
                 },
             )
         }
@@ -149,31 +166,10 @@ pub async fn check(app: &AppHandle, silent: bool) -> UpdateState {
             if silent {
                 state.updater.snapshot()
             } else {
-                state.updater.set(
-                    app,
-                    UpdateState {
-                        status: "up_to_date".into(),
-                        ..UpdateState::idle(current_version)
-                    },
-                )
+                state.updater.set(app, UpdateState::with_status("up_to_date", current_version))
             }
         }
-        Err(error) => {
-            let err_text = error.to_string();
-            eprintln!("Update check failed: {err_text}");
-            if silent {
-                state.updater.snapshot()
-            } else {
-                state.updater.set(
-                    app,
-                    UpdateState {
-                        status: "error".into(),
-                        error: Some(friendly_error(&err_text)),
-                        ..UpdateState::idle(current_version)
-                    },
-                )
-            }
-        }
+        Err(error) => fail_check("Update check failed", &error.to_string()),
     }
 }
 
@@ -184,66 +180,28 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let update = state.updater.pending.lock().await.take()
         .ok_or_else(|| "No update is ready to install. Check for updates first.".to_string())?;
-    let current_version = app.package_info().version.to_string();
-    let target_version = update.version.clone();
-    let notes = clean_notes(update.body.as_deref());
-
-    state.updater.set(
-        app,
-        UpdateState {
-            status: "downloading".into(),
-            current_version: current_version.clone(),
-            version: Some(target_version.clone()),
-            notes: notes.clone(),
-            downloaded: 0,
-            total: None,
-            error: None,
-        },
-    );
+    let target = Arc::new(UpdateTarget {
+        app: app.clone(),
+        current_version: app.package_info().version.to_string(),
+        version: update.version.clone(),
+        notes: clean_notes(update.body.as_deref()),
+    });
+    target.emit("downloading", 0, None, None);
 
     let downloaded = Arc::new(AtomicU64::new(0));
     let downloaded_cb = downloaded.clone();
-    let app_chunk = app.clone();
-    let cur_chunk = current_version.clone();
-    let ver_chunk = target_version.clone();
-    let notes_chunk = notes.clone();
-
-    let app_done = app.clone();
-    let cur_done = current_version.clone();
-    let ver_done = target_version.clone();
-    let notes_done = notes.clone();
+    let chunk_target = target.clone();
+    let done_target = target.clone();
 
     let bytes = match update
         .download(
             move |chunk_len, content_length| {
                 let total_so_far = downloaded_cb.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
-                app_chunk.state::<AppState>().updater.set(
-                    &app_chunk,
-                    UpdateState {
-                        status: "downloading".into(),
-                        current_version: cur_chunk.clone(),
-                        version: Some(ver_chunk.clone()),
-                        notes: notes_chunk.clone(),
-                        downloaded: total_so_far,
-                        total: content_length,
-                        error: None,
-                    },
-                );
+                chunk_target.emit("downloading", total_so_far, content_length, None);
             },
             move || {
                 let total_so_far = downloaded.load(Ordering::Relaxed);
-                app_done.state::<AppState>().updater.set(
-                    &app_done,
-                    UpdateState {
-                        status: "installing".into(),
-                        current_version: cur_done.clone(),
-                        version: Some(ver_done.clone()),
-                        notes: notes_done.clone(),
-                        downloaded: total_so_far,
-                        total: Some(total_so_far),
-                        error: None,
-                    },
-                );
+                done_target.emit("installing", total_so_far, Some(total_so_far), None);
             },
         )
         .await
@@ -251,18 +209,7 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
         Ok(bytes) => bytes,
         Err(error) => {
             let message = friendly_error(&error.to_string());
-            state.updater.set(
-                app,
-                UpdateState {
-                    status: "error".into(),
-                    current_version,
-                    version: Some(target_version),
-                    notes,
-                    downloaded: 0,
-                    total: None,
-                    error: Some(message.clone()),
-                },
-            );
+            target.emit("error", 0, None, Some(message.clone()));
             return Err(message);
         }
     };
@@ -273,18 +220,7 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
         let settings = state.current();
         state.server.start(&settings);
         let message = friendly_error(&error.to_string());
-        state.updater.set(
-            app,
-            UpdateState {
-                status: "error".into(),
-                current_version,
-                version: Some(target_version),
-                notes,
-                downloaded: 0,
-                total: None,
-                error: Some(message.clone()),
-            },
-        );
+        target.emit("error", 0, None, Some(message.clone()));
         return Err(message);
     }
 

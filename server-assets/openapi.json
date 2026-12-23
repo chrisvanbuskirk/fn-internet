@@ -18407,6 +18407,64 @@
         ]
       }
     },
+    "/podcasts/recent": {
+      "get": {
+        "operationId": "podcastGetRecent",
+        "summary": "Read recently played podcast episodes",
+        "description": "Available to admitted library clients. Returns episodes with saved playback progress or completion, ordered by most recently played.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recently played podcast episodes, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PodcastRecentlyPlayed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 403 rejected origin, 405 method, 500 failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.read"
+            ]
+          }
+        ]
+      }
+    },
     "/podcasts/queue": {
       "get": {
         "operationId": "podcastGetQueue",
@@ -30392,6 +30450,66 @@
             "additionalProperties": false
           }
         ]
+      },
+      "PodcastRecentlyPlayed": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "sourceId",
+                "sourceName",
+                "title",
+                "position",
+                "duration",
+                "completed",
+                "downloaded",
+                "playedAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "sourceId": {
+                  "type": "string"
+                },
+                "sourceName": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "position": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "duration": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "completed": {
+                  "type": "boolean"
+                },
+                "downloaded": {
+                  "type": "boolean"
+                },
+                "playedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        }
       },
       "PodcastQueue": {
         "type": "object",

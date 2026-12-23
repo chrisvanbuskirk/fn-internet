@@ -10,7 +10,7 @@ with your own AI agent working beside you.
 </p>
 
 <p>
-  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.2" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.2-2563eb?style=flat-square"></a>
+  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.3" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.3-2563eb?style=flat-square"></a>
   <a href="#install"><img alt="macOS: Beta" src="https://img.shields.io/badge/macOS-Beta-16a34a?style=flat-square"></a>
   <a href="#install"><img alt="Windows and Linux: Preview" src="https://img.shields.io/badge/Windows_%26_Linux-Preview-d97706?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-475569?style=flat-square"></a>
@@ -41,7 +41,7 @@ with your own AI agent working beside you.
 <br>
 
 > [!IMPORTANT]
-> **fn internet is in Public Beta (v0.4.0-beta.2).** macOS is the Beta platform. Windows and Linux builds are a Preview.
+> **fn internet is in Public Beta (v0.4.0-beta.3).** macOS is the Beta platform. Windows and Linux builds are a Preview.
 >
 > - **Bug reports are open.** Please file them in [GitHub Issues](https://github.com/chrisvanbuskirk/fn-internet/issues). External pull requests remain closed during solo maintenance before 1.0.
 > - **The contracts are not frozen yet.** Until a 1.0 contract freeze, breaking changes to the API, MCP tools, and client conformance are possible.
@@ -114,15 +114,14 @@ Reading one article or listening to one podcast now means fighting through pop-u
 </picture>
 </details>
 
-## What's new in v0.4.0-beta.2
+## What's new in v0.4.0-beta.3
 
 | | |
 | --- | --- |
-| **Broadcast tower icon & animation** | New 1930s midnight broadcast tower icon across desktop, menu bar, website, and mobile, with pulsing beacon and crackling lightning bolts while the agent works. |
-| **Contextual right-click menus** | Right-click items, stories, sidebar websites/folders/sections, People, or Notes for direct Mark seen/above read, Save, podcast playback/queue/download, Copy link, Source settings, and Pause/Resume without switching screens. |
-| **Native macOS text selection** | Select headlines, articles, notes, posts, answers, and transcripts with full macOS Look Up, Translate, Speech, Writing Tools, Share, and Services, plus a floating Ask agent and Copy quote bar. |
-| **Keyboard shortcuts & quick-save** | Press `?` for the full shortcut sheet, use `V` (browser), `C` (comments), and `Space` (podcast play/pause), paste any URL into `⌘K` to save it to Saved, and see estimated reading times beside articles. |
-| **Automatic library backups** | Schedule daily or weekly backups (7, 14, or 30 copies), optional second-folder mirroring, one-click export, and podcast sleep timer from `v0.4.0-beta.1`. |
+| **Podcast Recently Played & player recall** | Jump back into in-progress episodes from a dedicated Recently Played section on desktop and mobile, backed by a new server history endpoint that remembers your last active episode across reloads. |
+| **Live transcription settings refresh** | Changing local Whisper models, transcription tools, or provider API keys in Settings now updates open podcast views right away without reopening the episode. |
+| **Streamlined core & desktop cleanup** | Removed unused code across the server, desktop UI, Tauri shell, and website, and simplified audio streaming, HTTP routing, modals, and SQLite transactions. |
+| **Broadcast tower icon, menus & shortcuts** | Includes the 1930s broadcast tower icon and lightning animation, right-click contextual menus, native macOS text selection, `?` shortcuts, automatic library backups, and podcast sleep timer from earlier `v0.4.0` betas. |
 
 [All releases and downloads](https://github.com/chrisvanbuskirk/fn-internet/releases)
 
