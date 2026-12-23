@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SpeechProvider } from '../connectors/api-http.js';
 import { privateDirectory } from './credentials.js';
-import { AudioMissing, AudioRangeError } from './podcasts.js';
+import { openAudioRange } from './podcasts.js';
 import { truncateUtf16 } from './youtube-chapters.js';
 
 export const OPENAI_MAX_SPEECH_CHARS = 4_000;
@@ -194,49 +194,6 @@ export class BriefingAudioStore {
   }
 
   stream(noteId: string, range?: string) {
-    const file = this.audioPath(noteId);
-    let fd: number;
-    try { fd = openSync(file, 'r'); }
-    catch { throw new AudioMissing('No audio briefing has been generated for this note yet.'); }
-    try {
-      const size = fstatSync(fd).size;
-      if (!size) { closeSync(fd); throw new AudioMissing('No audio briefing has been generated for this note yet.'); }
-      let start = 0;
-      let end = size - 1;
-      if (range) {
-        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-        if (!match || (!match[1] && !match[2])) { closeSync(fd); throw new AudioRangeError(size); }
-        if (!match[1]) start = Math.max(0, size - Number(match[2]));
-        else { start = Number(match[1]); if (match[2]) end = Math.min(end, Number(match[2])); }
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= size) {
-          closeSync(fd);
-          throw new AudioRangeError(size);
-        }
-      }
-      let consumed = false;
-      const openedFd = fd;
-      return {
-        status: range ? 206 : 200,
-        headers: {
-          'Content-Type': 'audio/mpeg',
-          'Content-Length': String(end - start + 1),
-          'Accept-Ranges': 'bytes',
-          'Cache-Control': 'private, no-store',
-          ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
-        },
-        stream: () => {
-          consumed = true;
-          return createReadStream('', { fd: openedFd, autoClose: true, start, end });
-        },
-        close: () => {
-          if (!consumed) { consumed = true; try { closeSync(openedFd); } catch { /* Already closed. */ } }
-        },
-      };
-    } catch (error) {
-      if (!(error instanceof AudioMissing) && !(error instanceof AudioRangeError)) {
-        try { closeSync(fd); } catch { /* Already closed. */ }
-      }
-      throw error;
-    }
+    return openAudioRange(this.audioPath(noteId), 'audio/mpeg', range, 'No audio briefing has been generated for this note yet.');
   }
 }

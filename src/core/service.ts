@@ -365,13 +365,35 @@ const scheduleHours = z.array(z.number().int().min(0).max(23)).max(24).transform
 // The default can't be "only when asked", because the switch for that is whether the schedule runs at all.
 const defaultHours = z.array(z.number().int().min(0).max(23)).min(1).max(24).transform(inOrder);
 
+/** Bounded FIFO/TTL map for search results kept for an hour so the agent can only pick results a search found. */
+class BoundedTtlMap<V> {
+  private readonly items = new Map<string, { value: V; at: number }>();
+  constructor(private readonly maxSize: number, private readonly ttlMs: number) {}
+  prune(now = Date.now()): void {
+    for (const [key, entry] of this.items) if (now - entry.at > this.ttlMs) this.items.delete(key);
+  }
+  set(key: string, value: V, now?: number): void {
+    const at = now ?? (typeof value === 'object' && value !== null && 'at' in value && typeof (value as { at?: unknown }).at === 'number' ? (value as { at: number }).at : Date.now());
+    this.items.delete(key);
+    this.items.set(key, { value, at });
+    while (this.items.size > this.maxSize) this.items.delete(this.items.keys().next().value!);
+  }
+  get(key: string, now = Date.now()): V | undefined {
+    const entry = this.items.get(key);
+    return entry && now - entry.at <= this.ttlMs ? entry.value : undefined;
+  }
+  *entries(now = Date.now()): IterableIterator<[string, V]> {
+    for (const [key, entry] of this.items) if (now - entry.at <= this.ttlMs) yield [key, entry.value];
+  }
+}
+
 export class InternetService {
   /** Keyed by kind and the company's ID, because a podcast and a channel could share one. */
-  private readonly foundShows = new Map<string, { feedUrl: string; name: string; at: number }>();
+  private readonly foundShows = new BoundedTtlMap<{ feedUrl: string; name: string }>(MAX_FOUND_SHOWS, FOUND_SHOWS_KEPT_MS);
   /** Starter packs the agent's search found, by address, with when, so it reads only a pack a search found. */
-  private readonly foundPacks = new Map<string, number>();
+  private readonly foundPacks = new BoundedTtlMap<true>(MAX_FOUND_SHOWS, FOUND_SHOWS_KEPT_MS);
   /** Pages a web search found, by an ID of their own, so the agent can add one without ever choosing an address. */
-  private readonly foundPages = new Map<string, { url: string; title: string; at: number }>();
+  private readonly foundPages = new BoundedTtlMap<{ url: string; title: string }>(MAX_FOUND_SHOWS, FOUND_SHOWS_KEPT_MS);
   /** Brave's free plan takes one query a second, so its searches go one at a time. */
   private readonly bravePacer = new RequestPacer(BRAVE_GAP_MS);
   /** Keys being checked now, so a second click waits for the first. */
@@ -1020,14 +1042,13 @@ export class InternetService {
     const words = z.string().trim().min(2).max(100).parse(query);
     const packs = await blueskyStarterPackSearch(words, AbortSignal.timeout(15_000), this.providerApi);
     const now = Date.now();
-    for (const [uri, at] of this.foundPacks) if (now - at > FOUND_SHOWS_KEPT_MS) this.foundPacks.delete(uri);
-    for (const found of packs) { this.foundPacks.delete(found.uri); this.foundPacks.set(found.uri, now); }
-    while (this.foundPacks.size > MAX_FOUND_SHOWS) this.foundPacks.delete(this.foundPacks.keys().next().value!);
+    this.foundPacks.prune(now);
+    for (const found of packs) this.foundPacks.set(found.uri, true, now);
     return { packs };
   }
 
   /** Whether a search found this pack in the last hour. */
-  foundPack(uri: string): boolean { const at = this.foundPacks.get(uri); return at !== undefined && Date.now() - at <= FOUND_SHOWS_KEPT_MS; }
+  foundPack(uri: string): boolean { return this.foundPacks.get(uri) !== undefined; }
 
   /**
    * A starter pack and its people, with whether each is already followed here, so a person can add them one by one or
@@ -1052,49 +1073,110 @@ export class InternetService {
     }catch{throw new AccountError('Could not resolve this public Bluesky profile. Check the handle and try again.');}
   }
 
-  async blueskyReconcile(options:{force?:boolean}={}):Promise<AccountReconcileResult>{
-    const {force}=z.object({force:z.boolean().default(false)}).strict().parse(options);
-    const provider='bluesky',identity=this.store.blueskyIdentity(),token=randomUUID();
-    const empty={provider,added:0,existing:0,removed:0,restored:0,total:0,checkedAt:null,nextCheckAt:null} as const;
-    if(!identity)return {...empty,status:'skipped',reason:'not_connected'};
-    const timing=()=>{const status=this.blueskyStatus().reconciliation;return {checkedAt:status.lastCheckedAt,nextCheckAt:status.nextCheckAt};};
-    try{
-      const acquired=this.store.acquireReconciliation(provider,identity.id,token,new Date(this.now()),force);
-      if(acquired!=='acquired')return {...empty,...timing(),status:'skipped',reason:acquired};
-      const connector=this.connectors.get('bluesky');if(!connector)throw new Error('Bluesky connector is unavailable.');
-      const signal=AbortSignal.timeout(120000),deadline=this.now()+120000;
-      const assertCurrent=()=>{signal.throwIfAborted();if(this.now()>=deadline||this.store.blueskyIdentity()?.id!==identity.id)throw new Error('Bluesky connection changed or timed out.');};
-      const profile=await blueskyProfile(identity.id,signal,this.providerApi);assertCurrent();
-      const proposals:AccountSourceProposal[]=[],seen=new Set<string>(),cursors=new Set<string>();
-      let cursor:string|undefined,complete=false;
-      for(let index=0;index<100;index++){
-        assertCurrent();const page=await blueskyFollows(identity.id,cursor,signal,this.providerApi);assertCurrent();
-        for(const person of page.people){
-          if(seen.has(person.id))throw new Error('Repeated follow identity.');
-          seen.add(person.id);proposals.push({remoteId:person.id,connectorId:'bluesky',name:person.name,config:connector.configSchema.parse({actor:person.id}),weight:1,...(person.avatarUrl?{avatarUrl:person.avatarUrl}:{})});
+  private async reconcileFollowList(spec: {
+    provider: AccountSourceProvider;
+    accountId: string;
+    force: boolean;
+    intervalHours: number;
+    adoptExisting: boolean;
+    limit: number;
+    tooMany?: () => Error;
+    timing: () => { checkedAt: string | null; nextCheckAt: string | null };
+    assertCurrent?: (signal: AbortSignal, deadline: number) => void;
+    beforeLoop?: (signal: AbortSignal, assertCurrent: () => void) => Promise<void>;
+    fetchPage: (cursor: string | undefined, signal: AbortSignal) => Promise<{ items: AccountSourceProposal[]; nextCursor?: string | null | undefined; reportedTotal?: number | undefined }>;
+    afterLoop?: (proposals: AccountSourceProposal[], reportedTotal: number | undefined) => void;
+    beforeCommit?: () => void;
+    afterCommit?: () => void;
+    formatError: (cause: unknown) => string;
+  }): Promise<AccountReconcileResult> {
+    const token = randomUUID();
+    const empty = { provider: spec.provider, added: 0, existing: 0, removed: 0, restored: 0, total: 0, checkedAt: null, nextCheckAt: null } as const;
+    try {
+      const acquired = this.store.acquireReconciliation(spec.provider, spec.accountId, token, new Date(this.now()), spec.force);
+      if (acquired !== 'acquired') return { ...empty, ...spec.timing(), status: 'skipped', reason: acquired };
+      const signal = AbortSignal.timeout(120_000), deadline = this.now() + 120_000;
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        if (this.now() >= deadline) throw new Error('Account follow check timed out.');
+        spec.assertCurrent?.(signal, deadline);
+      };
+      await spec.beforeLoop?.(signal, assertCurrent);
+      const proposals: AccountSourceProposal[] = [];
+      const seen = new Set<string>();
+      const cursors = new Set<string>();
+      let cursor: string | undefined, reportedTotal: number | undefined, complete = false;
+      const overflow = spec.tooMany ?? (() => new Error('Account list exceeds its bounded size.'));
+      for (let index = 0; index < 100; index++) {
+        assertCurrent();
+        const page = await spec.fetchPage(cursor, signal);
+        assertCurrent();
+        if (page.reportedTotal !== undefined) {
+          if (reportedTotal !== undefined && reportedTotal !== page.reportedTotal) throw new Error('Provider count changed during pagination.');
+          reportedTotal = page.reportedTotal;
+          if (reportedTotal > spec.limit) throw overflow();
         }
-        if(proposals.length>5000)throw new Error('Bluesky follow list exceeds its size limit.');
-        if(!page.nextCursor){complete=true;break;}
-        if(cursors.has(page.nextCursor))throw new Error('Bluesky pagination did not advance.');
-        cursors.add(page.nextCursor);cursor=page.nextCursor;
+        for (const input of page.items) {
+          if (seen.has(input.remoteId)) throw new Error('Repeated follow identity.');
+          seen.add(input.remoteId);
+          proposals.push(input);
+        }
+        if (proposals.length > spec.limit) throw overflow();
+        if (!page.nextCursor) { complete = true; break; }
+        if (cursors.has(page.nextCursor)) throw new Error('Provider pagination did not advance.');
+        cursors.add(page.nextCursor);
+        cursor = page.nextCursor;
       }
-      if(!complete)throw new Error('Incomplete Bluesky follow list.');
+      if (!complete || (reportedTotal !== undefined && reportedTotal !== proposals.length)) throw new Error('Provider did not return a complete account list.');
+      spec.afterLoop?.(proposals, reportedTotal);
       assertCurrent();
-      const counts=this.store.commitReconciliation(proposals,provider,identity.id,token,new Date(this.now()),24,false);
-      this.store.blueskyUpdateProfile(profile);
-      return {...empty,...counts,total:proposals.length,...timing(),status:'ok'};
-    }catch{
-      const error='Could not check public Bluesky follows. Existing sources were preserved. Try again later.';
-      this.store.reconciliationError(provider,identity.id,token,new Date(this.now()),error);
-      return {...empty,...timing(),status:'error',error};
+      // No await between this last identity check and the atomic source commit.
+      spec.beforeCommit?.();
+      const counts = this.store.commitReconciliation(proposals, spec.provider, spec.accountId, token, new Date(this.now()), spec.intervalHours, spec.adoptExisting);
+      spec.afterCommit?.();
+      return { ...empty, ...counts, total: proposals.length, ...spec.timing(), status: 'ok' };
+    } catch (cause) {
+      const error = spec.formatError(cause);
+      this.store.reconciliationError(spec.provider, spec.accountId, token, new Date(this.now()), error);
+      return { ...empty, ...spec.timing(), status: 'error', error };
     }
   }
 
+  private async socialRefresh(connectorId: 'bluesky' | 'mastodon', reconcile: () => Promise<AccountReconcileResult>, by: RefreshStartedBy) {
+    const account = await reconcile();
+    const results = await this.collect(oldestFirst(this.collectable().filter(source => source.connectorId === connectorId)), false, collectionRun(by, connectorId, this.now()));
+    const errors = results.filter(result => result.status === 'error');
+    return { ok: account.status !== 'error' && !errors.length, account, sources: results.length, fetched: results.reduce((sum, result) => sum + result.fetched, 0), inserted: results.reduce((sum, result) => sum + result.inserted, 0), failedSources: errors.length, errors: errors.slice(0, 10).map(({ sourceId, error }) => ({ sourceId, error })) };
+  }
+
+  async blueskyReconcile(options:{force?:boolean}={}):Promise<AccountReconcileResult>{
+    const {force}=z.object({force:z.boolean().default(false)}).strict().parse(options);
+    const identity=this.store.blueskyIdentity();
+    if(!identity)return {provider:'bluesky',added:0,existing:0,removed:0,restored:0,total:0,checkedAt:null,nextCheckAt:null,status:'skipped',reason:'not_connected'};
+    let profile: PublicBlueskyIdentity | undefined;
+    let connector: Connector | undefined;
+    return this.reconcileFollowList({
+      provider:'bluesky',accountId:identity.id,force,intervalHours:24,adoptExisting:false,limit:5000,
+      timing:()=>{const status=this.blueskyStatus().reconciliation;return {checkedAt:status.lastCheckedAt,nextCheckAt:status.nextCheckAt};},
+      assertCurrent:()=>{if(this.store.blueskyIdentity()?.id!==identity.id)throw new Error('Bluesky connection changed or timed out.');},
+      beforeLoop:async (signal,assertCurrent)=>{
+        connector=this.connectors.get('bluesky');if(!connector)throw new Error('Bluesky connector is unavailable.');
+        profile=await blueskyProfile(identity.id,signal,this.providerApi);assertCurrent();
+      },
+      fetchPage:async (cursor,signal)=>{
+        const page=await blueskyFollows(identity.id,cursor,signal,this.providerApi);
+        return {
+          items:page.people.map(person=>({remoteId:person.id,connectorId:'bluesky' as const,name:person.name,config:connector!.configSchema.parse({actor:person.id}),weight:1,...(person.avatarUrl?{avatarUrl:person.avatarUrl}:{})})),
+          nextCursor:page.nextCursor,
+        };
+      },
+      afterCommit:()=>{if(profile)this.store.blueskyUpdateProfile(profile);},
+      formatError:()=>'Could not check public Bluesky follows. Existing sources were preserved. Try again later.',
+    });
+  }
+
   async blueskyRefresh(by: RefreshStartedBy = 'app'){
-    const account=await this.blueskyReconcile();
-    const results=await this.collect(oldestFirst(this.collectable().filter(source=>source.connectorId==='bluesky')),false,collectionRun(by,'bluesky',this.now()));
-    const errors=results.filter(result=>result.status==='error');
-    return {ok:account.status!=='error'&&!errors.length,account,sources:results.length,fetched:results.reduce((sum,result)=>sum+result.fetched,0),inserted:results.reduce((sum,result)=>sum+result.inserted,0),failedSources:errors.length,errors:errors.slice(0,10).map(({sourceId,error})=>({sourceId,error}))};
+    return this.socialRefresh('bluesky', () => this.blueskyReconcile(), by);
   }
 
   mastodonStatus() {
@@ -1116,7 +1198,7 @@ export class InternetService {
   /** Reads who the connected account follows, through its own server. This reads the account and never changes it. */
   async mastodonReconcile(options:{force?:boolean}={}):Promise<AccountReconcileResult>{
     const {force}=z.object({force:z.boolean().default(false)}).strict().parse(options);
-    const provider='mastodon',account=this.channels.mastodonAccount(),token=randomUUID();
+    const provider='mastodon',account=this.channels.mastodonAccount();
     const empty={provider,added:0,existing:0,removed:0,restored:0,total:0,checkedAt:null,nextCheckAt:null} as const;
     if(this.credentials.locked())return {...empty,status:'skipped',reason:'locked'};
     let secret:string|undefined;
@@ -1124,52 +1206,36 @@ export class InternetService {
     catch(error){return {...empty,status:'error',error:error instanceof CredentialDamaged||error instanceof CredentialsUnavailable?error.message:'Could not read the saved Mastodon token. Existing sources were preserved.'};}
     if(!account||!secret)return {...empty,status:'skipped',reason:'not_connected'};
     const owner=mastodonOwner(account);
-    const timing=()=>{const status=this.mastodonStatus().reconciliation;return {checkedAt:status.lastCheckedAt,nextCheckAt:status.nextCheckAt};};
-    try{
-      const acquired=this.store.acquireReconciliation(provider,owner,token,new Date(this.now()),force);
-      if(acquired!=='acquired')return {...empty,...timing(),status:'skipped',reason:acquired};
-      const connector=this.connectors.get('mastodon');if(!connector)throw new Error('Mastodon connector is unavailable.');
-      const signal=AbortSignal.timeout(120000),deadline=this.now()+120000;
-      const assertCurrent=()=>{
-        signal.throwIfAborted();
-        const current=this.channels.mastodonAccount();
-        if(this.now()>=deadline||!current||mastodonOwner(current)!==owner)throw new Error('Mastodon connection changed or timed out.');
-      };
-      const me=await mastodonMe(account.instance,secret,signal,this.providerApi);assertCurrent();
-      if(me.id!==account.id)throw new Error('That token belongs to a different account.');
-      const proposals:AccountSourceProposal[]=[],seen=new Set<string>(),pages=new Set<string>();
-      let maxId:string|undefined,complete=false;
-      for(let index=0;index<100;index++){
-        assertCurrent();const page=await mastodonFollows(account.instance,secret,account.id,maxId,signal,this.providerApi);assertCurrent();
-        for(const person of page.people){
-          if(seen.has(person.id))throw new Error('Repeated follow identity.');
-          seen.add(person.id);proposals.push({remoteId:person.id,connectorId:provider,name:person.name,config:connector.configSchema.parse({instance:account.instance,accountId:person.id}),weight:1,...(person.avatarUrl?{avatarUrl:person.avatarUrl}:{})});
-        }
-        if(proposals.length>5000)throw new Error('Mastodon follow list exceeds its size limit.');
-        if(!page.nextMaxId){complete=true;break;}
-        if(pages.has(page.nextMaxId))throw new Error('Mastodon pagination did not advance.');
-        pages.add(page.nextMaxId);maxId=page.nextMaxId;
-      }
-      if(!complete)throw new Error('Incomplete Mastodon follow list.');
-      // A server can leave some of the list out while still counting it, and everyone left out would be paused. Its count can drift a little.
-      const counted=me.following_count??0;
-      if((!proposals.length&&counted)||counted-proposals.length>Math.max(5,counted*0.1))throw new Error('Mastodon left out part of the follow list.');
-      assertCurrent();
-      const counts=this.store.commitReconciliation(proposals,provider,owner,token,new Date(this.now()),24,false);
-      return {...empty,...counts,total:proposals.length,...timing(),status:'ok'};
-    }catch{
-      const error='Could not check who you follow on Mastodon. Existing sources were preserved. Try again later.';
-      this.store.reconciliationError(provider,owner,token,new Date(this.now()),error);
-      return {...empty,...timing(),status:'error',error};
-    }
+    let connector: Connector | undefined;
+    let counted = 0;
+    return this.reconcileFollowList({
+      provider,accountId:owner,force,intervalHours:24,adoptExisting:false,limit:5000,
+      timing:()=>{const status=this.mastodonStatus().reconciliation;return {checkedAt:status.lastCheckedAt,nextCheckAt:status.nextCheckAt};},
+      assertCurrent:()=>{const current=this.channels.mastodonAccount();if(!current||mastodonOwner(current)!==owner)throw new Error('Mastodon connection changed or timed out.');},
+      beforeLoop:async (signal,assertCurrent)=>{
+        connector=this.connectors.get('mastodon');if(!connector)throw new Error('Mastodon connector is unavailable.');
+        const me=await mastodonMe(account.instance,secret!,signal,this.providerApi);assertCurrent();
+        if(me.id!==account.id)throw new Error('That token belongs to a different account.');
+        counted=me.following_count??0;
+      },
+      fetchPage:async (cursor,signal)=>{
+        const page=await mastodonFollows(account.instance,secret!,account.id,cursor,signal,this.providerApi);
+        return {
+          items:page.people.map(person=>({remoteId:person.id,connectorId:provider,name:person.name,config:connector!.configSchema.parse({instance:account.instance,accountId:person.id}),weight:1,...(person.avatarUrl?{avatarUrl:person.avatarUrl}:{})})),
+          nextCursor:page.nextMaxId,
+        };
+      },
+      afterLoop:(proposals)=>{
+        // A server can leave some of the list out while still counting it, and everyone left out would be paused. Its count can drift a little.
+        if((!proposals.length&&counted)||counted-proposals.length>Math.max(5,counted*0.1))throw new Error('Mastodon left out part of the follow list.');
+      },
+      formatError:()=>'Could not check who you follow on Mastodon. Existing sources were preserved. Try again later.',
+    });
   }
 
   async mastodonRefresh(by: RefreshStartedBy = 'app'){
     // A first check that failed backs off, which shouldn't stop a person trying to start again.
-    const account=await this.mastodonReconcile({force:!this.mastodonStatus().reconciliation.lastCheckedAt});
-    const results=await this.collect(oldestFirst(this.collectable().filter(source=>source.connectorId==='mastodon')),false,collectionRun(by,'mastodon',this.now()));
-    const errors=results.filter(result=>result.status==='error');
-    return {ok:account.status!=='error'&&!errors.length,account,sources:results.length,fetched:results.reduce((sum,result)=>sum+result.fetched,0),inserted:results.reduce((sum,result)=>sum+result.inserted,0),failedSources:errors.length,errors:errors.slice(0,10).map(({sourceId,error})=>({sourceId,error}))};
+    return this.socialRefresh('mastodon', () => this.mastodonReconcile({force:!this.mastodonStatus().reconciliation.lastCheckedAt}), by);
   }
 
   credentialSet(id: string, secret: string): CredentialStatus {
@@ -1262,67 +1328,37 @@ export class InternetService {
     const { force, adoptExisting } = z.object({ force: z.boolean().default(false), adoptExisting: z.boolean().default(false) }).strict().parse(options);
     const interval = this.reconciliationInterval(provider);
     const empty = { provider, added: 0, existing: 0, removed: 0, restored: 0, total: 0, checkedAt: null, nextCheckAt: null };
-    let accountId: string | undefined;
-    const token = randomUUID();
-    const state = () => this.store.reconciliationStatus(provider, accountId, interval);
-    const timing = () => { const current = state(); return { checkedAt: current.lastCheckedAt, nextCheckAt: current.nextCheckAt }; };
-    try {
-      const identity = this.accounts.accountIdentity(provider);
-      if (!identity) return { ...empty, status: 'skipped', reason: this.credentials.locked() ? 'locked' : 'not_connected' };
-      accountId = identity.id;
-      // Only a forced check gets past this, and only a person's click, command, or card asks for one.
-      const stopped = provider === 'x' && !force ? this.xFollowCheckStop(accountId) : null;
-      if (stopped) return { ...empty, ...timing(), status: 'skipped', reason: stopped };
-      const acquired = this.store.acquireReconciliation(provider, accountId, token, new Date(this.now()), force);
-      if (acquired !== 'acquired') return { ...empty, ...timing(), status: 'skipped', reason: acquired };
-      const deadline = this.now() + 120_000;
-      const signal = AbortSignal.timeout(120_000);
-      const assertTime = () => { signal.throwIfAborted(); if (this.now() >= deadline) throw new Error('Account follow check timed out.'); };
-      const proposals: AccountSourceProposal[] = [];
-      const cursors = new Set<string>();
-      const identities = new Set<string>();
-      let cursor: string | undefined, reportedTotal: number | undefined, complete = false;
-      // X bills for each person a check returns, so it stops well before the hard limit when the list is far longer than expected.
-      const limit = provider === 'x' ? this.xFollowCheckCost(accountId).mostPeople : 5000;
-      const tooMany = () => provider === 'x' && limit < 5000
-        ? new AccountError(`You follow more than ${limit.toLocaleString('en-US')} people on X now, which is more than this check was allowed to read. Reconnect X, so the app learns how many there are, then check again`)
-        : new Error('Account list exceeds its bounded size.');
-      for (let index = 0; index < 100; index++) {
-        assertTime();
-        const page = await this.accounts.listFollowing(provider, { cursor, signal, expectedAccount: identity });
-        assertTime();
-        if (page.reportedTotal !== undefined) {
-          if (reportedTotal !== undefined && reportedTotal !== page.reportedTotal) throw new Error('Provider count changed during pagination.');
-          reportedTotal = page.reportedTotal;
-          if (reportedTotal > limit) throw tooMany();
-        }
-        const inputs = this.accountProposals(page);
-        for (const input of inputs) {
-          if (identities.has(input.remoteId)) throw new Error('Duplicate account identity across pages.');
-          identities.add(input.remoteId);
-          proposals.push(input);
-        }
-        if (proposals.length > limit) throw tooMany();
-        if (!page.nextCursor) { complete = true; break; }
-        if (cursors.has(page.nextCursor)) throw new Error('Provider pagination did not advance.');
-        cursors.add(page.nextCursor); cursor = page.nextCursor;
-      }
-      if (!complete || (reportedTotal !== undefined && reportedTotal !== proposals.length)) throw new Error('Provider did not return a complete account list.');
-      assertTime();
-      // No await between this last identity check and the atomic source commit.
-      this.accounts.assertIdentity(provider, identity);
-      const counts = this.store.commitReconciliation(proposals, provider, accountId, token, new Date(this.now()), interval, adoptExisting);
-      return { ...empty, ...counts, total: proposals.length, ...timing(), status: 'ok' };
-    } catch (cause) {
+    const formatError = (cause: unknown) => {
       // Say why, in the app's own words: a sign-in that's gone, or the provider's status, never its text.
       const code = cause instanceof Error ? /HTTP (\d{3})/.exec(cause.message)?.[1] : undefined;
       const said = code ? `${provider === 'x' ? 'X' : 'YouTube'} answered with HTTP ${code}${provider === 'x' && code === '402' ? ', which means the developer account has no credit left' : ''}.` : '';
       // A read that failed is said by its status. Anything else of the app's own, such as a sign-in that's gone, is said as it is.
       const why = said || (cause instanceof AccountError && cause.reason === 'read_failed' ? '' : this.accountProblem(cause) ?? '');
-      const error = `Could not check ${provider === 'x' ? 'X follows' : 'YouTube subscriptions'}.${why ? ` ${why}` : ''} Existing sources were preserved. Check account access and try again later.`;
-      if (accountId) this.store.reconciliationError(provider, accountId, token, new Date(this.now()), error);
-      return { ...empty, ...timing(), status: 'error', error };
-    }
+      return `Could not check ${provider === 'x' ? 'X follows' : 'YouTube subscriptions'}.${why ? ` ${why}` : ''} Existing sources were preserved. Check account access and try again later.`;
+    };
+    let identity;
+    try { identity = this.accounts.accountIdentity(provider); }
+    catch (cause) { return { ...empty, status: 'error', error: formatError(cause) }; }
+    if (!identity) return { ...empty, status: 'skipped', reason: this.credentials.locked() ? 'locked' : 'not_connected' };
+    const accountId = identity.id;
+    const timing = () => { const current = this.store.reconciliationStatus(provider, accountId, interval); return { checkedAt: current.lastCheckedAt, nextCheckAt: current.nextCheckAt }; };
+    // Only a forced check gets past this, and only a person's click, command, or card asks for one.
+    const stopped = provider === 'x' && !force ? this.xFollowCheckStop(accountId) : null;
+    if (stopped) return { ...empty, ...timing(), status: 'skipped', reason: stopped };
+    // X bills for each person a check returns, so it stops well before the hard limit when the list is far longer than expected.
+    const limit = provider === 'x' ? this.xFollowCheckCost(accountId).mostPeople : 5000;
+    return this.reconcileFollowList({
+      provider, accountId, force, intervalHours: interval, adoptExisting, limit, timing,
+      tooMany: () => provider === 'x' && limit < 5000
+        ? new AccountError(`You follow more than ${limit.toLocaleString('en-US')} people on X now, which is more than this check was allowed to read. Reconnect X, so the app learns how many there are, then check again`)
+        : new Error('Account list exceeds its bounded size.'),
+      fetchPage: async (cursor, signal) => {
+        const page = await this.accounts.listFollowing(provider, { cursor, signal, expectedAccount: identity });
+        return { items: this.accountProposals(page), nextCursor: page.nextCursor, reportedTotal: page.reportedTotal };
+      },
+      beforeCommit: () => this.accounts.assertIdentity(provider, identity),
+      formatError,
+    });
   }
 
   async accountReconcileDue(): Promise<AccountReconcileResult[]> {
@@ -1573,13 +1609,10 @@ export class InternetService {
   /** Shows the agent's search or a chart found, kept for an hour so podcast_subscribe can take one by its ID or name. */
   private rememberFound<T extends { id: string; name: string; feedUrl: string | null }>(kind: DirectoryKind, items: T[]): T[] {
     const now = Date.now();
-    for (const [key, show] of this.foundShows) if (now - show.at > FOUND_SHOWS_KEPT_MS) this.foundShows.delete(key);
+    this.foundShows.prune(now);
     for (const item of items) {
       if (!item.feedUrl) continue;
-      const key = `${kind} ${item.id}`;
-      this.foundShows.delete(key);
-      this.foundShows.set(key, { feedUrl: item.feedUrl, name: item.name, at: now });
-      while (this.foundShows.size > MAX_FOUND_SHOWS) this.foundShows.delete(this.foundShows.keys().next().value!);
+      this.foundShows.set(`${kind} ${item.id}`, { feedUrl: item.feedUrl, name: item.name }, now);
     }
     return items;
   }
@@ -1597,8 +1630,7 @@ export class InternetService {
 
   /** A show or channel the agent's search found in the last hour, or null. */
   foundShow(id: string, kind: DirectoryKind = 'podcast'): { feedUrl: string; name: string } | null {
-    const show = this.foundShows.get(`${kind} ${id}`);
-    return show && Date.now() - show.at <= FOUND_SHOWS_KEPT_MS ? { feedUrl: show.feedUrl, name: show.name } : null;
+    return this.foundShows.get(`${kind} ${id}`) ?? null;
   }
 
   /**
@@ -1610,8 +1642,8 @@ export class InternetService {
     const wanted = nameKey(name);
     if (!wanted) return null;
     let match: string | null = null;
-    for (const [key, show] of this.foundShows) {
-      if (key.startsWith(`${kind} `) && Date.now() - show.at <= FOUND_SHOWS_KEPT_MS && nameKey(show.name) === wanted) match = key.slice(kind.length + 1);
+    for (const [key, show] of this.foundShows.entries()) {
+      if (key.startsWith(`${kind} `) && nameKey(show.name) === wanted) match = key.slice(kind.length + 1);
     }
     return match;
   }
@@ -1629,8 +1661,8 @@ export class InternetService {
   foundShowOnly(name: string, kind: DirectoryKind = 'podcast'): string | null {
     const wanted = nameKey(name);
     const ids = new Set<string>();
-    for (const [key, show] of this.foundShows) {
-      if (key.startsWith(`${kind} `) && Date.now() - show.at <= FOUND_SHOWS_KEPT_MS && nameKey(show.name) === wanted) ids.add(key.slice(kind.length + 1));
+    for (const [key, show] of this.foundShows.entries()) {
+      if (key.startsWith(`${kind} `) && nameKey(show.name) === wanted) ids.add(key.slice(kind.length + 1));
     }
     return wanted && ids.size === 1 ? [...ids][0]! : null;
   }
@@ -3386,11 +3418,10 @@ export class InternetService {
     // Native is the chat's own CLI, searching in a session that holds only these words.
     const found = provider === 'native' ? await searchNatively(native, query) : await searchWeb(this.webHost, provider, query);
     const now = Date.now();
-    for (const [id, page] of this.foundPages) if (now - page.at > FOUND_SHOWS_KEPT_MS) this.foundPages.delete(id);
+    this.foundPages.prune(now);
     const results = found.results.map(result => {
       const id = `web-${randomUUID().slice(0, 8)}`;
-      this.foundPages.set(id, { url: result.url, title: result.title, at: now });
-      while (this.foundPages.size > MAX_FOUND_SHOWS) this.foundPages.delete(this.foundPages.keys().next().value!);
+      this.foundPages.set(id, { url: result.url, title: result.title }, now);
       return { id, ...result };
     });
     return { ...found, results };
@@ -3398,8 +3429,7 @@ export class InternetService {
 
   /** A page a web search found in the last hour, or null. */
   foundPage(id: string): { url: string; title: string } | null {
-    const page = this.foundPages.get(id);
-    return page && Date.now() - page.at <= FOUND_SHOWS_KEPT_MS ? { url: page.url, title: page.title } : null;
+    return this.foundPages.get(id) ?? null;
   }
 
   /**
@@ -3413,8 +3443,8 @@ export class InternetService {
     if (!site) return null;
     const exact = sameAddress(address);
     let match: string | null = null;
-    for (const [id, page] of this.foundPages) {
-      if (Date.now() - page.at > FOUND_SHOWS_KEPT_MS || siteOf(page.url) !== site) continue;
+    for (const [id, page] of this.foundPages.entries()) {
+      if (siteOf(page.url) !== site) continue;
       if (exact !== null && sameAddress(page.url) === exact) return id;
       match = id;
     }
@@ -3927,27 +3957,10 @@ export class InternetService {
       return hiddenWords.some(word => word && text.includes(word.toLowerCase()));
     };
     const wantedFor = (from: PageSource) => (item: ItemForPage) => !hidesX(item) && (!from.picture || pictured(item)) && fitsDuration(from, pool.get(item.id) ?? item);
-    const queryFrom = (from: PageSource, limit: number): Item[] => {
-      if (from.list === 'up-next') {
-        const ids = this.store.podcasts.upNext().map(row => row.id);
-        const byId = this.store.itemsByIdsVisible(ids, hiddenWords);
-        return ids.map(id => byId.get(id)).filter((item): item is Item => Boolean(item));
-      }
-      if (from.list === 'folder') return this.store.itemList({ folder: from.folder, liveOnly: true, limit, offset: 0 }).items;
-      if (from.list === 'source') return this.store.itemList({ sourceId: from.sourceId, liveOnly: true, limit, offset: 0 }).items;
-      if (from.connector === 'people') {
-        const people = { networks: [...SOCIAL_CONNECTORS] as ('x' | 'bluesky' | 'mastodon')[], hiddenWords };
-        return this.store.itemList({ people, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true } : {}), limit, offset: 0 }).items;
-      }
-      const isSavedPage = from.connector === 'saved-page';
-      const connectorFilter = from.connector ? { connectorId: from.connector } : {};
-      if (from.list === 'unread') return this.store.itemList({ ...connectorFilter, unread: true, ...(isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
-      return this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
-    };
     const candidates = (from: PageSource): readonly string[] => {
       const wanted = wantedFor(from);
       if (from.list === 'today') return edition.items.filter(item => fitsConnector(from.connector, item) && wanted(pool.get(item.id) ?? item)).map(item => item.id);
-      const rows = queryFrom(from, MAX_ITEMS * 2);
+      const rows = this.homeQueryFrom(from, MAX_ITEMS * 2, hiddenWords);
       remember(rows);
       return rows.map(row => pool.get(row.id) ?? row).filter(wanted).map(item => item.id);
     };
@@ -4006,6 +4019,24 @@ export class InternetService {
     return { stale: false, tree, items: shown.map(id => { const item = pool.get(id)!; return { id, read: item.read, saved: item.saved }; }), next: after + ids.length, last };
   }
 
+  private homeQueryFrom(from: PageSource, limit: number, hiddenWords: readonly string[]): Item[] {
+    if (from.list === 'up-next') {
+      const ids = this.store.podcasts.upNext().map(row => row.id);
+      const byId = this.store.itemsByIdsVisible(ids, hiddenWords);
+      return ids.map(id => byId.get(id)).filter((item): item is Item => Boolean(item));
+    }
+    if (from.list === 'folder') return this.store.itemList({ folder: from.folder, liveOnly: true, limit, offset: 0 }).items;
+    if (from.list === 'source') return this.store.itemList({ sourceId: from.sourceId, liveOnly: true, limit, offset: 0 }).items;
+    if (from.connector === 'people') {
+      const people = { networks: [...SOCIAL_CONNECTORS] as ('x' | 'bluesky' | 'mastodon')[], hiddenWords };
+      return this.store.itemList({ people, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true } : {}), limit, offset: 0 }).items;
+    }
+    const isSavedPage = from.connector === 'saved-page';
+    const connectorFilter = from.connector ? { connectorId: from.connector } : {};
+    if (from.list === 'unread') return this.store.itemList({ ...connectorFilter, unread: true, ...(isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
+    return this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
+  }
+
   /** Past what a page placed itself: the rest of today's selection, then the same ranking further on, or more of its list. */
   private homeMoreCandidates(from: PageSource, edition: DailyEdition, remember: (items: readonly ItemForPage[]) => void, wanted: (item: ItemForPage) => boolean): string[] {
     const fitsConnector = (item: Item) => !from.connector || (from.connector === 'people' ? SOCIAL_CONNECTORS.has(item.connectorId) : item.connectorId === from.connector);
@@ -4015,25 +4046,7 @@ export class InternetService {
       remember(further);
       return [...edition.items, ...further].filter(fits).map(item => item.id);
     }
-    const limit = MAX_ITEMS * 2 + MORE_LIMIT;
-    const hiddenWords = this.xHiddenWords();
-    let rows: Item[];
-    if (from.list === 'up-next') {
-      const ids = this.store.podcasts.upNext().map(row => row.id);
-      const byId = this.store.itemsByIdsVisible(ids, hiddenWords);
-      rows = ids.map(id => byId.get(id)).filter((item): item is Item => Boolean(item));
-    } else if (from.list === 'folder') {
-      rows = this.store.itemList({ folder: from.folder, liveOnly: true, limit, offset: 0 }).items;
-    } else if (from.list === 'source') {
-      rows = this.store.itemList({ sourceId: from.sourceId, liveOnly: true, limit, offset: 0 }).items;
-    } else if (from.connector === 'people') {
-      const people = { networks: [...SOCIAL_CONNECTORS] as ('x' | 'bluesky' | 'mastodon')[], hiddenWords };
-      rows = this.store.itemList({ people, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true } : {}), limit, offset: 0 }).items;
-    } else {
-      const isSavedPage = from.connector === 'saved-page';
-      const connectorFilter = from.connector ? { connectorId: from.connector } : {};
-      rows = this.store.itemList({ ...connectorFilter, ...(from.list === 'saved' ? { saved: true } : from.list === 'unread' ? { unread: true, ...(isSavedPage ? {} : { liveOnly: true }) } : isSavedPage ? {} : { liveOnly: true }), limit, offset: 0 }).items;
-    }
+    const rows = this.homeQueryFrom(from, MAX_ITEMS * 2 + MORE_LIMIT, this.xHiddenWords());
     remember(rows);
     return rows.filter(fits).map(item => item.id);
   }
