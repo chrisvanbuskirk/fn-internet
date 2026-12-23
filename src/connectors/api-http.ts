@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import dns from 'node:dns/promises';
 import { createReadStream, statSync } from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import https from 'node:https';
 import type { Readable } from 'node:stream';
 import { createGunzip, createInflate } from 'node:zlib';
-import { addressCandidates, isPublicAddress, type PublicAddress } from './http.js';
+import { resolvePublicCandidates as resolveFeedCandidates, withAddressFallback, type PublicAddress } from './http.js';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
@@ -101,26 +101,55 @@ function checkedUrl(value: string, options: ApiFetchOptions): URL {
 }
 
 async function resolvePublicCandidates(hostname: string, signal: AbortSignal): Promise<PublicAddress[]> {
-  signal.throwIfAborted();
-  let abort: (() => void) | undefined;
-  try {
-    const answers = await Promise.race([
-      dns.lookup(hostname, { all: true, verbatim: true }),
-      new Promise<never>((_, reject) => {
-        abort = () => reject(new ApiRequestError('Provider request canceled.'));
-        signal.addEventListener('abort', abort, { once: true });
-        if (signal.aborted) abort();
-      }),
-    ]);
-    if (!answers.length || answers.some(answer => !isPublicAddress(answer.address))) throw new ApiRequestError('Provider host resolves to a non-public address.');
-    return addressCandidates(answers);
-  } finally {
-    if (abort) signal.removeEventListener('abort', abort);
-  }
+  return resolveFeedCandidates(hostname, signal, {
+    allowLiteral: false,
+    abortError: () => new ApiRequestError('Provider request canceled.'),
+    nonPublicError: () => new ApiRequestError('Provider host resolves to a non-public address.'),
+  });
 }
 
 async function resolvePublic(hostname: string, signal: AbortSignal): Promise<PublicAddress> {
   return (await resolvePublicCandidates(hostname, signal))[0]!;
+}
+
+/** Collects an uncompressed paid-API response body up to `maxBytes`, failing cleanly on bad encoding, oversize, or interruption. */
+function collectIdentityResponse(
+  res: IncomingMessage,
+  options: { maxBytes: number; encodingError: string; sizeError: string; interruptedError: string; allowedTypes?: readonly string[]; contentTypeError?: string },
+  onDone: (body: Buffer) => void,
+  onError: (error: unknown) => void,
+): void {
+  if (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity') {
+    res.destroy();
+    onError(new ApiRequestError(options.encodingError));
+    return;
+  }
+  if (options.allowedTypes) {
+    const contentType = String(res.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+    if (!options.allowedTypes.includes(contentType)) {
+      res.destroy();
+      onError(new ApiRequestError(options.contentTypeError!));
+      return;
+    }
+  }
+  if (Number(res.headers['content-length']) > options.maxBytes) {
+    res.destroy();
+    onError(new ApiRequestError(options.sizeError));
+    return;
+  }
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  res.on('data', (chunk: Buffer) => {
+    bytes += chunk.length;
+    if (bytes > options.maxBytes) {
+      res.destroy(new ApiRequestError(options.sizeError));
+      return;
+    }
+    chunks.push(chunk);
+  });
+  res.on('error', onError);
+  res.on('aborted', () => onError(new ProviderUnavailableError(options.interruptedError)));
+  res.on('end', () => onDone(Buffer.concat(chunks)));
 }
 
 /** Bounded JSON GET with DNS pinning, no redirects, and no secret-bearing diagnostics. */
@@ -287,32 +316,15 @@ export const uploadElevenLabsSpeechToText: ElevenLabsTranscriber = async options
           else fail(new ProviderUnavailableError('ElevenLabs could not complete transcription right now. You can retry.'));
           return;
         }
-        if (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity') {
-          res.destroy();
-          fail(new ApiRequestError('ElevenLabs returned an unsupported response encoding.'));
-          return;
-        }
-        if (Number(res.headers['content-length']) > ELEVENLABS_STT_MAX_RESPONSE) {
-          res.destroy();
-          fail(new ApiRequestError('ElevenLabs transcript response exceeds the 32 MB limit.'));
-          return;
-        }
-        const chunks: Buffer[] = [];
-        let bytes = 0;
-        res.on('data', (chunk: Buffer) => {
-          bytes += chunk.length;
-          if (bytes > ELEVENLABS_STT_MAX_RESPONSE) {
-            res.destroy(new ApiRequestError('ElevenLabs transcript response exceeds the 32 MB limit.'));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on('error', fail);
-        res.on('aborted', () => fail(new ProviderUnavailableError('ElevenLabs response was interrupted.')));
-        res.on('end', () => {
-          try { done(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        collectIdentityResponse(res, {
+          maxBytes: ELEVENLABS_STT_MAX_RESPONSE,
+          encodingError: 'ElevenLabs returned an unsupported response encoding.',
+          sizeError: 'ElevenLabs transcript response exceeds the 32 MB limit.',
+          interruptedError: 'ElevenLabs response was interrupted.',
+        }, body => {
+          try { done(JSON.parse(body.toString('utf8'))); }
           catch { fail(new ApiRequestError('ElevenLabs returned invalid JSON.')); }
-        });
+        }, fail);
       });
       req.setTimeout(ELEVENLABS_STT_TIMEOUT_MS, () => req.destroy(new ApiRequestError('ElevenLabs transcription timed out.')));
       req.on('error', fail);
@@ -511,17 +523,7 @@ async function requestJson(url: URL, parentSignal: AbortSignal, extraHeaders: Re
     signal.throwIfAborted();
     const candidates = await resolvePublicCandidates(url.hostname, signal);
     signal.throwIfAborted();
-    let lastError: unknown;
-    for (let i = 0; i < candidates.length; i += 1) {
-      try {
-        return await requestJsonOnce(url, candidates[i]!, signal, extraHeaders, body, method, onLink, tokenRequest, timeoutMs, keepRefusal);
-      } catch (error) {
-        lastError = error;
-        const preResponse = Boolean(error && typeof error === 'object' && 'preResponse' in error && (error as { preResponse?: boolean }).preResponse);
-        if (!preResponse || signal.aborted || i + 1 >= candidates.length) throw error;
-      }
-    }
-    throw lastError;
+    return await withAddressFallback(candidates, signal, pinned => requestJsonOnce(url, pinned, signal, extraHeaders, body, method, onLink, tokenRequest, timeoutMs, keepRefusal));
   } catch (error) {
     if (parentSignal.aborted) throw new Error('Provider request canceled.');
     if (timeout.aborted) throw new Error('Provider request timed out.');
@@ -632,39 +634,17 @@ export const synthesizeSpeech: SpeechSynthesizer = async options => {
           else reject(new ProviderUnavailableError(`${company} could not generate speech right now. You can retry.`));
           return;
         }
-        if (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity') {
-          res.destroy();
-          reject(new ApiRequestError(`${company} returned an unsupported response encoding.`));
-          return;
-        }
-        const contentType = String(res.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
-        if (!['audio/mpeg', 'audio/mp3', 'application/octet-stream'].includes(contentType)) {
-          res.destroy();
-          reject(new ApiRequestError(`${company} returned an unexpected audio content type.`));
-          return;
-        }
-        if (Number(res.headers['content-length']) > TTS_MAX_BYTES) {
-          res.destroy();
-          reject(new ApiRequestError(`${company} audio response exceeds the 32 MB limit.`));
-          return;
-        }
-        const chunks: Buffer[] = [];
-        let bytes = 0;
-        res.on('data', (chunk: Buffer) => {
-          bytes += chunk.length;
-          if (bytes > TTS_MAX_BYTES) {
-            res.destroy(new ApiRequestError(`${company} audio response exceeds the 32 MB limit.`));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on('error', reject);
-        res.on('aborted', () => reject(new ProviderUnavailableError(`${company} audio response was interrupted.`)));
-        res.on('end', () => {
-          const audio = Buffer.concat(chunks);
+        collectIdentityResponse(res, {
+          maxBytes: TTS_MAX_BYTES,
+          encodingError: `${company} returned an unsupported response encoding.`,
+          allowedTypes: ['audio/mpeg', 'audio/mp3', 'application/octet-stream'],
+          contentTypeError: `${company} returned an unexpected audio content type.`,
+          sizeError: `${company} audio response exceeds the 32 MB limit.`,
+          interruptedError: `${company} audio response was interrupted.`,
+        }, audio => {
           if (!looksLikeMp3(audio)) reject(new ApiRequestError(`${company} returned invalid MP3 audio.`));
           else resolve({ bytes: audio, mime: 'audio/mpeg' });
-        });
+        }, reject);
       });
       req.setTimeout(TTS_TIMEOUT_MS, () => req.destroy(new ApiRequestError(`${company} speech request timed out.`)));
       req.on('error', reject);

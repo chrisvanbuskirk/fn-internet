@@ -122,10 +122,14 @@ export function addressCandidates(addresses: readonly PublicAddress[]): PublicAd
   return alternate ? [first, alternate] : [first];
 }
 
-export async function resolvePublicCandidates(hostname: string, signal: AbortSignal): Promise<PublicAddress[]> {
+export async function resolvePublicCandidates(
+  hostname: string,
+  signal: AbortSignal,
+  options: { allowLiteral?: boolean; abortError?: () => Error; nonPublicError?: () => Error } = {},
+): Promise<PublicAddress[]> {
   signal.throwIfAborted();
   const host = hostname.replace(/^\[|\]$/g, '');
-  const literal = ipaddr.isValid(host);
+  const literal = options.allowLiteral !== false && ipaddr.isValid(host);
   const resolve = literal
     ? Promise.resolve([{ address: host, family: ipaddr.parse(host).kind() === 'ipv4' ? 4 : 6 }])
     : dns.lookup(host, { all: true, verbatim: true });
@@ -134,19 +138,37 @@ export async function resolvePublicCandidates(hostname: string, signal: AbortSig
     const addresses = await Promise.race([
       resolve,
       new Promise<never>((_, reject) => {
-        abort = () => reject(signal.reason ?? new Error('Feed request aborted.'));
+        abort = () => reject(options.abortError ? options.abortError() : (signal.reason ?? new Error('Feed request aborted.')));
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
       }),
     ]);
     // Reject mixed public/private responses rather than letting address choice change the boundary.
     if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
-      throw new Error('Feed host resolves to a non-public address.');
+      throw options.nonPublicError ? options.nonPublicError() : new Error('Feed host resolves to a non-public address.');
     }
     return addressCandidates(addresses);
   } finally {
     if (abort) signal.removeEventListener('abort', abort);
   }
+}
+
+export async function withAddressFallback<T>(
+  candidates: readonly PublicAddress[],
+  signal: AbortSignal,
+  attempt: (pinned: PublicAddress) => Promise<T>,
+): Promise<T> {
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i += 1) {
+    try {
+      return await attempt(candidates[i]!);
+    } catch (error) {
+      lastError = error;
+      const preResponse = Boolean(error && typeof error === 'object' && 'preResponse' in error && (error as { preResponse?: boolean }).preResponse);
+      if (!preResponse || signal.aborted || i + 1 >= candidates.length) throw error;
+    }
+  }
+  throw lastError;
 }
 
 export async function resolvePublic(hostname: string, signal: AbortSignal): Promise<PublicAddress> {
@@ -284,17 +306,7 @@ async function request(url: URL, options: FeedFetchOptions, accept: string): Pro
   const maxBytes = feedByteLimit(options.maxBytes);
   const candidates = await resolvePublicCandidates(url.hostname, options.signal);
   options.signal.throwIfAborted();
-  let lastError: unknown;
-  for (let i = 0; i < candidates.length; i += 1) {
-    try {
-      return await requestOnce(url, candidates[i]!, options, accept, maxBytes);
-    } catch (error) {
-      lastError = error;
-      const preResponse = Boolean(error && typeof error === 'object' && 'preResponse' in error && (error as { preResponse?: boolean }).preResponse);
-      if (!preResponse || options.signal.aborted || i + 1 >= candidates.length) throw error;
-    }
-  }
-  throw lastError;
+  return withAddressFallback(candidates, options.signal, pinned => requestOnce(url, pinned, options, accept, maxBytes));
 }
 
 async function fetchResource(value: string, options: FeedFetchOptions, accept: string): Promise<HttpResult> {
