@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertCircle, AudioLines, Bot, HardDrive, House, Info, KeyRound, Laptop, Search, Server, Sliders, X as Close } from 'lucide-react';
+import { AudioLines, Bot, HardDrive, House, Info, KeyRound, Laptop, Search, Server, Sliders, X as Close } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { keysBanner } from '../lib/keys.ts';
@@ -7,7 +7,9 @@ import { native } from '../lib/native.ts';
 import { SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, searchSourceSettings, settingsItem, type SettingsSection } from '../lib/settings-nav.ts';
 import type { Account, BlueskyStatus, ConnectorInfo, MastodonStatus, SignInRequest, UpdateState } from '../lib/types.ts';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx';
-import { AboutPane, AccountBlueskyPane, AccountMastodonPane, AccountXPane, AccountYouTubePane, AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
+import { TwoPaneModal } from './TwoPaneModal.tsx';
+import { BlueskyPage, MastodonPage, XPage, YouTubePage } from '../views/ConnectionDetail.tsx';
+import { AboutPane, AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
 
 function navIcon(id: SettingsSection): ReactNode {
   switch (id) {
@@ -68,7 +70,6 @@ export function SettingsModal({
   const host = useHostState();
   const titleId = useId();
   const listboxId = useId();
-  const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -76,11 +77,6 @@ export function SettingsModal({
   const [selectedHit, setSelectedHit] = useState(0);
   const [dots, setDots] = useState<AccountDots>({ x: false, youtube: false, bluesky: false, mastodon: false });
   const [updateAvailable, setUpdateAvailable] = useState(false);
-
-  // Move focus into the dialog on initial mount so Home's iframe or Reader never retains keyboard focus behind it.
-  useEffect(() => {
-    dialogRef.current?.focus();
-  }, []);
 
   // Subtle status indicators in the left rail (connected accounts & available app update).
   useEffect(() => {
@@ -170,31 +166,6 @@ export function SettingsModal({
     active?.scrollIntoView({ block: 'nearest' });
   }, [searching, selectedHit]);
 
-  // Bubble-phase Escape & ⌘F only when SettingsModal is the topmost modal (and no <dialog> or menu is open above it).
-  useEffect(() => {
-    if (!topModal) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f') {
-        const input = searchInputRef.current;
-        if (input) {
-          event.preventDefault();
-          input.focus();
-          input.select();
-        }
-        return;
-      }
-      if (event.key === 'Escape') {
-        if (document.querySelector('dialog[open], [role="menu"]')) return;
-        event.preventDefault();
-        if (query.length > 0) setQuery('');
-        else onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, query, topModal]);
-
   const current = settingsItem(section);
   const serverProblem = server.state === 'failed' || Boolean(keys && keysBanner(keys));
 
@@ -222,9 +193,22 @@ export function SettingsModal({
   const activeDescendant = searching && allHits[selectedHit] ? `${listboxId}-hit-${selectedHit}` : undefined;
 
   return (
-    <div className="sheet-backdrop settings-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div ref={dialogRef} tabIndex={-1} className="sheet settings-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <aside className="settings-nav" aria-label="Settings sections">
+    <TwoPaneModal
+      titleId={titleId}
+      navLabel="Settings sections"
+      paneLabel={current.label}
+      paneTitle={current.label}
+      paneSubtitle={current.subtitle}
+      closeLabel="Close settings"
+      topModal={topModal}
+      bodyRef={bodyRef}
+      searchInputRef={searchInputRef}
+      onEscapeOverride={() => { if (query.length > 0) { setQuery(''); return true; } return false; }}
+      error={error?.message ?? null}
+      onClearError={onClearError}
+      onClose={onClose}
+      nav={
+        <>
           <div className="settings-nav-head">
             <h1 id={titleId}>Settings</h1>
             <div className="settings-search">
@@ -335,42 +319,22 @@ export function SettingsModal({
               ))
             )}
           </div>
-        </aside>
-
-        <section className="settings-pane" aria-label={current.label}>
-          <header className="settings-pane-head">
-            <div className="settings-pane-title">
-              <h2>{current.label}</h2>
-              <p>{current.subtitle}</p>
-            </div>
-            <button type="button" className="icon-btn" aria-label="Close settings" title="Close (Esc)" onClick={onClose}><Close size={16} /></button>
-          </header>
-          {error && (
-            <div className="banner banner-error settings-modal-banner" role="alert">
-              <AlertCircle size={15} />
-              <span>{error.message}</span>
-              <button type="button" className="icon-btn" aria-label="Dismiss" onClick={onClearError}><Close size={14} /></button>
-            </div>
-          )}
-          <div className="settings-pane-body" ref={bodyRef}>
-            <div className="settings-pane-column">
-              {section === 'general' && <GeneralPane host={host} />}
-              {section === 'home' && <HomePane theme={host.theme} />}
-              {section === 'podcasts' && <PodcastsPane host={host} />}
-              {section === 'library' && <LibraryPane host={host} />}
-              {section === 'agent' && <AgentPane />}
-              {section === 'providers' && <ProvidersPane />}
-              {section === 'account-x' && <AccountXPane />}
-              {section === 'account-youtube' && <AccountYouTubePane />}
-              {section === 'account-bluesky' && <AccountBlueskyPane />}
-              {section === 'account-mastodon' && <AccountMastodonPane />}
-              {section === 'devices' && <DevicesPane host={host} approvedDevice={approvedDevice} />}
-              {section === 'server' && <ServerPane host={host} />}
-              {section === 'about' && <AboutPane version={server.version} />}
-            </div>
-          </div>
-        </section>
-      </div>
-    </div>
+        </>
+      }
+    >
+      {section === 'general' && <GeneralPane host={host} />}
+      {section === 'home' && <HomePane theme={host.theme} />}
+      {section === 'podcasts' && <PodcastsPane host={host} />}
+      {section === 'library' && <LibraryPane host={host} />}
+      {section === 'agent' && <AgentPane />}
+      {section === 'providers' && <ProvidersPane />}
+      {section === 'account-x' && <div id="settings-account-x"><XPage embedded /></div>}
+      {section === 'account-youtube' && <div id="settings-account-youtube"><YouTubePage embedded /></div>}
+      {section === 'account-bluesky' && <div id="settings-account-bluesky"><BlueskyPage embedded /></div>}
+      {section === 'account-mastodon' && <div id="settings-account-mastodon"><MastodonPage embedded /></div>}
+      {section === 'devices' && <DevicesPane host={host} approvedDevice={approvedDevice} />}
+      {section === 'server' && <ServerPane host={host} />}
+      {section === 'about' && <AboutPane version={server.version} />}
+    </TwoPaneModal>
   );
 }

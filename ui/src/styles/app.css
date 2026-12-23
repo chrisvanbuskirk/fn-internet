@@ -452,9 +452,10 @@ a.post-card:hover { background: var(--hover) }
 .menu-separator { height: 1px; margin: 4px 8px; background: var(--line) }
 
 /* The refresh panel, on the window's right edge: how far a refresh has got, and each source as it finishes. */
-.refresh-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--side); font-size: 13px }
-.refresh-panel-top { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; padding: 7px 8px 7px 14px; border-bottom: 1px solid var(--line) }
-.refresh-panel-top h2 { margin: 0; font-size: 14px; font-weight: 650; line-height: 1.25; pointer-events: none }
+.refresh-panel, .now-playing { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--side); font-size: 13px }
+.refresh-panel-top, .now-playing-top { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; padding: 7px 8px 7px 14px; border-bottom: 1px solid var(--line) }
+.refresh-panel-top h2, .now-playing-top h2 { margin: 0; font-size: 14px; font-weight: 650 }
+.refresh-panel-top h2 { line-height: 1.25; pointer-events: none }
 .refresh-panel-body { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; padding: 14px }
 .refresh-panel p { margin: 0 }
 .refresh-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px }
@@ -489,9 +490,9 @@ a.post-card:hover { background: var(--hover) }
 @media (prefers-reduced-motion: reduce) { .refresh-bar span { transition: none } }
 .directory { width: min(100%, 1080px); margin: 0 auto; padding: 10px 32px 56px }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px }
-.chips button { height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--btn); font-size: 13px; font-weight: 500 }
-.chips button:hover { background: var(--btn-hover) }
-.chips button[aria-pressed="true"] { background: var(--primary); color: var(--primary-text) }
+.chips button, .wiz-chips button { height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--btn); color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer }
+.chips button:hover:not(:disabled), .wiz-chips button:hover:not(:disabled) { background: var(--btn-hover) }
+.chips button[aria-pressed="true"], .wiz-chips button[aria-pressed="true"] { background: var(--primary); color: var(--primary-text) }
 .lookup { display: flex; align-items: center; gap: 14px; width: 100%; margin: 14px 0 2px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: inherit; text-align: left }
 .lookup:hover { background: var(--hover) }
 .lookup > svg { flex: none; color: var(--text-3) }
@@ -572,10 +573,10 @@ a.person-name:hover strong { text-decoration: underline }
 .device-request > svg { color: var(--tint) }
 .device-request > span { min-width: 0; overflow-wrap: anywhere }
 .device-request .btn { flex: none }
-/* A modal dialog, like the clip sheet, so it sits over any other sheet and over Home's frame. */
-.device-sheet { margin: auto; padding: 0; max-height: calc(100% - 48px); color: var(--text) }
-.device-sheet:not([open]) { display: none }
-.device-sheet::backdrop { background: rgb(0 0 0 / 50%) }
+/* Modal dialogs, so they sit over any other sheet and over Home's frame. */
+.device-sheet, .excerpt-sheet { margin: auto; padding: 0; max-height: calc(100% - 48px); color: var(--text) }
+.device-sheet:not([open]), .excerpt-sheet:not([open]) { display: none }
+.device-sheet::backdrop, .excerpt-sheet::backdrop { background: rgb(0 0 0 / 50%) }
 .device-sheet .sheet-head > svg { flex: none; color: var(--tint) }
 .device-sheet .sheet-head h2 { overflow-wrap: anywhere }
 .device-from { margin: 0 0 14px; color: var(--text-2); font-size: 12.5px; overflow-wrap: anywhere }
@@ -882,18 +883,14 @@ select.ask-runtime { width: auto; height: auto; padding: 0 2px; border: 0; backg
 .tab-count { margin-left: 6px; }
 .playing-panel .podcast-ad-breaks { margin-top: 8px; }
 .podcast-ad-breaks ol { max-height: 18vh; overflow-y: auto; }
-.playback-volume { position: relative; }
-.playback-volume summary { list-style: none; }
-.playback-volume summary::-webkit-details-marker { display: none; }
-.playback-volume label { position: absolute; right: 0; bottom: calc(100% + 6px); width: 150px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); box-shadow: 0 8px 24px rgba(0, 0, 0, .2); font-size: 12px; }
+.playback-volume, .playback-sleep { position: relative; }
+.playback-volume label, .playback-sleep-menu { position: absolute; right: 0; bottom: calc(100% + 6px); border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
+.playback-volume label { width: 150px; padding: 10px; font-size: 12px; }
 .playback-volume input { width: 100%; accent-color: var(--tint); }
-.playback-sleep { position: relative; }
-.playback-sleep summary { list-style: none; }
-.playback-sleep summary::-webkit-details-marker { display: none; }
 .playback-sleep-trigger { width: auto; gap: 5px; padding: 0 7px; }
 .playback-sleep-trigger.is-active { background: color-mix(in srgb, var(--tint) 16%, transparent); color: var(--tint); }
 .playback-sleep-label { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.playback-sleep-menu { position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 172px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); box-shadow: 0 8px 24px rgba(0, 0, 0, .2); display: grid; gap: 2px; z-index: 20; }
+.playback-sleep-menu { min-width: 172px; padding: 4px; display: grid; gap: 2px; z-index: 20; }
 .playback-sleep-menu button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 12px; text-align: left; cursor: pointer; }
 .playback-sleep-menu button:hover { background: var(--hover); }
 .playback-sleep-menu button.is-danger { color: var(--danger, #d94343); }
@@ -903,9 +900,6 @@ select.playback-speed { width: auto; padding: 2px 4px; }
 .playback-skip input { margin: 0; accent-color: var(--tint); cursor: pointer; }
 
 /* Now Playing: a column of its own, like the refresh and runs panels, so the page beside it doesn't move. */
-.now-playing { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--side); font-size: 13px; }
-.now-playing-top { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; padding: 7px 8px 7px 14px; border-bottom: 1px solid var(--line); }
-.now-playing-top h2 { margin: 0; font-size: 14px; font-weight: 650; }
 .now-playing-tabs { margin: 10px 12px 4px; }
 .now-playing-tabs button { display: inline-flex; align-items: center; }
 .now-playing-body { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; padding: 6px 12px 12px; overflow: hidden; }
@@ -943,9 +937,6 @@ select.playback-speed { width: auto; padding: 2px 4px; }
 .playing-cues li > button:first-child { min-width: 0; }
 .playing-cues .quote-passage, .podcast-passages .quote-passage { flex: none; width: 28px; height: 28px; margin-inline-start: auto; justify-content: center; align-items: center; color: var(--text-2); }
 .podcast-passages .quote-passage { float: inline-end; }
-.excerpt-sheet { margin: auto; padding: 0; max-height: calc(100% - 48px); color: var(--text); }
-.excerpt-sheet:not([open]) { display: none; }
-.excerpt-sheet::backdrop { background: rgb(0 0 0 / 50%); }
 body:has(.excerpt-sheet[open], .device-sheet[open], .sheet-backdrop) .browser-stage { display: none; }
 .excerpt-sheet blockquote { margin: 0; border-inline-start: 3px solid var(--tint); padding: 4px 12px; max-height: 28vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .excerpt-sheet .actions { flex-wrap: wrap; }
@@ -976,11 +967,10 @@ body:has(.excerpt-sheet[open], .device-sheet[open], .sheet-backdrop) .browser-st
 .job-status-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .job-paused-icon { flex: none; color: var(--text-2); }
 .job-pct { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--tint); }
-.job-spinner { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--tint); animation: job-spin .75s linear infinite; }
+.job-spinner { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--tint); animation: spin .75s linear infinite; }
 .job-progress-track { position: relative; height: 4px; border-radius: 999px; background: var(--line); overflow: hidden; }
 .job-progress-fill { height: 100%; border-radius: 999px; background: var(--tint); transition: width .25s ease; }
 .job-progress-indeterminate { position: absolute; inset-block: 0; width: 35%; border-radius: 999px; background: var(--tint); animation: job-slide 1.2s ease-in-out infinite; }
-@keyframes job-spin { to { transform: rotate(360deg); } }
 @keyframes job-slide { 0% { left: -35%; } 100% { left: 100%; } }
 @media (prefers-reduced-motion: reduce) {
   .job-spinner { animation: none; border-color: var(--tint); opacity: .7; }
@@ -1369,9 +1359,6 @@ html[data-platform="mac"] .settings-backdrop { padding-top: 40px }
 
 /* Pick some */
 .wiz-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px }
-.wiz-chips button { height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--btn); color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer }
-.wiz-chips button:hover:not(:disabled) { background: var(--btn-hover) }
-.wiz-chips button[aria-pressed="true"] { background: var(--primary); color: var(--primary-text) }
 .wiz-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; text-align: left }
 @media (min-width: 1000px) { .wiz-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)) } }
 .wiz-tile { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); color: var(--text); font: inherit; text-align: left; cursor: pointer }
@@ -1388,6 +1375,7 @@ html[data-platform="mac"] .settings-backdrop { padding-top: 40px }
 .wiz-tile:hover:not(:disabled):not([aria-pressed="true"]) > .wiz-plus { background: var(--primary); color: var(--primary-text) }
 .wiz-tile[aria-pressed="true"] > .wiz-plus { background: var(--ok); color: #fff }
 :root[data-theme="dark"] .wiz-tile[aria-pressed="true"] > .wiz-plus { color: #0d0d0d }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .wiz-tile[aria-pressed="true"] > .wiz-plus { color: #0d0d0d } }
 .wiz-search-card { display: grid; gap: 10px; width: 100%; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); text-align: left }
 .wiz-search-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px }
 .wiz-result-lead { display: flex; align-items: center; gap: 10px; min-width: 0 }
@@ -1395,8 +1383,7 @@ html[data-platform="mac"] .settings-backdrop { padding-top: 40px }
 /* Other ways in */
 .wiz-more { display: grid; gap: 8px; width: 100%; text-align: left }
 .wiz-more details, .wiz-card { border: 1px solid var(--line); border-radius: 14px; background: var(--raised) }
-.wiz-more summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; font-weight: 550; list-style: none; cursor: pointer }
-.wiz-more summary::-webkit-details-marker { display: none }
+.wiz-more summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; font-weight: 550; cursor: pointer }
 .wiz-more summary::after { content: ""; width: 7px; height: 7px; margin-left: auto; border-right: 1.8px solid var(--text-3); border-bottom: 1.8px solid var(--text-3); transform: rotate(-45deg); transition: transform .12s }
 .wiz-more details[open] summary::after { transform: rotate(45deg) }
 .wiz-body { display: grid; gap: 10px; padding: 0 14px 14px; color: var(--text-2) }
@@ -1577,5 +1564,5 @@ button.detail-ref-chip:focus-visible { border-radius: 999px }
 .detail-chapter-list { display: grid; gap: 2px }
 .detail-chapter-btn { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 5px 7px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer }
 .detail-chapter-btn:hover { background: var(--hover) }
-.detail-chapter-time { flex: none; min-width: 44px; color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-variant-numeric: tabular-nums }
+.detail-chapter-time { flex: none; min-width: 44px; color: var(--accent); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums }
 .detail-chapter-title { flex: 1; min-width: 0; overflow-wrap: anywhere }

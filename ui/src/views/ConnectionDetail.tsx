@@ -1,7 +1,6 @@
-import { MAX_YOUTUBE_IMPORT_BATCH, parseYouTubeSubscriptionsCsv, type ParsedYouTubeCsv } from '../../../src/core/youtube-csv.ts';
+import { parseYouTubeSubscriptionsCsv, type ParsedYouTubeCsv } from '../../../src/core/youtube-csv.ts';
 import { readYouTubeTakeoutFile } from '../lib/takeout-zip.ts';
-import type { YouTubeChannelImportResult } from '../../../src/core/types.ts';
-import { PodcastSettings } from '../components/PodcastSettings.tsx';
+import { importYouTubeChannels } from '../lib/imports.ts';
 import { StarterPacks } from '../components/StarterPacks.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Archive, BookOpen, Check, ChevronLeft, ChevronRight, Clock, Pause, Play, RefreshCw, Star, Trash2 } from 'lucide-react';
@@ -17,7 +16,6 @@ import { usePage } from '../lib/usePage.ts';
 import { refreshMessage } from '../lib/x-refresh.ts';
 import type { Account, AccountReconcileResult, AgentSending, BlueskyStatus, ConnectorInfo, Item, ItemTotals, MastodonStatus, Page, PublicSource, RetentionStatus, Schedules, SectionSchedule, SourceRemoval, SourceRetention, SourceSchedule, XFeedPage, XPerson, XRefreshResult, XSettings } from '../lib/types.ts';
 import { XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
-import { CollectionHistory } from '../components/CollectionHistory.tsx';
 import { KeepEditor, storedText } from '../components/KeepEditor.tsx';
 import { Face } from '../components/Post.tsx';
 import { ApiKey } from '../components/AgentProviders.tsx';
@@ -880,26 +878,6 @@ function KeyInstead({ id, summaryDetail, onSaved }: { id: string; summaryDetail:
   return requirement ? <ApiKey requirement={requirement} summaryDetail={summaryDetail} onSaved={async () => { await load(); await onSaved?.(); }} /> : null;
 }
 
-const MAX_YOUTUBE_BATCH_BYTES = 12_000;
-
-function chunkChannels(channels: ParsedYouTubeCsv['channels']): ParsedYouTubeCsv['channels'][] {
-  const batches: ParsedYouTubeCsv['channels'][] = [];
-  let current: ParsedYouTubeCsv['channels'] = [];
-  let bytes = 16;
-  for (const entry of channels) {
-    const size = new Blob([JSON.stringify(entry)]).size + 1;
-    if (current.length >= MAX_YOUTUBE_IMPORT_BATCH || (current.length > 0 && bytes + size > MAX_YOUTUBE_BATCH_BYTES)) {
-      batches.push(current);
-      current = [];
-      bytes = 16;
-    }
-    current.push(entry);
-    bytes += size;
-  }
-  if (current.length) batches.push(current);
-  return batches;
-}
-
 export function YouTubeTakeoutImport({ onChanged }: { onChanged?(): Promise<void> } = {}) {
   const { announce, loadSources, loadStatus } = useApp();
   const [parsed, setParsed] = useState<ParsedYouTubeCsv | null>(null);
@@ -924,21 +902,15 @@ export function YouTubeTakeoutImport({ onChanged }: { onChanged?(): Promise<void
     if (!parsed) return;
     setError(null);
     setOutcome(null);
-    let added = 0;
-    let existing = 0;
     try {
-      for (const batch of chunkChannels(parsed.channels)) {
-        const result = await agentApi<YouTubeChannelImportResult>('/library/subscriptions/import-youtube', { method: 'POST', body: { channels: batch } });
-        added += result.added;
-        existing += result.existing;
-      }
-      setOutcome({ added, existing });
+      const result = await importYouTubeChannels(parsed.channels);
+      setOutcome(result);
       setParsed(null);
-      if (added > 0) await Promise.all([loadSources(), loadStatus(), onChanged?.()]);
-      announce(added ? `${plural(added, 'YouTube channel')} added.` : 'Every channel in that file is already in your library.');
+      if (result.added > 0) await Promise.all([loadSources(), loadStatus(), onChanged?.()]);
+      announce(result.added ? `${plural(result.added, 'YouTube channel')} added.` : 'Every channel in that file is already in your library.');
     } catch (caught) {
       setError((caught as Error).message);
-      if (added > 0) await Promise.all([loadSources(), loadStatus(), onChanged?.()]);
+      if ((caught as { added?: number }).added) await Promise.all([loadSources(), loadStatus(), onChanged?.()]);
     }
   });
 
@@ -1131,55 +1103,6 @@ export function MastodonPage({ embedded, onNavigate }: { embedded?: boolean; onN
   );
 }
 
-export function SourcePage({ source, back, embedded, onRemoved, onNavigate }: { source: PublicSource; back: string; embedded?: boolean; onRemoved?(): void; onNavigate?(): void }) {
-  const { announce, refreshSource, loadSources, loadStatus, sources } = useApp();
-  const [busy, run] = useTask();
-  const [refreshing, refresh] = useTask();
-  const [name, setName] = useState(source.name);
-  const [weight, setWeight] = useState(source.weight);
-  const [folder, setFolder] = useState(source.folder ?? '');
-  const folders = useMemo(() => [...new Set(sources.map(row => row.folder?.trim() ?? '').filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })), [sources]);
-  const words = stopWords(source.connectorId);
-  const update = (changes: Partial<Pick<PublicSource, 'enabled' | 'name' | 'weight' | 'folder'>>) => run(async () => {
-    await api(`/sources/${encodeURIComponent(source.id)}`, { method: 'PATCH', body: changes });
-    await Promise.all([loadSources(), loadStatus()]);
-    announce(changes.enabled === undefined ? 'Source updated.' : words.said(source.name, changes.enabled));
-  });
-  return (
-    <DetailPage
-      title={source.name}
-      back={back}
-      embedded={embedded}
-      status={`${source.enabled ? '' : `${words.stopped} · `}${refreshedText(source.lastSyncedAt)}`}
-      actions={<>
-        <ReadLink hash={`source/${encodeURIComponent(source.id)}`} onNavigate={onNavigate} />
-        <button type="button" className="btn btn-small" disabled={refreshing} onClick={() => void refresh(async () => {
-          await refreshSource(source.id, source.name);
-          await loadSources();
-        })}><RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now</button>
-        <button type="button" className="btn btn-small" disabled={busy} aria-pressed={words.person ? !source.enabled : undefined} onClick={() => void update({ enabled: !source.enabled })}>{words.person ? (source.enabled ? words.stop : <><Check size={13} />{words.resume}</>) : source.enabled ? <><Pause size={13} />{words.stop}</> : <><Play size={13} />{words.resume}</>}</button>
-      </>}
-    >
-      <SourceOverview source={source} />
-      <CollectionHistory sourceId={source.id} collecting={refreshing} />
-      <Latest path={`/items?sourceId=${encodeURIComponent(source.id)}&limit=3`} read={`source/${encodeURIComponent(source.id)}`} onNavigate={onNavigate} />
-      <SourceRefresh sourceId={source.id} onNavigate={onNavigate} />
-      {source.connectorId === 'podcast' && <PodcastSettings sourceId={source.id} />}
-      <SourceKeep sourceId={source.id} onNavigate={onNavigate} />
-      <Section title="Details" onSubmit={() => { const trimmed = name.trim(); const cleanedFolder = folder.replace(/\s+/g, ' ').trim() || null; if (trimmed) { setName(trimmed); setFolder(cleanedFolder ?? ''); void update({ name: trimmed, weight, folder: cleanedFolder }); } }}>
-        <Field id={`name-${source.id}`} label="Name"><input id={`name-${source.id}`} value={name} required maxLength={200} onChange={event => setName(event.currentTarget.value)} /></Field>
-        <Field id={`folder-${source.id}`} label="Folder">
-          <input id={`folder-${source.id}`} list={`folders-${source.id}`} value={folder} maxLength={60} placeholder="None" onChange={event => setFolder(event.currentTarget.value)} />
-          <datalist id={`folders-${source.id}`}>{folders.map(existing => <option key={existing} value={existing} />)}</datalist>
-        </Field>
-        <Row label="Priority (0–10)" htmlFor={`weight-${source.id}`}><input id={`weight-${source.id}`} type="number" min={0} max={10} step={0.5} value={weight} required onChange={event => setWeight(Number(event.currentTarget.value))} /></Row>
-        <ActionRow submit disabled={busy}>Save</ActionRow>
-      </Section>
-      <SourceRemove sourceId={source.id} name={source.name} back={back} onRemoved={onRemoved} />
-    </DetailPage>
-  );
-}
-
 function SectionPage({ title, section, read, parent, noun, empty }: { title: string; section: 'rss'; read: string; parent: string; noun: string; empty: string }) {
   const { sources } = useApp();
   const count = sources.filter(source => source.connectorId === section).length;
@@ -1196,12 +1119,18 @@ function SectionPage({ title, section, read, parent, noun, empty }: { title: str
   );
 }
 
-/** Standalone detail view for Websites section and direct source links; accounts and Podcasts live in SettingsModal. */
+/** Standalone detail view for the Websites section; per-source settings live in SourceSettingsSheet and accounts in SettingsModal. */
 export function ConnectionDetail() {
-  const { route, sources } = useApp();
+  const { openSourceSettings, route, sources } = useApp();
   if (route.connectionId === 'websites') return <SectionPage title="Websites" section="rss" read="" parent="websites" noun="website" empty="No websites yet." />;
   const source = sources.find(row => row.id === route.sourceId);
   const back = route.from === 'websites' ? 'connection/websites' : 'connections';
   if (!source) return <DetailPage title="Connection" status=" " back={back}><Empty title="This connection isn't here" detail="It may have been removed." /></DetailPage>;
-  return <SourcePage key={source.id} source={source} back={back} />;
+  return (
+    <DetailPage title={source.name} status=" " back={back}>
+      <Empty title={source.name} detail="Source settings open in their own sheet.">
+        <button type="button" className="btn btn-primary" onClick={() => openSourceSettings(source.id)}>Open source settings</button>
+      </Empty>
+    </DetailPage>
+  );
 }
