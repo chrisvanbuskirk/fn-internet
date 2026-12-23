@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { ArrowUpRight, AudioLines, Bookmark, Check, CheckCheck, Copy, Play, X } from 'lucide-react';
+import { ArrowUpRight, AudioLines, Bookmark, Check, CheckCheck, Copy, Download, ExternalLink, ListMinus, ListPlus, MessageSquare, Pause, Play, SlidersHorizontal, X } from 'lucide-react';
 import { refreshCited, useAgentStatus, useChosenRuntime, useThread } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
@@ -7,6 +7,7 @@ import { ago, plural } from '../lib/format.ts';
 import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
 import { native } from '../lib/native.ts';
 import { besideAfter, showsPage, type Beside, type BesideEvent } from '../lib/page-beside.ts';
+import { episodePath, usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import type { Item, SectionFilter } from '../lib/types.ts';
 import { Answers, AskField } from './Ask.tsx';
 import { ChatSoFar } from './StoredChat.tsx';
@@ -76,7 +77,8 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   /** Lets someone ask about this whole section. Left out where its text is not shared with the agent. */
   ask?: { section: string; label: string; filter?: SectionFilter | undefined } | undefined;
 }) {
-  const { announce, fail, loadStatus, loadSources, rememberedItem, rememberItem, openedItem, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSignal } = useApp();
+  const { announce, fail, loadStatus, loadSources, navigate, openSourceSettings, sources, rememberedItem, rememberItem, openedItem, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSignal } = useApp();
+  const player = usePodcastPlayback();
   const modalOpen = settingsOpen || connectionsOpen || sourceSettingsOpen || onboardingOpen;
   const agent = useAgentStatus();
   const { runtime, ready: runtimes } = useChosenRuntime(agent);
@@ -87,7 +89,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   // It opens once there's a chat to show, from this window or one the section already had. New chat leaves none.
   const placeOpen = place !== 'closed' && Boolean(placeThread && (placeThread.threadId || placeThread.exchanges.length));
   const [citedOpen, setCitedOpen] = useState<Item | null>(null);
-  const [rowMenu, setRowMenu] = useState<{ item: Item; place: MenuPlace } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ item: Item; place: MenuPlace; fromList: boolean } | null>(null);
   const askInput = useRef<HTMLInputElement>(null);
   // What a card removed leaves the list at once, without waiting for the view to load it again.
   const [gone, setGone] = useState<{ items: ReadonlySet<string>; sources: ReadonlySet<string> }>({ items: new Set(), sources: new Set() });
@@ -285,36 +287,140 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
 
   const rowMenuEntries = useMemo<(MenuEntry | typeof SEPARATOR)[]>(() => {
     if (!rowMenu) return [];
-    const { item } = rowMenu;
-    const idx = items.findIndex(entry => entry.id === item.id);
+    const { item, fromList } = rowMenu;
+    const kind = kindOf(item);
+    const idx = fromList ? items.findIndex(entry => entry.id === item.id) : -1;
     const unreadAbove = idx > 0 ? items.slice(0, idx).filter(entry => !entry.read).length : 0;
     const href = safeLink(item.url);
+    const commentsHref = safeLink(item.commentsUrl);
+    const source = sources.find(entry => entry.id === item.sourceId);
+    const canAskItem = Boolean(runtime && agent.readable.includes(item.connectorId));
     const entries: (MenuEntry | typeof SEPARATOR)[] = [
       { label: item.read ? 'Mark unread' : 'Mark seen', icon: <Check size={14} />, onSelect: () => toggle(item, 'read') },
       { label: item.saved ? 'Remove from Saved' : 'Save', icon: <Bookmark size={14} />, onSelect: () => toggle(item, 'saved') },
     ];
     if (unreadAbove > 0) {
-      entries.push(SEPARATOR, {
+      entries.push({
         label: `Mark ${plural(unreadAbove, 'item')} above read`,
         icon: <CheckCheck size={14} />,
         onSelect: () => markAboveRead(item),
       });
     }
-    if (href) {
+    if (kind === 'podcast') {
+      const isCurrent = player.track?.item.id === item.id;
+      const isQueued = Boolean(player.queue?.items.some(entry => entry.id === item.id));
       entries.push(SEPARATOR, {
-        label: 'Copy link',
-        icon: <Copy size={14} />,
+        label: isCurrent && player.playing ? 'Pause episode' : isCurrent ? 'Resume episode' : 'Play episode',
+        icon: isCurrent && player.playing ? <Pause size={14} /> : <Play size={14} />,
         onSelect: () => {
-          void navigator.clipboard?.writeText(href).then(() => announce('Link copied.'), () => fail(new Error('Could not copy link.')));
+          if (isCurrent) player.toggle();
+          else void player.play(item).catch(fail);
         },
-      }, {
-        label: 'Open in browser',
-        icon: <ArrowUpRight size={14} />,
-        onSelect: () => openOutside(item),
+      });
+      if (player.queue) {
+        entries.push({
+          label: isQueued ? 'Remove from Up Next' : 'Add to Up Next',
+          icon: isQueued ? <ListMinus size={14} /> : <ListPlus size={14} />,
+          onSelect: () => {
+            void player.change({ id: item.id, action: isQueued ? 'remove' : 'add' })
+              .then(() => announce(isQueued ? 'Removed from Up Next.' : 'Added to Up Next.'))
+              .catch(fail);
+          },
+        });
+      }
+      entries.push({
+        label: 'Download audio',
+        icon: <Download size={14} />,
+        onSelect: () => {
+          void api(`${episodePath(item.id)}/download`, { method: 'POST', body: {} })
+            .then(() => announce('Download queued.'))
+            .catch(fail);
+        },
       });
     }
+    if (canAskItem) {
+      entries.push(SEPARATOR, {
+        label: 'Ask agent about this',
+        icon: <MessageSquare size={14} />,
+        onSelect: () => {
+          choose(item.id);
+          requestAnimationFrame(() => askInput.current?.focus());
+        },
+      });
+    }
+    if (href || commentsHref) {
+      entries.push(SEPARATOR);
+      if (href) {
+        entries.push({
+          label: 'Open beside list',
+          icon: <ExternalLink size={14} />,
+          onSelect: () => {
+            choose(item.id);
+            open(item);
+          },
+        }, {
+          label: 'Open in browser',
+          icon: <ArrowUpRight size={14} />,
+          onSelect: () => openOutside(item),
+        });
+      }
+      if (commentsHref) {
+        entries.push({
+          label: 'Open comments',
+          icon: <MessageSquare size={14} />,
+          onSelect: () => {
+            choose(item.id);
+            void openBeside(item.id, commentsHref).catch(fail);
+          },
+        });
+      }
+      if (href) {
+        entries.push({
+          label: 'Copy link',
+          icon: <Copy size={14} />,
+          onSelect: () => {
+            void navigator.clipboard?.writeText(href).then(() => announce('Link copied.'), () => fail(new Error('Could not copy link.')));
+          },
+        }, {
+          label: 'Copy title & link',
+          icon: <Copy size={14} />,
+          onSelect: () => {
+            const payload = item.title ? `${item.title}\n${href}` : href;
+            void navigator.clipboard?.writeText(payload).then(() => announce('Title and link copied.'), () => fail(new Error('Could not copy link.')));
+          },
+        });
+      }
+    }
+    if (source) {
+      entries.push(SEPARATOR, {
+        label: `Go to ${source.name}`,
+        icon: <ArrowUpRight size={14} />,
+        onSelect: () => navigate(`source/${encodeURIComponent(source.id)}`),
+      });
+      if (source.connectorId !== 'x' && source.connectorId !== 'bluesky' && source.connectorId !== 'mastodon') {
+        entries.push({
+          label: 'Source settings…',
+          icon: <SlidersHorizontal size={14} />,
+          onSelect: () => openSourceSettings(source.id),
+        });
+      }
+      if (source.connectorId !== 'x') {
+        entries.push({
+          label: source.enabled ? `Pause ${source.name}` : `Resume ${source.name}`,
+          icon: source.enabled ? <Pause size={14} /> : <Play size={14} />,
+          onSelect: () => {
+            void api(`/sources/${encodeURIComponent(source.id)}`, { method: 'PATCH', body: { enabled: !source.enabled } })
+              .then(() => {
+                void loadSources().catch(() => {});
+                announce(source.enabled ? `Paused ${source.name}.` : `Resumed ${source.name}.`);
+              })
+              .catch(fail);
+          },
+        });
+      }
+    }
     return entries;
-  }, [announce, fail, items, markAboveRead, openOutside, rowMenu, toggle]);
+  }, [agent.readable, announce, choose, fail, items, loadSources, markAboveRead, navigate, open, openBeside, openOutside, openSourceSettings, player, rowMenu, runtime, sources, toggle]);
 
   return (
     <div className="reader">
@@ -335,7 +441,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
                   onSelect={() => choose(item.id)}
                   onContextMenu={event => {
                     event.preventDefault();
-                    setRowMenu({ item, place: { x: event.clientX, y: event.clientY } });
+                    setRowMenu({ item, place: { x: event.clientX, y: event.clientY }, fromList: true });
                   }}
                 />
               ))}
@@ -362,7 +468,26 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
           <PageBeside back={BACK_TO[kindOf(selected)]} onClose={() => moveBeside({ type: 'closed' })} />
         ) : selected ? (
           <>
-            <Detail item={selected} onToggle={toggle} onOpen={open} onOpenOutside={openOutside} onOpenItem={openListed} onLink={href => void openBeside(selected.id, href).catch(fail)} onBack={placeOpen ? () => setPlace('answer') : pane && citedOpen ? () => setCitedOpen(null) : undefined} backLabel={placeOpen ? undefined : paneBack} answers={<><ChatSoFar threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /><Answers threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /></>} />
+            <Detail
+              item={selected}
+              onToggle={toggle}
+              onOpen={open}
+              onOpenOutside={openOutside}
+              onOpenItem={openListed}
+              onLink={href => void openBeside(selected.id, href).catch(fail)}
+              onContextMenu={event => {
+                event.preventDefault();
+                setRowMenu({ item: selected, place: { x: event.clientX, y: event.clientY }, fromList: false });
+              }}
+              onAskSelection={runtime && agent.readable.includes(selected.connectorId) ? excerpt => {
+                window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
+                  detail: { threadKey: `item:${selected.id}`, text: `About “${excerpt}”: ` },
+                }));
+              } : undefined}
+              onBack={placeOpen ? () => setPlace('answer') : pane && citedOpen ? () => setCitedOpen(null) : undefined}
+              backLabel={placeOpen ? undefined : paneBack}
+              answers={<><ChatSoFar threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /><Answers threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /></>}
+            />
             {runtime && (agent.readable.includes(selected.connectorId)
               ? <AskField ref={askInput} key={selected.id} runtime={runtime} choices={runtimes} threadKey={`item:${selected.id}`} scope={{ kind: 'item', itemId: selected.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(selected) ? linkHost(selected.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}

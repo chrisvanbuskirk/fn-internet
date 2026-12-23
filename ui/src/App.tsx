@@ -654,15 +654,26 @@ export function App() {
       if (place) { event.preventDefault(); setPaletteOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
       if (event.key === '0') { event.preventDefault(); setPaletteOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
     };
+    const onContext = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      // Preserve native macOS context menus (Look Up, Translate, Writing Tools, Speech, Share, Services, Copy/Paste)
+      // on selected text, editable inputs, and real links; suppress WebKit's generic "Reload" menu on bare app chrome.
+      if (window.getSelection()?.toString().trim()) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, [contenteditable="true"], a[href^="http"]')) return;
+      event.preventDefault();
+    };
     window.addEventListener('hashchange', onHash);
     window.addEventListener(DIRECTORY_SEARCH_EVENT, onDirectorySearch);
     window.addEventListener('focus', onFocus);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('contextmenu', onContext);
     return () => {
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener(DIRECTORY_SEARCH_EVENT, onDirectorySearch);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('contextmenu', onContext);
     };
   }, [captureFocus, closeConnections, closeSettings, loadKeys, loadStatus, moveTrail, openConnections, openSettings, server?.state, step, suspendOnboardingIfOpen]);
 

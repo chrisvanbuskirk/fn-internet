@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, Check, CheckCheck, ChevronDown, SlidersHorizontal, Star } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { ArrowUpRight, Check, CheckCheck, ChevronDown, SlidersHorizontal, Star, Volume2, VolumeX } from 'lucide-react';
 import { useAgentStatus, useChosenRuntime } from '../lib/agent.ts';
 import { api, sourceAvatar } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { ago, plural, refreshedText } from '../lib/format.ts';
+import { safeLink } from '../lib/links.ts';
 import { native } from '../lib/native.ts';
 import { isNetwork, NETWORK_NAMES, NETWORKS, peopleHash, personTrouble, type Network, type PeoplePlace } from '../lib/people.ts';
 import type { SettingsSection } from '../lib/settings-nav.ts';
@@ -11,6 +12,7 @@ import { usePage } from '../lib/usePage.ts';
 import type { Item, ItemPage, PeoplePage, Person, SectionFilter } from '../lib/types.ts';
 import { Answers, AskField } from '../components/Ask.tsx';
 import { CollectButton } from '../components/CollectButton.tsx';
+import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { NetworkGlyph, NetworkStrip } from '../components/NetworkStrip.tsx';
 import { Face, PostInList, postFace } from '../components/Post.tsx';
 import { Reader } from '../components/Reader.tsx';
@@ -158,12 +160,12 @@ function Posts({ network, title, tools, query, favoriteOnly, unreadOnly, nobody 
   );
 }
 
-function PersonRow({ person, place, selected, busy, onFavorite }: { person: Person; place: PeoplePlace; selected: boolean; busy: boolean; onFavorite(person: Person): void }) {
+function PersonRow({ person, place, selected, busy, onFavorite, onContextMenu }: { person: Person; place: PeoplePlace; selected: boolean; busy: boolean; onFavorite(person: Person): void; onContextMenu(event: MouseEvent<HTMLDivElement>): void }) {
   const trouble = personTrouble(person);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { if (selected) ref.current?.scrollIntoView({ block: 'nearest' }); }, [selected]);
   return (
-    <div ref={ref} className={`row person${person.collecting ? '' : ' is-quiet'}`} aria-current={selected ? 'true' : undefined}>
+    <div ref={ref} className={`row person${person.collecting ? '' : ' is-quiet'}`} aria-current={selected ? 'true' : undefined} onContextMenu={onContextMenu}>
       <a className="person-open" href={peopleHash({ network: place.network, everyone: true, personId: person.id })} title={`Read ${person.name}`}>
         <span className="person-face">
           <Face src={person.avatar ? sourceAvatar(person.id) : null} name={person.name} />
@@ -187,7 +189,7 @@ function PersonRow({ person, place, selected, busy, onFavorite }: { person: Pers
 
 /** Everyone followed or added, with whoever posted most recently first, and one person's page beside the list. */
 function Everyone({ place, title, tools, words, favoriteOnly, nobody }: { place: PeoplePlace; title: ReactNode; tools: ReactNode; words: string; favoriteOnly: boolean; nobody: boolean }) {
-  const { fail } = useApp();
+  const { announce, fail, loadSources, loadStatus } = useApp();
   const list = (extra: Record<string, string>) => `/people?${new URLSearchParams({ sort: 'recent', limit: '50', ...(place.network ? { network: place.network } : {}), ...(words ? { query: words } : {}), ...extra })}`;
   // Three lists, each in the core's own order, so a favorite or a quiet moves someone between them and never out of place.
   const favorites = usePage<PeoplePage>(list({ collecting: 'true', favorite: 'true' }));
@@ -195,6 +197,7 @@ function Everyone({ place, title, tools, words, favoriteOnly, nobody }: { place:
   const quieted = usePage<PeoplePage>(list({ collecting: 'false', ...(favoriteOnly ? { favorite: 'true' } : {}) }));
   const [quietOpen, setQuietOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [personMenu, setPersonMenu] = useState<{ person: Person; place: MenuPlace } | null>(null);
   const { setData: setFavorites, reload: reloadFavorites } = favorites;
   const { setData: setOthers, reload: reloadOthers } = others;
   const { setData: setQuieted, reload: reloadQuieted } = quieted;
@@ -211,10 +214,47 @@ function Everyone({ place, title, tools, words, favoriteOnly, nobody }: { place:
     void (!person.collecting ? reloadQuieted() : person.favorite ? reloadFavorites() : reloadOthers());
   }, [reloadFavorites, reloadOthers, reloadQuieted, setFavorites, setOthers, setQuieted]);
 
-  const favorite = (person: Person) => {
+  const favorite = useCallback((person: Person) => {
     setBusy(person.id);
     void api<Person>(`/people/${encodeURIComponent(person.id)}`, { method: 'PATCH', body: { favorite: !person.favorite } }).then(moved).catch(fail).finally(() => setBusy(null));
-  };
+  }, [fail, moved]);
+  const toggleQuiet = useCallback((person: Person) => {
+    setBusy(person.id);
+    void api(`/sources/${encodeURIComponent(person.id)}`, { method: 'PATCH', body: { enabled: !person.collecting } })
+      .then(() => {
+        moved({ ...person, collecting: !person.collecting });
+        void loadSources().catch(() => {});
+        void loadStatus().catch(() => {});
+        announce(person.collecting ? `Quieted ${person.name}.` : `Unquieted ${person.name}.`);
+      })
+      .catch(fail)
+      .finally(() => setBusy(null));
+  }, [announce, fail, loadSources, loadStatus, moved]);
+  const markPersonRead = useCallback((person: Person) => {
+    void api<{ marked: number }>('/items/mark-read', { method: 'POST', body: { sourceId: person.id } })
+      .then(({ marked }) => {
+        patch({ ...person, unread: 0 });
+        void loadStatus().catch(() => {});
+        announce(marked ? `Marked ${plural(marked, 'post')} from ${person.name} read.` : `${person.name} is already read.`);
+      })
+      .catch(fail);
+  }, [announce, fail, loadStatus, patch]);
+  const personMenuEntries = useMemo<(MenuEntry | typeof SEPARATOR)[]>(() => {
+    if (!personMenu) return [];
+    const { person } = personMenu;
+    const profileHref = safeLink(person.profileUrl);
+    const entries: (MenuEntry | typeof SEPARATOR)[] = [
+      { label: person.favorite ? 'Remove favorite' : 'Make favorite', icon: <Star size={14} />, onSelect: () => favorite(person) },
+      { label: person.collecting ? 'Quiet' : 'Stop quieting', icon: person.collecting ? <VolumeX size={14} /> : <Volume2 size={14} />, onSelect: () => toggleQuiet(person) },
+    ];
+    if (person.unread > 0) {
+      entries.push({ label: 'Mark all posts read', icon: <CheckCheck size={14} />, onSelect: () => markPersonRead(person) });
+    }
+    if (profileHref) {
+      entries.push(SEPARATOR, { label: `Open on ${NETWORK_NAMES[person.network]}`, icon: <ArrowUpRight size={14} />, onSelect: () => { void native.openExternal(profileHref).catch(fail); } });
+    }
+    return entries;
+  }, [fail, favorite, markPersonRead, personMenu, toggleQuiet]);
   const shown = [...(favorites.data?.items ?? []), ...(favoriteOnly ? [] : others.data?.items ?? [])];
   const quiet = quieted.data?.items ?? [];
   const loaded = Boolean(favorites.data && others.data && quieted.data);
@@ -230,7 +270,20 @@ function Everyone({ place, title, tools, words, favoriteOnly, nobody }: { place:
   // Reading one of their posts changes what their page says is unread, and their page then tells their row.
   const changed = useRef<Changed>(() => {});
   const onChange = useCallback((updated: Item) => changed.current(updated), []);
-  const rows = (people: Person[]) => people.map(person => <PersonRow key={person.id} person={person} place={place} selected={person.id === openId} busy={busy === person.id} onFavorite={favorite} />);
+  const rows = (people: Person[]) => people.map(person => (
+    <PersonRow
+      key={person.id}
+      person={person}
+      place={place}
+      selected={person.id === openId}
+      busy={busy === person.id}
+      onFavorite={favorite}
+      onContextMenu={event => {
+        event.preventDefault();
+        setPersonMenu({ person, place: { x: event.clientX, y: event.clientY } });
+      }}
+    />
+  ));
   const more = (page: { data: PeoplePage | null; loadingMore: boolean; loadMore(): Promise<void> }) => page.data?.nextAfter
     ? <p className="people-more"><button type="button" className="btn btn-small" disabled={page.loadingMore} onClick={() => void page.loadMore()}>{page.loadingMore ? 'Loading…' : 'Show more'}</button></p> : null;
   const favoriteRows = favorites.data?.items ?? [];
@@ -264,6 +317,7 @@ function Everyone({ place, title, tools, words, favoriteOnly, nobody }: { place:
             {quietOpen && more(quieted)}
           </>}
           <p className="people-note">A favorite and a quiet only change this app. Neither changes who you follow. You can also ask the agent, such as “make @someone a favorite” or “quiet these three”.</p>
+          {personMenu && <Menu label="Person actions" place={personMenu.place} entries={personMenuEntries} onClose={() => setPersonMenu(null)} />}
         </div>
       )}
       pane={openItem => openId

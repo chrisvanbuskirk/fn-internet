@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, FileText, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
 import { agentApi, agentFree, ask, chooseRuntime, clearExchanges, clearUnsent, composerDraft, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread } from '../lib/agent.ts';
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
@@ -592,6 +592,7 @@ export function AgentView() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [note, setNote] = useState<Note | null>(null);
   const [creatingNote, setCreatingNote] = useState(false);
+  const [noteMenu, setNoteMenu] = useState<{ note: Note; place: MenuPlace } | null>(null);
   const [found, setFound] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [menu, setMenu] = useState<{ chat: AgentChat; place: MenuPlace; where: Editing['where'] } | null>(null);
@@ -757,7 +758,17 @@ export function AgentView() {
         <div className="list-tools"><SearchBox value={query} onChange={setQuery} placeholder={onNotes ? 'Search notes' : 'Search all chats'} /></div>
         <div className="list-scroll">
           {onNotes && notes.map(entry => (
-            <button key={entry.id} type="button" className="row" aria-current={note?.id === entry.id ? 'true' : undefined} onClick={() => { setCreatingNote(false); setNote(entry); navigate(`agent/note/${encodeURIComponent(entry.id)}`); }}>
+            <button
+              key={entry.id}
+              type="button"
+              className="row"
+              aria-current={note?.id === entry.id ? 'true' : undefined}
+              onClick={() => { setCreatingNote(false); setNote(entry); navigate(`agent/note/${encodeURIComponent(entry.id)}`); }}
+              onContextMenu={event => {
+                event.preventDefault();
+                setNoteMenu({ note: entry, place: { x: event.clientX, y: event.clientY } });
+              }}
+            >
               <span className="row-text">
                 <span className="row-title">{entry.title}</span>
                 <span className="row-excerpt">{entry.body}</span>
@@ -768,6 +779,49 @@ export function AgentView() {
               </span>
             </button>
           ))}
+          {noteMenu && (
+            <Menu
+              label="Note actions"
+              place={noteMenu.place}
+              entries={[
+                {
+                  label: 'Copy as Markdown',
+                  icon: <Copy size={14} />,
+                  onSelect: () => {
+                    void navigator.clipboard?.writeText(`# ${noteMenu.note.title}\n\n${noteMenu.note.body}`)
+                      .then(() => announce('Note copied.'), () => fail(new Error('Could not copy note.')));
+                  },
+                },
+                {
+                  label: 'Open note',
+                  icon: <FileText size={14} />,
+                  onSelect: () => {
+                    setCreatingNote(false);
+                    setNote(noteMenu.note);
+                    navigate(`agent/note/${encodeURIComponent(noteMenu.note.id)}`);
+                  },
+                },
+                SEPARATOR,
+                {
+                  label: 'Delete note',
+                  icon: <Trash2 size={14} />,
+                  danger: true,
+                  onSelect: () => {
+                    const target = noteMenu.note;
+                    void api(`/notes/${encodeURIComponent(target.id)}`, { method: 'DELETE' })
+                      .then(() => {
+                        setNotes(current => current.filter(entry => entry.id !== target.id));
+                        if (note?.id === target.id) { setNote(null); navigate('agent', { replace: true }); }
+                        window.dispatchEvent(new Event('fn:notes-changed'));
+                        announce('Note deleted.');
+                      })
+                      .catch(fail);
+                  },
+                },
+              ]}
+              onClose={() => setNoteMenu(null)}
+            />
+          )}
           {onNotes && !notes.length && <Empty title={trimmed ? 'No matching notes' : 'No notes yet'} detail={trimmed ? undefined : 'Write a note yourself, save an answer as a note, or ask the agent to keep a digest here.'} />}
           {!onNotes && hits?.map(hit => (
             <button key={`${hit.kind}:${hit.proposalId ?? hit.messageId ?? hit.chatId}`} type="button" className="row" aria-current={hit.chatId === chatId && hit.messageId === found ? 'true' : undefined} onClick={() => pick(hit.chatId, hit.messageId)}>
