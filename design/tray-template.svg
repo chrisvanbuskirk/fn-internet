@@ -1,8 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs><clipPath id="front"><rect x="-32" y="0" width="64" height="32"/></clipPath></defs>
-  <g transform="translate(32 32) rotate(-27)">
-    <ellipse rx="28" ry="9.5" fill="none" stroke="#000" stroke-opacity=".55" stroke-width="3.6"/>
-    <circle r="15" fill="#000"/>
-    <g clip-path="url(#front)"><ellipse rx="28" ry="9.5" fill="none" stroke="#000" stroke-width="4.4"/></g>
+  <defs>
+    <clipPath id="tower-frame">
+      <polygon points="27.2,26.8 36.8,26.8 44.4,53.6 19.6,53.6"/>
+    </clipPath>
+  </defs>
+  <!-- Horizon arc -->
+  <path d="M9 56.8 Q32 49.4 55 56.8 Q32 52.6 9 56.8 Z" fill="#000"/>
+  <!-- Simplified 2-bay tower for crisp 18pt menu-bar legibility -->
+  <g fill="#000">
+    <polygon points="30.8,19 33.2,19 34.6,27.5 29.4,27.5"/>
+    <polygon points="27.2,26.8 36.8,26.8 37.5,30 26.5,30"/>
+    <polygon points="27.2,26.8 30.8,26.8 23.6,53.6 19.6,53.6"/>
+    <polygon points="33.2,26.8 36.8,26.8 44.4,53.6 40.4,53.6"/>
+    <polygon points="24,39.2 40,39.2 40.8,42.4 23.2,42.4"/>
+  </g>
+  <g clip-path="url(#tower-frame)" stroke="#000" stroke-width="2.9" fill="none">
+    <line x1="28.4" y1="29.5" x2="38.2" y2="40"/>
+    <line x1="35.6" y1="29.5" x2="25.8" y2="40"/>
+    <line x1="25.2" y1="41.8" x2="41.4" y2="52.6"/>
+    <line x1="38.8" y1="41.8" x2="22.6" y2="52.6"/>
+  </g>
+  <!-- Apex beacon -->
+  <circle cx="32" cy="16.5" r="3.4" fill="#000"/>
+  <!-- Four bold bolts -->
+  <g fill="#000">
+    <polygon points="27.2,13.6 18.2,6.2 19,9.8 9.2,4.4 17.5,14.2 17,10.8"/>
+    <polygon points="36.8,13.6 45.8,6.2 45,9.8 54.8,4.4 46.5,14.2 47,10.8"/>
+    <polygon points="26.8,18.8 15.8,22.2 18,24.2 9.2,29.4 21.4,25.2 19.3,23.2"/>
+    <polygon points="37.2,18.8 48.2,22.2 46,24.2 54.8,29.4 42.6,25.2 44.7,23.2"/>
   </g>
 </svg>

@@ -1,7 +1,8 @@
 import { PLAYBACK_SPEEDS } from '../../../src/core/podcast-playback.ts';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, Check, ListMusic, Moon, Pause, Play, Plus, RotateCcw, RotateCw, Volume2, VolumeX, X } from 'lucide-react';
 import { itemImage } from '../lib/api.ts';
+import { useApp } from '../lib/context.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { audioTime } from '../lib/podcasts.ts';
 import { SLEEP_TIMED_PRESETS, isTimedSleepOption, type SleepTimerOption } from '../lib/sleep-timer.ts';
@@ -24,10 +25,24 @@ function Artwork({ id }: { id: string }) {
  * open in the Now Playing column, so nothing here pushes the page.
  */
 export function PodcastBar() {
+  const { settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen } = useApp();
   const p = usePodcastPlayback();
   const { track, queue, panel } = p;
   const sleepMenu = useRef<HTMLDetailsElement>(null);
   const chapterTimes = useMemo(() => (track?.detail.chapters ?? []).map(({ startTime }, index) => ({ time: startTime, index })), [track?.detail.chapters]);
+  const modalOpen = settingsOpen || connectionsOpen || sourceSettingsOpen || onboardingOpen;
+  useEffect(() => {
+    if (!track || modalOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key !== ' ') return;
+      const target = event.target as HTMLElement | null;
+      if (target && (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'A', 'SUMMARY'].includes(target.tagName) || target.isContentEditable || target.closest('[role="dialog"], [role="menu"]'))) return;
+      event.preventDefault();
+      p.toggle();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [modalOpen, p, track]);
   if (!track) return null;
   const chooseSleep = (option: SleepTimerOption) => {
     p.setSleepTimer(option);
@@ -49,13 +64,19 @@ export function PodcastBar() {
   const left = Math.max(0, p.duration - p.time);
   const at = (seconds: number) => `${Math.min(100, Math.max(0, 100 * seconds / p.duration))}%`;
   return <section className="playback-bar" aria-label="Podcast playback">
-    <div className="playing-now">
+    <button
+      type="button"
+      className="playing-now playing-now-btn"
+      aria-pressed={panel !== null}
+      title={panel ? 'Hide Now Playing' : 'Open Now Playing'}
+      onClick={() => p.setPanel(panel ? null : nowPlayingTab())}
+    >
       <Artwork key={track.item.id} id={track.item.id} />
       <div className="playing-title">
         <strong title={track.item.title}>{track.item.title}</strong>
         <small title={subtitle}>{subtitle}</small>
       </div>
-    </div>
+    </button>
     <div className="playback-middle">
       <div className="transport">
         <span />

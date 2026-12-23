@@ -17,6 +17,7 @@ import { PodcastBar } from './components/PodcastBar.tsx';
 import { PodcastExcerpt } from './components/PodcastExcerpt.tsx';
 import { AgentReadingList } from './components/AgentReadingList.tsx';
 import { CommandPalette } from './components/CommandPalette.tsx';
+import { ShortcutsModal } from './components/ShortcutsModal.tsx';
 import { closeAgentReadingList, setUiActionHandler, useAgentReadingList } from './lib/ui-actions.ts';
 import { onTurnEnded } from './lib/live-turn.ts';
 import { libraryMoved, refreshFor, syncMessage, type Seen } from './lib/refresh.ts';
@@ -132,6 +133,7 @@ export function App() {
   const [approvedDevice, setApprovedDevice] = useState<SignInRequest | null>(null);
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const agentReadingList = useAgentReadingList();
   useEffect(() => { closeAgentReadingList(); }, [route]);
   useEffect(() => {
@@ -531,8 +533,10 @@ export function App() {
   settingsOpenRef.current = settingsModal !== null;
   const connectionsOpenRef = useRef(false);
   connectionsOpenRef.current = connectionsModal !== null;
+  const sourceSettingsOpenRef = useRef(false);
+  sourceSettingsOpenRef.current = sourceSettingsId !== null;
   // Set-aside setup and Command Palette count as open, so the shell is inert while any modal is showing.
-  const modalOpen = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null || onboardingOpen || onboardingSuspended || paletteOpen;
+  const modalOpen = settingsModal !== null || connectionsModal !== null || sourceSettingsId !== null || onboardingOpen || onboardingSuspended || paletteOpen || shortcutsOpen;
 
   // Whether this library's setup should open, asked when the server is running. Once setup has shown in this window
   // or ended, the window's own state is newer, so a later answer, after a restart, changes nothing.
@@ -614,6 +618,15 @@ export function App() {
     const onDirectorySearch = () => { openConnections('all'); };
     const onFocus = () => { if (server?.state === 'running') { void loadStatus().catch(() => {}); void loadKeys().catch(() => {}); } };
     const onKey = (event: KeyboardEvent) => {
+      if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key === '?') {
+        if (onboardingOpenRef.current || settingsOpenRef.current || connectionsOpenRef.current || sourceSettingsOpenRef.current) return;
+        const target = event.target as HTMLElement | null;
+        if (target && (['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable)) return;
+        event.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen(open => !open);
+        return;
+      }
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
       // While setup is showing it's the whole task: only text size works, and the app's other shortcuts do nothing.
       if (onboardingOpenRef.current) {
@@ -625,6 +638,7 @@ export function App() {
       if (event.key.toLowerCase() === 'k') {
         if (onboardingSuspended) return;
         event.preventDefault();
+        setShortcutsOpen(false);
         setPaletteOpen(open => !open);
         return;
       }
@@ -640,15 +654,26 @@ export function App() {
       if (place) { event.preventDefault(); setPaletteOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
       if (event.key === '0') { event.preventDefault(); setPaletteOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
     };
+    const onContext = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      // Preserve native macOS context menus (Look Up, Translate, Writing Tools, Speech, Share, Services, Copy/Paste)
+      // on selected text, editable inputs, and real links; suppress WebKit's generic "Reload" menu on bare app chrome.
+      if (window.getSelection()?.toString().trim()) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, [contenteditable="true"], a[href^="http"]')) return;
+      event.preventDefault();
+    };
     window.addEventListener('hashchange', onHash);
     window.addEventListener(DIRECTORY_SEARCH_EVENT, onDirectorySearch);
     window.addEventListener('focus', onFocus);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('contextmenu', onContext);
     return () => {
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener(DIRECTORY_SEARCH_EVENT, onDirectorySearch);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('contextmenu', onContext);
     };
   }, [captureFocus, closeConnections, closeSettings, loadKeys, loadStatus, moveTrail, openConnections, openSettings, server?.state, step, suspendOnboardingIfOpen]);
 
@@ -739,7 +764,8 @@ export function App() {
         </div>
       )}
       {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
-      {paletteOpen && !showWizard && !onboardingSuspended && <CommandPalette onClose={() => setPaletteOpen(false)} />}
+      {paletteOpen && !showWizard && !onboardingSuspended && <CommandPalette onClose={() => setPaletteOpen(false)} onOpenShortcuts={() => setShortcutsOpen(true)} />}
+      {shortcutsOpen && !showWizard && !onboardingSuspended && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       <PodcastExcerpt />
       {connectionsModal && (
         <ConnectionsModal

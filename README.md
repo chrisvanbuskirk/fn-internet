@@ -10,7 +10,7 @@ with your own AI agent working beside you.
 </p>
 
 <p>
-  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.1" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.1-2563eb?style=flat-square"></a>
+  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.2" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.2-2563eb?style=flat-square"></a>
   <a href="#install"><img alt="macOS: Beta" src="https://img.shields.io/badge/macOS-Beta-16a34a?style=flat-square"></a>
   <a href="#install"><img alt="Windows and Linux: Preview" src="https://img.shields.io/badge/Windows_%26_Linux-Preview-d97706?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-475569?style=flat-square"></a>
@@ -41,7 +41,7 @@ with your own AI agent working beside you.
 <br>
 
 > [!IMPORTANT]
-> **fn internet is in Public Beta (v0.4.0-beta.1).** macOS is the Beta platform. Windows and Linux builds are a Preview.
+> **fn internet is in Public Beta (v0.4.0-beta.2).** macOS is the Beta platform. Windows and Linux builds are a Preview.
 >
 > - **Bug reports are open.** Please file them in [GitHub Issues](https://github.com/chrisvanbuskirk/fn-internet/issues). External pull requests remain closed during solo maintenance before 1.0.
 > - **The contracts are not frozen yet.** Until a 1.0 contract freeze, breaking changes to the API, MCP tools, and client conformance are possible.
@@ -114,14 +114,15 @@ Reading one article or listening to one podcast now means fighting through pop-u
 </picture>
 </details>
 
-## What's new in v0.4.0-beta.1
+## What's new in v0.4.0-beta.2
 
 | | |
 | --- | --- |
-| **Automatic library backups** | Schedule daily or weekly backups and keep the last 7, 14, or 30 automatic copies. You can also send each one to a second folder, such as iCloud Drive or an external drive. |
-| **Backup export** | Back up now, export a copy, or delete old backups from **Settings → Refresh & Storage**. |
-| **Hardened throughout** | Reliability and safety work across the core, connectors, agent engine, tool scoping, and desktop shell. |
-| **Sleep timer** | The desktop podcast player now has one. |
+| **Broadcast tower icon & animation** | New 1930s midnight broadcast tower icon across desktop, menu bar, website, and mobile, with pulsing beacon and crackling lightning bolts while the agent works. |
+| **Contextual right-click menus** | Right-click items, stories, sidebar websites/folders/sections, People, or Notes for direct Mark seen/above read, Save, podcast playback/queue/download, Copy link, Source settings, and Pause/Resume without switching screens. |
+| **Native macOS text selection** | Select headlines, articles, notes, posts, answers, and transcripts with full macOS Look Up, Translate, Speech, Writing Tools, Share, and Services, plus a floating Ask agent and Copy quote bar. |
+| **Keyboard shortcuts & quick-save** | Press `?` for the full shortcut sheet, use `V` (browser), `C` (comments), and `Space` (podcast play/pause), paste any URL into `⌘K` to save it to Saved, and see estimated reading times beside articles. |
+| **Automatic library backups** | Schedule daily or weekly backups (7, 14, or 30 copies), optional second-folder mirroring, one-click export, and podcast sleep timer from `v0.4.0-beta.1`. |
 
 [All releases and downloads](https://github.com/chrisvanbuskirk/fn-internet/releases)
 
@@ -163,12 +164,12 @@ Google can take a few minutes to email a Takeout link, and it defaults to your b
 <summary><strong>Everyday reading</strong></summary>
 
 - Full-text library search built on SQLite FTS5
-- **Mark all read**, and **Save any URL** without adding a feed
+- **Mark all read**, right-click **Mark items above read**, estimated reading times, one-click **Copy link**, and **Save any URL** (including pasting links right into `⌘K`) without adding a feed
 - Collapsible website folders and nested OPML import and export
 - A built-in page pane for opening originals beside your list
 - **Referenced in** backlinks and shared-link clusters across sources
 - Clickable YouTube chapters
-- Keyboard navigation with `J`/`K`, `M`, `S`, `O`, and `⌘R`
+- Command Palette (`⌘K`), keyboard shortcuts cheat sheet (`?`), and reading keys (`J`/`K`, `M`, `S`, `O`, `V`, `C`, `A`, `Space`, `⌘R`)
 - Configurable retention limits, keeping everything by default
 - Early support for sites you sign in to, collected on request from this computer through the CLI or local API
 

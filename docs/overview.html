@@ -24,10 +24,10 @@
 
 <h2 id="what-works">What it does</h2>
 <ul>
-<li><strong>One calm desktop app:</strong> Reads like a clean mail app with a sidebar, item list, reading pane, light and dark themes, and keyboard shortcuts.</li>
+<li><strong>One calm desktop app:</strong> Reads like a clean mail app with a sidebar, item list, reading pane, light and dark themes, a Command Palette (<code>⌘K</code>), and keyboard shortcuts (press <code>?</code> for the full list).</li>
 <li><strong>Easy content directory:</strong> Browse websites, podcasts, and YouTube channels by category and add them in one click, search Apple Podcasts, paste any link, or import OPML files.</li>
 <li><strong>Clean reading, backlinks, and saved pages:</strong> Pulls in full articles without pop-ups or trackers, lets you save any web link to read later without adding a feed, organizes websites into folders, and shows which of your notes, chats, or followed people reference the same story.</li>
-<li><strong>Podcasts that work for you:</strong> Download episodes for offline listening, transcribe them right on your own computer, search every transcript, skip sponsor ads, trim silences, skip intros and outros, export audio clips, or ask the agent to build a time-budgeted Up Next queue and quote transcript moments into notes.</li>
+<li><strong>Podcasts that work for you:</strong> Download episodes for offline listening, transcribe them right on your own computer, search every transcript, skip sponsor ads, trim silences, skip intros and outros, set a sleep timer, export audio clips, or ask the agent to build a time-budgeted Up Next queue and quote transcript moments into notes.</li>
 <li><strong>YouTube without the noise:</strong> Only the channels you subscribe to, newest first, with clickable video chapters in the reading pane and no recommendations or autoplay traps.</li>
 <li><strong>Unified People section:</strong> Everyone you follow on X, Bluesky, and Mastodon in one place. Keep favorites first, quiet anyone without unfollowing, and set a hard daily budget cap for paid X collection.</li>
 <li><strong>A daily selection that ends:</strong> Today picks up to 20 items across your sections and stays stable all day until you click <strong>New selection</strong>. Everything else waits in its own section.</li>
@@ -122,7 +122,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 <p>The repository contains source code and synthetic examples. The one exception is the screenshots of the app, on the website and in these guides, which its author chose from their own library. Keep browsing history, account tokens, feed databases, and personal exports outside Git. The data directory and <code>.gitignore</code> support that separation; neither makes accidentally staged personal files safe to publish.</p>
 
 <h2 id="next">Next</h2>
-<p>Version 1 focuses on polishing the universal Apple client for App Store distribution, final fixes and CLI/agent tool freeze, and signed Mac installers other people can download. Paid-site collection, search by meaning, an Android client, Windows and Linux installers, and smaller things wait for version 2. Periodic account checks and scheduled feed refreshes are implemented; they do not automatically replace a daily selection. Provider credentials, permissions, quotas, and live refresh results determine which configured sources are usable. See <a href="roadmap.html">the roadmap</a> for how they fit together and the <a href="todo.html">to-do</a> for the working list.</p>
+<p>Public Beta ships signed and notarized macOS builds alongside Windows and Linux Preview installers, automatic library backups, and verified Claude Code and Codex agent runtimes. Version 1 focuses on final polish for the companion Apple and Android apps, a 1.0 contract freeze for the HTTP API and MCP tools, and store distribution. Paid-site collection, search by meaning, and smaller items follow after version 1. Periodic account checks and scheduled feed refreshes are implemented; they do not automatically replace a daily selection. Provider credentials, permissions, quotas, and live refresh results determine which configured sources are usable. See <a href="roadmap.html">the roadmap</a> for how they fit together and the <a href="todo.html">to-do</a> for the working list.</p>
 </section>
 
 <h2 id="your-x-your-algorithm">Your X, your algorithm</h2>
