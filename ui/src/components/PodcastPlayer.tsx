@@ -54,7 +54,7 @@ function SpeakerNamesEditor({ ids, saved, busy, onSave }: {
 }
 
 export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number }) {
-  const { fail, announce, openSourceSettings } = useApp();
+  const { fail, announce, openSourceSettings, epoch, server } = useApp();
   const [state, setState] = useState<PodcastEpisode | null>(null);
   const [busy, run] = useTask();
   const [remove, setRemove] = useState<'download' | 'transcript' | null>(null);
@@ -67,11 +67,12 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
   const path = episodePath(item.id);
   const reload = useCallback(() => api<PodcastEpisode>(path).then(next => { setState(next); updateDetail(next); }), [path, updateDetail]);
   useEffect(() => {
+    if (server.state !== 'running') return;
     const read = () => { void reload().catch(fail); };
     read();
     window.addEventListener('podcast-playback-changed', read);
     return () => window.removeEventListener('podcast-playback-changed', read);
-  }, [reload, fail]);
+  }, [reload, fail, epoch, server.state]);
   const saved = player.savedProgress;
   useEffect(() => {
     if (saved?.itemId === item.id) setState(current => current && { ...current, ...saved });
@@ -81,7 +82,7 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
   const working = runningJobs.length > 0;
   const activeDownload = activeJobs.find(job => job.kind === 'download');
   const pending = working || state?.chapterScanPending || state?.chapterGenerating || state?.playback?.silenceState === 'pending';
-  useEffect(() => { if (!pending) return; const timer = setInterval(() => void reload().catch(fail), 1500); return () => clearInterval(timer); }, [pending, reload, fail]);
+  useEffect(() => { if (!pending || server.state !== 'running') return; const timer = setInterval(() => void reload().catch(fail), 1500); return () => clearInterval(timer); }, [pending, reload, fail, server.state]);
   const action = (name: string, body: unknown = {}) => run(async () => {
     const next = await api<PodcastEpisode>(`${path}/${name}`, { method: 'POST', body });
     setState(next); updateDetail(next); setRemove(null); setConfirmElevenLabs(false);

@@ -277,19 +277,19 @@ function usePlayback() {
   const scanPending = track?.detail.chapterScanPending || track?.detail.playback?.silenceState === 'pending';
   const processing = track?.detail.jobs.some(job => job.state === 'queued' || job.state === 'running');
   useEffect(() => {
-    if (!detailId) return;
+    if (!detailId || server.state !== 'running') return;
     let current = true, sequence = 0;
     const read = () => {
       const request = ++sequence;
       void api<PodcastEpisode>(episodePath(detailId)).then(detail => { if (current && request === sequence) updateDetail(detail); }).catch(error => { if (current) fail(error); });
     };
-    if (panel === 'transcript' || panel === 'chapters' || scanPending || processing) read();
+    read();
     const timer = scanPending || processing ? setInterval(read, 2500) : undefined;
     window.addEventListener('podcast-playback-changed', read);
     window.addEventListener('focus', read);
     const unsubscribe = onTurnEnded(read);
     return () => { current = false; clearInterval(timer); unsubscribe(); window.removeEventListener('podcast-playback-changed', read); window.removeEventListener('focus', read); };
-  }, [detailId, panel, processing, scanPending, fail, updateDetail]);
+  }, [detailId, panel, processing, scanPending, fail, updateDetail, epoch, server.state]);
   useEffect(() => {
     const openQueue = () => { void refreshQueue(); setPanel('queue'); };
     window.addEventListener('fn:open-up-next', openQueue);
