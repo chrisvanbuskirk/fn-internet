@@ -15,7 +15,7 @@ import { createSiteConnector } from '../dist/connectors/site.js';
 import { Agent } from '../dist/core/agent.js';
 import { restoreBackup } from '../dist/core/backups.js';
 import { AT_ONCE, InternetService, SITE_PROFILE, SITE_TERMS_NOTICE, SiteBusy } from '../dist/core/service.js';
-import { PAGE_PAUSE_MS, SITE_WORDS, SiteBrowser, SiteError } from '../dist/core/site-browser.js';
+import { cookieMatchesHosts, PAGE_PAUSE_MS, SITE_WORDS, SiteBrowser, SiteError } from '../dist/core/site-browser.js';
 import { siteScope } from '../dist/core/site-recipes.js';
 import { FIRST_COLLECTION } from '../dist/core/store.js';
 import { MOST_BATCH } from '../dist/core/types.js';
@@ -40,8 +40,9 @@ function library(t, pages = {}) {
   const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-site-collect-'))));
   tempDirs.push(dir);
   const site = standInSite(pages);
+  let clock = Date.now();
   const feed = { id: 'rss', name: 'rss', description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [{ externalId: 'feed-1', url: 'https://example.com/1', title: 'A feed item', kind: 'article' }] }) };
-  const service = new InternetService(dir, [feed, createSiteConnector({ now: () => Date.UTC(2026, 10, 28) })]);
+  const service = new InternetService(dir, [feed, createSiteConnector({ now: () => Date.UTC(2026, 10, 28) })], { now: () => clock });
   service.siteEngine = site.engine;
   service.siteTiming = { wait: site.wait, deadlineMs: 40 };
   // No name is looked up: the synthetic paper isn't one anyone has. Each one asked for is kept, to check what was asked.
@@ -54,7 +55,7 @@ function library(t, pages = {}) {
     const paper = service.siteAdd({ address: `https://${HOST}`, name: 'Synthetic Paper', termsRead: true });
     return service.siteSectionAdd(paper.id, { address: section, name: 'Sports' });
   };
-  return { service, dir, site: site.state, rows, added };
+  return { service, dir, site: site.state, rows, added, advance: ms => { clock += ms; } };
 }
 const titles = service => service.itemList({ connectorId: 'site', limit: 100 }).items.map(item => item.title).sort();
 const story = n => at(`/2026/11/28/sports/story-${n}`);
@@ -409,10 +410,13 @@ test('an article\'s page is never fetched from outside the browser, whoever asks
   // The text isn't called whole, which for a feed's item is when the pane offers to fetch the page. Not for a site's.
   const { articleToFetch } = await import('../ui/src/lib/links.ts');
   assert.deepEqual([item.textWhole, articleToFetch(item), articleToFetch({ ...item, connectorId: 'rss' })], [undefined, false, true]);
-  // The tool behind that offer answers from what collection stored, even to a caller a later version lets read sites.
+  // The tool behind that offer answers from what collection stored once the site is shared.
   const { TOOLS } = await import('../dist/core/tools.js');
   const article = TOOLS.find(entry => entry.name === 'item_article');
-  const shared = { service, readable: ['rss', 'site'] };
+  // Unshared site is invisible to the agent.
+  assert.match(article.agent.check({ service, readable: ['rss'] }, { id: item.id }), /Item not found/);
+  service.siteUpdate(paper.id, { shared: true });
+  const shared = { service, readable: ['rss'] };
   const stored = await article.run(shared, { id: item.id });
   assert.deepEqual([stored.stored, stored.whole, stored.origin, stored.text.startsWith('What the site gave of it.')], [true, false, 'site', true]);
   // With nothing stored it refuses, in the app's own words, and still fetches nothing.
@@ -421,7 +425,7 @@ test('an article\'s page is never fetched from outside the browser, whoever asks
   db.close();
   await assert.rejects(article.run(shared, { id: item.id }), /only read in the app's own browser/);
   assert.deepEqual(fetched, []);
-  // The person's own agent can't see the item at all, as before.
+  service.siteUpdate(paper.id, { shared: false });
   assert.match(article.agent.check({ service, readable: ['rss'] }, { id: item.id }), /Item not found/);
 });
 
@@ -563,26 +567,61 @@ test('the guard refuses an address before the browser is asked, and holds a run 
   assert.equal(browser.busy(), null);
 });
 
-test('nothing but a person\'s Collect now reads a site: no schedule, no refresh of everything, no source refresh', async t => {
-  const { service, site, added } = library(t, { [SPORTS]: sectionPage([story(1)]), [story(1)]: articlePage() });
+test('sites collect on the schedule, one site at a time, and skip paused or challenged sites cleanly', async t => {
+  const OTHER = 'other.example.org';
+  const OTHER_NEWS = `https://${OTHER}/news`;
+  const OTHER_STORY = `https://${OTHER}/news/item-1`;
+  const pages = {
+    [SPORTS]: sectionPage([story(1)]),
+    [story(1)]: articlePage({ title: 'Story one' }),
+    [OTHER_NEWS]: sectionPage([OTHER_STORY]),
+    [OTHER_STORY]: articlePage({ title: 'Other story' }),
+  };
+  const { service, site, added, advance } = library(t, pages);
   const paper = added();
   const section = paper.sections[0];
+  const other = service.siteAdd({ address: `https://${OTHER}`, name: 'Other Paper', termsRead: true });
+  const otherSection = service.siteSectionAdd(other.id, { address: OTHER_NEWS, name: 'News' }).sections[0];
   const feed = service.sourceAdd({ connectorId: 'rss', name: 'A feed', config: { n: 1 } });
-  assert.deepEqual((await service.sync()).map(result => result.sourceId), [feed.id], 'everything leaves sites out');
-  assert.deepEqual((await service.refresh()).items.map(result => result.sourceId), []);
-  await assert.rejects(service.sync(section.id), error => error.message === SITE_WORDS.not_here);
-  await assert.rejects(service.collectNow({ sourceId: section.id }, 'agent'), error => error.message === SITE_WORDS.not_here);
-  await assert.rejects(service.syncSection('site'));
-  assert.equal(service.scheduleOverview().some(job => job.section === 'site' || job.sourceId === section.id), false);
-  assert.throws(() => service.sourceScheduleSet(section.id, [7, 19]), /isn't collected on a schedule yet/);
-  assert.equal(service.status().collecting.includes('site'), false);
-  assert.deepEqual([site.windows, site.asked.length], [0, 0]);
+
+  // Sites appear in schedules and status, and individual sections can override their hours.
+  assert.equal(service.status().collecting.includes('site'), true);
+  assert.equal(service.scheduleOverview().some(job => job.kind === 'section' && job.section === 'site'), true);
+  const customSchedule = service.sourceScheduleSet(section.id, [7, 19]);
+  assert.deepEqual(customSchedule.hours, [7, 19]);
+  assert.equal(service.scheduleOverview().some(job => job.kind === 'source' && job.sourceId === section.id), true);
+
+  // Advance clock past the next scheduled slot so scheduled refresh sees all three sources as due.
+  advance(24 * 60 * 60 * 1000);
+  const refreshed = await service.refresh();
+  assert.deepEqual(refreshed.items.map(r => r.sourceId).sort(), [feed.id, section.id, otherSection.id].sort());
+  assert.equal(site.most, 1, 'sites run one at a time');
+  assert.deepEqual(titles(service), ['Other story', 'Story one']);
+
+  // A site stopped at a challenge or needing sign-in is skipped on scheduled refresh without breaking other sites or feeds.
+  pages[SPORTS] = { status: 403 };
+  await service.siteCollect(paper.id);
+  assert.equal(service.siteList().items.find(s => s.id === paper.id).state, 'challenge');
+  pages[OTHER_NEWS] = sectionPage([OTHER_STORY, `https://${OTHER}/news/item-2`]);
+  pages[`https://${OTHER}/news/item-2`] = articlePage({ title: 'Other story 2' });
+  site.opened.length = 0;
+  const afterChallenge = await service.collectNow({ section: 'site' }, 'app');
+  assert.deepEqual(afterChallenge.items.map(r => r.sourceId), [otherSection.id]);
+  assert.equal(site.opened.includes(SPORTS), false);
+  assert.equal(titles(service).includes('Other story 2'), true);
+
+  // Without Chrome installed, refresh skips site sources gracefully and still collects feeds.
+  site.installed = false;
+  const noChrome = await service.collectNow({}, 'app');
+  assert.deepEqual(noChrome.items.map(r => r.sourceId), [feed.id]);
+  site.installed = true;
+
   // A second click while one runs is turned away, so there's only ever one run.
+  pages[SPORTS] = sectionPage([story(1)]);
   const running = service.siteCollect(paper.id);
   await assert.rejects(service.siteCollect(paper.id), error => error instanceof SiteBusy);
   await assert.rejects(service.siteSignIn(paper.id), error => error instanceof SiteBusy);
   await running;
-  assert.equal(site.windows, 1);
 });
 
 test('without Google Chrome nothing is collected, and it says so', async t => {
@@ -725,9 +764,206 @@ test('what a site collected reaches no model and no program', async t => {
   assert.deepEqual((await tool('sync')).items.map(result => result.sourceId), [feed.id]);
   // A search says back the words it was asked for, so the article's own words are what would show it.
   assert.doesNotMatch(JSON.stringify(sent), new RegExp(`${MARK} is in|Subscriber story|"Sports"|paper\\.example\\.com`));
-  // And no tool anywhere adds a site, signs in to one, shares one, or collects one.
+  // And only sites_list exists for sites in the tool table (no tool adds, signs in, shares, or removes a site).
   const { TOOLS } = await import('../dist/core/tools.js');
-  assert.deepEqual(TOOLS.filter(entry => /site/i.test(entry.name)).map(entry => entry.name), []);
+  assert.deepEqual(TOOLS.filter(entry => /site/i.test(entry.name)).map(entry => entry.name), ['sites_list']);
+});
+
+test('per-site agent sharing exposes only shared sites to the on-board agent, never to MCP or programs', async t => {
+  const SECRET_HOST = 'private.example.org';
+  const SECRET_SECTION = `https://${SECRET_HOST}/briefings`;
+  const SECRET_STORY = `https://${SECRET_HOST}/briefings/secret-1`;
+  const SECRET_MARK = 'unsharedsecretmarker';
+  const pages = {
+    [SPORTS]: sectionPage([story(1)]),
+    [story(1)]: articlePage({ title: 'Shared subscriber story', paid: true, text: `${MARK} shared text. `.repeat(60) }),
+    [SECRET_SECTION]: sectionPage([SECRET_STORY]),
+    [SECRET_STORY]: articlePage({ title: 'Private subscriber story', paid: true, text: `${SECRET_MARK} private text. `.repeat(60) }),
+  };
+  const { service, site, added } = library(t, pages);
+  const sharedPaper = added();
+  const sharedSection = sharedPaper.sections[0];
+  const privatePaper = service.siteAdd({ address: `https://${SECRET_HOST}`, name: 'Private Paper', termsRead: true });
+  const privateSection = service.siteSectionAdd(privatePaper.id, { address: SECRET_SECTION, name: 'Briefings' }).sections[0];
+  const feed = service.sourceAdd({ connectorId: 'rss', name: 'A feed', config: { n: 1 } });
+  await service.sync(feed.id);
+  await service.siteCollect(sharedPaper.id);
+  await service.siteCollect(privatePaper.id);
+
+  // Turn on sharing ONLY for sharedPaper.
+  const updated = service.siteUpdate(sharedPaper.id, { shared: true });
+  assert.equal(updated.shared, true);
+  assert.deepEqual(service.sharedSiteSourceIds(), [sharedSection.id]);
+
+  const [sharedItem] = service.itemList({ sourceId: sharedSection.id }).items;
+  const [privateItem] = service.itemList({ sourceId: privateSection.id }).items;
+
+  const runtime = new ScriptedRuntime([]);
+  const agent = new Agent(service, { runtimes: [runtime] });
+  assert.deepEqual((await agent.status()).sharedSiteSources, [sharedSection.id]);
+
+  // 1. sites_list returns only shared sites, with no lastError or signInUrl, and is ownText (clean chat).
+  runtime.scripts.push([[{ call: { name: 'sites_list', args: {} } }][0], { text: 'Listed.' }]);
+  let run = await agent.begin({ question: 'Which sites are shared?' }, 'person');
+  let listedEvents = [];
+  for await (const event of run(new AbortController().signal)) listedEvents.push(event);
+  const [listResult] = runtime.results.splice(0);
+  assert.equal(listResult.status, 'ok');
+  assert.equal(listResult.data.items.length, 1);
+  assert.deepEqual(listResult.data.items[0].id, sharedPaper.id);
+  assert.equal('signInUrl' in listResult.data.items[0], false);
+  assert.equal('lastError' in listResult.data.items[0].sections[0], false);
+  assert.equal(listedEvents.find(e => e.type === 'done')?.readUntrusted, false, 'sites_list is ownText');
+
+  // 2. Shared site is readable across all read tools; unshared site is invisible everywhere; section edits are refused.
+  const calls = [
+    { name: 'items_list', args: {} },
+    { name: 'item_read', args: { id: sharedItem.id } },
+    { name: 'item_read', args: { id: privateItem.id } },
+    { name: 'library_research', args: { query: MARK } },
+    { name: 'library_research', args: { query: SECRET_MARK } },
+    { name: 'sources_list', args: {} },
+    { name: 'collection_log', args: {} },
+    { name: 'sources_update', args: { id: sharedSection.id, enabled: false } },
+    { name: 'sources_remove', args: { id: sharedSection.id } },
+    { name: 'schedule_read', args: {} },
+    { name: 'schedule_set', args: { scope: 'section', section: 'site', hours: [7] } },
+  ];
+  runtime.scripts.push(calls.map(call => ({ call })));
+  run = await agent.begin({ question: 'Check my shared paper' }, 'person');
+  for await (const _e of run(new AbortController().signal)) { /* drain */ }
+  const res = runtime.results.splice(0);
+  assert.deepEqual(res[0].data.items.map(i => i.title).sort(), ['A feed item', 'Shared subscriber story']);
+  assert.equal(res[1].status, 'ok');
+  assert.match(res[1].data.text, new RegExp(MARK));
+  assert.equal(res[2].status, 'refused');
+  assert.equal(res[3].data.matched.items, 1);
+  assert.equal(res[4].data.matched.items, 0);
+  assert.deepEqual(res[5].data.items.map(s => s.id).sort(), [feed.id, sharedSection.id].sort());
+  assert.equal(res[6].data.items.some(e => e.sourceId === sharedSection.id), true);
+  assert.equal(res[6].data.items.some(e => e.sourceId === privateSection.id), false);
+  assert.equal(res[7].status, 'refused');
+  assert.equal(res[8].status, 'refused');
+  assert.equal(res[9].data.sections.some(s => s.id === 'site'), false);
+  assert.equal(res[10].status, 'refused');
+  assert.doesNotMatch(JSON.stringify(res), new RegExp(`${SECRET_MARK} private|Private subscriber story|${SECRET_HOST}`));
+
+  // 3. Agent sync on shared site section: atOnce when person names site/section; card when unnamed; refused on unshared.
+  pages[SPORTS] = sectionPage([story(1), story(2)]);
+  pages[story(2)] = articlePage({ title: 'Fresh shared story' });
+  site.opened.length = 0;
+  runtime.scripts.push([{ call: { name: 'sync', args: { sourceId: sharedSection.id } } }, { text: 'Refreshed.' }]);
+  run = await agent.begin({ question: 'Refresh Synthetic Paper now' }, 'person');
+  for await (const _e of run(new AbortController().signal)) { /* drain */ }
+  const [atOnceSync] = runtime.results.splice(0);
+  assert.equal(atOnceSync.status, 'ok');
+  assert.equal(site.opened.includes(story(2)), true);
+  assert.equal(titles(service).includes('Fresh shared story'), true);
+
+  // Unnamed message -> raises outbound confirmation card instead of running at once.
+  site.opened.length = 0;
+  runtime.scripts.push([{ call: { name: 'sync', args: { sourceId: sharedSection.id } } }, { text: 'Need approval.' }]);
+  run = await agent.begin({ question: 'Refresh my stuff' }, 'person');
+  const cardEvents = [];
+  for await (const event of run(new AbortController().signal)) cardEvents.push(event);
+  runtime.results.splice(0);
+  assert.equal(site.opened.length, 0);
+  assert.equal(cardEvents.some(e => e.type === 'proposal' && e.proposal.level === 'outbound'), true);
+
+  // Unshared site sync -> refused.
+  runtime.scripts.push([{ call: { name: 'sync', args: { sourceId: privateSection.id } } }, { text: 'Refused.' }]);
+  run = await agent.begin({ question: 'Refresh Private Paper' }, 'person');
+  for await (const _e of run(new AbortController().signal)) { /* drain */ }
+  const [unsharedSync] = runtime.results.splice(0);
+  assert.equal(unsharedSync.status, 'refused');
+
+  // Automation (scheduled) sync on shared site -> refused.
+  runtime.scripts.push([{ call: { name: 'sync', args: { sourceId: sharedSection.id } } }, { text: 'Refused.' }]);
+  run = await agent.begin({ question: 'Refresh Synthetic Paper' }, 'automation');
+  for await (const _e of run(new AbortController().signal)) { /* drain */ }
+  const [autoSync] = runtime.results.splice(0);
+  assert.equal(autoSync.status, 'refused');
+
+  // 4. Even with sharedPaper shared, MCP and program callers NEVER see any site source, item, or text, and MCP sync skips sites.
+  const [ours, theirs] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'fn-internet-test', version: '1.0.0' });
+  const mcpService = new Proxy(service, { get: (target, key) => key === 'close' ? () => {} : typeof target[key] === 'function' ? target[key].bind(target) : target[key] });
+  await createMcpServer(mcpService, agent).connect(theirs);
+  await client.connect(ours);
+  t.after(() => client.close());
+  const tool = async (name, args = {}) => {
+    const result = await client.callTool({ name: `fn_internet_${name}`, arguments: args });
+    return { ...JSON.parse(result.content[0].text), isError: result.isError === true };
+  };
+  assert.deepEqual((await tool('sources_list')).items.map(s => s.id), [feed.id]);
+  assert.deepEqual((await tool('items_list')).items.map(i => i.title), ['A feed item']);
+  assert.deepEqual((await tool('library_research', { query: MARK })).passages, []);
+  assert.equal((await tool('sync', { sourceId: sharedSection.id })).isError, true);
+  site.opened.length = 0;
+  assert.deepEqual((await tool('sync')).items.map(r => r.sourceId), [feed.id]);
+  assert.equal(site.opened.length, 0);
+});
+
+test('siteUpdate and siteRemove preview, back up, remove sections, and clear Chrome profile', async t => {
+  assert.equal(cookieMatchesHosts('www.nytimes.com', ['www.nytimes.com', 'nytimes.com']), true);
+  assert.equal(cookieMatchesHosts('.nytimes.com', ['nytimes.com']), true);
+  assert.equal(cookieMatchesHosts('sub.nytimes.com', ['nytimes.com']), true);
+  assert.equal(cookieMatchesHosts('notnytimes.com', ['nytimes.com']), false);
+  assert.equal(cookieMatchesHosts('example.com', ['nytimes.com']), false);
+
+  const OTHER_HOST = 'www.otherpaper.example.org';
+  const OTHER_SECTION = `https://${OTHER_HOST}/front`;
+  const pages = {
+    [SPORTS]: sectionPage([story(1), story(2)]),
+    [story(1)]: articlePage({ title: 'Unsaved story' }),
+    [story(2)]: articlePage({ title: 'Saved story' }),
+    [OTHER_SECTION]: sectionPage([]),
+  };
+  const { service, dir, site } = library(t, pages);
+  const paper = service.siteAdd({ address: `https://www.${HOST}`, name: 'Synthetic Paper', signInAddress: `https://auth.${HOST}/login`, termsRead: true });
+  // Update name, signInAddress, and shared flag.
+  const renamed = service.siteUpdate(paper.id, { name: 'Renamed Paper', signInAddress: `https://myaccount.${HOST}/login`, shared: true });
+  assert.deepEqual([renamed.name, renamed.signInUrl, renamed.shared], ['Renamed Paper', `https://myaccount.${HOST}/login`, true]);
+  assert.throws(() => service.siteUpdate(paper.id, { signInAddress: 'https://mail.google.com/' }), /email, account, or banking/);
+
+  const other = service.siteAdd({ address: `https://${OTHER_HOST}`, name: 'Other Paper', termsRead: true });
+  service.siteSectionAdd(other.id, { address: OTHER_SECTION, name: 'Front' });
+  const section = service.siteSectionAdd(paper.id, { address: `https://www.${HOST}/section/sports`, name: 'Sports' }).sections[0];
+  pages[`https://www.${HOST}/section/sports`] = sectionPage([`https://www.${HOST}/s1`, `https://www.${HOST}/s2`]);
+  pages[`https://www.${HOST}/s1`] = articlePage({ title: 'Unsaved story' });
+  pages[`https://www.${HOST}/s2`] = articlePage({ title: 'Saved story' });
+  await service.siteCollect(paper.id);
+  const savedItem = service.itemList({ sourceId: section.id }).items.find(i => i.title === 'Saved story');
+  service.itemUpdate(savedItem.id, { saved: true });
+
+  const preview = service.siteRemovalPreview(paper.id);
+  assert.deepEqual([preview.sections, preview.removes, preview.saved, preview.backupFirst], [1, 1, 1, true]);
+
+  // Refuses when removes count is too small.
+  await assert.rejects(service.siteRemove(paper.id, 0), /would remove 1/);
+
+  // Simulate Chrome having initialized its profile so clearing the remaining site exercises engine.clear.
+  writeFileSync(join(dir, SITE_PROFILE, 'Local State'), '{}');
+
+  // Removing one site while another remains clears only non-colliding hosts via engine.clear and keeps profile folder.
+  const removed = await service.siteRemove(paper.id, preview.removes);
+  assert.deepEqual([removed.sectionsRemoved, removed.removed, removed.saved, removed.signedOut], [1, 1, 1, true]);
+  assert.equal(service.siteList().items.length, 1);
+  assert.equal(service.itemList({ saved: true }).total, 1, 'saved item stays');
+  assert.equal(existsSync(join(dir, SITE_PROFILE)), true);
+  assert.equal(site.cleared.length, 1);
+  assert.equal(site.cleared[0].hosts.includes(`www.${HOST}`), true);
+  assert.equal(site.cleared[0].hosts.includes(HOST), true, 'bare parent of www. host is cleared when safe');
+  assert.equal(site.cleared[0].hosts.includes(`myaccount.${HOST}`), true);
+  assert.equal(site.cleared[0].hosts.includes(OTHER_HOST), false);
+  assert.equal(readdirSync(join(dir, 'backups')).length >= 1, true, 'backup was made first');
+
+  // Removing the last site deletes chrome-profile directly without calling engine.clear again.
+  const lastRemoved = await service.siteRemove(other.id, 0);
+  assert.equal(lastRemoved.signedOut, true);
+  assert.equal(service.siteList().items.length, 0);
+  assert.equal(existsSync(join(dir, SITE_PROFILE)), false, 'last site deletes chrome-profile');
+  assert.equal(site.cleared.length, 1, 'did not need to launch Chrome when deleting whole profile');
 });
 
 test('HTTP reaches sites only on this computer, with this server run\'s token', async t => {
@@ -753,7 +989,7 @@ test('HTTP reaches sites only on this computer, with this server run\'s token', 
   });
   const elsewhere = { 'x-forwarded-for': '100.64.0.2', ...otherComputer };
   const add = { address: `https://${HOST}`, name: 'Synthetic Paper', termsRead: true };
-  for (const [path, options] of [['/api/v1/sites', {}], ['/api/v1/sites', { method: 'POST', json: add }], ['/api/v1/sites/x/sections', { method: 'POST', json: { address: SPORTS } }], ['/api/v1/sites/x/sign-in', { method: 'POST', json: {} }], ['/api/v1/sites/x/collect', { method: 'POST', json: {} }]]) {
+  for (const [path, options] of [['/api/v1/sites', {}], ['/api/v1/sites', { method: 'POST', json: add }], ['/api/v1/sites/x', { method: 'PATCH', json: { shared: true } }], ['/api/v1/sites/x/removal', {}], ['/api/v1/sites/x/remove', { method: 'POST', json: { removes: 0 } }], ['/api/v1/sites/x/sections', { method: 'POST', json: { address: SPORTS } }], ['/api/v1/sites/x/sign-in', { method: 'POST', json: {} }], ['/api/v1/sites/x/collect', { method: 'POST', json: {} }]]) {
     const noToken = await call(path, { ...options, token: false });
     assert.deepEqual([noToken.status, noToken.data.code], [403, 'this_computer_only'], `${path} without the token`);
     const away = await call(path, { ...options, headers: elsewhere });
@@ -783,15 +1019,25 @@ test('HTTP reaches sites only on this computer, with this server run\'s token', 
   assert.deepEqual([collected.status, collected.data.outcome, collected.data.items[0].inserted, collected.data.run.scope], [200, 'complete', 1, 'site']);
   const listed = await call('/api/v1/sites');
   assert.deepEqual([listed.status, listed.data.browser.installed, listed.data.items[0].sections[0].items, listed.data.collecting, listed.data.signingIn], [200, true, 1, null, null]);
-  // A source refresh from anywhere still can't reach a site's section.
+  // PATCH updates site details and sharing on this computer.
+  const patched = await call(`/api/v1/sites/${id}`, { method: 'PATCH', json: { name: 'Renamed Paper', shared: true } });
+  assert.deepEqual([patched.status, patched.data.name, patched.data.shared], [200, 'Renamed Paper', true]);
+  // Syncing a site's section works locally in Phase 2b.
   const viaSync = await call('/api/v1/sync', { method: 'POST', json: { sourceId: listed.data.items[0].sections[0].id } });
-  assert.deepEqual([viaSync.status, viaSync.data.error], [400, SITE_WORDS.not_here]);
+  assert.deepEqual([viaSync.status, viaSync.data.items[0].status], [200, 'ok']);
   const viaSources = await call('/api/v1/sources', { method: 'POST', json: { connectorId: 'site', name: 'Sneaky', config: { url: at('/section/world') } } });
   assert.equal(viaSources.status, 400);
   // Without Chrome, signing in says what's missing.
   site.installed = false;
   const missing = await call(`/api/v1/sites/${id}/sign-in`, { method: 'POST', json: {} });
   assert.deepEqual([missing.status, missing.data.code, missing.data.error], [409, 'not_set_up', SITE_WORDS.no_browser]);
+  // Removal preview and remove work locally with token.
+  site.installed = true;
+  const preview = await call(`/api/v1/sites/${id}/removal`);
+  assert.deepEqual([preview.status, preview.data.sections, preview.data.removes], [200, 1, 1]);
+  const removed = await call(`/api/v1/sites/${id}/remove`, { method: 'POST', json: { removes: preview.data.removes } });
+  assert.deepEqual([removed.status, removed.data.removed, removed.data.signedOut], [200, 1, true]);
+  assert.equal((await call('/api/v1/sites')).data.items.length, 0);
 });
 
 test('a backup holds no profile, and a restored library\'s sites are signed out and unshared', async t => {

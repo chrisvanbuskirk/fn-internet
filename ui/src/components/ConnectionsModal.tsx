@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeftRight, Atom, AudioLines, BookOpen, Briefcase, Check, ChevronRight, Compass, Cpu,
-  Globe, Link2, MonitorPlay, Newspaper, Plus, RefreshCw, Search, Settings, X as Close,
+  Globe, KeyRound, Link2, MonitorPlay, Newspaper, Plus, RefreshCw, Search, Settings, X as Close,
 } from 'lucide-react';
+import { agentApi } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import type { ConnectionsSection } from '../lib/connections-nav.ts';
@@ -12,8 +13,9 @@ import { couldBeAddress } from '../lib/links.ts';
 import type { SettingsSection } from '../lib/settings-nav.ts';
 import type {
   Catalog, CatalogEntry, ConnectionPlan, ConnectorInfo, DirectoryAddResult, DirectorySearchChange,
-  DirectorySearchResult, DirectoryTopResult, FeedSearchResult, OnlineDirectory, PublicSource, SyncResult,
+  DirectorySearchResult, DirectoryTopResult, FeedSearchResult, OnlineDirectory, PublicSource, SiteListResponse, SyncResult,
 } from '../lib/types.ts';
+import { ConnectionsSites } from './ConnectionsSites.tsx';
 import { FeedSubscriptions } from './FeedSubscriptions.tsx';
 import { DisclosureRow, Section } from './form.tsx';
 import { TwoPaneModal } from './TwoPaneModal.tsx';
@@ -383,6 +385,7 @@ export function ConnectionsModal({
 
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [siteCount, setSiteCount] = useState(0);
   const [query, setQuery] = useState('');
   const [addDraft, setAddDraft] = useState<{ kind: string; input: string; nonce: number }>({ kind: '', input: '', nonce: 0 });
   const [found, setFound] = useState<{ query: string; kind: OnlineDirectory['kind']; result: DirectorySearchResult | null; error: string | null } | null>(null);
@@ -413,7 +416,8 @@ export function ConnectionsModal({
     if (server.state !== 'running') return;
     const directory = api<Catalog>('/catalog').then(setCatalog).catch(fail);
     const known = api<{ items: ConnectorInfo[] }>('/connectors').then(res => setConnectors(res.items)).catch(fail);
-    await Promise.all([directory, known]);
+    const sites = agentApi<SiteListResponse>('/sites').then(res => setSiteCount(res.items.length)).catch(() => {});
+    await Promise.all([directory, known, sites]);
   }, [fail, server.state]);
 
   useEffect(() => {
@@ -456,12 +460,12 @@ export function ConnectionsModal({
     [catalogSections, matches],
   );
 
-  const isDiscover = section !== 'add' && section !== 'connected' && section !== 'opml';
+  const isDiscover = section !== 'add' && section !== 'sites' && section !== 'connected' && section !== 'opml';
   const activeCategory = isDiscover && section !== 'all' ? catalogSections.find(cat => cat.id === section) ?? null : null;
   const effectiveChip = activeCategory ? activeCategory.id : 'all';
   const shownSections = effectiveChip === 'all' ? filteredSections : filteredSections.filter(cat => cat.id === effectiveChip);
 
-  const connectedSources = useMemo(() => sources.filter(source => source.connectorId === 'podcast' || source.connectorId === 'rss'), [sources]);
+  const connectedSources = useMemo(() => sources.filter(source => source.connectorId === 'podcast' || source.connectorId === 'rss' || source.connectorId === 'site'), [sources]);
   const connectedCount = connectedSources.length;
   const connectedMatchesCount = useMemo(() => connectedSources.filter(source => matches(source.name)).length, [connectedSources, matches]);
 
@@ -481,14 +485,16 @@ export function ConnectionsModal({
   }, [onClose, openSettings]);
 
   const paneTitle = section === 'add' ? 'Add by address'
-    : section === 'connected' ? 'Connected'
-      : section === 'opml' ? 'Import / Export OPML'
-        : activeCategory ? activeCategory.title : 'All';
+    : section === 'sites' ? 'Sites you sign in to'
+      : section === 'connected' ? 'Connected'
+        : section === 'opml' ? 'Import / Export OPML'
+          : activeCategory ? activeCategory.title : 'All';
 
   const paneDescription = section === 'add' ? 'Look up a website, RSS feed, podcast, YouTube channel, or social handle'
-    : section === 'connected' ? 'Websites and podcasts in your library — click any row to adjust its settings'
-      : section === 'opml' ? 'Move website and podcast subscriptions between apps'
-        : activeCategory ? `Suggested ${activeCategory.title.toLowerCase()} feeds and channels` : 'Featured websites, podcasts, and YouTube channels';
+    : section === 'sites' ? 'Collect whole articles from subscription sites using your own sign-in in the app’s Chrome profile'
+      : section === 'connected' ? 'Websites, signed-in site sections, and podcasts in your library'
+        : section === 'opml' ? 'Move website and podcast subscriptions between apps'
+          : activeCategory ? `Suggested ${activeCategory.title.toLowerCase()} feeds and channels` : 'Featured websites, podcasts, and YouTube channels';
 
   return (
     <TwoPaneModal
@@ -522,7 +528,7 @@ export function ConnectionsModal({
                   onChange={event => {
                     const next = event.currentTarget.value;
                     setQuery(next);
-                    if (next.trim() && (section === 'add' || section === 'opml')) onSelect('all');
+                    if (next.trim() && (section === 'add' || section === 'sites' || section === 'opml')) onSelect('all');
                   }}
                   onKeyDown={event => {
                     if (event.key === 'Enter' && words && (couldBeAddress(words) || !filteredSections.length)) {
@@ -559,6 +565,11 @@ export function ConnectionsModal({
               <button type="button" className={`settings-nav-item${section === 'add' ? ' is-active' : ''}`} aria-current={section === 'add' ? 'page' : undefined} onClick={() => onSelect('add')}>
                 <span className="settings-nav-icon" aria-hidden="true"><Plus size={15} /></span>
                 <span className="settings-nav-text">Add by address</span>
+              </button>
+              <button type="button" className={`settings-nav-item${section === 'sites' ? ' is-active' : ''}`} aria-current={section === 'sites' ? 'page' : undefined} onClick={() => onSelect('sites')}>
+                <span className="settings-nav-icon" aria-hidden="true"><KeyRound size={15} /></span>
+                <span className="settings-nav-text">Sites</span>
+                {siteCount > 0 && <span className="settings-nav-count">{siteCount}</span>}
               </button>
               <button type="button" className={`settings-nav-item${section === 'connected' ? ' is-active' : ''}`} aria-current={section === 'connected' ? 'page' : undefined} onClick={() => onSelect('connected')}>
                 <span className="settings-nav-icon" aria-hidden="true"><Link2 size={15} /></span>
@@ -640,10 +651,12 @@ export function ConnectionsModal({
           onConnected={load}
           onOpenSettings={switchToSettings}
         />
+      ) : section === 'sites' ? (
+        <ConnectionsSites onChanged={load} />
       ) : section === 'connected' ? (
         <div className="connections-pane-column">
           {!connectedCount && (
-            <p className="hint">No websites or podcasts added yet. Pick something in Discover, add by address, or connect social accounts in Settings.</p>
+            <p className="hint">No websites or podcasts added yet. Pick something in Discover, add by address, add a signed-in site, or connect social accounts in Settings.</p>
           )}
           {connectedCount > 0 && needle && connectedMatchesCount === 0 && (
             <p className="hint dir-none">
@@ -666,6 +679,14 @@ export function ConnectionsModal({
             matches={matches}
             onOpenPodcastsSettings={() => switchToSettings('podcasts')}
             onOpenWebsitesDetail={() => switchToSettings('library')}
+          />
+          <SourceRows
+            title="Sites you sign in to"
+            connectorId="site"
+            section="sites"
+            matches={matches}
+            onOpenPodcastsSettings={() => onSelect('sites')}
+            onOpenWebsitesDetail={() => onSelect('sites')}
           />
         </div>
       ) : (

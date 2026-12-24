@@ -65,6 +65,8 @@ const help = {
     'sync [--source ID | --section rss|podcast|youtube|bluesky|mastodon]',
     'sites list',
     'sites add --url ADDRESS [--name NAME] [--sign-in ADDRESS] --terms-read',
+    'sites update ID [--name NAME] [--sign-in ADDRESS] [--shared true|false]',
+    'sites remove ID [--removes COUNT]',
     'sites add-section ID --url ADDRESS [--name NAME]',
     'sites sign-in ID',
     'sites collect ID',
@@ -202,7 +204,7 @@ export async function runCli(args: string[]): Promise<unknown> {
     allowPositionals: true,
     strict: true,
     options: {
-      'data-dir': { type: 'string' }, 'sign-in': { type: 'string' }, 'terms-read': { type: 'boolean' },
+      'data-dir': { type: 'string' }, 'sign-in': { type: 'string' }, 'terms-read': { type: 'boolean' }, shared: { type: 'string' },
       'preview-token': { type: 'string' }, all: { type: 'boolean' }, load: { type: 'boolean' },
       network: { type: 'string' }, collecting: { type: 'string' }, favorite: { type: 'string' }, show: { type: 'string' }, done: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -282,6 +284,8 @@ export async function runCli(args: string[]): Promise<unknown> {
     sync: ['source', 'section'],
     'sites list': [],
     'sites add': ['url', 'name', 'sign-in', 'terms-read'],
+    'sites update': ['name', 'sign-in', 'shared'],
+    'sites remove': ['removes'],
     'sites add-section': ['url', 'name'],
     'sites sign-in': [],
     'sites collect': [],
@@ -347,7 +351,7 @@ export async function runCli(args: string[]): Promise<unknown> {
   };
   const commandOptions = allowed[command];
   if (!commandOptions) throw new Error(`Unknown command: ${positionals.join(' ')}. Use --help.`);
-  const positionalCount = command.endsWith(' update') || ['chat show', 'chat apply', 'chat decline', 'chat delete', 'chat rename', 'chat archive', 'chat unarchive', 'notes show', 'notes delete', 'sources remove', 'items remove', 'items thread', 'sites add-section', 'sites sign-in', 'sites collect'].includes(command) ? 3 : ['sync', 'refresh', 'edition'].includes(command) ? 1 : 2;
+  const positionalCount = command.endsWith(' update') || ['chat show', 'chat apply', 'chat decline', 'chat delete', 'chat rename', 'chat archive', 'chat unarchive', 'notes show', 'notes delete', 'sources remove', 'items remove', 'items thread', 'sites remove', 'sites add-section', 'sites sign-in', 'sites collect'].includes(command) ? 3 : ['sync', 'refresh', 'edition'].includes(command) ? 1 : 2;
   if (positionals.length !== positionalCount) throw new Error(`Unexpected or missing arguments for ${command}. Use --help.`);
   for (const option of Object.keys(values)) {
     if (!['data-dir', 'help', ...commandOptions].includes(option)) {
@@ -587,6 +591,20 @@ export async function runCli(args: string[]): Promise<unknown> {
       // Sites a person signs in to. These open the app's own Chrome on this computer, so they're only ever a person's to run.
       case 'sites list': return service.siteList();
       case 'sites add': return service.siteAdd({ address: required(values.url, '--url'), name: values.name, signInAddress: values['sign-in'], termsRead: values['terms-read'] === true });
+      case 'sites update': {
+        const shared = boolean(values.shared, '--shared');
+        if (values.name === undefined && values['sign-in'] === undefined && shared === undefined) throw new Error('Provide --name, --sign-in, or --shared.');
+        return service.siteUpdate(id!, {
+          ...(values.name !== undefined ? { name: values.name } : {}),
+          ...(values['sign-in'] !== undefined ? { signInAddress: values['sign-in'] } : {}),
+          ...(shared !== undefined ? { shared } : {}),
+        });
+      }
+      case 'sites remove': {
+        const agreed = values.removes === undefined ? 0 : Number(values.removes);
+        if (!Number.isSafeInteger(agreed) || agreed < 0) throw new Error('--removes must be a whole number.');
+        return await service.siteRemove(id!, agreed);
+      }
       case 'sites add-section': return service.siteSectionAdd(id!, { address: required(values.url, '--url'), name: values.name });
       case 'sites sign-in': {
         siteNotice(service.siteList().firstRunNotice);

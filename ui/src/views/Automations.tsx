@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MAX_DIGEST_SHOWS, PODCAST_DIGEST_STARTER } from '../../../src/core/podcast-digest.ts';
-import { Archive, AudioLines, BookOpen, CalendarClock, CalendarDays, CircleAlert, CircleCheck, Clock, Cpu, Download, FileText, Filter, Folder, House, Inbox, MessageSquare, MessageSquareText, Play, Plus, Power, RefreshCw, Rss, Tag, Timer, Trash2 } from 'lucide-react';
+import { Archive, AudioLines, BookOpen, CalendarClock, CalendarDays, CircleAlert, CircleCheck, Clock, Cpu, Download, FileText, Filter, Folder, Globe, House, Inbox, MessageSquare, MessageSquareText, Play, Plus, Power, RefreshCw, Rss, Tag, Timer, Trash2 } from 'lucide-react';
 import { agentApi, clearPendingAutomationDraft, CREATE_AUTOMATION, openAgentDraft, peekPendingAutomationDraft, useAgentStatus, useChosenRuntime, useModels } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
@@ -287,7 +287,7 @@ function AutomationList() {
 }
 
 const CONNECTION_SETTINGS: Record<string, string> = { rss: 'library', podcast: 'podcasts', youtube: 'account-youtube', x: 'account-x', bluesky: 'account-bluesky', mastodon: 'account-mastodon' };
-const SECTION_ICONS: Record<string, RowIcon> = { rss: Rss, podcast: AudioLines, youtube: YouTubeGlyph, x: XGlyph, bluesky: BlueskyGlyph, mastodon: MastodonGlyph };
+const SECTION_ICONS: Record<string, RowIcon> = { rss: Rss, site: Globe, podcast: AudioLines, youtube: YouTubeGlyph, x: XGlyph, bluesky: BlueskyGlyph, mastodon: MastodonGlyph };
 const STOPPED: Record<string, string> = { x_collection_off: 'Off, because X collection is off', x_schedule_off: 'Off, because X only refreshes when you ask' };
 const hoursText = (hours: readonly number[]) => hours.length ? `Every day at ${hours.map(hourLabel).join(', ')}` : 'Only when you ask';
 const nextText = (at: string | null) => at ? `Next ${moment(at)}` : '';
@@ -299,7 +299,7 @@ const clockText = (at: string) => {
 
 /** What the app's schedule does by itself besides automations. Each row opens the place it's set, because this only shows them. */
 function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
-  const { openSettings, openSourceSettings } = useApp();
+  const { openConnections, openSettings, openSourceSettings } = useApp();
   const of = <K extends ScheduledJob['kind']>(kind: K) => items.filter((item): item is Extract<ScheduledJob, { kind: K }> => item.kind === kind);
   const refresh = [...of('refresh'), ...of('section'), ...of('source')];
   const downloads = of('downloads');
@@ -319,7 +319,7 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
               <span className="hint">{hoursText(item.hours)}</span>
             </LinkRow>
           ) : item.kind === 'section' ? (
-            <LinkRow key={`section:${item.section}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#settings/${CONNECTION_SETTINGS[item.section] ?? 'library'}`} onClick={event => { event.preventDefault(); openSettings((CONNECTION_SETTINGS[item.section] ?? 'library') as never); }} detail={nextText(item.nextAt)}>
+            <LinkRow key={`section:${item.section}`} icon={SECTION_ICONS[item.section] ?? Clock} href={item.section === 'site' ? '#connections/sites' : `#settings/${CONNECTION_SETTINGS[item.section] ?? 'library'}`} onClick={event => { event.preventDefault(); if (item.section === 'site') openConnections('sites'); else openSettings((CONNECTION_SETTINGS[item.section] ?? 'library') as never); }} detail={nextText(item.nextAt)}>
               <span className="form-link-title">{SECTION_NAMES[item.section]}</span>
               <span className="hint">{item.from === 'default' ? 'Same as default' : hoursText(item.hours)}</span>
             </LinkRow>

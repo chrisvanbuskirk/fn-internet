@@ -1,4 +1,4 @@
-const READS_LIBRARY = new Set(['items_list', 'item_read', 'today_read', 'edition', 'sources_list', 'sources_find', 'catalog_search', 'chat_list', 'chat_read', 'chat_search', 'notes_list', 'note_read', 'library_status', 'collection_log', 'schedule_read', 'retention_read', 'app_settings_read', 'x_feed_status']);
+const READS_LIBRARY = new Set(['items_list', 'item_read', 'today_read', 'edition', 'sources_list', 'sources_find', 'sites_list', 'catalog_search', 'chat_list', 'chat_read', 'chat_search', 'notes_list', 'note_read', 'library_status', 'collection_log', 'schedule_read', 'retention_read', 'app_settings_read', 'x_feed_status']);
 
 /** What the agent is doing, from the last tool it used. A model writing a page streams nothing for a minute, so this is all there is to go on. */
 export function workingLabel(tool: string | null): string {

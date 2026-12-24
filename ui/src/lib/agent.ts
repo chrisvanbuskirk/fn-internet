@@ -150,6 +150,20 @@ const UNCHECKED: AgentStatus = { ...UNAVAILABLE };
 export function agentStatusChecked(status: AgentStatus): boolean {
   return status !== UNCHECKED;
 }
+
+/** Whether a source is shared with the on-board agent (sites are shared individually; other connectors by kind). */
+export function sourceSharedWithAgent(agent: AgentStatus, source: { id: string; connectorId: string }): boolean {
+  return source.connectorId === 'site'
+    ? Boolean(agent.sharedSiteSources?.includes(source.id))
+    : agent.readable.includes(source.connectorId);
+}
+
+/** Whether an item is shared with the on-board agent. */
+export function itemSharedWithAgent(agent: AgentStatus, item: { connectorId: string; sourceId: string }): boolean {
+  return item.connectorId === 'site'
+    ? Boolean(agent.sharedSiteSources?.includes(item.sourceId))
+    : agent.readable.includes(item.connectorId);
+}
 const AGENT_STATUS_EVENT = 'fn-agent-status-changed';
 
 /** Notifies mounted views that agent CLIs or agent sharing changed inside Settings. */

@@ -53,9 +53,10 @@ import { AccountError, AccountManager, type AccountManagerOptions, type AccountP
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
 import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
-import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention, type Site, type SiteList, type SiteReader, type SiteState, type SiteStop, type SiteView } from './types.js';
+import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention, type Site, type SiteList, type SiteReader, type SiteRemovalPreview, type SiteRemovalResult, type SiteState, type SiteStop, type SiteView } from './types.js';
 import { chromeEngine, SITE_WORDS, SiteBrowser, SiteError, type SiteEngine, type SiteFailure } from './site-browser.js';
-import { allowedAddress, notPublicName, REFUSED_SITE_MESSAGE, refusedSite, siteScope, trimSlashes } from './site-recipes.js';
+import { allowedAddress, notPublicName, REFUSED_SITE_MESSAGE, refusedSite, SITE_TERMS_NOTICE, siteScope, trimSlashes } from './site-recipes.js';
+export { SITE_TERMS_NOTICE };
 import { FIRST_COLLECTION } from './store.js';
 
 export { HomeChoiceError } from './home.js';
@@ -255,8 +256,6 @@ export const RECENT_STEPS = 200;
 export const SITE_PROFILE = 'chrome-profile';
 export const MOST_SITES = 50;
 export const MOST_SITE_SECTIONS = 20;
-/** What a person is told before a site is added, and has to say they've read. The app refuses no site over its terms. */
-export const SITE_TERMS_NOTICE = 'You\'re responsible for following this site\'s terms. Read them before you add it, and check what they allow for saving articles and for AI. fn internet never gets around a paywall, a sign-in, or a challenge.';
 /** What a person is told before Chrome first runs with the app's profile, because macOS may show a dialog then. */
 export const SITE_KEYCHAIN_NOTICE = 'The first time, macOS may ask to let Google Chrome use your Keychain. That is Chrome keeping this profile\'s cookies encrypted, as it does for you. fn internet never sees them.';
 /** A site was added without saying its terms were read. Its message is the notice, so whoever asked sees it. */
@@ -270,6 +269,11 @@ const siteInput = z.strictObject({
   address: z.string().trim().min(1).max(2_048), name: z.string().trim().min(1).max(200).optional(),
   signInAddress: z.string().trim().min(1).max(2_048).optional(), termsRead: z.boolean().optional(),
 });
+const siteUpdateInput = z.strictObject({
+  name: z.string().trim().min(1).max(200).optional(),
+  signInAddress: z.string().trim().min(1).max(2_048).optional(),
+  shared: z.boolean().optional(),
+}).refine(value => Object.values(value).some(entry => entry !== undefined), 'Provide name, signInAddress, or shared.');
 const siteSectionInput = z.strictObject({ address: z.string().trim().min(1).max(2_048), name: z.string().trim().min(1).max(200).optional() });
 
 /** A site's address as a person typed it: a public name over HTTPS, on the usual port. A bare name means https. */
@@ -1531,12 +1535,11 @@ export class InternetService {
   }
 
   /** `query` keeps sources whose name has every one of its words, `connectorId` keeps one kind, and `folder` keeps one folder. */
-  sourceList({ connectorIds, query, connectorId, folder, ...paging }: { limit?: number; offset?: number; connectorIds?: readonly string[]; query?: string; connectorId?: string; folder?: string } = {}): Page<Source> {
+  sourceList({ connectorIds, siteSourceIds, query, connectorId, folder, ...paging }: { limit?: number; offset?: number; connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; query?: string; connectorId?: string; folder?: string } = {}): Page<Source> {
     const { limit, offset } = pagination.parse(paging);
-    const kinds = connectorId === undefined ? connectorIds : (connectorIds ?? [connectorId]).filter(id => id === connectorId);
     const words = (query ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
     const normalizedFolder = folder === undefined ? undefined : folderFilterValue.parse(folder);
-    return this.store.sourceList(limit, offset, kinds, words, normalizedFolder);
+    return this.store.sourceList(limit, offset, connectorIds, words, normalizedFolder, siteSourceIds, connectorId);
   }
 
   /**
@@ -1856,7 +1859,7 @@ export class InternetService {
     const due = this.dueSources(this.now());
     const progress = this.watchRefresh('due', 'schedule', startedAt, due.sources, due.xFeed);
     let items: SyncResult[];
-    try { items = await this.collect(due.sources, due.xFeed, collection, progress); }
+    try { items = await this.collectWithSites(due.sources, due.xFeed, 'schedule', collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope: 'due', by: 'schedule', startedAt, sources: due.sources, items, accounts });
     this.todayAfterRefresh('due', items);
@@ -1879,12 +1882,17 @@ export class InternetService {
    * A source, a section, or everything, now. A section or everything goes in the refresh log, which `run` describes. One
    * source doesn't, because its own page already says how its last refresh went.
    */
-  async collectNow(input: { sourceId?: string; section?: unknown }, by: RefreshStartedBy): Promise<{ items: SyncResult[]; run: RefreshRunDetail | null }> {
+  async collectNow(input: { sourceId?: string; section?: unknown; skipSites?: boolean }, by: RefreshStartedBy): Promise<{ items: SyncResult[]; run: RefreshRunDetail | null }> {
     const startedAt = this.now();
     if (input.sourceId !== undefined) {
       const source = this.store.sourceGet(input.sourceId);
-      // A site is collected only by `siteCollect`, which a person on this computer starts. Nothing else reaches its browser.
-      if (source.connectorId === 'site') throw new AccountError(SITE_WORDS.not_here);
+      if (source.connectorId === 'site') {
+        const site = this.store.siteForSource(source);
+        if (!site) throw new AccountError('Site not found.');
+        const collection = collectionRun(by, 'source', startedAt);
+        const items = await this.collectSiteGroup(site, [source], collection, null, { alreadyPlanned: false, failIfBusy: true });
+        return { items, run: null };
+      }
       return { items: await this.collect([source], source.connectorId === 'x', collectionRun(by, 'source', startedAt)), run: null };
     }
     let scope: RefreshScope = 'all';
@@ -1894,16 +1902,58 @@ export class InternetService {
       if (section === 'x') throw new AccountError('X costs money to collect, so use its own page.');
       scope = section;
       sources = oldestFirst(this.collectable().filter(source => source.connectorId === section));
-    } else sources = oldestFirst(this.collectable());
+    } else sources = oldestFirst(this.collectable().filter(source => !(input.skipSites && source.connectorId === 'site')));
     const collection = collectionRun(by, scope, startedAt);
     const progress = this.watchRefresh(scope, by, startedAt, sources, scope === 'all');
     let items: SyncResult[];
-    try { items = await this.collect(sources, scope === 'all', collection, progress); }
+    try { items = await this.collectWithSites(sources, scope === 'all', by, collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope, by, startedAt, sources, items });
     // Before this returns, so whoever reloads when the refresh ends sees the day's new selection.
     this.todayAfterRefresh(scope, items);
     return { items, run };
+  }
+
+  /** Groups site sources by their parent site in the order they appeared. */
+  private siteGroups(sources: readonly Source[]): { site: Site; sections: Source[] }[] {
+    const bySite = new Map<string, { site: Site; sections: Source[] }>();
+    for (const source of sources) {
+      if (source.connectorId !== 'site') continue;
+      const site = this.store.siteForSource(source);
+      if (!site) continue;
+      const entry = bySite.get(site.id) ?? { site, sections: [] };
+      entry.sections.push(source);
+      bySite.set(site.id, entry);
+    }
+    return [...bySite.values()];
+  }
+
+  /**
+   * Collects regular sources and signed-in site sections within one refresh run. Regular lanes run first, then due
+   * sites run one site at a time in the app's Chrome profile so no two sites ever share a browser run.
+   */
+  private async collectWithSites(chosen: Source[], includeXFeed: boolean, _by: RefreshStartedBy, run: CollectionRun, progress: RefreshProgress | null): Promise<SyncResult[]> {
+    const regular = chosen.filter(source => source.connectorId !== 'site');
+    const siteSources = chosen.filter(source => source.connectorId === 'site');
+    if (!siteSources.length) return this.collect(regular, includeXFeed, run, progress, false);
+    const sharedX = this.store.xFeedConfigured() && includeXFeed;
+    this.store.atomically(() => this.store.collection.plan(run, sharedX ? chosen.filter(source => source.connectorId !== 'x') : chosen));
+    const results: SyncResult[] = regular.length || includeXFeed
+      ? await this.collect(regular, includeXFeed, run, progress, true)
+      : [];
+    for (const { site, sections } of this.siteGroups(siteSources)) {
+      if (progress?.stopping) {
+        for (const section of sections) {
+          this.store.collection.finish(run.id, section.id, 'stopped', this.now());
+          results.push({ sourceId: section.id, sourceName: section.name, status: 'skipped', fetched: 0, inserted: 0 });
+        }
+        continue;
+      }
+      const siteResults = await this.collectSiteGroup(site, sections, run, progress, { alreadyPlanned: true, failIfBusy: false });
+      results.push(...siteResults);
+    }
+    const order = new Map(chosen.map((source, index) => [source.id, index]));
+    return results.sort((a, b) => (order.get(a.sourceId) ?? -1) - (order.get(b.sourceId) ?? -1));
   }
 
   /** The guard around the app's browser, made again if a test or the demo put a stand-in engine in place. */
@@ -2009,58 +2059,174 @@ export class InternetService {
     return { site: this.siteView(site), closed };
   }
 
-  /**
-   * Collects one site now: each of its sections in turn, in the app's browser, which is held to that site and closed
-   * when this ends. Only a person starts this, on this computer. Nothing here runs on a schedule, and no tool reaches it.
-   * It goes in the refresh log and the collection log, in fixed codes and the app's own words, with nothing a page said.
-   */
-  async siteCollect(id: string, by: RefreshStartedBy = 'app'): Promise<{ site: SiteView; outcome: ReturnType<typeof syncOutcome>; items: SyncResult[]; run: RefreshRunDetail | null }> {
+  /** The site record a `site` source belongs to, or null. */
+  siteForSource(sourceId: string): Site | null {
+    try { return this.store.siteForSource(this.store.sourceGet(sourceId)); } catch { return null; }
+  }
+
+  /** Whether a `site` source belongs to a site the person explicitly shared with the on-board agent. */
+  siteSourceShared(sourceId: string): boolean {
+    return this.siteForSource(sourceId)?.shared === true;
+  }
+
+  /** Every `site` source ID whose site is shared with the on-board agent. */
+  sharedSiteSourceIds(): string[] {
+    return this.store.sharedSiteSourceIds();
+  }
+
+  /** Updates a site's display name, sign-in address, or whether the on-board agent may read its collected articles. */
+  siteUpdate(id: string, input: unknown): SiteView {
     const site = this.siteGet(id);
-    if (this.siteCollecting) throw new SiteBusy(SITE_WORDS.browser_busy);
-    const sections = this.store.siteSections(site.host).filter(section => section.enabled);
-    if (!sections.length) throw new AccountError('Add a section of this site first, such as its front page.');
-    // Claimed before anything waits, so a second click can't start a second run while the first is still checking.
+    const patch = siteUpdateInput.parse(input);
+    const signInUrl = patch.signInAddress === undefined ? undefined : siteAddress(patch.signInAddress).href;
+    return this.siteView(this.store.sites.update(site.id, {
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(signInUrl !== undefined ? { signInUrl } : {}),
+      ...(patch.shared !== undefined ? { shared: patch.shared } : {}),
+    }));
+  }
+
+  /** What removing a site would remove. Saved items always stay. Changes nothing. */
+  siteRemovalPreview(id: string): SiteRemovalPreview {
+    const site = this.siteGet(id);
+    const sections = this.store.siteSections(site.host);
+    let items = 0;
+    let saved = 0;
+    for (const section of sections) {
+      const totals = this.store.itemTotals({ sourceId: section.id });
+      items += totals.items;
+      saved += totals.saved;
+    }
+    const removes = items - saved;
+    return { siteId: site.id, name: site.name, host: site.host, sections: sections.length, removes, saved, backupFirst: removes > 0 && this.retentionBackupDue() };
+  }
+
+  /**
+   * Removes a site, removes all of its sections (keeping saved items), and clears its sign-in from the app's Chrome
+   * profile. Only a person on this computer can do this.
+   */
+  async siteRemove(id: string, agreedRemovals = 0): Promise<SiteRemovalResult> {
+    if (this.siteCollecting || this.siteBrowser.busy()) throw new SiteBusy(SITE_WORDS.browser_busy);
+    const site = this.siteGet(id);
+    const agreed = () => {
+      const preview = this.siteRemovalPreview(site.id);
+      if (preview.removes > agreedRemovals) throw new AccountError(`That would remove ${preview.removes.toLocaleString('en-US')} stored ${preview.removes === 1 ? 'item' : 'items'}, so nothing changed. Check what it would remove, then agree to that number.`);
+      return preview;
+    };
+    if (agreed().removes > 0) await this.retentionBackup();
+    if (this.siteCollecting || this.siteBrowser.busy()) throw new SiteBusy(SITE_WORDS.browser_busy);
+    const preview = agreed();
+    const sections = this.store.siteSections(site.host);
+    const now = new Date(this.now()).toISOString();
+    const remaining = this.store.sites.list().filter(other => other.id !== site.id);
+    const keptHosts = new Set<string>();
+    for (const other of remaining) {
+      keptHosts.add(other.host.toLowerCase());
+      try { keptHosts.add(new URL(other.signInUrl).hostname.toLowerCase()); } catch { /* Ignore invalid stored URL. */ }
+    }
+    const candidateHosts = new Set<string>([site.host.toLowerCase()]);
+    try { candidateHosts.add(new URL(site.signInUrl).hostname.toLowerCase()); } catch { /* Ignore invalid stored URL. */ }
+    // Also clear parent domain cookies (e.g. .nytimes.com for www.nytimes.com) when no remaining site shares it.
+    if (site.host.toLowerCase().startsWith('www.')) {
+      const bare = site.host.toLowerCase().slice(4);
+      const sharedWithOther = [...keptHosts].some(kept => kept === bare || kept.endsWith(`.${bare}`));
+      if (!sharedWithOther && bare.includes('.')) candidateHosts.add(bare);
+    }
+    const hostsToClear = [...candidateHosts].filter(host => !keptHosts.has(host));
+
+    const removed = this.store.atomically(() => {
+      let count = 0;
+      for (const section of sections) count += this.store.sourceRemove(section.id, now);
+      this.store.sites.remove(site.id);
+      return count;
+    });
+    const signedOut = await this.siteBrowser.clearSite(site.id, hostsToClear, remaining.length === 0);
+    this.compactIfWorthwhile(removed);
+    return { removed, saved: preview.saved, sectionsRemoved: sections.length, signedOut };
+  }
+
+  /**
+   * Collects one site's sections inside a single guarded Chrome run, updating the site's state and closing Chrome when done.
+   */
+  private async collectSiteGroup(
+    site: Site,
+    sections: Source[],
+    collection: CollectionRun,
+    progress: RefreshProgress | null,
+    options: { alreadyPlanned: boolean; failIfBusy: boolean },
+  ): Promise<SyncResult[]> {
+    const markFailure = (reason: CollectionReason, message: string, skipped = false): SyncResult[] => {
+      this.store.atomically(() => {
+        if (!options.alreadyPlanned) this.store.collection.plan(collection, sections);
+        for (const section of sections) this.store.collection.finish(collection.id, section.id, reason, this.now());
+      });
+      return sections.map(section => ({
+        sourceId: section.id,
+        sourceName: section.name,
+        status: skipped ? 'skipped' as const : 'error' as const,
+        fetched: 0,
+        inserted: 0,
+        ...(skipped ? {} : { error: message }),
+      }));
+    };
+    if (this.siteCollecting) {
+      if (options.failIfBusy) throw new SiteBusy(SITE_WORDS.browser_busy);
+      return markFailure('browser_busy', SITE_WORDS.browser_busy, true);
+    }
     this.siteCollecting = site.id;
-    try { await this.siteCheck(site); } catch (error) { this.siteCollecting = null; throw error; }
-    const startedAt = this.now();
-    const collection = collectionRun(by, 'site', startedAt);
-    let items: SyncResult[];
-    const facts: SiteRunFacts = { reader: () => { throw new SiteError('closed'); } };
     try {
+      try { await this.siteCheck(site); }
+      catch (error) {
+        if (options.failIfBusy) throw error;
+        return markFailure('failed', error instanceof Error ? error.message : SITE_NOT_PUBLIC);
+      }
+      const facts: SiteRunFacts = { reader: () => { throw new SiteError('closed'); } };
+      let items: SyncResult[];
       let run;
       const signInHost = new URL(site.signInUrl).hostname.toLowerCase();
       try { run = await this.siteBrowser.run(site.id, siteScope(site.host), signInHost === site.host ? null : signInHost); }
       catch (error) {
         if (!(error instanceof SiteError)) throw error;
-        if (error.code === 'browser_busy') throw new SiteBusy(error.message);
-        // The browser never opened, so nothing was read and nothing about the site changed. It's still written down.
-        this.store.atomically(() => {
-          this.store.collection.plan(collection, sections);
-          for (const section of sections) this.store.collection.finish(collection.id, section.id, siteReason(error.code), this.now());
-        });
-        items = sections.map(section => ({ sourceId: section.id, sourceName: section.name, status: 'error' as const, fetched: 0, inserted: 0, error: error.message }));
-        return { site: this.siteView(site), outcome: syncOutcome(items), items, run: this.refreshLog({ id: collection.id, scope: 'site', by, startedAt, sources: sections, items }) };
+        if (error.code === 'browser_busy') {
+          if (options.failIfBusy) throw new SiteBusy(error.message);
+          return markFailure('browser_busy', error.message, true);
+        }
+        return markFailure(siteReason(error.code), error.message);
       }
       const browser = run;
       facts.reader = source => ({
         host: site.host, recipe: site.recipe, limit: FIRST_COLLECTION.site!, first: source.lastSyncedAt === null,
         read: address => browser.read(address), seen: externalId => this.store.sites.seen(externalId),
       });
-      const progress = this.watchRefresh('site', by, startedAt, sections, false);
-      try { items = await this.collect(sections, false, collection, progress, false, facts); }
-      finally {
-        this.endProgress(progress);
-        await browser.close();
-      }
+      try { items = await this.collect(sections, false, collection, progress, options.alreadyPlanned, facts); }
+      finally { await browser.close(); }
+      const now = new Date(this.now()).toISOString();
+      // A run that finished has nothing to say against the sign-in any more. It doesn't say the sign-in works: a paid
+      // page can come back as a long opening as easily as whole, so nothing here calls a site signed in.
+      const state: SiteState | null = facts.stopped === 'challenge' ? 'challenge' : facts.stopped ? 'needs_sign_in'
+        : site.state !== 'unchecked' && items.some(item => item.status === 'ok') ? 'unchecked' : null;
+      if (state) this.store.sites.setState(site.id, state, now); else this.store.sites.checked(site.id, now);
+      return items;
     } finally {
       this.siteCollecting = null;
     }
-    const now = new Date(this.now()).toISOString();
-    // A run that finished has nothing to say against the sign-in any more. It doesn't say the sign-in works: a paid
-    // page can come back as a long opening as easily as whole, so nothing here calls a site signed in.
-    const state: SiteState | null = facts.stopped === 'challenge' ? 'challenge' : facts.stopped ? 'needs_sign_in'
-      : site.state !== 'unchecked' && items.some(item => item.status === 'ok') ? 'unchecked' : null;
-    if (state) this.store.sites.setState(site.id, state, now); else this.store.sites.checked(site.id, now);
+  }
+
+  /**
+   * Collects one site now: each of its sections in turn, in the app's browser, which is held to that site and closed
+   * when this ends. Goes in the refresh log and the collection log, in fixed codes and the app's own words.
+   */
+  async siteCollect(id: string, by: RefreshStartedBy = 'app'): Promise<{ site: SiteView; outcome: ReturnType<typeof syncOutcome>; items: SyncResult[]; run: RefreshRunDetail | null }> {
+    const site = this.siteGet(id);
+    if (this.siteCollecting) throw new SiteBusy(SITE_WORDS.browser_busy);
+    const sections = this.store.siteSections(site.host).filter(section => section.enabled);
+    if (!sections.length) throw new AccountError('Add a section of this site first, such as its front page.');
+    const startedAt = this.now();
+    const collection = collectionRun(by, 'site', startedAt);
+    const progress = this.watchRefresh('site', by, startedAt, sections, false);
+    let items: SyncResult[];
+    try { items = await this.collectSiteGroup(site, sections, collection, progress, { alreadyPlanned: false, failIfBusy: true }); }
+    finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope: 'site', by, startedAt, sources: sections, items });
     return { site: this.siteView(this.siteGet(site.id)), outcome: syncOutcome(items), items, run };
   }
@@ -2117,8 +2283,8 @@ export class InternetService {
     return this.store.refreshRuns(limit, offset, startedBy === undefined ? undefined : z.enum(['schedule', 'app', 'device', 'agent', 'cli']).parse(startedBy), after);
   }
 
-  collectionLog(input: unknown = {}, readable?: readonly string[]) {
-    return this.store.collection.read(collectionQuery.parse(input), this.now(), readable);
+  collectionLog(input: unknown = {}, readable?: readonly string[], siteSourceIds?: readonly string[]) {
+    return this.store.collection.read(collectionQuery.parse(input), this.now(), readable, siteSourceIds);
   }
 
   collectionHistory(input: unknown) {
@@ -2169,11 +2335,21 @@ export class InternetService {
     return (this.connectors.get(source.connectorId)?.credentials ?? []).some(entry => entry.required);
   }
 
-  /** With no Mastodon account connected, its people wait, rather than each recording the same failure. */
+  /**
+   * Whether a signed-in site section is eligible for automatic collection: Google Chrome must be installed and the
+   * site must not be stopped at a challenge or waiting for sign-in again.
+   */
+  private siteCollectable(source: Source): boolean {
+    if (source.connectorId !== 'site') return true;
+    if (!this.siteBrowser.installed()) return false;
+    const site = this.store.siteForSource(source);
+    return site !== null && site.state !== 'challenge' && site.state !== 'needs_sign_in';
+  }
+
+  /** With no Mastodon account connected, its people wait; sites wait when Chrome is missing or stopped for sign-in/challenge. */
   private collectable(): Source[] {
     const mastodon = this.mastodonConnected();
-    // A site's sections aren't on any schedule yet, and a refresh of everything leaves them out: only `siteCollect` reads them.
-    return this.store.enabledSources().filter(source => source.connectorId !== 'site' && (mastodon || source.connectorId !== 'mastodon'));
+    return this.store.enabledSources().filter(source => (mastodon || source.connectorId !== 'mastodon') && this.siteCollectable(source));
   }
 
   private dueSources(now: number): { sources: Source[]; xFeed: boolean } {
@@ -2270,8 +2446,6 @@ export class InternetService {
     const hours = scheduleHours.nullable().parse(input);
     const source = this.store.sourceGet(id);
     if (this.sharedSchedule(source)) throw new AccountError('Everyone on X is one shared request, so set this on X\'s page.');
-    // Hours here would say something that isn't so: nothing collects a site on a schedule yet.
-    if (source.connectorId === 'site') throw new AccountError('A site you sign in to isn\'t collected on a schedule yet. Collect it from its own page.');
     this.store.sourceScheduleSet(id, hours);
     return this.sourceScheduleRead(id);
   }
@@ -2847,7 +3021,7 @@ export class InternetService {
     return results.sort((a, b) => (order.get(a.sourceId) ?? -1) - (order.get(b.sourceId) ?? -1));
   }
 
-  itemList(query: ItemQuery = {}, digest?: PodcastDigestWindow, options?: { summariesOnly?: boolean }): ItemPage {
+  itemList(query: ItemQuery = {}, digest?: PodcastDigestWindow, options?: { summariesOnly?: boolean; siteSourceIds?: readonly string[] }): ItemPage {
     const { after, since, until, ...parsed } = pagination.extend({
       sourceId: z.string().min(1).optional(), unread: z.boolean().optional(), saved: z.boolean().optional(),
       connectorId: z.string().min(1).max(100).optional(),
@@ -2866,8 +3040,8 @@ export class InternetService {
     const normalizedSince = since === undefined ? undefined : normalizeIsoBound(since, false);
     const normalizedUntil = until === undefined ? undefined : normalizeIsoBound(until, true);
     const bounds = { ...(normalizedSince !== undefined ? { since: normalizedSince } : {}), ...(normalizedUntil !== undefined ? { until: normalizedUntil } : {}) };
-    const summariesOnly = options?.summariesOnly ? { summariesOnly: true } : {};
-    return this.store.itemList(after ? { ...parsed, ...bounds, ...summariesOnly, after } : { ...parsed, ...bounds, ...summariesOnly }, digest);
+    const extra = { ...(options?.summariesOnly ? { summariesOnly: true } : {}), ...(options?.siteSourceIds !== undefined ? { siteSourceIds: options.siteSourceIds } : {}) };
+    return this.store.itemList(after ? { ...parsed, ...bounds, ...extra, after } : { ...parsed, ...bounds, ...extra }, digest);
   }
 
   /** A digest can open or cite only an episode its own list would return, even if the show was just removed. */
@@ -3284,13 +3458,13 @@ export class InternetService {
   }
 
   /** Other items across websites, saved links, and social posts sharing a canonical URL with this item. */
-  itemRelated(id: string, options: { connectorIds?: readonly string[]; limit?: number } = {}): { items: Item[] } {
+  itemRelated(id: string, options: { connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; limit?: number } = {}): { items: Item[] } {
     this.itemRead(id);
     return { items: this.store.itemRelated(id, { ...options, hiddenWords: this.xHiddenWords() }) };
   }
 
   /** Items across the library sharing a normalized URL. */
-  itemRelatedByUrl(url: string, options: { connectorIds?: readonly string[]; limit?: number } = {}): { items: Item[] } {
+  itemRelatedByUrl(url: string, options: { connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; limit?: number } = {}): { items: Item[] } {
     return { items: this.store.itemRelatedByUrl(url, { ...options, hiddenWords: this.xHiddenWords() }) };
   }
 
@@ -3753,7 +3927,7 @@ export class InternetService {
   /** Counts unread items matching a mark-read scope without mutating anything. */
   itemsMarkReadCount(
     input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[] } = {},
-    options?: { connectorIds?: readonly string[]; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean },
+    options?: { connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean },
   ): number {
     const { before, ...filter } = z.object({
       sourceId: z.string().min(1).max(200).optional(),
@@ -3768,6 +3942,7 @@ export class InternetService {
     return this.store.itemsMarkReadCount({
       ...filter,
       ...(options?.connectorIds !== undefined ? { connectorIds: options.connectorIds } : {}),
+      ...(options?.siteSourceIds !== undefined ? { siteSourceIds: options.siteSourceIds } : {}),
       ...(options?.fetchedBefore !== undefined ? { fetchedBefore: options.fetchedBefore } : {}),
       ...(options?.liveOnly ? { liveOnly: true } : {}),
       ...(options?.summariesOnly ? { summariesOnly: true } : {}),
@@ -3778,7 +3953,7 @@ export class InternetService {
   /** Marks every unread item matching a source, folder, section, saved view, search query, or explicit list read in one transaction. */
   itemsMarkRead(
     input: { sourceId?: string; connectorId?: string; folder?: string; saved?: boolean; query?: string; before?: string; ids?: string[]; at?: string } = {},
-    options?: { connectorIds?: readonly string[]; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean },
+    options?: { connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean },
   ): { marked: number } {
     const { at, before, ...filter } = z.object({
       sourceId: z.string().min(1).max(200).optional(),
@@ -3794,6 +3969,7 @@ export class InternetService {
     return this.store.itemsMarkRead({
       ...filter,
       ...(options?.connectorIds !== undefined ? { connectorIds: options.connectorIds } : {}),
+      ...(options?.siteSourceIds !== undefined ? { siteSourceIds: options.siteSourceIds } : {}),
       ...(options?.fetchedBefore !== undefined ? { fetchedBefore: options.fetchedBefore } : {}),
       ...(options?.liveOnly ? { liveOnly: true } : {}),
       ...(options?.summariesOnly ? { summariesOnly: true } : {}),
@@ -3887,14 +4063,20 @@ export class InternetService {
     return feed;
   }
 
-  edition(options: { limit?: number; perSource?: number; connectorIds?: readonly string[] } = {}): Edition {
-    const { limit, perSource, connectorIds } = z.object({
+  edition(options: { limit?: number; perSource?: number; connectorIds?: readonly string[]; siteSourceIds?: readonly string[] } = {}): Edition {
+    const { limit, perSource, connectorIds, siteSourceIds } = z.object({
       limit: z.number().int().min(1).max(100).default(20),
       perSource: z.number().int().min(1).max(100).default(2),
       connectorIds: z.array(z.string().min(1).max(100)).max(20).optional(),
+      siteSourceIds: z.array(z.string().min(1).max(200)).max(1_000).optional(),
     }).strict().parse(options);
     const now = this.now();
-    const candidates = this.store.editionCandidates().filter(({ item }) => !connectorIds || connectorIds.includes(item.connectorId));
+    const sharedSites = siteSourceIds ? new Set(siteSourceIds) : null;
+    const candidates = this.store.editionCandidates().filter(({ item }) => {
+      if (!connectorIds) return true;
+      if (item.connectorId === 'site') return sharedSites ? sharedSites.has(item.sourceId) : false;
+      return connectorIds.includes(item.connectorId);
+    });
     const items = selectEditionItems(candidates, this.store.readUrls(), { now, limit, perSource });
     return { generatedAt: new Date(now).toISOString(), items, candidateCount: candidates.length, limit, perSource };
   }

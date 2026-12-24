@@ -59,13 +59,23 @@ export class CollectionLog {
       counts.passed, counts.removed, counts.outsideRetention, counts.excluded, runId, sourceId);
   }
 
-  read(query: z.output<typeof collectionQuery>, now: number, readable?: readonly string[]): CollectionPage {
+  read(query: z.output<typeof collectionQuery>, now: number, readable?: readonly string[], siteSourceIds?: readonly string[]): CollectionPage {
     const where = ['started_at >= ?'];
     const values: SQLInputValue[] = [new Date(now - KEEP_MS).toISOString()];
     if (readable) {
-      if (!readable.length) return { items: [], nextAfter: null };
-      where.push(`section IN (${readable.map(() => '?').join(',')})`);
-      values.push(...readable);
+      const kinds = readable.filter(id => id !== 'site');
+      const sites = siteSourceIds ?? [];
+      if (!kinds.length && !sites.length) return { items: [], nextAfter: null };
+      if (kinds.length && sites.length) {
+        where.push(`(section IN (${kinds.map(() => '?').join(',')}) OR (section = 'site' AND source_id IN (${sites.map(() => '?').join(',')})))`);
+        values.push(...kinds, ...sites);
+      } else if (kinds.length) {
+        where.push(`section IN (${kinds.map(() => '?').join(',')})`);
+        values.push(...kinds);
+      } else {
+        where.push(`(section = 'site' AND source_id IN (${sites.map(() => '?').join(',')}))`);
+        values.push(...sites);
+      }
     }
     if (query.sourceId !== undefined) {
       where.push('source_id=?');

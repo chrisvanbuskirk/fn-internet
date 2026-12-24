@@ -46,7 +46,7 @@ export function groupTitle(group: FailureGroup): string {
 }
 
 /** The order sections show in, the same as the sidebar's. */
-export const SECTION_ORDER = ['rss', 'podcast', 'youtube', 'x', 'bluesky', 'mastodon', 'saved-page'] as const;
+export const SECTION_ORDER = ['rss', 'site', 'podcast', 'youtube', 'x', 'bluesky', 'mastodon', 'saved-page'] as const;
 
 /** What a finished source says at the end of its row in the refresh panel. */
 export function stepNote(step: { status: 'ok' | 'error' | 'waited'; inserted: number; waiting?: { reason: 'cooldown' | 'budget_exhausted' | 'busy'; until?: string } }): string {

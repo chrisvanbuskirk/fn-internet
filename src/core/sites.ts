@@ -39,6 +39,28 @@ export class SiteRecords {
     return this.find(id)!;
   }
 
+  /** Updates a site's display name, sign-in address, or whether the on-board agent may read its articles. */
+  update(id: string, patch: { name?: string | undefined; signInUrl?: string | undefined; shared?: boolean | undefined }): Site {
+    const current = this.find(id);
+    if (!current) throw new Error('Site not found.');
+    const nextName = patch.name ?? current.name;
+    const nextSignIn = patch.signInUrl ?? current.signInUrl;
+    const nextShared = patch.shared === undefined ? current.shared : patch.shared;
+    this.db.prepare('UPDATE sites SET name = ?, sign_in_url = ?, share_text = ? WHERE id = ?')
+      .run(nextName, nextSignIn, Number(nextShared), id);
+    return this.find(id)!;
+  }
+
+  /** Removes a site record. Its sections and browser sign-in are cleared beside this by the service. */
+  remove(id: string): boolean {
+    return Number(this.db.prepare('DELETE FROM sites WHERE id = ?').run(id).changes) > 0;
+  }
+
+  /** Hosts of sites the person explicitly shared with the on-board agent. */
+  sharedHosts(): Set<string> {
+    return new Set(this.db.prepare('SELECT host FROM sites WHERE share_text = 1').all().map(row => String(row.host).toLowerCase()));
+  }
+
   /** What a collection learned about the sign-in, or that a person has just had the sign-in window open. */
   setState(id: string, state: SiteState, now: string): void {
     this.db.prepare('UPDATE sites SET state = ?, checked_at = ? WHERE id = ?').run(state, now, id);

@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { CheckCheck, ListMusic, SlidersHorizontal } from 'lucide-react';
-import { useAgentStatus } from '../lib/agent.ts';
+import { sourceSharedWithAgent, useAgentStatus } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask, type View } from '../lib/context.ts';
 import type { SettingsSection } from '../lib/settings-nav.ts';
@@ -77,12 +77,12 @@ export function Archive() {
     ...(unreadOnly ? { unread: true } : {}),
     ...(mixed && only !== 'all' ? { connectorId: only } : {}),
   } : undefined;
-  const folderReadable = Boolean(folder && sources.some(row => row.folder?.toLowerCase() === folder.toLowerCase() && agent.readable.includes(row.connectorId)));
-  const mixedReadable = agent.readable.length > 0 && (only === 'all' || agent.readable.includes(only));
+  const folderReadable = Boolean(folder && sources.some(row => row.folder?.toLowerCase() === folder.toLowerCase() && sourceSharedWithAgent(agent, row)));
+  const mixedReadable = (agent.readable.length > 0 || Boolean(agent.sharedSiteSources?.length)) && (only === 'all' || (only === 'site' ? Boolean(agent.sharedSiteSources?.length) : agent.readable.includes(only)));
   const askSection = folder
     ? (folderReadable ? { section: `folder:${folder}`, label: folder, filter: screenFilter } : undefined)
     : view === 'source'
-      ? (source && agent.readable.includes(source.connectorId) ? { section: `source:${source.id}`, label: source.name, filter: screenFilter } : undefined)
+      ? (source && sourceSharedWithAgent(agent, source) ? { section: `source:${source.id}`, label: source.name, filter: screenFilter } : undefined)
       : connector
         ? (agent.readable.includes(connector) ? { section: view, label: title, filter: screenFilter } : undefined)
         : (mixedReadable ? { section: view, label: title, filter: screenFilter } : undefined);

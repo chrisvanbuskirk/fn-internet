@@ -104,6 +104,8 @@ export interface LibraryResearch {
 export interface ResearchOptions {
   /** The connectors shared with a model. Undefined means every one. */
   readable?: readonly string[] | undefined;
+  /** Signed-in site section source IDs explicitly shared with the on-board agent. */
+  siteSourceIds?: readonly string[] | undefined;
   /** A chat to leave out, such as the one asking, whose words the model already has. */
   excludeChat?: string | undefined;
   /**
@@ -292,7 +294,7 @@ export function researchLibrary(store: Store, input: ResearchInput, options: Res
   // A time of day is compared as stored, which is always in UTC.
   const since = input.since === undefined ? undefined : normalizeIsoBound(input.since, false);
   const until = input.until === undefined ? undefined : normalizeIsoBound(input.until, true);
-  const filter: ResearchFilter = { connectorIds: options.readable, connectorId: input.connectorId, sourceId: input.sourceId, folder: input.folder, author: input.author, saved: input.saved, unread: input.unread, since, until };
+  const filter: ResearchFilter = { connectorIds: options.readable, siteSourceIds: options.siteSourceIds, connectorId: input.connectorId, sourceId: input.sourceId, folder: input.folder, author: input.author, saved: input.saved, unread: input.unread, since, until };
   const matched: LibraryResearch['matched'] = {};
   const candidates: Ranked[] = [];
 
@@ -352,7 +354,10 @@ export function researchLibrary(store: Store, input: ResearchInput, options: Res
       for (const id of new Set(message.cited)) {
         let item: Item;
         try { item = store.itemGet(id); } catch { continue; }
-        if (options.readable && !options.readable.includes(item.connectorId)) { hidden = true; break; }
+        const allowed = item.connectorId === 'site'
+          ? (options.readable === undefined ? true : Boolean(options.siteSourceIds?.includes(item.sourceId)))
+          : (!options.readable || options.readable.includes(item.connectorId));
+        if (!allowed) { hidden = true; break; }
         if (cites.length < MAX_CITED) cites.push(id);
       }
       if (hidden) { matched.chats = Math.max(0, matched.chats - 1); continue; }

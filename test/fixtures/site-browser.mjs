@@ -25,7 +25,7 @@ export function articlePage({ title = 'A headline', text, paid, author = 'Ada Ex
  * `asked` every one it was told to go to.
  */
 export function standInSite(pages = {}) {
-  const state = { installed: true, pages, opened: [], asked: [], windows: 0, closed: 0, atOnce: 0, most: 0, profiles: [], shown: [], waits: [], openFails: false };
+  const state = { installed: true, pages, opened: [], asked: [], windows: 0, closed: 0, atOnce: 0, most: 0, profiles: [], shown: [], waits: [], cleared: [], openFails: false, clearFails: false };
   const engine = {
     installed: () => state.installed,
     async open({ profile, allow, turnedAway }) {
@@ -66,6 +66,11 @@ export function standInSite(pages = {}) {
       const window = { address, close: () => done() };
       state.shown.push(window);
       return { closed, close: async () => done() };
+    },
+    async clear({ profile, hosts }) {
+      if (state.clearFails) throw new Error('synthetic clear failure');
+      state.profiles.push(profile);
+      state.cleared.push({ profile, hosts: [...hosts] });
     },
   };
   return { engine, state, wait: async ms => { state.waits.push(ms); } };

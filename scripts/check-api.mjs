@@ -126,6 +126,7 @@ function finders(read) {
     '/catalog/{id}/icon': async () => first('/catalog', body => body?.sections?.flatMap(section => section.items).find(entry => entry.hasIcon)?.id),
     '/agent/chats/{id}': () => first('/agent/chats?limit=1'),
     '/agent/automations/{id}': () => first('/agent/automations', body => (body?.items ?? body)?.[0]?.id),
+    '/sites/{id}/removal': () => first('/sites'),
   };
 }
 

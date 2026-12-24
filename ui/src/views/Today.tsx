@@ -51,7 +51,7 @@ export function Today() {
   const sections = useMemo<ReaderSection[]>(() => {
     const items = (edition?.items ?? []).filter(item => todayShows(item, only, show, kept));
     const websites = new Map<string, string>();
-    for (const item of items) if (item.connectorId === 'rss') websites.set(item.sourceId, item.sourceName);
+    for (const item of items) if (item.connectorId === 'rss' || item.connectorId === 'site') websites.set(item.sourceId, item.sourceName);
     return [
       ...[...websites].map(([id, name]) => ({ id, title: name, href: `#source/${encodeURIComponent(id)}`, items: items.filter(item => item.sourceId === id) })),
       ...SECTIONS.map(([connector, title, href]) => ({ id: connector, title, href, items: items.filter(item => item.connectorId === connector) })),

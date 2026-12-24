@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCcw, SlidersHorizontal, Undo2, X } from 'lucide-react';
-import { agentStatusChecked, FILL_MY_LIBRARY, refreshCited, setComposerDraft, useAgentStatus, useChosenRuntime, useThread } from '../lib/agent.ts';
+import { agentStatusChecked, FILL_MY_LIBRARY, itemSharedWithAgent, refreshCited, setComposerDraft, useAgentStatus, useChosenRuntime, useThread } from '../lib/agent.ts';
 import { api, itemImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { useApp, useTask } from '../lib/context.ts';
@@ -362,12 +362,12 @@ export function Home() {
               onOpen={item => openWith(item, openPage)}
               onOpenOutside={item => openWith(item, native.openExternal)}
               onOpenItem={id => void openItem(id).catch(fail)}
-              onAskSelection={runtime && agent.readable.includes(open.connectorId) ? excerpt => {
+              onAskSelection={runtime && itemSharedWithAgent(agent, open) ? excerpt => {
                 window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
                   detail: { threadKey: `item:${open.id}`, text: `About “${excerpt}”: ` },
                 }));
               } : undefined}
-              onAskImage={runtime && agent.readable.includes(open.connectorId) ? request => {
+              onAskImage={runtime && itemSharedWithAgent(agent, open) ? request => {
                 window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
                   detail: { threadKey: `item:${open.id}`, text: request.prompt, attachment: request.attachment },
                 }));
@@ -375,7 +375,7 @@ export function Home() {
               onClose={() => setOpen(null)}
               answers={<><ChatSoFar threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /><Answers threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /></>}
             />
-            {runtime && (agent.readable.includes(open.connectorId)
+            {runtime && (itemSharedWithAgent(agent, open)
               ? <AskField ref={itemAskField} key={open.id} runtime={runtime} choices={runtimes} threadKey={`item:${open.id}`} scope={{ kind: 'item', itemId: open.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(open) ? linkHost(open.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}
           </section>

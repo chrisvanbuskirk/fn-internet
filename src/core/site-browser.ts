@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { privateDirectory } from './credentials.js';
 import { allowedAddress, looksLikeSignIn, MOST_LINKS, type SiteScope } from './site-recipes.js';
@@ -74,6 +74,18 @@ export interface SiteEngine {
   open(options: { profile: string; allow(address: string, method: string): boolean; turnedAway(address: string): void }): Promise<SiteWindow>;
   /** Opens a window the person can see, at one address, and leaves it alone. */
   show(options: { profile: string; address: string }): Promise<SignInWindow>;
+  /** Clears cookies and site storage for the given hosts inside the app's profile when a site is removed. */
+  clear?(options: { profile: string; hosts: readonly string[] }): Promise<void>;
+}
+
+/** Whether a cookie domain belongs to one of the removed site's hosts (exact match or subdomain). */
+export function cookieMatchesHosts(domain: string, hosts: readonly string[]): boolean {
+  const clean = domain.trim().toLowerCase().replace(/^\./, '').replace(/\.$/, '');
+  if (!clean) return false;
+  return hosts.some(raw => {
+    const host = raw.trim().toLowerCase().replace(/^\./, '').replace(/\.$/, '');
+    return Boolean(host) && (clean === host || clean.endsWith(`.${host}`));
+  });
 }
 
 const text = (value: unknown, most: number): string => typeof value === 'string' ? value.slice(0, most) : '';
@@ -256,6 +268,31 @@ export class SiteBrowser {
     } catch (error) {
       throw error instanceof SiteError ? error : new SiteError('not_started');
     } finally {
+      this.starting = false;
+    }
+  }
+
+  /**
+   * Signs a removed site out of the app's Chrome profile. When no sites remain, removes the profile folder directly
+   * without starting Chrome. Returns true if the session was cleared (or never existed), false if Chrome is unavailable
+   * while other sites still share the profile.
+   */
+  async clearSite(site: string, hosts: readonly string[], removeProfile: boolean): Promise<boolean> {
+    if (this.use || this.starting) throw new SiteError('browser_busy');
+    if (removeProfile) {
+      rmSync(this.options.profile, { recursive: true, force: true });
+      return true;
+    }
+    if (!this.started()) return true;
+    if (!this.engine.installed() || !this.engine.clear) return false;
+    this.starting = true;
+    const use = { kind: 'collecting' as const, site, close: async () => undefined };
+    this.use = use;
+    try {
+      await this.engine.clear({ profile: this.options.profile, hosts });
+      return true;
+    } finally {
+      if (this.use === use) this.use = null;
       this.starting = false;
     }
   }
@@ -497,6 +534,29 @@ export const chromeEngine: SiteEngine = {
     watch(first);
     void first.goto(address).catch(() => undefined);
     return { closed, close: () => context.close() };
+  },
+
+  async clear({ profile, hosts }) {
+    if (!hosts.length || !existsSync(join(profile, 'Local State'))) return;
+    const context = await launch(profile, true);
+    try {
+      const page = context.pages()[0] ?? await context.newPage();
+      const cdp = await context.newCDPSession(page);
+      try {
+        const { windowId } = await cdp.send('Browser.getWindowForTarget');
+        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+      } catch { /* Left where it opened. */ }
+      const { cookies } = await cdp.send('Storage.getCookies');
+      for (const cookie of cookies) {
+        if (!cookieMatchesHosts(cookie.domain, hosts)) continue;
+        await cdp.send('Network.deleteCookies', { name: cookie.name, domain: cookie.domain, path: cookie.path }).catch(() => undefined);
+      }
+      for (const host of new Set(hosts.map(entry => entry.trim().toLowerCase()).filter(Boolean))) {
+        await cdp.send('Storage.clearDataForOrigin', { origin: `https://${host}`, storageTypes: 'all' }).catch(() => undefined);
+      }
+    } finally {
+      await context.close().catch(() => undefined);
+    }
   },
 };
 

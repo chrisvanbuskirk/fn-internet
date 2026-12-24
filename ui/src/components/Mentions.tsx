@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Folder, Rss, StickyNote } from 'lucide-react';
 import { api, sourceAvatar } from '../lib/api.ts';
-import { useAgentStatus } from '../lib/agent.ts';
+import { sourceSharedWithAgent, useAgentStatus } from '../lib/agent.ts';
 import { useApp } from '../lib/context.ts';
 import { hashMentionAt, mentionAt, mentionStep, withMention, type MentionAt } from '../lib/mentions.ts';
 import { isNetwork } from '../lib/people.ts';
@@ -82,8 +82,7 @@ export function useMentions(draft: string, setDraft: (text: string) => void, fie
     }
     if (trigger === '#') {
       const needle = query.toLowerCase();
-      const readable = new Set(agent.readable);
-      const sharedSources = sources.filter(source => !isNetwork(source.connectorId) && readable.has(source.connectorId));
+      const sharedSources = sources.filter(source => !isNetwork(source.connectorId) && sourceSharedWithAgent(agent, source));
       const folders: PickerItem[] = [];
       const seenFolders = new Set<string>();
       for (const source of sharedSources) {
@@ -105,7 +104,7 @@ export function useMentions(draft: string, setDraft: (text: string) => void, fie
       return [...folders.slice(0, 4), ...sourceEntries, ...noteEntries].slice(0, 12);
     }
     return [];
-  }, [agent.readable, notes, people, query, sources, trigger]);
+  }, [agent, notes, people, query, sources, trigger]);
 
   useEffect(() => { setActive(0); }, [trigger, query]);
   useEffect(() => {

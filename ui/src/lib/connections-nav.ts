@@ -1,5 +1,5 @@
 /** Navigation sections for the unified Connections modal sheet. */
-export type ConnectionsSection = 'all' | 'add' | 'connected' | 'opml' | (string & {});
+export type ConnectionsSection = 'all' | 'add' | 'sites' | 'connected' | 'opml' | (string & {});
 
 /** Parses `#connections` or `#connections/<section>` hashes into a Connections modal section, or null for non-connections hashes. */
 export function connectionsSectionFromHash(hash: string): ConnectionsSection | null {

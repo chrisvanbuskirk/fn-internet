@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowUpRight, AudioLines, Bookmark, Check, CheckCheck, Copy, Download, ExternalLink, ListMinus, ListPlus, MessageSquare, Pause, Play, SlidersHorizontal, X } from 'lucide-react';
-import { refreshCited, useAgentStatus, useChosenRuntime, useThread } from '../lib/agent.ts';
+import { itemSharedWithAgent, refreshCited, useAgentStatus, useChosenRuntime, useThread } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { ago, plural } from '../lib/format.ts';
@@ -294,7 +294,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
     const href = safeLink(item.url);
     const commentsHref = safeLink(item.commentsUrl);
     const source = sources.find(entry => entry.id === item.sourceId);
-    const canAskItem = Boolean(runtime && agent.readable.includes(item.connectorId));
+    const canAskItem = Boolean(runtime && itemSharedWithAgent(agent, item));
     const entries: (MenuEntry | typeof SEPARATOR)[] = [
       { label: item.read ? 'Mark unread' : 'Mark seen', icon: <Check size={14} />, onSelect: () => toggle(item, 'read') },
       { label: item.saved ? 'Remove from Saved' : 'Save', icon: <Bookmark size={14} />, onSelect: () => toggle(item, 'saved') },
@@ -420,7 +420,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
       }
     }
     return entries;
-  }, [agent.readable, announce, choose, fail, items, loadSources, markAboveRead, navigate, open, openBeside, openOutside, openSourceSettings, player, rowMenu, runtime, sources, toggle]);
+  }, [agent, announce, choose, fail, items, loadSources, markAboveRead, navigate, open, openBeside, openOutside, openSourceSettings, player, rowMenu, runtime, sources, toggle]);
 
   return (
     <div className="reader">
@@ -479,12 +479,12 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
                 event.preventDefault();
                 setRowMenu({ item: selected, place: { x: event.clientX, y: event.clientY }, fromList: false });
               }}
-              onAskSelection={runtime && agent.readable.includes(selected.connectorId) ? excerpt => {
+              onAskSelection={runtime && itemSharedWithAgent(agent, selected) ? excerpt => {
                 window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
                   detail: { threadKey: `item:${selected.id}`, text: `About “${excerpt}”: ` },
                 }));
               } : undefined}
-              onAskImage={runtime && agent.readable.includes(selected.connectorId) ? request => {
+              onAskImage={runtime && itemSharedWithAgent(agent, selected) ? request => {
                 window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
                   detail: { threadKey: `item:${selected.id}`, text: request.prompt, attachment: request.attachment },
                 }));
@@ -493,7 +493,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
               backLabel={placeOpen ? undefined : paneBack}
               answers={<><ChatSoFar threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /><Answers threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /></>}
             />
-            {runtime && (agent.readable.includes(selected.connectorId)
+            {runtime && (itemSharedWithAgent(agent, selected)
               ? <AskField ref={askInput} key={selected.id} runtime={runtime} choices={runtimes} threadKey={`item:${selected.id}`} scope={{ kind: 'item', itemId: selected.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(selected) ? linkHost(selected.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}
           </>

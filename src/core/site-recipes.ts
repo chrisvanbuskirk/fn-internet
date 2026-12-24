@@ -1,6 +1,7 @@
 import { imageUrl } from '../connectors/images.js';
 import { stopsEarly } from '../connectors/markup.js';
-import { MAX_ITEM_TEXT, MOST_BATCH, type IncomingItem, type SiteLink, type SitePage, type SiteStop } from './types.js';
+import { MAX_ITEM_TEXT, MOST_BATCH, SITE_TERMS_NOTICE, type IncomingItem, type SiteLink, type SitePage, type SiteStop } from './types.js';
+export { SITE_TERMS_NOTICE };
 
 /**
  * Recipes for sites a person reads with their own sign-in: which links on a section page are articles, and what an

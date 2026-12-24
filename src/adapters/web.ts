@@ -44,12 +44,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.77.0';
+export const CONTRACT_VERSION = '1.78.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'agent.image-review'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'agent.image-review', 'sites.manage'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -1819,7 +1819,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             if (error instanceof HomeChoiceError) throw new HttpError(400, error.message);
             throw error;
           }
-        } else if (path === '/api/sites' || /^\/api\/sites\/[^/]+\/(?:sections|sign-in|collect)$/.test(path)) {
+        } else if (path === '/api/sites' || /^\/api\/sites\/[^/]+$/.test(path) || /^\/api\/sites\/[^/]+\/(?:sections|sign-in|collect|removal|remove)$/.test(path)) {
           // Sites a person signs in to stay on this computer, with this server run's token, like backups and mentions. No
           // other device reaches them, paired or not, and no agent tool or MCP client does either.
           requireLocalApp('Sites you sign in to are only managed on the computer running fn internet.');
@@ -1828,16 +1828,29 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             method(req, ['GET', 'POST']);
             if (req.method === 'GET') json(res, 200, service.siteList());
             else json(res, 201, service.siteAdd(await readJson(req)));
+          } else if (/^\/api\/sites\/[^/]+$/.test(path)) {
+            method(req, ['PATCH']);
+            const id = decodeURIComponent(path.slice('/api/sites/'.length));
+            json(res, 200, service.siteUpdate(id, await readJson(req)));
           } else {
-            method(req, ['POST']);
             const [, , , site, action] = path.split('/');
             const id = decodeURIComponent(site!);
-            if (action === 'sections') json(res, 201, service.siteSectionAdd(id, await readJson(req)));
-            else {
-              z.object({}).strict().parse(await readJson(req));
-              // The window is the person's from here, so this answers as soon as it's open.
-              if (action === 'sign-in') json(res, 200, { open: true, site: (await service.siteSignIn(id)).site });
-              else json(res, 200, await service.siteCollect(id, 'app'));
+            if (action === 'removal') {
+              method(req, ['GET']);
+              json(res, 200, service.siteRemovalPreview(id));
+            } else if (action === 'remove') {
+              method(req, ['POST']);
+              const input = z.object({ removes: z.number().int().min(0).optional() }).strict().parse(await readJson(req));
+              json(res, 200, await service.siteRemove(id, input.removes));
+            } else {
+              method(req, ['POST']);
+              if (action === 'sections') json(res, 201, service.siteSectionAdd(id, await readJson(req)));
+              else {
+                z.object({}).strict().parse(await readJson(req));
+                // The window is the person's from here, so this answers as soon as it's open.
+                if (action === 'sign-in') json(res, 200, { open: true, site: (await service.siteSignIn(id)).site });
+                else json(res, 200, await service.siteCollect(id, 'app'));
+              }
             }
           }
         } else if (path === '/api/sync') {

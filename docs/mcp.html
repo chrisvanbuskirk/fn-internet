@@ -10,7 +10,7 @@
 <body class="wide">
 <main>
 <h1>MCP server</h1>
-<p>The MCP server lets an agent you run yourself, such as Claude Code, Codex, or Claude Desktop, use your library through the Model Context Protocol. It runs the same operations as the app and the CLI, from the one table of tools in <code>src/core/tools.ts</code>, and offers 18 of its 140 tools: reading, searching, notes, feed management, and chatting with the on-board agent. An MCP client has no person behind it, so account setup, schedules, retention, podcast changes, card approvals, and anything that spends money on X stay in the app or the CLI.</p>
+<p>The MCP server lets an agent you run yourself, such as Claude Code, Codex, or Claude Desktop, use your library through the Model Context Protocol. It runs the same operations as the app and the CLI, from the one table of tools in <code>src/core/tools.ts</code>, and offers 18 of its 141 tools: reading, searching, notes, feed management, and chatting with the on-board agent. An MCP client has no person behind it, so account setup, schedules, retention, podcast changes, card approvals, and anything that spends money on X stay in the app or the CLI.</p>
 <p>This page was checked against <code>src/core/tools.ts</code> and <code>src/adapters/mcp.ts</code>. Your client's tool listing is the live answer for the copy it runs. <a href="#keeping-this-page-current">A test</a> fails if a tool is offered over MCP and missing here, or listed here and not offered.</p>
 <p><strong>Pre-1.0 notice:</strong> fn internet is in <code>0.x</code> public beta. Until a 1.0 contract freeze occurs, breaking changes to MCP tool names, schemas, and conformance remain possible.</p>
 
@@ -109,7 +109,7 @@
 </table></div>
 
 <h2 id="not-offered">Not offered over MCP</h2>
-<p>These 122 tools stay in the app, the on-board agent, or the CLI rather than the external MCP catalog, keeping MCP focused on reading, research, notes, feed management, and delegating to the on-board agent.</p>
+<p>These 123 tools stay in the app, the on-board agent, or the CLI rather than the external MCP catalog, keeping MCP focused on reading, research, notes, feed management, and delegating to the on-board agent.</p>
 <div class="scroll"><table>
 <thead><tr><th>Tools</th><th>Why</th></tr></thead>
 <tbody><tr id="not-setup"><td><code>connectors_list</code>, <code>credentials_status</code>, <code>accounts_status</code>, <code>accounts_import</code>, <code>accounts_reconcile</code>, <code>bluesky_status</code>, <code>bluesky_connect</code>, <code>bluesky_reconcile</code>, <code>bluesky_refresh</code>, <code>mastodon_status</code>, <code>mastodon_reconcile</code>, <code>mastodon_refresh</code>, <code>x_feed</code>, <code>x_feed_settings</code>, <code>x_feed_refresh</code></td><td>Account setup, follow checks, and X collection/ranking settings live in Settings and the CLI. Stored posts from every network are read through <code>items_list</code> and <code>library_research</code></td></tr>
@@ -137,6 +137,7 @@
 <tr id="not-catalog_search"><td><code>catalog_search</code>, <code>catalog_add</code></td><td>The app's directory of suggested feeds, which the agent adds from by a card. Over MCP, <code>connections_plan</code> and <code>sources_add</code> add a source from its address</td></tr>
 <tr id="not-people_list"><td><code>people_list</code>, <code>people_set</code>, <code>x_words</code></td><td>How the on-board agent makes favorites, quiets people, and changes X's hidden words and topics when you ask by name. They can run at once only because the message you just sent named who or which words, and an MCP client has no such message. Over MCP, <code>sources_update</code> pauses one person</td></tr>
 <tr id="not-today_read"><td><code>today_read</code>, <code>item_read</code>, <code>library_status</code>, <code>x_feed_status</code></td><td>Reads written for the on-board agent. The nearest over MCP are <code>edition</code>, which previews a selection rather than reading Today's, <code>items_list</code>, which returns 200 characters of a summary rather than 1,000, and <code>sources_list</code></td></tr>
+<tr id="not-sites_list"><td><code>sites_list</code></td><td>Lists the signed-in sites the person chose to share with the on-board agent. External MCP clients never see signed-in sites</td></tr>
 </tbody>
 </table></div>
 

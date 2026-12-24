@@ -81,7 +81,7 @@ export function Sidebar({
   );
   // Only what's bringing in new items. What's stored stays in Everything, and on each connection's page.
   const collecting = new Set(status?.collecting ?? []);
-  const websites = sources.filter(source => source.connectorId === 'rss' && source.enabled);
+  const websites = sources.filter(source => (source.connectorId === 'rss' || source.connectorId === 'site') && source.enabled);
   const { folders: websiteFolders, unfiled: unfiledWebsites } = groupWebsitesByFolder(websites);
   const websiteLink = (source: typeof websites[number]) => (
     <a

@@ -1,4 +1,5 @@
-export type { CitedItem, InboxEvent, InboxPage, InboxRefresh, Person, PeoplePage, ThreadNode, ThreadView, PostDetails, PostLink, PostMedia, PostPerson, Item, ItemText, ItemPage, EditionItem, DailyEdition, Page, SyncResult, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, RefreshStep, AccountReconcileResult, KeysStatus, HomeDesignList, HomePageNode, HomeSchedule, HomeMore, HomeVersion, HomeView, OnboardingKind, OnboardingState, OnboardingStepId, OnboardingView } from '../../../src/core/types.ts';
+export type { CitedItem, InboxEvent, InboxPage, InboxRefresh, Person, PeoplePage, ThreadNode, ThreadView, PostDetails, PostLink, PostMedia, PostPerson, Item, ItemText, ItemPage, EditionItem, DailyEdition, Page, SyncResult, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, RefreshStep, AccountReconcileResult, KeysStatus, HomeDesignList, HomePageNode, HomeSchedule, HomeMore, HomeVersion, HomeView, OnboardingKind, OnboardingState, OnboardingStepId, OnboardingView, Site, SiteList, SiteRemovalPreview, SiteRemovalResult, SiteSection, SiteState, SiteView } from '../../../src/core/types.ts';
+export type SiteListResponse = import('../../../src/core/types.ts').SiteList & { firstRunNotice: string | null };
 import type { AccountReconciliationStatus, AccountStatus, EditionItem, CitedItem, Item, Page, RefreshRunDetail, SyncResult } from '../../../src/core/types.ts';
 
 export type PublicSource = import('../../../src/core/types.ts').SourceView;
@@ -163,7 +164,7 @@ export interface AgentRuntimeStatus {
 export interface KeyProvider { id: string; name: string; company: string; description: string; use: string; credentialId: string; setupUrl: string; price: string; configured: boolean; updatedAt?: string; unreadable?: boolean }
 /** What a company answered about a saved key. The message comes from the core. */
 export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credit' | 'limited' | 'unavailable' | 'unclear'; message: string; checkedAt: string }
-export interface AgentStatus { available: boolean; busy: boolean; readable: string[]; runtimes: AgentRuntimeStatus[] }
+export interface AgentStatus { available: boolean; busy: boolean; readable: string[]; sharedSiteSources?: string[]; runtimes: AgentRuntimeStatus[] }
 
 export type SectionFilter = { query?: string; unread?: boolean; favorite?: boolean; connectorId?: string };
 export type AgentImageSlot = import('../../../src/core/types.ts').AgentImageSlot;
@@ -296,7 +297,7 @@ export interface RetentionStatus {
 }
 export interface SourceRetention { sourceId: string; section: string; keep: Keep | null; effectiveKeep: Keep; inheritedKeep: Keep; from: 'source' | 'section' | 'default'; shared: boolean; stored: ItemTotals }
 export interface RetentionPreview { before: Keep; after: Keep; keepsLess: boolean; removes: number; backupFirst: boolean; paidPosts: boolean }
-export interface SectionSchedule { id: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon'; hours: number[] | null; effectiveHours: number[]; from: 'section' | 'default'; nextAt: string | null; xMostPerDayMicros?: number; postsPerCheck?: number }
+export interface SectionSchedule { id: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon' | 'site'; hours: number[] | null; effectiveHours: number[]; from: 'section' | 'default'; nextAt: string | null; xMostPerDayMicros?: number; postsPerCheck?: number }
 export interface Schedules { default: { hours: number[]; nextAt: string | null }; sections: SectionSchedule[] }
 export type ScheduledJob =
   | { kind: 'refresh'; hours: number[]; nextAt: string | null }

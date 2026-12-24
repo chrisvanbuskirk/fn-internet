@@ -22,7 +22,7 @@ const TICK_MS = 60_000;
 const SLOT_MARGIN_MS = 15 * 60_000;
 export const DEFAULT_REFRESH_HOURS: readonly number[] = [7, 12, 19];
 /** A section is what one connector collects. X is one shared request, so it can only be scheduled here. */
-export const SCHEDULE_SECTIONS = ['rss', 'podcast', 'youtube', 'x', 'bluesky', 'mastodon'] as const;
+export const SCHEDULE_SECTIONS = ['rss', 'podcast', 'youtube', 'x', 'bluesky', 'mastodon', 'site'] as const;
 export type ScheduleSection = typeof SCHEDULE_SECTIONS[number];
 
 /** Whether a slot has passed since this was last tried. A failed try waits for the next slot, too. */

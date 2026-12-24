@@ -466,13 +466,15 @@ export interface Site {
   signInUrl: string;
   recipe: string;
   state: SiteState;
-  /** The site's own switch for the agent. Nothing turns it on yet, so it is always false. */
+  /** The site's own switch for the on-board agent. Off by default; only a person on this computer can change it. */
   shared: boolean;
   checkedAt: string | null;
   addedAt: string;
 }
 export interface SiteSection { id: string; name: string; address: string; enabled: boolean; lastSyncedAt: string | null; lastError: string | null; items: number }
 export interface SiteView extends Site { sections: SiteSection[] }
+export interface SiteRemovalPreview { siteId: string; name: string; host: string; sections: number; removes: number; saved: number; backupFirst: boolean }
+export interface SiteRemovalResult { removed: number; saved: number; sectionsRemoved: number; signedOut: boolean }
 /** Every site, and what this computer can do about them right now. */
 export interface SiteList {
   /** Whether Google Chrome is installed here. Nothing is collected without it, and the app never downloads a browser. */
@@ -714,7 +716,7 @@ export type XFollowCheckStop = 'x_collection_off' | 'x_schedule_off';
  */
 export type ScheduledJob =
   | { kind: 'refresh'; hours: number[]; nextAt: string | null }
-  | { kind: 'section'; section: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon'; hours: number[]; from: 'section' | 'default'; nextAt: string | null }
+  | { kind: 'section'; section: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon' | 'site'; hours: number[]; from: 'section' | 'default'; nextAt: string | null }
   | { kind: 'source'; sourceId: string; name: string; section: string; hours: number[]; nextAt: string | null }
   | { kind: 'downloads'; sourceId: string; name: string; hours: number[]; nextAt: string | null }
   | { kind: 'follows'; provider: AccountSourceProvider; everyHours: number; lastAt: string | null; nextAt: string | null; stopped: XFollowCheckStop | null }
@@ -1116,3 +1118,6 @@ export interface OnboardingView {
   state: OnboardingState;
   shouldShow: boolean;
 }
+
+/** What a person is told before a signed-in site is added, and has to say they've read. The app refuses no site over its terms. */
+export const SITE_TERMS_NOTICE = 'You\'re responsible for following this site\'s terms. Read them before you add it, and check what they allow for saving articles and for AI. fn internet never gets around a paywall, a sign-in, or a challenge.';

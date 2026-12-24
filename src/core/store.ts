@@ -240,9 +240,30 @@ const MATCH_END = '\uE001';
 
 export interface SearchTerm { value: string; quoted: boolean }
 
+/**
+ * SQL predicate scoping a source table (aliased or not) to readable connector kinds plus specifically shared
+ * signed-in site source IDs. Never matches all `site` rows by kind, because each site has its own share switch.
+ */
+function readableSourceClause(alias: string, connectorIds: readonly string[] | undefined, siteSourceIds?: readonly string[]): { clause: string | null; params: string[] } {
+  if (connectorIds === undefined) return { clause: null, params: [] };
+  const kinds = connectorIds.filter(id => id !== 'site');
+  const sites = siteSourceIds ?? [];
+  const prefix = alias ? `${alias}.` : '';
+  if (kinds.length && sites.length) {
+    return {
+      clause: `(${prefix}connector_id IN (${kinds.map(() => '?').join(', ')}) OR (${prefix}connector_id = 'site' AND ${prefix}id IN (${sites.map(() => '?').join(', ')})))`,
+      params: [...kinds, ...sites],
+    };
+  }
+  if (kinds.length) return { clause: `${prefix}connector_id IN (${kinds.map(() => '?').join(', ')})`, params: [...kinds] };
+  if (sites.length) return { clause: `(${prefix}connector_id = 'site' AND ${prefix}id IN (${sites.map(() => '?').join(', ')}))`, params: [...sites] };
+  return { clause: '0', params: [] };
+}
+
 /** What research limits items and transcripts to. `connectorIds` is what's shared with a model, when one is asking. */
 export interface ResearchFilter {
   connectorIds?: readonly string[] | undefined;
+  siteSourceIds?: readonly string[] | undefined;
   connectorId?: string | undefined;
   sourceId?: string | undefined;
   folder?: string | undefined;
@@ -257,7 +278,8 @@ export interface ResearchChatRow { messageId: string; chatId: string; chatTitle:
 function researchWhere(filter: ResearchFilter, date: string): { where: string; params: string[] } {
   const clauses: string[] = [];
   const params: string[] = [];
-  if (filter.connectorIds !== undefined) { clauses.push(filter.connectorIds.length ? `s.connector_id IN (${filter.connectorIds.map(() => '?').join(', ')})` : '0'); params.push(...filter.connectorIds); }
+  const scope = readableSourceClause('s', filter.connectorIds, filter.siteSourceIds);
+  if (scope.clause !== null) { clauses.push(scope.clause); params.push(...scope.params); }
   if (filter.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(filter.connectorId); }
   if (filter.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(filter.sourceId); }
   if (filter.folder !== undefined) { clauses.push('lower_u(s.folder) = lower_u(?)'); params.push(filter.folder); }
@@ -1592,14 +1614,19 @@ export class Store {
     return { added, existing, removed, restored };
   }
 
-  sourceList(limit: number, offset: number, connectorIds?: readonly string[], nameWords: readonly string[] = [], folder?: string): Page<Source> {
+  sourceList(limit: number, offset: number, connectorIds?: readonly string[], nameWords: readonly string[] = [], folder?: string, siteSourceIds?: readonly string[], connectorId?: string): Page<Source> {
     // Each word is matched as written, so % and _ in it are only themselves.
     const like = (word: string) => `%${word.replace(/[\\%_]/g, character => `\\${character}`)}%`;
     const clauses = ['removed_at IS NULL'];
     const params: string[] = [];
-    if (connectorIds) {
-      clauses.push(connectorIds.length ? `connector_id IN (${connectorIds.map(() => '?').join(', ')})` : '0');
-      params.push(...connectorIds);
+    if (connectorId !== undefined) {
+      clauses.push('connector_id = ?');
+      params.push(connectorId);
+    }
+    const scope = readableSourceClause('', connectorIds, siteSourceIds);
+    if (scope.clause !== null) {
+      clauses.push(scope.clause);
+      params.push(...scope.params);
     }
     if (folder !== undefined) {
       clauses.push('lower_u(folder) = lower_u(?)');
@@ -1776,7 +1803,32 @@ export class Store {
   /** A site's sections that are still in the library, in the order they were added. */
   siteSections(host: string): Source[] {
     return this.db.prepare("SELECT * FROM sources WHERE connector_id = 'site' AND removed_at IS NULL ORDER BY rowid").all()
-      .map(sourceFromRow).filter(source => { try { return new URL(String(source.config.url)).hostname === host; } catch { return false; } });
+      .map(sourceFromRow).filter(source => { try { return new URL(String(source.config.url)).hostname.toLowerCase() === host.toLowerCase(); } catch { return false; } });
+  }
+
+  /** The site record a `site` source belongs to, or null. */
+  siteForSource(source: Source): import('./types.js').Site | null {
+    if (source.connectorId !== 'site') return null;
+    try {
+      const host = new URL(String(source.config.url)).hostname.toLowerCase();
+      return this.sites.byHost(host);
+    } catch { return null; }
+  }
+
+  /** Every `site` source ID (live or removed with saved items) whose site is explicitly shared with the agent. */
+  sharedSiteSourceIds(): string[] {
+    const hosts = this.sites.sharedHosts();
+    if (!hosts.size) return [];
+    const rows = this.db.prepare("SELECT id, config FROM sources WHERE connector_id = 'site'").all();
+    const ids: string[] = [];
+    for (const row of rows) {
+      try {
+        const config = parseConfig(row.config);
+        const host = new URL(String(config.url)).hostname.toLowerCase();
+        if (hosts.has(host)) ids.push(String(row.id));
+      } catch { /* Ignore malformed config rows. */ }
+    }
+    return ids;
   }
 
   sourceScheduleSet(id: string, hours: number[] | null): Source {
@@ -1932,7 +1984,7 @@ export class Store {
     return Boolean(this.db.prepare(`SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id WHERE i.id = ? AND ${IN_PODCAST_DIGEST}`).get(id, ...digestParams(digest)));
   }
 
-  private itemWhere(query: Omit<ItemQuery, 'after'> & { liveOnly?: boolean; summariesOnly?: boolean; before?: string; fetchedBefore?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): { clauses: string[]; params: (string | number)[] } {
+  private itemWhere(query: Omit<ItemQuery, 'after'> & { siteSourceIds?: readonly string[]; liveOnly?: boolean; summariesOnly?: boolean; before?: string; fetchedBefore?: string; ids?: readonly string[]; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): { clauses: string[]; params: (string | number)[] } {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
     if (digest) {
@@ -1941,7 +1993,8 @@ export class Store {
     }
     if (query.sourceId !== undefined) { clauses.push('i.source_id = ?'); params.push(query.sourceId); }
     if (query.connectorId !== undefined) { clauses.push('s.connector_id = ?'); params.push(query.connectorId); }
-    if (query.connectorIds !== undefined) { clauses.push(query.connectorIds.length ? `s.connector_id IN (${query.connectorIds.map(() => '?').join(', ')})` : '0'); params.push(...query.connectorIds); }
+    const scope = readableSourceClause('s', query.connectorIds, query.siteSourceIds);
+    if (scope.clause !== null) { clauses.push(scope.clause); params.push(...scope.params); }
     if (query.folder !== undefined) { clauses.push('lower_u(s.folder) = lower_u(?)'); params.push(query.folder); }
     if (query.author !== undefined) { clauses.push("lower_u(COALESCE(i.author, '')) LIKE ? ESCAPE '\\'"); params.push(`%${query.author.toLocaleLowerCase().replace(/[\\%_]/g, '\\$&')}%`); }
     if (query.since !== undefined) { clauses.push('COALESCE(i.published_at, i.fetched_at) >= ?'); params.push(query.since); }
@@ -1989,7 +2042,7 @@ export class Store {
     return { clauses, params };
   }
 
-  itemList(query: Omit<ItemQuery, 'after'> & { limit: number; offset: number; liveOnly?: boolean; summariesOnly?: boolean; after?: ItemPosition; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): ItemPage {
+  itemList(query: Omit<ItemQuery, 'after'> & { limit: number; offset: number; siteSourceIds?: readonly string[]; liveOnly?: boolean; summariesOnly?: boolean; after?: ItemPosition; people?: PeopleFilter | undefined }, digest?: PodcastDigestWindow): ItemPage {
     const { clauses, params } = this.itemWhere(query, digest);
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     // The total counts every match, so a list's size doesn't shrink as it's read further.
@@ -2010,7 +2063,7 @@ export class Store {
   }
 
   /** Counts how many unread items match a mark-read filter right now. */
-  itemsMarkReadCount(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean; ids?: readonly string[]; people?: PeopleFilter | undefined }): number {
+  itemsMarkReadCount(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean; ids?: readonly string[]; people?: PeopleFilter | undefined }): number {
     const { clauses, params } = this.itemWhere({ ...filter, unread: true });
     const where = `WHERE ${clauses.join(' AND ')}`;
     return Number(this.db.prepare(`SELECT COUNT(*) AS count FROM items i JOIN sources s ON s.id = i.source_id ${where}`).get(...params)!.count);
@@ -2020,7 +2073,7 @@ export class Store {
    * Marks every matching unread item read at `at`, respecting newer per-item read changes and advancing the change
    * sequence via the table's trigger for each updated row.
    */
-  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean; ids?: readonly string[]; people?: PeopleFilter | undefined }, at: string): { marked: number } {
+  itemsMarkRead(filter: { sourceId?: string; connectorId?: string; connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; folder?: string; saved?: boolean; query?: string; before?: string; fetchedBefore?: string; liveOnly?: boolean; summariesOnly?: boolean; ids?: readonly string[]; people?: PeopleFilter | undefined }, at: string): { marked: number } {
     return this.atomically(() => {
       const { clauses, params } = this.itemWhere({ ...filter, unread: true });
       clauses.push('(i.read_at IS NULL OR i.read_at <= ?)');
@@ -2137,7 +2190,7 @@ export class Store {
   }
 
   /** Finds other items across websites, saved links, and social posts that share a canonical URL with `itemId`, excluding items from the same source. */
-  itemRelated(itemId: string, options: { connectorIds?: readonly string[]; limit?: number; hiddenWords?: readonly string[] } = {}): Item[] {
+  itemRelated(itemId: string, options: { connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; limit?: number; hiddenWords?: readonly string[] } = {}): Item[] {
     const selfRow = this.db.prepare('SELECT source_id FROM items WHERE id = ?').get(itemId);
     const urls = this.db.prepare('SELECT canonical_url FROM item_links WHERE item_id = ?').all(itemId).map(row => String(row.canonical_url));
     if (!urls.length) return [];
@@ -2145,13 +2198,13 @@ export class Store {
   }
 
   /** Finds items sharing a normalized URL across the library. */
-  itemRelatedByUrl(rawUrl: string, options: { connectorIds?: readonly string[]; limit?: number; hiddenWords?: readonly string[] } = {}): Item[] {
+  itemRelatedByUrl(rawUrl: string, options: { connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; limit?: number; hiddenWords?: readonly string[] } = {}): Item[] {
     const parsed = normalizeLink(rawUrl);
     if (!parsed) return [];
     return this.itemsByCanonicalUrls([parsed.canonical], options);
   }
 
-  private itemsByCanonicalUrls(urls: readonly string[], options: { connectorIds?: readonly string[]; excludeItemId?: string; excludeSourceId?: string; limit?: number; hiddenWords?: readonly string[] }): Item[] {
+  private itemsByCanonicalUrls(urls: readonly string[], options: { connectorIds?: readonly string[]; siteSourceIds?: readonly string[]; excludeItemId?: string; excludeSourceId?: string; limit?: number; hiddenWords?: readonly string[] }): Item[] {
     if (!urls.length) return [];
     const limit = Math.min(Math.max(options.limit ?? 20, 1), 50);
     const clauses: string[] = [
@@ -2161,10 +2214,11 @@ export class Store {
     const params: (string | number)[] = [...urls];
     if (options.excludeItemId) { clauses.push('i.id <> ?'); params.push(options.excludeItemId); }
     if (options.excludeSourceId) { clauses.push('i.source_id <> ?'); params.push(options.excludeSourceId); }
-    if (options.connectorIds !== undefined) {
-      if (!options.connectorIds.length) return [];
-      clauses.push(`s.connector_id IN (${options.connectorIds.map(() => '?').join(', ')})`);
-      params.push(...options.connectorIds);
+    const scope = readableSourceClause('s', options.connectorIds, options.siteSourceIds);
+    if (scope.clause !== null) {
+      if (scope.clause === '0') return [];
+      clauses.push(scope.clause);
+      params.push(...scope.params);
     }
     pushHiddenWords(clauses, params, options.hiddenWords);
     const rows = this.db.prepare(`SELECT DISTINCT ${ITEM_COLUMNS}

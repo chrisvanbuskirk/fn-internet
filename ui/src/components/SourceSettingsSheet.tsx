@@ -22,6 +22,7 @@ type SourceTab = 'overview' | 'details' | 'schedule' | 'downloads' | 'playback' 
 
 const CONNECTOR_LABELS: Record<string, string> = {
   rss: 'Website',
+  site: 'Signed-in site',
   podcast: 'Podcast',
   youtube: 'YouTube',
   x: 'X',
@@ -29,13 +30,14 @@ const CONNECTOR_LABELS: Record<string, string> = {
   mastodon: 'Mastodon',
 };
 
-const SECTION_LINK: Record<string, { label: string; settings?: SettingsSection; connections?: 'connected' }> = {
+const SECTION_LINK: Record<string, { label: string; settings?: SettingsSection; connections?: 'connected' | 'sites' }> = {
   podcast: { label: 'Podcast settings', settings: 'podcasts' },
   youtube: { label: 'YouTube settings', settings: 'account-youtube' },
   x: { label: 'X settings', settings: 'account-x' },
   bluesky: { label: 'Bluesky settings', settings: 'account-bluesky' },
   mastodon: { label: 'Mastodon settings', settings: 'account-mastodon' },
   rss: { label: 'Connected websites', connections: 'connected' },
+  site: { label: 'Sites you sign in to', connections: 'sites' },
 };
 
 const TAB_META: Record<SourceTab, { title: string; description: string }> = {
@@ -251,7 +253,7 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
           <Field id={`name-${source.id}`} label="Name">
             <input id={`name-${source.id}`} value={name} required maxLength={200} onChange={event => setName(event.currentTarget.value)} />
           </Field>
-          {source.connectorId === 'rss' && (
+          {(source.connectorId === 'rss' || source.connectorId === 'site') && (
             <Field id={`folder-${source.id}`} label="Folder" hint="Group websites together in the sidebar.">
               <input id={`folder-${source.id}`} list={`folders-${source.id}`} value={folder} maxLength={60} placeholder="None" onChange={event => setFolder(event.currentTarget.value)} />
               <datalist id={`folders-${source.id}`}>{folders.map(existing => <option key={existing} value={existing} />)}</datalist>
