@@ -6,8 +6,10 @@ import { useApp, useTask } from '../lib/context.ts';
 import { dateText, moment } from '../lib/format.ts';
 import { plainNote } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
+import { speechSettingsChanged } from '../lib/speech.tsx';
 import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider } from '../lib/types.ts';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
+import { ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
 import { CopyValue, Field } from './ui.tsx';
 
 const ACCOUNT_LABEL: Record<AgentCliStatus['id'], string> = {
@@ -239,6 +241,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
     await api(path, { method: 'DELETE' });
     await onChanged();
     refreshAgentStatus();
+    speechSettingsChanged();
     bumpEpoch();
     announce(`${provider.name} key removed.`);
   });
@@ -272,6 +275,8 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
         <p className="hint">{provider.use} {provider.price}</p>
         {shown && <StatusRow state={CHECK_STATE[shown.outcome]} hint={`Tested ${moment(shown.checkedAt)}`}>{shown.message}</StatusRow>}
         {provider.configured && !provider.unreadable && <ActionRow disabled={busy || testing} onClick={test} detail="Free">{testing ? 'Testing…' : shown ? 'Test again' : 'Test key'}</ActionRow>}
+        {provider.configured && !provider.unreadable && provider.id === 'openai' && <OpenAiVoiceControl idPrefix="provider-openai" />}
+        {provider.configured && !provider.unreadable && provider.id === 'elevenlabs' && <ElevenLabsVoiceControl idPrefix="provider-elevenlabs" />}
         {provider.unreadable && <ActionRow danger disabled={busy} onClick={remove}>Remove key</ActionRow>}
         {!provider.unreadable && (
           <form className="form-sub" onSubmit={event => {
@@ -283,6 +288,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
               setSecret('');
               await onChanged();
               refreshAgentStatus();
+              speechSettingsChanged();
               bumpEpoch();
               announce(`${provider.name} key saved.`);
             });

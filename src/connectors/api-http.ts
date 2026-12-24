@@ -169,15 +169,15 @@ export interface KeyedRequestOptions { signal: AbortSignal; apiKey: string; body
 export type KeyedFetcher = (provider: KeyedProvider, url: string, options: KeyedRequestOptions) => Promise<unknown>;
 
 /**
- * Each key goes only to its own company's host and paths, in that company's own header, and never in an address. The speech
- * keys reach only the free account read that checks them, until a feature that uses one is reviewed.
+ * Each key goes only to its own company's host and paths, in that company's own header, and never in an address. Unused
+ * speech keys reach only the free account read that checks them, until a feature that uses one is reviewed.
  */
 const KEYED: Record<KeyedProvider, { host: string; paths: Readonly<Record<string, 'GET' | 'POST'>>; header(key: string): Record<string, string> }> = {
   anthropic: { host: 'api.anthropic.com', paths: { '/v1/models': 'GET' }, header: key => ({ 'x-api-key': key, 'anthropic-version': '2023-06-01' }) },
   brave: { host: 'api.search.brave.com', paths: { '/res/v1/web/search': 'GET' }, header: key => ({ 'X-Subscription-Token': key }) },
   firecrawl: { host: 'api.firecrawl.dev', paths: { '/v2/search': 'POST', '/v2/scrape': 'POST', '/v2/team/credit-usage': 'GET' }, header: key => ({ Authorization: `Bearer ${key}` }) },
   perplexity: { host: 'api.perplexity.ai', paths: { '/search': 'POST', '/v1/models': 'GET' }, header: key => ({ Authorization: `Bearer ${key}` }) },
-  elevenlabs: { host: 'api.elevenlabs.io', paths: { '/v1/user/subscription': 'GET' }, header: key => ({ 'xi-api-key': key }) },
+  elevenlabs: { host: 'api.elevenlabs.io', paths: { '/v1/user/subscription': 'GET', '/v1/voices': 'GET' }, header: key => ({ 'xi-api-key': key }) },
   openai: { host: 'api.openai.com', paths: { '/v1/models': 'GET' }, header: key => ({ Authorization: `Bearer ${key}` }) },
   xai: { host: 'api.x.ai', paths: { '/v1/api-key': 'GET' }, header: key => ({ Authorization: `Bearer ${key}` }) },
 };
@@ -537,6 +537,77 @@ export type SpeechProvider = 'openai' | 'elevenlabs';
 export const OPENAI_TTS_VOICES = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'] as const;
 export type OpenAiTtsVoice = (typeof OPENAI_TTS_VOICES)[number];
 export const ELEVENLABS_DEFAULT_VOICE = '21m00Tcm4TlvDq8ikWAM';
+
+export interface SpeechVoiceOption {
+  id: string;
+  name: string;
+  detail?: string;
+  category?: string;
+}
+
+export const OPENAI_TTS_VOICE_LIST: readonly SpeechVoiceOption[] = [
+  { id: 'nova', name: 'Nova', detail: 'Clear, natural (default)', category: 'built-in' },
+  { id: 'alloy', name: 'Alloy', detail: 'Neutral, balanced', category: 'built-in' },
+  { id: 'ash', name: 'Ash', detail: 'Warm, grounded', category: 'built-in' },
+  { id: 'coral', name: 'Coral', detail: 'Bright, conversational', category: 'built-in' },
+  { id: 'echo', name: 'Echo', detail: 'Steady, smooth', category: 'built-in' },
+  { id: 'fable', name: 'Fable', detail: 'Expressive, storytelling', category: 'built-in' },
+  { id: 'onyx', name: 'Onyx', detail: 'Deep, calm', category: 'built-in' },
+  { id: 'sage', name: 'Sage', detail: 'Measured, crisp', category: 'built-in' },
+  { id: 'shimmer', name: 'Shimmer', detail: 'Soft, clear', category: 'built-in' },
+];
+
+export const ELEVENLABS_PRESET_VOICES: readonly SpeechVoiceOption[] = [
+  { id: ELEVENLABS_DEFAULT_VOICE, name: 'Rachel', detail: 'Calm, American (default)', category: 'premade' },
+  { id: 'EXAVITQu4vr4xnSDxMaL', name: 'Sarah', detail: 'Soft, conversational', category: 'premade' },
+  { id: 'pNInz6obpgDQGcFmaJgB', name: 'Adam', detail: 'Deep, narrative', category: 'premade' },
+  { id: 'ErXwobaYiN019PkySvjV', name: 'Antoni', detail: 'Warm, clear', category: 'premade' },
+  { id: 'TxGEqnHWrfWFTfGW9XjX', name: 'Josh', detail: 'Direct, steady', category: 'premade' },
+  { id: '2EiwWnXFnvU5JabPnv8n', name: 'Clyde', detail: 'Rich, resonant', category: 'premade' },
+  { id: 'MF3mGyEYCl7XYWbV9V6O', name: 'Elli', detail: 'Clear, articulate', category: 'premade' },
+  { id: 'AZnzlk1XvdvUeBnXmlld', name: 'Domi', detail: 'Strong, crisp', category: 'premade' },
+];
+
+export type ElevenLabsVoicesFetcher = (options: { apiKey: string; signal: AbortSignal }) => Promise<SpeechVoiceOption[]>;
+
+const ELEVENLABS_VOICE_ID = /^[A-Za-z0-9]{10,40}$/;
+
+function cleanVoiceText(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.replace(/[\r\n\t\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return undefined;
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** Reads the user's ElevenLabs voice library via the free GET /v1/voices endpoint, returning validated plain-text options. */
+export const listElevenLabsVoices: ElevenLabsVoicesFetcher = async ({ apiKey, signal }) => {
+  const payload = await fetchKeyedJson('elevenlabs', 'https://api.elevenlabs.io/v1/voices', { apiKey, signal }) as { voices?: unknown };
+  if (!payload || !Array.isArray(payload.voices)) throw new ApiRequestError('ElevenLabs returned an unexpected voices response.');
+  const seen = new Set<string>();
+  const parsed: SpeechVoiceOption[] = [];
+  for (const entry of payload.voices) {
+    if (!entry || typeof entry !== 'object') continue;
+    const voice = entry as { voice_id?: unknown; name?: unknown; category?: unknown; description?: unknown; labels?: Record<string, unknown> };
+    const id = typeof voice.voice_id === 'string' ? voice.voice_id.trim() : '';
+    const name = cleanVoiceText(voice.name, 80);
+    if (!ELEVENLABS_VOICE_ID.test(id) || !name || seen.has(id)) continue;
+    seen.add(id);
+    const category = cleanVoiceText(voice.category, 32)?.toLowerCase();
+    const labelParts = voice.labels && typeof voice.labels === 'object'
+      ? [voice.labels.accent, voice.labels.description, voice.labels.use_case]
+          .map(part => cleanVoiceText(part, 36))
+          .filter((part): part is string => Boolean(part))
+      : [];
+    const detail = labelParts.length > 0
+      ? cleanVoiceText(labelParts.join(', '), 100)
+      : cleanVoiceText(voice.description, 100);
+    parsed.push({ id, name, ...(detail ? { detail } : {}), ...(category ? { category } : {}) });
+    if (parsed.length >= 100) break;
+  }
+  const rank = (category?: string) => category === 'cloned' || category === 'generated' || category === 'professional' ? 0 : category === 'premade' ? 2 : 1;
+  parsed.sort((a, b) => rank(a.category) - rank(b.category) || a.name.localeCompare(b.name));
+  return parsed;
+};
 
 export interface SpeechSynthesisOptions {
   provider: SpeechProvider;

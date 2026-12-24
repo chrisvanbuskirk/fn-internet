@@ -16,7 +16,7 @@ import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, St
 import { afterField, readItemPosition } from './item-position.js';
 import { ImageCache, KeptImages } from './images.js';
 import type { QueueChange, UpNextPlan } from './podcast-types.js';
-import { BriefingAudioStore, maxSpeechChars, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
+import { BriefingAudioStore, estimateSpeechCost, maxSpeechChars, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
 import { PodcastLibrary, AudioMissing, PodcastError } from './podcasts.js';
 import { Threads } from './threads.js';
 import { Inbox } from './inbox.js';
@@ -24,7 +24,7 @@ import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, rese
 import { imageUrl } from '../connectors/images.js';
 import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { pageContents } from './pages.js';
-import { ELEVENLABS_DEFAULT_VOICE, fetchApiJson, fetchKeyedJson, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type KeyedFetcher, type ProviderWriter, type SpeechProvider, type SpeechSynthesizer } from '../connectors/api-http.js';
+import { ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsVoices, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
 import { postImage, postWords, type PostImageSlot } from './posts.js';
@@ -95,6 +95,42 @@ const UNDO_MS = 60 * 60_000;
 const MOST_UNDOS = 20;
 const X_WORD_LISTS = { hidden: { key: 'mutedWords', most: 30, label: 'hidden words' }, topics: { key: 'interests', most: 20, label: 'topics' } } as const;
 export type XWordList = keyof typeof X_WORD_LISTS;
+export type ReadAloudProvider = 'system' | SpeechProvider;
+export interface SpeechSettings {
+  provider: ReadAloudProvider;
+  openaiVoice: string;
+  elevenlabsVoice: string;
+  elevenlabsVoiceName: string | null;
+  speed: number;
+}
+export interface SpeechSettingsView extends SpeechSettings {
+  providers: SpeechProvider[];
+  openaiVoices: readonly SpeechVoiceOption[];
+  elevenlabsPresets: readonly SpeechVoiceOption[];
+  pricing: {
+    system: string;
+    openai: string;
+    elevenlabs: string;
+  };
+}
+export interface SpeechVoicesResult {
+  provider: SpeechProvider;
+  voices: SpeechVoiceOption[];
+  fetchedFromAccount: boolean;
+}
+export interface SpeechPreviewResult {
+  provider: SpeechProvider;
+  voice: string;
+  chars: number;
+  maxChars: number;
+  truncated: boolean;
+  cost: string;
+  digest: string;
+}
+
+const ELEVENLABS_VOICE_PATTERN = /^[A-Za-z0-9]{10,40}$/;
+const SPEECH_SETTINGS_KEY = 'speech.settings';
+
 const personPosition = (person: { name: string; id: string }) => Buffer.from(JSON.stringify([person.name.toLowerCase(), person.id]), 'utf8').toString('base64url');
 /** Where to continue a list of people kept newest post first. Someone with no posts yet has no time, and comes last. */
 const personRecentPosition = (person: Pick<Person, 'id' | 'latest'>) => Buffer.from(JSON.stringify(['recent', person.latest?.at ?? null, person.id]), 'utf8').toString('base64url');
@@ -417,10 +453,13 @@ export class InternetService {
   feedFetcher: FeedFetcher = fetchFeed;
   /** Brave, Firecrawl, and Perplexity, each with the person's own key. */
   keyedFetcher: KeyedFetcher = fetchKeyedJson;
-  /** OpenAI or ElevenLabs speech synthesis for personal audio briefings. Replaced in tests so nothing really goes out. */
+  /** OpenAI or ElevenLabs speech synthesis for personal audio briefings and desktop read-aloud. Replaced in tests so nothing really goes out. */
   speechSynthesizer: SpeechSynthesizer = synthesizeSpeech;
+  /** Lists the user's ElevenLabs voices on explicit request. Replaced in tests so nothing really goes out. */
+  speechVoicesFetcher: ElevenLabsVoicesFetcher = listElevenLabsVoices;
   private readonly briefingAudio: BriefingAudioStore;
   private synthesizingNoteAudio = false;
+  private synthesizingSpeech = false;
   /** What moves the app's browser for sites a person signs in to. A stand-in in tests and the demo, which open nothing. */
   siteEngine: SiteEngine = chromeEngine;
   /** The wait between a site's pages and each page's deadline, which tests replace so nothing really waits. */
@@ -2926,6 +2965,160 @@ export class InternetService {
     return available;
   }
 
+  /** Saved read-aloud preferences (provider, voices, and speed). System voice URI lives per-device in the window. */
+  speechSettings(): SpeechSettings {
+    const raw = this.store.settingGet(SPEECH_SETTINGS_KEY) as Partial<SpeechSettings> | undefined;
+    const provider: ReadAloudProvider = raw?.provider === 'openai' || raw?.provider === 'elevenlabs' ? raw.provider : 'system';
+    const openaiVoice = typeof raw?.openaiVoice === 'string' && (OPENAI_TTS_VOICES as readonly string[]).includes(raw.openaiVoice)
+      ? raw.openaiVoice
+      : 'nova';
+    const elevenlabsVoice = typeof raw?.elevenlabsVoice === 'string' && ELEVENLABS_VOICE_PATTERN.test(raw.elevenlabsVoice)
+      ? raw.elevenlabsVoice
+      : ELEVENLABS_DEFAULT_VOICE;
+    const presetName = ELEVENLABS_PRESET_VOICES.find(entry => entry.id === elevenlabsVoice)?.name ?? null;
+    const elevenlabsVoiceName = typeof raw?.elevenlabsVoiceName === 'string' && raw.elevenlabsVoiceName.trim()
+      ? raw.elevenlabsVoiceName.trim().slice(0, 80)
+      : presetName;
+    const speed = typeof raw?.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= 0.5 && raw.speed <= 2.5
+      ? Math.round(raw.speed * 100) / 100
+      : 1;
+    return { provider, openaiVoice, elevenlabsVoice, elevenlabsVoiceName, speed };
+  }
+
+  speechSettingsView(): SpeechSettingsView {
+    return {
+      ...this.speechSettings(),
+      providers: this.speechProvidersConfigured(),
+      openaiVoices: OPENAI_TTS_VOICE_LIST,
+      elevenlabsPresets: ELEVENLABS_PRESET_VOICES,
+      pricing: {
+        system: 'Free, using voices on this computer',
+        openai: '$15 per 1M characters (~$0.015 per 1,000) via OpenAI API key',
+        elevenlabs: 'Up to ~$0.30 per 1,000 characters via ElevenLabs API key',
+      },
+    };
+  }
+
+  speechSettingsSet(input: unknown): SpeechSettingsView {
+    const patch = z.strictObject({
+      provider: z.enum(['system', 'openai', 'elevenlabs']).optional(),
+      openaiVoice: z.string().trim().min(1).max(40).optional(),
+      elevenlabsVoice: z.string().trim().min(1).max(60).optional(),
+      elevenlabsVoiceName: z.string().trim().max(80).nullable().optional(),
+      speed: z.number().min(0.5).max(2.5).optional(),
+    }).parse(input);
+    const current = this.speechSettings();
+    if (patch.openaiVoice !== undefined && !(OPENAI_TTS_VOICES as readonly string[]).includes(patch.openaiVoice)) {
+      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
+    }
+    if (patch.elevenlabsVoice !== undefined && !ELEVENLABS_VOICE_PATTERN.test(patch.elevenlabsVoice)) {
+      throw new AccountError('Provide a valid ElevenLabs voice ID (10 to 40 letters and numbers).');
+    }
+    const nextElevenVoice = patch.elevenlabsVoice ?? current.elevenlabsVoice;
+    let nextElevenName: string | null = current.elevenlabsVoiceName;
+    if (patch.elevenlabsVoiceName !== undefined) {
+      nextElevenName = patch.elevenlabsVoiceName?.trim() ? patch.elevenlabsVoiceName.trim().slice(0, 80) : null;
+    } else if (patch.elevenlabsVoice !== undefined && patch.elevenlabsVoice !== current.elevenlabsVoice) {
+      nextElevenName = ELEVENLABS_PRESET_VOICES.find(entry => entry.id === nextElevenVoice)?.name ?? null;
+    }
+    const next: SpeechSettings = {
+      provider: patch.provider ?? current.provider,
+      openaiVoice: patch.openaiVoice ?? current.openaiVoice,
+      elevenlabsVoice: nextElevenVoice,
+      elevenlabsVoiceName: nextElevenName,
+      speed: patch.speed !== undefined ? Math.round(patch.speed * 100) / 100 : current.speed,
+    };
+    this.store.settingSet(SPEECH_SETTINGS_KEY, next);
+    return this.speechSettingsView();
+  }
+
+  /** Returns built-in OpenAI voices or fetches the user's ElevenLabs account voices (free GET read). */
+  async speechVoices(provider: SpeechProvider, signal?: AbortSignal): Promise<SpeechVoicesResult> {
+    if (provider === 'openai') {
+      return { provider: 'openai', voices: [...OPENAI_TTS_VOICE_LIST], fetchedFromAccount: false };
+    }
+    if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
+    const apiKey = this.credentials.get('elevenlabs.apiKey');
+    if (!apiKey) throw new KeyCheckError('No ElevenLabs key is saved.', 'not_set_up');
+    const voices = await this.speechVoicesFetcher({ apiKey, signal: signal ?? AbortSignal.timeout(30_000) });
+    return { provider: 'elevenlabs', voices, fetchedFromAccount: true };
+  }
+
+  private prepareSpeechText(input: { provider: SpeechProvider; title?: string | undefined; text: string; voice?: string | undefined }) {
+    const configured = this.speechProvidersConfigured();
+    if (!configured.includes(input.provider)) {
+      throw new KeyCheckError(`No ${input.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
+    }
+    const saved = this.speechSettings();
+    const voice = input.voice ?? (input.provider === 'openai' ? saved.openaiVoice : saved.elevenlabsVoice);
+    if (input.provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
+      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
+    }
+    if (input.provider === 'elevenlabs' && !ELEVENLABS_VOICE_PATTERN.test(voice)) {
+      throw new AccountError('Provide a valid ElevenLabs voice ID.');
+    }
+    const maxChars = maxSpeechChars(input.provider);
+    const fullSpoken = noteToSpokenText(input.title ?? '', input.text, 200_000);
+    const spoken = noteToSpokenText(input.title ?? '', input.text, maxChars);
+    if (!spoken) throw new AccountError('There is no readable text to read aloud.');
+    const digest = createHash('sha256').update(JSON.stringify(['read-aloud', input.provider, voice, spoken])).digest('hex');
+    const cost = estimateSpeechCost(input.provider, spoken.length);
+    return { provider: input.provider, voice, spoken, chars: spoken.length, maxChars, truncated: fullSpoken.length > spoken.length, cost, digest };
+  }
+
+  /** Calculates character count, truncation, dollar cost ceiling, and confirmation digest without sending anything out. */
+  speechPreview(input: unknown): SpeechPreviewResult {
+    const parsed = z.strictObject({
+      provider: z.enum(['openai', 'elevenlabs']),
+      title: z.string().max(400).optional(),
+      text: z.string().min(1).max(200_000),
+      voice: z.string().trim().min(1).max(60).optional(),
+    }).parse(input);
+    const prepared = this.prepareSpeechText(parsed);
+    return {
+      provider: prepared.provider,
+      voice: prepared.voice,
+      chars: prepared.chars,
+      maxChars: prepared.maxChars,
+      truncated: prepared.truncated,
+      cost: prepared.cost,
+      digest: prepared.digest,
+    };
+  }
+
+  /** Synthesizes spoken MP3 audio for desktop read-aloud after explicit cost confirmation (bound by preview digest). */
+  async speechSynthesize(input: unknown, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: 'audio/mpeg'; provider: SpeechProvider; voice: string; chars: number }> {
+    const parsed = z.strictObject({
+      provider: z.enum(['openai', 'elevenlabs']),
+      title: z.string().max(400).optional(),
+      text: z.string().min(1).max(200_000),
+      voice: z.string().trim().min(1).max(60).optional(),
+      digest: z.string().regex(/^[a-f0-9]{64}$/),
+    }).parse(input);
+    if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
+    const prepared = this.prepareSpeechText(parsed);
+    if (parsed.digest !== prepared.digest) {
+      throw new AccountError('This text or voice changed since its cost was calculated. Preview again before generating speech.');
+    }
+    const keyId = prepared.provider === 'openai' ? 'openai.apiKey' : 'elevenlabs.apiKey';
+    const apiKey = this.credentials.get(keyId);
+    if (!apiKey) throw new KeyCheckError(`No ${prepared.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
+    if (this.synthesizingSpeech) throw new KeyCheckError('Another read-aloud request is already running.', 'busy');
+    this.synthesizingSpeech = true;
+    try {
+      const result = await this.speechSynthesizer({
+        provider: prepared.provider,
+        apiKey,
+        text: prepared.spoken,
+        voice: prepared.voice,
+        signal: signal ?? AbortSignal.timeout(90_000),
+      });
+      return { bytes: result.bytes, mime: result.mime, provider: prepared.provider, voice: prepared.voice, chars: prepared.chars };
+    } finally {
+      this.synthesizingSpeech = false;
+    }
+  }
+
   /** Computes the bound speech preview for a note (provider, voice, cleaned text, and content digest). */
   noteAudioPreview(id: string, input: { provider?: SpeechProvider; voice?: string } = {}) {
     const note = this.noteRead(id);
@@ -2933,7 +3126,8 @@ export class InternetService {
     const provider: SpeechProvider | undefined = input.provider ?? configured[0];
     if (!provider) throw new KeyCheckError('Add an OpenAI or ElevenLabs API key in Connections to generate audio briefings.', 'not_set_up');
     if (!configured.includes(provider)) throw new KeyCheckError(`No ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
-    const voice = input.voice ?? (provider === 'openai' ? 'nova' : ELEVENLABS_DEFAULT_VOICE);
+    const savedSpeech = this.speechSettings();
+    const voice = input.voice ?? (provider === 'openai' ? savedSpeech.openaiVoice : savedSpeech.elevenlabsVoice);
     if (provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
       throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
     }
