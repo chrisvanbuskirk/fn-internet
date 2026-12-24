@@ -53,9 +53,9 @@ import { AccountError, AccountManager, type AccountManagerOptions, type AccountP
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
 import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
-import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention, type Site, type SiteList, type SiteReader, type SiteRemovalPreview, type SiteRemovalResult, type SiteState, type SiteStop, type SiteView } from './types.js';
+import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention, type Site, type SiteList, type SiteReader, type SiteReadResult, type SiteRemovalPreview, type SiteRemovalResult, type SiteSearchHit, type SiteSearchResult, type SiteState, type SiteStop, type SiteView } from './types.js';
 import { chromeEngine, SITE_WORDS, SiteBrowser, SiteError, type SiteEngine, type SiteFailure } from './site-browser.js';
-import { allowedAddress, notPublicName, REFUSED_SITE_MESSAGE, refusedSite, SITE_TERMS_NOTICE, siteScope, trimSlashes } from './site-recipes.js';
+import { allowedAddress, buildSearchUrl, discoverSearchUrl, normalizeSearchQuery, notPublicName, pageStop, readArticle, RECIPES, REFUSED_SITE_MESSAGE, refusedSite, sameSitePublicationHost, searchLinks, SITE_TERMS_NOTICE, siteScope, TEASER_UNDER, trimSlashes, validArticleAddress, validSearchTemplate } from './site-recipes.js';
 export { SITE_TERMS_NOTICE };
 import { FIRST_COLLECTION } from './store.js';
 
@@ -272,8 +272,9 @@ const siteInput = z.strictObject({
 const siteUpdateInput = z.strictObject({
   name: z.string().trim().min(1).max(200).optional(),
   signInAddress: z.string().trim().min(1).max(2_048).optional(),
+  searchUrl: z.string().trim().max(2_048).nullable().optional(),
   shared: z.boolean().optional(),
-}).refine(value => Object.values(value).some(entry => entry !== undefined), 'Provide name, signInAddress, or shared.');
+}).refine(value => Object.values(value).some(entry => entry !== undefined), 'Provide name, signInAddress, searchUrl, or shared.');
 const siteSectionInput = z.strictObject({ address: z.string().trim().min(1).max(2_048), name: z.string().trim().min(1).max(200).optional() });
 
 /** A site's address as a person typed it: a public name over HTTPS, on the usual port. A bare name means https. */
@@ -473,6 +474,8 @@ export class InternetService {
   private siteBrowserMade: { engine: SiteEngine; browser: SiteBrowser } | null = null;
   /** The site being collected, so a second click doesn't start a second run. */
   private siteCollecting: string | null = null;
+  /** Per-chat in-memory cache of `site_search` result URLs so `site_read` can validate `seen` in that chat. */
+  private readonly siteSearchCache = new Map<string, Map<string, { siteId: string; url: string; title: string; at: number }>>();
   private readonly now: () => number;
   private readonly connectors = new Map<string, Connector>();
   /** The person's own accounts, for the agent. */
@@ -2074,16 +2077,280 @@ export class InternetService {
     return this.store.sharedSiteSourceIds();
   }
 
-  /** Updates a site's display name, sign-in address, or whether the on-board agent may read its collected articles. */
+  /** Updates a site's display name, sign-in address, search address template, or whether the on-board agent may read its collected articles. */
   siteUpdate(id: string, input: unknown): SiteView {
     const site = this.siteGet(id);
     const patch = siteUpdateInput.parse(input);
     const signInUrl = patch.signInAddress === undefined ? undefined : siteAddress(patch.signInAddress).href;
+    let searchUrl: string | null | undefined;
+    if (patch.searchUrl !== undefined) {
+      if (patch.searchUrl === null || patch.searchUrl === '') {
+        searchUrl = null;
+      } else {
+        const valid = validSearchTemplate(siteScope(site.host), patch.searchUrl);
+        if (!valid) throw new AccountError(`A search address has to be on https://${site.host} and include %s where the search words go.`);
+        searchUrl = valid;
+      }
+    }
     return this.siteView(this.store.sites.update(site.id, {
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       ...(signInUrl !== undefined ? { signInUrl } : {}),
+      ...(searchUrl !== undefined ? { searchUrl } : {}),
       ...(patch.shared !== undefined ? { shared: patch.shared } : {}),
     }));
+  }
+
+  /** Strips query and hash from a URL on this site, returning a validated single-article URL or null. */
+  private cleanSiteArticleUrl(site: Site, raw: string): string | null {
+    let parsed: URL;
+    try { parsed = new URL(raw); } catch { return null; }
+    parsed.search = '';
+    parsed.hash = '';
+    return validArticleAddress(siteScope(site.host), parsed.href)?.href ?? null;
+  }
+
+  /** Whether a stored item came from a source belonging to this site (either a `site` section or a same-publication RSS feed). */
+  private itemBelongsToSite(site: Site, item: Item): boolean {
+    if (item.connectorId === 'site') return this.siteForSource(item.sourceId)?.id === site.id;
+    if (item.connectorId === 'rss') {
+      try {
+        const source = this.store.sourceGet(item.sourceId);
+        const feedUrl = typeof source.config.url === 'string' ? source.config.url : null;
+        if (!feedUrl) return false;
+        const feedHost = new URL(feedUrl).hostname.toLowerCase();
+        return sameSitePublicationHost(feedHost, site.host) && this.cleanSiteArticleUrl(site, item.url) !== null;
+      } catch { return false; }
+    }
+    return false;
+  }
+
+  /**
+   * Resolves a stored item for on-demand `site_read` strictly when the site is shared and the item's source belongs to
+   * that same site (preventing third-party feeds from steering signed-in reads).
+   */
+  siteItemForRead(siteId: string, itemId: string): { site: Site; item: Item; url: string } | null {
+    const site = this.store.sites.find(siteId);
+    if (!site || !site.shared) return null;
+    let item: Item;
+    try { item = this.store.itemGet(itemId); } catch { return null; }
+    if (!this.itemBelongsToSite(site, item)) return null;
+    const url = this.cleanSiteArticleUrl(site, item.url);
+    return url ? { site, item, url } : null;
+  }
+
+  /**
+   * Finds whether `address` matches a stored item from a source belonging to this shared site.
+   * Returns the canonical query-free article URL and item ID if found, or null.
+   */
+  siteStoredArticleForUrl(siteId: string, address: string): { url: string; itemId: string } | null {
+    const site = this.store.sites.find(siteId);
+    if (!site || !site.shared) return null;
+    const target = validArticleAddress(siteScope(site.host), address)?.href;
+    if (!target) return null;
+    const sources = this.store.sourceList(500, 0).items.filter(source => {
+      if (source.connectorId === 'site') return this.store.siteForSource(source)?.id === site.id;
+      if (source.connectorId === 'rss' && typeof source.config.url === 'string') {
+        try { return sameSitePublicationHost(new URL(source.config.url).hostname.toLowerCase(), site.host); } catch { return false; }
+      }
+      return false;
+    });
+    for (const source of sources) {
+      const items = this.store.itemList({ sourceId: source.id, limit: 200, offset: 0 }).items;
+      for (const item of items) {
+        if (this.cleanSiteArticleUrl(site, item.url) === target) return { url: target, itemId: item.id };
+      }
+    }
+    return null;
+  }
+
+  /** Records candidate URLs returned by `site_search` in this chat so `site_read` can validate `seen`. */
+  private recordSiteSearchHits(chatId: string | undefined, siteId: string, hits: readonly SiteSearchHit[]): void {
+    const key = chatId ?? '__default__';
+    let entries = this.siteSearchCache.get(key);
+    if (!entries) {
+      if (this.siteSearchCache.size >= 40) {
+        const oldest = this.siteSearchCache.keys().next().value;
+        if (oldest !== undefined) this.siteSearchCache.delete(oldest);
+      }
+      entries = new Map();
+      this.siteSearchCache.set(key, entries);
+    }
+    const now = this.now();
+    for (const hit of hits) {
+      if (entries.size >= 200) {
+        const oldestUrl = entries.keys().next().value;
+        if (oldestUrl !== undefined) entries.delete(oldestUrl);
+      }
+      entries.set(`${siteId}:${hit.url}`, { siteId, url: hit.url, title: hit.title, at: now });
+    }
+  }
+
+  /** Looks up whether `site_search` returned `address` on `siteId` in this chat within the last hour. */
+  siteSearchSeen(chatId: string | undefined, siteId: string, address: string): string | null {
+    const site = this.store.sites.find(siteId);
+    if (!site || !site.shared) return null;
+    const target = validArticleAddress(siteScope(site.host), address)?.href;
+    if (!target) return null;
+    const entries = this.siteSearchCache.get(chatId ?? '__default__');
+    const hit = entries?.get(`${siteId}:${target}`);
+    if (!hit) return null;
+    if (this.now() - hit.at > 60 * 60_000) {
+      entries!.delete(`${siteId}:${target}`);
+      return null;
+    }
+    return hit.url;
+  }
+
+  /**
+   * Reads one article on a shared signed-in site for the on-board agent. Checks stored `item_texts` first with zero
+   * browser launch; otherwise opens a single guarded Chrome read and returns plain text without storing it in SQLite.
+   */
+  async siteRead(siteId: string, address: string, options: { itemId?: string; forceFresh?: boolean } = {}): Promise<SiteReadResult> {
+    const site = this.store.sites.find(siteId);
+    if (!site || !site.shared) throw new AccountError('Site not found.');
+    const scope = siteScope(site.host);
+    const url = validArticleAddress(scope, address);
+    if (!url) throw new SiteError('refused_address');
+
+    // Check already-stored text first so we never touch the network or open Chrome when the library already holds it.
+    let matchedItem: Item | null = null;
+    if (options.itemId) {
+      const resolved = this.siteItemForRead(site.id, options.itemId);
+      if (resolved && resolved.url === url.href) matchedItem = resolved.item;
+    }
+    if (!matchedItem) {
+      const storedMatch = this.siteStoredArticleForUrl(site.id, url.href);
+      if (storedMatch) {
+        try { matchedItem = this.store.itemGet(storedMatch.itemId); } catch { /* Item gone. */ }
+      }
+    }
+    if (matchedItem) {
+      const stored = this.store.itemText(matchedItem.id);
+      const enough = stored && (stored.whole || stored.truncated || (!options.forceFresh && stored.text.length >= TEASER_UNDER));
+      if (stored && enough) {
+        const body = stored.text.slice(0, 16_000);
+        const truncated = stored.truncated || stored.text.length > body.length;
+        return {
+          siteId: site.id,
+          url: url.href,
+          title: matchedItem.title.slice(0, 300),
+          text: body,
+          truncated,
+          stored: true,
+          whole: stored.whole,
+          ...(matchedItem.author ? { author: matchedItem.author } : {}),
+          ...(matchedItem.publishedAt ? { publishedAt: matchedItem.publishedAt } : {}),
+          textNext: stored.text.length > body.length ? body.length : null,
+          textLength: stored.text.length,
+        };
+      }
+    }
+
+    if (this.siteCollecting || this.siteBrowser.busy()) throw new SiteBusy(SITE_WORDS.browser_busy);
+    this.siteCollecting = site.id;
+    try {
+      await this.siteCheck(site);
+      const signInHost = new URL(site.signInUrl).hostname.toLowerCase();
+      let run;
+      try { run = await this.siteBrowser.run(site.id, scope, signInHost === site.host ? null : signInHost); }
+      catch (error) { throw error instanceof SiteError && error.code === 'browser_busy' ? new SiteBusy(error.message) : error; }
+      const now = new Date(this.now()).toISOString();
+      try {
+        let page;
+        try { page = await run.read(url.href); }
+        catch (error) {
+          if (error instanceof SiteError && (error.code === 'challenge' || error.code === 'sign_in_needed')) {
+            this.store.sites.setState(site.id, error.code === 'challenge' ? 'challenge' : 'needs_sign_in', now);
+          }
+          throw error;
+        }
+        const read = readArticle(page, { id: url.href, url: url.href }, scope, this.now());
+        if (read.kind === 'stop') {
+          this.store.sites.setState(site.id, read.stop === 'challenge' ? 'challenge' : 'needs_sign_in', now);
+          throw new SiteError(read.stop);
+        }
+        if (read.kind === 'elsewhere') {
+          this.store.sites.setState(site.id, 'needs_sign_in', now);
+          throw new SiteError('sent_elsewhere');
+        }
+        if (read.kind === 'not_article') throw new AccountError('That page is not an article on this site.');
+        if (read.kind === 'no_text') throw new SiteError('no_text');
+        if (read.kind === 'failed') throw new SiteError('failed');
+        if (read.short) {
+          this.store.sites.setState(site.id, 'needs_sign_in', now);
+          throw new SiteError('teaser');
+        }
+        if (site.state !== 'unchecked') this.store.sites.setState(site.id, 'unchecked', now);
+        else this.store.sites.checked(site.id, now);
+        const rawText = read.item.text ?? '';
+        const body = rawText.slice(0, 16_000);
+        return {
+          siteId: site.id,
+          url: read.item.url,
+          title: read.item.title.slice(0, 300),
+          text: body,
+          truncated: Boolean(read.item.textTruncated) || rawText.length > body.length,
+          stored: false,
+          whole: Boolean(read.item.textWhole),
+          ...(read.item.author ? { author: read.item.author } : {}),
+          ...(read.item.publishedAt ? { publishedAt: read.item.publishedAt } : {}),
+        };
+      } finally {
+        await run.close();
+      }
+    } finally {
+      this.siteCollecting = null;
+    }
+  }
+
+  /**
+   * Searches a shared signed-in site using its validated `%s` search address and lowercased person-spoken words.
+   * Returns up to 20 same-host candidate links and remembers them for `site_read` in the same chat.
+   */
+  async siteSearch(siteId: string, query: string, chatId?: string): Promise<SiteSearchResult> {
+    const site = this.store.sites.find(siteId);
+    if (!site || !site.shared) throw new AccountError('Site not found.');
+    if (!site.searchUrl) throw new AccountError('No search address is set for this site. Add a %s search address on this site\'s page in Connections → Sites.');
+    const scope = siteScope(site.host);
+    const normalized = normalizeSearchQuery(query);
+    const searchUrl = buildSearchUrl(scope, site.searchUrl, normalized);
+    if (!searchUrl) throw new AccountError('Could not build a valid search address for this site.');
+
+    if (this.siteCollecting || this.siteBrowser.busy()) throw new SiteBusy(SITE_WORDS.browser_busy);
+    this.siteCollecting = site.id;
+    try {
+      await this.siteCheck(site);
+      const signInHost = new URL(site.signInUrl).hostname.toLowerCase();
+      let run;
+      try { run = await this.siteBrowser.run(site.id, scope, signInHost === site.host ? null : signInHost); }
+      catch (error) { throw error instanceof SiteError && error.code === 'browser_busy' ? new SiteBusy(error.message) : error; }
+      const now = new Date(this.now()).toISOString();
+      try {
+        let page;
+        try { page = await run.readSearch(searchUrl); }
+        catch (error) {
+          if (error instanceof SiteError && (error.code === 'challenge' || error.code === 'sign_in_needed')) {
+            this.store.sites.setState(site.id, error.code === 'challenge' ? 'challenge' : 'needs_sign_in', now);
+          }
+          throw error;
+        }
+        const stop = pageStop(page);
+        if (stop) {
+          this.store.sites.setState(site.id, stop === 'challenge' ? 'challenge' : 'needs_sign_in', now);
+          throw new SiteError(stop);
+        }
+        if (page.status !== 200) throw new SiteError('failed');
+        if (site.state !== 'unchecked') this.store.sites.setState(site.id, 'unchecked', now);
+        else this.store.sites.checked(site.id, now);
+        const hits = searchLinks(page.links, scope, page.address, RECIPES[site.recipe] ?? RECIPES.general);
+        this.recordSiteSearchHits(chatId, site.id, hits);
+        return { siteId: site.id, siteName: site.name, query: normalized, items: hits };
+      } finally {
+        await run.close();
+      }
+    } finally {
+      this.siteCollecting = null;
+    }
   }
 
   /** What removing a site would remove. Saved items always stay. Changes nothing. */
@@ -2194,9 +2461,22 @@ export class InternetService {
         return markFailure(siteReason(error.code), error.message);
       }
       const browser = run;
+      let discoveredSearch = site.searchUrl;
+      const scope = siteScope(site.host);
       facts.reader = source => ({
         host: site.host, recipe: site.recipe, limit: FIRST_COLLECTION.site!, first: source.lastSyncedAt === null,
-        read: address => browser.read(address), seen: externalId => this.store.sites.seen(externalId),
+        read: async address => {
+          const page = await browser.read(address);
+          if (!discoveredSearch) {
+            const found = discoverSearchUrl(page, scope);
+            if (found) {
+              discoveredSearch = found;
+              this.store.sites.setSearchUrl(site.id, found);
+            }
+          }
+          return page;
+        },
+        seen: externalId => this.store.sites.seen(externalId),
       });
       try { items = await this.collect(sections, false, collection, progress, options.alreadyPlanned, facts); }
       finally { await browser.close(); }

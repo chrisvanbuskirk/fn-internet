@@ -65,7 +65,7 @@ const help = {
     'sync [--source ID | --section rss|podcast|youtube|bluesky|mastodon]',
     'sites list',
     'sites add --url ADDRESS [--name NAME] [--sign-in ADDRESS] --terms-read',
-    'sites update ID [--name NAME] [--sign-in ADDRESS] [--shared true|false]',
+    'sites update ID [--name NAME] [--sign-in ADDRESS] [--search-url TEMPLATE] [--shared true|false]',
     'sites remove ID [--removes COUNT]',
     'sites add-section ID --url ADDRESS [--name NAME]',
     'sites sign-in ID',
@@ -204,7 +204,7 @@ export async function runCli(args: string[]): Promise<unknown> {
     allowPositionals: true,
     strict: true,
     options: {
-      'data-dir': { type: 'string' }, 'sign-in': { type: 'string' }, 'terms-read': { type: 'boolean' }, shared: { type: 'string' },
+      'data-dir': { type: 'string' }, 'sign-in': { type: 'string' }, 'search-url': { type: 'string' }, 'terms-read': { type: 'boolean' }, shared: { type: 'string' },
       'preview-token': { type: 'string' }, all: { type: 'boolean' }, load: { type: 'boolean' },
       network: { type: 'string' }, collecting: { type: 'string' }, favorite: { type: 'string' }, show: { type: 'string' }, done: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -284,7 +284,7 @@ export async function runCli(args: string[]): Promise<unknown> {
     sync: ['source', 'section'],
     'sites list': [],
     'sites add': ['url', 'name', 'sign-in', 'terms-read'],
-    'sites update': ['name', 'sign-in', 'shared'],
+    'sites update': ['name', 'sign-in', 'search-url', 'shared'],
     'sites remove': ['removes'],
     'sites add-section': ['url', 'name'],
     'sites sign-in': [],
@@ -593,10 +593,12 @@ export async function runCli(args: string[]): Promise<unknown> {
       case 'sites add': return service.siteAdd({ address: required(values.url, '--url'), name: values.name, signInAddress: values['sign-in'], termsRead: values['terms-read'] === true });
       case 'sites update': {
         const shared = boolean(values.shared, '--shared');
-        if (values.name === undefined && values['sign-in'] === undefined && shared === undefined) throw new Error('Provide --name, --sign-in, or --shared.');
+        const searchUrl = values['search-url'] === undefined ? undefined : values['search-url'] === '' ? null : values['search-url'];
+        if (values.name === undefined && values['sign-in'] === undefined && searchUrl === undefined && shared === undefined) throw new Error('Provide --name, --sign-in, --search-url, or --shared.');
         return service.siteUpdate(id!, {
           ...(values.name !== undefined ? { name: values.name } : {}),
           ...(values['sign-in'] !== undefined ? { signInAddress: values['sign-in'] } : {}),
+          ...(searchUrl !== undefined ? { searchUrl } : {}),
           ...(shared !== undefined ? { shared } : {}),
         });
       }

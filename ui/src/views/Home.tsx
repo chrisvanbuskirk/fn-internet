@@ -5,7 +5,7 @@ import { api, itemImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { ago } from '../lib/format.ts';
-import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
+import { articleToFetch, linkHost, safeLink, siteArticleToFetch } from '../lib/links.ts';
 import { HOME_ASK_EVENT, moreWait, picturesIn, readFrameMessage, takeAskOnHome, type MoreState } from '../lib/home-frame.ts';
 import { clockOf, useHomeSwitch } from '../lib/home-schedule.ts';
 import { native } from '../lib/native.ts';
@@ -376,7 +376,7 @@ export function Home() {
               answers={<><ChatSoFar threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /><Answers threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /></>}
             />
             {runtime && (itemSharedWithAgent(agent, open)
-              ? <AskField ref={itemAskField} key={open.id} runtime={runtime} choices={runtimes} threadKey={`item:${open.id}`} scope={{ kind: 'item', itemId: open.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(open) ? linkHost(open.url) : undefined} />
+              ? <AskField ref={itemAskField} key={open.id} runtime={runtime} choices={runtimes} threadKey={`item:${open.id}`} scope={{ kind: 'item', itemId: open.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={(articleToFetch(open) || siteArticleToFetch(open)) ? linkHost(open.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}
           </section>
         )}

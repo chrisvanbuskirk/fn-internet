@@ -9,7 +9,7 @@ import { podcastLinks } from './podcast-audio.js';
  * up with exactly what this file makes, so the two can't drift apart. When a version ships to a real library, save its
  * schema as `test/fixtures/schema-N.sql`, definitions only, so that test keeps upgrading from it.
  */
-export const SCHEMA_VERSION = 47;
+export const SCHEMA_VERSION = 48;
 
 /**
  * The oldest version this app upgrades. Everything before it was made while the app was being built, before its first
@@ -274,11 +274,11 @@ CREATE INDEX collection_events_run ON collection_events(run_id,started_at DESC,i
  * sign-in itself is never here: it lives in the app's Chrome profile, outside the library. `SCHEMA` holds this and
  * step 42 adds it.
  */
-const SITES_SCHEMA = `
+const sitesSchema = (version: 42 | 48) => `
 CREATE TABLE sites (
   id TEXT PRIMARY KEY, host TEXT NOT NULL UNIQUE, name TEXT NOT NULL, sign_in_url TEXT NOT NULL,
   recipe TEXT NOT NULL DEFAULT 'general', state TEXT NOT NULL DEFAULT 'unchecked', share_text INTEGER NOT NULL DEFAULT 0,
-  checked_at TEXT, added_at TEXT NOT NULL
+  checked_at TEXT, added_at TEXT NOT NULL${version === 48 ? ', search_url TEXT' : ''}
   );`;
 
 /**
@@ -553,7 +553,7 @@ ${CHAPTER_SCHEMA}
 ${MARKER_SCHEMA}
 ${itemTextSchema(41)}
 ${COLLECTION_SCHEMA}
-${SITES_SCHEMA}`;
+${sitesSchema(48)}`;
 
 /**
  * What each version after the oldest changed, keyed by the version it makes. The store runs the ones a library is
@@ -643,7 +643,7 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
     DROP TRIGGER item_text_changed;
     ${ITEM_TEXT_CHANGED([...ITEM_TEXT_COLUMNS, 'whole'])}`),
   // Sites a person signs in to. Nothing is filled in: a site exists only once a person adds it on this computer.
-  42: db => db.exec(SITES_SCHEMA),
+  42: db => db.exec(sitesSchema(42)),
   // Optional folder name on a source, such as for organizing websites in the sidebar and OPML.
   43: db => db.exec(`ALTER TABLE sources ADD COLUMN folder TEXT;
     DROP TRIGGER IF EXISTS sources_seq_changed;
@@ -767,4 +767,6 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       }
     }
   },
+  // Optional %s search template on a signed-in site, auto-discovered from section pages or set on the site's page.
+  48: db => db.exec('ALTER TABLE sites ADD COLUMN search_url TEXT;'),
 };

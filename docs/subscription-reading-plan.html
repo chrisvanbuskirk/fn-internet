@@ -10,7 +10,7 @@
 <body class="wide">
 <main>
 <h1>Reading what you subscribe to: plan</h1>
-<p><strong>Status: a plan, written November 25, 2026, against <code>develop</code> at <code>ff3447b</code>, and revised the same day after the owner's decisions below. <a href="#phase-1">Phase 1</a>, whole text in the library, was built that day, the <a href="#the-collection-log">collection log</a> after it, <a href="#phase-2">phase 2a</a> on November 28, 2026, and phase 2b (Connections → Sites, scheduled collection, per-site agent sharing, site removal with profile sign-out, <code>sites_list</code>, and agent <code>sync</code>) on December 24, 2026.</strong> No site was signed in to, no paywalled page was fetched, no browser was run, and no model or paid API was used, in writing this or in building any of it: phase 2a and 2b run against a stand-in browser, and the guard ran in real Chrome against a synthetic site on this computer. Public documentation, terms, source code, and pricing pages were read on November 25, 2026, and each is cited where it's used. This isn't legal advice.</p>
+<p><strong>Status: a plan, written November 25, 2026, against <code>develop</code> at <code>ff3447b</code>, and revised the same day after the owner's decisions below. <a href="#phase-1">Phase 1</a>, whole text in the library, was built that day, the <a href="#the-collection-log">collection log</a> after it, <a href="#phase-2">phase 2a</a> on November 28, 2026, and phases 2b and 3 (Connections → Sites, scheduled collection, per-site agent sharing, removal with profile sign-out, <code>sites_list</code>, agent <code>sync</code>, and on-demand <code>site_read</code>, <code>site_search</code>, and <code>site_sign_in_open</code>) on December 24, 2026.</strong> No site was signed in to, no paywalled page was fetched, no browser was run, and no model or paid API was used, in writing this or in building any of it: phases 2a, 2b, and 3 run against a stand-in browser, and the guard ran in real Chrome against a synthetic site on this computer. Public documentation, terms, source code, and pricing pages were read on November 25, 2026, and each is cited where it's used. This isn't legal advice.</p>
 <p>The owner's question, in their words:</p>
 <blockquote><p>I want to be able to read the stories that I am paying for, but I want the agent to go out and put them in my database. I want to be able to read them at my leisure.</p></blockquote>
 <p>The aim is any subscription and any website the person pays for, not only feeds. The New York Times is the worked example throughout.</p>
@@ -285,7 +285,7 @@
 <tr><td>2a</td><td>The browser, recipes, and one site collected by a click, with no schedule</td><td>Built on November 28, 2026</td><td>The by-hand check in real Chrome, which is the owner's to run</td></tr>
 <tr><td>2b</td><td>Sites in Connections, schedules, the terms notice, and the agent's refresh</td><td>Built on December 24, 2026</td><td>2a, and a test on your Times account</td></tr>
 <tr><td>2c</td><td><a href="#learning-a-site">Learning a site</a>, for sites the general recipe misses</td><td>Medium, 600</td><td>2b</td></tr>
-<tr><td>3</td><td>The agent opening and searching on demand</td><td>Medium, 900</td><td>2b</td></tr>
+<tr><td>3</td><td>The agent opening and searching on demand</td><td>Built on December 24, 2026</td><td>2b</td></tr>
 <tr><td>4</td><td>Save this page, private feeds, newsletters</td><td>Each medium</td><td>1</td></tr>
 </tbody>
 </table></div>
@@ -364,8 +364,8 @@
 </ul>
 <p>Then the test only your account can answer: does the Times serve whole articles to this browser, how often does it show a challenge, how long does a sign-in last, and does a week of twice-daily collection draw a warning? The real test needs your agreement, because a failure counts against your account.</p>
 
-<h3 id="phase-3">Phase 3: the agent reading on demand</h3>
-<p><code>site_read</code> and <code>site_search</code>, from <a href="subscription-signin-plan.html#4-tools">the sign-in plan's tools</a>, on phase 2's browser in place of its extension. <code>site_read</code> opens an article from a list a collection or a search found on that site, or an address you wrote. <code>site_search</code> sends only your words, through the site's own search page. Both have new effects and a limit each answer, return strangers' words, and stay off MCP.</p>
+<h3 id="phase-3">Phase 3: the agent reading on demand (built on December 24, 2026)</h3>
+<p><code>site_read</code>, <code>site_search</code>, and <code>site_sign_in_open</code>, from <a href="subscription-signin-plan.html#4-tools">the sign-in plan's tools</a>, on phase 2's guarded browser in place of its extension. <code>site_read</code> checks stored library text first and otherwise opens one article from a source on that same site, a <code>site_search</code> result in that chat, the clicked item, or an address you wrote, up to three per answer, without writing fetched text to SQLite. <code>site_search</code> uses an auto-discovered or manual same-host <code>%s</code> search address and lowercased whitespace-collapsed person-spoken words (from the latest message after reading), up to two per answer, returning up to 20 same-host candidate links. <code>site_sign_in_open</code> proposes an outbound card taking only <code>siteId</code>, applied only on this computer, to open Chrome when a sign-in has ended. Both read tools have new effects (<code>reads_signed_in_site</code> and <code>searches_site</code>), return strangers' words, mark the chat first, and stay off MCP.</p>
 
 <h3 id="phase-4">Phase 4: the rest</h3>
 <ul>

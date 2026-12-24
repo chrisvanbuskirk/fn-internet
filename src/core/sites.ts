@@ -7,8 +7,10 @@ const STATES: readonly SiteState[] = ['unchecked', 'signed_in', 'needs_sign_in',
 function siteFromRow(row: Record<string, unknown>): Site {
   const state = STATES.find(known => known === row.state) ?? 'unchecked';
   return {
-    id: String(row.id), host: String(row.host), name: String(row.name), signInUrl: String(row.sign_in_url), recipe: String(row.recipe),
-    state, shared: Boolean(row.share_text), checkedAt: row.checked_at === null ? null : String(row.checked_at), addedAt: String(row.added_at),
+    id: String(row.id), host: String(row.host), name: String(row.name), signInUrl: String(row.sign_in_url),
+    searchUrl: row.search_url === null || row.search_url === undefined ? null : String(row.search_url),
+    recipe: String(row.recipe), state, shared: Boolean(row.share_text),
+    checkedAt: row.checked_at === null ? null : String(row.checked_at), addedAt: String(row.added_at),
   };
 }
 
@@ -39,16 +41,22 @@ export class SiteRecords {
     return this.find(id)!;
   }
 
-  /** Updates a site's display name, sign-in address, or whether the on-board agent may read its articles. */
-  update(id: string, patch: { name?: string | undefined; signInUrl?: string | undefined; shared?: boolean | undefined }): Site {
+  /** Updates a site's display name, sign-in address, search address template, or whether the on-board agent may read its articles. */
+  update(id: string, patch: { name?: string | undefined; signInUrl?: string | undefined; searchUrl?: string | null | undefined; shared?: boolean | undefined }): Site {
     const current = this.find(id);
     if (!current) throw new Error('Site not found.');
     const nextName = patch.name ?? current.name;
     const nextSignIn = patch.signInUrl ?? current.signInUrl;
+    const nextSearchUrl = patch.searchUrl === undefined ? current.searchUrl : patch.searchUrl;
     const nextShared = patch.shared === undefined ? current.shared : patch.shared;
-    this.db.prepare('UPDATE sites SET name = ?, sign_in_url = ?, share_text = ? WHERE id = ?')
-      .run(nextName, nextSignIn, Number(nextShared), id);
+    this.db.prepare('UPDATE sites SET name = ?, sign_in_url = ?, search_url = ?, share_text = ? WHERE id = ?')
+      .run(nextName, nextSignIn, nextSearchUrl, Number(nextShared), id);
     return this.find(id)!;
+  }
+
+  /** Saves an auto-discovered search template when none is set yet. */
+  setSearchUrl(id: string, searchUrl: string | null): void {
+    this.db.prepare('UPDATE sites SET search_url = ? WHERE id = ?').run(searchUrl, id);
   }
 
   /** Removes a site record. Its sections and browser sign-in are cleared beside this by the service. */

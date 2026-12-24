@@ -2,7 +2,7 @@ import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { privateDirectory } from './credentials.js';
 import { allowedAddress, looksLikeSignIn, MOST_LINKS, type SiteScope } from './site-recipes.js';
-import type { SiteLink, SitePage } from './types.js';
+import type { SiteLink, SitePage, SiteSearchForm } from './types.js';
 
 /**
  * The app's own browser, for sites a person reads with their sign-in: the installed Google Chrome, with a profile that
@@ -96,9 +96,10 @@ export function boundedPage(raw: unknown): SitePage {
   const links: SiteLink[] = [];
   if (Array.isArray(page.links)) {
     for (let index = 0; index < page.links.length && links.length < MOST_LINKS; index += 1) {
-      const entry = page.links[index] as { href?: unknown; region?: unknown } | null;
+      const entry = page.links[index] as { href?: unknown; region?: unknown; text?: unknown } | null;
       if (!entry || typeof entry !== 'object' || typeof entry.href !== 'string' || entry.href.length > 2_048) continue;
-      links.push({ href: entry.href, region: entry.region === 'article' || entry.region === 'main' ? entry.region : 'page' });
+      const linkText = typeof entry.text === 'string' && entry.text.trim() ? entry.text.slice(0, 200) : undefined;
+      links.push({ href: entry.href, region: entry.region === 'article' || entry.region === 'main' ? entry.region : 'page', ...(linkText ? { text: linkText } : {}) });
     }
   }
   const meta: Record<string, string> = {};
@@ -109,10 +110,22 @@ export function boundedPage(raw: unknown): SitePage {
     }
   }
   const structured = (Array.isArray(page.structured) ? page.structured.slice(0, 20) : []).filter((block): block is string => typeof block === 'string' && block.length <= 200_000);
+  const searchHref = typeof page.searchHref === 'string' && page.searchHref.length <= 2_048 ? page.searchHref : null;
+  const searchForms: SiteSearchForm[] = [];
+  if (Array.isArray(page.searchForms)) {
+    for (const entry of page.searchForms.slice(0, 5)) {
+      const form = entry as { action?: unknown; param?: unknown; isSearch?: unknown } | null;
+      if (!form || typeof form !== 'object' || typeof form.action !== 'string' || typeof form.param !== 'string') continue;
+      if (form.action.length > 2_048 || form.param.length > 64) continue;
+      searchForms.push({ action: form.action, param: form.param, ...(form.isSearch === true ? { isSearch: true } : {}) });
+    }
+  }
   const whole = typeof page.text === 'string' ? page.text : '';
   return {
     address: text(page.address, 2_048), status: Number.isInteger(page.status) ? page.status as number : 0, refused: page.refused === true,
     title: text(page.title, 500), links, meta, structured, text: whole.slice(0, MOST_TEXT), textCut: page.textCut === true || whole.length > MOST_TEXT,
+    ...(searchHref ? { searchHref } : {}),
+    ...(searchForms.length ? { searchForms } : {}),
   };
 }
 
@@ -150,11 +163,22 @@ export class SiteRun {
   }
 
   async read(address: string): Promise<SitePage> {
+    const url = allowedAddress(this.scope, address);
+    // Nothing the app chooses to open as a section or article carries a query. One would be something a page wrote.
+    if (!url || url.search) throw new SiteError('refused_address');
+    return this.readValidated(url);
+  }
+
+  /** Reads a validated same-host search page URL (which may carry the person's normalized search words in its query). */
+  async readSearch(address: string): Promise<SitePage> {
+    const url = allowedAddress(this.scope, address);
+    if (!url) throw new SiteError('refused_address');
+    return this.readValidated(url);
+  }
+
+  private async readValidated(url: URL): Promise<SitePage> {
     if (this.done) throw new SiteError('closed');
     if (this.reading) throw new SiteError('browser_busy');
-    const url = allowedAddress(this.scope, address);
-    // Nothing the app chooses to open carries a query. One would be something a page wrote.
-    if (!url || url.search) throw new SiteError('refused_address');
     this.reading = true;
     try {
       if (this.pages > 0) await this.timing.wait(this.timing.pauseMs);
@@ -324,7 +348,8 @@ export const READ_PAGE = `(() => {
     const anchor = anchors[i];
     const href = anchor.href;
     if (typeof href !== 'string' || href.length > 2048) continue;
-    links.push({ href, region: anchor.closest('article') ? 'article' : anchor.closest('main, [role="main"]') ? 'main' : 'page' });
+    const label = cut((anchor.innerText || anchor.textContent || '').trim(), 200);
+    links.push({ href, region: anchor.closest('article') ? 'article' : anchor.closest('main, [role="main"]') ? 'main' : 'page', ...(label ? { text: label } : {}) });
   }
   const wanted = ${JSON.stringify(META_KEYS)};
   const meta = {};
@@ -339,6 +364,25 @@ export const READ_PAGE = `(() => {
     const block = blocks[i].textContent;
     if (typeof block === 'string' && block.length <= 200000) structured.push(block);
   }
+  const searchLink = document.querySelector('link[rel~="search"][href]');
+  const searchHref = searchLink && typeof searchLink.href === 'string' && searchLink.href.length <= 2048 ? searchLink.href : null;
+  const searchForms = [];
+  const forms = document.querySelectorAll('form');
+  for (let i = 0; i < forms.length && searchForms.length < 5; i += 1) {
+    const form = forms[i];
+    const method = (form.getAttribute('method') || 'get').trim().toLowerCase();
+    if (method && method !== 'get') continue;
+    const input = form.querySelector('input[type="search"][name], input[type="text"][name], input:not([type])[name]');
+    if (!input) continue;
+    const param = cut((input.getAttribute('name') || '').trim(), 64);
+    if (!param) continue;
+    let action = '';
+    try { action = new URL(form.getAttribute('action') || location.href, location.href).href; } catch { continue; }
+    if (action.length > 2048) continue;
+    const role = (form.getAttribute('role') || '').toLowerCase();
+    const hints = [input.getAttribute('type') || '', param, input.getAttribute('aria-label') || '', input.getAttribute('placeholder') || '', role].join(' ').toLowerCase();
+    searchForms.push({ action, param, isSearch: /search|query|\bq\b/.test(hints) });
+  }
   let best = null;
   const articles = document.querySelectorAll('article');
   for (let i = 0; i < articles.length && i < 20; i += 1) {
@@ -350,7 +394,7 @@ export const READ_PAGE = `(() => {
     if (main && typeof main.innerText === 'string') best = main.innerText;
   }
   const text = best || '';
-  return { title: cut(document.title, 500), links, meta, structured, text: text.slice(0, ${MOST_TEXT}), textCut: text.length > ${MOST_TEXT} };
+  return { title: cut(document.title, 500), links, meta, structured, text: text.slice(0, ${MOST_TEXT}), textCut: text.length > ${MOST_TEXT}, searchHref, searchForms };
 })()`;
 
 /** After a page loads: how long it gets to settle, so one that builds itself with scripts has its text, and how long reading it may take. */

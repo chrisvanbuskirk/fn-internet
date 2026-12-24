@@ -25,6 +25,9 @@ export function linkHost(value: string | undefined | null): string | undefined {
  */
 export const articleToFetch = (item: { kind: string; connectorId?: string; textWhole?: true; textTruncated?: true }) => item.kind === 'article' && item.connectorId !== 'site' && !item.textWhole && !item.textTruncated;
 
+/** Whether a shared signed-in site item can be read in full on demand through the app's guarded browser (`site_read`). */
+export const siteArticleToFetch = (item: { kind: string; connectorId?: string; textWhole?: true; textTruncated?: true }) => item.kind === 'article' && item.connectorId === 'site' && !item.textWhole && !item.textTruncated;
+
 /** Whether typed words could be an address or a handle, which is all Look up can use. A name with spaces can't. */
 export const couldBeAddress = (words: string) => !/\s/.test(words.trim()) || /[./@:]/.test(words);
 

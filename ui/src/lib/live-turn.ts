@@ -10,6 +10,8 @@ export function workingLabel(tool: string | null): string {
   if (tool === 'podcast_transcript') return 'Reading a transcript';
   if (tool.startsWith('podcast_')) return 'Checking podcasts';
   if (tool === 'page_read' || tool === 'item_article' || tool === 'firecrawl_read') return 'Reading a page';
+  if (tool === 'site_read') return 'Reading a signed-in site';
+  if (tool === 'site_search') return 'Searching a signed-in site';
   if (tool === 'web_search') return 'Searching the web';
   if (tool === 'youtube_search') return 'Searching YouTube';
   if (tool === 'people_list' || tool === 'people_set' || tool === 'x_words') return 'Checking people';

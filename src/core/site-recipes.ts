@@ -1,6 +1,6 @@
 import { imageUrl } from '../connectors/images.js';
 import { stopsEarly } from '../connectors/markup.js';
-import { MAX_ITEM_TEXT, MOST_BATCH, SITE_TERMS_NOTICE, type IncomingItem, type SiteLink, type SitePage, type SiteStop } from './types.js';
+import { MAX_ITEM_TEXT, MOST_BATCH, SITE_TERMS_NOTICE, type IncomingItem, type SiteLink, type SitePage, type SiteSearchHit, type SiteStop } from './types.js';
 export { SITE_TERMS_NOTICE };
 
 /**
@@ -199,6 +199,165 @@ const REGION_ORDER: Readonly<Record<SiteLink['region'], number>> = { article: 0,
 
 /** A link an article might be behind. `id` is what the library knows the article by, and is the address with no query or fragment. */
 export interface ArticleLink { id: string; url: string }
+/** Maximum results returned by on-demand site search (`site_search`). */
+export const MAX_SITE_SEARCH_RESULTS = 20;
+
+/**
+ * Whether a single article URL is safe to open on this site: exact host/protocol, no query, no refused path segments,
+ * non-root path, not a downloadable file extension, and no token-like path segment.
+ */
+export function validArticleAddress(scope: SiteScope, address: string): URL | null {
+  if (typeof address !== 'string' || address.length > MOST_ADDRESS || address.includes('?')) return null;
+  const url = allowedAddress(scope, address);
+  if (!url || url.search) return null;
+  const path = trimSlashes(url.pathname);
+  if (!path) return null;
+  const segments = segmentsOf(url.pathname);
+  if (!segments?.length) return null;
+  const last = segments.at(-1)!;
+  const extension = last.includes('.') ? last.slice(last.lastIndexOf('.') + 1) : '';
+  if (NOT_PAGES.has(extension) || segments.some(looksLikeToken)) return null;
+  return url;
+}
+
+/**
+ * Whether a feed's host belongs to the same publication as `siteHost` (exact match, `www.` equivalent, or `rss.`/`feeds.`
+ * host on the publication's bare domain). Never treats arbitrary sibling subdomains on multi-tenant platforms as the same site.
+ */
+export function sameSitePublicationHost(feedHost: string, siteHost: string): boolean {
+  const a = feedHost.trim().toLowerCase().replace(/\.$/, '');
+  const b = siteHost.trim().toLowerCase().replace(/\.$/, '');
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const bareB = b.startsWith('www.') ? b.slice(4) : b;
+  const bareA = a.startsWith('www.') ? a.slice(4) : a;
+  if (!bareB.includes('.')) return false;
+  if (bareA === bareB) return true;
+  return a === `rss.${bareB}` || a === `feeds.${bareB}`;
+}
+
+/**
+ * Normalizes site search words: lowercased with whitespace collapsed so capitalization cannot smuggle data out.
+ */
+export function normalizeSearchQuery(query: string): string {
+  return oneLine(query).toLowerCase();
+}
+
+/**
+ * Validates a `%s` search address template for a site: must stay on the site's exact host and protocol, contain `%s`
+ * outside the origin, pass `allowedAddress` (no credentials, port, or refused path segments), and carry no hash.
+ */
+export function validSearchTemplate(scope: SiteScope, raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MOST_ADDRESS || !trimmed.includes('%s') || trimmed.includes('#')) return null;
+  const probeA = trimmed.replaceAll('%s', 'alpha');
+  const probeB = trimmed.replaceAll('%s', 'beta');
+  const urlA = allowedAddress(scope, probeA);
+  const urlB = allowedAddress(scope, probeB);
+  if (!urlA || !urlB || urlA.origin !== urlB.origin) return null;
+  return trimmed;
+}
+
+/** Builds a validated search URL from a site's `%s` template and normalized person-spoken search words. */
+export function buildSearchUrl(scope: SiteScope, template: string, query: string): string | null {
+  const checked = validSearchTemplate(scope, template);
+  if (!checked) return null;
+  const normalized = normalizeSearchQuery(query);
+  if (normalized.length < 2 || normalized.length > 200) return null;
+  const built = checked.replaceAll('%s', encodeURIComponent(normalized));
+  const url = allowedAddress(scope, built);
+  return url ? url.href : null;
+}
+
+/**
+ * Extracts a validated same-host `%s` search address from an already-loaded page:
+ * 1) JSON-LD `SearchAction` (`target` / `urlTemplate` with `{search_term_string}`)
+ * 2) Same-host GET search form (`<form method="get">` with search/text input)
+ * 3) `<link rel="search">` href when it directly carries `{searchTerms}` or `%s`
+ */
+export function discoverSearchUrl(page: SitePage, scope: SiteScope): string | null {
+  // 1. JSON-LD SearchAction
+  let budget = MOST_NODES;
+  for (const block of (Array.isArray(page.structured) ? page.structured : []).slice(0, MOST_STRUCTURED)) {
+    if (typeof block !== 'string' || block.length > MOST_STRUCTURED_LENGTH) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(block); } catch { continue; }
+    const stack: unknown[] = [parsed];
+    while (stack.length && budget > 0) {
+      budget -= 1;
+      const node = stack.pop();
+      if (Array.isArray(node)) { for (const entry of node.slice(0, 200)) stack.push(entry); continue; }
+      if (!node || typeof node !== 'object') continue;
+      const record = node as Record<string, unknown>;
+      if (typeNames(record['@type']).includes('searchaction')) {
+        const target = record.target;
+        const candidates: unknown[] = typeof target === 'string'
+          ? [target]
+          : Array.isArray(target)
+            ? target.flatMap(entry => typeof entry === 'string' ? [entry] : entry && typeof entry === 'object' ? [(entry as Record<string, unknown>).urlTemplate] : [])
+            : target && typeof target === 'object'
+              ? [(target as Record<string, unknown>).urlTemplate]
+              : [];
+        for (const raw of candidates) {
+          if (typeof raw !== 'string') continue;
+          const template = raw.replace(/\{[^}]+\}/g, '%s');
+          const valid = validSearchTemplate(scope, template);
+          if (valid) return valid;
+        }
+      }
+      for (const key of ['@graph', 'potentialAction', 'mainEntity', 'mainEntityOfPage']) {
+        if (record[key] && typeof record[key] === 'object') stack.push(record[key]);
+      }
+    }
+  }
+  // 2. Same-host GET search form (prefer explicitly marked search inputs first)
+  const forms = Array.isArray(page.searchForms) ? [...page.searchForms].sort((a, b) => Number(Boolean(b.isSearch)) - Number(Boolean(a.isSearch))) : [];
+  for (const form of forms) {
+    if (!form || typeof form.action !== 'string' || typeof form.param !== 'string') continue;
+    const param = form.param.trim();
+    if (!param || param.length > 64 || !/^[A-Za-z0-9_.-]+$/.test(param)) continue;
+    const actionUrl = allowedAddress(scope, form.action);
+    if (!actionUrl) continue;
+    const base = `${actionUrl.origin}${actionUrl.pathname}${actionUrl.search}`;
+    const sep = actionUrl.search ? '&' : '?';
+    const valid = validSearchTemplate(scope, `${base}${sep}${encodeURIComponent(param)}=%s`);
+    if (valid) return valid;
+  }
+  // 3. Direct search link template
+  if (typeof page.searchHref === 'string') {
+    const template = page.searchHref.replace(/\{searchTerms\}/gi, '%s');
+    const valid = validSearchTemplate(scope, template);
+    if (valid) return valid;
+  }
+  return null;
+}
+
+/**
+ * Extracts up to 20 candidate same-host article links from a site search results page, ordered by region
+ * (`article` -> `main` -> `page`) and filtered through `validArticleAddress`.
+ */
+export function searchLinks(links: readonly SiteLink[], scope: SiteScope, searchPageUrl: string, recipe: SiteRecipe = RECIPES.general!): SiteSearchHit[] {
+  const seen = new Set<string>();
+  const found: { hit: SiteSearchHit; order: number; index: number }[] = [];
+  const most = Math.min(Array.isArray(links) ? links.length : 0, MOST_LINKS);
+  for (let index = 0; index < most; index += 1) {
+    const entry = links[index];
+    const href = entry && typeof entry === 'object' ? entry.href : undefined;
+    if (typeof href !== 'string') continue;
+    const url = validArticleAddress(scope, href);
+    if (!url || samePage(url.href, searchPageUrl)) continue;
+    const segments = segmentsOf(url.pathname)!;
+    if (recipe.article && !recipe.article(segments)) continue;
+    const label = shortText(entry!.text, 200);
+    if (!label || label.length < 4) continue;
+    const id = url.href;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    found.push({ hit: { url: id, title: label }, order: REGION_ORDER[entry!.region] ?? 2, index });
+  }
+  return found.sort((a, b) => a.order - b.order || a.index - b.index).slice(0, MAX_SITE_SEARCH_RESULTS).map(entry => entry.hit);
+}
 
 /**
  * The links on a section page that could be articles, in the order to try them: those inside an `article` first, then

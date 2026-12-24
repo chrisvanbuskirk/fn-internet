@@ -174,6 +174,14 @@ export interface SiteLink {
   href: string;
   /** Where on the page it sat: inside an `article`, inside `main`, or anywhere else. */
   region: 'article' | 'main' | 'page';
+  /** Visible link text, cut to 200 characters, used when extracting search results. */
+  text?: string;
+}
+/** A GET search form found on a site page, used only to discover a same-host `%s` search address. */
+export interface SiteSearchForm {
+  action: string;
+  param: string;
+  isSearch?: boolean;
 }
 /**
  * What the app's browser read from one page, already cut to fixed sizes. Every string in it came from the page, so it
@@ -195,6 +203,10 @@ export interface SitePage {
   text: string;
   /** The page had more text than was read. */
   textCut: boolean;
+  /** Optional `<link rel="search" href="...">` address discovered on the page. */
+  searchHref?: string | null;
+  /** Bounded list of GET search forms discovered on the page. */
+  searchForms?: SiteSearchForm[];
 }
 /**
  * Why collection stopped at a site: it showed a challenge or refused, asked for a sign-in, gave several paid articles in
@@ -464,6 +476,8 @@ export interface Site {
   name: string;
   /** Where the sign-in window opens. It can be on another host, as a publisher's account pages often are. */
   signInUrl: string;
+  /** Optional same-host search address template containing `%s` (auto-discovered or set on the site's page). */
+  searchUrl: string | null;
   recipe: string;
   state: SiteState;
   /** The site's own switch for the on-board agent. Off by default; only a person on this computer can change it. */
@@ -475,6 +489,23 @@ export interface SiteSection { id: string; name: string; address: string; enable
 export interface SiteView extends Site { sections: SiteSection[] }
 export interface SiteRemovalPreview { siteId: string; name: string; host: string; sections: number; removes: number; saved: number; backupFirst: boolean }
 export interface SiteRemovalResult { removed: number; saved: number; sectionsRemoved: number; signedOut: boolean }
+/** One candidate article returned by searching a signed-in site. Untrusted page text. */
+export interface SiteSearchHit { url: string; title: string }
+export interface SiteSearchResult { siteId: string; siteName: string; query: string; items: SiteSearchHit[] }
+/** Plain text read from a shared signed-in site (either already stored or fetched on demand without persisting). */
+export interface SiteReadResult {
+  siteId: string;
+  url: string;
+  title: string;
+  text: string;
+  truncated: boolean;
+  stored: boolean;
+  whole: boolean;
+  author?: string;
+  publishedAt?: string;
+  textNext?: number | null;
+  textLength?: number;
+}
 /** Every site, and what this computer can do about them right now. */
 export interface SiteList {
   /** Whether Google Chrome is installed here. Nothing is collected without it, and the app never downloads a browser. */

@@ -80,6 +80,7 @@ function SiteDetail({
   const [sectionName, setSectionName] = useState('');
   const [editName, setEditName] = useState(site.name);
   const [editSignIn, setEditSignIn] = useState(site.signInUrl);
+  const [editSearchUrl, setEditSearchUrl] = useState(site.searchUrl ?? '');
   const [preview, setPreview] = useState<SiteRemovalPreview | null>(null);
   const [addingSection, runAddSection] = useTask();
   const [signingIn, runSignIn] = useTask();
@@ -90,8 +91,9 @@ function SiteDetail({
   useEffect(() => {
     setEditName(site.name);
     setEditSignIn(site.signInUrl);
+    setEditSearchUrl(site.searchUrl ?? '');
     setPreview(null);
-  }, [site.id, site.name, site.signInUrl]);
+  }, [site.id, site.name, site.signInUrl, site.searchUrl]);
 
   // Poll while the user has the sign-in window open so the view updates as soon as they close Chrome.
   useEffect(() => {
@@ -149,11 +151,12 @@ function SiteDetail({
   const saveDetails = () => {
     const name = editName.trim();
     const signInAddress = editSignIn.trim();
+    const searchUrl = editSearchUrl.trim() || null;
     if (!name || !signInAddress) return;
     void runUpdate(async () => {
       await agentApi(`/sites/${encodeURIComponent(site.id)}`, {
         method: 'PATCH',
-        body: { name, signInAddress },
+        body: { name, signInAddress, searchUrl },
       });
       await onReload();
       announce('Site updated.');
@@ -288,13 +291,31 @@ function SiteDetail({
       </Section>
 
       <Section title="Details" footer={SITE_TERMS_NOTICE}>
-        <DisclosureRow summary="Rename or change sign-in address">
+        <Row
+          label="Search address"
+          hint={site.searchUrl ? site.searchUrl : 'Not set yet. Auto-discovered during collection when available, or paste a %s address below.'}
+        />
+        <DisclosureRow summary="Rename, search address, or sign-in address">
           <form className="form-sub" onSubmit={event => { event.preventDefault(); saveDetails(); }}>
             <Field id={`site-edit-name-${site.id}`} label="Name">
               <input id={`site-edit-name-${site.id}`} value={editName} required maxLength={200} onChange={event => setEditName(event.currentTarget.value)} />
             </Field>
             <Field id={`site-edit-signin-${site.id}`} label="Sign-in address">
               <input id={`site-edit-signin-${site.id}`} value={editSignIn} required maxLength={2048} spellCheck={false} onChange={event => setEditSignIn(event.currentTarget.value)} />
+            </Field>
+            <Field
+              id={`site-edit-search-${site.id}`}
+              label="Search address (optional)"
+              hint={`Must be on https://${site.host} and include %s where the search words go. Leave blank to clear.`}
+            >
+              <input
+                id={`site-edit-search-${site.id}`}
+                value={editSearchUrl}
+                maxLength={2048}
+                spellCheck={false}
+                placeholder={`https://${site.host}/search?query=%s`}
+                onChange={event => setEditSearchUrl(event.currentTarget.value)}
+              />
             </Field>
             <ActionRow submit disabled={updating}>{updating ? 'Saving…' : 'Save'}</ActionRow>
           </form>

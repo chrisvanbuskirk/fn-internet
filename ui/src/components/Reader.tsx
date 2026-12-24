@@ -4,7 +4,7 @@ import { itemSharedWithAgent, refreshCited, useAgentStatus, useChosenRuntime, us
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { ago, plural } from '../lib/format.ts';
-import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
+import { articleToFetch, linkHost, safeLink, siteArticleToFetch } from '../lib/links.ts';
 import { native } from '../lib/native.ts';
 import { besideAfter, showsPage, type Beside, type BesideEvent } from '../lib/page-beside.ts';
 import { episodePath, usePodcastPlayback } from '../lib/podcast-playback.tsx';
@@ -494,7 +494,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
               answers={<><ChatSoFar threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /><Answers threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /></>}
             />
             {runtime && (itemSharedWithAgent(agent, selected)
-              ? <AskField ref={askInput} key={selected.id} runtime={runtime} choices={runtimes} threadKey={`item:${selected.id}`} scope={{ kind: 'item', itemId: selected.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(selected) ? linkHost(selected.url) : undefined} />
+              ? <AskField ref={askInput} key={selected.id} runtime={runtime} choices={runtimes} threadKey={`item:${selected.id}`} scope={{ kind: 'item', itemId: selected.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={(articleToFetch(selected) || siteArticleToFetch(selected)) ? linkHost(selected.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}
           </>
         ) : pane ? pane(openCited) : <div className="detail-bar" data-tauri-drag-region />}

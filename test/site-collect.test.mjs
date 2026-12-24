@@ -764,9 +764,9 @@ test('what a site collected reaches no model and no program', async t => {
   assert.deepEqual((await tool('sync')).items.map(result => result.sourceId), [feed.id]);
   // A search says back the words it was asked for, so the article's own words are what would show it.
   assert.doesNotMatch(JSON.stringify(sent), new RegExp(`${MARK} is in|Subscriber story|"Sports"|paper\\.example\\.com`));
-  // And only sites_list exists for sites in the tool table (no tool adds, signs in, shares, or removes a site).
+  // Only the four bounded site tools exist (no tool adds, shares, changes sections of, or removes a site).
   const { TOOLS } = await import('../dist/core/tools.js');
-  assert.deepEqual(TOOLS.filter(entry => /site/i.test(entry.name)).map(entry => entry.name), ['sites_list']);
+  assert.deepEqual(TOOLS.filter(entry => /site/i.test(entry.name)).map(entry => entry.name).sort(), ['site_read', 'site_search', 'site_sign_in_open', 'sites_list']);
 });
 
 test('per-site agent sharing exposes only shared sites to the on-board agent, never to MCP or programs', async t => {
