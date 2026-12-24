@@ -4,6 +4,7 @@ import {
   clampLightboxZoom,
   collectPostLightboxImages,
   imageAskPrompt,
+  imageAskRequest,
   stepLightboxIndex,
   stepLightboxZoom,
 } from '../ui/src/lib/image-viewer.ts';
@@ -64,4 +65,29 @@ test('imageAskPrompt formats contextual prompts with alt text, multi-image numbe
     imageAskPrompt({ src: '/img/item' }, 0, 1, 'Solar Power Trends'),
     'About the image in “Solar Power Trends”: ',
   );
+});
+
+test('collectPostLightboxImages and imageAskRequest attach stored item slots only when attachable', () => {
+  const media = [
+    { kind: 'image', preview: 'https://example.com/1.jpg', alt: 'Chart A' },
+    { kind: 'image', preview: 'https://example.com/2.jpg', alt: 'Chart B' },
+  ];
+  const attachable = collectPostLightboxImages(media, slot => `/img/${slot}`, 'quote-media', [], 'Quoted', true);
+  assert.equal(attachable.items[0].slot, 'quote-media-0');
+  assert.equal(attachable.items[1].slot, 'quote-media-1');
+
+  const req = imageAskRequest(attachable.items[1], 1, 2, 'Post title');
+  assert.equal(req.prompt, '');
+  assert.deepEqual(req.attachment, {
+    slot: 'quote-media-1',
+    src: '/img/quote-media-1',
+    label: 'Image 2 of 2',
+    alt: 'Chart B',
+  });
+
+  const nonAttachable = collectPostLightboxImages(media, slot => `/thread/${slot}`, 'media', [], 'Reply', false);
+  assert.equal(nonAttachable.items[0].slot, undefined);
+  const fallback = imageAskRequest(nonAttachable.items[0], 0, 2, 'Post title');
+  assert.equal(fallback.attachment, undefined);
+  assert.equal(fallback.prompt, 'About image 1 of 2 (“Chart A”): ');
 });

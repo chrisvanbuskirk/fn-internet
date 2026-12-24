@@ -27,7 +27,7 @@ import { pageContents } from './pages.js';
 import { ELEVENLABS_DEFAULT_VOICE, fetchApiJson, fetchKeyedJson, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type KeyedFetcher, type ProviderWriter, type SpeechProvider, type SpeechSynthesizer } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
-import { postImage, postWords, type PostImageSlot } from './posts.js';
+import { postImage, postWords, type AgentImageSlot, type PostImageSlot } from './posts.js';
 import { blueskyProfile, blueskyFollows, blueskyPackUri, blueskyStarterPack, blueskyStarterPackSearch, type BlueskyStarterPack, type PublicBlueskyIdentity } from '../connectors/bluesky-graph.js';
 import { blueskyActor, blueskyActorFromInput } from '../connectors/bluesky.js';
 import { ChannelAccess } from './channels.js';
@@ -548,6 +548,18 @@ export class InternetService {
     const { post } = this.store.itemGet(id);
     const address = post ? postImage(post, slot) : undefined;
     return address ? this.images.get(address) : undefined;
+  }
+
+  /**
+   * Fetches one stored content image for an item by slot name for explicit model inspection.
+   * Reuses the private image proxy (never an arbitrary URL), negotiates away from AVIF when possible,
+   * and enforces model-supported raster formats and byte limits.
+   */
+  async itemAgentImage(id: string, slot: AgentImageSlot) {
+    const item = this.store.itemGet(id);
+    const address = slot === 'image' ? item.imageUrl : item.post ? postImage(item.post, slot) : undefined;
+    if (!address) return undefined;
+    return this.images.getForModel(address);
   }
 
   /**

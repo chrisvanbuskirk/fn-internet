@@ -3,6 +3,8 @@
  * Kept free of DOM and `api.ts` imports so unit tests can exercise it directly under Node.
  */
 
+import type { AgentImageSlot } from '../../../src/core/types.ts';
+
 export interface LightboxImage {
   src: string;
   alt?: string | undefined;
@@ -10,6 +12,20 @@ export interface LightboxImage {
   width?: number | undefined;
   height?: number | undefined;
   context?: string | undefined;
+  /** Stored library item slot that can be attached inline to an explicit agent question. */
+  slot?: AgentImageSlot | undefined;
+}
+
+export interface ImageAskAttachment {
+  slot: AgentImageSlot;
+  src: string;
+  label: string;
+  alt?: string | undefined;
+}
+
+export interface ImageAskRequest {
+  prompt: string;
+  attachment?: ImageAskAttachment | undefined;
 }
 
 export const LIGHTBOX_ZOOM_STEPS = [1, 1.5, 2, 3, 4] as const;
@@ -56,6 +72,27 @@ export function imageAskPrompt(image: LightboxImage, index: number, total: numbe
   return `About ${label}: `;
 }
 
+/**
+ * Builds an explicit Ask handoff payload from the inspected lightbox image.
+ * When the image maps to a stored slot on the open library item, attaches that slot directly so the
+ * server can forward the proxied pixels inline; otherwise falls back to a text-only prompt prefill.
+ */
+export function imageAskRequest(image: LightboxImage, index: number, total: number, itemTitle?: string): ImageAskRequest {
+  if (image.slot) {
+    const label = total > 1 ? `Image ${index + 1} of ${total}` : 'Attached image';
+    return {
+      prompt: '',
+      attachment: {
+        slot: image.slot,
+        src: image.src,
+        label,
+        ...(image.alt ? { alt: image.alt } : {}),
+      },
+    };
+  }
+  return { prompt: imageAskPrompt(image, index, total, itemTitle) };
+}
+
 export interface MediaLike {
   kind?: 'image' | 'video' | 'gif' | 'audio' | undefined;
   preview?: string | undefined;
@@ -74,20 +111,23 @@ export function collectPostLightboxImages(
   slotPrefix: 'media' | 'quote-media',
   brokenIndices: readonly number[] = [],
   context?: string,
+  attachable = false,
 ): { items: LightboxImage[]; indexMap: Map<number, number> } {
   const broken = new Set(brokenIndices);
   const items: LightboxImage[] = [];
   const indexMap = new Map<number, number>();
   media.forEach((entry, index) => {
     if (!entry.preview || broken.has(index)) return;
+    const slotName = `${slotPrefix}-${index}`;
     indexMap.set(index, items.length);
     items.push({
-      src: resolveSrc(`${slotPrefix}-${index}`),
+      src: resolveSrc(slotName),
       alt: entry.alt,
       kind: entry.kind,
       width: entry.width,
       height: entry.height,
       context,
+      ...(attachable && index >= 0 && index < 20 ? { slot: slotName as AgentImageSlot } : {}),
     });
   });
   return { items, indexMap };

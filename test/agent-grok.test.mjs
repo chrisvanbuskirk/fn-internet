@@ -307,3 +307,30 @@ test('the checks themselves fail closed on missing or odd reports', () => {
   assert.equal(grokToolCallRefusal({ rawInput: { query: 'items' }, title: 'search_tool' }, ours), null);
   assert.equal(grokToolCallRefusal({ rawInput: { file: '/tmp/x.json' } }, ours), 'use_tool with a file');
 });
+
+test('explicitly attached images go as ACP image prompt blocks, and fail closed if Grok does not advertise image support', { timeout: 20_000 }, async t => {
+  const image = { slot: 'quote-media-0', contentType: 'image/jpeg', data: '/9j/4AAQ' };
+  const supported = setup(t, { steps: [chunk('Looks like a poster.')] });
+  const ok = await play(supported.runtime, input({ prompt: 'What does it say?', images: [image] }));
+  assert.deepEqual(ok, [{ type: 'text', text: 'Looks like a poster.' }]);
+  assert.deepEqual(sent(supported.records(), 'session/prompt')[0].params.prompt, [
+    { type: 'text', text: 'What does it say?' },
+    { type: 'image', data: '/9j/4AAQ', mimeType: 'image/jpeg' },
+  ]);
+
+  const unsupported = setup(t, {
+    initialize: {
+      agentCapabilities: {
+        loadSession: true,
+        promptCapabilities: { image: false },
+        mcpCapabilities: { http: true, sse: true },
+        _meta: { 'x.ai/hooks': { blockingEvents: ['pre_tool_use', 'stop', 'subagent_stop'], decisions: ['deny', 'block'], stopSignals: ['continue', 'stopReason', 'additionalContext'] } },
+      },
+    },
+    steps: [chunk('should not run')],
+  });
+  const refused = await play(unsupported.runtime, input({ prompt: 'What does it say?', images: [image] }));
+  assert.equal(refused[0].code, 'refused_start');
+  assert.match(refused[0].message, /does not support image attachments/);
+  assert.deepEqual(sent(unsupported.records(), 'session/prompt'), []);
+});

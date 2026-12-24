@@ -187,6 +187,7 @@ EOF
 </tbody>
 </table>
 <p>To have the agent read an item's whole article, a person asks with <code>"scope": {"kind": "item", "itemId": "...", "wholeArticle": true}</code>. It fetches that one address, for that one question.</p>
+<p>To have the agent inspect one image from an item (advertised by <code>agent.image-review</code>), a person asks with <code>"scope": {"kind": "item", "itemId": "...", "imageSlot": "image"}</code> (or <code>card</code>, <code>media-0</code>..<code>media-19</code>, <code>quote-media-0</code>..<code>quote-media-19</code>). The server fetches that stored slot through its private image proxy (up to 3.5 MB JPEG, PNG, GIF, or WebP), passes the image inline for that single turn, and marks the chat as having read untrusted content. Paired devices that can't approve are refused with 403.</p>
 <p>Losing the connection doesn't stop a device's turn. Its answer is stored as it's written, so read the chat with <code>GET /agent/chats/{id}</code> when you're back, and use <code>POST /agent/chats/{id}/stop</code> to end it. A stopped answer keeps what it wrote, with <code>error</code> saying it stopped. A device can only stop its own turn.</p>
 <p>The agent answers one question at a time, whichever device asked, so an abandoned turn holds it for up to two minutes, or until this computer stops it with <code>POST /agent/stop</code>, which the app offers. Removing a device stops its turn, and its next request is refused. If the record of paired devices is damaged, no device can connect, and Settings says how to start again.</p>
 

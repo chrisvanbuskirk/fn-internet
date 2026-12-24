@@ -318,6 +318,22 @@ test('a slow plan read can\'t hold up the list, and the default model gets an ef
   assert.equal(params.effort, 'high');
 });
 
+test('explicitly attached images go inline on turn/start as data URIs with view_image still off', { timeout: 20_000 }, async t => {
+  const image = { slot: 'image', contentType: 'image/webp', data: 'UklGRh4AAABXRUJQ' };
+  const { runtime, records, work } = setup(t, {
+    steps: [item('agentMessage'), delta('Read the chart.'), done],
+  });
+  const events = await play(runtime, input({ prompt: 'Inspect this chart.', images: [image] }));
+  assert.deepEqual(events, [{ type: 'text', text: 'Read the chart.' }]);
+  const start = records().filter(record => record.method === 'turn/start').at(-1).params;
+  assert.deepEqual(start.input, [
+    { type: 'text', text: 'Inspect this chart.', text_elements: [] },
+    { type: 'image', url: 'data:image/webp;base64,UklGRh4AAABXRUJQ' },
+  ]);
+  assert.ok(CODEX_FEATURES_OFF.includes('view_image'));
+  assert.deepEqual(readdirSync(work), [], 'no temp image files are written into the working directory');
+});
+
 test('a plan name with digits is kept', async t => {
   const { runtime } = setup(t, { account: { type: 'chatgpt', email: 'stand-in@example.com', planType: 'ent26' }, models: [codexModel('gpt-a')] });
   await runtime.models();

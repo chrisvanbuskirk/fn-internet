@@ -1606,3 +1606,8 @@ button.post-media-cell.is-inspectable:focus-visible { outline: 2px solid var(--a
 .lightbox-thumb:hover { opacity: .9 }
 .lightbox-thumb.is-current { border-color: #fff; opacity: 1 }
 .lightbox-thumb img { display: block; width: 100%; height: 100%; object-fit: cover }
+.ask-attachment { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface) }
+.ask-attachment img { flex: none; width: 34px; height: 34px; border-radius: 6px; object-fit: cover; background: var(--hover) }
+.ask-attachment-copy { flex: 1; min-width: 0; display: grid; gap: 1px }
+.ask-attachment-copy strong { font-size: 12.5px; font-weight: 560; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.ask-attachment-copy span { font-size: 11.5px; color: var(--muted) }

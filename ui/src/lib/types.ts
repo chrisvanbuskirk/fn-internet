@@ -166,7 +166,8 @@ export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credi
 export interface AgentStatus { available: boolean; busy: boolean; readable: string[]; runtimes: AgentRuntimeStatus[] }
 
 export type SectionFilter = { query?: string; unread?: boolean; favorite?: boolean; connectorId?: string };
-export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
+export type AgentImageSlot = import('../../../src/core/types.ts').AgentImageSlot;
+export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true; imageSlot?: AgentImageSlot } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
 
 export interface PageError { kind: 'certificate' | 'load'; title: string; detail: string }
 export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null }

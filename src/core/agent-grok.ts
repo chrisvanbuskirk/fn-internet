@@ -345,6 +345,9 @@ export class GrokRuntime implements AgentRuntime {
       const initialized = await this.initialize(client);
       const initProblem = checkGrokInitialize(initialized);
       if (initProblem) throw new Refused(initProblem);
+      if (input.images?.length && initialized?.agentCapabilities?.promptCapabilities?.image !== true) {
+        throw new Refused('it does not support image attachments');
+      }
       const created = await client.request('session/new', grokSessionParams(this.workDirectory, input.system, input.maxTurns ?? MAX_MODEL_TURNS)).catch((error: { code?: unknown }) => {
         throw error?.code === AUTH_REQUIRED ? new Refused('it is not signed in') : error;
       });
@@ -383,7 +386,11 @@ export class GrokRuntime implements AgentRuntime {
       const promptId = `fn-internet-${randomBytes(8).toString('hex')}`;
       const finished: { outcome?: Json; failure?: RuntimeEvent } = {};
       prompting = true;
-      void client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: input.prompt }], _meta: { promptId } }, 0)
+      const promptBlocks = [
+        { type: 'text', text: input.prompt },
+        ...(input.images ?? []).map(image => ({ type: 'image', data: image.data, mimeType: image.contentType })),
+      ];
+      void client.request('session/prompt', { sessionId, prompt: promptBlocks, _meta: { promptId } }, 0)
         .then(result => { finished.outcome = result; }, (error: { code?: unknown }) => {
           finished.failure = error?.code === RATE_LIMITED ? fail('usage_limit', USAGE_LIMIT) : error?.code === AUTH_REQUIRED ? fail('runtime_failed', SIGNED_OUT) : fail('runtime_failed', GENERIC);
         })

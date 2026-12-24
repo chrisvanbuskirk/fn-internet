@@ -1,5 +1,6 @@
 import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Headphones, Plus, RefreshCw, Rss, Square, Trash2 } from 'lucide-react';
+import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
+import type { ImageAskAttachment } from '../lib/image-viewer.ts';
 import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
@@ -661,10 +662,12 @@ export const AskField = forwardRef<HTMLInputElement, {
 }>(function AskField({ runtime: chosen, choices, threadKey, scope, placeholder, className, showNotice = false, articleHost, onAsked, onEscape, onShow }, ref) {
   const [draft, setDraft] = useState('');
   const [whole, setWhole] = useState(false);
+  const [attachedImage, setAttachedImage] = useState<ImageAskAttachment | null>(null);
   const thread = useThread(threadKey);
   const placed = scope.kind === 'item' || scope.kind === 'section';
   const { epoch } = useApp();
   usePlaceChat(threadKey, scope.kind === 'item' ? { item: scope.itemId } : scope.kind === 'section' ? { section: scope.section } : null, epoch);
+  useEffect(() => { setAttachedImage(null); }, [threadKey]);
   // A story's or section's chat keeps the agent it began with. Home's requests are each their own chat, so they don't.
   const carried = placed && Boolean(thread?.threadId) ? thread! : null;
   const kept = carried?.runtime ? choices.find(entry => entry.id === carried.runtime) : undefined;
@@ -682,9 +685,14 @@ export const AskField = forwardRef<HTMLInputElement, {
   const mentions = useMentions(draft, setDraft, input);
   useEffect(() => {
     const onPrefill = (event: Event) => {
-      const detail = (event as CustomEvent<{ threadKey?: string; text?: string }>).detail;
-      if (!detail || detail.threadKey !== threadKey || typeof detail.text !== 'string') return;
-      setDraft(detail.text);
+      const detail = (event as CustomEvent<{ threadKey?: string; text?: string; attachment?: ImageAskAttachment }>).detail;
+      if (!detail || detail.threadKey !== threadKey) return;
+      if (detail.attachment && scope.kind === 'item') {
+        setAttachedImage(detail.attachment);
+        if (typeof detail.text === 'string' && detail.text.length > 0) setDraft(detail.text);
+      } else if (typeof detail.text === 'string') {
+        setDraft(detail.text);
+      }
       requestAnimationFrame(() => {
         const el = input.current;
         if (!el) return;
@@ -694,7 +702,7 @@ export const AskField = forwardRef<HTMLInputElement, {
     };
     window.addEventListener('fn:ask-prefill', onPrefill);
     return () => window.removeEventListener('fn:ask-prefill', onPrefill);
-  }, [threadKey]);
+  }, [threadKey, scope.kind]);
   // The notice shows once, beside the item. The list's field waits for it.
   if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that is not ready here. {newChat}</p>;
   if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
@@ -703,16 +711,59 @@ export const AskField = forwardRef<HTMLInputElement, {
     if (!question || busy) return;
     void agentFree().then(free => {
       if (!free) return;
+      const nextScope = scope.kind === 'item'
+        ? {
+            ...scope,
+            ...(whole ? { wholeArticle: true as const } : {}),
+            ...(attachedImage ? { imageSlot: attachedImage.slot } : {}),
+          }
+        : scope;
       setDraft('');
       setWhole(false);
+      setAttachedImage(null);
       onAsked?.();
-      void ask(threadKey, whole && scope.kind === 'item' ? { ...scope, wholeArticle: true } : scope, question, runtime.id, model);
+      void ask(threadKey, nextScope, question, runtime.id, model);
     });
   };
   return (
     <form className={className} onSubmit={event => { event.preventDefault(); submit(); }}>
+      {attachedImage && (
+        <div className="ask-attachment" role="group" aria-label="Attached image">
+          <img src={attachedImage.src} alt="" crossOrigin="anonymous" referrerPolicy="no-referrer" />
+          <div className="ask-attachment-copy">
+            <strong>{attachedImage.label}</strong>
+            <span>Sent with this question</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={busy}
+            onClick={() => {
+              setDraft('Transcribe and explain the text in this image.');
+              requestAnimationFrame(() => {
+                const el = input.current;
+                if (!el) return;
+                el.focus();
+                el.setSelectionRange(el.value.length, el.value.length);
+              });
+            }}
+          >
+            Read text
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={busy}
+            title="Remove attached image"
+            aria-label="Remove attached image"
+            onClick={() => setAttachedImage(null)}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
       <div className="ask-row">
-        <input ref={node => { input.current = node; if (typeof ref === 'function') ref(node); else if (ref) ref.current = node; }} aria-label="Ask" data-ask-field={threadKey} placeholder={placeholder} maxLength={2000} value={draft} {...mentions.aria}
+        <input ref={node => { input.current = node; if (typeof ref === 'function') ref(node); else if (ref) ref.current = node; }} aria-label="Ask" data-ask-field={threadKey} placeholder={attachedImage ? 'Ask about this image…' : placeholder} maxLength={2000} value={draft} {...mentions.aria}
           onChange={event => setDraft(event.currentTarget.value)} onSelect={mentions.onSelect} onBlur={mentions.onBlur} onKeyDown={event => {
           // While people are offered, the arrows, Enter, and Escape are the list's.
           if (mentions.onKeyDown(event)) return;

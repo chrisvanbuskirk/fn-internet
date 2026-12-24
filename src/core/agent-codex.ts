@@ -430,7 +430,11 @@ export class CodexRuntime implements AgentRuntime {
       threadId = thread.thread.id as string;
       const servers = await client.request('mcpServerStatus/list', { threadId, limit: 100 });
       if ((servers?.data ?? []).some((server: { runtimeStatus?: unknown }) => server.runtimeStatus !== 'disabled')) throw new Refused('one of its MCP servers is running');
-      const started = await client.request('turn/start', { threadId, input: [{ type: 'text', text: input.prompt, text_elements: [] }], effort: this.effort(model) });
+      const turnItems = [
+        { type: 'text', text: input.prompt, text_elements: [] },
+        ...(input.images ?? []).map(image => ({ type: 'image', url: `data:${image.contentType};base64,${image.data}` })),
+      ];
+      const started = await client.request('turn/start', { threadId, input: turnItems, effort: this.effort(model) });
       turnId = started?.turn?.id ?? null;
 
       const ours = new Set(input.tools.map(tool => tool.name));

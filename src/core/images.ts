@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fetchImage, type ImageFetcher, type ImageResponse } from '../connectors/http.js';
+import { fetchImage, fetchModelImage, isModelImageType, MAX_AGENT_IMAGE_BYTES, validRasterBytes, type ImageFetcher, type ImageResponse, type ModelImageMimeType } from '../connectors/http.js';
 import { imageUrl } from '../connectors/images.js';
 
 const KEPT_TYPES: Readonly<Record<string, string>> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
@@ -80,6 +80,36 @@ export class ImageCache {
     const request = this.load(url).finally(() => this.pending.delete(url));
     this.pending.set(url, request);
     return request;
+  }
+
+  /**
+   * Resolves a raster image suitable for forwarding inline to a vision model: strictly JPEG, PNG, GIF, or WebP,
+   * magic-byte checked and bounded to `MAX_AGENT_IMAGE_BYTES`. If the UI cache holds AVIF from CDN content
+   * negotiation, retries once without `image/avif` in `Accept`.
+   */
+  async getForModel(value: string): Promise<
+    | { ok: true; body: Buffer; contentType: ModelImageMimeType }
+    | { ok: false; reason: 'unsupported_format' | 'too_large' | 'unavailable' }
+  > {
+    const url = imageUrl(value);
+    if (!url) return { ok: false, reason: 'unavailable' };
+    let image: ImageResponse;
+    try {
+      image = await this.get(url);
+    } catch {
+      return { ok: false, reason: 'unavailable' };
+    }
+    if (image.contentType === 'image/avif' && this.fetcher === fetchImage) {
+      try {
+        image = await fetchModelImage(url, AbortSignal.timeout(15_000));
+      } catch {
+        return { ok: false, reason: 'unsupported_format' };
+      }
+    }
+    if (!isModelImageType(image.contentType)) return { ok: false, reason: 'unsupported_format' };
+    if (image.body.length > MAX_AGENT_IMAGE_BYTES) return { ok: false, reason: 'too_large' };
+    if (!image.body.length || !validRasterBytes(image.contentType, image.body)) return { ok: false, reason: 'unavailable' };
+    return { ok: true, body: image.body, contentType: image.contentType };
   }
 
   private async load(url: string): Promise<ImageResponse> {

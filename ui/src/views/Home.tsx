@@ -367,9 +367,9 @@ export function Home() {
                   detail: { threadKey: `item:${open.id}`, text: `About “${excerpt}”: ` },
                 }));
               } : undefined}
-              onAskImage={runtime && agent.readable.includes(open.connectorId) ? prompt => {
+              onAskImage={runtime && agent.readable.includes(open.connectorId) ? request => {
                 window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
-                  detail: { threadKey: `item:${open.id}`, text: prompt },
+                  detail: { threadKey: `item:${open.id}`, text: request.prompt, attachment: request.attachment },
                 }));
               } : undefined}
               onClose={() => setOpen(null)}

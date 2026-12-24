@@ -48,7 +48,7 @@ function Words({ text, links, onLink }: { text: string; links: PostLink[]; onLin
   })}</>;
 }
 
-function Media({ pictures, media, slot, large, context, onInspectImage }: { pictures: Pictures; media: PostMedia[]; slot: 'media' | 'quote-media'; large?: boolean; context?: string | undefined; onInspectImage?: InspectImageHandler | undefined }) {
+function Media({ pictures, media, slot, large, context, attachable = false, onInspectImage }: { pictures: Pictures; media: PostMedia[]; slot: 'media' | 'quote-media'; large?: boolean; context?: string | undefined; attachable?: boolean; onInspectImage?: InspectImageHandler | undefined }) {
   const [broken, setBroken] = useState<number[]>([]);
   const shown = media.map((entry, index) => ({ entry, index })).filter(({ entry, index }) => entry.preview && !broken.includes(index));
   // A server doesn't always have a picture of a video or a sound, and the post should still say it has one.
@@ -58,7 +58,7 @@ function Media({ pictures, media, slot, large, context, onInspectImage }: { pict
   const many = large && shown.length > 4;
   const visible = !large && shown.length > 4 ? shown.slice(0, 4) : shown;
   const extra = shown.length - visible.length;
-  const gallery = onInspectImage ? collectPostLightboxImages(media, pictures, slot, broken, context) : null;
+  const gallery = onInspectImage ? collectPostLightboxImages(media, pictures, slot, broken, context, attachable) : null;
   return (
     <span className={`post-media ${many ? 'post-media-many' : `post-media-${Math.min(visible.length, 4)}`}${large ? ' is-large' : ''}`} style={large && single?.width && single.height ? { aspectRatio: `${single.width} / ${single.height}` } : undefined}>
       {visible.map(({ entry, index }, position) => {
@@ -118,7 +118,7 @@ function Card({ pictures, card, large, hideImage, onLink }: { pictures: Pictures
   return <span className="post-card">{body}</span>;
 }
 
-function QuotedPost({ pictures, post, large, revealed, onLink, onInspectImage }: { pictures: Pictures; post: PostDetails; large?: boolean; revealed?: boolean; onLink?(href: string): void; onInspectImage?: InspectImageHandler | undefined }) {
+function QuotedPost({ pictures, post, large, revealed, attachable = false, onLink, onInspectImage }: { pictures: Pictures; post: PostDetails; large?: boolean; revealed?: boolean; attachable?: boolean; onLink?(href: string): void; onInspectImage?: InspectImageHandler | undefined }) {
   const quote = post.quote!;
   const wordsHidden = Boolean(quote.warning) && !revealed;
   const mediaHidden = Boolean(post.warning || post.sensitive || quote.warning || quote.sensitive) && !revealed;
@@ -134,7 +134,7 @@ function QuotedPost({ pictures, post, large, revealed, onLink, onInspectImage }:
     {!wordsHidden && quote.text && <span className={large ? 'post-quote-text is-full' : 'post-quote-text'}><Words text={quote.text} links={quote.links} onLink={onLink} /></span>}
     {mediaHidden
       ? !wordsHidden && quote.media.length > 0 && <span className="post-warning"><EyeOff size={12} />Sensitive media</span>
-      : <Media pictures={pictures} media={quote.media} slot="quote-media" large={large} context={`Quoted post by ${quote.author.name}`} onInspectImage={onInspectImage} />}
+      : <Media pictures={pictures} media={quote.media} slot="quote-media" large={large} context={`Quoted post by ${quote.author.name}`} attachable={attachable} onInspectImage={onInspectImage} />}
     {onLink && href && <a className="post-quote-open" href={href} onClick={event => { event.preventDefault(); onLink(href); }}>Open quoted post</a>}
   </>;
   return large ? <div className="post-quote">{body}</div> : <span className="post-quote">{body}</span>;
@@ -218,8 +218,8 @@ export function PostInDetail({ item, post, onLink, onInspectImage }: { item: Ite
       {mediaHidden && hasPictures && !hidden && <p className="post-warning is-large"><EyeOff size={14} />This post's pictures are marked sensitive.</p>}
       {(hidden || (mediaHidden && hasPictures) || quoteHidden) && <p className="post-reveal"><button type="button" className="btn btn-small" onClick={() => setRevealed(true)}>{hidden ? 'Show post' : 'Show what is hidden'}</button></p>}
       {!hidden && <div className="post-parts">
-        {!mediaHidden && <Media pictures={pictures} media={post.media} slot="media" large context={author.name} onInspectImage={onInspectImage} />}
-        {post.quote && <QuotedPost pictures={pictures} post={post} large revealed={revealed} onLink={onLink} onInspectImage={onInspectImage} />}
+        {!mediaHidden && <Media pictures={pictures} media={post.media} slot="media" large context={author.name} attachable onInspectImage={onInspectImage} />}
+        {post.quote && <QuotedPost pictures={pictures} post={post} large revealed={revealed} attachable onLink={onLink} onInspectImage={onInspectImage} />}
         {quotes && !post.quote && <a className="post-quote post-quote-only" href={quotes} onClick={event => { event.preventDefault(); onLink(quotes); }}><Quote size={12} />Open quoted post</a>}
         {post.card && <Card pictures={pictures} card={post.card} large hideImage={mediaHidden} onLink={onLink} />}
       </div>}

@@ -13,7 +13,7 @@ import { PostInDetail } from './Post.tsx';
 import { Conversation } from './Conversation.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
 import { ImageViewer } from './ImageViewer.tsx';
-import type { LightboxImage } from '../lib/image-viewer.ts';
+import type { ImageAskRequest, LightboxImage } from '../lib/image-viewer.ts';
 
 export type Kind = 'article' | 'video' | 'podcast' | 'post';
 
@@ -188,7 +188,7 @@ function RelatedShares({ itemId, onOpenItem }: { itemId: string; onOpenItem?: ((
 }
 
 /** The open item, wherever it was opened from. */
-export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, onAskImage, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; /** Prefills Ask with a prompt about an inspected image. */ onAskImage?: ((prompt: string) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
+export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, onAskImage, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; /** Attaches an inspected image or prefills Ask about it. */ onAskImage?: ((request: ImageAskRequest) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
   const kind = kindOf(item);
   const when = item.publishedAt ?? item.fetchedAt;
   const reasons = 'reasons' in item && Array.isArray(item.reasons) ? item.reasons : [];
@@ -285,7 +285,7 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
               title={kind === 'video' ? 'Watch video' : item.imageUrl ? 'Click to inspect image' : undefined}
               onClick={() => {
                 if (kind === 'video' || !item.imageUrl) { onOpen(item); return; }
-                setLightbox({ images: [{ src: itemImage(item.id), kind: 'image', context: item.sourceName }], index: 0 });
+                setLightbox({ images: [{ src: itemImage(item.id), kind: 'image', slot: 'image', context: item.sourceName }], index: 0 });
               }}
             >
               <Picture item={item} className="detail-picture" fallback={kind === 'video' ? <Play size={22} fill="currentColor" strokeWidth={0} /> : undefined} />

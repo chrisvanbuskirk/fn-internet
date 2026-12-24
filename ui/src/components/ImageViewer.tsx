@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Copy, MessageSquare, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useApp } from '../lib/context.ts';
-import { imageAskPrompt, stepLightboxIndex, stepLightboxZoom, type LightboxImage } from '../lib/image-viewer.ts';
+import { imageAskRequest, stepLightboxIndex, stepLightboxZoom, type ImageAskRequest, type LightboxImage } from '../lib/image-viewer.ts';
 
 async function copyImageToClipboard(src: string): Promise<void> {
   if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
@@ -55,7 +55,7 @@ export function ImageViewer({
   initialIndex?: number;
   title?: string | undefined;
   onClose(): void;
-  onAskImage?: ((prompt: string) => void) | undefined;
+  onAskImage?: ((request: ImageAskRequest) => void) | undefined;
   onOpenOriginal?: (() => void) | undefined;
 }) {
   const { announce, fail } = useApp();
@@ -162,9 +162,9 @@ export function ImageViewer({
 
   const handleAsk = () => {
     if (!onAskImage) return;
-    const prompt = imageAskPrompt(current, index, images.length, title);
+    const request = imageAskRequest(current, index, images.length, title);
     onClose();
-    onAskImage(prompt);
+    onAskImage(request);
   };
 
   const toggleZoom = () => {
@@ -253,7 +253,7 @@ export function ImageViewer({
             <button
               type="button"
               className="lightbox-btn lightbox-btn-primary"
-              title="Ask the agent about this image"
+              title={current.slot ? 'Attach this image and ask the agent' : 'Ask the agent about this image'}
               onClick={handleAsk}
             >
               <MessageSquare size={14} />

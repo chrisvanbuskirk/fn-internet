@@ -484,9 +484,9 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
                   detail: { threadKey: `item:${selected.id}`, text: `About “${excerpt}”: ` },
                 }));
               } : undefined}
-              onAskImage={runtime && agent.readable.includes(selected.connectorId) ? prompt => {
+              onAskImage={runtime && agent.readable.includes(selected.connectorId) ? request => {
                 window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
-                  detail: { threadKey: `item:${selected.id}`, text: prompt },
+                  detail: { threadKey: `item:${selected.id}`, text: request.prompt, attachment: request.attachment },
                 }));
               } : undefined}
               onBack={placeOpen ? () => setPlace('answer') : pane && citedOpen ? () => setCitedOpen(null) : undefined}
