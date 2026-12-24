@@ -19,8 +19,42 @@ function choiceFor(hours: number[] | null): string {
 
 const hoursText = (hours: readonly number[]) => hours.length ? hours.map(hourLabel).join(', ') : 'only when you ask';
 
+/**
+ * Shared 24-hour pill selector used across Refresh schedules (default, X, websites, podcasts, YouTube,
+ * Bluesky, Mastodon, downloads) and Automations so every hour picker shares one legible, consistent style.
+ */
+export function HourPicker({
+  hours,
+  disabled = false,
+  label = 'Hours',
+  onToggle,
+}: {
+  hours: readonly number[];
+  disabled?: boolean;
+  label?: string;
+  onToggle(hour: number): void;
+}) {
+  return (
+    <div className="hour-grid" role="group" aria-label={label}>
+      {Array.from({ length: 24 }, (_, hour) => (
+        <button
+          key={hour}
+          type="button"
+          aria-pressed={hours.includes(hour)}
+          aria-label={hourLabel(hour)}
+          title={hourLabel(hour)}
+          disabled={disabled}
+          onClick={() => onToggle(hour)}
+        >
+          {hourLabel(hour)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** Picks hours of the day, as rows of a grouped form. `sameLabel` offers following the level above, and `canTurnOff` offers only when asked. */
-export function ScheduleEditor({ id, hours, inherited, sameLabel, canTurnOff, nextAt, icon, onSave }: { id: string; hours: number[] | null; inherited: number[]; sameLabel?: string; canTurnOff?: boolean; nextAt: string | null; icon?: RowIcon; onSave(hours: number[] | null): Promise<void> }) {
+export function ScheduleEditor({ id, hours, inherited, sameLabel, canTurnOff, nextAt, icon, extraHint, onSave }: { id: string; hours: number[] | null; inherited: number[]; sameLabel?: string; canTurnOff?: boolean; nextAt: string | null; icon?: RowIcon; extraHint?: ((hours: readonly number[]) => string | null) | undefined; onSave(hours: number[] | null): Promise<void> }) {
   const [draft, setDraft] = useState(hours);
   const [custom, setCustom] = useState(false);
   const [busy, run] = useTask();
@@ -41,9 +75,15 @@ export function ScheduleEditor({ id, hours, inherited, sameLabel, canTurnOff, ne
   const shown = draft ?? inherited;
   const changed = !same(draft, hours);
   const incomplete = draft !== null && !draft.length && !canTurnOff;
+  const liveExtra = extraHint?.(choice === 'off' ? [] : shown) ?? null;
+  const summary = [
+    choice === 'off' ? 'Only when you ask.' : shown.length ? hoursText(shown) : 'Choose at least one hour.',
+    liveExtra,
+    !changed && nextAt ? `next ${moment(nextAt)}` : null,
+  ].filter(Boolean).join(' · ');
   return (
     <>
-      <Row label="How often" htmlFor={id} icon={icon}>
+      <Row label="How often" htmlFor={id} icon={icon} hint={summary}>
         <select id={id} value={choice} onChange={event => pick(event.currentTarget.value)}>
           {sameLabel && <option value="same">{sameLabel} ({hoursText(inherited)})</option>}
           {Object.entries(PRESETS).map(([value, preset]) => <option key={value} value={value}>{preset.label}</option>)}
@@ -52,13 +92,10 @@ export function ScheduleEditor({ id, hours, inherited, sameLabel, canTurnOff, ne
         </select>
       </Row>
       {choice !== 'same' && choice !== 'off' && (
-        <div className="hour-grid" role="group" aria-label="Refresh hours">
-          {Array.from({ length: 24 }, (_, hour) => (
-            <button key={hour} type="button" aria-pressed={shown.includes(hour)} aria-label={hourLabel(hour)} title={hourLabel(hour)} disabled={busy} onClick={() => toggle(hour)}>{hour % 6 === 0 && <span>{hourLabel(hour)}</span>}</button>
-          ))}
+        <div className="hour-grid-row">
+          <HourPicker hours={shown} disabled={busy} label="Refresh hours" onToggle={toggle} />
         </div>
       )}
-      <p className="hint">{choice === 'off' ? 'Only when you ask.' : shown.length ? hoursText(shown) : 'Choose at least one hour.'}{!changed && nextAt ? ` · next ${moment(nextAt)}` : ''}</p>
       {changed && <div className="form-buttons"><button type="button" className="btn" disabled={busy} onClick={() => { setDraft(hours); setCustom(false); }}>Cancel</button><button type="button" className="btn btn-primary" disabled={busy || incomplete} onClick={() => void run(() => onSave(draft))}>Save</button></div>}
     </>
   );

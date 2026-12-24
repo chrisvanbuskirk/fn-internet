@@ -166,7 +166,8 @@ export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credi
 export interface AgentStatus { available: boolean; busy: boolean; readable: string[]; runtimes: AgentRuntimeStatus[] }
 
 export type SectionFilter = { query?: string; unread?: boolean; favorite?: boolean; connectorId?: string };
-export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
+export type AgentImageSlot = import('../../../src/core/types.ts').AgentImageSlot;
+export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true; imageSlot?: AgentImageSlot } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
 
 export interface PageError { kind: 'certificate' | 'load'; title: string; detail: string }
 export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null }
@@ -226,6 +227,22 @@ export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId:
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string; hasAudio?: boolean }
 export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; mime: 'audio/mpeg'; bytes: number; chars: number; generatedAt: string }
 export interface NoteAudioStatus { audio: NoteAudioMeta | null; providers: ('openai' | 'elevenlabs')[] }
+export type ReadAloudProvider = 'system' | 'openai' | 'elevenlabs';
+export type CloudSpeechProvider = 'openai' | 'elevenlabs';
+export interface SpeechVoiceOption { id: string; name: string; detail?: string; category?: string }
+export interface SpeechSettingsView {
+  provider: ReadAloudProvider;
+  openaiVoice: string;
+  elevenlabsVoice: string;
+  elevenlabsVoiceName: string | null;
+  speed: number;
+  providers: CloudSpeechProvider[];
+  openaiVoices: SpeechVoiceOption[];
+  elevenlabsPresets: SpeechVoiceOption[];
+  pricing: { system: string; openai: string; elevenlabs: string };
+}
+export interface SpeechVoicesResult { provider: CloudSpeechProvider; voices: SpeechVoiceOption[]; fetchedFromAccount: boolean }
+export interface SpeechPreview { provider: CloudSpeechProvider; voice: string; chars: number; maxChars: number; truncated: boolean; cost: string; digest: string }
 export interface BackupFile { kind: 'library' | 'chats'; name: string; path: string; bytes: number; createdAt: string; automatic?: boolean }
 export interface BackupSettings { schedule: 'off' | 'daily' | 'weekly'; keep: number; copyTo: string | null; lastAutoAt: string | null; lastAutoError: string | null }
 export interface AgentSending {

@@ -74,7 +74,7 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
       {message.proposals.map(card => <StoredCard key={card.id} card={card} onDecided={onDecided} />)}
       {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} />}
       {message.error && <p className="error-text answer-error" role="alert">{message.error}</p>}
-      {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
+      {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} speechId={`chat:${message.id}`} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
     </div>
   );
 }

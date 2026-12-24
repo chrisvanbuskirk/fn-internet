@@ -383,3 +383,29 @@ test('a saved Anthropic API key makes Claude Code ready without account login an
   });
   assert.equal((await locked.status()).ready, false);
 });
+
+test('explicitly attached images stream as Anthropic content blocks without weakening session settings', async () => {
+  const image = { slot: 'media-0', contentType: 'image/png', data: 'iVBORw0KGgo=' };
+  const { options, prompt, events } = await play([init(), delta('I see text.'), success], {
+    turnInput: input({ prompt: 'Read this screenshot.', images: [image] }),
+  });
+  assert.deepEqual(events, [{ type: 'text', text: 'I see text.' }]);
+  assert.deepEqual(options.tools, []);
+  assert.equal(options.strictMcpConfig, true);
+  assert.equal(options.permissionMode, 'dontAsk');
+  assert.deepEqual(options.settingSources, []);
+  assert.equal(typeof prompt[Symbol.asyncIterator], 'function');
+  const sent = [];
+  for await (const message of prompt) sent.push(message);
+  assert.deepEqual(sent, [{
+    type: 'user',
+    parent_tool_use_id: null,
+    message: {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Read this screenshot.' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+      ],
+    },
+  }]);
+});

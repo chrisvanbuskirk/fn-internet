@@ -10,12 +10,12 @@ with your own AI agent working beside you.
 </p>
 
 <p>
-  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.3" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.3-2563eb?style=flat-square"></a>
+  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.4" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.4-2563eb?style=flat-square"></a>
   <a href="#install"><img alt="macOS: Beta" src="https://img.shields.io/badge/macOS-Beta-16a34a?style=flat-square"></a>
   <a href="#install"><img alt="Windows and Linux: Preview" src="https://img.shields.io/badge/Windows_%26_Linux-Preview-d97706?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-475569?style=flat-square"></a>
   <a href="#build-from-source"><img alt="Node.js 24 or newer" src="https://img.shields.io/badge/Node.js-24%2B-3c873a?style=flat-square"></a>
-  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.75.0" src="https://img.shields.io/badge/OpenAPI-1.75.0-0f766e?style=flat-square"></a>
+  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.77.0" src="https://img.shields.io/badge/OpenAPI-1.77.0-0f766e?style=flat-square"></a>
 </p>
 
 <p>
@@ -41,7 +41,7 @@ with your own AI agent working beside you.
 <br>
 
 > [!IMPORTANT]
-> **fn internet is in Public Beta (v0.4.0-beta.3).** macOS is the Beta platform. Windows and Linux builds are a Preview.
+> **fn internet is in Public Beta (v0.4.0-beta.4).** macOS is the Beta platform. Windows and Linux builds are a Preview.
 >
 > - **Bug reports are open.** Please file them in [GitHub Issues](https://github.com/chrisvanbuskirk/fn-internet/issues). External pull requests remain closed during solo maintenance before 1.0.
 > - **The contracts are not frozen yet.** Until a 1.0 contract freeze, breaking changes to the API, MCP tools, and client conformance are possible.
@@ -114,15 +114,14 @@ Reading one article or listening to one podcast now means fighting through pop-u
 </picture>
 </details>
 
-## What's new in v0.4.0-beta.3
+## What's new in v0.4.0-beta.4
 
 | | |
 | --- | --- |
-| **Create automations with chat** | Start a clean chat straight from Automations or `⌘K` to describe a schedule, scope, and prompt in plain language, then review and approve the confirmation card before saving. |
-| **Podcast Recently Played & player recall** | Jump back into in-progress episodes from a dedicated Recently Played section on desktop and mobile, backed by a new server history endpoint that remembers your last active episode across reloads. |
-| **Live transcription settings refresh** | Changing local Whisper models, transcription tools, or provider API keys in Settings now updates open podcast views right away without reopening the episode. |
-| **Streamlined core & desktop cleanup** | Removed unused code across the server, desktop UI, Tauri shell, and website, and simplified audio streaming, HTTP routing, modals, and SQLite transactions. |
-| **Broadcast tower icon, menus & shortcuts** | Includes the 1930s broadcast tower icon and lightning animation, right-click contextual menus, native macOS text selection, `?` shortcuts, automatic library backups, and podcast sleep timer from earlier `v0.4.0` betas. |
+| **Read aloud with OS, OpenAI & ElevenLabs voices** | Listen to full articles and agent replies on desktop using free system voices or confirmed OpenAI and ElevenLabs speech synthesis, with upfront price estimates, playback controls, and voice pickers in Settings. |
+| **Image lightbox & sandboxed agent image review** | Click any article photo, card preview, or social post image to open a full-window zoomable gallery with alt text, then send a single library image directly to Claude Code, Codex, or Grok Build through the server's private proxy. |
+| **Custom X budgets & unified 24-hour picker** | Enter any custom X daily allowance from $0.01 to $100.00 before or after starting collection, and pick refresh or automation hours from a shared labeled 24-hour pill grid with live X daily post cost hints. |
+| **Create automations with chat & earlier Beta highlights** | Includes conversational automation setup from Automations or `⌘K`, Podcast Recently Played recall, live transcription refresh, broadcast tower icon, right-click menus, native macOS text selection, `?` shortcuts, and automatic backups from earlier `v0.4.0` betas. |
 
 [All releases and downloads](https://github.com/chrisvanbuskirk/fn-internet/releases)
 
@@ -203,7 +202,7 @@ Google can take a few minutes to email a Takeout link, and it defaults to your b
 <details>
 <summary><strong>Private API, devices, and updates</strong></summary>
 
-- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.75.0`
+- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.77.0`
 - Private **Tailscale Serve** sharing, never public Funnel
 - OAuth 2.0 with PKCE device sign-in and QR pairing, approved on the host
 - Incremental sync for clients through `/changes`

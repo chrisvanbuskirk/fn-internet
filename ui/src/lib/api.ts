@@ -68,3 +68,27 @@ export async function api<T>(path: string, { method = 'GET', body, signal, keepa
   }
   return data as T;
 }
+
+/** Sends a JSON POST expecting binary audio back, parsing JSON error responses into ApiError. */
+export async function apiAudioBlob(path: string, { body, signal }: { body: unknown; signal?: AbortSignal }): Promise<Blob> {
+  const response = await fetch(`${base}/api/v1${path}`, {
+    method: 'POST',
+    signal,
+    credentials: 'omit',
+    cache: 'no-store',
+    headers: {
+      Accept: 'audio/mpeg, application/json',
+      'Content-Type': 'application/json',
+      'X-Fn-Internet': '1',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    let payload: { error?: string; field?: string; code?: string } = {};
+    try { payload = (await response.json()) as typeof payload; } catch { /* Non-JSON error body. */ }
+    const message = payload.error || `The request could not be completed (${response.status}).`;
+    const field = payload.field?.trim();
+    throw new ApiError(field && !message.toLowerCase().includes(field.toLowerCase()) ? `${message} (${field})` : message, response.status, payload.code);
+  }
+  return response.blob();
+}

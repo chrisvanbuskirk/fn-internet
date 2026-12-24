@@ -46,6 +46,15 @@ export function money(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
+/** Parses a dollar allowance like "2", "2.50", or "$15" into integer cents (1..maxCents), or null if invalid. */
+export function parseDailyAllowanceCents(raw: string, maxCents = 10_000): number | null {
+  const trimmed = raw.trim().replace(/^\$\s*/, '');
+  if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(trimmed)) return null;
+  const cents = Math.round(Number(trimmed) * 100);
+  if (!Number.isFinite(cents) || cents < 1 || cents > maxCents) return null;
+  return cents;
+}
+
 /** For a provider's rates, where a tenth of a cent matters. */
 export function moneyMicros(micros: number): string {
   return `$${(micros / 1_000_000).toFixed(micros % 10_000 ? 3 : 2)}`;

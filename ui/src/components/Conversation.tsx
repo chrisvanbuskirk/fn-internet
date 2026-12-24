@@ -5,13 +5,13 @@ import { useApp } from '../lib/context.ts';
 import { ago, dateText } from '../lib/format.ts';
 import { safeLink } from '../lib/links.ts';
 import type { Item, ThreadNode, ThreadView } from '../lib/types.ts';
-import { PostInThread } from './Post.tsx';
+import { PostInThread, type InspectImageHandler } from './Post.tsx';
 
 /**
  * The posts before this one and its replies. Showing it reads only what the server already has; reading more from the
  * provider waits for a click on Load conversation, and nothing here changes the library.
  */
-export function Conversation({ item, onOpenItem }: { item: Item; onOpenItem?: ((id: string) => void) | undefined }) {
+export function Conversation({ item, onOpenItem, onInspectImage }: { item: Item; onOpenItem?: ((id: string) => void) | undefined; onInspectImage?: InspectImageHandler | undefined }) {
   const { fail } = useApp();
   const [view, setView] = useState<ThreadView | null>(null);
   const [loading, setLoading] = useState(false);
@@ -47,7 +47,7 @@ export function Conversation({ item, onOpenItem }: { item: Item; onOpenItem?: ((
         <li key={node.ref} className="thread-entry">
           {node.kind === 'post'
             ? <div className="thread-post">
-              <PostInThread post={node.post} at={node.publishedAt} pictures={slot => threadImage(node.ref, slot)} onLink={onLink} />
+              <PostInThread post={node.post} at={node.publishedAt} pictures={slot => threadImage(node.ref, slot)} onLink={onLink} onInspectImage={onInspectImage} />
               <span className="thread-actions">
                 <button type="button" className="btn btn-small" onClick={() => open(node)}>{node.item && onOpenItem ? 'Open' : `Open on ${provider}`}</button>
                 {node.item && <span className="hint">In your library{node.item.read ? ' · Seen' : ''}{node.item.saved ? ' · Saved' : ''}</span>}

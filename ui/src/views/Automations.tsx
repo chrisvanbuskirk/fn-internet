@@ -8,6 +8,7 @@ import { hourLabel, moment, plural } from '../lib/format.ts';
 import { runCounts, failureGroups, FOLLOW_CHECKS, groupTitle, SCOPES, SECTION_NAMES, sourcesIn, STARTED_BY } from '../lib/refresh.ts';
 import type { AgentChat, Automation, AutomationConnector, AutomationList, AutomationScope, AutomationTarget, AutomationWindow, Note, Page, RefreshRun, RefreshRunDetail, ScheduledJob, ScheduleOverview } from '../lib/types.ts';
 import { ActionRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
+import { HourPicker } from '../components/ScheduleEditor.tsx';
 import { CollectionHistory } from '../components/CollectionHistory.tsx';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
 import { Switch } from '../components/ui.tsx';
@@ -715,12 +716,9 @@ function AutomationPage({ id }: { id: string }) {
                 {DAYS.map((day, index) => <button key={day} type="button" aria-pressed={draft.days.includes(index)} aria-label={DAY_NAMES[index]} title={DAY_NAMES[index]} onClick={() => toggle('days', index)}>{day}</button>)}
               </div>
             </Row>
-            <div className="hour-grid" role="group" aria-label="Hours">
-              {Array.from({ length: 24 }, (_, hour) => (
-                <button key={hour} type="button" aria-pressed={draft.hours.includes(hour)} aria-label={hourLabel(hour)} title={hourLabel(hour)} onClick={() => toggle('hours', hour)}>{hour % 6 === 0 && <span>{hourLabel(hour)}</span>}</button>
-              ))}
-            </div>
-            <p className="hint">{draft.hours.length && draft.days.length ? scheduleText(draft) : 'Choose at least one day and one hour.'}</p>
+            <Row label="Hours" icon={Clock} stacked hint={draft.hours.length && draft.days.length ? scheduleText(draft) : 'Choose at least one day and one hour.'}>
+              <HourPicker hours={draft.hours} label="Hours" onToggle={hour => toggle('hours', hour)} />
+            </Row>
             {(() => {
               const selectedRuntime = draft.runtime ? agentStatus.runtimes.find(r => r.id === draft.runtime) : agentStatus.runtimes.find(r => r.ready);
               const claudeSubOnly = selectedRuntime?.id === 'claude-code' && selectedRuntime.method === 'subscription'

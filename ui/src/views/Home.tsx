@@ -356,7 +356,25 @@ export function Home() {
         )}
         {open && (
           <section className="detail-pane home-pane" aria-label="Selected item">
-            <Detail item={open} onToggle={toggle} onOpen={item => openWith(item, openPage)} onOpenOutside={item => openWith(item, native.openExternal)} onOpenItem={id => void openItem(id).catch(fail)} onClose={() => setOpen(null)} answers={<><ChatSoFar threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /><Answers threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /></>} />
+            <Detail
+              item={open}
+              onToggle={toggle}
+              onOpen={item => openWith(item, openPage)}
+              onOpenOutside={item => openWith(item, native.openExternal)}
+              onOpenItem={id => void openItem(id).catch(fail)}
+              onAskSelection={runtime && agent.readable.includes(open.connectorId) ? excerpt => {
+                window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
+                  detail: { threadKey: `item:${open.id}`, text: `About “${excerpt}”: ` },
+                }));
+              } : undefined}
+              onAskImage={runtime && agent.readable.includes(open.connectorId) ? request => {
+                window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
+                  detail: { threadKey: `item:${open.id}`, text: request.prompt, attachment: request.attachment },
+                }));
+              } : undefined}
+              onClose={() => setOpen(null)}
+              answers={<><ChatSoFar threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /><Answers threadKey={`item:${open.id}`} onOpen={item => setOpen(item)} onChanged={updated => { if (updated) setOpen(current => current?.id === updated.id ? updated : current); }} /></>}
+            />
             {runtime && (agent.readable.includes(open.connectorId)
               ? <AskField ref={itemAskField} key={open.id} runtime={runtime} choices={runtimes} threadKey={`item:${open.id}`} scope={{ kind: 'item', itemId: open.id }} placeholder="Ask about this…" className="ask-bar" showNotice articleHost={articleToFetch(open) ? linkHost(open.url) : undefined} />
               : <p className="ask-bar ask-state">This source is not shared with the agent.</p>)}

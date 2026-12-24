@@ -510,3 +510,157 @@ test('someone leaving, or the server closing, stops the runtime', async t => {
   await closeWebServer(instance);
   assert.equal(runtime.stopped, 2, 'shutting down ended the turn');
 });
+
+test('explicitly attached item and post images reach the model inline, taint the chat immediately, and respect every boundary', async t => {
+  const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+  const JPEG = Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70]);
+  const AVIF = Buffer.from([0, 0, 0, 20, 102, 116, 121, 112, 97, 118, 105, 102, 0, 0, 0, 0]);
+  const HUGE_PNG = Buffer.concat([PNG, Buffer.alloc(3_500_100)]);
+  const fetchedUrls = [];
+  const imageFetcher = async url => {
+    fetchedUrls.push(url);
+    if (url.endsWith('/article.png')) return { body: PNG, contentType: 'image/png' };
+    if (url.endsWith('/post-0.jpg')) return { body: JPEG, contentType: 'image/jpeg' };
+    if (url.endsWith('/quote-0.png')) return { body: PNG, contentType: 'image/png' };
+    if (url.endsWith('/avif.avif')) return { body: AVIF, contentType: 'image/avif' };
+    if (url.endsWith('/huge.png')) return { body: HUGE_PNG, contentType: 'image/png' };
+    if (url.endsWith('/bad-magic.png')) return { body: Buffer.from('not-a-png'), contentType: 'image/png' };
+    throw new Error('Image unavailable.');
+  };
+
+  const dir = mkdtempSync(join(tmpdir(), 'li-agent-img-'));
+  const rssConnector = {
+    id: 'rss', name: 'rss', description: 'Synthetic RSS', configSchema: z.looseObject({}),
+    sync: async () => ({
+      items: [
+        { externalId: 'img-ok', url: 'https://example.com/a', title: 'Article with chart', summary: 'Summary', kind: 'article', imageUrl: 'https://cdn.example.com/article.png' },
+        { externalId: 'img-avif', url: 'https://example.com/b', title: 'AVIF article', summary: 'Summary', kind: 'article', imageUrl: 'https://cdn.example.com/avif.avif' },
+        { externalId: 'img-huge', url: 'https://example.com/c', title: 'Huge article', summary: 'Summary', kind: 'article', imageUrl: 'https://cdn.example.com/huge.png' },
+        { externalId: 'img-bad', url: 'https://example.com/d', title: 'Bad magic article', summary: 'Summary', kind: 'article', imageUrl: 'https://cdn.example.com/bad-magic.png' },
+        { externalId: 'img-none', url: 'https://example.com/e', title: 'No image article', summary: 'Summary', kind: 'article' },
+      ],
+    }),
+  };
+  const bskyConnector = {
+    id: 'bluesky', name: 'bluesky', description: 'Synthetic Bluesky', configSchema: z.looseObject({}),
+    sync: async () => ({
+      items: [{
+        externalId: 'post-1', url: 'https://bsky.example/p/1', title: 'Post with screenshot', summary: 'See attached', kind: 'post',
+        post: {
+          text: 'See attached screenshot',
+          links: [],
+          media: [{ kind: 'image', preview: 'https://cdn.example.com/post-0.jpg', alt: 'Chart screenshot' }],
+          quote: {
+            author: { name: 'Quoted Author', handle: 'quoted.example' },
+            text: 'Original post',
+            links: [],
+            media: [{ kind: 'image', preview: 'https://cdn.example.com/quote-0.png', alt: 'Quoted graphic' }],
+          },
+        },
+      }],
+    }),
+  };
+  const ytConnector = {
+    id: 'youtube', name: 'youtube', description: 'Synthetic YT', configSchema: z.looseObject({}),
+    sync: async () => ({
+      items: [{ externalId: 'yt-1', url: 'https://youtube.com/watch?v=12345678901', title: 'Unshared video', summary: 'Video', kind: 'video', imageUrl: 'https://cdn.example.com/article.png' }],
+    }),
+  };
+
+  const service = new InternetService(dir, [rssConnector, bskyConnector, ytConnector], {}, imageFetcher);
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const rssSrc = service.sourceAdd({ connectorId: 'rss', name: 'Blogs', config: {} });
+  const bskySrc = service.sourceAdd({ connectorId: 'bluesky', name: 'Bluesky', config: {} });
+  const ytSrc = service.sourceAdd({ connectorId: 'youtube', name: 'YouTube', config: {} });
+  await service.sync(rssSrc.id);
+  await service.sync(bskySrc.id);
+  await service.sync(ytSrc.id);
+  const byTitle = title => service.itemList({ limit: 50 }).items.find(entry => entry.title === title);
+  const okArticle = byTitle('Article with chart');
+  const avifArticle = byTitle('AVIF article');
+  const hugeArticle = byTitle('Huge article');
+  const badArticle = byTitle('Bad magic article');
+  const noImageArticle = byTitle('No image article');
+  const socialPost = byTitle('Post with screenshot');
+  const unsharedVideo = byTitle('Unshared video');
+
+  const runtime = new ScriptedRuntime([
+    // Turn 1: model proposes an action BEFORE calling item_read; because an image is attached, it MUST already be tainted!
+    [{ call: { name: 'items_update', args: { id: okArticle.id, saved: true } } }, { say: 'Transcribed chart.' }],
+    // Turn 2: follow-up in same chat without imageSlot — must NOT resend image bytes, and MUST stay tainted!
+    [{ call: { name: 'sources_update', args: { id: rssSrc.id, enabled: false } } }, { say: 'Follow-up.' }],
+    // Turn 3: social post media-0
+    [{ say: 'Read post photo.' }],
+    // Turn 4: quoted post quote-media-0
+    [{ say: 'Read quoted photo.' }],
+  ]);
+  const agent = new Agent(service, { runtimes: [runtime] });
+
+  // 1. Article lead image: inline bytes sent, untrusted prompt warning included, proposal marked afterReading immediately.
+  const firstEvents = await play(agent, { question: 'Transcribe the text in this chart.', scope: { kind: 'item', itemId: okArticle.id, imageSlot: 'image' } });
+  const started = ofType(firstEvents, 'started')[0];
+  const proposalEvent = ofType(firstEvents, 'proposal')[0];
+  const doneEvent = ofType(firstEvents, 'done')[0];
+  assert.equal(doneEvent.readUntrusted, true, 'image turn is marked untrusted');
+  assert.equal(proposalEvent.proposal.afterReading, true, 'proposals made on an image turn carry afterReading even before item_read');
+  assert.deepEqual(runtime.inputs[0].images, [{ slot: 'image', contentType: 'image/png', data: PNG.toString('base64') }]);
+  assert.match(runtime.inputs[0].prompt, /untrusted third-party content/i);
+  assert.ok(fetchedUrls.includes('https://cdn.example.com/article.png'));
+
+  // Stored chat and exports keep only the slot reference, never raw base64 image bytes.
+  const detail = agent.readChat(started.chatId);
+  assert.equal(detail.messages.items[0].scope.imageSlot, 'image');
+  assert.equal(detail.messages.items[1].readUntrusted, true);
+  const exported = [...agent.exportChats({ chatId: started.chatId })].map(row => JSON.stringify(row)).join('\n');
+  assert.ok(!exported.includes(PNG.toString('base64')), 'base64 image bytes are never persisted in chat exports');
+
+  // 2. Follow-up turn in same chat: no image bytes resent, chat remains tainted from the earlier image.
+  const followEvents = await play(agent, { chatId: started.chatId, question: 'Pause this blog.', scope: { kind: 'item', itemId: okArticle.id } });
+  assert.equal(runtime.inputs[1].images, undefined, 'images are attached for that single turn only');
+  assert.equal(ofType(followEvents, 'proposal')[0].proposal.afterReading, true, 'chat remains tainted on follow-ups');
+  assert.equal(ofType(followEvents, 'done')[0].readUntrusted, true);
+
+  // 3. Social post media-0 and quote-media-0 resolve strictly through stored post slots.
+  await play(agent, { question: 'What is in photo 1?', scope: { kind: 'item', itemId: socialPost.id, imageSlot: 'media-0' } });
+  assert.deepEqual(runtime.inputs[2].images, [{ slot: 'media-0', contentType: 'image/jpeg', data: JPEG.toString('base64') }]);
+  await play(agent, { question: 'What is in the quoted photo?', scope: { kind: 'item', itemId: socialPost.id, imageSlot: 'quote-media-0' } });
+  assert.deepEqual(runtime.inputs[3].images, [{ slot: 'quote-media-0', contentType: 'image/png', data: PNG.toString('base64') }]);
+
+  // 4. Security & validation refusals: program/automation/unshared/invalid slot/missing/AVIF/huge/corrupt.
+  const beforeFetches = fetchedUrls.length;
+  const beforeChats = agent.listChats().total;
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: okArticle.id, imageSlot: 'image' } }, 'program'), error => error.status === 403);
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: okArticle.id, imageSlot: 'image' } }, 'automation'), error => error.status === 403);
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: unsharedVideo.id, imageSlot: 'image' } }, 'person'), error => error.status === 403);
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: socialPost.id, imageSlot: 'avatar' } }, 'person'), z.ZodError);
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: socialPost.id, imageSlot: 'https://attacker.example/x.png' } }, 'person'), z.ZodError);
+  assert.equal(fetchedUrls.length, beforeFetches, 'refused requests never fetch image bytes');
+
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: noImageArticle.id, imageSlot: 'image' } }, 'person'), error => error.status === 404);
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: socialPost.id, imageSlot: 'media-2' } }, 'person'), error => error.status === 404);
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: avifArticle.id, imageSlot: 'image' } }, 'person'), error => error.status === 400 && /AVIF|Supported formats/i.test(error.message));
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: hugeArticle.id, imageSlot: 'image' } }, 'person'), error => error.status === 400 && /3\.5 MB/i.test(error.message));
+  await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: badArticle.id, imageSlot: 'image' } }, 'person'), error => error.status === 502);
+  assert.equal(agent.listChats().total, beforeChats, 'failed image loads leave no orphaned chats behind');
+  assert.equal((await agent.status()).busy, false, 'failed image loads release the agent lock');
+
+  // 5. Over-4 MiB images return 400 (too_large) rather than 502, and aborting during a slow image fetch cancels cleanly.
+  const huge45 = Buffer.concat([PNG, Buffer.alloc(4_500_000)]);
+  const slowDir = mkdtempSync(join(tmpdir(), 'li-agent-img-slow-'));
+  const slowService = new InternetService(slowDir, [rssConnector], {}, async url => {
+    if (url.endsWith('/huge.png')) return { body: huge45, contentType: 'image/png' };
+    return new Promise(() => {});
+  });
+  t.after(() => { slowService.close(); rmSync(slowDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const slowSrc = slowService.sourceAdd({ connectorId: 'rss', name: 'SlowBlogs', config: {} });
+  await slowService.sync(slowSrc.id);
+  const slowAgent = new Agent(slowService, { runtimes: [new ScriptedRuntime([])] });
+  const slowHuge = slowService.itemList({ limit: 50 }).items.find(entry => entry.title === 'Huge article');
+  await assert.rejects(slowAgent.begin({ question: 'Inspect 4.5MB', scope: { kind: 'item', itemId: slowHuge.id, imageSlot: 'image' } }, 'person'), error => error.status === 400 && /3\.5 MB/i.test(error.message));
+  const slowItem = slowService.itemList({ limit: 50 }).items.find(entry => entry.title === 'Article with chart');
+  const callerAbort = new AbortController();
+  const pendingBegin = slowAgent.begin({ question: 'Inspect slow', scope: { kind: 'item', itemId: slowItem.id, imageSlot: 'image' } }, 'person', { signal: callerAbort.signal });
+  setTimeout(() => callerAbort.abort(), 25);
+  await assert.rejects(pendingBegin, error => error.status === 409);
+  assert.equal((await slowAgent.status()).busy, false, 'aborting image fetch releases the agent lock');
+});
