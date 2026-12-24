@@ -17,7 +17,7 @@ concurrency:
 jobs:
   test:
     name: Cargo test (src-tauri)
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7

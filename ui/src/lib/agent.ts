@@ -7,6 +7,8 @@ import { openPage } from './browser.ts';
 import { openDirectorySearch } from './directory-search.ts';
 import { dispatchUiAction } from './ui-actions.ts';
 import { turnEnded } from './live-turn.ts';
+import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent } from './composer-draft.ts';
+export { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent };
 import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
 
 export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null; audioNoteId?: string | undefined; queueChanged?: true | undefined }
@@ -393,15 +395,14 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
   }
 }
 
-let pendingDraft = '';
-export const composerDraft = () => pendingDraft;
-export const setComposerDraft = (text: string) => { pendingDraft = text; };
-
-/**
- * What Fill my library puts in the chat box, for the person to finish and send. Only what they send goes out, so the
- * topics any search uses are their own words.
- */
-export const FILL_MY_LIBRARY = 'Help me fill my library. I like ';
+/** Opens a clean new Agent chat with `text` prefilled in the composer, focused for the person to finish and send. */
+export function openAgentDraft(text: string, navigate: (hash: string) => void, intent: ComposerIntent = 'default'): void {
+  clearUnsent('agent:new');
+  setComposerDraft(text);
+  setComposerIntent(intent);
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('fn:composer-draft'));
+  navigate('agent');
+}
 
 /** The person's click. Only this window has the token that can apply a proposal. */
 /** Only these settings and local actions can come from a card, whatever a proposal holds. Paths, ports, and sharing are never among them. */

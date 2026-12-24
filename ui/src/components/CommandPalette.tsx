@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { AudioLines, Bookmark, BookmarkPlus, CalendarClock, CalendarDays, Folder, Globe, House, Keyboard, Layers, MessageSquare, Plug, Rss, Search, Settings, StickyNote, Users } from 'lucide-react';
 import { api } from '../lib/api.ts';
-import { agentFree, ask, clearUnsent, setComposerDraft, useAgentStatus, useChosenRuntime, useNoticeSeen } from '../lib/agent.ts';
+import { agentFree, ask, clearUnsent, CREATE_AUTOMATION, openAgentDraft, useAgentStatus, useChosenRuntime, useNoticeSeen } from '../lib/agent.ts';
 import { useApp } from '../lib/context.ts';
 import { linkHost, safeLink } from '../lib/links.ts';
 import type { Item, Note, Page } from '../lib/types.ts';
@@ -61,9 +61,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
   }, [navigate, onClose]);
 
   const prefillAgent = useCallback((text: string) => {
-    setComposerDraft(text);
-    window.dispatchEvent(new Event('fn:composer-draft'));
-    navigate('agent');
+    openAgentDraft(text, navigate);
   }, [navigate]);
 
   const askNow = useCallback((question: string) => {
@@ -120,6 +118,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
       { id: 'v:youtube', group: 'Views', label: 'YouTube', keywords: 'youtube videos channels', icon: <YouTubeGlyph size={15} />, run: () => go('youtube') },
       { id: 'v:agent', group: 'Views', label: 'Agent', keywords: 'agent chat assistant', icon: <MessageSquare size={15} />, run: () => go('agent') },
       { id: 'v:automations', group: 'Views', label: 'Automations', keywords: 'automations schedules runs', icon: <CalendarClock size={15} />, run: () => go('automations') },
+      ...(runtime ? [{ id: 'a:create-automation-chat', group: 'Actions', label: 'Create automation with chat', detail: 'Agent', keywords: 'new automation schedule briefing chat agent create', icon: <CalendarClock size={15} />, run: () => { closeAgentReadingList(); openAgentDraft(CREATE_AUTOMATION, navigate, 'automation'); onClose(); } }] : []),
       { id: 'v:browser', group: 'Views', label: 'Browser', keywords: 'browser web page', icon: <Globe size={15} />, run: () => go('browser') },
       { id: 'v:connections', group: 'Views', label: 'Connections', keywords: 'connections add feeds sources directory', icon: <Plug size={15} />, run: () => { onClose(); openConnections(); } },
       { id: 'v:settings', group: 'Views', label: 'Settings', keywords: 'settings preferences sharing', icon: <Settings size={15} />, run: () => { onClose(); openSettings('general'); } },
