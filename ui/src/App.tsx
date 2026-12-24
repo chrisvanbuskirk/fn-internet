@@ -12,8 +12,10 @@ import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as re
 import { inApp, native } from './lib/native.ts';
 import { chooseTextSize, stepTextSize, textSize, textSizeKey } from './lib/text-size.ts';
 import { PlaybackProvider, usePodcastPlayback } from './lib/podcast-playback.tsx';
+import { SpeechProvider } from './lib/speech.tsx';
 import { NowPlaying } from './components/NowPlaying.tsx';
 import { PodcastBar } from './components/PodcastBar.tsx';
+import { SpeechBar } from './components/SpeechBar.tsx';
 import { PodcastExcerpt } from './components/PodcastExcerpt.tsx';
 import { AgentReadingList } from './components/AgentReadingList.tsx';
 import { CommandPalette } from './components/CommandPalette.tsx';
@@ -697,7 +699,7 @@ export function App() {
   const showWizard = onboardingOpen && onboardingState !== null && !settingsModal && !connectionsModal && !sourceSettingsId;
 
   return (
-    <AppContext.Provider value={value}><PlaybackProvider key={server.url}>
+    <AppContext.Provider value={value}><PlaybackProvider key={server.url}><SpeechProvider>
       <UiActionBridge />
       {showWizard ? (
         <OnboardingModal
@@ -757,6 +759,7 @@ export function App() {
           <NowPlaying />
           {/* Across the bottom of the whole window, under the sidebar, the page, and any column on the right. */}
           <PodcastBar />
+          <SpeechBar />
         </div>
       )}
       {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
@@ -800,6 +803,6 @@ export function App() {
       )}
       {/* A page would cover it in the Browser view, so a notice shows above the page there instead. */}
       <div className={`toast${notice && route.view !== 'browser' ? ' is-visible' : ''}`} role="status" aria-live="polite" aria-atomic="true">{notice}</div>
-    </PlaybackProvider></AppContext.Provider>
+    </SpeechProvider></PlaybackProvider></AppContext.Provider>
   );
 }

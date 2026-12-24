@@ -4,6 +4,7 @@ import { AudioLines, Check, ListMusic, Moon, Pause, Play, Plus, RotateCcw, Rotat
 import { itemImage } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
+import { useSpeech } from '../lib/speech.tsx';
 import { audioTime } from '../lib/podcasts.ts';
 import { SLEEP_TIMED_PRESETS, isTimedSleepOption, type SleepTimerOption } from '../lib/sleep-timer.ts';
 import { currentPassage } from '../lib/transcript-timeline.ts';
@@ -27,12 +28,13 @@ function Artwork({ id }: { id: string }) {
 export function PodcastBar() {
   const { settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen } = useApp();
   const p = usePodcastPlayback();
+  const speech = useSpeech();
   const { track, queue, panel } = p;
   const sleepMenu = useRef<HTMLDetailsElement>(null);
   const chapterTimes = useMemo(() => (track?.detail.chapters ?? []).map(({ startTime }, index) => ({ time: startTime, index })), [track?.detail.chapters]);
   const modalOpen = settingsOpen || connectionsOpen || sourceSettingsOpen || onboardingOpen;
   useEffect(() => {
-    if (!track || modalOpen) return;
+    if (!track || modalOpen || speech.session) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key !== ' ') return;
       const target = event.target as HTMLElement | null;
@@ -42,8 +44,8 @@ export function PodcastBar() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [modalOpen, p, track]);
-  if (!track) return null;
+  }, [modalOpen, p, speech.session, track]);
+  if (!track || speech.session) return null;
   const chooseSleep = (option: SleepTimerOption) => {
     p.setSleepTimer(option);
     if (sleepMenu.current) sleepMenu.current.open = false;

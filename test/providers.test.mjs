@@ -237,10 +237,12 @@ test('speech keys stay bounded: unused ones reach only their free check, and Ope
   assert.equal(search.inputSchema.safeParse({ provider: 'openai', query: 'lamp repair' }).success, false);
   assert.equal(keyedRequest('anthropic', KEY_CHECKS.anthropic.url, { apiKey: keyFor({ id: 'anthropic' }) }).method, 'GET');
   assert.throws(() => keyedRequest('anthropic', 'https://api.anthropic.com/v1/messages', { apiKey: keyFor({ id: 'anthropic' }), body: { model: 'claude' } }), /not allowed/);
-  // ElevenLabs and OpenAI JSON keyedRequest still only reach their free checks.
+  // ElevenLabs and OpenAI JSON keyedRequest reach only their reviewed free GET reads.
   const elKey = keyFor({ id: 'elevenlabs' });
   const oaKey = keyFor({ id: 'openai' });
   assert.equal(keyedRequest('elevenlabs', KEY_CHECKS.elevenlabs.url, { apiKey: elKey }).method, 'GET');
+  assert.equal(keyedRequest('elevenlabs', 'https://api.elevenlabs.io/v1/voices', { apiKey: elKey }).method, 'GET');
+  assert.throws(() => keyedRequest('elevenlabs', 'https://api.elevenlabs.io/v1/voices', { apiKey: elKey, body: {} }), /Invalid/);
   for (const path of ['/v1/text-to-speech/voice', '/v1/dubbing', '/v1/speech-to-text'])
     assert.throws(() => keyedRequest('elevenlabs', `https://api.elevenlabs.io${path}`, { apiKey: elKey, body: { text: 'hello' } }), /not allowed/, `elevenlabs ${path}`);
   assert.equal(keyedRequest('openai', KEY_CHECKS.openai.url, { apiKey: oaKey }).method, 'GET');

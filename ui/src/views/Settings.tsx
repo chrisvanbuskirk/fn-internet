@@ -15,6 +15,7 @@ import { HomeThemes } from '../components/HomeThemes.tsx';
 import { FontTiles, PaletteTiles, ThemeTiles } from '../components/Appearance.tsx';
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
+import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
@@ -76,6 +77,9 @@ export function GeneralPane({ host }: { host: HostState }) {
           </Row>
         )}
       </Section>
+      <div id="settings-read-aloud">
+        <ReadAloudSettings />
+      </div>
       <Section id="settings-general" title={host.settings ? 'Startup' : undefined}>
         {host.settings && (
           <Switch icon={Power} label="Open at login" hint="Starts in the background after you log in, so your other devices can reach the library." checked={host.autostart} disabled={busy}

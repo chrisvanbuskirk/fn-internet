@@ -14,6 +14,7 @@ import { Conversation } from './Conversation.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
 import { ImageViewer } from './ImageViewer.tsx';
 import type { ImageAskRequest, LightboxImage } from '../lib/image-viewer.ts';
+import { ArticleListenControl } from './ReadAloudControl.tsx';
 
 export type Kind = 'article' | 'video' | 'podcast' | 'post';
 
@@ -276,6 +277,14 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
             )}
             {item.author && kind !== 'post' && <p className="detail-author">{item.author}</p>}
           </header>}
+          {kind === 'article' && (
+            <ArticleListenControl
+              itemId={item.id}
+              title={item.title}
+              sourceName={item.sourceName}
+              text={activeWhole ? activeWhole.text : (item.summary ?? '')}
+            />
+          )}
           {kind === 'post' && !post && <p className="detail-post">{text}</p>}
           {(kind === 'video' || kind === 'article' || (kind === 'post' && !post)) && (
             <button

@@ -41,13 +41,15 @@ import { refuseIfServedElsewhere } from './installed-jobs.js';
 const MAX_BODY_BYTES = 16 * 1024;
 /** Notes allow up to 12,000 characters, which can reach ~48 KB in UTF-8 (e.g. CJK or emoji). */
 const MAX_NOTE_BODY_BYTES = 64 * 1024;
+/** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
+const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.76.0';
+export const CONTRACT_VERSION = '1.77.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'agent.image-review'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'agent.image-review'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -1038,6 +1040,14 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         return true;
       };
 
+      const rethrowSpeechProviderError = (error: unknown): never => {
+        if (error instanceof ProviderBusyError) throw new HttpError(429, error.message, 'rate_limited');
+        if (error instanceof ProviderRefusedError) throw new HttpError(error.status === 422 ? 400 : 502, error.message, error.status === 422 ? 'invalid_request' : 'provider_failed');
+        if (error instanceof ProviderUnavailableError || error instanceof ApiRequestError) throw new HttpError(502, error.message, 'provider_failed');
+        if (error instanceof Error && (error.message === 'Speech request timed out.' || error.message === 'Provider request timed out.')) throw new HttpError(502, error.message, 'provider_failed');
+        throw error;
+      };
+
       const handleAdminAndNotes = async (): Promise<boolean> => {
         if (path === '/api/server') {
           method(req, ['GET']); query(url, []);
@@ -1130,11 +1140,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
               // Do not abort synthesis on client disconnect: the provider may already bill for the request.
               json(res, 201, await service.noteAudioGenerate(id, await readJson(req)));
             } catch (error) {
-              if (error instanceof ProviderBusyError) throw new HttpError(429, error.message, 'rate_limited');
-              if (error instanceof ProviderRefusedError) throw new HttpError(error.status === 422 ? 400 : 502, error.message, error.status === 422 ? 'invalid_request' : 'provider_failed');
-              if (error instanceof ProviderUnavailableError || error instanceof ApiRequestError) throw new HttpError(502, error.message, 'provider_failed');
-              if (error instanceof Error && error.message === 'Speech request timed out.') throw new HttpError(502, error.message, 'provider_failed');
-              throw error;
+              rethrowSpeechProviderError(error);
             }
           }
         } else if (/^\/api\/notes\/[^/]+$/.test(path)) {
@@ -1314,6 +1320,49 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           requireHere('A key can only be tested on this computer.');
           z.object({}).strict().parse(await readJson(req));
           json(res, 200, await service.providerKeyTest(id));
+        } else if (path === '/api/speech/settings') {
+          method(req, ['GET', 'PATCH']); query(url, []);
+          if (req.method === 'GET') json(res, 200, service.speechSettingsView());
+          else {
+            requireHere('Speech settings can only be changed on this computer.');
+            requireMarker();
+            json(res, 200, service.speechSettingsSet(await readJson(req)));
+          }
+        } else if (path === '/api/speech/voices') {
+          method(req, ['POST']); query(url, []);
+          requireHere('Loading provider voices is only available on this computer.');
+          requireMarker();
+          const { provider } = z.object({ provider: z.enum(['openai', 'elevenlabs']) }).strict().parse(await readJson(req));
+          try {
+            json(res, 200, await service.speechVoices(provider));
+          } catch (error) {
+            rethrowSpeechProviderError(error);
+          }
+        } else if (path === '/api/speech/preview') {
+          method(req, ['POST']); query(url, []);
+          requireHere('Cloud read-aloud is only available on this computer.');
+          requireMarker();
+          json(res, 200, service.speechPreview(await readJson(req, MAX_SPEECH_BODY_BYTES)));
+        } else if (path === '/api/speech/synthesize') {
+          method(req, ['POST']); query(url, []);
+          requireHere('Cloud read-aloud is only available on this computer.');
+          requireMarker();
+          try {
+            // Do not abort synthesis on client disconnect: the provider may already bill for the request.
+            const audio = await service.speechSynthesize(await readJson(req, MAX_SPEECH_BODY_BYTES));
+            res.writeHead(200, {
+              'Content-Type': audio.mime,
+              'Content-Length': String(audio.bytes.length),
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Speech-Provider': audio.provider,
+              'X-Speech-Voice': audio.voice,
+              'X-Speech-Chars': String(audio.chars),
+            });
+            res.end(audio.bytes);
+          } catch (error) {
+            rethrowSpeechProviderError(error);
+          }
         } else if (path === '/api/connections/plan') {
           method(req, ['POST']); query(url, []);
           const input = z.object({ input: z.string().trim().min(1).max(2048), kind: z.enum(['rss', 'podcast', 'youtube', 'x', 'bluesky']).optional() }).strict().parse(await readJson(req));
