@@ -332,6 +332,16 @@ test('explicitly attached images go inline on turn/start as data URIs with view_
   ]);
   assert.ok(CODEX_FEATURES_OFF.includes('view_image'));
   assert.deepEqual(readdirSync(work), [], 'no temp image files are written into the working directory');
+
+  // Models that explicitly advertise text-only inputModalities refuse image turns cleanly before turn/start.
+  const textOnly = setup(t, {
+    models: [codexModel('gpt-text-only', { isDefault: true, inputModalities: ['text'] })],
+    steps: [done],
+  });
+  const refused = await play(textOnly.runtime, input({ prompt: 'Inspect this chart.', images: [image] }));
+  assert.equal(refused[0].code, 'refused_start');
+  assert.match(refused[0].message, /does not support image attachments/);
+  assert.equal(methods(textOnly.records(), 'turn/start').length, 0);
 });
 
 test('a plan name with digits is kept', async t => {

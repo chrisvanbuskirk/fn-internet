@@ -643,4 +643,24 @@ test('explicitly attached item and post images reach the model inline, taint the
   await assert.rejects(agent.begin({ question: 'Inspect', scope: { kind: 'item', itemId: badArticle.id, imageSlot: 'image' } }, 'person'), error => error.status === 502);
   assert.equal(agent.listChats().total, beforeChats, 'failed image loads leave no orphaned chats behind');
   assert.equal((await agent.status()).busy, false, 'failed image loads release the agent lock');
+
+  // 5. Over-4 MiB images return 400 (too_large) rather than 502, and aborting during a slow image fetch cancels cleanly.
+  const huge45 = Buffer.concat([PNG, Buffer.alloc(4_500_000)]);
+  const slowDir = mkdtempSync(join(tmpdir(), 'li-agent-img-slow-'));
+  const slowService = new InternetService(slowDir, [rssConnector], {}, async url => {
+    if (url.endsWith('/huge.png')) return { body: huge45, contentType: 'image/png' };
+    return new Promise(() => {});
+  });
+  t.after(() => { slowService.close(); rmSync(slowDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const slowSrc = slowService.sourceAdd({ connectorId: 'rss', name: 'SlowBlogs', config: {} });
+  await slowService.sync(slowSrc.id);
+  const slowAgent = new Agent(slowService, { runtimes: [new ScriptedRuntime([])] });
+  const slowHuge = slowService.itemList({ limit: 50 }).items.find(entry => entry.title === 'Huge article');
+  await assert.rejects(slowAgent.begin({ question: 'Inspect 4.5MB', scope: { kind: 'item', itemId: slowHuge.id, imageSlot: 'image' } }, 'person'), error => error.status === 400 && /3\.5 MB/i.test(error.message));
+  const slowItem = slowService.itemList({ limit: 50 }).items.find(entry => entry.title === 'Article with chart');
+  const callerAbort = new AbortController();
+  const pendingBegin = slowAgent.begin({ question: 'Inspect slow', scope: { kind: 'item', itemId: slowItem.id, imageSlot: 'image' } }, 'person', { signal: callerAbort.signal });
+  setTimeout(() => callerAbort.abort(), 25);
+  await assert.rejects(pendingBegin, error => error.status === 409);
+  assert.equal((await slowAgent.status()).busy, false, 'aborting image fetch releases the agent lock');
 });

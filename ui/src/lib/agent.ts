@@ -314,10 +314,12 @@ export function usePlaceChat(key: string, place: ChatPlace | null, epoch = 0): v
 
 async function startTurn(scope: AgentScope | null, question: string, runtime: string, model: string | null | undefined, threadId: string | null, fresh: boolean, signal: AbortSignal, suggested = false): Promise<Response> {
   const response = await agentFetch(threadId ? `/chats/${encodeURIComponent(threadId)}/messages` : '/messages', 'POST', { question, ...(scope ? { scope } : {}), runtime, ...(model !== undefined ? { model } : {}), ...(suggested ? { suggested: true } : {}), ...(!threadId && fresh ? { fresh: true } : {}) }, signal);
-  // The chat may have been deleted elsewhere. The story's or section's next chat carries on, or a new one.
-  if (response.status === 404 && threadId) return startTurn(scope, question, runtime, model, null, false, signal, suggested);
   if (response.ok) return response;
   const data = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+  // Only retry without a chat ID when the chat itself was deleted elsewhere, not when an item or image slot returned 404.
+  if (response.status === 404 && threadId && data?.error === 'Chat not found.') {
+    return startTurn(scope, question, runtime, model, null, false, signal, suggested);
+  }
   if (response.status === 409 && (!data?.code || data.code === 'busy')) setBusyElsewhere(true);
   throw new Error(data?.error || 'The agent could not start.');
 }
@@ -325,12 +327,16 @@ async function startTurn(scope: AgentScope | null, question: string, runtime: st
 /**
  * `suggested` says the person clicked one of the agent's replies rather than typing it. `onStarted` gives the key the
  * conversation goes by once the server has made its chat, for a message that began with no chat to name.
+ * Returns true once the server has started the turn, or false if the request was refused before starting.
  */
-export async function ask(key: string, scope: AgentScope | null, question: string, runtime: string, model?: string | null, suggested = false, onStarted?: (chatId: string) => string): Promise<void> {
-  if (active) return;
+export async function ask(key: string, scope: AgentScope | null, question: string, runtime: string, model?: string | null, suggested = false, onStarted?: (chatId: string) => string): Promise<boolean> {
+  if (active) return false;
   const controller = new AbortController();
   active = controller;
+  let started = false;
   const id = nextExchange++;
+  // One-turn options (`wholeArticle`, `imageSlot`) never carry over to suggested reply buttons.
+  const replyScope: AgentScope | null = scope?.kind === 'item' ? { kind: 'item', itemId: scope.itemId } : scope;
   const update = (change: (exchange: Exchange) => Exchange) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id === id ? change(exchange) : exchange) }));
   publish(key, thread => ({ ...thread, ...(model !== undefined ? { model } : {}), replies: null, exchanges: [...thread.exchanges, { id, question, text: '', citations: [], proposals: [], error: null, running: true, started: false }] }));
   const onEvent = (event: AgentEvent) => {
@@ -345,6 +351,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
         key = named;
       }
       publish(key, thread => ({ ...thread, threadId: event.chatId, runtime: event.runtime, fresh: false }));
+      started = true;
       update(exchange => ({ ...exchange, started: true, messageId: event.messageId }));
     }
     else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name, ...(event.readUntrusted ? { readUntrusted: true } : {}) }));
@@ -359,7 +366,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       });
     }
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
-    else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope, runtime, model } }));
+    else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope: replyScope, runtime, model } }));
     else if (event.type === 'text') update(exchange => ({ ...exchange, text: exchange.text + event.text }));
     else if (event.type === 'proposal') update(exchange => ({ ...exchange, proposals: [...exchange.proposals, { card: event.proposal, state: 'open', message: null }] }));
     else if (event.type === 'citations') update(exchange => ({ ...exchange, citations: event.items }));
@@ -393,6 +400,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     turnEnded();
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('fn:agent-turn-done'));
   }
+  return started;
 }
 
 /** Opens a clean new Agent chat with `text` prefilled in the composer, focused for the person to finish and send. */

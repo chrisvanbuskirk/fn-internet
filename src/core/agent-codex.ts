@@ -9,7 +9,8 @@ import type { NativeSearch, NativeSearchAnswer } from './web-search.js';
 export type CodexSpawn = (path: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; stdio: ['pipe', 'pipe', 'ignore'] }) => ChildProcessWithoutNullStreams;
 
 const START_TIMEOUT_MS = 20_000;
-const MAX_LINE_CHARS = 4 * 1024 * 1024;
+// 8 MiB allows Codex to echo an attached 3.5 MB (4.67 MB base64) image in userMessage/turn events without dropping the frame.
+const MAX_LINE_CHARS = 8 * 1024 * 1024;
 const SIGNED_OUT = 'Codex is not signed in. Run codex login in a terminal, then check again in Settings → Agent.';
 const USAGE_LIMIT = 'Your Codex usage limit has been reached. Try again later.';
 const GENERIC = 'Codex stopped unexpectedly. Try again.';
@@ -214,8 +215,8 @@ export class CodexRuntime implements AgentRuntime {
   private readonly spawn: CodexSpawn;
   /** Read along with the models, because the sign-in check can't see it. */
   private plan: string | null = null;
-  /** The efforts each model takes, because not all of them take the one we ask for. */
-  private readonly efforts = new Map<string, { supported: string[]; standard: string }>();
+  /** The efforts and image support each model takes, because not all of them share the same capabilities. */
+  private readonly efforts = new Map<string, { supported: string[]; standard: string; imageSupported: boolean }>();
   private defaultModel: string | null = null;
 
   constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'>; workDirectory: string; appVersion?: string; spawn?: CodexSpawn }) {
@@ -292,7 +293,14 @@ export class CodexRuntime implements AgentRuntime {
     const { data } = await client.request('model/list', { limit: 50, includeHidden: false });
     const rows = (Array.isArray(data) ? data : []) as Record<string, any>[]; // eslint-disable-line @typescript-eslint/no-explicit-any
     this.defaultModel = codexDefaultModel(rows, config?.model);
-    for (const row of rows) this.efforts.set(String(row.model), { supported: (Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts : []).map((entry: { reasoningEffort?: unknown }) => String(entry?.reasoningEffort ?? entry)), standard: String(row.defaultReasoningEffort ?? EFFORT) });
+    for (const row of rows) {
+      const modalities = Array.isArray(row.inputModalities) ? row.inputModalities : null;
+      this.efforts.set(String(row.model), {
+        supported: (Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts : []).map((entry: { reasoningEffort?: unknown }) => String(entry?.reasoningEffort ?? entry)),
+        standard: String(row.defaultReasoningEffort ?? EFFORT),
+        imageSupported: modalities === null || modalities.includes('image'),
+      });
+    }
     return rows;
   }
 
@@ -420,6 +428,10 @@ export class CodexRuntime implements AgentRuntime {
       if (configProblem) throw new Refused(configProblem);
       if (!input.model || !this.efforts.has(input.model)) await this.listModels(client);
       const model = input.model || this.defaultModel;
+      if (input.images?.length) {
+        const capabilities = model ? this.efforts.get(model) : undefined;
+        if (capabilities && !capabilities.imageSupported) throw new Refused('the selected model does not support image attachments');
+      }
       const thread = await client.request('thread/start', {
         cwd: this.workDirectory, sandbox: 'read-only', approvalPolicy: 'untrusted', ephemeral: true, developerInstructions: input.system,
         ...(model ? { model } : {}),

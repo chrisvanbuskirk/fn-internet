@@ -350,6 +350,14 @@ export const fetchPage: PageFetcher = async (value, signal) => {
 export interface ImageResponse { body: Buffer; contentType: string }
 export type ImageFetcher = (url: string, signal: AbortSignal) => Promise<ImageResponse>;
 
+export class ImageTooLargeError extends Error {
+  constructor(message = 'Image exceeds the size limit.') { super(message); this.name = 'ImageTooLargeError'; }
+}
+
+export class ImageUnsupportedFormatError extends Error {
+  constructor(message = 'Image format is not supported.') { super(message); this.name = 'ImageUnsupportedFormatError'; }
+}
+
 export const MODEL_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const;
 export type ModelImageMimeType = typeof MODEL_IMAGE_TYPES[number];
 const MODEL_IMAGE_TYPE_SET: ReadonlySet<string> = new Set(MODEL_IMAGE_TYPES);
@@ -368,18 +376,33 @@ export function validRasterBytes(type: string | undefined, b: Buffer): boolean {
     : type === 'image/avif' ? b.length >= 12 && b.subarray(4, 8).toString() === 'ftyp' && ['avif', 'avis'].includes(b.subarray(8, 12).toString()) : false;
 }
 
+const isSizeError = (error: unknown) => error instanceof ImageTooLargeError || (error instanceof Error && /exceeded the .+ size limit|too large/i.test(error.message));
+
 /** Public raster images use the same DNS pinning, redirect, cancellation and size boundary as feeds. */
 export const fetchImage: ImageFetcher = async (value, signal) => {
-  const response = await fetchResource(value, { signal, maxBytes: 4 * 1024 * 1024 }, 'image/avif,image/webp,image/png,image/jpeg,image/gif');
-  if (response.status !== 200 || !validRasterBytes(response.contentType, response.body)) throw new Error('Image response is not a supported raster image.');
+  let response: HttpResult;
+  try {
+    response = await fetchResource(value, { signal, maxBytes: 4 * 1024 * 1024 }, 'image/avif,image/webp,image/png,image/jpeg,image/gif');
+  } catch (error) {
+    if (isSizeError(error)) throw new ImageTooLargeError();
+    throw error;
+  }
+  if (response.status !== 200) throw new Error('Image response failed.');
+  if (!validRasterBytes(response.contentType, response.body)) throw new ImageUnsupportedFormatError('Image response is not a supported raster image.');
   return { body: response.body, contentType: response.contentType! };
 };
 
 /** Same boundary as `fetchImage`, asking CDNs for model-supported raster formats (no AVIF) within the agent byte cap. */
 export const fetchModelImage: ImageFetcher = async (value, signal) => {
-  const response = await fetchResource(value, { signal, maxBytes: MAX_AGENT_IMAGE_BYTES }, 'image/webp,image/png,image/jpeg,image/gif');
-  if (response.status !== 200 || !isModelImageType(response.contentType) || !validRasterBytes(response.contentType, response.body)) {
-    throw new Error('Image response is not a supported raster image.');
+  let response: HttpResult;
+  try {
+    response = await fetchResource(value, { signal, maxBytes: MAX_AGENT_IMAGE_BYTES }, 'image/webp,image/png,image/jpeg,image/gif');
+  } catch (error) {
+    if (isSizeError(error)) throw new ImageTooLargeError();
+    throw error;
   }
+  if (response.status !== 200) throw new Error('Image response failed.');
+  if (!isModelImageType(response.contentType)) throw new ImageUnsupportedFormatError();
+  if (!validRasterBytes(response.contentType, response.body)) throw new Error('Image response is not a valid raster image.');
   return { body: response.body, contentType: response.contentType };
 };

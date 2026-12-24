@@ -559,11 +559,15 @@ a.person-name:hover strong { text-decoration: underline }
 .dir-link .dir-trailing { display: flex; align-items: center; gap: 8px; color: var(--text-3) }
 .dir-open { flex: 1; display: flex; align-items: center; gap: 14px; min-width: 0; padding: 0; border: 0; border-radius: 8px; background: none; color: inherit; text-align: left }
 
-.hour-grid { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; padding-bottom: 16px }
-.hour-grid button { position: relative; height: 24px; padding: 0; border: 0; border-radius: 3px; background: var(--active) }
-.hour-grid button:hover:not(:disabled) { background: var(--line-strong) }
-.hour-grid button[aria-pressed="true"] { background: var(--text); opacity: 1 }
-.hour-grid button span { position: absolute; left: 0; top: calc(100% + 2px); color: var(--text-3); font-size: 10px; white-space: nowrap }
+.hour-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; width: 100% }
+.hour-grid button { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--text-2); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1.2; cursor: pointer; transition: background .1s, border-color .1s, color .1s }
+.hour-grid button:hover:not(:disabled) { background: var(--hover); border-color: var(--line-strong); color: var(--text) }
+.hour-grid button[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--raised); opacity: 1 }
+.hour-grid button:disabled { opacity: .45; cursor: default }
+.hour-grid-row { padding-top: 10px; padding-bottom: 12px }
+.x-budget-custom-controls { display: inline-flex; align-items: center; gap: 6px }
+.x-budget-dollar { color: var(--text-2); font-size: 13px; font-weight: 500 }
+.form-value .x-budget-custom-controls input, .x-budget-custom-controls input { width: 84px; text-align: right; font-variant-numeric: tabular-nums }
 
 .banner { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12.5px; line-height: 1.4 }
 .banner > span { flex: 1 }
@@ -1051,7 +1055,6 @@ body:has(.excerpt-sheet[open], .device-sheet[open], .sheet-backdrop) .browser-st
 .form-group .switch-row, .form-sub .switch-row { gap: 16px }
 .form-group .switch-copy, .form-sub .switch-copy { font-size: 13px; line-height: 1.35 }
 .form-group > .keep-warning, .form-sub > .keep-warning { border-radius: 0 }
-.form-group > .hour-grid, .form-sub > .hour-grid { padding-bottom: 28px }
 .form-group > p, .form-sub > p { padding-block: 12px; font-size: 12.5px }
 .form-meter { display: grid; gap: 8px; align-content: center }
 
@@ -1505,7 +1508,7 @@ ol.wiz-plain { display: grid; gap: 8px; margin: 0; padding-left: 20px; color: va
   .settings-nav-label { display: none }
   .settings-nav-item { flex: none; width: auto; height: 28px; padding: 0 10px; gap: 6px; font-size: 12px }
   .settings-nav-text { flex: none }
-  .hour-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); row-gap: 20px }
+  .hour-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px }
 }
 
 @media (max-width: 640px) {

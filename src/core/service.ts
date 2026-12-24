@@ -555,11 +555,11 @@ export class InternetService {
    * Reuses the private image proxy (never an arbitrary URL), negotiates away from AVIF when possible,
    * and enforces model-supported raster formats and byte limits.
    */
-  async itemAgentImage(id: string, slot: AgentImageSlot) {
+  async itemAgentImage(id: string, slot: AgentImageSlot, signal?: AbortSignal) {
     const item = this.store.itemGet(id);
     const address = slot === 'image' ? item.imageUrl : item.post ? postImage(item.post, slot) : undefined;
     if (!address) return undefined;
-    return this.images.getForModel(address);
+    return this.images.getForModel(address, signal);
   }
 
   /**

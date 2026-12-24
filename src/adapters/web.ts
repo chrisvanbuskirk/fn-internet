@@ -509,7 +509,7 @@ async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agen
     if (!named && Object.hasOwn(body, 'chatId')) throw new HttpError(400, 'Name a chat in the address, as /agent/chats/{id}/messages.', 'invalid_request', { field: 'chatId' });
     if (named && Object.hasOwn(body, 'fresh')) throw new HttpError(400, 'A new chat starts at /agent/messages.', 'invalid_request', { field: 'fresh' });
   }
-  const run = await agent.begin({ ...body as object, ...(named ? { chatId: named } : {}) }, device && !device.canApprove ? 'program' : 'person', { onThisComputer: !device });
+  const run = await agent.begin({ ...body as object, ...(named ? { chatId: named } : {}) }, device && !device.canApprove ? 'program' : 'person', { onThisComputer: !device, signal: left.signal });
   const { chatId } = run;
   turns.set(chatId, { controller: left, deviceId: device?.id ?? null });
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'close' });

@@ -607,7 +607,7 @@ export function FirstUseNotice({ runtime, onDone }: { runtime: AgentRuntimeStatu
   const { fail } = useApp();
   return (
     <div className="ask-notice">
-      <p>Your questions, and the titles, summaries, authors, source names, links, and stored podcast transcript passages the agent reads, go to {runtime.provider} through your own login. That account's data settings apply, and questions count against its plan limits or usage credits.</p>
+      <p>Your questions, and the titles, summaries, authors, source names, links, stored podcast transcript passages, and any library images you attach, go to {runtime.provider} through your own login. That account's data settings apply, and questions count against its plan limits or usage credits.</p>
       <div className="actions">
         <button type="button" className="btn btn-small" onClick={() => void native.openExternal(runtime.dataUrl).catch(fail)}>How {runtime.provider} uses data</button>
         <button type="button" className="btn btn-small btn-primary" onClick={onDone}>OK</button>
@@ -709,20 +709,28 @@ export const AskField = forwardRef<HTMLInputElement, {
   const submit = () => {
     const question = draft.trim();
     if (!question || busy) return;
-    void agentFree().then(free => {
+    const savedDraft = draft;
+    const savedWhole = whole;
+    const savedAttachment = attachedImage;
+    void agentFree().then(async free => {
       if (!free) return;
       const nextScope = scope.kind === 'item'
         ? {
             ...scope,
-            ...(whole ? { wholeArticle: true as const } : {}),
-            ...(attachedImage ? { imageSlot: attachedImage.slot } : {}),
+            ...(savedWhole ? { wholeArticle: true as const } : {}),
+            ...(savedAttachment ? { imageSlot: savedAttachment.slot } : {}),
           }
         : scope;
       setDraft('');
       setWhole(false);
       setAttachedImage(null);
       onAsked?.();
-      void ask(threadKey, nextScope, question, runtime.id, model);
+      const started = await ask(threadKey, nextScope, question, runtime.id, model);
+      if (!started) {
+        setDraft(current => (current ? current : savedDraft));
+        setWhole(savedWhole);
+        setAttachedImage(current => (current ?? savedAttachment));
+      }
     });
   };
   return (

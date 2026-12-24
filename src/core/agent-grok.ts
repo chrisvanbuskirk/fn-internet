@@ -29,7 +29,8 @@ const START_TIMEOUT_MS = 30_000;
 const HOOK_TIMEOUT_S = 600;
 const TOOLS_READY_MS = 15_000;
 const EXIT_TIMEOUT_MS = 3_000;
-const MAX_LINE_CHARS = 4 * 1024 * 1024;
+// 8 MiB accommodates echoed payloads when an inline image up to 3.5 MB (4.67 MB base64) is attached.
+const MAX_LINE_CHARS = 8 * 1024 * 1024;
 const MAX_MODEL_TURNS = 16;
 // A run's folder this old belongs to a run that ended without removing it, such as when a server stopped.
 const STALE_RUN_MS = 6 * 60 * 60 * 1000;

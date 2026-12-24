@@ -8,6 +8,7 @@ import {
   stepLightboxIndex,
   stepLightboxZoom,
 } from '../ui/src/lib/image-viewer.ts';
+import { parseDailyAllowanceCents } from '../ui/src/lib/format.ts';
 
 test('zoom clamping and step helpers stay within 1x to 4x', () => {
   assert.equal(clampLightboxZoom(0.5), 1);
@@ -90,4 +91,18 @@ test('collectPostLightboxImages and imageAskRequest attach stored item slots onl
   const fallback = imageAskRequest(nonAttachable.items[0], 0, 2, 'Post title');
   assert.equal(fallback.attachment, undefined);
   assert.equal(fallback.prompt, 'About image 1 of 2 (“Chart A”): ');
+});
+
+test('parseDailyAllowanceCents parses custom dollar budgets cleanly within $0.01 to $100.00', () => {
+  assert.equal(parseDailyAllowanceCents('2'), 200);
+  assert.equal(parseDailyAllowanceCents('$2.50'), 250);
+  assert.equal(parseDailyAllowanceCents(' 0.01 '), 1);
+  assert.equal(parseDailyAllowanceCents('.25'), 25);
+  assert.equal(parseDailyAllowanceCents('100.00'), 10_000);
+  assert.equal(parseDailyAllowanceCents('0'), null);
+  assert.equal(parseDailyAllowanceCents('0.00'), null);
+  assert.equal(parseDailyAllowanceCents('100.01'), null);
+  assert.equal(parseDailyAllowanceCents('1.234'), null);
+  assert.equal(parseDailyAllowanceCents('-5'), null);
+  assert.equal(parseDailyAllowanceCents('abc'), null);
 });

@@ -1055,7 +1055,7 @@ export class Agent {
 
   /** Checks a question and reserves its chat. The returned function must be run. */
   /** `onThisComputer` is false for a paired device, so nothing that has to be applied here runs from one without a card. */
-  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'target' | 'scope' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt' | 'lastSuccessAt'>; scheduled?: boolean } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
+  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false, signal }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'target' | 'scope' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt' | 'lastSuccessAt'>; scheduled?: boolean; signal?: AbortSignal } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
     const parsed = askInput.parse(input);
     // Listing can take a while, so it happens before this holds the agent.
     // With no chat named, a question about a story carries on that story's chat, and one about a section carries on the
@@ -1068,6 +1068,9 @@ export class Agent {
     if (this.active) throw new AgentRequestError(409, BUSY, 'busy');
     if (automation && parsed.chatId) throw new AgentRequestError(400, 'Each run of an automation is a new chat.');
     const controller = new AbortController();
+    const onCallerAbort = () => controller.abort(signal?.reason ?? 'stopped');
+    if (signal?.aborted) throw new AgentRequestError(409, STOPPED_BEFORE_FINISHING);
+    signal?.addEventListener('abort', onCallerAbort, { once: true });
     this.active = controller;
     let leased: { id: string; token: string } | null = null;
     try {
@@ -1089,8 +1092,9 @@ export class Agent {
       const runtime = await this.chooseRuntime(existing?.runtime ?? parsed.runtime, scheduled);
       const model = await this.chosenModel(parsed, existing, runtime, author);
       const images = parsed.scope?.kind === 'item' && parsed.scope.imageSlot
-        ? [await this.loadTurnImage(parsed.scope.itemId, parsed.scope.imageSlot)]
+        ? [await this.loadTurnImage(parsed.scope.itemId, parsed.scope.imageSlot, controller.signal)]
         : undefined;
+      if (controller.signal.aborted) throw new AgentRequestError(409, STOPPED_BEFORE_FINISHING);
       const chat = existing ?? this.chats.chatCreate({ id: randomUUID(), title: automation ? automation.name : chatTitle(parsed.question), named: Boolean(automation), runtime: runtime.id, now: this.iso(), place, ...(automation ? { automationId: automation.id } : {}) });
       this.chats.messageSettle(chat.id, this.iso(), STOPPED_BEFORE_FINISHING);
       const token = randomUUID();
@@ -1104,8 +1108,10 @@ export class Agent {
       this.chats.chatPrepare(chat.id, { runtime: runtime.id, model, title: chat.named || chat.messageCount > 0 ? undefined : chatTitle(parsed.question), now: this.iso() });
       const lease = leased;
       const turn = { ...this.startTurn(parsed, chat.id, runtime, author, model), onThisComputer, digest, automation, ...(images ? { images } : {}) };
-      return Object.assign((signal: AbortSignal) => this.run(parsed, lease, runtime, controller, signal, turn), { chatId: chat.id });
+      signal?.removeEventListener('abort', onCallerAbort);
+      return Object.assign((runSignal: AbortSignal) => this.run(parsed, lease, runtime, controller, runSignal, turn), { chatId: chat.id });
     } catch (error) {
+      signal?.removeEventListener('abort', onCallerAbort);
       if (leased) this.chats.chatTurnEnd(leased.id, leased.token);
       this.active = null;
       throw error;
@@ -1245,14 +1251,16 @@ export class Agent {
   }
 
   /** Fetches one stored library image slot for an explicit human turn. Never takes a client URL. */
-  private async loadTurnImage(itemId: string, slot: AgentImageSlot): Promise<TurnImage> {
+  private async loadTurnImage(itemId: string, slot: AgentImageSlot, signal: AbortSignal): Promise<TurnImage> {
     let outcome;
     try {
-      outcome = await this.service.itemAgentImage(itemId, slot);
+      outcome = await this.service.itemAgentImage(itemId, slot, signal);
     } catch (error) {
+      if (signal.aborted) throw new AgentRequestError(409, STOPPED_BEFORE_FINISHING);
       if (error instanceof Error && error.message.startsWith('Item not found.')) throw new AgentRequestError(404, 'Item not found.');
       throw new AgentRequestError(502, 'Could not load this image to send to the agent.');
     }
+    if (signal.aborted) throw new AgentRequestError(409, STOPPED_BEFORE_FINISHING);
     if (!outcome) throw new AgentRequestError(404, 'This item has no image in that slot.');
     if (!outcome.ok) {
       if (outcome.reason === 'unsupported_format') {
