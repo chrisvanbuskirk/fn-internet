@@ -484,6 +484,11 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
                   detail: { threadKey: `item:${selected.id}`, text: `About “${excerpt}”: ` },
                 }));
               } : undefined}
+              onAskImage={runtime && agent.readable.includes(selected.connectorId) ? prompt => {
+                window.dispatchEvent(new CustomEvent('fn:ask-prefill', {
+                  detail: { threadKey: `item:${selected.id}`, text: prompt },
+                }));
+              } : undefined}
               onBack={placeOpen ? () => setPlace('answer') : pane && citedOpen ? () => setCitedOpen(null) : undefined}
               backLabel={placeOpen ? undefined : paneBack}
               answers={<><ChatSoFar threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /><Answers threadKey={`item:${selected.id}`} onOpen={openCited} onChanged={applied} /></>}

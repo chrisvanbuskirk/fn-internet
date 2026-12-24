@@ -12,6 +12,8 @@ import type { EditionItem, Item, ItemReferences, ItemText } from '../lib/types.t
 import { PostInDetail } from './Post.tsx';
 import { Conversation } from './Conversation.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
+import { ImageViewer } from './ImageViewer.tsx';
+import type { LightboxImage } from '../lib/image-viewer.ts';
 
 export type Kind = 'article' | 'video' | 'podcast' | 'post';
 
@@ -186,7 +188,7 @@ function RelatedShares({ itemId, onOpenItem }: { itemId: string; onOpenItem?: ((
 }
 
 /** The open item, wherever it was opened from. */
-export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
+export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, onAskImage, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; /** Prefills Ask with a prompt about an inspected image. */ onAskImage?: ((prompt: string) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
   const kind = kindOf(item);
   const when = item.publishedAt ?? item.fetchedAt;
   const reasons = 'reasons' in item && Array.isArray(item.reasons) ? item.reasons : [];
@@ -198,8 +200,10 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
   const [whole, setWhole] = useState<ItemText | null>(null);
   const [copied, setCopied] = useState(false);
   const [scrollBox, setScrollBox] = useState<HTMLDivElement | null>(null);
+  const [lightbox, setLightbox] = useState<{ images: LightboxImage[]; index: number } | null>(null);
   useEffect(() => {
     setWhole(null);
+    setLightbox(null);
     if (kind === 'post' || !item.hasText) return;
     const controller = new AbortController();
     void api<ItemText>(`/items/${encodeURIComponent(item.id)}/text`, { signal: controller.signal }).then(setWhole).catch(() => {});
@@ -251,7 +255,7 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
           onAskSelection={onAskSelection}
         />
         <article className={`detail detail-${kind}`} key={item.id}>
-          {post && <PostInDetail item={item} post={post} onLink={onLink ?? (link => void openPage(link).catch(fail))} />}
+          {post && <PostInDetail item={item} post={post} onLink={onLink ?? (link => void openPage(link).catch(fail))} onInspectImage={(images, index) => setLightbox({ images, index })} />}
           {!post && <header>
             <p className="detail-meta">
               {kind === 'post' && <Avatar name={item.sourceName} />}
@@ -274,14 +278,23 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
           </header>}
           {kind === 'post' && !post && <p className="detail-post">{text}</p>}
           {(kind === 'video' || kind === 'article' || (kind === 'post' && !post)) && (
-            <button type="button" className={`detail-picture-button${kind === 'video' ? ' is-video' : ''}`} tabIndex={-1} aria-hidden="true" onClick={() => onOpen(item)}>
+            <button
+              type="button"
+              className={`detail-picture-button${kind === 'video' ? ' is-video' : item.imageUrl ? ' is-inspectable' : ''}`}
+              aria-label={kind === 'video' ? 'Watch video' : item.imageUrl ? 'Inspect image' : undefined}
+              title={kind === 'video' ? 'Watch video' : item.imageUrl ? 'Click to inspect image' : undefined}
+              onClick={() => {
+                if (kind === 'video' || !item.imageUrl) { onOpen(item); return; }
+                setLightbox({ images: [{ src: itemImage(item.id), kind: 'image', context: item.sourceName }], index: 0 });
+              }}
+            >
               <Picture item={item} className="detail-picture" fallback={kind === 'video' ? <Play size={22} fill="currentColor" strokeWidth={0} /> : undefined} />
             </button>
           )}
           {kind === 'podcast' && <><Picture item={item} className="detail-cover" fallback={<AudioLines size={34} />} /><PodcastPlayer key={item.id} item={item} /></>}
           {kind !== 'post' && <Words item={item} whole={activeWhole} summary={text} onLink={onLink} />}
           {href && <p className="detail-host">{hostOf(href)}</p>}
-          {post && <Conversation key={item.id} item={item} onOpenItem={onOpenItem} />}
+          {post && <Conversation key={item.id} item={item} onOpenItem={onOpenItem} onInspectImage={(images, index) => setLightbox({ images, index })} />}
           {reasons.length > 0 && (
             <section className="detail-why">
               <h2>Why this was picked</h2>
@@ -293,6 +306,16 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
           {answers}
         </article>
       </div>
+      {lightbox && (
+        <ImageViewer
+          images={lightbox.images}
+          initialIndex={lightbox.index}
+          title={item.title}
+          onClose={() => setLightbox(null)}
+          onAskImage={onAskImage}
+          onOpenOriginal={href ? () => onOpen(item) : undefined}
+        />
+      )}
     </>
   );
 }
