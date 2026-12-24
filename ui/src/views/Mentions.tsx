@@ -9,6 +9,8 @@ import { safeLink } from '../lib/links.ts';
 import type { InboxEvent, InboxPage, InboxRefresh } from '../lib/types.ts';
 import { Section } from '../components/form.tsx';
 import { PostInThread } from '../components/Post.tsx';
+import { ImageViewer } from '../components/ImageViewer.tsx';
+import type { LightboxImage } from '../lib/image-viewer.ts';
 import { Empty, Segmented } from '../components/ui.tsx';
 
 type Show = 'open' | 'unread' | 'done';
@@ -26,6 +28,7 @@ export function MentionsView() {
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [lightbox, setLightbox] = useState<{ images: LightboxImage[]; index: number } | null>(null);
   const loadingMoreRef = useRef(false);
   const loadSeq = useRef(0);
   const load = useCallback(async (after?: string) => {
@@ -117,7 +120,7 @@ export function MentionsView() {
             {page.items.map(event => (
               <li key={event.id} className={`inbox-row${event.read ? '' : ' is-unread'}`}>
                 <p className="inbox-what">{event.kind === 'reply' ? 'Replied to you' : 'Mentioned you'} · <time dateTime={event.at}>{ago(event.at)}</time>{event.item && ' · In your library'}</p>
-                <PostInThread post={event.post} pictures={slot => inboxImage(event.id, slot)} onLink={onLink} />
+                <PostInThread post={event.post} pictures={slot => inboxImage(event.id, slot)} onLink={onLink} onInspectImage={(images, index) => setLightbox({ images, index })} />
                 <span className="thread-actions">
                   <button type="button" className="btn btn-small" onClick={() => open(event)}>Open on Mastodon</button>
                   <button type="button" className="btn btn-small" disabled={busy === event.id} onClick={() => void change(event, { read: !event.read })}>{event.read ? 'Mark unread' : 'Mark read'}</button>
@@ -129,6 +132,13 @@ export function MentionsView() {
           {page.nextAfter && <p className="people-more"><button type="button" className="btn btn-small" disabled={loadingMore} onClick={() => void load(page.nextAfter!)}>{loadingMore ? 'Loading…' : 'Show more'}</button></p>}
         </>}
       </div></div>
+      {lightbox && (
+        <ImageViewer
+          images={lightbox.images}
+          initialIndex={lightbox.index}
+          onClose={() => setLightbox(null)}
+        />
+      )}
     </div>
   );
 }

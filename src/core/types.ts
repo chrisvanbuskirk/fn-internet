@@ -890,7 +890,24 @@ export interface SectionFilter {
   connectorId?: string;
 }
 
-export type AgentScope = { kind: 'item'; itemId: string } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
+export type AgentImageSlot =
+  | 'image' | 'card'
+  | 'media-0' | 'media-1' | 'media-2' | 'media-3' | 'media-4' | 'media-5' | 'media-6' | 'media-7' | 'media-8' | 'media-9'
+  | 'media-10' | 'media-11' | 'media-12' | 'media-13' | 'media-14' | 'media-15' | 'media-16' | 'media-17' | 'media-18' | 'media-19'
+  | 'quote-media-0' | 'quote-media-1' | 'quote-media-2' | 'quote-media-3' | 'quote-media-4' | 'quote-media-5' | 'quote-media-6' | 'quote-media-7' | 'quote-media-8' | 'quote-media-9'
+  | 'quote-media-10' | 'quote-media-11' | 'quote-media-12' | 'quote-media-13' | 'quote-media-14' | 'quote-media-15' | 'quote-media-16' | 'quote-media-17' | 'quote-media-18' | 'quote-media-19';
+
+export type AgentScope =
+  | { kind: 'item'; itemId: string; wholeArticle?: true; imageSlot?: AgentImageSlot }
+  | { kind: 'section'; section: string; filter?: SectionFilter }
+  | { kind: 'home' };
+
+export interface TurnImage {
+  slot: AgentImageSlot;
+  contentType: 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
+  /** Standard base64-encoded raster image bytes (never a URL or local path). */
+  data: string;
+}
 
 export interface AgentMessage {
   id: string;

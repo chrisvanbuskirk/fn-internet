@@ -58,6 +58,16 @@ export const POST_IMAGE_SLOTS = [
 ] as const;
 export type PostImageSlot = typeof POST_IMAGE_SLOTS[number];
 
+/** Content image slots a person may explicitly attach to an agent question about an item. Never raw URLs or avatars. */
+export const AGENT_IMAGE_SLOTS = [
+  'image', 'card',
+  'media-0', 'media-1', 'media-2', 'media-3', 'media-4', 'media-5', 'media-6', 'media-7', 'media-8', 'media-9',
+  'media-10', 'media-11', 'media-12', 'media-13', 'media-14', 'media-15', 'media-16', 'media-17', 'media-18', 'media-19',
+  'quote-media-0', 'quote-media-1', 'quote-media-2', 'quote-media-3', 'quote-media-4', 'quote-media-5', 'quote-media-6', 'quote-media-7', 'quote-media-8', 'quote-media-9',
+  'quote-media-10', 'quote-media-11', 'quote-media-12', 'quote-media-13', 'quote-media-14', 'quote-media-15', 'quote-media-16', 'quote-media-17', 'quote-media-18', 'quote-media-19',
+] as const;
+export type AgentImageSlot = typeof AGENT_IMAGE_SLOTS[number];
+
 /** The stored address behind a name. A client can only ask by name, so it can't choose what gets fetched. */
 export function postImage(post: PostDetails, slot: PostImageSlot): string | undefined {
   if (slot === 'avatar') return post.author?.avatar;

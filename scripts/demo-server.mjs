@@ -517,7 +517,10 @@ const demoRuntime = {
     if (question.includes('add')) await input.callTool('catalog_add', { catalogId: 'bbc-news' });
     if (question.includes('note')) await input.callTool('note_save', { title: 'A synthetic digest', body: 'Written by the demo server, so no model was involved.' });
     const cited = id ? [id] : read.data.items.map(item => item.id);
-    const answer = `This is a synthetic answer from the demo server, so no model was involved. It would read what the tools return and cite it, like this: ${cited.map(entry => `item:${entry}`).join(' and ')}.`;
+    const attached = input.images?.length
+      ? ` Attached image (${input.images[0].slot}, ${input.images[0].contentType}, ${Math.round(Buffer.from(input.images[0].data, 'base64').length / 1024)} KB) was received inline.`
+      : '';
+    const answer = `This is a synthetic answer from the demo server, so no model was involved.${attached} It would read what the tools return and cite it, like this: ${cited.map(entry => `item:${entry}`).join(' and ')}.`;
     for (const word of answer.split(/(?<= )/)) {
       if (signal.aborted) return;
       await new Promise(resolve => setTimeout(resolve, 25));

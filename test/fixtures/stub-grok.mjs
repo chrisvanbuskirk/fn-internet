@@ -26,7 +26,7 @@ const withPrompt = params => JSON.parse(JSON.stringify(params ?? {}).replaceAll(
 
 const initialize = () => ({
   protocolVersion: 1,
-  agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true }, _meta: { 'x.ai/hooks': { blockingEvents: ['pre_tool_use', 'stop', 'subagent_stop'], decisions: ['deny', 'block'], stopSignals: ['continue', 'stopReason', 'additionalContext'] } } },
+  agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, mcpCapabilities: { http: true, sse: true }, _meta: { 'x.ai/hooks': { blockingEvents: ['pre_tool_use', 'stop', 'subagent_stop'], decisions: ['deny', 'block'], stopSignals: ['continue', 'stopReason', 'additionalContext'] } } },
   authMethods: [{ id: 'cached_token', name: 'cached_token' }],
   _meta: { 'x.ai/mcp/sdk': true, agentVersion: '1.0.93', modelState: scenario.modelState ?? { currentModelId: 'grok-4.7', availableModels: [] } },
   ...scenario.initialize,

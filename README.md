@@ -15,7 +15,7 @@ with your own AI agent working beside you.
   <a href="#install"><img alt="Windows and Linux: Preview" src="https://img.shields.io/badge/Windows_%26_Linux-Preview-d97706?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-475569?style=flat-square"></a>
   <a href="#build-from-source"><img alt="Node.js 24 or newer" src="https://img.shields.io/badge/Node.js-24%2B-3c873a?style=flat-square"></a>
-  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.76.0" src="https://img.shields.io/badge/OpenAPI-1.76.0-0f766e?style=flat-square"></a>
+  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.77.0" src="https://img.shields.io/badge/OpenAPI-1.77.0-0f766e?style=flat-square"></a>
 </p>
 
 <p>
@@ -203,7 +203,7 @@ Google can take a few minutes to email a Takeout link, and it defaults to your b
 <details>
 <summary><strong>Private API, devices, and updates</strong></summary>
 
-- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.76.0`
+- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.77.0`
 - Private **Tailscale Serve** sharing, never public Funnel
 - OAuth 2.0 with PKCE device sign-in and QR pairing, approved on the host
 - Incremental sync for clients through `/changes`

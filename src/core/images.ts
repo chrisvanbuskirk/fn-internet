@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fetchImage, type ImageFetcher, type ImageResponse } from '../connectors/http.js';
+import { fetchImage, fetchModelImage, ImageTooLargeError, ImageUnsupportedFormatError, isModelImageType, MAX_AGENT_IMAGE_BYTES, validRasterBytes, type ImageFetcher, type ImageResponse, type ModelImageMimeType } from '../connectors/http.js';
 import { imageUrl } from '../connectors/images.js';
 
 const KEPT_TYPES: Readonly<Record<string, string>> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
@@ -58,12 +58,15 @@ export class KeptImages {
 
 /** Bounded, shared-by-URL raster cache. No cookies, provider tokens or arbitrary client URLs. */
 export class ImageCache {
-  private readonly cache = new Map<string, { image?: ImageResponse; expires: number }>();
+  private readonly cache = new Map<string, { image?: ImageResponse; reason?: 'too_large' | 'unsupported_format' | 'unavailable'; expires: number }>();
   private readonly pending = new Map<string, Promise<ImageResponse>>();
   private readonly queue: (() => void)[] = [];
   private bytes = 0;
   private active = 0;
-  constructor(private readonly fetcher: ImageFetcher = fetchImage) {}
+  private readonly modelFetcher: ImageFetcher | undefined;
+  constructor(private readonly fetcher: ImageFetcher = fetchImage, modelFetcher?: ImageFetcher) {
+    this.modelFetcher = modelFetcher ?? (fetcher === fetchImage ? fetchModelImage : undefined);
+  }
 
   async get(value: string): Promise<ImageResponse> {
     const url = imageUrl(value);
@@ -71,7 +74,10 @@ export class ImageCache {
     const cached = this.cache.get(url);
     if (cached && cached.expires > Date.now()) {
       this.cache.delete(url); this.cache.set(url, cached);
-      if (!cached.image) throw new Error('Thumbnail unavailable.');
+      if (!cached.image) {
+        if (cached.reason === 'too_large') throw new ImageTooLargeError();
+        throw new Error('Thumbnail unavailable.');
+      }
       return cached.image;
     }
     const existing = this.pending.get(url);
@@ -82,6 +88,56 @@ export class ImageCache {
     return request;
   }
 
+  /**
+   * Resolves a raster image suitable for forwarding inline to a vision model: strictly JPEG, PNG, GIF, or WebP,
+   * magic-byte checked and bounded to `MAX_AGENT_IMAGE_BYTES`. If the UI cache holds AVIF from CDN content
+   * negotiation, retries once without `image/avif` in `Accept`. Honors caller abort signals promptly.
+   */
+  async getForModel(value: string, signal?: AbortSignal): Promise<
+    | { ok: true; body: Buffer; contentType: ModelImageMimeType }
+    | { ok: false; reason: 'unsupported_format' | 'too_large' | 'unavailable' }
+  > {
+    signal?.throwIfAborted();
+    const url = imageUrl(value);
+    if (!url) return { ok: false, reason: 'unavailable' };
+    let image: ImageResponse;
+    try {
+      image = await this.raceAbort(this.get(url), signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (error instanceof ImageTooLargeError) return { ok: false, reason: 'too_large' };
+      return { ok: false, reason: 'unavailable' };
+    }
+    if (image.contentType === 'image/avif' && this.modelFetcher) {
+      const retrySignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000);
+      try {
+        image = await this.modelFetcher(url, retrySignal);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (error instanceof ImageTooLargeError) return { ok: false, reason: 'too_large' };
+        if (error instanceof ImageUnsupportedFormatError) return { ok: false, reason: 'unsupported_format' };
+        return { ok: false, reason: 'unavailable' };
+      }
+    }
+    if (!isModelImageType(image.contentType)) return { ok: false, reason: 'unsupported_format' };
+    if (image.body.length > MAX_AGENT_IMAGE_BYTES) return { ok: false, reason: 'too_large' };
+    if (!image.body.length || !validRasterBytes(image.contentType, image.body)) return { ok: false, reason: 'unavailable' };
+    return { ok: true, body: image.body, contentType: image.contentType };
+  }
+
+  private raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Aborted.'));
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? new Error('Aborted.'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+        error => { signal.removeEventListener('abort', onAbort); reject(error); },
+      );
+    });
+  }
+
   private async load(url: string): Promise<ImageResponse> {
     const signal = AbortSignal.timeout(15_000);
     if (this.active >= 4) await new Promise<void>(resolve => this.queue.push(resolve));
@@ -89,11 +145,15 @@ export class ImageCache {
     try {
       signal.throwIfAborted();
       const image = await this.fetcher(url, signal);
-      if (image.body.length > 4 * 1024 * 1024) throw new Error('Thumbnail too large.');
+      if (image.body.length > 4 * 1024 * 1024) throw new ImageTooLargeError();
       this.remember(url, image, 6 * 60 * 60_000);
       return image;
-    } catch {
-      this.remember(url, undefined, 5 * 60_000);
+    } catch (error) {
+      if (error instanceof ImageTooLargeError) {
+        this.remember(url, undefined, 5 * 60_000, 'too_large');
+        throw error;
+      }
+      this.remember(url, undefined, 5 * 60_000, 'unavailable');
       throw new Error('Thumbnail unavailable.');
     } finally {
       const next = this.queue.shift();
@@ -102,10 +162,10 @@ export class ImageCache {
     }
   }
 
-  private remember(url: string, image: ImageResponse | undefined, ttl: number): void {
+  private remember(url: string, image: ImageResponse | undefined, ttl: number, reason?: 'too_large' | 'unsupported_format' | 'unavailable'): void {
     this.bytes -= this.cache.get(url)?.image?.body.length ?? 0;
     this.cache.delete(url);
-    this.cache.set(url, { image, expires: Date.now() + ttl });
+    this.cache.set(url, { image, ...(reason ? { reason } : {}), expires: Date.now() + ttl });
     this.bytes += image?.body.length ?? 0;
     while (this.bytes > 32 * 1024 * 1024 || this.cache.size > 256) {
       const first = this.cache.keys().next().value!;

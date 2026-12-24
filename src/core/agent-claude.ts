@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
-import type { Options, SDKSystemMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, SDKSystemMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentModel, AgentRuntime, RuntimeEvent, RuntimeStatus, TurnInput } from './agent.js';
+import type { TurnImage } from './types.js';
 import type { AgentCliDetector } from './agent-clis.js';
 import { brokenVersionProblem, cliVersionState } from './agent-cli-versions.js';
 import type { NativeSearch, NativeSearchAnswer } from './web-search.js';
@@ -86,6 +87,30 @@ export function webSearchHits(output: unknown): unknown[] {
     if (hits.length >= SEARCH_HITS_READ) break;
   }
   return hits;
+}
+
+/**
+ * Builds the prompt handed to the Claude Agent SDK. Plain turns stay a string; turns with explicit user-attached
+ * images stream one Anthropic user message carrying base64 image blocks with no filesystem or tool changes.
+ */
+function claudePrompt(prompt: string, images?: readonly TurnImage[]): string | AsyncIterable<SDKUserMessage> {
+  if (!images?.length) return prompt;
+  return (async function* (): AsyncGenerator<SDKUserMessage> {
+    yield {
+      type: 'user',
+      parent_tool_use_id: null,
+      message: {
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          ...images.map(image => ({
+            type: 'image' as const,
+            source: { type: 'base64' as const, media_type: image.contentType, data: image.data },
+          })),
+        ],
+      },
+    };
+  })();
 }
 
 class SearchStopped extends Error {}
@@ -308,7 +333,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     signal.addEventListener('abort', onAbort, { once: true });
     if (signal.aborted) abortController.abort();
     let foreign: string | null = null;
-    const session = sdk.query({ prompt: input.prompt, options: this.options(input, sdk, launch, apiKey, abortController, name => { foreign = name; }, savedKey) });
+    const session = sdk.query({ prompt: claudePrompt(input.prompt, input.images), options: this.options(input, sdk, launch, apiKey, abortController, name => { foreign = name; }, savedKey) });
     const ours = input.tools.map(tool => claudeToolName(tool.name));
     let started = false;
     let streamed = false;

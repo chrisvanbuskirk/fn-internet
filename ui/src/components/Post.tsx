@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from 'react';
-import { CornerDownRight, EyeOff, Heart, MessageCircle, Play, Quote, Repeat2, Volume2 } from 'lucide-react';
+import { CornerDownRight, EyeOff, Heart, Maximize2, MessageCircle, Play, Quote, Repeat2, Volume2 } from 'lucide-react';
 import { postImage } from '../lib/api.ts';
 import { ago, dateText, monogram, tone } from '../lib/format.ts';
+import { collectPostLightboxImages, type LightboxImage } from '../lib/image-viewer.ts';
 import { linkHost, safeLink } from '../lib/links.ts';
 import { peopleHash } from '../lib/people.ts';
 import type { Item, PostDetails, PostLink, PostMedia, PostPerson } from '../lib/types.ts';
 
 /** Where a post's pictures come from, by slot name. The server decides each address. */
 export type Pictures = (slot: string) => string;
+export type InspectImageHandler = (images: LightboxImage[], startIndex: number) => void;
 
 const IMAGE_PROPS = { loading: 'lazy', decoding: 'async', crossOrigin: 'anonymous', referrerPolicy: 'no-referrer' } as const;
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
@@ -46,7 +48,7 @@ function Words({ text, links, onLink }: { text: string; links: PostLink[]; onLin
   })}</>;
 }
 
-function Media({ pictures, media, slot, large }: { pictures: Pictures; media: PostMedia[]; slot: 'media' | 'quote-media'; large?: boolean }) {
+function Media({ pictures, media, slot, large, context, attachable = false, onInspectImage }: { pictures: Pictures; media: PostMedia[]; slot: 'media' | 'quote-media'; large?: boolean; context?: string | undefined; attachable?: boolean; onInspectImage?: InspectImageHandler | undefined }) {
   const [broken, setBroken] = useState<number[]>([]);
   const shown = media.map((entry, index) => ({ entry, index })).filter(({ entry, index }) => entry.preview && !broken.includes(index));
   // A server doesn't always have a picture of a video or a sound, and the post should still say it has one.
@@ -56,17 +58,47 @@ function Media({ pictures, media, slot, large }: { pictures: Pictures; media: Po
   const many = large && shown.length > 4;
   const visible = !large && shown.length > 4 ? shown.slice(0, 4) : shown;
   const extra = shown.length - visible.length;
+  const gallery = onInspectImage ? collectPostLightboxImages(media, pictures, slot, broken, context, attachable) : null;
   return (
     <span className={`post-media ${many ? 'post-media-many' : `post-media-${Math.min(visible.length, 4)}`}${large ? ' is-large' : ''}`} style={large && single?.width && single.height ? { aspectRatio: `${single.width} / ${single.height}` } : undefined}>
-      {visible.map(({ entry, index }, position) => (
-        <span key={index} className="post-media-cell" title={entry.alt}>
-          <img src={pictures(`${slot}-${index}`)} alt={entry.alt ?? ''} {...IMAGE_PROPS} onError={() => setBroken(values => [...values, index])} />
-          {(entry.kind === 'video' || entry.kind === 'gif') && <span className="post-media-badge"><Play size={13} fill="currentColor" strokeWidth={0} /></span>}
-          {entry.kind === 'audio' && <span className="post-media-badge"><Volume2 size={13} /></span>}
-          {entry.alt && large && <span className="post-media-alt">ALT</span>}
-          {extra > 0 && position === visible.length - 1 && <span className="post-media-more" aria-label={`${extra} more`}>+{extra}</span>}
-        </span>
-      ))}
+      {visible.map(({ entry, index }, position) => {
+        const inner = (
+          <>
+            <img src={pictures(`${slot}-${index}`)} alt={entry.alt ?? ''} {...IMAGE_PROPS} onError={() => setBroken(values => [...values, index])} />
+            {(entry.kind === 'video' || entry.kind === 'gif') && <span className="post-media-badge"><Play size={13} fill="currentColor" strokeWidth={0} /></span>}
+            {entry.kind === 'audio' && <span className="post-media-badge"><Volume2 size={13} /></span>}
+            {entry.alt && large && <span className="post-media-alt">ALT</span>}
+            {onInspectImage && <span className="post-media-expand" aria-hidden="true"><Maximize2 size={12} /></span>}
+            {extra > 0 && position === visible.length - 1 && <span className="post-media-more" aria-label={`${extra} more`}>+{extra}</span>}
+          </>
+        );
+        if (gallery && onInspectImage) {
+          const targetIdx = gallery.indexMap.get(index) ?? 0;
+          const label = shown.length > 1
+            ? `Inspect image ${targetIdx + 1} of ${shown.length}${entry.alt ? `: ${entry.alt}` : ''}`
+            : `Inspect image${entry.alt ? `: ${entry.alt}` : ''}`;
+          return (
+            <button
+              key={index}
+              type="button"
+              className="post-media-cell is-inspectable"
+              title={entry.alt || 'Click to inspect image'}
+              aria-label={label}
+              onClick={event => {
+                event.stopPropagation();
+                onInspectImage(gallery.items, targetIdx);
+              }}
+            >
+              {inner}
+            </button>
+          );
+        }
+        return (
+          <span key={index} className="post-media-cell" title={entry.alt}>
+            {inner}
+          </span>
+        );
+      })}
     </span>
   );
 }
@@ -86,7 +118,7 @@ function Card({ pictures, card, large, hideImage, onLink }: { pictures: Pictures
   return <span className="post-card">{body}</span>;
 }
 
-function QuotedPost({ pictures, post, large, revealed, onLink }: { pictures: Pictures; post: PostDetails; large?: boolean; revealed?: boolean; onLink?(href: string): void }) {
+function QuotedPost({ pictures, post, large, revealed, attachable = false, onLink, onInspectImage }: { pictures: Pictures; post: PostDetails; large?: boolean; revealed?: boolean; attachable?: boolean; onLink?(href: string): void; onInspectImage?: InspectImageHandler | undefined }) {
   const quote = post.quote!;
   const wordsHidden = Boolean(quote.warning) && !revealed;
   const mediaHidden = Boolean(post.warning || post.sensitive || quote.warning || quote.sensitive) && !revealed;
@@ -102,7 +134,7 @@ function QuotedPost({ pictures, post, large, revealed, onLink }: { pictures: Pic
     {!wordsHidden && quote.text && <span className={large ? 'post-quote-text is-full' : 'post-quote-text'}><Words text={quote.text} links={quote.links} onLink={onLink} /></span>}
     {mediaHidden
       ? !wordsHidden && quote.media.length > 0 && <span className="post-warning"><EyeOff size={12} />Sensitive media</span>
-      : <Media pictures={pictures} media={quote.media} slot="quote-media" large={large} />}
+      : <Media pictures={pictures} media={quote.media} slot="quote-media" large={large} context={`Quoted post by ${quote.author.name}`} attachable={attachable} onInspectImage={onInspectImage} />}
     {onLink && href && <a className="post-quote-open" href={href} onClick={event => { event.preventDefault(); onLink(href); }}>Open quoted post</a>}
   </>;
   return large ? <div className="post-quote">{body}</div> : <span className="post-quote">{body}</span>;
@@ -156,7 +188,7 @@ export function PostInList({ item, post, saved }: { item: Item; post: PostDetail
 }
 
 /** A post read on its own, with links that work and anything marked sensitive behind a click. */
-export function PostInDetail({ item, post, onLink }: { item: Item; post: PostDetails; onLink(href: string): void }) {
+export function PostInDetail({ item, post, onLink, onInspectImage }: { item: Item; post: PostDetails; onLink(href: string): void; onInspectImage?: InspectImageHandler | undefined }) {
   const [revealed, setRevealed] = useState(false);
   const when = item.publishedAt ?? item.fetchedAt;
   const author = whoWrote(item, post);
@@ -186,8 +218,8 @@ export function PostInDetail({ item, post, onLink }: { item: Item; post: PostDet
       {mediaHidden && hasPictures && !hidden && <p className="post-warning is-large"><EyeOff size={14} />This post's pictures are marked sensitive.</p>}
       {(hidden || (mediaHidden && hasPictures) || quoteHidden) && <p className="post-reveal"><button type="button" className="btn btn-small" onClick={() => setRevealed(true)}>{hidden ? 'Show post' : 'Show what is hidden'}</button></p>}
       {!hidden && <div className="post-parts">
-        {!mediaHidden && <Media pictures={pictures} media={post.media} slot="media" large />}
-        {post.quote && <QuotedPost pictures={pictures} post={post} large revealed={revealed} onLink={onLink} />}
+        {!mediaHidden && <Media pictures={pictures} media={post.media} slot="media" large context={author.name} attachable onInspectImage={onInspectImage} />}
+        {post.quote && <QuotedPost pictures={pictures} post={post} large revealed={revealed} attachable onLink={onLink} onInspectImage={onInspectImage} />}
         {quotes && !post.quote && <a className="post-quote post-quote-only" href={quotes} onClick={event => { event.preventDefault(); onLink(quotes); }}><Quote size={12} />Open quoted post</a>}
         {post.card && <Card pictures={pictures} card={post.card} large hideImage={mediaHidden} onLink={onLink} />}
       </div>}
@@ -201,7 +233,7 @@ export function PostInDetail({ item, post, onLink }: { item: Item; post: PostDet
  * A post in a conversation, read on its own terms: links work, and anything marked sensitive waits for a click. Its
  * pictures come by name from what the server read, so the post can't choose what the app fetches.
  */
-export function PostInThread({ post, at, pictures, onLink }: { post: PostDetails; at?: string | undefined; pictures: Pictures; onLink(href: string): void }) {
+export function PostInThread({ post, at, pictures, onLink, onInspectImage }: { post: PostDetails; at?: string | undefined; pictures: Pictures; onLink(href: string): void; onInspectImage?: InspectImageHandler | undefined }) {
   const [revealed, setRevealed] = useState(false);
   const hidden = !revealed && Boolean(post.warning);
   const mediaHidden = !revealed && (Boolean(post.warning) || Boolean(post.sensitive));
@@ -222,8 +254,8 @@ export function PostInThread({ post, at, pictures, onLink }: { post: PostDetails
       {!hidden && mediaHidden && hasPictures && <span className="post-warning"><EyeOff size={12} />Sensitive media</span>}
       {(hidden || (mediaHidden && hasPictures) || quoteHidden) && <span><button type="button" className="btn btn-small" onClick={() => setRevealed(true)}>{hidden ? 'Show post' : 'Show what is hidden'}</button></span>}
       {!hidden && <>
-        {!mediaHidden && <Media pictures={pictures} media={post.media} slot="media" />}
-        {post.quote && <QuotedPost pictures={pictures} post={post} revealed={revealed} onLink={onLink} />}
+        {!mediaHidden && <Media pictures={pictures} media={post.media} slot="media" context={author?.name} onInspectImage={onInspectImage} />}
+        {post.quote && <QuotedPost pictures={pictures} post={post} revealed={revealed} onLink={onLink} onInspectImage={onInspectImage} />}
         {quotes && !post.quote && <a className="post-quote post-quote-only" href={quotes} onClick={event => { event.preventDefault(); onLink(quotes); }}><Quote size={12} />Open quoted post</a>}
         {post.card && <Card pictures={pictures} card={post.card} hideImage={mediaHidden} onLink={onLink} />}
       </>}

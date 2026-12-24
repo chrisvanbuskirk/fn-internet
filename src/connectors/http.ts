@@ -350,16 +350,59 @@ export const fetchPage: PageFetcher = async (value, signal) => {
 export interface ImageResponse { body: Buffer; contentType: string }
 export type ImageFetcher = (url: string, signal: AbortSignal) => Promise<ImageResponse>;
 
+export class ImageTooLargeError extends Error {
+  constructor(message = 'Image exceeds the size limit.') { super(message); this.name = 'ImageTooLargeError'; }
+}
+
+export class ImageUnsupportedFormatError extends Error {
+  constructor(message = 'Image format is not supported.') { super(message); this.name = 'ImageUnsupportedFormatError'; }
+}
+
+export const MODEL_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const;
+export type ModelImageMimeType = typeof MODEL_IMAGE_TYPES[number];
+const MODEL_IMAGE_TYPE_SET: ReadonlySet<string> = new Set(MODEL_IMAGE_TYPES);
+/** Maximum raw image size forwarded to a vision model (~4.67 MiB base64, safely under provider 5 MiB limits). */
+export const MAX_AGENT_IMAGE_BYTES = 3_500_000;
+
+export function isModelImageType(type: string | undefined): type is ModelImageMimeType {
+  return typeof type === 'string' && MODEL_IMAGE_TYPE_SET.has(type);
+}
+
+export function validRasterBytes(type: string | undefined, b: Buffer): boolean {
+  return type === 'image/jpeg' ? b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255
+    : type === 'image/png' ? b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    : type === 'image/gif' ? ['GIF87a', 'GIF89a'].includes(b.subarray(0, 6).toString('ascii'))
+    : type === 'image/webp' ? b.length >= 12 && b.subarray(0, 4).toString() === 'RIFF' && b.subarray(8, 12).toString() === 'WEBP'
+    : type === 'image/avif' ? b.length >= 12 && b.subarray(4, 8).toString() === 'ftyp' && ['avif', 'avis'].includes(b.subarray(8, 12).toString()) : false;
+}
+
+const isSizeError = (error: unknown) => error instanceof ImageTooLargeError || (error instanceof Error && /exceeded the .+ size limit|too large/i.test(error.message));
+
 /** Public raster images use the same DNS pinning, redirect, cancellation and size boundary as feeds. */
 export const fetchImage: ImageFetcher = async (value, signal) => {
-  const response = await fetchResource(value, { signal, maxBytes: 4 * 1024 * 1024 }, 'image/avif,image/webp,image/png,image/jpeg,image/gif');
-  const b = response.body;
-  const type = response.contentType;
-  const valid = type === 'image/jpeg' ? b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255
-    : type === 'image/png' ? b.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
-    : type === 'image/gif' ? ['GIF87a','GIF89a'].includes(b.subarray(0,6).toString('ascii'))
-    : type === 'image/webp' ? b.length >= 12 && b.subarray(0,4).toString() === 'RIFF' && b.subarray(8,12).toString() === 'WEBP'
-    : type === 'image/avif' ? b.length >= 12 && b.subarray(4,8).toString() === 'ftyp' && ['avif','avis'].includes(b.subarray(8,12).toString()) : false;
-  if (response.status !== 200 || !valid) throw new Error('Image response is not a supported raster image.');
-  return { body: b, contentType: type! };
+  let response: HttpResult;
+  try {
+    response = await fetchResource(value, { signal, maxBytes: 4 * 1024 * 1024 }, 'image/avif,image/webp,image/png,image/jpeg,image/gif');
+  } catch (error) {
+    if (isSizeError(error)) throw new ImageTooLargeError();
+    throw error;
+  }
+  if (response.status !== 200) throw new Error('Image response failed.');
+  if (!validRasterBytes(response.contentType, response.body)) throw new ImageUnsupportedFormatError('Image response is not a supported raster image.');
+  return { body: response.body, contentType: response.contentType! };
+};
+
+/** Same boundary as `fetchImage`, asking CDNs for model-supported raster formats (no AVIF) within the agent byte cap. */
+export const fetchModelImage: ImageFetcher = async (value, signal) => {
+  let response: HttpResult;
+  try {
+    response = await fetchResource(value, { signal, maxBytes: MAX_AGENT_IMAGE_BYTES }, 'image/webp,image/png,image/jpeg,image/gif');
+  } catch (error) {
+    if (isSizeError(error)) throw new ImageTooLargeError();
+    throw error;
+  }
+  if (response.status !== 200) throw new Error('Image response failed.');
+  if (!isModelImageType(response.contentType)) throw new ImageUnsupportedFormatError();
+  if (!validRasterBytes(response.contentType, response.body)) throw new Error('Image response is not a valid raster image.');
+  return { body: response.body, contentType: response.contentType };
 };

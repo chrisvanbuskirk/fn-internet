@@ -3,13 +3,13 @@ import { readYouTubeTakeoutFile } from '../lib/takeout-zip.ts';
 import { importYouTubeChannels } from '../lib/imports.ts';
 import { StarterPacks } from '../components/StarterPacks.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Archive, BookOpen, Check, ChevronLeft, ChevronRight, Clock, Pause, Play, RefreshCw, Star, Trash2 } from 'lucide-react';
+import { Archive, BookOpen, Check, ChevronLeft, ChevronRight, CircleDollarSign, Clock, Pause, Play, RefreshCw, Star, Trash2 } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
 import { api, sourceAvatar } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plainNote } from '../lib/keys.ts';
 import { stopWords } from '../lib/people.ts';
-import { ago, moment, money, moneyMicros, plural, refreshedText, sizeText } from '../lib/format.ts';
+import { ago, moment, money, moneyMicros, parseDailyAllowanceCents, plural, refreshedText, sizeText } from '../lib/format.ts';
 import { safeLink } from '../lib/links.ts';
 import { native } from '../lib/native.ts';
 import { usePage } from '../lib/usePage.ts';
@@ -500,14 +500,19 @@ export function SectionRefresh({ section, bare, onSaved }: { section: SectionSch
   const take = useCallback((all: Schedules) => { setStandard(all.default.hours); setSchedule(all.sections.find(row => row.id === section) ?? null); }, [section]);
   useEffect(() => { void api<Schedules>('/schedules').then(take).catch(fail); }, [epoch, fail, take]);
   if (!schedule) return null;
-  const editor = <>
-      <ScheduleEditor icon={Clock} id={`refresh-${section}`} hours={schedule.hours} inherited={standard} sameLabel="Same as default" canTurnOff nextAt={schedule.nextAt} onSave={async hours => {
-        take(await api<Schedules>(`/schedules/sections/${section}`, { method: 'PUT', body: { hours } }));
-        await Promise.all([loadSources(), onSaved?.()]);
-        announce(`${SECTION_NAMES[section]} schedule saved.`);
-      }} />
-      {schedule.xMostPerDayMicros !== undefined && <p className="hint">Up to {money(schedule.xMostPerDayMicros / 10_000)} a day for posts, within your daily allowance. A check reads at most {schedule.postsPerCheck} posts, so a busy day can leave gaps.</p>}
-  </>;
+  const postsPerCheck = schedule.postsPerCheck;
+  const xExtraHint = postsPerCheck !== undefined
+    ? (picked: readonly number[]) => picked.length
+      ? `up to ${money((picked.length * postsPerCheck * 5000) / 10_000)} a day for posts`
+      : null
+    : undefined;
+  const editor = (
+    <ScheduleEditor icon={Clock} id={`refresh-${section}`} hours={schedule.hours} inherited={standard} sameLabel="Same as default" canTurnOff nextAt={schedule.nextAt} extraHint={xExtraHint} onSave={async hours => {
+      take(await api<Schedules>(`/schedules/sections/${section}`, { method: 'PUT', body: { hours } }));
+      await Promise.all([loadSources(), onSaved?.()]);
+      announce(`${SECTION_NAMES[section]} schedule saved.`);
+    }} />
+  );
   return bare ? editor : <Section title="Refresh">{editor}</Section>;
 }
 
@@ -748,19 +753,83 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
   const followCheck = page.account.followCheck;
   const active = page.people.filter(person => person.enabled).length;
   const allowance = settings.dailyBudgetCents || 100;
+  const [editingCustom, setEditingCustom] = useState(false);
+  const [customDraft, setCustomDraft] = useState('');
+  const [customError, setCustomError] = useState<string | null>(null);
+  useEffect(() => { setEditingCustom(false); setCustomError(null); }, [allowance]);
   const used = budget.limitCents ? Math.min(100, budget.usedOrReservedCents / budget.limitCents * 100) : 0;
   // New follows start paused, so collecting can be on with nobody to collect from. That still needs a way to start.
   const running = settings.enabled && active > 0;
   const options = [...new Set([50, 100, 500, 1000, 2500, 10000, allowance])].sort((a, b) => a - b);
+  const allowanceRows = (
+    <>
+      <Row label="Daily allowance" icon={CircleDollarSign} htmlFor="x-budget">
+        <select
+          id="x-budget"
+          value={editingCustom ? 'custom' : String(allowance)}
+          disabled={busy}
+          onChange={event => {
+            const raw = event.currentTarget.value;
+            if (raw === 'custom') {
+              setCustomDraft((allowance / 100).toFixed(2));
+              setCustomError(null);
+              setEditingCustom(true);
+              return;
+            }
+            setEditingCustom(false);
+            setCustomError(null);
+            const next = Number(raw);
+            void run(() => onSave({ dailyBudgetCents: next }, 'Daily allowance saved.'));
+          }}
+        >
+          {options.map(value => <option key={value} value={String(value)}>{money(value)} a day</option>)}
+          <option value="custom">Custom…</option>
+        </select>
+      </Row>
+      {editingCustom && (
+        <form
+          className="form-row has-icon x-budget-custom"
+          onSubmit={event => {
+            event.preventDefault();
+            const cents = parseDailyAllowanceCents(customDraft);
+            if (cents === null) { setCustomError('Enter an amount from $0.01 to $100.00.'); return; }
+            setCustomError(null);
+            void run(async () => {
+              await onSave({ dailyBudgetCents: cents }, 'Daily allowance saved.');
+              setEditingCustom(false);
+            });
+          }}
+        >
+          <div className="form-label">
+            <label htmlFor="x-budget-custom">Custom amount</label>
+            <span className={customError ? 'error-text' : 'hint'}>{customError ?? 'Any amount from $0.01 to $100.00 a day.'}</span>
+          </div>
+          <div className="form-value x-budget-custom-controls">
+            <span className="x-budget-dollar" aria-hidden="true">$</span>
+            <input
+              id="x-budget-custom"
+              type="text"
+              inputMode="decimal"
+              placeholder={(allowance / 100).toFixed(2)}
+              value={customDraft}
+              disabled={busy}
+              autoFocus
+              onChange={event => { setCustomDraft(event.currentTarget.value); setCustomError(null); }}
+            />
+            <button type="submit" className="btn btn-primary btn-small" disabled={busy}>Save</button>
+            <button type="button" className="btn btn-small" disabled={busy} onClick={() => { setEditingCustom(false); setCustomError(null); }}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </>
+  );
   return (
     <Section title="Collecting" footer={running
-      ? "The most you'll pay X for posts in a day, including anything the agent does on your account. Checking who you follow is billed separately. X's billing console has the real total."
+      ? "The most you'll pay X for posts in a day, including anything the agent does on your account. A check reads at most 50 posts, so a busy timeline can leave gaps. Checking who you follow is billed separately. X's billing console has the real total."
       : `Posts aren't being collected, so X isn't charging for them. Collecting reads one shared timeline of the ${plural(page.people.length, 'person', 'people')} you follow, up to 50 recent posts at a time, so a busy timeline can leave gaps. You can pause anyone afterward.${followCheck ? ` While this is on, the schedule also checks who you follow every week, billed separately, at most ${moneyMicros(followCheck.mostMicros)} a check.` : ''}`}>
       {running ? <>
         <SectionRefresh section="x" bare onSaved={onScheduled} />
-        <Row label="Daily allowance" htmlFor="x-budget">
-          <select id="x-budget" value={allowance} disabled={busy} onChange={event => { const next = Number(event.currentTarget.value); void run(() => onSave({ dailyBudgetCents: next }, 'Daily allowance saved.')); }}>{options.map(value => <option key={value} value={value}>{money(value)} a day</option>)}</select>
-        </Row>
+        {allowanceRows}
         <div className="form-meter">
           <div className="meter" role="img" aria-label={`${money(budget.usedOrReservedCents)} of ${money(budget.limitCents)} used today`}><i style={{ width: `${used}%` }} /></div>
           <p className="hint">{money(budget.usedOrReservedCents)} of {money(budget.limitCents)} spent today, enough for about {budget.remainingPosts.toLocaleString()} more posts.</p>
@@ -768,11 +837,15 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
         <ActionRow disabled={busy} onClick={() => void run(() => onSave({ enabled: false }, 'X collection stopped.'))}>Stop collecting</ActionRow>
       </> : <>
         {!canStart && <p className="hint">Collecting can only be started on the computer running fn internet.</p>}
-        {canStart && <ActionRow disabled={busy || !page.people.length} onClick={() => void run(async () => {
-          // New follows start paused, so the first start includes them. After that, who you paused stays paused.
-          await api('/x/feed/settings', { method: 'PUT', body: { ...settings, enabled: true, dailyBudgetCents: allowance, activateFollows: active === 0 } });
-          await onChanged(await api<XRefreshResult>('/x/feed/refresh', { method: 'POST', body: {} }));
-        })}>Start collecting, up to {money(allowance)} a day</ActionRow>}
+        {canStart && <>
+          <SectionRefresh section="x" bare onSaved={onScheduled} />
+          {allowanceRows}
+          <ActionRow disabled={busy || !page.people.length} onClick={() => void run(async () => {
+            // New follows start paused, so the first start includes them. After that, who you paused stays paused.
+            await api('/x/feed/settings', { method: 'PUT', body: { ...settings, enabled: true, dailyBudgetCents: allowance, activateFollows: active === 0 } });
+            await onChanged(await api<XRefreshResult>('/x/feed/refresh', { method: 'POST', body: {} }));
+          })}>Start collecting, up to {money(allowance)} a day</ActionRow>
+        </>}
       </>}
     </Section>
   );
