@@ -12,6 +12,7 @@ import type { EditionItem, Item, ItemReferences, ItemText } from '../lib/types.t
 import { PostInDetail } from './Post.tsx';
 import { Conversation } from './Conversation.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
+import { ArticleListenControl } from './ReadAloudControl.tsx';
 
 export type Kind = 'article' | 'video' | 'podcast' | 'post';
 
@@ -272,6 +273,14 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
             )}
             {item.author && kind !== 'post' && <p className="detail-author">{item.author}</p>}
           </header>}
+          {kind === 'article' && (
+            <ArticleListenControl
+              itemId={item.id}
+              title={item.title}
+              sourceName={item.sourceName}
+              text={activeWhole ? activeWhole.text : (item.summary ?? '')}
+            />
+          )}
           {kind === 'post' && !post && <p className="detail-post">{text}</p>}
           {(kind === 'video' || kind === 'article' || (kind === 'post' && !post)) && (
             <button type="button" className={`detail-picture-button${kind === 'video' ? ' is-video' : ''}`} tabIndex={-1} aria-hidden="true" onClick={() => onOpen(item)}>

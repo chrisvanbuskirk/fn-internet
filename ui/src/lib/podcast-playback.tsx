@@ -277,6 +277,11 @@ function usePlayback() {
       setPanel('passage');
     }
   }, [play]);
+  const pause = useCallback(() => {
+    ++selection.current;
+    setWaiting(false);
+    audio.current?.pause();
+  }, []);
   const toggle = () => {
     ++selection.current;
     setWaiting(false);
@@ -465,6 +470,7 @@ function usePlayback() {
       player.playbackRate = settings.speed; setDuration(player.duration); setTime(player.currentTime);
     },
     onPlay: () => {
+      window.dispatchEvent(new Event('fn:podcast-started'));
       setPlaying(true);
       if (sleepRef.current.option !== 'off') {
         applySleepState(resumeSleepTimer(sleepRef.current, Date.now()), true);
@@ -498,7 +504,7 @@ function usePlayback() {
   };
   const sleepTimerLabel = sleepTimerShortLabel(sleepTimer);
   return { audio, audioEvents, excerpt, setExcerpt, track, playing, time, duration, speed, setSpeed, skipSponsors, setSkipSponsors, volume, setVolume, sleepTimer, sleepTimerLabel, setSleepTimer, extendSleepTimer: addSleepTime, savedProgress, queue, recent, change, refreshQueue, refreshRecent, waiting,
-    play, openPassage, passage, toggle, seek, skipAd, stop, markCompleted, panel, setPanel, updateDetail };
+    play, pause, openPassage, passage, toggle, seek, skipAd, stop, markCompleted, panel, setPanel, updateDetail };
 }
 
 const PlaybackContext = createContext<ReturnType<typeof usePlayback> | null>(null);

@@ -77,8 +77,8 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
     id: 'general',
     group: 'app',
     label: 'General',
-    subtitle: 'Appearance, color themes, font, text size, and startup',
-    keywords: ['appearance', 'theme', 'dark', 'light', 'system', 'auto', 'color', 'palette', 'accent', 'serif', 'typeface', 'font', 'text size', 'zoom', 'login', 'autostart', 'background', 'tray', 'menu bar'],
+    subtitle: 'Appearance, color themes, font, text size, read aloud, and startup',
+    keywords: ['appearance', 'theme', 'dark', 'light', 'system', 'auto', 'color', 'palette', 'accent', 'serif', 'typeface', 'font', 'text size', 'zoom', 'read aloud', 'speech', 'voice', 'voices', 'tts', 'listen', 'login', 'autostart', 'background', 'tray', 'menu bar'],
   },
   {
     id: 'home',
@@ -172,6 +172,7 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: 'general', label: 'Color theme', description: 'Backgrounds and accent color, one for each mode', keywords: ['color', 'colour', 'palette', 'accent', 'slate', 'paper', 'sepia', 'forest', 'plum'], anchor: 'settings-colors' },
   { section: 'general', label: 'Font', description: 'System, Serif, Rounded, or Mono', keywords: ['font', 'typeface', 'serif', 'rounded', 'mono', 'monospace'], anchor: 'settings-text' },
   { section: 'general', label: 'Text size', description: 'Zoom everything in the window (⌘+ / ⌘−)', keywords: ['font size', 'text size', 'scale', 'zoom', 'bigger', 'smaller', 'readability'], anchor: 'settings-text' },
+  { section: 'general', label: 'Read aloud & voices', description: 'Free OS voices, OpenAI and ElevenLabs voice pickers, and speed', keywords: ['read aloud', 'listen', 'speech', 'tts', 'voice', 'voices', 'elevenlabs', 'openai', 'system voice', 'speed'], anchor: 'settings-read-aloud' },
   { section: 'general', label: 'Open at login & Keep running', description: 'Background startup and menu bar / tray behavior', keywords: ['autostart', 'startup', 'launch', 'login', 'close window', 'background', 'tray', 'menu bar'], anchor: 'settings-general' },
   { section: 'general', label: 'Setup guide', description: 'Run the guided setup for agent CLIs, OPML, YouTube, social accounts, and Home', keywords: ['setup', 'onboarding', 'guide', 'first run', 'wizard', 'import', 'opml', 'takeout'], anchor: 'settings-setup' },
 

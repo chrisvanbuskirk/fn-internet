@@ -20,6 +20,7 @@ import { workingLabel } from '../lib/live-turn.ts';
 import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { useMentions } from './Mentions.tsx';
+import { ChatListenButton, SpeechConfirmCard } from './ReadAloudControl.tsx';
 
 const ACCOUNT_LOGIN_LABEL: Record<string, string> = {
   'claude-code': 'Claude account',
@@ -249,9 +250,10 @@ function SaveNoteButton({ title, body }: { title?: string | undefined; body: str
 }
 
 /** An answer's own tools, under it. */
-export function AnswerActions({ message, rawText, noteTitle, openInAgent, automatePrompt, automateTarget = 'note' }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
+export function AnswerActions({ message, rawText, noteTitle, speechId, openInAgent, automatePrompt, automateTarget = 'note' }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; speechId?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
   const { navigate } = useApp();
   const body = (rawText ?? message.text).trim();
+  const resolvedSpeechId = speechId ?? `chat:${noteTitle ?? ''}:${body.slice(0, 64)}`;
   const automate = () => {
     const prompt = automatePrompt?.trim();
     if (!prompt) return;
@@ -259,11 +261,15 @@ export function AnswerActions({ message, rawText, noteTitle, openInAgent, automa
     navigate('automations/new');
   };
   return (
-    <div className="message-actions">
-      <CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} />
-      {body && <SaveNoteButton title={noteTitle} body={body} />}
-      {automatePrompt?.trim() && <button type="button" className="message-action" title="Turn into an automation" aria-label="Turn into an automation" onClick={automate}><CalendarClock size={13} /></button>}
-      {openInAgent && <a className="message-action" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
+    <div className="answer-actions-wrap">
+      <div className="message-actions">
+        <CopyButton label="Copy answer" done="Answer copied." words={() => answerCopy(message)} />
+        {body && <ChatListenButton targetId={resolvedSpeechId} title={noteTitleFrom(noteTitle, body)} text={body} />}
+        {body && <SaveNoteButton title={noteTitle} body={body} />}
+        {automatePrompt?.trim() && <button type="button" className="message-action" title="Turn into an automation" aria-label="Turn into an automation" onClick={automate}><CalendarClock size={13} /></button>}
+        {openInAgent && <a className="message-action" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
+      </div>
+      {body && <SpeechConfirmCard targetId={resolvedSpeechId} compact />}
     </div>
   );
 }
@@ -592,7 +598,7 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
               const isItemOrNote = threadKey.startsWith('item:') || threadKey.startsWith('note:');
               const isHome = threadKey.startsWith('home:');
               const canAutomate = !inOnboarding && !isItemOrNote;
-              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} />;
+              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} speechId={`chat:${exchange.id}`} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} />;
             })()}
           </div>
         </div>
