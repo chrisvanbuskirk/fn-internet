@@ -1431,6 +1431,7 @@ export class Store {
       const removed = Number(this.db.prepare('DELETE FROM items WHERE source_id = ? AND is_saved = 0').run(id).changes);
       this.db.prepare('DELETE FROM removed_items WHERE source_id = ?').run(id);
       this.db.prepare('DELETE FROM passed_items WHERE source_id = ?').run(id);
+      this.db.prepare('DELETE FROM library_settings WHERE key = ?').run(`rss.fullText.${id}`);
       this.db.prepare('UPDATE sources SET removed_at = ?, enabled = 0, podcast_discovery = NULL, podcast_notify = 0, cursor = NULL, last_error = NULL, sync_token = NULL, sync_lease_until = NULL, schedule = NULL, retention = NULL, folder = NULL WHERE id = ?').run(now, id);
       return removed;
     });
@@ -1797,7 +1798,7 @@ export class Store {
   }
 
   /** Store the feed and its automatic podcast jobs under the same sync lease. */
-  commitSync(source: Source, token: string, batch: SyncBatch & { remembered?: string[]; failed?: boolean }, run: CollectionRun, counts: CollectionCounts, at: number, queueEpisodes: (ids: string[]) => void): number {
+  commitSync(source: Source, token: string, batch: SyncBatch & { remembered?: string[]; failed?: boolean }, run: CollectionRun, counts: CollectionCounts, at: number, queueEpisodes: (ids: string[]) => void, insertedIds?: string[]): number {
     return this.atomically(() => {
       const lock = this.db.prepare('SELECT sync_token FROM sources WHERE id = ?').get(source.id);
       if (lock?.sync_token !== token) throw new Error('Sync lease expired; retry this source.');
@@ -1813,7 +1814,7 @@ export class Store {
         const remember = this.db.prepare('INSERT OR IGNORE INTO passed_items(source_id, external_id, passed_at) VALUES (?, ?, ?)');
         for (const externalId of batch.remembered) remember.run(source.id, externalId, now);
       }
-      const inserted = this.writeItems(source.id, this.firstCollection(source.id, batch.items, now, counts), now, counts, episodes, source.lastSyncedAt === null);
+      const inserted = this.writeItems(source.id, this.firstCollection(source.id, batch.items, now, counts), now, counts, episodes, source.lastSyncedAt === null, insertedIds);
       if (episodes) {
         if (batch.podcastDiscovery) this.podcasts.saveDiscovery(source.id, batch.podcastDiscovery);
         if (episodes.length) {
@@ -1850,7 +1851,7 @@ export class Store {
     return items.filter(item => kept.has(item));
   }
 
-  private writeItems(sourceId: string, items: IncomingItem[], now: string, counts: CollectionCounts, episodes?: string[], firstCollection = false): number {
+  private writeItems(sourceId: string, items: IncomingItem[], now: string, counts: CollectionCounts, episodes?: string[], firstCollection = false, insertedIds?: string[]): number {
     let inserted = 0;
     // A saved episode can already exist on resubscription and still be the newest in this feed.
     const existing = episodes && firstCollection ? this.db.prepare('SELECT id FROM items WHERE source_id = ? AND external_id = ?') : undefined;
@@ -1899,6 +1900,7 @@ export class Store {
       // Read back the merged row so COALESCE-preserved comments_url and post links are never wiped on partial re-sync.
       const savedRow = findItemRow.get(sourceId, item.externalId)!;
       const storedId = String(savedRow.id);
+      if (stored && insertedIds) insertedIds.push(storedId);
       if (episodes && (stored || existing)) episodes.push(storedId);
       let storedPost: PostDetails | null = null;
       if (typeof savedRow.post === 'string') { try { storedPost = JSON.parse(savedRow.post) as PostDetails; } catch { storedPost = null; } }
@@ -2086,16 +2088,40 @@ export class Store {
   }
 
   /** Stores fetched article plain text beside an existing library item without ever overwriting feed/site whole text or claiming whole: true. */
-  itemTextSave(id: string, input: { text: string; truncated: boolean }, at: string): boolean {
+  itemTextSave(id: string, input: { text: string; truncated: boolean; whole?: boolean }, at: string): boolean {
     const raw = input.text.trim();
     if (!raw) return false;
     const truncated = input.truncated || raw.length > MAX_ITEM_TEXT;
+    const whole = Boolean(input.whole) && !truncated;
     const trimmed = raw.slice(0, MAX_ITEM_TEXT);
     const changes = Number(this.db.prepare(`INSERT INTO item_texts(item_id, text, truncated, whole, origin, kept_at)
-      VALUES (?, ?, ?, 0, 'saved', ?)
-      ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, truncated = excluded.truncated, whole = 0, kept_at = excluded.kept_at
-      WHERE item_texts.origin = 'saved'`).run(id, trimmed, Number(truncated), at).changes);
+      VALUES (?, ?, ?, ?, 'saved', ?)
+      ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, truncated = excluded.truncated, whole = excluded.whole, origin = 'saved', kept_at = excluded.kept_at
+      WHERE item_texts.origin = 'saved' OR (item_texts.whole = 0 AND item_texts.origin <> 'site')`).run(id, trimmed, Number(truncated), Number(whole), at).changes);
     return changes > 0;
+  }
+
+  /** Newest article items from a public website source that do not already hold whole text in `item_texts`. */
+  itemsNeedingFullText(sourceId: string, options: { ids?: readonly string[]; limit: number }): Item[] {
+    const limit = Math.max(1, Math.min(20, Math.floor(options.limit)));
+    if (options.ids !== undefined) {
+      if (!options.ids.length) return [];
+      const placeholders = options.ids.map(() => '?').join(', ');
+      const rows = this.db.prepare(`SELECT ${ITEM_COLUMNS}
+        FROM items i JOIN sources s ON s.id = i.source_id
+        WHERE i.source_id = ? AND i.kind = 'article' AND i.id IN (${placeholders})
+          AND NOT EXISTS (SELECT 1 FROM item_texts t WHERE t.item_id = i.id AND t.whole = 1)
+        ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.fetched_at DESC
+        LIMIT ?`).all(sourceId, ...options.ids, limit);
+      return rows.map(itemFromRow);
+    }
+    const rows = this.db.prepare(`SELECT ${ITEM_COLUMNS}
+      FROM items i JOIN sources s ON s.id = i.source_id
+      WHERE i.source_id = ? AND i.kind = 'article'
+        AND NOT EXISTS (SELECT 1 FROM item_texts t WHERE t.item_id = i.id AND t.whole = 1)
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.fetched_at DESC
+      LIMIT ?`).all(sourceId, limit);
+    return rows.map(itemFromRow);
   }
 
   /** Looks up items by ID including Saved links and saved items from disabled sources, excluding X hidden words. */
