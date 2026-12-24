@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, FileText, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
-import { agentApi, agentFree, ask, chooseRuntime, clearExchanges, clearUnsent, composerDraft, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, chooseRuntime, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
+import { automationStarterPrompts } from '../lib/composer-draft.ts';
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
 import { excerptTime } from '../../../src/core/podcast-excerpts.ts';
@@ -73,7 +74,7 @@ function Snippet({ hit }: { hit: ChatSearchHit }) {
 function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentChat | null; onSend(question: string, runtime: string, model: string | null): void }) {
   const { runtime: chosen, ready } = useChosenRuntime(status);
   const busy = useAgentBusy();
-  const [draft, setDraft] = useState(composerDraft);
+  const [draft, setDraft] = useState(() => (chat ? '' : composerDraft()));
   // A chat stays with one agent, because neither can read the other's history.
   const runtime: AgentRuntimeStatus | undefined = chat?.runtime ? status.runtimes.find(entry => entry.id === chat.runtime) : chosen;
   const noticed = useNoticeSeen(runtime?.id ?? '');
@@ -88,8 +89,9 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
     box.style.height = `${box.scrollHeight + 2}px`;
   }, [draft, noticed, runtime?.ready]);
   const mentions = useMentions(draft, setDraft, field);
-  // Text handed over from the Browser view or Command Palette is used once, and waits for the person to finish it.
+  // Text handed over from the Browser view, Automations, or Command Palette targets a new chat once and waits to be finished.
   useEffect(() => {
+    if (chat) return;
     const consume = () => {
       const pending = composerDraft();
       if (!pending) return;
@@ -105,7 +107,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
     consume();
     window.addEventListener('fn:composer-draft', consume);
     return () => window.removeEventListener('fn:composer-draft', consume);
-  }, [noticed, runtime?.ready]);
+  }, [chat, noticed, runtime?.ready]);
   if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? 'Set up an agent in Settings to chat.' : 'The agent is not available here.'}</p>;
   if (!runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat uses {runtime.name}, which is not ready. {runtime.problem}</p>;
   if (!noticed) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} /></div>;
@@ -566,6 +568,7 @@ export function AgentView() {
   const [reload, setReload] = useState(0);
   const [menu, setMenu] = useState<{ chat: AgentChat; place: MenuPlace; where: Editing['where'] } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [intent, setIntent] = useState<ComposerIntent>(() => (chatId || routeNoteId ? 'default' : (composerIntent() ?? 'default')));
   const [, run] = useTask();
   const copy = useCopy();
   const trimmed = query.trim();
@@ -576,6 +579,7 @@ export function AgentView() {
       let current = true;
       setTab('notes');
       setCreatingNote(false);
+      setIntent('default');
       void api<Note>(`/notes/${encodeURIComponent(routeNoteId)}`).then(loaded => {
         if (current) setNote(loaded);
       }, error => {
@@ -585,7 +589,21 @@ export function AgentView() {
     }
     setNote(null);
     setCreatingNote(false);
+    if (chatId) setIntent('default');
+    else {
+      const next = consumeComposerIntent();
+      if (next) setIntent(next);
+    }
   }, [chatId, fail, routeNoteId]);
+  useEffect(() => {
+    const onDraft = () => {
+      if (chatId || routeNoteId) return;
+      const next = consumeComposerIntent();
+      if (next) setIntent(next);
+    };
+    window.addEventListener('fn:composer-draft', onDraft);
+    return () => window.removeEventListener('fn:composer-draft', onDraft);
+  }, [chatId, routeNoteId]);
   useEffect(() => {
     const refresh = () => setReload(value => value + 1);
     window.addEventListener('fn:notes-changed', refresh);
@@ -649,6 +667,7 @@ export function AgentView() {
   const send = (question: string, runtime: string, model: string | null) => {
     void (async () => {
       setFound(null);
+      setIntent('default');
       if (chatId) await ask(`chat:${chatId}`, null, question, runtime, model);
       else {
         // No chat is made first. The server makes it once it has taken the message, and this opens it then, so a
@@ -659,7 +678,7 @@ export function AgentView() {
       changed();
     })().catch(fail);
   };
-  const pick = (id: string, message: string | null = null) => { setFound(message); setNote(null); setEditing(null); navigate(`agent/${encodeURIComponent(id)}`); };
+  const pick = (id: string, message: string | null = null) => { setFound(message); setNote(null); setEditing(null); setIntent('default'); navigate(`agent/${encodeURIComponent(id)}`); };
   const path = (chat: AgentChat) => `/agent/chats/${encodeURIComponent(chat.id)}`;
   const patch = async (chat: AgentChat, body: { title?: string; archived?: boolean }) => { await agentApi<AgentChat>(path(chat), { method: 'PATCH', body }); changed(); };
   const actions: ChatActions = {
@@ -707,6 +726,8 @@ export function AgentView() {
     if (sources.length > 0) prompts.push('Which of my sources have been quiet or noisy lately?');
     return prompts.slice(0, 6);
   })();
+  const automationPrompts = automationStarterPrompts(presentKinds, status.readable, sources.length > 0);
+  const visiblePrompts = intent === 'automation' ? automationPrompts : starterPrompts;
   const sendStarter = (prompt: string) => {
     if (!activeRuntime || agentBusy) return;
     void agentFree().then(free => {
@@ -720,7 +741,7 @@ export function AgentView() {
           <div className="pane-title"><h1>Agent</h1></div>
           <button type="button" className="icon-btn" title={onNotes ? 'New note' : 'New chat'} aria-label={onNotes ? 'New note' : 'New chat'} onClick={() => {
             if (onNotes) { setNote(null); setCreatingNote(true); return; }
-            setFound(null); setNote(null); setCreatingNote(false); setEditing(null); setTab('chats'); navigate('agent');
+            setFound(null); setNote(null); setCreatingNote(false); setEditing(null); setIntent('default'); setTab('chats'); navigate('agent');
           }}><Plus size={16} /></button>
         </div>
         <div className="list-tools agent-tabs"><Segmented label="Show" value={tab} options={tabs} onChange={next => { setTab(next); setNote(null); setCreatingNote(false); setEditing(null); if (routeNoteId) navigate('agent', { replace: true }); }} /></div>
@@ -823,15 +844,18 @@ export function AgentView() {
       {creatingNote ? <NoteEditor initial={{ title: '', body: '' }} onSave={saved => { setCreatingNote(false); setNote(saved); navigate(`agent/note/${encodeURIComponent(saved.id)}`); changed(); }} onCancel={() => setCreatingNote(false)} /> : note ? <NoteView key={note.id} note={note} status={status} onUpdated={saved => { setNote(saved); changed(); }} onDeleted={() => { setNote(null); if (routeNoteId) navigate('agent', { replace: true }); changed(); }} onChanged={changed} /> : chatId
         ? <Conversation key={chatId} chatId={chatId} foundMessage={found} status={status} reload={reload} editing={editing} actions={actions} onMenu={(chat, place) => openMenu(chat, place, 'bar')} onSend={send} onDecided={changed} />
         : (
-          <section className="detail-pane" aria-label="New chat">
-            <div className="detail-bar" data-tauri-drag-region><h1 className="chat-title">New chat</h1></div>
+          <section className="detail-pane" aria-label={intent === 'automation' ? 'Create an automation' : 'New chat'}>
+            <div className="detail-bar" data-tauri-drag-region><h1 className="chat-title">{intent === 'automation' ? 'Create an automation' : 'New chat'}</h1></div>
             <div className="detail-scroll">{unsent?.exchanges.length
               ? <div className="detail chat-log"><Answers threadKey={NEW_CHAT} onOpen={item => openItem(item, item.seconds)} onChanged={changed} /></div>
               : (
-                <Empty title="Ask about your library, or ask it to change something" detail="Type @ for people or # for sources, folders, and notes. Changes wait for confirmation unless explicitly requested with Undo.">
-                  {activeRuntime && starterNoticeSeen && starterPrompts.length > 0 && (
+                <Empty
+                  title={intent === 'automation' ? 'Describe the automation you want' : 'Ask about your library, or ask it to change something'}
+                  detail={intent === 'automation' ? 'Say what to run, which sources or folders to cover, and when. You can review and approve the card before anything is saved.' : 'Type @ for people or # for sources, folders, and notes. Changes wait for confirmation unless explicitly requested with Undo.'}
+                >
+                  {activeRuntime && starterNoticeSeen && visiblePrompts.length > 0 && (
                     <div className="starter-chips" role="group" aria-label="Suggested prompts">
-                      {starterPrompts.map(prompt => (
+                      {visiblePrompts.map(prompt => (
                         <button key={prompt} type="button" className="reply" disabled={agentBusy} onClick={() => sendStarter(prompt)}>{prompt}</button>
                       ))}
                     </div>

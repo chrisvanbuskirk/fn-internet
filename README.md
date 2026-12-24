@@ -118,6 +118,7 @@ Reading one article or listening to one podcast now means fighting through pop-u
 
 | | |
 | --- | --- |
+| **Create automations with chat** | Start a clean chat straight from Automations or `⌘K` to describe a schedule, scope, and prompt in plain language, then review and approve the confirmation card before saving. |
 | **Podcast Recently Played & player recall** | Jump back into in-progress episodes from a dedicated Recently Played section on desktop and mobile, backed by a new server history endpoint that remembers your last active episode across reloads. |
 | **Live transcription settings refresh** | Changing local Whisper models, transcription tools, or provider API keys in Settings now updates open podcast views right away without reopening the episode. |
 | **Streamlined core & desktop cleanup** | Removed unused code across the server, desktop UI, Tauri shell, and website, and simplified audio streaming, HTTP routing, modals, and SQLite transactions. |
