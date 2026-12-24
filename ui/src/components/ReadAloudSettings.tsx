@@ -265,6 +265,17 @@ export function ReadAloudSettings() {
             >
               <Play size={12} aria-hidden="true" /> Preview
             </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Refresh system voices"
+              aria-label="Refresh system voices"
+              onClick={() => {
+                void speech.refreshSystemVoices().then(() => announce('Refreshed system voices.'));
+              }}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+            </button>
           </div>
         </Row>
       )}

@@ -34,6 +34,9 @@
     "allow-home-frame",
     "allow-home-beat",
     "allow-home-frozen",
+    "allow-speech-voices",
+    "allow-speech-speak",
+    "allow-speech-stop",
     "allow-update-status",
     "allow-check-for-update",
     "allow-install-update"
