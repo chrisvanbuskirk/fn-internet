@@ -12,8 +12,11 @@ const MIN_SINGLE_PARAGRAPH_CHARS = 350;
 const MAX_JSON_LD_BLOCKS = 20;
 const MAX_JSON_LD_BYTES = 200_000;
 const SKIPPED = new Set(['aside', 'audio', 'button', 'canvas', 'dialog', 'embed', 'footer', 'form', 'head', 'iframe', 'map', 'menu', 'nav', 'noscript', 'object', 'script', 'select', 'style', 'svg', 'template', 'textarea', 'video']);
-const BODY_SKIPPED = new Set([...SKIPPED, 'header']);
+const ARTICLE_SKIPPED = new Set([...SKIPPED, 'figcaption']);
+const BODY_SKIPPED = new Set([...ARTICLE_SKIPPED, 'header']);
 const BLOCK = new Set(['address', 'article', 'blockquote', 'br', 'dd', 'div', 'dl', 'dt', 'figcaption', 'figure', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'ol', 'p', 'pre', 'section', 'table', 'td', 'th', 'tr', 'ul']);
+const CHROME_CONTAINERS = new Set(['div', 'section', 'ul', 'ol', 'li', 'p', 'span', 'figure', 'header']);
+const CHROME_ATTR = /(?:data-print-layout\s*=\s*["']hide["']|aria-hidden\s*=\s*["']true["']|data-event\s*=\s*["']recirculation["']|role\s*=\s*["'](?:navigation|complementary|banner|contentinfo|search|toolbar)["']|(?:class|id|data-testid|data-component)\s*=\s*["'][^"']*(?:\brelated[-_](?:topics|stories|articles|links|posts|content|box|rail|list)\b|\brecirc(?:ulation)?\b|\bmost[-_]?popular\b|\bpopular[-_]?posts\b|\brecommended[-_]?(?:stories|posts|articles)\b|\btopic[-_]?list\b|\bloop[-_]?card\b|\bwp-block-query\b|\bshare[-_]?(?:bar|tools|buttons|links|page)\b|\bsocial[-_]?(?:share|links)\b|\bnewsletter[-_]?(?:signup|promo|box|cta)\b|\bcomments?[-_]?(?:section|list|wrapper)\b|\bbreadcrumbs?\b|\blinks[-_]?list\b|\bmedia[-_]?caption\b|\bpromo[-_]?(?:box|card|banner|cta)\b|\binline[-_]?cta\b|\bmarfeel\b)[^"']*["'])/i;
 
 export interface PageContents { title: string; text: string; truncated: boolean }
 export type PublicArticleOutcome =
@@ -27,9 +30,40 @@ const asciiLower = (text: string) => text.replace(/[A-Z]+/g, letters => letters.
  * Walks the page once, because a hostile one can hold a million unclosed tags and a regular expression
  * would stop the server on it. The result is only ever text for a model, never rendered.
  */
-function scan(html: string, lower: string, start: number, end: number, maxChars = MAX_SCANNED_CHARS, skipped: ReadonlySet<string> = SKIPPED): string {
+function skipBalancedFrom(lower: string, tag: string, afterOpen: number, end: number): number {
+  const openToken = `<${tag}`;
+  const closeToken = `</${tag}`;
+  let depth = 1;
+  let cursor = afterOpen;
+  while (cursor < end && depth > 0) {
+    const nextOpen = lower.indexOf(openToken, cursor);
+    const nextClose = lower.indexOf(closeToken, cursor);
+    if (nextClose < 0 || nextClose >= end) return -1;
+    if (nextOpen >= 0 && nextOpen < nextClose) {
+      if (isTagBoundary(lower[nextOpen + openToken.length])) {
+        const innerEnd = lower.indexOf('>', nextOpen + openToken.length);
+        if (innerEnd < 0 || innerEnd >= end) return -1;
+        if (lower[innerEnd - 1] !== '/') depth += 1;
+        cursor = innerEnd + 1;
+      } else {
+        cursor = nextOpen + openToken.length;
+      }
+    } else if (isTagBoundary(lower[nextClose + closeToken.length])) {
+      depth -= 1;
+      const endGt = lower.indexOf('>', nextClose + closeToken.length);
+      if (endGt < 0 || endGt > end) return -1;
+      cursor = endGt + 1;
+    } else {
+      cursor = nextClose + closeToken.length;
+    }
+  }
+  return depth === 0 ? cursor : -1;
+}
+
+function scan(html: string, lower: string, start: number, end: number, maxChars = MAX_SCANNED_CHARS, skipped: ReadonlySet<string> = SKIPPED, stripChrome = false): string {
   const parts: string[] = [];
   const unclosed = new Set<string>();
+  const unclosedChrome = new Set<string>();
   let size = 0;
   let at = start;
   while (at < end && size < maxChars) {
@@ -49,9 +83,11 @@ function scan(html: string, lower: string, start: number, end: number, maxChars 
     const tagEnd = lower.indexOf('>', open + 1);
     if (tagEnd < 0) break;
     at = tagEnd + 1;
+    const isClosing = lower[open + 1] === '/';
+    const selfClosing = lower[tagEnd - 1] === '/';
     const name = /^<\/?([a-z][a-z0-9-]*)/.exec(lower.slice(open, Math.min(open + 40, at)))?.[1];
     if (!name) continue;
-    if (lower[open + 1] !== '/' && lower[tagEnd - 1] !== '/' && skipped.has(name)) {
+    if (!isClosing && !selfClosing && skipped.has(name)) {
       // An unclosed script hides the rest of the page in a browser too.
       const close = unclosed.has(name) ? -1 : lower.indexOf(`</${name}`, at);
       if (close < 0) {
@@ -64,11 +100,19 @@ function scan(html: string, lower: string, start: number, end: number, maxChars 
       at = after + 1;
       continue;
     }
+    if (stripChrome && !isClosing && !selfClosing && CHROME_CONTAINERS.has(name) && !unclosedChrome.has(name)) {
+      const tagSlice = lower.slice(open, Math.min(tagEnd, open + 600));
+      if (CHROME_ATTR.test(tagSlice) || /\shidden(?:\s*=|\s|$)/.test(tagSlice)) {
+        const afterSkipped = skipBalancedFrom(lower, name, at, end);
+        if (afterSkipped < 0) unclosedChrome.add(name);
+        else { at = afterSkipped; continue; }
+      }
+    }
     if (BLOCK.has(name)) { parts.push('\n'); size += 1; }
   }
   const lines: string[] = [];
   for (const rawLine of parts.join('').split('\n')) {
-    const cleaned = plainText(rawLine, maxChars);
+    const cleaned = plainText(rawLine.replace(/[\u200b\u2060\ufeff]/g, ''), maxChars);
     if (!cleaned) continue;
     if (lines.length > 0 && lines[lines.length - 1] === cleaned) continue;
     lines.push(cleaned);
@@ -230,11 +274,62 @@ function richerThanSummary(text: string, summary?: string): boolean {
   return false;
 }
 
+const LEADING_CHROME = /^(?:image source,.*|image caption,|published(?:\s*\d.*)?|updated(?:\s+\d.*)?|share|share page|about sharing|subsection|get our .{1,50} (?:email|newsletter)|sign up for .{1,50} newsletter|by|by[A-Z][a-z].{1,50}|\d+\s+(?:minutes?|hours?|days?)\s+ago|\d{1,2}\s+[A-Z][a-z]+\s+\d{4}(?:,\s*\d{1,2}:\d{2}\s*[A-Z]{2,5})?)$/i;
+const TRAILING_CUTOFF = /^(?:related topics|related stories|related articles|more on this story|more [a-z ]{1,25} from .{1,30}|explore more on these topics|most popular|recommended|get in touch|share page|share this (?:story|article)|about sharing|reuse this content|follow your club with .+|get .{1,40} sent straight to your phone|listen to the latest .{1,40}|watch every .{1,40}|sign up for our waitlist|register now)$/i;
+
+function normalizeHeadline(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/** Removes duplicated leading headline/byline/caption chrome and trailing related-story/topic footer boilerplate. */
+function cleanArticleText(raw: string, titles: readonly string[]): string {
+  const lines = raw.split('\n').map(line => line.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  const norms = titles
+    .map(value => normalizeHeadline(value.split(/\s+[|\-–—]\s+/)[0] ?? value))
+    .filter(value => value.length >= 12);
+
+  let start = 0;
+  let checked = 0;
+  while (start < lines.length && checked < 8) {
+    const line = lines[start]!;
+    const norm = normalizeHeadline(line);
+    const duplicatesTitle = norm.length >= 12 && norms.some(target => norm === target || target.includes(norm) || norm.includes(target));
+    if (duplicatesTitle || LEADING_CHROME.test(line)) {
+      start += 1;
+      checked += 1;
+      continue;
+    }
+    // Skip a very short leading section/category kicker (1-3 words) right above the first paragraph.
+    if (line.length <= 28 && !/[.!?]$/.test(line) && start + 1 < lines.length && lines[start + 1]!.length >= 80) {
+      start += 1;
+      checked += 1;
+      continue;
+    }
+    break;
+  }
+
+  let end = lines.length;
+  let substantiveBefore = 0;
+  for (let i = start; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (substantiveBefore >= 2 && TRAILING_CUTOFF.test(line)) {
+      end = i;
+      break;
+    }
+    if (line.length >= 80) substantiveBefore += 1;
+  }
+  while (end > start && /^(?:share|reuse this content|about sharing|news|features|published|updated)$/i.test(lines[end - 1]!)) {
+    end -= 1;
+  }
+  return lines.slice(start, end).join('\n');
+}
+
 /**
  * Extracts a full public article for storage in `item_texts`, rejecting paywalled pages, bot challenges,
  * short teasers, and pages that add nothing beyond an existing feed summary. Never runs scripts or stores markup.
  */
-export function extractPublicArticle(body: string, contentType?: string, existingSummary?: string): PublicArticleOutcome {
+export function extractPublicArticle(body: string, contentType?: string, existingSummary?: string, itemTitle?: string): PublicArticleOutcome {
   if (contentType === 'text/plain') {
     const cleaned = body
       .slice(0, MAX_ARTICLE_SCAN_CHARS)
@@ -261,12 +356,12 @@ export function extractPublicArticle(body: string, contentType?: string, existin
 
   let best = '';
   for (const [start, end] of findBalancedRanges(lower, 'article', 20)) {
-    const candidate = scan(body, lower, start, end, MAX_ARTICLE_SCAN_CHARS, SKIPPED);
+    const candidate = scan(body, lower, start, end, MAX_ARTICLE_SCAN_CHARS, ARTICLE_SKIPPED, true);
     if (candidate.length > best.length) best = candidate;
   }
   if (best.length < 400) {
     for (const [start, end] of findBalancedRanges(lower, 'main', 5)) {
-      const candidate = scan(body, lower, start, end, MAX_ARTICLE_SCAN_CHARS, SKIPPED);
+      const candidate = scan(body, lower, start, end, MAX_ARTICLE_SCAN_CHARS, ARTICLE_SKIPPED, true);
       if (candidate.length > best.length) best = candidate;
     }
   }
@@ -274,13 +369,14 @@ export function extractPublicArticle(body: string, contentType?: string, existin
     const bodyStart = lower.indexOf('<body');
     const bodyOpen = bodyStart < 0 ? 0 : lower.indexOf('>', bodyStart) + 1;
     const bodyEnd = lower.lastIndexOf('</body');
-    const candidate = scan(body, lower, bodyOpen > 0 ? bodyOpen : 0, bodyEnd > bodyOpen ? bodyEnd : body.length, MAX_ARTICLE_SCAN_CHARS, BODY_SKIPPED);
+    const candidate = scan(body, lower, bodyOpen > 0 ? bodyOpen : 0, bodyEnd > bodyOpen ? bodyEnd : body.length, MAX_ARTICLE_SCAN_CHARS, BODY_SKIPPED, true);
     if (candidate.length > best.length) best = candidate;
   }
 
-  if (looksLikeChallengeOrGate(title, best, lower)) return { status: 'blocked' };
-  const truncated = best.length > MAX_ITEM_TEXT;
-  const text = truncated ? best.slice(0, MAX_ITEM_TEXT).trimEnd() : best;
+  const cleaned = cleanArticleText(best, [itemTitle ?? '', title]);
+  if (looksLikeChallengeOrGate(title, cleaned, lower)) return { status: 'blocked' };
+  const truncated = cleaned.length > MAX_ITEM_TEXT;
+  const text = truncated ? cleaned.slice(0, MAX_ITEM_TEXT).trimEnd() : cleaned;
   if (text.length < MIN_ARTICLE_CHARS || (text.length < MIN_SINGLE_PARAGRAPH_CHARS && !text.includes('\n'))) {
     return { status: 'no_text' };
   }

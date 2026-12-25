@@ -34,7 +34,7 @@ const TEASER_HTML = `<!doctype html><html><head><title>Paid Teaser</title></head
 </article></body></html>`;
 
 test('extractPublicArticle picks the longest balanced article and rejects paywalls, challenges, teasers, and thin pages', () => {
-  const ok = extractPublicArticle(ARTICLE_HTML('Open Technology Report'), 'text/html', 'Short RSS summary.');
+  const ok = extractPublicArticle(ARTICLE_HTML('Open Technology Report'), 'text/html', 'Short RSS summary.', 'Open Technology Report');
   assert.equal(ok.status, 'ok');
   assert.equal(ok.whole, true);
   assert.equal(ok.truncated, false);
@@ -42,6 +42,23 @@ test('extractPublicArticle picks the longest balanced article and rejects paywal
   assert.match(ok.text, /Closing paragraph after the nested related block/);
   assert.doesNotMatch(ok.text, /Copyright footer text/);
   assert.doesNotMatch(ok.text, /Short sidebar promo/);
+  assert.ok(!ok.text.startsWith('Open Technology Report\n'), 'duplicated leading headline should be trimmed');
+
+  const noisyHtml = `<!doctype html><html><head><title>Clean Story | Example</title></head><body><article>
+    <h1>Clean Story</h1>
+    <figure><img src="/x.jpg"><figcaption>Image source, Getty Images</figcaption></figure>
+    <p>Published 24 December 2026</p>
+    ${LONG_BODY}
+    <div data-print-layout="hide"><span>Explore more on these topics</span><ul><li>Topic A</li></ul></div>
+    <div class="loop-card"><h3>Unrelated popular story</h3><span>Other Author</span></div>
+    <p>Related topics</p><ul><li>News</li></ul>
+  </article></body></html>`;
+  const cleaned = extractPublicArticle(noisyHtml, 'text/html', 'Short summary.', 'Clean Story');
+  assert.equal(cleaned.status, 'ok');
+  assert.doesNotMatch(cleaned.text, /Image source, Getty Images/);
+  assert.doesNotMatch(cleaned.text, /Explore more on these topics/);
+  assert.doesNotMatch(cleaned.text, /Unrelated popular story/);
+  assert.doesNotMatch(cleaned.text, /Related topics/);
 
   assert.equal(extractPublicArticle(PAYWALLED_LD_HTML, 'text/html').status, 'paywalled');
   assert.equal(extractPublicArticle(CHALLENGE_HTML, 'text/html').status, 'blocked');
@@ -54,7 +71,7 @@ test('extractPublicArticle picks the longest balanced article and rejects paywal
 
   // Hostile unclosed markup remains linear and fast.
   const start = Date.now();
-  for (const hostile of ['<article>'.repeat(50_000), '<script>'.repeat(50_000), '<!--'.repeat(50_000)]) {
+  for (const hostile of ['<article>'.repeat(50_000), '<div class="loop-card">'.repeat(50_000), '<script>'.repeat(50_000), '<!--'.repeat(50_000)]) {
     extractPublicArticle(hostile, 'text/html');
   }
   assert.ok(Date.now() - start < 2_000, 'hostile input should finish linearly');

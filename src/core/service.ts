@@ -3379,7 +3379,7 @@ export class InternetService {
       parsed.hash = '';
       if (parsed.protocol === 'http:') parsed.protocol = 'https:';
       const page = await this.pageFetcher(parsed.href, signal);
-      const extracted = extractPublicArticle(page.body, page.contentType, item.summary);
+      const extracted = extractPublicArticle(page.body, page.contentType, item.summary, item.title);
       if (extracted.status !== 'ok') return { status: extracted.status };
       const saved = this.store.itemTextSave(item.id, { text: extracted.text, truncated: extracted.truncated, whole: extracted.whole }, this.changedAt());
       const stored = this.store.itemText(item.id);
