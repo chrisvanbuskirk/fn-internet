@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { KeyStoreUnavailable, osKeyStore, type KeyStore, type KeyStoreFailure } from './keystore.js';
 import type { CredentialId, CredentialStatus, KeysStatus } from './types.js';
 
-export const credentialIds: readonly CredentialId[] = ['x.bearerToken', 'youtube.apiKey', 'bluesky.appPassword', 'mastodon.accessToken', 'anthropic.apiKey', 'brave.apiKey', 'firecrawl.apiKey', 'perplexity.apiKey', 'elevenlabs.apiKey', 'openai.apiKey', 'xai.apiKey'];
+export const credentialIds: readonly CredentialId[] = ['x.bearerToken', 'youtube.apiKey', 'bluesky.appPassword', 'mastodon.accessToken', 'anthropic.apiKey', 'brave.apiKey', 'firecrawl.apiKey', 'perplexity.apiKey', 'elevenlabs.apiKey', 'openai.apiKey', 'xai.apiKey', 'localModel.apiKey'];
 const maxSecretBytes = 8_192;
 const maxAccountBytes = 65_536;
 // The largest record once it's encrypted and written as text.
@@ -23,7 +23,7 @@ const isEncrypted = (id: PrivateId) => id !== 'agent-api-token';
 // What stops working without a record, in words a person can act on.
 const USED_BY: Record<Exclude<PrivateId, 'agent-api-token'>, string> = {
   'account-x': 'X', 'x.bearerToken': 'X', 'account-youtube': 'YouTube', 'youtube.apiKey': 'YouTube', 'bluesky.appPassword': 'Bluesky posting', 'mastodon.accessToken': 'Mastodon',
-  'anthropic.apiKey': 'Anthropic', 'brave.apiKey': 'Brave Search', 'firecrawl.apiKey': 'Firecrawl', 'perplexity.apiKey': 'Perplexity', 'elevenlabs.apiKey': 'ElevenLabs', 'openai.apiKey': 'OpenAI', 'xai.apiKey': 'xAI', 'agent-devices': 'paired devices',
+  'anthropic.apiKey': 'Anthropic', 'brave.apiKey': 'Brave Search', 'firecrawl.apiKey': 'Firecrawl', 'perplexity.apiKey': 'Perplexity', 'elevenlabs.apiKey': 'ElevenLabs', 'openai.apiKey': 'OpenAI', 'xai.apiKey': 'xAI', 'localModel.apiKey': 'Local model', 'agent-devices': 'paired devices',
 };
 const STORAGE_FILE = 'storage.json';
 // Keys a move made and then stopped before recording. Only ever named: nothing in this folder can say which key is safe to remove.

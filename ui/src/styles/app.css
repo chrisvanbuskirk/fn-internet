@@ -514,6 +514,7 @@ a.dir-more { color: inherit; text-decoration: none }
 .tile-claude, .tile-anthropic { background: #d97757; color: #fff }
 .tile-codex { background: #0d0d0d; color: #fff }
 .tile-grok { background: #fff; color: #0d0d0d; box-shadow: inset 0 0 0 1px var(--line-strong) }
+.tile-local-model { background: #0f766e; color: #fff }
 .tile-brave { background: #fb542b; color: #fff }
 .tile-firecrawl { background: #fa5d19; color: #fff }
 .tile-perplexity { background: #1f6f78; color: #fff }

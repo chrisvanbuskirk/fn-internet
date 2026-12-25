@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Asterisk, AudioLines, Check, CircleSlash2, Compass, Flame, KeyRound, Languages, RefreshCw, Search, Speech, SquareTerminal } from 'lucide-react';
-import { refreshAgentStatus } from '../lib/agent.ts';
+import { Asterisk, AudioLines, Check, CircleSlash2, Compass, Flame, KeyRound, Languages, RefreshCw, Search, Server, Speech, SquareTerminal } from 'lucide-react';
+import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { dateText, moment } from '../lib/format.ts';
 import { plainNote } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
 import { speechSettingsChanged } from '../lib/speech.tsx';
-import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider } from '../lib/types.ts';
+import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider, LocalModelConfig, LocalModelTestResult } from '../lib/types.ts';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
 import { ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
 import { CopyValue, Field } from './ui.tsx';
@@ -224,6 +224,271 @@ export function AgentClisPanel() {
           onOpenAnthropicKey={tool.id === 'claude' ? () => openSettings('providers', 'settings-providers') : undefined}
         />
       ))}
+    </Section>
+  );
+}
+
+function localModelHost(baseUrl: string | null): string | null {
+  if (!baseUrl) return null;
+  try { return new URL(baseUrl).hostname; } catch { return baseUrl; }
+}
+
+/** Local or Tailscale OpenAI-compatible model server configuration rendered inside Settings → Agent. */
+export function LocalModelPanel() {
+  const { announce, bumpEpoch, keys, server } = useApp();
+  const [config, setConfig] = useState<LocalModelConfig | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [baseUrl, setBaseUrl] = useState('');
+  const [defaultModel, setDefaultModel] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [testResult, setTestResult] = useState<LocalModelTestResult | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [saving, save] = useTask();
+  const [testing, runTest] = useTask();
+
+  const load = useCallback(async (isActive: () => boolean = () => true) => {
+    if (server.state !== 'running') return;
+    try {
+      const next = await agentApi<LocalModelConfig>('/agent/local-model');
+      if (!isActive()) return;
+      setUnavailable(false);
+      setConfig(next);
+      setBaseUrl(next.baseUrl ?? '');
+      setDefaultModel(next.defaultModel ?? '');
+      if (next.configured && !next.status.checkedAt) {
+        await agentApi('/agent/status').catch(() => {});
+        const warmed = await agentApi<LocalModelConfig>('/agent/local-model').catch(() => null);
+        if (warmed && isActive()) setConfig(warmed);
+      }
+    } catch {
+      if (isActive()) { setUnavailable(true); setConfig(null); }
+    }
+  }, [server.state]);
+
+  useEffect(() => {
+    let active = true;
+    void load(() => active);
+    return () => { active = false; };
+  }, [load]);
+
+  const discoveredModels = testResult?.models.length
+    ? testResult.models
+    : (config?.status.models ?? []);
+  const host = localModelHost(config?.baseUrl ?? null);
+  const isReady = Boolean(config?.configured && (testResult ? testResult.ok : (config.status.reachable && config.status.models.length > 0 && !config.status.problem)));
+  const hasProblem = Boolean(config?.configured && (config.apiKeyUnreadable || (testResult && !testResult.ok) || config.status.problem));
+  const state: 'on' | 'off' | 'problem' = isReady ? 'on' : hasProblem ? 'problem' : 'off';
+  const badge = !config?.configured ? 'Set up' : isReady ? 'Ready' : hasProblem ? 'Check server' : 'Saved';
+  const summaryHint = !config?.configured
+    ? 'LM Studio, Ollama, llama.cpp, vLLM, or MLX on this computer or over Tailscale'
+    : config.apiKeyUnreadable
+      ? 'The saved API key cannot be read'
+      : [host, config.defaultModel || discoveredModels[0]].filter(Boolean).join(' · ') || config.baseUrl || '';
+
+  const runConnectionTest = useCallback(async () => {
+    setProblem(null);
+    try {
+      const result = await agentApi<LocalModelTestResult>('/agent/local-model/test', { method: 'POST', body: {} });
+      setTestResult(result);
+      await load();
+      refreshAgentStatus();
+      announce(result.message);
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'Could not test the local model server.');
+    }
+  }, [announce, load]);
+
+  const handleSave = (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmedUrl = baseUrl.trim();
+    if (!trimmedUrl) {
+      setProblem('Enter a local or Tailscale server URL.');
+      return;
+    }
+    void save(async () => {
+      setProblem(null);
+      try {
+        const trimmedKey = apiKey.trim();
+        const trimmedModel = defaultModel.trim();
+        const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+          method: 'PUT',
+          body: {
+            baseUrl: trimmedUrl,
+            defaultModel: trimmedModel || null,
+            ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+          },
+        });
+        setConfig(saved);
+        setBaseUrl(saved.baseUrl ?? '');
+        setDefaultModel(saved.defaultModel ?? '');
+        setApiKey('');
+        bumpEpoch();
+        const probe = await agentApi<LocalModelTestResult>('/agent/local-model/test', { method: 'POST', body: {} });
+        setTestResult(probe);
+        await load();
+        refreshAgentStatus();
+        announce(probe.ok ? `Local model saved. ${probe.message}` : `Local model saved. ${probe.message}`);
+      } catch (error) {
+        setProblem(error instanceof Error ? error.message : 'Could not save the local model server.');
+      }
+    });
+  };
+
+  const handleRemoveKey = () => void save(async () => {
+    setProblem(null);
+    try {
+      const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+        method: 'PUT',
+        body: { baseUrl: config?.baseUrl ?? null, apiKey: null },
+      });
+      setConfig(saved);
+      setApiKey('');
+      setTestResult(null);
+      refreshAgentStatus();
+      bumpEpoch();
+      announce('Local model API key removed.');
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'Could not remove the API key.');
+    }
+  });
+
+  const handleDisconnect = () => void save(async () => {
+    setProblem(null);
+    try {
+      const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+        method: 'PUT',
+        body: { baseUrl: null, defaultModel: null, apiKey: null },
+      });
+      setConfig(saved);
+      setBaseUrl('');
+      setDefaultModel('');
+      setApiKey('');
+      setTestResult(null);
+      refreshAgentStatus();
+      bumpEpoch();
+      announce('Local model server disconnected.');
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'Could not disconnect the local model server.');
+    }
+  });
+
+  return (
+    <Section
+      id="settings-local-model"
+      title="Local or Tailscale model"
+      footer="Connect any OpenAI-compatible server running on this computer, your local network, or your Tailscale tailnet. Public internet addresses are refused, and optional API keys stay encrypted on this computer."
+    >
+      {server.state !== 'running' && <p className="hint">Waiting for the local server…</p>}
+      {server.state === 'running' && unavailable && <p className="hint">Local model servers can only be configured on the computer running fn internet.</p>}
+      {server.state === 'running' && !unavailable && !config && <p className="hint">Checking local model settings…</p>}
+      {config && (
+        <DisclosureRow
+          open={hasProblem}
+          summary={
+            <span className="settings-provider-summary">
+              <span className="tile tile-glyph tile-local-model" aria-hidden="true"><Server size={17} /></span>
+              <span className="settings-provider-copy">
+                <strong>OpenAI-compatible server</strong>
+                <span className="hint">{summaryHint}</span>
+              </span>
+              <span className={`settings-pill is-${state}`}>{state === 'on' && <Check size={12} aria-hidden="true" />}{badge}</span>
+            </span>
+          }
+        >
+          <div className="form-sub">
+            {testResult && (
+              <StatusRow state={testResult.ok ? 'on' : 'problem'} hint={`Tested ${moment(testResult.checkedAt)}`}>
+                {testResult.message}
+              </StatusRow>
+            )}
+            {!testResult && config.configured && config.status.checkedAt && (
+              <StatusRow state={state} hint={`Checked ${moment(config.status.checkedAt)}`}>
+                {config.status.problem ?? `Connected to ${host} (${config.status.models.length} ${config.status.models.length === 1 ? 'model' : 'models'}).`}
+              </StatusRow>
+            )}
+            {config.apiKeyUnreadable && (
+              <StatusRow state="problem">The saved API key cannot be read. Remove it below, then save it again.</StatusRow>
+            )}
+            <form className="form-sub" onSubmit={handleSave}>
+              <Field
+                id="local-model-url"
+                label="Server URL"
+                hint="For example, https://your-mac.tailnet.ts.net/v1 or http://127.0.0.1:1234/v1. /v1 is added automatically if omitted."
+              >
+                <input
+                  id="local-model-url"
+                  type="url"
+                  value={baseUrl}
+                  placeholder="https://your-mac.tailnet.ts.net/v1"
+                  maxLength={512}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={event => { setBaseUrl(event.currentTarget.value); setProblem(null); }}
+                />
+              </Field>
+              <Field
+                id="local-model-key"
+                label={config.apiKeyConfigured ? 'Replacement API key (optional)' : 'API key (optional)'}
+                hint={config.apiKeyConfigured
+                  ? `A key is already saved on this computer. Leave blank to keep it.${plainNote(keys)}`
+                  : `Only needed if your server requires bearer authentication. Saved on this computer and never displayed again.${plainNote(keys)}`}
+              >
+                <input
+                  id="local-model-key"
+                  type="password"
+                  value={apiKey}
+                  placeholder={config.apiKeyConfigured ? 'Saved (leave blank to keep)' : 'Optional bearer token'}
+                  maxLength={8192}
+                  autoComplete="new-password"
+                  onChange={event => { setApiKey(event.currentTarget.value); setProblem(null); }}
+                />
+              </Field>
+              {discoveredModels.length > 0 ? (
+                <Row label="Default model" htmlFor="local-model-default" hint="Used when you leave the model menu on Default. You can still switch between loaded models in Ask and Automations.">
+                  <select
+                    id="local-model-default"
+                    value={defaultModel}
+                    onChange={event => { setDefaultModel(event.currentTarget.value); setProblem(null); }}
+                  >
+                    <option value="">First loaded ({discoveredModels[0]})</option>
+                    {defaultModel && !discoveredModels.includes(defaultModel) && <option value={defaultModel}>{defaultModel}</option>}
+                    {discoveredModels.map(id => <option key={id} value={id}>{id}</option>)}
+                  </select>
+                </Row>
+              ) : (
+                <Field
+                  id="local-model-default-text"
+                  label="Default model (optional)"
+                  hint="Leave blank to use the first model your server reports."
+                >
+                  <input
+                    id="local-model-default-text"
+                    value={defaultModel}
+                    placeholder="e.g. qwen3.6-35b-a3b"
+                    maxLength={120}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={event => { setDefaultModel(event.currentTarget.value); setProblem(null); }}
+                  />
+                </Field>
+              )}
+              {problem && <p className="error-text" role="alert">{problem}</p>}
+              <ActionRow submit disabled={saving || testing}>{saving ? 'Saving…' : 'Save and test'}</ActionRow>
+            </form>
+            {config.configured && (
+              <ActionRow disabled={saving || testing} onClick={() => void runTest(runConnectionTest)} detail="Local / Tailscale">
+                {testing ? 'Testing…' : 'Test connection'}
+              </ActionRow>
+            )}
+            {(config.apiKeyConfigured || config.apiKeyUnreadable) && (
+              <ActionRow danger disabled={saving || testing} onClick={handleRemoveKey}>Remove saved API key</ActionRow>
+            )}
+            {config.configured && (
+              <ActionRow danger disabled={saving || testing} onClick={handleDisconnect}>Disconnect server</ActionRow>
+            )}
+          </div>
+        </DisclosureRow>
+      )}
     </Section>
   );
 }

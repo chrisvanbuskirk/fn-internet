@@ -152,8 +152,9 @@ export function agentStatusChecked(status: AgentStatus): boolean {
 }
 const AGENT_STATUS_EVENT = 'fn-agent-status-changed';
 
-/** Notifies mounted views that agent CLIs or agent sharing changed inside Settings. */
+/** Notifies mounted views that agent CLIs, local model settings, or agent sharing changed inside Settings. */
 export function refreshAgentStatus(): void {
+  modelLists.clear();
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(AGENT_STATUS_EVENT));
 }
 
@@ -201,12 +202,18 @@ function modelsOf(runtime: string): Promise<AgentModel[]> {
 
 export function useModels(runtime: string | undefined): AgentModel[] {
   const [models, setModels] = useState<AgentModel[]>([]);
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    const onRefresh = () => setVersion(v => v + 1);
+    window.addEventListener(AGENT_STATUS_EVENT, onRefresh);
+    return () => window.removeEventListener(AGENT_STATUS_EVENT, onRefresh);
+  }, []);
   useEffect(() => {
     let current = true;
     setModels([]);
     if (runtime) void modelsOf(runtime).then(list => { if (current) setModels(list); });
     return () => { current = false; };
-  }, [runtime]);
+  }, [runtime, version]);
   return models;
 }
 

@@ -124,7 +124,7 @@ export interface Item extends Omit<IncomingItem, 'text' | 'textTruncated' | 'tex
   saved: boolean;
 }
 
-export type CredentialId = 'x.bearerToken' | 'youtube.apiKey' | 'bluesky.appPassword' | 'mastodon.accessToken' | 'anthropic.apiKey' | 'brave.apiKey' | 'firecrawl.apiKey' | 'perplexity.apiKey' | 'elevenlabs.apiKey' | 'openai.apiKey' | 'xai.apiKey';
+export type CredentialId = 'x.bearerToken' | 'youtube.apiKey' | 'bluesky.appPassword' | 'mastodon.accessToken' | 'anthropic.apiKey' | 'brave.apiKey' | 'firecrawl.apiKey' | 'perplexity.apiKey' | 'elevenlabs.apiKey' | 'openai.apiKey' | 'xai.apiKey' | 'localModel.apiKey';
 export interface CredentialDefinition {
   id: CredentialId;
   label: string;

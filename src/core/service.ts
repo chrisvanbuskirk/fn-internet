@@ -46,6 +46,7 @@ import { CredentialDamaged, CredentialStore, CredentialsUnavailable, credentialI
 import { showCredits } from './podcast-discovery.js';
 import { planConnection } from './connections.js';
 import { KEY_PROVIDERS } from './providers.js';
+import { LOCAL_MODEL_SETTING, parseLocalModelUrl, type LocalModelSettings } from './agent-local.js';
 import { checkKey, KeyCheckError, type KeyCheckResult } from './key-check.js';
 import { BRAVE_GAP_MS, readWebPage, RequestPacer, searchNatively, searchWeb, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
 import { createRssConnector } from '../connectors/rss.js';
@@ -905,6 +906,75 @@ export class InternetService {
   /** The saved Anthropic API key, passed only to the user's local Claude Code CLI process. */
   claudeApiKey(): string | undefined {
     return this.credentials.get('anthropic.apiKey');
+  }
+
+  /** Configured OpenAI-compatible local or Tailscale model server, or null if not set up. */
+  localModelSettings(): LocalModelSettings | null {
+    const raw = this.store.settingGet(LOCAL_MODEL_SETTING);
+    if (!raw || typeof raw !== 'object') return null;
+    const baseUrl = typeof (raw as { baseUrl?: unknown }).baseUrl === 'string' ? (raw as { baseUrl: string }).baseUrl.trim() : '';
+    if (!baseUrl) return null;
+    const defaultModel = typeof (raw as { defaultModel?: unknown }).defaultModel === 'string' && (raw as { defaultModel: string }).defaultModel.trim()
+      ? (raw as { defaultModel: string }).defaultModel.trim()
+      : null;
+    return { baseUrl, defaultModel };
+  }
+
+  /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked or unreadable. */
+  localModelApiKeyStatus(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean } {
+    if (this.credentials.locked()) {
+      try {
+        const status = this.credentials.status('localModel.apiKey');
+        return { value: undefined, configured: status.configured, locked: status.configured, unreadable: false };
+      } catch {
+        return { value: undefined, configured: false, locked: false, unreadable: true };
+      }
+    }
+    try {
+      const status = this.credentials.status('localModel.apiKey');
+      if (!status.configured) return { value: undefined, configured: false, locked: false, unreadable: false };
+      const value = this.credentials.get('localModel.apiKey');
+      return { value, configured: true, locked: false, unreadable: false };
+    } catch {
+      return { value: undefined, configured: false, locked: false, unreadable: true };
+    }
+  }
+
+  /** Updates the local or Tailscale OpenAI-compatible model endpoint and optional encrypted API key on this computer. */
+  async localModelConfigUpdate(input: unknown): Promise<{ baseUrl: string | null; defaultModel: string | null; apiKeyConfigured: boolean; apiKeyUnreadable: boolean }> {
+    const modelName = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,119}$/, 'Model ID contains unsupported characters.').refine(v => !v.includes('..'), 'Model ID contains unsupported characters.');
+    const parsed = z.object({
+      baseUrl: z.string().max(512).nullable(),
+      defaultModel: modelName.nullable().optional(),
+      apiKey: z.string().max(8192).nullable().optional(),
+    }).strict().parse(input);
+    const trimmedUrl = parsed.baseUrl === null ? '' : parsed.baseUrl.trim();
+    if (!trimmedUrl) {
+      this.store.settingRemove(LOCAL_MODEL_SETTING);
+    } else {
+      const normalized = parseLocalModelUrl(trimmedUrl).href;
+      const existing = this.localModelSettings();
+      const nextDefault = parsed.defaultModel !== undefined ? parsed.defaultModel : (existing?.baseUrl === normalized ? existing.defaultModel : null);
+      this.store.settingSet(LOCAL_MODEL_SETTING, { baseUrl: normalized, defaultModel: nextDefault });
+    }
+    if (parsed.apiKey === null) {
+      this.credentials.remove('localModel.apiKey');
+    } else if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
+      const secret = parsed.apiKey.trim();
+      if (secret.length < 8 || !/^[\x21-\x7e]+$/.test(secret)) {
+        throw new Error('API key must be 8–8192 printable characters without spaces.');
+      }
+      await this.prepareCredentials(undefined, { thisComputer: true });
+      this.credentials.set('localModel.apiKey', secret);
+    }
+    const next = this.localModelSettings();
+    const key = this.localModelApiKeyStatus();
+    return {
+      baseUrl: next?.baseUrl ?? null,
+      defaultModel: next?.defaultModel ?? null,
+      apiKeyConfigured: key.configured,
+      apiKeyUnreadable: key.unreadable,
+    };
   }
 
   /** The saved ElevenLabs API key, used only when the user explicitly requests ElevenLabs podcast transcription. */

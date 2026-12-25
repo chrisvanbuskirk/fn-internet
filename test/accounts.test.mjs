@@ -68,7 +68,7 @@ test('OAuth setup uses PKCE, exact callback, read scopes and private persisted c
   assert.ok(!JSON.stringify(manager.statuses()).includes('fixture-youtube-access'));
   assert.ok(!JSON.stringify(manager.statuses()).includes(client.clientSecret));
   assert.equal(new AccountManager(dir).statuses().items[1].connected, true);
-  assert.equal(new CredentialStore(dir).statuses().items.length, 11, 'OAuth records are not generic credentials');
+  assert.equal(new CredentialStore(dir).statuses().items.length, 12, 'OAuth records are not generic credentials');
   for (const url of ['https://evil.example/api/v1/accounts/youtube/callback', `${redirect('youtube')}?redirect=evil`, 'http://0.0.0.0:4317/api/v1/accounts/youtube/callback']) assert.throws(() => manager.start('youtube', url), /callback URL/);
 });
 

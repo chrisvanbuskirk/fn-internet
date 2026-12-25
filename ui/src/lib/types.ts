@@ -164,6 +164,9 @@ export interface KeyProvider { id: string; name: string; company: string; descri
 /** What a company answered about a saved key. The message comes from the core. */
 export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credit' | 'limited' | 'unavailable' | 'unclear'; message: string; checkedAt: string }
 export interface AgentStatus { available: boolean; busy: boolean; readable: string[]; runtimes: AgentRuntimeStatus[] }
+export interface LocalModelProbe { reachable: boolean; models: string[]; problem: string | null; checkedAt: string | null }
+export interface LocalModelConfig { configured: boolean; baseUrl: string | null; defaultModel: string | null; apiKeyConfigured: boolean; apiKeyUnreadable?: boolean; status: LocalModelProbe }
+export interface LocalModelTestResult { ok: boolean; message: string; models: string[]; checkedAt: string }
 
 export type SectionFilter = { query?: string; unread?: boolean; favorite?: boolean; connectorId?: string };
 export type AgentImageSlot = import('../../../src/core/types.ts').AgentImageSlot;

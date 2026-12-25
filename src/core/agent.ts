@@ -18,6 +18,7 @@ import { errorCodeFor, type ErrorCode } from './types.js';
 import { citationKey, citationParts } from './citations.js';
 import { afterField } from './item-position.js';
 import type { PositionedPage } from './types.js';
+import { LOCAL_MODEL_RUNTIME_ID, LocalModelRuntime, type LocalModelConfigView, type LocalModelTestResult } from './agent-local.js';
 
 export interface RuntimeStatus {
   id: string;
@@ -189,9 +190,9 @@ const scopeInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('section'), section: SECTION_NAME, filter: sectionFilterInput.optional() }).strict(),
   z.object({ kind: z.literal('home') }).strict(),
 ]);
-// It ends up as an argument to a CLI, so it can never look like an option.
-const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/);
-const listedModel = z.object({ id: modelId, name: z.string().min(1).max(100), description: z.string().max(500).nullable(), isDefault: z.boolean() });
+// It ends up as an argument to a CLI or an OpenAI model ID, so it can never start with '-' or contain '..'.
+const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,119}$/).refine(value => !value.includes('..'));
+const listedModel = z.object({ id: modelId, name: z.string().min(1).max(120), description: z.string().max(500).nullable(), isDefault: z.boolean() });
 const askInput = z.object({
   chatId: z.string().min(1).max(200).optional(),
   question: z.string().trim().min(1).max(4000),
@@ -632,6 +633,51 @@ export class Agent {
 
   async status() {
     return { available: true, busy: this.active !== null, readable: this.readable, runtimes: await Promise.all([...this.runtimes.values()].map(runtime => runtime.status())) };
+  }
+
+  /** Drops cached model lists (and local-model probe cache) after runtime settings change. */
+  clearModelsCache(runtimeId?: string): void {
+    if (runtimeId) this.modelLists.delete(runtimeId);
+    else this.modelLists.clear();
+    if (!runtimeId || runtimeId === LOCAL_MODEL_RUNTIME_ID) {
+      const local = this.localModelRuntime();
+      local?.invalidate();
+    }
+  }
+
+  private localModelRuntime(): LocalModelRuntime | null {
+    const runtime = this.runtimes.get(LOCAL_MODEL_RUNTIME_ID);
+    return runtime instanceof LocalModelRuntime ? runtime : null;
+  }
+
+  /** Current local or Tailscale OpenAI-compatible server configuration, never exposing the saved API key. */
+  localModelConfig(): LocalModelConfigView {
+    const settings = this.service.localModelSettings();
+    const key = this.service.localModelApiKeyStatus();
+    const local = this.localModelRuntime();
+    return {
+      configured: Boolean(settings),
+      baseUrl: settings?.baseUrl ?? null,
+      defaultModel: settings?.defaultModel ?? null,
+      apiKeyConfigured: key.configured,
+      ...(key.unreadable ? { apiKeyUnreadable: true } : {}),
+      status: local ? local.lastProbe() : { reachable: false, models: [], problem: null, checkedAt: null },
+    };
+  }
+
+  /** Saves or clears the local or Tailscale model endpoint and optional encrypted API key. Host computer only. */
+  async updateLocalModelConfig(input: unknown): Promise<LocalModelConfigView> {
+    await this.service.localModelConfigUpdate(input);
+    this.clearModelsCache(LOCAL_MODEL_RUNTIME_ID);
+    return this.localModelConfig();
+  }
+
+  /** Tests connectivity and model discovery against the configured local or Tailscale model server. Host computer only. */
+  async testLocalModel(signal?: AbortSignal): Promise<LocalModelTestResult> {
+    const local = this.localModelRuntime();
+    if (!local) throw new AgentRequestError(409, 'Local model support is not enabled in this server.', 'unavailable');
+    this.clearModelsCache(LOCAL_MODEL_RUNTIME_ID);
+    return local.testConnection(signal);
   }
 
   /** What a CLI can run. Reading this starts the CLI, so it's kept for a while, and a failure just means no list. */

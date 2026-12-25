@@ -29,7 +29,8 @@ const ACCOUNT_LOGIN_LABEL: Record<string, string> = {
   'grok-build': 'Grok account',
 };
 
-export function loginLabel({ id, method, plan }: AgentRuntimeStatus): string {
+export function loginLabel({ id, method, plan, provider }: AgentRuntimeStatus): string {
+  if (id === 'local-model') return provider || 'local server';
   if (method === 'apiKey') return 'API key, billed to that key';
   if (method === 'subscription') return plan ? `${plan} plan` : (ACCOUNT_LOGIN_LABEL[id] ?? 'account');
   return 'signed in';
@@ -611,6 +612,16 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
 
 export function FirstUseNotice({ runtime, onDone }: { runtime: AgentRuntimeStatus; onDone(): void }) {
   const { fail } = useApp();
+  if (runtime.id === 'local-model') {
+    return (
+      <div className="ask-notice">
+        <p>Your questions, and the titles, summaries, authors, source names, links, stored podcast transcript passages, and any library images you attach, stay on your own model server ({runtime.provider}) over your local or Tailscale network and are never sent to a third-party cloud provider.</p>
+        <div className="actions">
+          <button type="button" className="btn btn-small btn-primary" onClick={onDone}>OK</button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="ask-notice">
       <p>Your questions, and the titles, summaries, authors, source names, links, stored podcast transcript passages, and any library images you attach, go to {runtime.provider} through your own login. That account's data settings apply, and questions count against its plan limits or usage credits.</p>
