@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Agent, createAgentToken } from '../dist/core/agent.js';
 import {
+  compactLocalSystem,
   isLocalOrPrivateIp,
   LocalModelRuntime,
   parseLocalModelUrl,
   resolveLocalCandidates,
+  selectLocalTools,
   ThinkFilter,
 } from '../dist/core/agent-local.js';
 import { InternetService } from '../dist/core/service.js';
@@ -84,6 +86,23 @@ test('ThinkFilter strips split <think> blocks across chunk boundaries without da
 
   const unclosed = new ThinkFilter();
   assert.equal(unclosed.push('Before <think>cut off mid thought') + unclosed.flush(), 'Before ');
+
+  const leadingBlank = new ThinkFilter();
+  assert.equal(leadingBlank.push('\n\n\nHere is the answer.') + leadingBlank.flush(), 'Here is the answer.');
+
+  const allTools = [
+    ...['library_research', 'items_list', 'item_read', 'today_read', 'edition', 'sources_list', 'sources_find', 'library_status', 'notes_list', 'notes_find', 'note_read', 'note_save', 'items_update', 'suggest_replies', 'ui_open_item', 'ui_show_items', 'ui_open_note', 'ui_open_view'],
+    'podcast_queue', 'podcast_transcript', 'home_publish', 'automation_propose', 'x_words', 'library_backup',
+  ].map(name => ({ name }));
+  const general = selectLocalTools(allTools, 'Pull the best 5 technical articles from my library').map(t => t.name);
+  assert.equal(general.includes('items_list'), true);
+  assert.equal(general.includes('podcast_queue'), false);
+  assert.equal(general.includes('home_publish'), false);
+  assert.equal(general.includes('library_backup'), false);
+  const podcastTurn = selectLocalTools(allTools, 'What did my podcasts say in the transcript?').map(t => t.name);
+  assert.equal(podcastTurn.includes('podcast_transcript'), true);
+  assert.equal(podcastTurn.includes('home_publish'), false);
+  assert.ok(compactLocalSystem("You work only on the person's existing fn internet app. " + 'x'.repeat(5000)).length < 2500);
 });
 
 async function startMockOpenAiServer(t, handler) {
