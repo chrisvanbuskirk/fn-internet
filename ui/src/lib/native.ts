@@ -4,6 +4,25 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { HostSettings, PageState, ServerStatus, TailscaleStatus, UpdateState } from './types.ts';
 
+export interface NativeSpeechVoice {
+  voiceURI: string;
+  name: string;
+  lang: string;
+  localService: boolean;
+  default: boolean;
+  quality: 'premium' | 'enhanced' | 'default';
+}
+
+export interface NativeSpeechVoicesResult {
+  available: boolean;
+  voices: NativeSpeechVoice[];
+}
+
+export interface NativeSpeechEvent {
+  id: number;
+  kind: 'end' | 'cancel' | 'error';
+}
+
 export const inApp = '__TAURI_INTERNALS__' in window;
 
 // Outside the app window (design previews in a browser) these stand in for the host, against
@@ -65,6 +84,19 @@ export const native = {
   homeBeat: (version: number | null): Promise<void> => inApp ? invoke('home_beat', { version }) : Promise.resolve(),
   /** The version the shell replaced the window to get away from, once. */
   homeFrozen: (): Promise<number | null> => inApp ? invoke('home_frozen') : Promise.resolve(null),
+  /** Lists installed native macOS AVFoundation voices (including downloaded Enhanced/Premium and Siri voices). */
+  speechVoices: (): Promise<NativeSpeechVoicesResult> => inApp
+    ? invoke('speech_voices')
+    : Promise.resolve({ available: false, voices: [] }),
+  speechSpeak: (request: { id: number; text: string; voiceUri: string | null; rate: number; volume: number }): Promise<void> => inApp
+    ? invoke('speech_speak', { request })
+    : Promise.reject(new Error('Native system speech is only available in the desktop app.')),
+  speechStop: (): Promise<void> => inApp ? invoke('speech_stop') : Promise.resolve(),
+  onNativeSpeechEvent: (handler: (event: NativeSpeechEvent) => void): (() => void) => {
+    if (!inApp) return () => {};
+    const stop = getCurrentWebview().listen<NativeSpeechEvent>('native-speech-event', message => handler(message.payload));
+    return () => { void stop.then(unlisten => unlisten()); };
+  },
   openExternal: (url: string): Promise<void> => {
     if (inApp) return invoke('open_external', { url });
     window.open(url, '_blank', 'noopener,noreferrer');

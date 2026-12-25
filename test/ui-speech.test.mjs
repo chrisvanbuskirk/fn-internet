@@ -80,3 +80,17 @@ test('chooseBestSystemVoice honors explicit choice and ranks natural voices ahea
   assert.equal(sorted[0]?.name, 'Samantha (Enhanced)');
   assert.ok(sorted.findIndex(v => v.name === 'Daniel') < sorted.findIndex(v => v.name === 'Zarvox'));
 });
+
+test('chooseBestSystemVoice prefers native macOS premium quality tier over enhanced and compact voices', () => {
+  const voices = [
+    { voiceURI: 'com.apple.voice.compact.en-US.Samantha', name: 'Samantha', lang: 'en-US', localService: true, default: true, quality: 'default' },
+    { voiceURI: 'com.apple.siri.natural.Nora', name: 'Siri Voice 4 (Enhanced)', lang: 'en-US', localService: true, default: false, quality: 'enhanced' },
+    { voiceURI: 'com.apple.voice.premium.en-US.Zoe', name: 'Zoe (Premium)', lang: 'en-US', localService: true, default: false, quality: 'premium' },
+  ];
+
+  const auto = chooseBestSystemVoice(voices, '', 'en-US');
+  assert.equal(auto?.voiceURI, 'com.apple.voice.premium.en-US.Zoe');
+
+  const sorted = sortSystemVoices(voices, 'en-US');
+  assert.deepEqual(sorted.map(v => v.name), ['Zoe (Premium)', 'Siri Voice 4 (Enhanced)', 'Samantha']);
+});

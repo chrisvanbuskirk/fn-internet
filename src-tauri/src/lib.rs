@@ -4,6 +4,7 @@ mod home_watch;
 mod server;
 mod podcast_clip;
 mod settings;
+mod speech;
 pub mod stage;
 mod tailscale;
 mod updater;
@@ -149,6 +150,24 @@ fn home_frozen(state: tauri::State<'_, AppState>) -> Option<i64> {
 #[tauri::command]
 fn home_frame() -> HomeFrame {
     HomeFrame { available: stage::FRAME_CHECKED_HERE, address: stage::ADDRESS }
+}
+
+/// Lists installed macOS AVFoundation speech voices (including downloaded Enhanced/Premium and Siri voices).
+#[tauri::command]
+fn speech_voices() -> speech::NativeSpeechVoicesResult {
+    speech::list_voices()
+}
+
+/// Speaks one chunk through macOS AVSpeechSynthesizer, emitting `native-speech-event` on finish.
+#[tauri::command]
+fn speech_speak(app: AppHandle, request: speech::NativeSpeakRequest) -> Result<(), String> {
+    speech::speak(&app, request)
+}
+
+/// Stops any active macOS AVSpeechSynthesizer utterance immediately.
+#[tauri::command]
+fn speech_stop(app: AppHandle) -> Result<(), String> {
+    speech::stop(&app)
 }
 
 /// Feed links are untrusted, so the window can only ask for plain public web addresses.
@@ -658,6 +677,9 @@ pub fn run() {
             home_frame,
             home_beat,
             home_frozen,
+            speech_voices,
+            speech_speak,
+            speech_stop,
             update_status,
             check_for_update,
             install_update,
@@ -667,6 +689,7 @@ pub fn run() {
     app.run(|app, event| match event {
         RunEvent::ExitRequested { code: None, api, .. } if app.try_state::<AppState>().is_some_and(|state| state.replacing_window.load(Ordering::SeqCst)) => api.prevent_exit(),
         RunEvent::Exit => {
+            let _ = speech::stop(app);
             if let Some(state) = app.try_state::<AppState>() {
                 state.server.stop();
             }
