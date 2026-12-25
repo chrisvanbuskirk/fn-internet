@@ -426,7 +426,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
     <div className="reader">
       <section className="list-pane" aria-label="Items">
         <div className="pane-head" data-tauri-drag-region>{head}</div>
-        {ask && runtime && <AskField runtime={runtime} choices={runtimes} threadKey={placeKey!} scope={{ kind: 'section', section: ask.section, ...(ask.filter ? { filter: ask.filter } : {}) }} placeholder={`Ask about ${ask.label}…`} className="list-ask" onAsked={() => { setCitedOpen(null); setPlace('answer'); }} onEscape={() => setPlace('closed')} onShow={place === 'answer' && placeOpen ? undefined : () => { setCitedOpen(null); setPlace('answer'); }} />}
+        {ask && runtime && <AskField runtime={runtime} choices={runtimes} threadKey={placeKey!} scope={{ kind: 'section', section: ask.section, ...(ask.filter ? { filter: ask.filter } : {}) }} placeholder={`Ask about ${ask.label}…`} className="list-ask" showNotice={!selected} onAsked={() => { setCitedOpen(null); setPlace('answer'); }} onEscape={() => setPlace('closed')} onShow={place === 'answer' && placeOpen ? undefined : () => { setCitedOpen(null); setPlace('answer'); }} />}
         <div className="list-scroll">
           {!citing && banner}
           {!citing && list}

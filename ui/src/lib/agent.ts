@@ -511,7 +511,8 @@ let noticeSeen = new Set<string>();
 try { noticeSeen = new Set((localStorage.getItem(NOTICE_KEY) ?? '').split(',').filter(Boolean)); } catch { /* It shows again next time. */ }
 
 export function useNoticeSeen(runtime: string): boolean {
-  return useSyncExternalStore(subscribe, () => noticeSeen.has(runtime));
+  // Self-hosted local/Tailscale models are explicitly configured by the user in Settings and never send data to a cloud provider.
+  return useSyncExternalStore(subscribe, () => runtime === 'local-model' || noticeSeen.has(runtime));
 }
 
 export function markNoticeSeen(runtime: string): void {
