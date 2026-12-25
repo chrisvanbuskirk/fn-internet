@@ -38,25 +38,25 @@ const downloads = [
 
 const releaseHighlights = [
   {
-    title: 'Read aloud with OS, OpenAI & ElevenLabs voices',
-    text: 'Listen to articles and long agent replies right from the reader with free system voices or confirmed OpenAI and ElevenLabs speech synthesis, upfront cost estimates, playback bar controls, and voice pickers in Settings.',
+    title: 'Automatic & on-demand full articles for public feeds',
+    text: 'Website feeds that carry only short excerpts now politely fetch clean full articles over plain HTTPS during sync, automatically skip and pause paywalled or blocked sites, and offer per-website Full articles settings plus a one-click Fetch full article button in the reader.',
   },
   {
-    title: 'Image lightbox & sandboxed agent image review',
-    text: 'Open article artwork and social post galleries in a full-window zoomable viewer with alt text, and optionally ask Claude Code, Codex, or Grok Build about one stored library image through the server’s private image proxy.',
+    title: 'Native macOS Enhanced & Premium Read Aloud voices',
+    text: 'Desktop Read Aloud on macOS now connects directly to AVSpeechSynthesizer so downloaded Apple Enhanced and Premium voices like Zoe appear right alongside system, OpenAI, and ElevenLabs voices in Settings.',
   },
   {
-    title: 'Custom X budgets & unified 24-hour schedule picker',
-    text: 'Set any custom X daily allowance from $0.01 to $100.00 before or after starting collection, and choose refresh or automation hours from a clearly labeled 24-hour pill grid with live X daily post cost hints.',
+    title: 'Leaner desktop app',
+    text: 'Removed unused Playwright browser-scraping scaffolding and pre-1.0 site routes, shrinking the packaged server by 7 MiB while keeping website collection fast, lightweight, and predictable.',
   },
   {
-    title: 'Automations by chat, Recently Played & backups',
-    text: 'Builds on earlier v0.4.0 beta additions including Create automations with chat, Podcast Recently Played recall, broadcast tower icon, right-click contextual menus, native macOS text selection, ? shortcuts, and automatic library backups.',
+    title: 'Read aloud, image lightbox & earlier Beta highlights',
+    text: 'Builds on earlier v0.4.0 beta additions including Read Aloud cloud providers, zoomable image galleries with sandboxed agent image review, custom X budgets, unified 24-hour schedule pickers, Create automations with chat, Podcast Recently Played recall, and automatic library backups.',
   },
 ];
 
 const sections = [
-  { name: 'Websites', text: 'Full articles pulled in cleanly without pop-ups or clutter. Organize feeds into folders, save any web page to read later, and read sites you subscribe to on your own terms.', icon: 'M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z' },
+  { name: 'Websites', text: 'Full articles pulled in cleanly from public feeds without pop-ups or clutter. Organize feeds into folders, automatically skip paywalls, tune per-site fetching, and save any web page to read later.', icon: 'M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z' },
   { name: 'Podcasts', text: 'Download episodes, make searchable transcripts on your own computer, skip sponsor ads, shorten silences, and export audio clips.', icon: 'M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3' },
   { name: 'YouTube', text: 'Only the channels you subscribe to, newest first. No recommended rabbit holes and nothing queued up behind what you came to watch.', icon: 'M2.5 17a24 24 0 0 1 0-10 2 2 0 0 1 1.4-1.4 50 50 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24 24 0 0 1 0 10 2 2 0 0 1-1.4 1.4 50 50 0 0 1-16.2 0A2 2 0 0 1 2.5 17ZM10 15l5-3-5-3Z' },
   { name: 'People', text: 'Everyone you follow on X, Bluesky, and Mastodon in one calm list. Put favorites first and quiet anyone without unfollowing.', icon: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75' },

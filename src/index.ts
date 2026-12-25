@@ -4,7 +4,6 @@ import { podcastConnector } from './connectors/podcast.js';
 import { xConnector } from './connectors/x.js';
 import { blueskyConnector } from './connectors/bluesky.js';
 import { mastodonConnector } from './connectors/mastodon.js';
-import { siteConnector } from './connectors/site.js';
 import { Agent } from './core/agent.js';
 import { ClaudeCodeRuntime } from './core/agent-claude.js';
 import { CodexRuntime } from './core/agent-codex.js';
@@ -18,7 +17,7 @@ export type * from './core/types.js';
 
 /** Explicit connector registry. Adding a connector never needs CLI or MCP business logic. */
 export function createService(dataDir?: string): InternetService {
-  return new InternetService(dataDir, [rssConnector, youtubeConnector, podcastConnector, xConnector, blueskyConnector, mastodonConnector, siteConnector]);
+  return new InternetService(dataDir, [rssConnector, youtubeConnector, podcastConnector, xConnector, blueskyConnector, mastodonConnector]);
 }
 
 /** The agent and the check for its CLIs, for the server, CLI, and MCP server to share. */

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.77.0",
+    "version": "1.78.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -20214,161 +20214,11 @@
         ]
       }
     },
-    "/sites": {
-      "get": {
-        "operationId": "listSites",
-        "summary": "Sites the person signs in to, with their sections",
-        "description": "This computer only, with the token. No other device, agent tool, or MCP client reaches it. Reads the library only: nothing is opened or fetched.",
-        "parameters": [
-          {
-            "name": "X-Fn-Internet-Agent",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "This server run's token. Only a request made on this computer with it reaches sites."
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SiteList"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not on this computer, or without the token."
-          },
-          "default": {
-            "description": "JSON error. Common status codes: 400 invalid input, 403 origin/header rejected, 404 missing resource, 405 method, 409 refresh busy, 413 oversized body, 415 content type/encoding, 500 server failure.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "device": [
-              "library.read"
-            ]
-          }
-        ]
-      },
+    "/sources/{id}/fetch-text": {
       "post": {
-        "operationId": "addSite",
-        "summary": "Add a site the person reads with their own sign-in",
-        "description": "This computer only, with the token. No other device, agent tool, or MCP client reaches it. Nothing is opened or fetched. Each site's terms are the person's to follow, so `termsRead` has to be true, and without it the error carries the notice to show them. Adding a host that's already there returns it. Email, account, and banking sites are refused.",
-        "parameters": [
-          {
-            "name": "X-Fn-Internet-Agent",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "This server run's token. Only a request made on this computer with it reaches sites."
-          },
-          {
-            "name": "X-Fn-Internet",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "const": "1"
-            },
-            "description": "Required mutation marker. This is not an authentication secret."
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7e]+$"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SiteCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Added, or already there",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Site"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not on this computer, or without the token."
-          },
-          "default": {
-            "description": "JSON error. Common status codes: 400 invalid input, 403 origin/header rejected, 404 missing resource, 405 method, 409 refresh busy, 413 oversized body, 415 content type/encoding, 500 server failure.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "device": [
-              "library.write"
-            ]
-          }
-        ]
-      }
-    },
-    "/sites/{id}/sections": {
-      "post": {
-        "operationId": "addSiteSection",
-        "summary": "Add one of a site's section pages",
-        "description": "This computer only, with the token. No other device, agent tool, or MCP client reaches it. The section becomes a source of that site. Nothing is opened or fetched until the site is collected.",
+        "operationId": "fetchSourceRecentText",
+        "summary": "Fetch full public article text for up to 5 recent excerpt items from a website feed",
+        "description": "Politely fetches up to 5 recent excerpt articles from a public website (`rss`) source over plain HTTP, skipping paywalled or blocked pages.",
         "parameters": [
           {
             "name": "id",
@@ -20376,122 +20226,9 @@
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 200
+              "minLength": 1
             },
-            "description": "A site's ID, from the list of sites."
-          },
-          {
-            "name": "X-Fn-Internet-Agent",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "This server run's token. Only a request made on this computer with it reaches sites."
-          },
-          {
-            "name": "X-Fn-Internet",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "const": "1"
-            },
-            "description": "Required mutation marker. This is not an authentication secret."
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7e]+$"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SiteSectionCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The site, with the section",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Site"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not on this computer, or without the token."
-          },
-          "default": {
-            "description": "JSON error. Common status codes: 400 invalid input, 403 origin/header rejected, 404 missing resource, 405 method, 409 refresh busy, 413 oversized body, 415 content type/encoding, 500 server failure.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "device": [
-              "library.write"
-            ]
-          }
-        ]
-      }
-    },
-    "/sites/{id}/sign-in": {
-      "post": {
-        "operationId": "openSiteSignIn",
-        "summary": "Open the app's browser at a site's sign-in, for the person",
-        "description": "This computer only, with the token. No other device, agent tool, or MCP client reaches it. Opens a window of the installed Google Chrome, with the app's own profile, at the site's sign-in address, and answers as soon as it's open. The window is the person's: the app does nothing in it, and it's done when they close it. The first time, macOS may ask to let Chrome use the Keychain, so show `firstRunNotice` from the list of sites before calling this. The site's address and its sign-in's are checked again first, and their names have to lead to the public internet.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            },
-            "description": "A site's ID, from the list of sites."
-          },
-          {
-            "name": "X-Fn-Internet-Agent",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "This server run's token. Only a request made on this computer with it reaches sites."
+            "description": "Opaque ID from a list or create response."
           },
           {
             "name": "X-Fn-Internet",
@@ -20522,48 +20259,24 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": false,
-                "properties": {}
+                "additionalProperties": false
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Summary of attempted and fetched articles",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SiteSignIn"
+                  "$ref": "#/components/schemas/SourceFetchTextResult"
                 }
               }
             }
           },
           "401": {
             "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not on this computer, or without the token."
-          },
-          "409": {
-            "description": "`busy`: the app's browser is already in use. `not_set_up`: Google Chrome isn't installed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "`unavailable`: the app's browser couldn't start.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20592,11 +20305,11 @@
         ]
       }
     },
-    "/sites/{id}/collect": {
+    "/items/{id}/fetch-text": {
       "post": {
-        "operationId": "collectSite",
-        "summary": "Collect one site now",
-        "description": "This computer only, with the token. No other device, agent tool, or MCP client reaches it. Fixed code opens each of the site's sections in turn, then each article there the library doesn't have, one page at a time, and keeps its visible text. It goes only to that site's own pages, never clicks, types, or submits anything, and stops at a challenge, a request to sign in, three links in a row that came back as some other page, or three paid pages in a row that came back short. No model takes part. The answer comes when the run ends, which can take minutes. A first collection of a section opens at most 25 pages and passes over the rest, and a later one opens at most 25.",
+        "operationId": "fetchItemText",
+        "summary": "Fetch full public article text for one item over plain HTTP",
+        "description": "Explicitly fetches the item URL over plain HTTP (no cookies, no browser, no login) and extracts readable plain article text into `item_texts` when the page is public and richer than the summary. Paywalled, challenged, or thin pages are reported cleanly without failing the request.",
         "parameters": [
           {
             "name": "id",
@@ -20604,19 +20317,9 @@
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 200
+              "minLength": 1
             },
-            "description": "A site's ID, from the list of sites."
-          },
-          {
-            "name": "X-Fn-Internet-Agent",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "This server run's token. Only a request made on this computer with it reaches sites."
+            "description": "Opaque ID from a list or create response."
           },
           {
             "name": "X-Fn-Internet",
@@ -20647,19 +20350,18 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": false,
-                "properties": {}
+                "additionalProperties": false
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Fetch outcome",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SiteCollection"
+                  "$ref": "#/components/schemas/ItemFetchTextResult"
                 }
               }
             }
@@ -20674,11 +20376,8 @@
               }
             }
           },
-          "403": {
-            "description": "Not on this computer, or without the token."
-          },
-          "409": {
-            "description": "`busy`: the app's browser is already in use, by a sign-in window or another collection.",
+          "404": {
+            "description": "The item does not exist, or the library holds no whole text for it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22217,6 +21916,10 @@
           "saved": {
             "type": "integer",
             "minimum": 0
+          },
+          "fullText": {
+            "$ref": "#/components/schemas/SourceFullTextStatus",
+            "description": "Full-article fetching status for public website (`rss`) sources."
           }
         },
         "required": [
@@ -22403,6 +22106,15 @@
             ],
             "maxLength": 60,
             "description": "Optional folder name for organizing the source. Empty or null clears the folder."
+          },
+          "fullTextMode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "on",
+              "off"
+            ],
+            "description": "Controls automatic plain-HTTP full-article fetching for public website (`rss`) feeds. Setting `auto` or `on` clears any automatic backoff pause."
           }
         },
         "minProperties": 1,
@@ -25815,7 +25527,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand. `items.references` adds `GET /items/{id}/references` to list citing notes and authorized chats for an item. `items.related` adds `GET /items/{id}/related` to find cross-medium items and posts sharing a normalized URL. `notes.audio` adds local MP3 audio briefings for notes via `GET /notes/{id}/audio`, `GET /notes/{id}/audio/meta`, `POST /notes/{id}/audio`, and `DELETE /notes/{id}/audio`. `speech.read-aloud` adds desktop read-aloud settings, voice listing, cost preview, and confirmed synthesis via `GET/PATCH /speech/settings`, `POST /speech/voices`, `POST /speech/preview`, and `POST /speech/synthesize`. `agent.image-review` adds optional `imageSlot` on an item-scoped `AgentQuestion` so a person can attach one library image slot to a single agent turn through the server's private image proxy."
+            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand. `items.references` adds `GET /items/{id}/references` to list citing notes and authorized chats for an item. `items.related` adds `GET /items/{id}/related` to find cross-medium items and posts sharing a normalized URL. `notes.audio` adds local MP3 audio briefings for notes via `GET /notes/{id}/audio`, `GET /notes/{id}/audio/meta`, `POST /notes/{id}/audio`, and `DELETE /notes/{id}/audio`. `speech.read-aloud` adds desktop read-aloud settings, voice listing, cost preview, and confirmed synthesis via `GET/PATCH /speech/settings`, `POST /speech/voices`, `POST /speech/preview`, and `POST /speech/synthesize`. `agent.image-review` adds optional `imageSlot` on an item-scoped `AgentQuestion` so a person can attach one library image slot to a single agent turn through the server's private image proxy. `items.fetch-text` adds on-demand plain-HTTP public article fetching via `POST /items/{id}/fetch-text`, per-website `fullText` status and `fullTextMode` on `PATCH /sources/{id}`, and `POST /sources/{id}/fetch-text` for backfilling recent excerpt items."
           },
           "tailscaleOrigin": {
             "type": [
@@ -28448,52 +28160,118 @@
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["ui", "id"],
+            "required": [
+              "ui",
+              "id"
+            ],
             "properties": {
-              "ui": { "const": "open_item" },
-              "id": { "type": "string" },
-              "seconds": { "type": "number", "minimum": 0 }
+              "ui": {
+                "const": "open_item"
+              },
+              "id": {
+                "type": "string"
+              },
+              "seconds": {
+                "type": "number",
+                "minimum": 0
+              }
             }
           },
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["ui", "title", "ids"],
+            "required": [
+              "ui",
+              "title",
+              "ids"
+            ],
             "properties": {
-              "ui": { "const": "show_items" },
-              "title": { "type": "string" },
-              "ids": { "type": "array", "items": { "type": "string" } }
+              "ui": {
+                "const": "show_items"
+              },
+              "title": {
+                "type": "string"
+              },
+              "ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             }
           },
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["ui", "id"],
+            "required": [
+              "ui",
+              "id"
+            ],
             "properties": {
-              "ui": { "const": "open_note" },
-              "id": { "type": "string" }
+              "ui": {
+                "const": "open_note"
+              },
+              "id": {
+                "type": "string"
+              }
             }
           },
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["ui", "view"],
+            "required": [
+              "ui",
+              "view"
+            ],
             "properties": {
-              "ui": { "const": "open_view" },
-              "view": { "type": "string" },
-              "sourceId": { "type": "string" },
-              "folder": { "type": "string" },
-              "settingsSection": { "type": "string" }
+              "ui": {
+                "const": "open_view"
+              },
+              "view": {
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              },
+              "folder": {
+                "type": "string"
+              },
+              "settingsSection": {
+                "type": "string"
+              }
             }
           },
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["ui"],
+            "required": [
+              "ui"
+            ],
             "properties": {
-              "ui": { "const": "appearance" },
-              "theme": { "type": "string", "enum": ["system", "light", "dark"] },
-              "textSize": { "type": "integer", "enum": [80, 90, 100, 110, 125, 150, 175, 200] }
+              "ui": {
+                "const": "appearance"
+              },
+              "theme": {
+                "type": "string",
+                "enum": [
+                  "system",
+                  "light",
+                  "dark"
+                ]
+              },
+              "textSize": {
+                "type": "integer",
+                "enum": [
+                  80,
+                  90,
+                  100,
+                  110,
+                  125,
+                  150,
+                  175,
+                  200
+                ]
+              }
             }
           }
         ]
@@ -32065,288 +31843,6 @@
           }
         }
       },
-      "SiteSection": {
-        "type": "object",
-        "additionalProperties": false,
-        "description": "One section page of a site, such as its sports page. It is a source whose connector is `site`.",
-        "properties": {
-          "id": {
-            "type": "string",
-            "description": "The section's source ID."
-          },
-          "name": {
-            "type": "string",
-            "description": "The person's name for it, or one made from the address they typed. Never the page's own words."
-          },
-          "address": {
-            "type": "string",
-            "description": "The section page, on the site's own host, with no query."
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "lastSyncedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "lastError": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "What went wrong last time, in the app's own fixed words."
-          },
-          "items": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "Articles the library holds from this section."
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "address",
-          "enabled",
-          "lastSyncedAt",
-          "lastError",
-          "items"
-        ]
-      },
-      "Site": {
-        "type": "object",
-        "additionalProperties": false,
-        "description": "A site a person reads with their own sign-in. The sign-in itself is in the app's Chrome profile, never in the library, and nothing returns it.",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "host": {
-            "type": "string",
-            "description": "The site's own host. Collection goes nowhere else."
-          },
-          "name": {
-            "type": "string"
-          },
-          "signInUrl": {
-            "type": "string",
-            "description": "Where the sign-in window opens. It can be on another of the publisher's hosts."
-          },
-          "recipe": {
-            "type": "string",
-            "description": "Which of the app's recipes picks this site's articles. `general` covers most sites."
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "unchecked",
-              "signed_in",
-              "needs_sign_in",
-              "challenge"
-            ],
-            "description": "What the last collection learned about the sign-in. `unchecked` means nothing has been read, or the last run finished with nothing to say against it. Nothing sets `signed_in`: reading a page marked as paid doesn't prove a sign-in."
-          },
-          "shared": {
-            "type": "boolean",
-            "description": "The site's own switch for the agent. Nothing turns it on yet, so it is always false."
-          },
-          "checkedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "addedAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "sections": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SiteSection"
-            }
-          }
-        },
-        "required": [
-          "id",
-          "host",
-          "name",
-          "signInUrl",
-          "recipe",
-          "state",
-          "shared",
-          "checkedAt",
-          "addedAt",
-          "sections"
-        ]
-      },
-      "SiteList": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "browser": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "installed": {
-                "type": "boolean",
-                "description": "Whether Google Chrome is installed on the computer running fn internet. Nothing is collected without it, and the app never downloads a browser."
-              }
-            },
-            "required": [
-              "installed"
-            ]
-          },
-          "firstRunNotice": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "What to tell the person before Chrome first runs with the app's profile, because macOS may show a Keychain dialog then. Null once it has run, and on other systems."
-          },
-          "signingIn": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The site whose sign-in window is open."
-          },
-          "collecting": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The site being collected. Only one thing uses the app's browser at a time."
-          },
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Site"
-            }
-          }
-        },
-        "required": [
-          "browser",
-          "firstRunNotice",
-          "signingIn",
-          "collecting",
-          "items"
-        ]
-      },
-      "SiteCreate": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "address": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2048,
-            "description": "The site's public HTTPS address. A bare name means https."
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "signInAddress": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2048,
-            "description": "Where its sign-in is, if not the front page. HTTPS, and never an email, account, or banking site."
-          },
-          "termsRead": {
-            "type": "boolean",
-            "description": "True once the person has been shown that the site's terms are theirs to follow. Without it nothing is added, and the error is that notice."
-          }
-        },
-        "required": [
-          "address",
-          "termsRead"
-        ]
-      },
-      "SiteSectionCreate": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "address": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2048,
-            "description": "A page on the site's own host, with no query, and never an account or sign-in page."
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          }
-        },
-        "required": [
-          "address"
-        ]
-      },
-      "SiteSignIn": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "open": {
-            "type": "boolean",
-            "const": true
-          },
-          "site": {
-            "$ref": "#/components/schemas/Site"
-          }
-        },
-        "required": [
-          "open",
-          "site"
-        ]
-      },
-      "SiteCollection": {
-        "type": "object",
-        "additionalProperties": false,
-        "description": "One collection of a site, section by section. Errors are the app's own fixed words, never a page's.",
-        "properties": {
-          "site": {
-            "$ref": "#/components/schemas/Site"
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "idle",
-              "complete",
-              "partial",
-              "failed"
-            ],
-            "description": "Completion across participating sources. A skipped source or mixed result makes the refresh partial."
-          },
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SyncResult"
-            }
-          },
-          "run": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/RefreshRunDetail"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "This collection as the refresh log keeps it."
-          }
-        },
-        "required": [
-          "site",
-          "outcome",
-          "items",
-          "run"
-        ]
-      },
       "OnboardingState": {
         "type": "object",
         "additionalProperties": false,
@@ -32568,6 +32064,104 @@
             }
           }
         ]
+      },
+      "SourceFullTextStatus": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "on",
+              "off"
+            ]
+          },
+          "pausedReason": {
+            "type": "string",
+            "enum": [
+              "paywalled",
+              "blocked",
+              "no_text"
+            ]
+          },
+          "pausedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastFetched": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lastCheckedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "additionalProperties": false,
+        "description": "Automatic plain-HTTP full-article fetching mode and backoff status for a public website feed."
+      },
+      "ItemFetchTextResult": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "fetched",
+              "already_whole",
+              "paywalled",
+              "blocked",
+              "no_text",
+              "failed"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "text": {
+            "$ref": "#/components/schemas/ItemText"
+          },
+          "item": {
+            "$ref": "#/components/schemas/Item"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "SourceFetchTextResult": {
+        "type": "object",
+        "properties": {
+          "sourceId": {
+            "type": "string"
+          },
+          "attempted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fetched": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fullText": {
+            "$ref": "#/components/schemas/SourceFullTextStatus"
+          }
+        },
+        "required": [
+          "sourceId",
+          "attempted",
+          "fetched",
+          "skipped",
+          "fullText"
+        ],
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

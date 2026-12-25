@@ -574,14 +574,6 @@ const PROVIDER_PAGES = [[/(?:^|\.)(?:x|twitter)\.com$/i, 'x'], [/(?:^|\.)(?:yout
 function hiddenProviderPage(context: ToolContext, url: URL): boolean {
   return PROVIDER_PAGES.some(([host, connectorId]) => host.test(url.hostname) && !isReadable(context, connectorId));
 }
-/** A site the person signs in to stays in the app's own browser and is never fetched into Saved links by the agent. */
-function hiddenSitePage(context: ToolContext, url: URL): boolean {
-  const host = url.hostname.toLowerCase();
-  return context.service.siteList().items.some(site => {
-    const target = site.host.toLowerCase();
-    return host === target || host.endsWith(`.${target}`);
-  });
-}
 const HIDDEN_PAGE = 'That site\'s text is not shared with the agent. The person can change that in Settings.';
 
 function pageRefusal(address: string): string | null {
@@ -1489,7 +1481,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         const problem = pageRefusal(raw);
         if (problem) return problem;
         const parsed = parsePageUrl(raw);
-        if (hiddenProviderPage(context, parsed) || hiddenSitePage(context, parsed)) return HIDDEN_PAGE;
+        if (hiddenProviderPage(context, parsed)) return HIDDEN_PAGE;
         return null;
       },
       card: (_context, { url }) => {
@@ -1507,7 +1499,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       const saved = await context.service.itemSaveUrl(input, {
         readable: listable(context),
         checkFinalUrl: url => {
-          if (hiddenProviderPage(context, url) || hiddenSitePage(context, url)) throw new AccountError(HIDDEN_PAGE);
+          if (hiddenProviderPage(context, url)) throw new AccountError(HIDDEN_PAGE);
         },
       });
       return { item: itemView(context, saved.item), existing: saved.existing, fetched: saved.fetched };
@@ -1621,7 +1613,7 @@ export const TOOLS: readonly ToolDefinition[] = [
           const problem = pageRefusal(item.url);
           if (problem) return problem;
           const parsed = parsePageUrl(item.url);
-          if (hiddenProviderPage(context, parsed) || hiddenSitePage(context, parsed)) return HIDDEN_PAGE;
+          if (hiddenProviderPage(context, parsed)) return HIDDEN_PAGE;
           const existing = context.service.itemText(item.id);
           if (!existing || (!existing.whole && existing.origin === 'saved')) fetchable += 1;
         }
@@ -1652,7 +1644,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       readable: listable(context),
       blockedConnectors: BROWSER_ONLY_CONNECTORS,
       checkFinalUrl: url => {
-        if (hiddenProviderPage(context, url) || hiddenSitePage(context, url)) throw new AccountError(HIDDEN_PAGE);
+        if (hiddenProviderPage(context, url)) throw new AccountError(HIDDEN_PAGE);
       },
     }),
   }),

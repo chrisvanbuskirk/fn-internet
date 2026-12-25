@@ -652,6 +652,31 @@ export interface SectionCounts { sources: number; collecting: number; items: num
  * A source as any client may see it. Its settings and cursor stay out, because a feed's address can carry a private
  * token, so `where` gives only the site's host, a channel's ID, or a person's handle.
  */
+export type FullTextMode = 'auto' | 'on' | 'off';
+export type FullTextPauseReason = 'paywalled' | 'blocked' | 'no_text';
+export interface SourceFullTextStatus {
+  mode: FullTextMode;
+  pausedReason?: FullTextPauseReason;
+  pausedAt?: string;
+  lastFetched?: number;
+  lastCheckedAt?: string;
+}
+
+export interface ItemFetchTextResult {
+  status: 'fetched' | 'already_whole' | 'paywalled' | 'blocked' | 'no_text' | 'failed';
+  message?: string;
+  text?: ItemText;
+  item?: Item;
+}
+
+export interface SourceFetchTextResult {
+  sourceId: string;
+  attempted: number;
+  fetched: number;
+  skipped: number;
+  fullText: SourceFullTextStatus;
+}
+
 export interface SourceView extends Omit<Source, 'config' | 'cursor'> {
   where: string | null;
   favorite: boolean;
@@ -662,6 +687,8 @@ export interface SourceView extends Omit<Source, 'config' | 'cursor'> {
   items: number;
   unread: number;
   saved: number;
+  /** Public website full-article auto-fetch setting and backoff status. Only present on `rss` sources. */
+  fullText?: SourceFullTextStatus;
 }
 
 export interface LibraryStatus {

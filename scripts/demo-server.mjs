@@ -11,7 +11,6 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { InternetService } from '../dist/core/service.js';
-import { createSiteConnector } from '../dist/connectors/site.js';
 import { KeyStoreUnavailable, osKeyStore } from '../dist/core/keystore.js';
 import { createWebServer, closeWebServer } from '../dist/adapters/web.js';
 import { Agent } from '../dist/core/agent.js';
@@ -343,7 +342,7 @@ const standIn = {
   async set(name, value) { standIn.entries.set(name, value); },
   async remove(name) { return standIn.entries.delete(name); },
 };
-const open = keyStore => new InternetService(dir, [rss, podcast, youtube, createXConnector(api), createBlueskyConnector(api), createMastodonConnector(api), createSiteConnector()], {
+const open = keyStore => new InternetService(dir, [rss, podcast, youtube, createXConnector(api), createBlueskyConnector(api), createMastodonConnector(api)], {
   apiFetcher: api,
   keyStore,
   builtInApps: { x: { clientId: 'demo-built-in-client', owners: ['123'] } },
@@ -568,27 +567,6 @@ service.keyedFetcher = async (provider, url) => url.endsWith('/credit-usage') ? 
   : provider === 'brave' ? { web: { results: [{ title: 'Synthetic result', url: 'https://example.org/synthetic', description: 'A synthetic search result for the preview.' }] } }
     : provider === 'firecrawl' ? { success: true, data: { web: [{ title: 'Synthetic result', url: 'https://example.org/synthetic', description: 'A synthetic search result for the preview.' }] } }
       : { results: [{ title: 'Synthetic result', url: 'https://example.org/synthetic', snippet: 'A synthetic search result for the preview.' }] };
-// A site a person signs in to, with a stand-in for the app's browser, so a preview never opens Chrome or reaches a
-// site. Its pages are synthetic, and going to one is a lookup in this table.
-const demoSite = 'https://paper.example.com';
-const demoArticle = n => ({
-  status: 200, title: `Harbor dispatch ${n}`, meta: { 'og:type': 'article', 'og:title': `Harbor dispatch ${n}`, 'og:description': `A synthetic subscriber story, number ${n}.` },
-  structured: [JSON.stringify({ '@type': 'NewsArticle', headline: `Harbor dispatch ${n}`, datePublished: new Date(Date.now() - n * 3_600_000).toISOString(), author: { name: 'Ada Example' } })],
-  text: Array.from({ length: 14 }, (_, line) => `Paragraph ${line + 1} of synthetic dispatch ${n}, written for the preview and long enough to read like an article.`).join('\n\n'),
-});
-const demoPages = { [`${demoSite}/section/harbor`]: { status: 200, links: [1, 2, 3].map(n => ({ href: `${demoSite}/2026/11/dispatch-${n}`, region: 'article' })) }, ...Object.fromEntries([1, 2, 3].map(n => [`${demoSite}/2026/11/dispatch-${n}`, demoArticle(n)])) };
-service.siteEngine = {
-  installed: () => true,
-  open: async ({ allow }) => ({ read: async address => { if (!allow(address, 'GET')) throw new Error('refused'); return { address, links: [], meta: {}, structured: [], text: '', ...(demoPages[address] ?? { status: 404 }) }; }, close: async () => {} }),
-  show: async () => ({ closed: Promise.resolve(), close: async () => {} }),
-};
-service.siteTiming = { wait: async () => {} };
-// Nothing is looked up either: the synthetic paper isn't a name anyone has.
-service.siteResolver = async () => ({ address: '203.0.113.7', family: 4 });
-if (!values.empty) {
-  const paper = service.siteAdd({ address: demoSite, name: 'Synthetic Paper', termsRead: true });
-  await service.siteCollect(service.siteSectionAdd(paper.id, { address: `${demoSite}/section/harbor`, name: 'Harbor' }).id, 'app');
-}
 service.providerWrite = async url => url.endsWith('createSession') ? { did: service.blueskyStatus().account?.id ?? 'did:plc:demo', accessJwt: 'demo', active: true } : { uri: 'at://did:plc:demo/app.bsky.feed.post/demo' };
 const agent = new Agent(service, { runtimes: [demoRuntime, demoCodex] });
 // One queued episode gives the contract check a row and the listening bar a playable transcript in the preview.

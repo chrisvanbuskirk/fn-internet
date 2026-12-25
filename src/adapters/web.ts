@@ -12,8 +12,7 @@ import { z } from 'zod';
 import { createAgent, createService, defaultDataDir, type InternetService } from '../index.js';
 import { AccountError } from '../core/accounts.js';
 import { CredentialDamaged, CredentialStore, CredentialsUnavailable, PlainFilesNotOffered, PrivateLockBusy } from '../core/credentials.js';
-import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError, SiteBusy, SiteTermsUnread } from '../core/service.js';
-import { checkSiteBrowser, SiteError } from '../core/site-browser.js';
+import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError } from '../core/service.js';
 import { MORE_LIMIT } from '../core/home.js';
 import { holdLibrary, HomeConflict } from '../core/store.js';
 import { AgentRequestError, agentTokenMatches, createAgentToken, type Agent } from '../core/agent.js';
@@ -44,12 +43,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.77.0';
+export const CONTRACT_VERSION = '1.78.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'agent.image-review'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'agent.image-review'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -72,8 +71,6 @@ const watchTimers = new WeakMap<Server, NodeJS.Timeout>();
 const automationSchedulers = new WeakMap<Server, AutomationScheduler>();
 const releaseChecks = new WeakMap<Server, () => void>();
 const podcastWorkers = new WeakMap<Server, InternetService['podcasts']>();
-/** The service behind each server, so the app's browser can be closed when the server stops. */
-const siteServices = new WeakMap<Server, InternetService>();
 const agents = new WeakMap<Server, Agent>();
 const LAUNCH_TICKET_MS = 10 * 60_000;
 const MAX_LAUNCH_TICKETS = 8;
@@ -210,19 +207,6 @@ function fail(res: ServerResponse, error: unknown): void {
     status = 409;
     message = error.message;
     code = 'stale';
-  } else if (error instanceof SiteTermsUnread) {
-    status = 400;
-    message = error.message;
-    code = 'invalid_request';
-    field = 'termsRead';
-  } else if (error instanceof SiteBusy) {
-    status = 409;
-    message = error.message;
-    code = 'busy';
-  } else if (error instanceof SiteError) {
-    status = error.code === 'no_browser' ? 409 : 503;
-    message = error.message;
-    code = error.code === 'no_browser' ? 'not_set_up' : 'unavailable';
   } else if (error instanceof z.ZodError) {
     status = 400;
     message = 'Invalid request. Check the supplied fields and values.';
@@ -648,7 +632,6 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   }
   if (service.podcasts) {
     podcastWorkers.set(server, service.podcasts);
-    siteServices.set(server, service);
     server.once('listening', () => service.podcasts.resume(track, Boolean(scheduler)));
   }
   server.requestTimeout = 15_000;
@@ -1664,11 +1647,16 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             if (service.retentionPreview(change).keepsLess) requireHere(KEEP_LESS_HERE);
             json(res, 200, await service.retentionSet(change, input.removes));
           }
+        } else if (/^\/api\/sources\/[^/]+\/fetch-text$/.test(path)) {
+          method(req, ['POST']); query(url, []);
+          z.object({}).strict().parse(await readJson(req));
+          const id = decodeURIComponent(path.slice('/api/sources/'.length, -'/fetch-text'.length));
+          json(res, 200, await service.sourceFetchRecentText(id));
         } else if (/^\/api\/sources\/[^/]+$/.test(path)) {
           method(req, ['GET', 'PATCH']); query(url, []);
           const id = decodeURIComponent(path.slice('/api/sources/'.length));
           if (req.method === 'GET') { json(res, 200, service.sourceView(service.sourceRead(id))); return true; }
-          const input = z.object({ enabled: z.boolean().optional(), weight: z.number().min(0).max(10).optional(), name: z.string().min(1).max(200).optional(), folder: z.string().trim().max(60).nullable().optional() }).strict().parse(await readJson(req));
+          const input = z.object({ enabled: z.boolean().optional(), weight: z.number().min(0).max(10).optional(), name: z.string().min(1).max(200).optional(), folder: z.string().trim().max(60).nullable().optional(), fullTextMode: z.enum(['auto', 'on', 'off']).optional() }).strict().parse(await readJson(req));
           if (input.enabled === true && service.sourceStartsXFollowCheck(service.sourceRead(id).connectorId)) requireHere(X_CHECK_HERE);
           json(res, 200, service.sourceView(service.sourceUpdate(id, input)));
         } else if (path === '/api/changes') {
@@ -1733,6 +1721,11 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           const text = service.itemText(decodeURIComponent(path.split('/')[3]!));
           if (!text) throw new HttpError(404, 'The library holds no text for this item.');
           json(res, 200, text);
+        } else if (/^\/api\/items\/[^/]+\/fetch-text$/.test(path)) {
+          method(req, ['POST']); query(url, []);
+          z.object({}).strict().parse(await readJson(req));
+          const id = decodeURIComponent(path.slice('/api/items/'.length, -'/fetch-text'.length));
+          json(res, 200, await service.itemFetchText(id));
         } else if (/^\/api\/items\/[^/]+\/references$/.test(path)) {
           method(req, ['GET']); query(url, []);
           const includeChats = Boolean(localApp || (options.agent && caller?.granted.includes('agent')));
@@ -1819,27 +1812,6 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             if (error instanceof HomeChoiceError) throw new HttpError(400, error.message);
             throw error;
           }
-        } else if (path === '/api/sites' || /^\/api\/sites\/[^/]+\/(?:sections|sign-in|collect)$/.test(path)) {
-          // Sites a person signs in to stay on this computer, with this server run's token, like backups and mentions. No
-          // other device reaches them, paired or not, and no agent tool or MCP client does either.
-          requireLocalApp('Sites you sign in to are only managed on the computer running fn internet.');
-          query(url, []);
-          if (path === '/api/sites') {
-            method(req, ['GET', 'POST']);
-            if (req.method === 'GET') json(res, 200, service.siteList());
-            else json(res, 201, service.siteAdd(await readJson(req)));
-          } else {
-            method(req, ['POST']);
-            const [, , , site, action] = path.split('/');
-            const id = decodeURIComponent(site!);
-            if (action === 'sections') json(res, 201, service.siteSectionAdd(id, await readJson(req)));
-            else {
-              z.object({}).strict().parse(await readJson(req));
-              // The window is the person's from here, so this answers as soon as it's open.
-              if (action === 'sign-in') json(res, 200, { open: true, site: (await service.siteSignIn(id)).site });
-              else json(res, 200, await service.siteCollect(id, 'app'));
-            }
-          }
         } else if (path === '/api/sync') {
           method(req, ['POST']); query(url, []);
           const input = z.object({ sourceId: z.string().min(1).max(200).optional(), section: z.string().min(1).max(40).optional() }).strict().refine(value => !(value.sourceId && value.section), 'Choose a source or a section.').parse(await readJson(req));
@@ -1873,8 +1845,6 @@ export async function closeWebServer(server: Server): Promise<void> {
   agents.get(server)?.stop();
   podcastWorkers.get(server)?.close();
   await podcastWorkers.get(server)?.settled();
-  // The app's browser doesn't outlive the server, whether it's collecting or showing a sign-in window.
-  await siteServices.get(server)?.sitesStop();
   // A hostile feed could otherwise outlast the time the shell gives this server to close.
   stopFeedReads();
   // Drop idle HTTP keep-alive sockets immediately so graceful shutdown finishes well within the shell's stop timeout.
@@ -1894,10 +1864,10 @@ async function main(args: string[]): Promise<void> {
     'data-dir': { type: 'string' }, port: { type: 'string' }, 'tailscale-origin': { type: 'string' }, 'tailscale-user': { type: 'string' },
     'refresh-hours': { type: 'string' }, desktop: { type: 'boolean' }, 'dev-origin': { type: 'string' },
     'podcast-ffmpeg': { type: 'string' }, 'podcast-ffprobe': { type: 'string' }, 'podcast-whisper': { type: 'string' }, 'podcast-model': { type: 'string' },
-    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'check-site-browser': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) {
-    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--check-key-store load|store] [--check-feed-reader] [--check-site-browser] [--migrate-credentials --confirm --data-dir PATH]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
+    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
     return;
   }
   if (values['check-key-store'] !== undefined) {
@@ -1910,13 +1880,6 @@ async function main(args: string[]): Promise<void> {
   if (values['read-feed']) { serveFeedRead(); return; }
   if (values['check-feed-reader']) {
     const result = await checkFeedReader();
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-    if (!result.ok) process.exitCode = 1;
-    return;
-  }
-  // Whether a packaged server holds the library that moves its browser. It starts nothing, so it shows no dialog.
-  if (values['check-site-browser']) {
-    const result = await checkSiteBrowser();
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (!result.ok) process.exitCode = 1;
     return;

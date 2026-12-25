@@ -8,7 +8,6 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { ADDON_IDENTIFIER, SERVER_IDENTIFIER, signFile, signingIdentity, verifySignature } from './mac-signing.mjs';
-import { playwrightInside } from './playwright-inside.mjs';
 
 const NODE_VERSION = '26.13.0';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -70,8 +69,6 @@ const feedWorker = await build({
 await build({
   entryPoints: [join(repo, 'src/adapters/web.ts')], outfile: main, bundle: true,
   platform: 'node', target: `node${NODE_VERSION.split('.')[0]}`, format: 'cjs', logLevel: 'warning',
-  // Playwright's library goes in whole, for sites a person signs in to. No browser goes in with it.
-  plugins: [playwrightInside],
   // Only reached outside a packaged executable, where this file path is meaningful.
   define: { 'import.meta.url': '"file:///fn-internet-server.cjs"', __FEED_WORKER_SOURCE__: JSON.stringify(feedWorker.outputFiles[0].text) },
 });

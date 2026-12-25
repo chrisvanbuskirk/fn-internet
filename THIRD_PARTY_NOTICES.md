@@ -14,7 +14,6 @@ Prebuilt desktop installers and single-executable server builds bundle third-par
 
 - **Node.js** — MIT License (embedded in packaged single-executable server builds)
 - **Tauri** — MIT / Apache-2.0 License (desktop shell)
-- **Playwright (`playwright-core`)** — Apache-2.0 License (no browser binary is bundled)
 - **`@modelcontextprotocol/server`** — MIT License
 - **`@napi-rs/keyring`** — MIT / Apache-2.0 License (Linux builds statically link `libdbus`, licensed under AFL-2.1 or GPL-2.0-or-later)
 - **React, Lucide, Zod, `parse5`, `css-tree`, `ipaddr.js`, `rss-parser`** — MIT / ISC Licenses

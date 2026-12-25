@@ -55,7 +55,7 @@
 <p>Checking an address before adding it reads the feed the same way, and checks its items the way a refresh stores them, so a plan that says <code>ready</code> for a feed address means a refresh can read and store it as it is now. That goes for a feed a page advertises, a known site's feed, and a common feed address too. A summary or name skips any amount of markup to find its words.</p>
 
 <h3 id="whole-text">Whole text</h3>
-<p>Many feeds carry the whole article, in <code>content:encoded</code>, in an Atom entry's <code>content</code>, or in a long <code>description</code>. The summary is still its first 1,000 characters. When the feed says more than that, or has paragraphs the summary ran together, the reader also keeps what the feed carries: plain text, one paragraph a line, up to 100,000 characters, with a mark when the feed had more. A feed that gives only a short teaser adds nothing, and nothing is fetched from the article's own page.</p>
+<p>Many feeds carry the whole article, in <code>content:encoded</code>, in an Atom entry's <code>content</code>, or in a long <code>description</code>. The summary is still its first 1,000 characters. When the feed says more than that, or has paragraphs the summary ran together, the reader also keeps what the feed carries: plain text, one paragraph a line, up to 100,000 characters, with a mark when the feed had more. For public website feeds that carry only a short excerpt, see <a href="#public-article-fetch">public full-article fetching</a> below.</p>
 <p id="whole-or-excerpt">A feed often carries only the start of an article, so the text is called the whole article only when that's clear. The reader says so when all three of these hold, and <code>item_texts.whole</code> keeps its answer:</p>
 <ul>
 <li><strong>It came from where feeds put whole articles:</strong> <code>content:encoded</code>, or an Atom entry's <code>content</code>. An RSS <code>description</code> never counts, because that is where excerpts go.</li>
@@ -71,6 +71,14 @@
 </ul>
 <p>The text is made where the feed is parsed, in the reader's own process, by <code>articleText</code> in <code>src/connectors/markup.ts</code>. It walks the markup once: a paragraph, heading, list item, or line break ends a line, a script, stylesheet, form, or comment is skipped with what it holds, and every other tag is dropped. No tree is built and no pattern backtracks, so 32 MiB of unclosed tags costs what 32 MiB of words would, and it stops as soon as it has enough or has passed more tags than an article has. Entities are decoded after the tags are gone, and markup a feed escaped twice is broken into lines once more. Nothing applies a feed's styles, so text a page would hide is kept, and a person reading the item sees the same words a model would.</p>
 <p>The library keeps it in a table of its own, <code>item_texts</code>, never in <code>summary</code>, so no list, Today, or Home carries it. An item says <code>hasText</code>, with <code>textWhole</code> when it's surely the whole article or <code>textTruncated</code> when it was cut, and <code>GET /items/{id}/text</code> returns it for that one item. It goes when its item goes, under the item's own rules, and the default keeps everything. A refresh writes it only when it changed, a feed only ever replaces text a feed gave, and a feed that stops carrying an old article takes nothing away. An item already in the library gets its text the next time its feed changes while still carrying it, and that read also says again whether it's whole. Text kept before the library knew the difference is called what the feed carries until then. Search finds an item by its whole text, and the item pane shows it as plain paragraphs. A podcast's notes are kept as its notes, up to 16,000 characters, and not as whole text.</p>
+
+<h3 id="public-article-fetch">Public full-article fetching</h3>
+<p>Many public website RSS feeds only include a headline and a one-sentence summary, even when the full story is freely readable on the web without a login. When a public website (<code>rss</code>) feed syncs new items that do not already carry full text, fn internet can politely fetch up to five newest article pages over plain HTTPS (with no browser, cookies, logins, or stealth workarounds) using the same DNS-pinned public network boundary as feeds. It extracts the main article text in one linear pass, strips captions, duplicated headings, and trailing related-story or share clutter, and saves plain paragraphs into <code>item_texts</code> so desktop reading, full-text search, Read Aloud, and mobile sync all pick up the complete article.</p>
+<ul>
+<li><strong>Paywalls and blocks are respected automatically:</strong> pages declaring structured paywall metadata (<code>isAccessibleForFree: false</code>), returning access or rate-limit statuses (<code>401</code>, <code>402</code>, <code>403</code>, <code>429</code>, <code>451</code>), showing bot challenges, ending as short teasers, or adding nothing beyond the RSS summary are skipped without replacing the RSS summary. After two consecutive paywalls or blocks in one refresh, fetching stops immediately for that source; after repeated misses in Automatic mode, the site is paused automatically so future refreshes make no page requests to it.</li>
+<li><strong>Per-website settings:</strong> open any website's <strong>Source Settings → Details → Full articles</strong> to choose <strong>Automatic</strong> (default: fetch excerpt articles and auto-pause on paywalls or blocks), <strong>Always try</strong>, or <strong>Feed only</strong> (keep only what the RSS feed provides). When a site has been paused automatically, the reason is shown there, and switching back to <strong>Automatic</strong> or clicking <strong>Fetch recent articles now</strong> retries up to five recent excerpt items.</li>
+<li><strong>On-demand in the reader:</strong> any public website article that still holds only a summary or excerpt displays a one-click <strong>Fetch full article</strong> button below the summary (backed by <code>POST /api/v1/items/{id}/fetch-text</code>). If the publisher requires a subscription or refuses plain HTTP fetches, a calm notice explains why and leaves the summary intact.</li>
+</ul>
 
 <h2 id="podcasts">Podcasts</h2>
 <p>Podcast refreshes read channel-level host credits and up to 30 recommendations with public feed addresses. Related podcasts matches host profiles when both shows provide them and otherwise uses the credited name. Reading the list stays in the library. Choosing a recommendation checks its destination as a podcast before adding it. <a href="https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md">Podcast Namespace specification</a></p>
@@ -105,70 +113,8 @@
 <h2 id="bluesky">Bluesky</h2>
 <p>The <code>bluesky</code> connector accepts <code>{ "actor": "name.bsky.social" }</code> or a supported DID. It requests up to 3 pages of 30 recent public author-feed entries (stopping once 20 kept posts are found) from Bluesky's AppView, without pinned entries. A repost is kept unless it's of someone you already follow, and a reply is kept if it answers someone you follow, the way a home timeline works. It needs no key or account login. Each collection also returns the person's own picture, from a post of theirs or a repost they made, never from someone else's post, so their picture stays current without waiting for the daily follow check. The core can now <a href="bluesky.html">connect a public profile and maintain its full follow list</a>, creating per-author sources with stable DIDs; it does not maintain an authenticated session or import private preferences. <a href="https://bsky.network/docs/api/app-bsky-feed-get-author-feed">Public API routing</a>.</p>
 
-<h2 id="sites">Sites you sign in to</h2>
-<p>The <code>site</code> connector collects whole articles from a site you read with your own sign-in, such as a paper you subscribe to. Each section page you choose, such as its sports page, is a source of that site. Fixed code reads it in the app's own browser, and no model takes part. It's the second phase of the <a href="subscription-reading-plan.html">subscription reading plan</a>.</p>
-<p><strong>What's built is the first half:</strong> the browser, the recipes, and one site collected when you ask, from the command line or the <a href="api.html#sites">API on this computer</a>. Sites aren't on a schedule yet, Connections has no Sites group, the agent can't read what a site collected or ask for a collection, and <a href="subscription-reading-plan.html#learning-a-site">learning a site</a> isn't built.</p>
-<blockquote class="finding"><p>Each site's terms are yours to follow. Read them before you add a site, and check what they allow for saving articles and for AI. The app never gets around a paywall, a sign-in, or a challenge.</p></blockquote>
-<pre><code class="language-sh">node dist/adapters/cli.js sites add --url https://www.example.com --name "A paper" --terms-read
-node dist/adapters/cli.js sites add-section SITE_ID --url https://www.example.com/section/sports --name Sports
-node dist/adapters/cli.js sites sign-in SITE_ID
-node dist/adapters/cli.js sites collect SITE_ID
-node dist/adapters/cli.js sites list</code></pre>
-<p><code>--terms-read</code> is you saying you were shown the notice above. Without it nothing is added, and the error is the notice. A site's own sign-in can live on another of its hosts, which <code>--sign-in</code> names. A short fixed list of email, account, and banking sites is refused.</p>
-<h3 id="sites-what-it-needs">What it needs</h3>
-<ul>
-<li><strong>Google Chrome, installed.</strong> The app drives the Chrome you already have, with <a href="https://playwright.dev/">Playwright's library</a>, over a pipe and never a network port. It never downloads a browser, and says plainly when Chrome isn't there.</li>
-<li><strong>A profile of its own.</strong> Chrome runs with a profile in the library's folder, <code>chrome-profile</code>, which holds only the sign-ins you make in it. It's private, out of every backup, and encrypted by Chrome with the Keychain as your own profile is. The first time Chrome runs with it, macOS may ask to let Chrome use the Keychain. The app never copies your own Chrome's profile or cookies.</li>
-<li><strong>You, to sign in.</strong> <code>sites sign-in</code> opens a Chrome window at the site. You sign in there yourself and close the window. The app does nothing in it, never has the site's password, and closes it by itself only after 30 minutes.</li>
-</ul>
-<h3 id="sites-collection">What a collection does</h3>
-<figure class="flow" style="--n:4">
-<div class="flow-body"><div class="flow-inner">
-<div class="flow-head"><span>Core, when you ask</span><span>The app's Chrome profile</span><span>The site</span><span>Library</span></div>
-<ol>
-<li style="--a:1;--b:2">Open the section page</li>
-<li style="--a:2;--b:3">Load it, with your sign-in</li>
-<li class="reply" style="--a:3;--b:2">The page. Its own scripts run, as in any browser</li>
-<li class="reply" style="--a:2;--b:1">The links on it</li>
-<li class="note" style="--a:1;--b:1">Keep same-site links the recipe allows, not seen before, up to 25</li>
-<li class="group"><p>For each one, one at a time, after a pause</p><ol>
-<li style="--a:1;--b:2">Open it</li>
-<li style="--a:2;--b:3">Load it, with your sign-in</li>
-<li class="reply" style="--a:3;--b:2">The page</li>
-<li class="reply" style="--a:2;--b:1">Its visible text, and whether it's marked as an article, and as paid</li>
-</ol></li>
-<li style="--a:1;--b:4">Each article and its whole text, in one transaction</li>
-</ol>
-</div></div>
-<figcaption>One section, top to bottom. Nothing is clicked, typed, scrolled, or submitted, and the browser closes when the run ends.</figcaption>
-</figure>
-<div class="scroll"><table>
-<thead><tr><th>Rule</th><th>What it is</th></tr></thead>
-<tbody>
-<tr><td>Which links</td><td>On the site's own host, over HTTPS, with no query, not a file, and not the section itself. Links inside an <code>article</code> are tried first, then those inside <code>main</code>, then the rest</td></tr>
-<tr><td>Never opened</td><td>Any path with a segment such as <code>logout</code>, <code>login</code>, <code>auth</code>, <code>account</code>, <code>settings</code>, <code>subscription</code>, <code>unsubscribe</code>, <code>cancel</code>, <code>billing</code>, <code>checkout</code>, or <code>delete</code>, on every site, and any that looks like it carries a one-use token. As whole segments, so an article about a cancelled summit is fine. A path a server could read two ways, with an escape still in it once decoded, a control character, or a space, is refused outright</td></tr>
-<tr><td>What counts as an article</td><td>The page says so: <code>og:type</code> of <code>article</code>, or <code>Article</code>, <code>NewsArticle</code>, or <code>BlogPosting</code> structured data</td></tr>
-<tr><td>What's remembered</td><td>A link whose own page loaded and plainly wasn't an article, or wasn't there, isn't opened again. Neither is an article with no text the recipe could find, or one older than the section keeps. A link the site answered with some other page, such as a sign-in or a wall, is not remembered, and is tried again. An article that lives at another address is kept once, under that address</td></tr>
-<tr><td>Its text</td><td>The visible text of the page's <code>article</code> element, or its <code>main</code>, one paragraph a line, up to 100,000 characters. Text hidden with CSS is left out</td></tr>
-<tr><td>Whole or not</td><td>The collector says an article is <a href="#whole-or-excerpt">whole</a> only when its text wasn't cut, doesn't end the way an excerpt does, and the page isn't marked as paid. A paid page read signed out can carry a long opening that looks like any article, and nothing here can tell, so its text is kept as what the site gave</td></tr>
-<tr><td>How much</td><td>At most 25 pages a section each run, one at a time, three seconds apart, with 30 seconds for each, from the first 1,000 links on the section page. A section's first collection opens its first 25 and passes over the rest for good, as a <a href="#first-collection">website's</a> does</td></tr>
-<tr><td>One at a time</td><td>One site, one section, one page. A second collection, or one while the sign-in window is open, is turned away</td></tr>
-</tbody>
-</table></div>
-<p>The general recipe covers most sites, and it finds no articles on some. A site can get a recipe of its own in <code>src/core/site-recipes.ts</code>, which is code that ships with the app, never a prompt and never anything a site sends.</p>
-<h3 id="sites-how-it-went">How it went</h3>
-<div class="scroll"><table>
-<thead><tr><th>A site says</th><th>Means</th></tr></thead>
-<tbody>
-<tr><td>Needs sign-in</td><td>The site sent the browser to its sign-in, or three links in a row came back as some other page than the article, or three paid pages in a row came back short. Nothing more was opened. A restored library says this for every site</td></tr>
-<tr><td>Stopped at a challenge</td><td>The site showed a challenge or turned the browser away, with a 403 or a 429. Nothing more was opened, and what was already read is kept. The app never solves one</td></tr>
-<tr><td>Not checked yet</td><td>Nothing has been read, or the last run finished with nothing to say against the sign-in. Nothing says <strong>Signed in</strong> yet: reading a paid page doesn't prove it, for the reason below</td></tr>
-<tr><td>Chrome isn't installed</td><td>Nothing was opened</td></tr>
-</tbody>
-</table></div>
-<p>Each collection goes in the refresh log and the collection log, as fixed codes, counts, and the app's own words. A page's title, text, and address never go in either, or in a section's error. What a site collected reaches no model and no program: see <a href="prompt-injection.html#signed-in-sites">Prompt injection</a>.</p>
-<p id="sites-teasers"><strong>Telling a teaser from a paid article is a rough rule</strong>, which the owner chose to keep on November 28, 2026, over reading the paid part of a page from the site's own markup. A page marked as paid with under 1,000 characters may be a brief or a correction, or the opening shown to someone signed out, and a long opening looks like any article. So a page marked as paid is never called the whole article, reading one never marks a site as signed in, one short paid page is kept as it is, and three in a row stop the run with none of them kept, so they're read again once the sign-in is back. What it can't do is tell a long opening from the article: a site read signed out keeps such an opening as what the site gave, and its link is then known. An article from a site is only ever read in the app's browser: <strong>Read the whole article</strong> isn't offered for one, and nothing fetches its page any other way.</p>
-<p>Nothing here has run against a real site yet. <code>scripts/check-site-browser.mjs</code> checks the browser's guard in real Chrome against a synthetic site on this computer, by hand: the redirects, a page that tries to send the tab on, a form, a pop-up, a download, a password prompt, a service worker, a challenge, and the cookie from the sign-in window coming back on reads. On November 28, 2026 it ran on a Mac with Chrome 158 and passed all 22 of its cases, after its first run found one fault, since fixed. It has not run on Windows or Linux, and the test on a real account is the owner's to make.</p>
+<h2 id="sites">Sites you sign in to (retired)</h2>
+<p id="sites-teasers">Authenticated browser scraping via Playwright and Google Chrome was retired on December 24, 2026 after live testing showed major subscription sites immediately challenge automated browsers. fn internet does not use stealth workarounds or challenge solvers, and does not bundle Playwright. Instead, fn internet focuses on public feeds, full-text feeds, and plain-HTTP public article fetching for sites without a paywall.</p>
 
 <h2 id="connection-planning">Connection planning</h2>
 <p><code>connections plan</code> and the corresponding MCP/HTTP operation resolve a URL or handle into a proposed source. A feed can start with a stylesheet line, and one over the connector's limit is refused with a message saying so. <code>kind: podcast</code> always means a feed, so an address on X, YouTube, or Bluesky can't turn it into that connector. X/Bluesky profile URLs and YouTube channel/playlist URLs map to their connector configuration. A pasted YouTube feed address, <code>youtube.com/feeds/videos.xml?channel_id=UC…</code>, becomes that channel with no request. YouTube <code>@handle</code> and <code>/user/</code> lookups use account authorization or a configured Data API key, and without one nothing is asked. A <code>/c/</code> address can't be looked up at all, because YouTube's API has no way to, and reading the channel's page instead is automated access its terms bar.</p>
