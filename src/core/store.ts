@@ -1,5 +1,4 @@
 import { CollectionLog, collectionCounts } from './collection-log.js';
-import { SiteRecords } from './sites.js';
 import type { CollectionCounts, CollectionRun } from './types.js';
 import { podcastLinks } from './podcast-audio.js';
 import { PodcastStore } from './podcast-store.js';
@@ -444,7 +443,6 @@ export class Store {
   private readonly db: DatabaseSync;
   readonly podcasts: PodcastStore;
   readonly collection: CollectionLog;
-  readonly sites: SiteRecords;
   /** Set when opening this library upgraded it: the version it was at, and where the copy from before is. */
   readonly upgradedFrom: { version: number; backup: string } | null = null;
 
@@ -526,7 +524,6 @@ export class Store {
     if (!this.db.prepare('SELECT 1 FROM library_settings WHERE key = ?').get(LIBRARY_ID)) this.db.prepare('INSERT OR IGNORE INTO library_settings(key, value) VALUES (?, ?)').run(LIBRARY_ID, JSON.stringify(randomUUID()));
     this.podcasts = new PodcastStore(this.db);
     this.collection = new CollectionLog(this.db);
-    this.sites = new SiteRecords(this.db);
   }
 
   close(): void { this.db.close(); }
@@ -1771,12 +1768,6 @@ export class Store {
    */
   sourceStopped(id: string, message: string): void {
     this.db.prepare('UPDATE sources SET last_error = ? WHERE id = ?').run(message, id);
-  }
-
-  /** A site's sections that are still in the library, in the order they were added. */
-  siteSections(host: string): Source[] {
-    return this.db.prepare("SELECT * FROM sources WHERE connector_id = 'site' AND removed_at IS NULL ORDER BY rowid").all()
-      .map(sourceFromRow).filter(source => { try { return new URL(String(source.config.url)).hostname === host; } catch { return false; } });
   }
 
   sourceScheduleSet(id: string, hours: number[] | null): Source {

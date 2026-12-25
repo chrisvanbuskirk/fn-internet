@@ -102,7 +102,6 @@
 <tr><td>Application core</td><td>Validated operations, account reconciliation, sync orchestration, persistence, reading state, edition selection</td><td>Terminal parsing, MCP transport, UI rendering</td></tr>
 <tr><td>SQLite storage</td><td>Durable sources, account/source membership and check state, items, reading state, sync results, daily selections</td><td>Remote requests, provider credentials</td></tr>
 <tr><td>Credential store</td><td>Known provider keys, encryption and the library's key, private file permissions, status, error redaction</td><td>Secret read endpoints, source configuration</td></tr>
-<tr><td>The app's browser (<code>src/core/site-browser.ts</code>)</td><td>Starting the installed Google Chrome with the app's own profile, the guard that holds a run to one site and to reading, the sign-in window</td><td>Which links are articles, which is <code>src/core/site-recipes.ts</code>. Database writes. Anything a model asks for</td></tr>
 <tr><td>Account manager</td><td>OAuth state/PKCE, provider identity, token refresh, bounded follow/subscription reads</td><td>Browser UI, local source writes, provider follows/subscription mutations</td></tr>
 <tr><td>CLI adapter</td><td>Arguments, JSON output, process exit behavior</td><td>Separate business rules</td></tr>
 <tr><td>MCP adapter</td><td>Registers the core's tool table, stdio lifecycle</td><td>Arbitrary shell or filesystem access</td></tr>

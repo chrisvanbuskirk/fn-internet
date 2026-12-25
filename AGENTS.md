@@ -89,10 +89,6 @@ The interface is an application that opens to content, with plain labels. Home i
 | `src/adapters/` | Thin HTTP, CLI, and MCP entry points around the same core |
 | `ui/` | The desktop interface: React and hand-written CSS, talking only to the HTTP API |
 | `src/core/pages.ts` | Turns a fetched page into plain text for a model, in one linear pass |
-| `src/core/site-browser.ts` | The app's own browser, for sites a person signs in to: the installed Google Chrome with the app's profile, driven by Playwright over a pipe. It holds the guard: one site a run, going to a page and reading it and nothing else, one page at a time with a deadline, closed after each run. The sign-in window is the person's |
-| `src/core/site-recipes.ts` | Which links on a section page are articles, what an article page becomes, the path segments no run opens, and `allowedAddress`, the one place that decides where the browser may go. Code that ships, in one pass over hostile pages |
-| `src/connectors/site.ts` | One section of a site: reads its page and each new article through the reader the core hands it, and turns them into items with whole text. It has no browser of its own |
-| `src/core/sites.ts` | The sites a person signs in to, as the library keeps them. A sign-in is never there |
 | `src-tauri/` | The desktop shell: server lifecycle, tray, host settings, Tailscale Serve route, validated commands |
 | `src-tauri/src/browser.rs` | The page pane: a child webview with no commands, its storage in memory, and only public web addresses |
 | `src-tauri/src/stage.rs`, `src-tauri/stage/` | Home's frame: one fixed document with no network, its fonts, and one script it can run, and the guard that keeps the app's window on its own addresses |
@@ -106,8 +102,6 @@ The interface is an application that opens to content, with plain labels. Home i
 | `scripts/check-keystore.mjs` | Runs the packaged server against the real credential store with synthetic values, through a restart. Runs in the Desktop workflow, not `npm test` |
 | `scripts/mac-signing.mjs`, `scripts/build-signed-mac.mjs` | What a signed Mac build has to be, and `npm run desktop:signed`, which builds and checks one for the owner's own Macs |
 | `scripts/check-mac-signing.mjs` | By hand, because hosted CI has no certificate: a new signed build reads a synthetic key the last one saved, without asking |
-| `scripts/playwright-inside.mjs` | How Playwright's library goes inside the packaged server, and the build's stop if a new version reads its own files another way. No browser is bundled or downloaded |
-| `scripts/check-site-browser.mjs` | By hand, and the owner's to run: the browser guard in the real Google Chrome, against a synthetic site on this computer, with a new temporary profile. It can show a macOS Keychain dialog, so it does nothing without `--run` |
 | `scripts/check-home-frame.mjs`, `src-tauri/examples/home_frame_check/` | By hand: the attacks on Home's frame and window guard in a real webview, with controls, and whether a page can hang the window. No model requests, and no library |
 | `scripts/demo-server.mjs` | Fully synthetic library and scripted agent for interface work |
 | `scripts/check-api.mjs` | `npm run api:check`: makes every read in the API contract against a running server and checks each answer's shape. It only sends GET, so it's safe on a real library. `test/api-contract.test.mjs` runs it against the demo |

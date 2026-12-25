@@ -26,10 +26,6 @@ if (!keyStore.ok) fail(`The packaged server could not load its key store addon: 
 const feedReader = JSON.parse(execFileSync(binary, ['--check-feed-reader'], { encoding: 'utf8' }));
 if (!feedReader.ok) fail(`The packaged server could not read feeds safely: ${feedReader.detail}`);
 
-// Holds the library that moves the app's browser, for sites a person signs in to. No browser is started.
-const siteBrowser = JSON.parse(execFileSync(binary, ['--check-site-browser'], { encoding: 'utf8' }));
-if (!siteBrowser.ok) fail(`The packaged server could not load its browser library: ${siteBrowser.detail}`);
-
 const missingProgram = join(data, 'no-such-claude');
 const child = spawn(binary, ['--desktop', '--port', String(port), '--data-dir', data, '--app-version', 'smoke', '--claude-path', missingProgram, '--dev-plain-credentials'], { stdio: ['pipe', 'pipe', 'inherit'] });
 const exited = new Promise((done, reject) => { child.once('exit', done); child.once('error', reject); });

@@ -425,10 +425,7 @@ test('a refresh reads a few at once in each lane, the lanes side by side, and an
 
   const { items, run } = await service.collectNow({}, 'app');
   assert.equal(run.ok, 30);
-  // A site a person signs in to has a lane of its own, of one, which `test/site-collect.test.mjs` holds to.
-  const { site, ...feedLanes } = AT_ONCE;
-  assert.equal(site, 1);
-  assert.deepEqual({ feeds: most.feeds, bluesky: most.bluesky, mastodon: most.mastodon }, feedLanes, 'each lane as many at once as it allows, and no more');
+  assert.deepEqual({ feeds: most.feeds, bluesky: most.bluesky, mastodon: most.mastodon }, AT_ONCE, 'each lane as many at once as it allows, and no more');
   assert.ok(most.all > AT_ONCE.feeds, 'and the lanes at the same time');
   // However they finished, the answer lists them in the order they were given, which is the order they were added.
   assert.deepEqual(items.map(item => item.sourceName), service.sourceList({ limit: 100 }).items.map(source => source.name));
