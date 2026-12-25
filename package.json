@@ -40,7 +40,6 @@
     "css-tree": "3.2.1",
     "ipaddr.js": "2.2.0",
     "parse5": "8.1.1",
-    "playwright-core": "1.65.1",
     "rss-parser": "3.13.0",
     "zod": "4.6.7"
   },

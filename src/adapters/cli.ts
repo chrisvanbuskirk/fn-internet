@@ -63,11 +63,6 @@ const help = {
     'sources remove ID [--removes COUNT]',
     'items remove ID',
     'sync [--source ID | --section rss|podcast|youtube|bluesky|mastodon]',
-    'sites list',
-    'sites add --url ADDRESS [--name NAME] [--sign-in ADDRESS] --terms-read',
-    'sites add-section ID --url ADDRESS [--name NAME]',
-    'sites sign-in ID',
-    'sites collect ID',
     'refresh',
     'items list [--source ID] [--connector ID] [--unread true|false] [--saved true|false] [--query TEXT] [--limit NUMBER] [--offset NUMBER] [--after NEXT_AFTER]',
     'items update ID [--read true|false] [--saved true|false]',
@@ -191,18 +186,13 @@ const LIBRARY_COMMANDS = new Map([
 ]);
 let waitingOnStore = false;
 
-/** Said before Chrome first runs with the app's profile, because macOS may show a Keychain dialog then. */
-function siteNotice(notice: string | null): void {
-  if (notice) process.stderr.write(`${JSON.stringify({ notice })}\n`);
-}
-
 export async function runCli(args: string[]): Promise<unknown> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     strict: true,
     options: {
-      'data-dir': { type: 'string' }, 'sign-in': { type: 'string' }, 'terms-read': { type: 'boolean' },
+      'data-dir': { type: 'string' },
       'preview-token': { type: 'string' }, all: { type: 'boolean' }, load: { type: 'boolean' },
       network: { type: 'string' }, collecting: { type: 'string' }, favorite: { type: 'string' }, show: { type: 'string' }, done: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -280,11 +270,6 @@ export async function runCli(args: string[]): Promise<unknown> {
     'sources remove': ['removes'],
     'items remove': [],
     sync: ['source', 'section'],
-    'sites list': [],
-    'sites add': ['url', 'name', 'sign-in', 'terms-read'],
-    'sites add-section': ['url', 'name'],
-    'sites sign-in': [],
-    'sites collect': [],
     refresh: [],
     'items list': ['source', 'connector', 'unread', 'saved', 'query', 'limit', 'offset', 'after'],
     'items update': ['read', 'saved'],
@@ -347,7 +332,7 @@ export async function runCli(args: string[]): Promise<unknown> {
   };
   const commandOptions = allowed[command];
   if (!commandOptions) throw new Error(`Unknown command: ${positionals.join(' ')}. Use --help.`);
-  const positionalCount = command.endsWith(' update') || ['chat show', 'chat apply', 'chat decline', 'chat delete', 'chat rename', 'chat archive', 'chat unarchive', 'notes show', 'notes delete', 'sources remove', 'items remove', 'items thread', 'sites add-section', 'sites sign-in', 'sites collect'].includes(command) ? 3 : ['sync', 'refresh', 'edition'].includes(command) ? 1 : 2;
+  const positionalCount = command.endsWith(' update') || ['chat show', 'chat apply', 'chat decline', 'chat delete', 'chat rename', 'chat archive', 'chat unarchive', 'notes show', 'notes delete', 'sources remove', 'items remove', 'items thread'].includes(command) ? 3 : ['sync', 'refresh', 'edition'].includes(command) ? 1 : 2;
   if (positionals.length !== positionalCount) throw new Error(`Unexpected or missing arguments for ${command}. Use --help.`);
   for (const option of Object.keys(values)) {
     if (!['data-dir', 'help', ...commandOptions].includes(option)) {
@@ -584,22 +569,6 @@ export async function runCli(args: string[]): Promise<unknown> {
         return { outcome: syncOutcome(items), ok: items.every(item => item.status !== 'error'), items, ...(run ? { run: run.id } : {}) };
       }
       case 'refresh': return await service.refresh();
-      // Sites a person signs in to. These open the app's own Chrome on this computer, so they're only ever a person's to run.
-      case 'sites list': return service.siteList();
-      case 'sites add': return service.siteAdd({ address: required(values.url, '--url'), name: values.name, signInAddress: values['sign-in'], termsRead: values['terms-read'] === true });
-      case 'sites add-section': return service.siteSectionAdd(id!, { address: required(values.url, '--url'), name: values.name });
-      case 'sites sign-in': {
-        siteNotice(service.siteList().firstRunNotice);
-        const { closed } = await service.siteSignIn(id!);
-        process.stderr.write(`${JSON.stringify({ notice: 'Sign in to the site in the Chrome window that opened, then close that window. Nothing here touches it.' })}\n`);
-        await closed;
-        return service.siteList().items.find(site => site.id === id) ?? null;
-      }
-      case 'sites collect': {
-        siteNotice(service.siteList().firstRunNotice);
-        const { site, outcome, items, run } = await service.siteCollect(id!, 'cli');
-        return { outcome, ok: items.every(item => item.status === 'ok'), site, items, ...(run ? { run: run.id } : {}) };
-      }
       case 'items list': return service.itemList({
         ...pagination(), sourceId: values.source, connectorId: values.connector, query: values.query, after: values.after,
         unread: boolean(values.unread, '--unread'), saved: boolean(values.saved, '--saved'),

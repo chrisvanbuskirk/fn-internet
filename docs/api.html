@@ -501,18 +501,6 @@ Idempotency-Key: 4f0c2a8e-6b1d-4e57-9a3c-2d8f7e1b5c60
 </tbody>
 </table>
 
-<h3 id="sites">Sites you sign in to</h3>
-<p>Sites a person reads with their own sign-in, collected by fixed code in the app's own Chrome profile. Like backups and mentions, every one of these needs this server run's token on this computer. No other device reaches them, paired or not, and no agent tool or MCP client does. Nothing here runs on a schedule yet. See <a href="connectors.html#sites">Sites you sign in to</a>.</p>
-<table class="routes">
-<thead><tr><th>Route</th><th>Purpose</th><th>Who</th><th>Effects</th><th>Request and response</th></tr></thead>
-<tbody><tr><td><span class="verb get">GET</span> <code>/sites</code></td><td>Every site with its sections and what the last collection learned, whether Google Chrome is installed, and what to say before Chrome first runs with the app's profile. Reads the library only</td><td><span class="chip">Token</span></td><td></td><td><code>SiteList</code></td></tr>
-<tr><td><span class="verb post">POST</span> <code>/sites</code></td><td>Add a site by its public HTTPS address. <code>termsRead</code> has to be true, and without it the error is the notice that the site's terms are the person's to follow. Email, account, and banking sites are refused. Nothing is opened</td><td><span class="chip">Token</span></td><td></td><td><code>SiteCreate</code>. <code>Site</code></td></tr>
-<tr><td><span class="verb post">POST</span> <code>/sites/{id}/sections</code></td><td>Add a section page on the site's own host, with no query, and never an account or sign-in page. It becomes a source of that site. Nothing is opened</td><td><span class="chip">Token</span></td><td></td><td><code>SiteSectionCreate</code>. <code>Site</code></td></tr>
-<tr><td><span class="verb post">POST</span> <code>/sites/{id}/sign-in</code></td><td>Open the app's browser at the site's sign-in, in a window that is the person's. It answers once the window is open, and the app does nothing in it. 409 <code>busy</code> while the browser is in use, and 409 <code>not_set_up</code> with no Google Chrome</td><td><span class="chip">Token</span></td><td><span class="chip leaves">Leaves</span>: Chrome goes to the site, as the person</td><td><code>{}</code>. <code>SiteSignIn</code></td></tr>
-<tr><td><span class="verb post">POST</span> <code>/sites/{id}/collect</code></td><td>Collect one site now: each section, then each article on it the library doesn't have, one page at a time, at most 25 pages a section. It only goes to pages on that site and reads them, and stops at a challenge, a request to sign in, or three links or paid pages in a row that came back as something other than the article. It answers when the run ends, which can take minutes. 409 <code>busy</code> while the browser is in use</td><td><span class="chip">Token</span></td><td><span class="chip leaves">Leaves</span>: Chrome goes to the site's own pages, signed in as the person</td><td><code>{}</code>. <code>SiteCollection</code></td></tr>
-</tbody>
-</table>
-
 <h3 id="mentions">Mentions</h3>
 <p>Mentions of the connected Mastodon account. They come from the person's own account, so like backups they need this server run's token on this computer. No other device reaches them, paired or not. See <a href="mastodon.html#mentions">Mastodon mentions</a>.</p>
 <table class="routes">
