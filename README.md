@@ -10,12 +10,12 @@ with your own AI agent working beside you.
 </p>
 
 <p>
-  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.4" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.4-2563eb?style=flat-square"></a>
+  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.5" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.5-2563eb?style=flat-square"></a>
   <a href="#install"><img alt="macOS: Beta" src="https://img.shields.io/badge/macOS-Beta-16a34a?style=flat-square"></a>
   <a href="#install"><img alt="Windows and Linux: Preview" src="https://img.shields.io/badge/Windows_%26_Linux-Preview-d97706?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-475569?style=flat-square"></a>
   <a href="#build-from-source"><img alt="Node.js 24 or newer" src="https://img.shields.io/badge/Node.js-24%2B-3c873a?style=flat-square"></a>
-  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.77.0" src="https://img.shields.io/badge/OpenAPI-1.77.0-0f766e?style=flat-square"></a>
+  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.78.0" src="https://img.shields.io/badge/OpenAPI-1.78.0-0f766e?style=flat-square"></a>
 </p>
 
 <p>
@@ -41,7 +41,7 @@ with your own AI agent working beside you.
 <br>
 
 > [!IMPORTANT]
-> **fn internet is in Public Beta (v0.4.0-beta.4).** macOS is the Beta platform. Windows and Linux builds are a Preview.
+> **fn internet is in Public Beta (v0.4.0-beta.5).** macOS is the Beta platform. Windows and Linux builds are a Preview.
 >
 > - **Bug reports are open.** Please file them in [GitHub Issues](https://github.com/chrisvanbuskirk/fn-internet/issues). External pull requests remain closed during solo maintenance before 1.0.
 > - **The contracts are not frozen yet.** Until a 1.0 contract freeze, breaking changes to the API, MCP tools, and client conformance are possible.
@@ -114,14 +114,14 @@ Reading one article or listening to one podcast now means fighting through pop-u
 </picture>
 </details>
 
-## What's new in v0.4.0-beta.4
+## What's new in v0.4.0-beta.5
 
 | | |
 | --- | --- |
-| **Read aloud with OS, OpenAI & ElevenLabs voices** | Listen to full articles and agent replies on desktop using free system voices or confirmed OpenAI and ElevenLabs speech synthesis, with upfront price estimates, playback controls, and voice pickers in Settings. |
-| **Image lightbox & sandboxed agent image review** | Click any article photo, card preview, or social post image to open a full-window zoomable gallery with alt text, then send a single library image directly to Claude Code, Codex, or Grok Build through the server's private proxy. |
-| **Custom X budgets & unified 24-hour picker** | Enter any custom X daily allowance from $0.01 to $100.00 before or after starting collection, and pick refresh or automation hours from a shared labeled 24-hour pill grid with live X daily post cost hints. |
-| **Create automations with chat & earlier Beta highlights** | Includes conversational automation setup from Automations or `⌘K`, Podcast Recently Played recall, live transcription refresh, broadcast tower icon, right-click menus, native macOS text selection, `?` shortcuts, and automatic backups from earlier `v0.4.0` betas. |
+| **Automatic and on-demand full articles for public feeds** | Public website feeds that carry only short excerpts now politely fetch clean full articles over plain HTTPS during sync, automatically skip and pause paywalled or blocked sites, and include per-website **Full articles** settings plus a one-click **Fetch full article** button in the reader. |
+| **Native macOS Enhanced and Premium Read Aloud voices** | Desktop Read Aloud on macOS now connects directly to Apple's `AVSpeechSynthesizer` so downloaded Enhanced and Premium voices like Zoe appear alongside system, OpenAI, and ElevenLabs voices in Settings. |
+| **Leaner desktop app** | Removed unused Playwright browser-scraping scaffolding and pre-1.0 site routes, shrinking the packaged server by 7 MiB while keeping the reader focused on open feeds and plain-HTTP articles. |
+| **Read aloud, image lightbox, and earlier Beta highlights** | Includes Read Aloud cloud providers, zoomable image galleries with sandboxed agent image review, custom X budgets, unified 24-hour schedule pickers, Create automations with chat, Podcast Recently Played recall, broadcast tower icon, right-click menus, and automatic backups from earlier `v0.4.0` betas. |
 
 [All releases and downloads](https://github.com/chrisvanbuskirk/fn-internet/releases)
 
@@ -202,7 +202,7 @@ Google can take a few minutes to email a Takeout link, and it defaults to your b
 <details>
 <summary><strong>Private API, devices, and updates</strong></summary>
 
-- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.77.0`
+- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.78.0`
 - Private **Tailscale Serve** sharing, never public Funnel
 - OAuth 2.0 with PKCE device sign-in and QR pairing, approved on the host
 - Incremental sync for clients through `/changes`
