@@ -53,9 +53,7 @@ import { AccountError, AccountManager, type AccountManagerOptions, type AccountP
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
 import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, FullTextMode, FullTextPauseReason, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemFetchTextResult, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SourceFetchTextResult, SourceFullTextStatus, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
-import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention, type Site, type SiteList, type SiteReader, type SiteState, type SiteStop, type SiteView } from './types.js';
-import { chromeEngine, SITE_WORDS, SiteBrowser, SiteError, type SiteEngine, type SiteFailure } from './site-browser.js';
-import { allowedAddress, notPublicName, REFUSED_SITE_MESSAGE, refusedSite, siteScope, trimSlashes } from './site-recipes.js';
+import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention } from './types.js';
 import { FIRST_COLLECTION } from './store.js';
 
 export { HomeChoiceError } from './home.js';
@@ -261,58 +259,13 @@ export const DOWN_AFTER = 3;
  * generous limit. Mastodon is the person's own server, which limits each account, so it gets two. A site a person signs
  * in to gets one: one section at a time, in the one browser, which opens one page at a time.
  */
-export const AT_ONCE: Readonly<Record<string, number>> = { feeds: 4, bluesky: 4, mastodon: 2, site: 1 };
+export const AT_ONCE: Readonly<Record<string, number>> = { feeds: 4, bluesky: 4, mastodon: 2 };
 const LANES: Readonly<Record<string, string>> = { rss: 'feeds', podcast: 'feeds', youtube: 'feeds' };
 const laneOf = (connectorId: string) => LANES[connectorId] ?? connectorId;
 /** How many finished sources a running refresh's progress keeps, newest first, so following one stays a small read. */
 export const RECENT_STEPS = 200;
 
 /** Coverage of the collection work, independent of a caller's existing ok/exit-code convention. */
-/** The app's Chrome profile, in the library's folder. No backup holds it, and nothing reads it but Chrome. */
-export const SITE_PROFILE = 'chrome-profile';
-export const MOST_SITES = 50;
-export const MOST_SITE_SECTIONS = 20;
-/** What a person is told before a site is added, and has to say they've read. The app refuses no site over its terms. */
-export const SITE_TERMS_NOTICE = 'You\'re responsible for following this site\'s terms. Read them before you add it, and check what they allow for saving articles and for AI. fn internet never gets around a paywall, a sign-in, or a challenge.';
-/** What a person is told before Chrome first runs with the app's profile, because macOS may show a dialog then. */
-export const SITE_KEYCHAIN_NOTICE = 'The first time, macOS may ask to let Google Chrome use your Keychain. That is Chrome keeping this profile\'s cookies encrypted, as it does for you. fn internet never sees them.';
-/** A site was added without saying its terms were read. Its message is the notice, so whoever asked sees it. */
-export class SiteTermsUnread extends AccountError {
-  constructor() { super(`${SITE_TERMS_NOTICE} Say you\'ve read this to add the site.`); }
-}
-/** The app's browser is in use, or a site is already being collected. */
-export class SiteBusy extends Error {}
-
-const siteInput = z.strictObject({
-  address: z.string().trim().min(1).max(2_048), name: z.string().trim().min(1).max(200).optional(),
-  signInAddress: z.string().trim().min(1).max(2_048).optional(), termsRead: z.boolean().optional(),
-});
-const siteSectionInput = z.strictObject({ address: z.string().trim().min(1).max(2_048), name: z.string().trim().min(1).max(200).optional() });
-
-/** A site's address as a person typed it: a public name over HTTPS, on the usual port. A bare name means https. */
-function siteAddress(value: string): URL {
-  let url: URL;
-  try { url = parseFeedUrl(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`); }
-  catch { throw new AccountError('Use the site\'s public HTTPS address, such as https://www.example.com.'); }
-  // A site is a public name. An address made of numbers is a machine, and a name only a home or office network knows,
-  // or one that stands for whatever number is written in it, is usually something on a private network.
-  if (url.port || notPublicName(url.hostname)) throw new AccountError('Use the site\'s public HTTPS address, such as https://www.example.com.');
-  if (refusedSite(url.hostname)) throw new AccountError(REFUSED_SITE_MESSAGE);
-  return url;
-}
-const SITE_NOT_PUBLIC = 'This site\'s address doesn\'t lead to a public site, so the browser wasn\'t opened.';
-
-/** What a site run's failure is called in the collection log. */
-function siteReason(code: SiteFailure): CollectionReason {
-  if (code === 'challenge' || code === 'sign_in_needed' || code === 'teaser' || code === 'sent_elsewhere' || code === 'no_browser' || code === 'browser_busy' || code === 'timeout') return code;
-  return 'failed';
-}
-/** The ways a site ends a run that say its sign-in needs another look. A challenge is the other one, and says nothing of it. */
-const SITE_STOPS = ['challenge', 'sign_in_needed', 'teaser', 'sent_elsewhere'] as const;
-
-/** What one site run has learned about the site, for its state once the run ends. */
-interface SiteRunFacts { reader(source: Source): SiteReader; stopped?: SiteStop }
-
 export function syncOutcome(items: readonly SyncResult[], failedCheck = false): 'idle' | 'complete' | 'partial' | 'failed' {
   const attempted = items.filter(item => item.sourceId !== 'x-home' || item.status !== 'skipped');
   if (!attempted.length && !failedCheck) return 'idle';
@@ -481,15 +434,6 @@ export class InternetService {
   private readonly briefingAudio: BriefingAudioStore;
   private synthesizingNoteAudio = false;
   private synthesizingSpeech = false;
-  /** What moves the app's browser for sites a person signs in to. A stand-in in tests and the demo, which open nothing. */
-  siteEngine: SiteEngine = chromeEngine;
-  /** The wait between a site's pages and each page's deadline, which tests replace so nothing really waits. */
-  siteTiming: { wait?: (ms: number) => Promise<void>; deadlineMs?: number } = {};
-  /** Looks a site's name up and refuses one that leads anywhere but the public internet. Tests replace it, so they look nothing up. */
-  siteResolver: (host: string, signal: AbortSignal) => Promise<unknown> = resolvePublic;
-  private siteBrowserMade: { engine: SiteEngine; browser: SiteBrowser } | null = null;
-  /** The site being collected, so a second click doesn't start a second run. */
-  private siteCollecting: string | null = null;
   private readonly now: () => number;
   private readonly connectors = new Map<string, Connector>();
   /** The person's own accounts, for the agent. */
@@ -550,7 +494,7 @@ export class InternetService {
     });
   }
 
-  close(): void { void this.sitesStop(); this.podcasts.close(); this.store.close(); }
+  close(): void { this.podcasts.close(); this.store.close(); }
 
   status(): LibraryStatus { return { ...this.store.status(), collecting: this.collecting() }; }
 
@@ -1952,8 +1896,7 @@ export class InternetService {
     const startedAt = this.now();
     if (input.sourceId !== undefined) {
       const source = this.store.sourceGet(input.sourceId);
-      // A site is collected only by `siteCollect`, which a person on this computer starts. Nothing else reaches its browser.
-      if (source.connectorId === 'site') throw new AccountError(SITE_WORDS.not_here);
+      if (source.connectorId === 'site') throw new AccountError('Signed-in site collection is no longer supported.');
       return { items: await this.collect([source], source.connectorId === 'x', collectionRun(by, 'source', startedAt)), run: null };
     }
     let scope: RefreshScope = 'all';
@@ -1973,165 +1916,6 @@ export class InternetService {
     // Before this returns, so whoever reloads when the refresh ends sees the day's new selection.
     this.todayAfterRefresh(scope, items);
     return { items, run };
-  }
-
-  /** The guard around the app's browser, made again if a test or the demo put a stand-in engine in place. */
-  private get siteBrowser(): SiteBrowser {
-    if (this.siteBrowserMade?.engine !== this.siteEngine) {
-      this.siteBrowserMade = { engine: this.siteEngine, browser: new SiteBrowser(this.siteEngine, { profile: join(this.dataPath, SITE_PROFILE), ...this.siteTiming }) };
-    }
-    return this.siteBrowserMade.browser;
-  }
-
-  /** Closes the app's browser if it's open, as when the server stops. */
-  async sitesStop(): Promise<void> {
-    await this.siteBrowserMade?.browser.stop().catch(() => undefined);
-  }
-
-  private siteGet(id: string): Site {
-    const site = this.store.sites.find(z.string().min(1).max(200).parse(id));
-    if (!site) throw new Error('Site not found.');
-    return site;
-  }
-
-  private siteView(site: Site): SiteView {
-    const sections = this.store.siteSections(site.host);
-    const facts = this.store.sourceFacts(sections.map(section => section.id));
-    return { ...site, sections: sections.map(section => ({ id: section.id, name: section.name, address: String(section.config.url), enabled: section.enabled, lastSyncedAt: section.lastSyncedAt, lastError: section.lastError, items: facts.get(section.id)?.items ?? 0 })) };
-  }
-
-  /**
-   * The sites a person signs in to, with their sections and what the last collection learned. Only this computer reads
-   * this. `firstRunNotice` is what to say before Chrome first runs with the app's profile, while that hasn't happened.
-   */
-  siteList(): SiteList & { firstRunNotice: string | null } {
-    const browser = this.siteBrowser;
-    const busy = browser.busy();
-    return {
-      browser: { installed: browser.installed() },
-      firstRunNotice: process.platform === 'darwin' && !browser.started() ? SITE_KEYCHAIN_NOTICE : null,
-      signingIn: busy?.kind === 'signing_in' ? busy.site : null,
-      collecting: this.siteCollecting,
-      items: this.store.sites.list().map(site => this.siteView(site)),
-    };
-  }
-
-  /**
-   * Adds a site a person reads with their own sign-in. Only a person does this, by hand, on this computer, after being
-   * told that the site's terms are theirs to follow. Nothing is opened or fetched: it's signed in to and collected later.
-   */
-  siteAdd(input: unknown): SiteView {
-    const { address, name, signInAddress, termsRead } = siteInput.parse(input);
-    const url = siteAddress(address);
-    const host = url.hostname.toLowerCase();
-    // The sign-in can live on another of the publisher's hosts. It's only ever opened in the window that is the person's.
-    const signIn = signInAddress === undefined ? new URL(`https://${host}/`) : siteAddress(signInAddress);
-    if (termsRead !== true) throw new SiteTermsUnread();
-    const existing = this.store.sites.byHost(host);
-    if (existing) return this.siteView(existing);
-    if (this.store.sites.list().length >= MOST_SITES) throw new AccountError(`A library holds at most ${MOST_SITES} sites.`);
-    return this.siteView(this.store.sites.add({ host, name: name ?? host, signInUrl: signIn.href, recipe: 'general', now: new Date(this.now()).toISOString() }));
-  }
-
-  /** Adds a section page of a site, such as its sports page. It becomes a source of that site, and is collected with it. */
-  siteSectionAdd(id: string, input: unknown): SiteView {
-    const site = this.siteGet(id);
-    const { address, name } = siteSectionInput.parse(input);
-    const connector = this.connectors.get('site');
-    if (!connector) throw new Error('Unknown connector. List connectors to see supported types.');
-    const url = allowedAddress(siteScope(site.host), /^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : `https://${address}`);
-    if (!url || url.search) throw new AccountError(`A section is a page on ${site.host}, without a query, and never an account or sign-in page.`);
-    if (this.store.siteSections(site.host).length >= MOST_SITE_SECTIONS) throw new AccountError(`A site holds at most ${MOST_SITE_SECTIONS} sections.`);
-    const path = trimSlashes(url.pathname);
-    // The name is the person's, or made from what they typed. Nothing a page says goes into it.
-    this.store.sourceAdd({ connectorId: 'site', name: name ?? (path ? `${site.name}: ${decodeURIComponent(path).slice(1, 150)}` : site.name).slice(0, 200), config: connector.configSchema.parse({ url: url.href }), weight: 1 });
-    return this.siteView(site);
-  }
-
-  /**
-   * A stored site is checked again before the browser goes anywhere for it: its own address and its sign-in's, by the
-   * same rules as when it was added, and then by looking the names up, which has to lead to the public internet.
-   * Spelling alone can't tell a name that stands for a machine on a private network.
-   */
-  private async siteCheck(site: Site): Promise<void> {
-    const hosts = new Set([siteAddress(`https://${site.host}/`).hostname, siteAddress(site.signInUrl).hostname]);
-    const signal = AbortSignal.timeout(10_000);
-    try { for (const host of hosts) await this.siteResolver(host, signal); }
-    catch { throw new AccountError(SITE_NOT_PUBLIC); }
-  }
-
-  /**
-   * Opens the app's browser at a site's sign-in, in a window that is the person's. The app does nothing in it, and
-   * `closed` settles when they close it. Afterward the site is unchecked, because only a collection can tell.
-   */
-  async siteSignIn(id: string): Promise<{ site: SiteView; closed: Promise<void> }> {
-    const site = this.siteGet(id);
-    if (this.siteCollecting) throw new SiteBusy(SITE_WORDS.browser_busy);
-    await this.siteCheck(site);
-    let opened;
-    try { opened = await this.siteBrowser.signIn(site.id, site.signInUrl); }
-    catch (error) { throw error instanceof SiteError && error.code === 'browser_busy' ? new SiteBusy(error.message) : error; }
-    const closed = opened.closed.then(() => {
-      // The library may have closed in the meantime, as when the app quit with the window open.
-      try { this.store.sites.setState(site.id, 'unchecked', new Date(this.now()).toISOString()); } catch { /* Nothing to record it in. */ }
-    });
-    return { site: this.siteView(site), closed };
-  }
-
-  /**
-   * Collects one site now: each of its sections in turn, in the app's browser, which is held to that site and closed
-   * when this ends. Only a person starts this, on this computer. Nothing here runs on a schedule, and no tool reaches it.
-   * It goes in the refresh log and the collection log, in fixed codes and the app's own words, with nothing a page said.
-   */
-  async siteCollect(id: string, by: RefreshStartedBy = 'app'): Promise<{ site: SiteView; outcome: ReturnType<typeof syncOutcome>; items: SyncResult[]; run: RefreshRunDetail | null }> {
-    const site = this.siteGet(id);
-    if (this.siteCollecting) throw new SiteBusy(SITE_WORDS.browser_busy);
-    const sections = this.store.siteSections(site.host).filter(section => section.enabled);
-    if (!sections.length) throw new AccountError('Add a section of this site first, such as its front page.');
-    // Claimed before anything waits, so a second click can't start a second run while the first is still checking.
-    this.siteCollecting = site.id;
-    try { await this.siteCheck(site); } catch (error) { this.siteCollecting = null; throw error; }
-    const startedAt = this.now();
-    const collection = collectionRun(by, 'site', startedAt);
-    let items: SyncResult[];
-    const facts: SiteRunFacts = { reader: () => { throw new SiteError('closed'); } };
-    try {
-      let run;
-      const signInHost = new URL(site.signInUrl).hostname.toLowerCase();
-      try { run = await this.siteBrowser.run(site.id, siteScope(site.host), signInHost === site.host ? null : signInHost); }
-      catch (error) {
-        if (!(error instanceof SiteError)) throw error;
-        if (error.code === 'browser_busy') throw new SiteBusy(error.message);
-        // The browser never opened, so nothing was read and nothing about the site changed. It's still written down.
-        this.store.atomically(() => {
-          this.store.collection.plan(collection, sections);
-          for (const section of sections) this.store.collection.finish(collection.id, section.id, siteReason(error.code), this.now());
-        });
-        items = sections.map(section => ({ sourceId: section.id, sourceName: section.name, status: 'error' as const, fetched: 0, inserted: 0, error: error.message }));
-        return { site: this.siteView(site), outcome: syncOutcome(items), items, run: this.refreshLog({ id: collection.id, scope: 'site', by, startedAt, sources: sections, items }) };
-      }
-      const browser = run;
-      facts.reader = source => ({
-        host: site.host, recipe: site.recipe, limit: FIRST_COLLECTION.site!, first: source.lastSyncedAt === null,
-        read: address => browser.read(address), seen: externalId => this.store.sites.seen(externalId),
-      });
-      const progress = this.watchRefresh('site', by, startedAt, sections, false);
-      try { items = await this.collect(sections, false, collection, progress, false, facts); }
-      finally {
-        this.endProgress(progress);
-        await browser.close();
-      }
-    } finally {
-      this.siteCollecting = null;
-    }
-    const now = new Date(this.now()).toISOString();
-    // A run that finished has nothing to say against the sign-in any more. It doesn't say the sign-in works: a paid
-    // page can come back as a long opening as easily as whole, so nothing here calls a site signed in.
-    const state: SiteState | null = facts.stopped === 'challenge' ? 'challenge' : facts.stopped ? 'needs_sign_in'
-      : site.state !== 'unchecked' && items.some(item => item.status === 'ok') ? 'unchecked' : null;
-    if (state) this.store.sites.setState(site.id, state, now); else this.store.sites.checked(site.id, now);
-    const run = this.refreshLog({ id: collection.id, scope: 'site', by, startedAt, sources: sections, items });
-    return { site: this.siteView(this.siteGet(site.id)), outcome: syncOutcome(items), items, run };
   }
 
   /**
@@ -2704,7 +2488,7 @@ export class InternetService {
     return { removed, compacted };
   }
 
-  private async collect(chosen: Source[], includeXFeed: boolean, run: CollectionRun, progress: RefreshProgress | null = null, alreadyPlanned = false, site?: SiteRunFacts): Promise<SyncResult[]> {
+  private async collect(chosen: Source[], includeXFeed: boolean, run: CollectionRun, progress: RefreshProgress | null = null, alreadyPlanned = false): Promise<SyncResult[]> {
     let sources = chosen;
     const sharedX = this.store.xFeedConfigured() && includeXFeed;
     if (!alreadyPlanned) this.store.atomically(() => this.store.collection.plan(run, sharedX ? chosen.filter(source => source.connectorId !== 'x') : chosen));
@@ -2816,13 +2600,9 @@ export class InternetService {
           accessToken,
           instance: connector.id === 'mastodon' ? this.channels.mastodonAccount()?.instance : undefined,
           following: followingFor(connector.id),
-          ...(site && connector.id === 'site' ? { site: site.reader(currentSource) } : {}),
         });
-        // A site's run stops itself at its deadline and returns what it had read, which is kept.
-        if (connector.id !== 'site') signal.throwIfAborted();
+        signal.throwIfAborted();
         const passed = batch.passed === undefined ? undefined : z.array(z.string().min(1).max(2_048)).max(MOST_BATCH).parse(batch.passed);
-        const stopped = batch.stopped === undefined ? undefined : z.enum(SITE_STOPS).parse(batch.stopped);
-        const noText = batch.noText === undefined ? 0 : z.number().int().min(0).max(MOST_BATCH).parse(batch.noText);
         if (batch.slowedDown) slowedDown.set(source.connectorId, 'rate_limit_wait');
         const keep = this.keepFor(currentSource).keep;
         const rows = z.array(z.unknown()).max(MOST_BATCH).parse(batch.items);
@@ -2844,32 +2624,14 @@ export class InternetService {
         // A picture that doesn't pass is left out, since a person's posts are still worth keeping without it.
         const avatar = batch.avatarUrl === undefined ? undefined : imageUrl(batch.avatarUrl);
         const found = batch.examined === undefined ? rows.length : z.number().int().min(rows.length).max(MOST_BATCH).parse(batch.examined);
-        // Articles were found and none had text the recipe could read. That is the recipe failing, and the section says so.
-        const recipeFailed = !usable.length && noText > 0 && !stopped;
         const counts = collectionCounts(found);
         counts.excluded = found - usable.length;
         counts.outsideRetention = items.length - kept.length;
         const insertedIds: string[] = [];
         const inserted = this.store.commitSync(currentSource, token, { items: kept, cursor, notModified: batch.notModified, incomplete: batch.incomplete, slowedDown: batch.slowedDown, imageUrl: artwork, ...(avatar ? { avatarUrl: avatar } : {}),
-          ...(passed ? { passed } : {}), ...(stopped ? { stopped } : {}), ...(recipeFailed ? { failed: true } : {}),
-          // A site's article is a page that was opened to read it. One too old to keep is remembered, or every run
-          // would open it again and use up the pages that run is allowed.
-          ...(connector.id === 'site' && kept.length < items.length ? { remembered: items.filter(item => !kept.includes(item)).map(item => item.externalId) } : {}),
+          ...(passed ? { passed } : {}),
           ...(source.connectorId === 'podcast' && batch.podcastDiscovery !== undefined ? { podcastDiscovery: showCredits.parse(batch.podcastDiscovery) } : {}) }, run, counts, this.now(),
           ids => this.podcasts.queueFromRefresh(source.id, ids, currentSource.lastSyncedAt), insertedIds);
-        if (recipeFailed) {
-          this.store.sourceStopped(source.id, SITE_WORDS.no_text);
-          done({ ...result, status: 'error', error: SITE_WORDS.no_text, fetched: 0, inserted }, section, fetching);
-          return;
-        }
-        if (stopped) {
-          // What it read before the site stopped it is kept. The site's other sections aren't opened, and it says why.
-          if (site) site.stopped = stopped;
-          slowedDown.set(source.connectorId, stopped);
-          this.store.sourceStopped(source.id, SITE_WORDS[stopped]);
-          done({ ...result, status: 'error', error: SITE_WORDS[stopped], fetched: items.length, inserted }, section, fetching);
-          return;
-        }
         if (source.connectorId === 'rss' && insertedIds.length > 0) {
           try { await this.enrichRssFullText(currentSource, insertedIds); } catch { /* Feed items are already safely saved. */ }
         }
@@ -2877,12 +2639,6 @@ export class InternetService {
         done({ ...result, status: 'ok', fetched: items.length, inserted }, section, fetching);
       } catch (error) {
         if (error instanceof ProviderBusyError) slowedDown.set(source.connectorId, 'rate_limit_wait');
-        if (error instanceof SiteError) {
-          failureReason = siteReason(error.code);
-          if (site && (error.code === 'challenge' || error.code === 'sign_in_needed' || error.code === 'teaser' || error.code === 'sent_elsewhere')) site.stopped = error.code;
-          // A site that stopped the run, or a browser that's gone, is the same for every other section, so they wait.
-          if (failureReason !== 'failed' || error.code === 'closed') slowedDown.set(source.connectorId, failureReason);
-        }
         failureReason = collectionFailure(error, failureReason);
         if (ONE_SERVICE.has(source.connectorId) && source.lastError === null) {
           const inARow = (failing.get(source.connectorId) ?? 0) + 1;

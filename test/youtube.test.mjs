@@ -73,7 +73,7 @@ test('default service advertises registered connectors and YouTube credential re
   const service = createService(dir);
   t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
   const connectors = service.connectorList();
-  assert.deepEqual(connectors.map(connector => connector.id), ['rss', 'youtube', 'podcast', 'x', 'bluesky', 'mastodon', 'site']);
+  assert.deepEqual(connectors.map(connector => connector.id), ['rss', 'youtube', 'podcast', 'x', 'bluesky', 'mastodon']);
   assert.equal(connectors.find(connector => connector.id === 'youtube').configSchema.properties.channelId.type, 'string');
 });
 

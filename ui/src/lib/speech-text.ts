@@ -11,6 +11,7 @@ export interface SystemVoiceCandidate {
   lang: string;
   localService: boolean;
   default: boolean;
+  quality?: 'premium' | 'enhanced' | 'default';
 }
 
 /** Linear-time replacement of markdown links `[label](url)` -> `label`. */
@@ -172,6 +173,8 @@ function voiceQualityScore(voice: SystemVoiceCandidate, locale: string): number 
   if (NOVELTY_VOICES.has(baseName) || NOVELTY_VOICES.has(lowerName)) {
     score -= 400;
   } else {
+    if (voice.quality === 'premium') score += 340;
+    else if (voice.quality === 'enhanced') score += 220;
     if (voice.localService) score += 80;
     if (voice.default) score += 40;
     for (let i = 0; i < PREFERRED_NAMES.length; i += 1) {
