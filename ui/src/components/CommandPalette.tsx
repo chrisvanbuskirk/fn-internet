@@ -68,8 +68,8 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
     const text = question.trim();
     if (!text) { go('agent'); return; }
     closeAgentReadingList();
-    // Respect FirstUseNotice consent and busy state before sending anything to the provider.
-    if (!runtime || !noticeSeen) {
+    // Respect readiness, FirstUseNotice consent, and busy state before sending anything to the provider.
+    if (!runtime || !runtime.ready || !noticeSeen) {
       prefillAgent(text);
       onClose();
       return;
@@ -186,7 +186,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
         id: 'ask-agent',
         group: 'Agent',
         label: `Ask agent: “${trimmed}”`,
-        detail: noticeSeen ? `Send to ${runtime.name}` : `Open in Agent`,
+        detail: runtime.ready && noticeSeen ? `Send to ${runtime.name}` : `Open in Agent`,
         keywords: trimmed.toLowerCase(),
         icon: <MessageSquare size={15} />,
         run: () => askNow(trimmed),

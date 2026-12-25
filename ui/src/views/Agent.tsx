@@ -109,11 +109,12 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
     return () => window.removeEventListener('fn:composer-draft', consume);
   }, [chat, noticed, runtime?.ready]);
   if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? 'Set up an agent in Settings to chat.' : 'The agent is not available here.'}</p>;
-  if (!runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat uses {runtime.name}, which is not ready. {runtime.problem}</p>;
-  if (!noticed) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} /></div>;
+  if (chat?.runtime && !runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat uses {runtime.name}, which is not ready. {runtime.problem}</p>;
+  const switcherChoices = ready.some(entry => entry.id === runtime.id) ? ready : [runtime, ...ready];
+  if (!noticed) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} choices={!chat?.runtime ? switcherChoices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div>;
   const send = () => {
     const question = draft.trim();
-    if (!question || busy) return;
+    if (!question || busy || !runtime.ready) return;
     void agentFree().then(free => {
       if (!free) return;
       setDraft('');
@@ -130,13 +131,14 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
         {mentions.list}
         {busy
           ? <button type="button" className="icon-btn send-btn is-stop" title="Stop" aria-label="Stop" onClick={stopAsking}><Square size={11} fill="currentColor" /></button>
-          : <button type="submit" className="icon-btn send-btn" title="Send" aria-label="Send" disabled={!draft.trim()}><ArrowUp size={15} /></button>}
+          : <button type="submit" className="icon-btn send-btn" title="Send" aria-label="Send" disabled={!draft.trim() || !runtime.ready}><ArrowUp size={15} /></button>}
       </div>
       <BusyElsewhere />
+      {!runtime.ready && <p className="ask-state" role="status">{runtime.name} is unavailable{runtime.problem ? `: ${runtime.problem}` : '.'}</p>}
       <p className="ask-state">
-        {!chat?.runtime && ready.length > 1
-          ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{ready.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select>
-          : runtime.name}<ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} /> · {loginLabel(runtime)}
+        {!chat?.runtime && switcherChoices.length > 1
+          ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{switcherChoices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}</select>
+          : runtime.name}{runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />} · {loginLabel(runtime)}
         {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
       </p>
     </form>

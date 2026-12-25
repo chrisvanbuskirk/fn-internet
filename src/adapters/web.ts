@@ -16,6 +16,7 @@ import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyErr
 import { MORE_LIMIT } from '../core/home.js';
 import { holdLibrary, HomeConflict } from '../core/store.js';
 import { AgentRequestError, agentTokenMatches, createAgentToken, type Agent } from '../core/agent.js';
+import { LocalModelConfigError } from '../core/agent-local.js';
 import { DeviceError, type Device } from '../core/devices.js';
 import { KeyCheckError } from '../core/key-check.js';
 import { ApiRequestError, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError } from '../connectors/api-http.js';
@@ -157,7 +158,7 @@ const MEDIA_LINK = /^\/api\/media\/[^/]+$/;
  * Changes that take no `Idempotency-Key`, because the library must never keep what they carry: a secret in the body, a
  * one-use ticket or pairing code in the answer, or a device's sign-in. And an import, which is too big to compare.
  */
-const UNKEYED = /^\/api\/(?:credentials(?:\/.+)?|accounts\/[^/]+\/(?:client|built-in|authorize)|agent\/sending\/mastodon|agent\/devices(?:\/.+)?|agent\/chats\/import)$/;
+const UNKEYED = /^\/api\/(?:credentials(?:\/.+)?|accounts\/[^/]+\/(?:client|built-in|authorize)|agent\/sending\/mastodon|agent\/local-model(?:\/test)?|agent\/devices(?:\/.+)?|agent\/chats\/import)$/;
 
 function json(res: ServerResponse, status: number, value: unknown): void {
   if (res.destroyed || res.writableEnded) return;
@@ -191,6 +192,12 @@ function fail(res: ServerResponse, error: unknown): void {
     status = error.status;
     message = error.message;
     code = error.code ?? errorCodeFor(error.status);
+    if (error instanceof AgentRequestError && error.field) field = error.field;
+  } else if (error instanceof LocalModelConfigError) {
+    status = 400;
+    message = error.message;
+    code = 'invalid_request';
+    field = error.field;
   } else if (error instanceof DirectorySearchError) {
     status = error.status;
     message = error.message;
@@ -933,7 +940,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           method(req, ['POST']); query(url, []);
           z.object({}).strict().parse(await readJson(req));
           const controller = new AbortController();
-          req.once('close', () => { if (!res.writableEnded) controller.abort(); });
+          res.once('close', () => { if (!res.writableEnded) controller.abort(); });
           json(res, 200, await agent.testLocalModel(controller.signal));
         } else if (area === 'local-model') {
           method(req, ['GET', 'PUT']); query(url, []);
@@ -1297,14 +1304,14 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             if (!hostOnly) throw new HttpError(405, 'Method not allowed.', 'method_not_allowed', { allow: 'PUT' });
             requireMarker();
             const removed = service.credentialRemove(id);
-            if (id === 'localModel.apiKey') options.agent?.service.clearModelsCache('local-model');
+            if (id === 'localModel.apiKey') options.agent?.service.onLocalModelCredentialChanged();
             json(res, 200, removed);
             return true;
           }
           const input = z.object({ secret: z.string().trim().min(8).max(8192).regex(/^[\x21-\x7e]+$/, 'Use a single-line key without spaces.') }).strict().parse(await readJson(req));
           await service.prepareCredentials(undefined, { thisComputer: here });
           const saved = service.credentialSet(id, input.secret);
-          if (id === 'localModel.apiKey') options.agent?.service.clearModelsCache('local-model');
+          if (id === 'localModel.apiKey') options.agent?.service.onLocalModelCredentialChanged();
           json(res, 200, saved);
         } else if (path === '/api/providers') {
           method(req, ['GET']); query(url, []);

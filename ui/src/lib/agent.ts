@@ -493,16 +493,32 @@ const RUNTIME_KEY = 'fn-internet.agent-runtime';
 let chosenRuntime: string | null = null;
 try { chosenRuntime = localStorage.getItem(RUNTIME_KEY); } catch { /* The first ready agent is used. */ }
 
-/** The agent in use: the one chosen earlier if it is still ready, otherwise the first that is. */
+/**
+ * The agent in use: preserves an explicitly chosen self-hosted local model even while temporarily
+ * unavailable so prompts never silently fall back to a cloud provider, otherwise uses the chosen
+ * ready agent or the first ready one.
+ */
 export function useChosenRuntime(status: AgentStatus): { runtime: AgentRuntimeStatus | undefined; ready: AgentRuntimeStatus[] } {
   const chosen = useSyncExternalStore(subscribe, () => chosenRuntime);
   const ready = status.runtimes.filter(entry => entry.ready);
-  return { runtime: ready.find(entry => entry.id === chosen) ?? ready[0], ready };
+  const picked = chosen ? status.runtimes.find(entry => entry.id === chosen) : undefined;
+  if (picked) {
+    if (picked.ready) return { runtime: picked, ready };
+    if (picked.id === 'local-model' && picked.plan === 'self-hosted') return { runtime: picked, ready };
+  }
+  return { runtime: ready[0], ready };
 }
 
 export function chooseRuntime(id: string): void {
   chosenRuntime = id;
   try { localStorage.setItem(RUNTIME_KEY, id); } catch { /* It lasts until the app closes. */ }
+  for (const listener of listeners) listener();
+}
+
+export function clearChosenRuntime(onlyIfId?: string): void {
+  if (onlyIfId && chosenRuntime !== onlyIfId) return;
+  chosenRuntime = null;
+  try { localStorage.removeItem(RUNTIME_KEY); } catch { /* It lasts until the app closes. */ }
   for (const listener of listeners) listener();
 }
 

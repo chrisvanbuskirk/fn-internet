@@ -13020,7 +13020,7 @@
       "get": {
         "operationId": "readLocalModelConfig",
         "summary": "Read the configured local or Tailscale OpenAI-compatible model server",
-        "description": "Returns the configured base URL, optional default model, whether an encrypted API key is saved, and the latest probe status. Host computer only.",
+        "description": "Returns the configured base URL, optional default model, whether an API key is saved in the library's credential store, and the latest probe status. Host computer only.",
         "parameters": [
           {
             "name": "X-Fn-Internet-Agent",
@@ -13075,7 +13075,7 @@
       "put": {
         "operationId": "updateLocalModelConfig",
         "summary": "Configure or clear the local or Tailscale OpenAI-compatible model server",
-        "description": "Host computer only. Validates that the URL points to loopback, private LAN, or a Tailscale tailnet address. Optional API keys are stored encrypted outside SQLite and never returned.",
+        "description": "Host computer only; does not accept Idempotency-Key. Validates that the URL stays on loopback, private LAN, or Tailscale (requiring https:// outside loopback). Optional API keys are stored through the library's credential store outside SQLite and never returned; changing the server URL requires entering the new server's API key or removing the saved key first.",
         "parameters": [
           {
             "name": "X-Fn-Internet-Agent",
@@ -13092,18 +13092,6 @@
             "required": true,
             "schema": {
               "const": "1"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID.",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7e]+$"
             }
           }
         ],
@@ -13172,7 +13160,7 @@
       "post": {
         "operationId": "testLocalModelConfig",
         "summary": "Test connectivity and discover models on the configured local or Tailscale server",
-        "description": "Host computer only. Resolves the host with DNS pinning to confirm it stays on loopback, private LAN, or Tailscale, then calls GET /models.",
+        "description": "Host computer only; does not accept Idempotency-Key. Resolves the host with DNS pinning to confirm it stays on loopback, private LAN, or Tailscale (requiring https:// outside loopback), then calls GET /models.",
         "parameters": [
           {
             "name": "X-Fn-Internet-Agent",
@@ -13189,18 +13177,6 @@
             "required": true,
             "schema": {
               "const": "1"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID.",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7e]+$"
             }
           }
         ],

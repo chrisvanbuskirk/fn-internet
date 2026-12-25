@@ -14,7 +14,7 @@ import { automationChange, automationDue, automationInput, automationWindowSince
 import type { NativeSearch, NativeSearchAnswer, NativeSearcher, WebResult } from './web-search.js';
 import { AGENT_IMAGE_SLOTS, type AgentImageSlot } from './posts.js';
 import type { AgentChat, ChatOrigin, AutomationRun, AgentCitation, CitedItem, AgentMessage, AgentProposal, AgentSearchHit, BackupFile, DirectorySearchChange, Item, Page, SearchFeed, Source, SuggestedShow, TurnImage, UiWindowAction } from './types.js';
-import { errorCodeFor, type ErrorCode } from './types.js';
+import { errorCodeFor, isValidModelId, type ErrorCode } from './types.js';
 import { citationKey, citationParts } from './citations.js';
 import { afterField } from './item-position.js';
 import type { PositionedPage } from './types.js';
@@ -50,6 +50,15 @@ export interface AgentModel {
   isDefault: boolean;
 }
 
+export interface LocalTurnHint {
+  scopeKind: string | null;
+  section?: string | null;
+  itemConnectorId?: string | null;
+  /** Trusted user text only (never assistant replies or untrusted feed content). */
+  userText: string;
+  isAutomation?: boolean;
+}
+
 export interface TurnInput {
   system: string;
   prompt: string;
@@ -59,6 +68,8 @@ export interface TurnInput {
   model?: string | null;
   /** Maximum LLM turns for this run (higher for multi-step automations/digests). */
   maxTurns?: number;
+  /** Structured trusted turn context for compact local-model tool selection. */
+  localHint?: LocalTurnHint;
   tools: AgentToolSpec[];
   /** The only way a runtime reaches the library. The result is JSON for the model. */
   callTool(name: unknown, args: unknown): Promise<unknown>;
@@ -118,7 +129,12 @@ export interface AnswerSummary {
 
 /** A request the agent turned down before starting anything. */
 export class AgentRequestError extends Error {
-  constructor(readonly status: number, message: string, readonly code: ErrorCode = errorCodeFor(status)) { super(message); }
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code: ErrorCode = errorCodeFor(status),
+    readonly field?: string,
+  ) { super(message); }
 }
 
 /** Who wrote a message. Only a person's words can choose an address or leave a chat unmarked. */
@@ -191,7 +207,9 @@ const scopeInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('home') }).strict(),
 ]);
 // It ends up as an argument to a CLI or an OpenAI model ID, so it can never start with '-' or contain '..'.
-const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,119}$/).refine(value => !value.includes('..'));
+const modelId = z.string().refine(isValidModelId, 'Model ID contains unsupported characters.');
+// Chat exports preserve historical model labels (never used to run a new turn), so allow legacy shapes on import.
+const legacyModelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]{0,119}$/);
 const listedModel = z.object({ id: modelId, name: z.string().min(1).max(120), description: z.string().max(500).nullable(), isDefault: z.boolean() });
 const askInput = z.object({
   chatId: z.string().min(1).max(200).optional(),
@@ -207,6 +225,7 @@ const askInput = z.object({
 }).strict();
 const modelsInput = z.object({ runtime: z.string().min(1).max(40).optional() }).strict();
 const MODELS_FRESH_MS = 60 * 60_000;
+const LOCAL_MODELS_FRESH_MS = 15_000;
 const MODELS_RETRY_MS = 30_000;
 const MODELS_TIMEOUT_MS = 20_000;
 const chatInput = z.object({ title: z.string().trim().min(1).max(120).optional(), runtime: z.string().min(1).max(40).optional() }).strict();
@@ -254,7 +273,7 @@ const recordId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).refine(id => !['sear
 const exportHeader = z.object({ format: z.literal(EXPORT_FORMAT), version: z.number().int().min(1), exportedAt: z.string().max(40) }).strict();
 const importedCitation = z.object({ id: z.string().min(1).max(200), seconds: z.number().min(0).max(604800).optional(), title: z.string().max(2_000), sourceName: z.string().max(500), url: z.string().max(4_000) }).strict();
 const importedChat = z.object({
-  chat: z.object({ id: recordId, title: z.string().min(1).max(200), named: z.boolean(), runtime: z.string().min(1).max(40).nullable(), model: modelId.nullable().optional(), archived: z.boolean(), createdAt: instant, updatedAt: instant,
+  chat: z.object({ id: recordId, title: z.string().min(1).max(200), named: z.boolean(), runtime: z.string().min(1).max(40).nullable(), model: legacyModelId.nullable().optional(), archived: z.boolean(), createdAt: instant, updatedAt: instant,
     // Where it came from. An export from before chats had one leaves these out, and its first message says instead.
     origin: z.enum(['chat', 'item', 'section', 'home', 'automation', 'program']).optional(),
     context: z.union([
@@ -267,7 +286,7 @@ const importedChat = z.object({
   messages: z.array(z.object({
     id: recordId, seq: z.number().int().min(1), role: z.enum(['user', 'assistant']), text: z.string().max(1_000_000), scope: scopeInput.nullable(), readUntrusted: z.boolean().optional(),
     citations: z.array(importedCitation).max(1_000), tools: z.array(z.object({ name: z.string().max(100), status: z.string().max(40) }).strict()).max(10_000),
-    runtime: z.string().min(1).max(40).nullable(), model: modelId.nullable().optional(), complete: z.boolean(), error: z.string().max(4_000).nullable(), createdAt: instant,
+    runtime: z.string().min(1).max(40).nullable(), model: legacyModelId.nullable().optional(), complete: z.boolean(), error: z.string().max(4_000).nullable(), createdAt: instant,
     // Read so an export imports whole, and then left out, because a file can name any address and an add button would read it.
     feeds: z.array(z.object({ title: z.string().max(2_000), url: z.string().max(4_000) }).strict()).max(MAX_FEEDS_PER_ANSWER).optional(),
     // The same: a file can hold any words, and a button would send them to Apple or YouTube.
@@ -515,6 +534,7 @@ export class Agent {
   private readonly fixedReadable: readonly string[] | undefined;
   private readonly programHidden: readonly string[] | undefined;
   private active: AbortController | null = null;
+  private activeRuntimeId: string | null = null;
   private runningAutomation: string | null = null;
   private readonly modelLists = new Map<string, { until: number; list: Promise<{ runtime: string; available: boolean; items: AgentModel[] }> }>();
   private hostSchedule: () => ScheduleStatus | null = () => null;
@@ -667,9 +687,27 @@ export class Agent {
 
   /** Saves or clears the local or Tailscale model endpoint and optional encrypted API key. Host computer only. */
   async updateLocalModelConfig(input: unknown): Promise<LocalModelConfigView> {
+    const before = this.service.localModelSettings();
+    const beforeKey = this.service.localModelApiKeyStatus();
     await this.service.localModelConfigUpdate(input);
+    const after = this.service.localModelSettings();
+    const afterKey = this.service.localModelApiKeyStatus();
+    const endpointOrAuthChanged = !after
+      || before?.endpointId !== after.endpointId
+      || before?.baseUrl !== after.baseUrl
+      || beforeKey.configured !== afterKey.configured
+      || beforeKey.value !== afterKey.value;
+    if (endpointOrAuthChanged) {
+      this.stopIfRuntime(LOCAL_MODEL_RUNTIME_ID);
+    }
     this.clearModelsCache(LOCAL_MODEL_RUNTIME_ID);
     return this.localModelConfig();
+  }
+
+  /** Called when `localModel.apiKey` is modified directly via `/api/credentials/localModel.apiKey`. */
+  onLocalModelCredentialChanged(): void {
+    this.stopIfRuntime(LOCAL_MODEL_RUNTIME_ID);
+    this.clearModelsCache(LOCAL_MODEL_RUNTIME_ID);
   }
 
   /** Tests connectivity and model discovery against the configured local or Tailscale model server. Host computer only. */
@@ -687,7 +725,8 @@ export class Agent {
     const kept = this.modelLists.get(runtime.id);
     if (kept && Date.now() < kept.until) return kept.list;
     const list = this.readModels(runtime);
-    const entry = { until: Date.now() + MODELS_FRESH_MS, list };
+    const freshMs = runtime.id === LOCAL_MODEL_RUNTIME_ID ? LOCAL_MODELS_FRESH_MS : MODELS_FRESH_MS;
+    const entry = { until: Date.now() + freshMs, list };
     this.modelLists.set(runtime.id, entry);
     const settled = await list;
     if (!settled.available) entry.until = Date.now() + MODELS_RETRY_MS;
@@ -750,6 +789,15 @@ export class Agent {
     const running = this.active !== null;
     this.active?.abort('stopped');
     return running;
+  }
+
+  /** Stops the running turn only if it belongs to the specified runtime. */
+  stopIfRuntime(runtimeId: string): boolean {
+    if (this.active && this.activeRuntimeId === runtimeId) {
+      this.active.abort('stopped');
+      return true;
+    }
+    return false;
   }
 
   createChat(input: unknown = {}): AgentChat {
@@ -957,6 +1005,10 @@ export class Agent {
     const now = this.iso();
     const automation: Automation = { id: randomUUID(), ...parsed, armedAt: now, lastRunAt: null, lastSuccessAt: null, lastChatId: null, lastNoteId: null, lastError: null, createdAt: now, updatedAt: now };
     this.chats.automationAdd(automation);
+    if (automation.runtime === LOCAL_MODEL_RUNTIME_ID) {
+      const endpointId = this.service.localModelSettings()?.endpointId;
+      if (endpointId) this.service.localModelAutomationEndpointSet(automation.id, endpointId);
+    }
     return this.automationView(automation, this.now());
   }
 
@@ -977,6 +1029,13 @@ export class Agent {
     const same = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
     if (!same(after.hours, before.hours) || !same(after.days, before.days) || (after.enabled && !before.enabled)) after.armedAt = now;
     this.chats.automationUpdate(after);
+    if (after.runtime === LOCAL_MODEL_RUNTIME_ID) {
+      const endpointId = this.service.localModelSettings()?.endpointId;
+      if (endpointId) this.service.localModelAutomationEndpointSet(id, endpointId);
+      else this.service.localModelAutomationEndpointDelete(id);
+    } else {
+      this.service.localModelAutomationEndpointDelete(id);
+    }
     return this.automationView(after, this.now());
   }
 
@@ -985,6 +1044,7 @@ export class Agent {
     this.automationFound(id);
     if (this.runningAutomation === id) throw new AgentRequestError(409, 'This automation is running right now.', 'busy');
     this.chats.automationDelete(id);
+    this.service.localModelAutomationEndpointDelete(id);
   }
 
   /**
@@ -1136,12 +1196,40 @@ export class Agent {
       // A chat stays with one runtime, because neither can read the other's history.
       if (existing?.runtime && parsed.runtime && parsed.runtime !== existing.runtime) throw new AgentRequestError(400, 'This conversation uses a different agent.');
       const runtime = await this.chooseRuntime(existing?.runtime ?? parsed.runtime, scheduled);
+      this.activeRuntimeId = runtime.id;
+      const currentEndpointId = runtime.id === LOCAL_MODEL_RUNTIME_ID ? (this.service.localModelSettings()?.endpointId ?? null) : null;
+      if (runtime.id === LOCAL_MODEL_RUNTIME_ID && currentEndpointId) {
+        if (existing) {
+          const boundEndpoint = this.service.localModelChatEndpointGet(existing.id);
+          if (boundEndpoint && boundEndpoint !== currentEndpointId) {
+            throw new AgentRequestError(
+              409,
+              'This conversation belongs to a different local model server. Start a new chat to talk to the current server.',
+              'conflict',
+            );
+          }
+        }
+        if (automation) {
+          const boundAutomationEndpoint = this.service.localModelAutomationEndpointGet(automation.id);
+          if (boundAutomationEndpoint && boundAutomationEndpoint !== currentEndpointId) {
+            throw new AgentRequestError(
+              409,
+              'The local model server changed since this automation was saved. Review and save the automation before running it on the new server.',
+              'conflict',
+            );
+          }
+        }
+      }
       const model = await this.chosenModel(parsed, existing, runtime, author);
       const images = parsed.scope?.kind === 'item' && parsed.scope.imageSlot
         ? [await this.loadTurnImage(parsed.scope.itemId, parsed.scope.imageSlot, controller.signal)]
         : undefined;
       if (controller.signal.aborted) throw new AgentRequestError(409, STOPPED_BEFORE_FINISHING);
       const chat = existing ?? this.chats.chatCreate({ id: randomUUID(), title: automation ? automation.name : chatTitle(parsed.question), named: Boolean(automation), runtime: runtime.id, now: this.iso(), place, ...(automation ? { automationId: automation.id } : {}) });
+      if (runtime.id === LOCAL_MODEL_RUNTIME_ID && currentEndpointId) {
+        this.service.localModelChatEndpointSet(chat.id, currentEndpointId);
+        if (automation) this.service.localModelAutomationEndpointSet(automation.id, currentEndpointId);
+      }
       this.chats.messageSettle(chat.id, this.iso(), STOPPED_BEFORE_FINISHING);
       const token = randomUUID();
       if (!this.chats.chatTurnBegin(chat.id, token, this.iso(), this.iso(this.deadlineMs + TURN_LEASE_MARGIN_MS))) {
@@ -1160,6 +1248,7 @@ export class Agent {
       signal?.removeEventListener('abort', onCallerAbort);
       if (leased) this.chats.chatTurnEnd(leased.id, leased.token);
       this.active = null;
+      this.activeRuntimeId = null;
       throw error;
     }
   }
@@ -1455,7 +1544,7 @@ export class Agent {
       this.chats.chatTurnExtend(chatId, lease.token, this.iso(this.homeDeadlineMs + TURN_LEASE_MARGIN_MS));
     };
     const heavyAutomation = turn.author === 'automation' && Boolean(turn.digest || turn.automation?.target === 'note');
-    if (parsed.scope?.kind === 'home' || heavyAutomation) giveLonger();
+    if (parsed.scope?.kind === 'home' || heavyAutomation || runtime.id === LOCAL_MODEL_RUNTIME_ID) giveLonger();
     let pagesWritten = 0;
     const maxCalls = heavyAutomation ? MAX_AUTOMATION_TOOL_CALLS : MAX_TOOL_CALLS;
 
@@ -1580,7 +1669,19 @@ export class Agent {
       return result;
     };
 
-    const input: TurnInput = { model: turn.model, maxTurns: heavyAutomation ? 32 : 16, system: AGENT_INSTRUCTIONS, tools, callTool, prompt: turnPrompt(parsed, earlier, decided, turn.author, digest, turn.automation, this.now()), ...(turn.images?.length ? { images: turn.images } : {}) };
+    let itemConnectorId: string | null = null;
+    if (parsed.scope?.kind === 'item') {
+      try { itemConnectorId = this.service.itemRead(parsed.scope.itemId).connectorId; } catch { itemConnectorId = null; }
+    }
+    const localHint: LocalTurnHint = {
+      scopeKind: parsed.scope?.kind ?? null,
+      section: parsed.scope?.kind === 'section' ? parsed.scope.section : null,
+      itemConnectorId,
+      userText: turn.author === 'automation' ? parsed.question : (said || parsed.question),
+      isAutomation: turn.author === 'automation',
+    };
+
+    const input: TurnInput = { model: turn.model, maxTurns: heavyAutomation ? 32 : 16, system: AGENT_INSTRUCTIONS, tools, callTool, localHint, prompt: turnPrompt(parsed, earlier, decided, turn.author, digest, turn.automation, this.now()), ...(turn.images?.length ? { images: turn.images } : {}) };
     const pump = (async () => {
       try {
         if (needsAppTarget(parsed.question, earlier.at(-1)?.text)) {
@@ -1639,7 +1740,10 @@ export class Agent {
       controller.abort();
       // Wait briefly for runtime/tool teardown before releasing the active lock so a rapid next turn cannot overlap.
       await Promise.race([pump.catch(() => {}), new Promise<void>(resolve => { const t = setTimeout(resolve, 4_000); t.unref?.(); })]);
-      if (this.active === controller) this.active = null;
+      if (this.active === controller) {
+        this.active = null;
+        this.activeRuntimeId = null;
+      }
       // The library can already be closed when a server stops. The claim then runs out, and the next read marks the answer as stopped.
       try {
         if (!saved) save(answer ? this.citations(answer, gate) : []);
