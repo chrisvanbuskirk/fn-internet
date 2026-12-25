@@ -43,12 +43,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.77.0';
+export const CONTRACT_VERSION = '1.78.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'agent.image-review'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'agent.image-review'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -1647,11 +1647,16 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             if (service.retentionPreview(change).keepsLess) requireHere(KEEP_LESS_HERE);
             json(res, 200, await service.retentionSet(change, input.removes));
           }
+        } else if (/^\/api\/sources\/[^/]+\/fetch-text$/.test(path)) {
+          method(req, ['POST']); query(url, []);
+          z.object({}).strict().parse(await readJson(req));
+          const id = decodeURIComponent(path.slice('/api/sources/'.length, -'/fetch-text'.length));
+          json(res, 200, await service.sourceFetchRecentText(id));
         } else if (/^\/api\/sources\/[^/]+$/.test(path)) {
           method(req, ['GET', 'PATCH']); query(url, []);
           const id = decodeURIComponent(path.slice('/api/sources/'.length));
           if (req.method === 'GET') { json(res, 200, service.sourceView(service.sourceRead(id))); return true; }
-          const input = z.object({ enabled: z.boolean().optional(), weight: z.number().min(0).max(10).optional(), name: z.string().min(1).max(200).optional(), folder: z.string().trim().max(60).nullable().optional() }).strict().parse(await readJson(req));
+          const input = z.object({ enabled: z.boolean().optional(), weight: z.number().min(0).max(10).optional(), name: z.string().min(1).max(200).optional(), folder: z.string().trim().max(60).nullable().optional(), fullTextMode: z.enum(['auto', 'on', 'off']).optional() }).strict().parse(await readJson(req));
           if (input.enabled === true && service.sourceStartsXFollowCheck(service.sourceRead(id).connectorId)) requireHere(X_CHECK_HERE);
           json(res, 200, service.sourceView(service.sourceUpdate(id, input)));
         } else if (path === '/api/changes') {
@@ -1716,6 +1721,11 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           const text = service.itemText(decodeURIComponent(path.split('/')[3]!));
           if (!text) throw new HttpError(404, 'The library holds no text for this item.');
           json(res, 200, text);
+        } else if (/^\/api\/items\/[^/]+\/fetch-text$/.test(path)) {
+          method(req, ['POST']); query(url, []);
+          z.object({}).strict().parse(await readJson(req));
+          const id = decodeURIComponent(path.slice('/api/items/'.length, -'/fetch-text'.length));
+          json(res, 200, await service.itemFetchText(id));
         } else if (/^\/api\/items\/[^/]+\/references$/.test(path)) {
           method(req, ['GET']); query(url, []);
           const includeChats = Boolean(localApp || (options.agent && caller?.granted.includes('agent')));

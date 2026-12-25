@@ -1,6 +1,6 @@
 import { PodcastPlayer } from './PodcastPlayer.tsx';
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
-import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, Copy, FileText, Link2, MessageSquare, Play, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, Copy, Download, FileText, Link2, MessageSquare, Play, X } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
 import { api, itemImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
@@ -8,7 +8,7 @@ import { useApp } from '../lib/context.ts';
 import { dateText, monogram, readingTime, tone } from '../lib/format.ts';
 import { safeLink, youtubeUrlAt } from '../lib/links.ts';
 import { parseYoutubeChapters } from '../../../src/core/youtube-chapters.ts';
-import type { EditionItem, Item, ItemReferences, ItemText } from '../lib/types.ts';
+import type { EditionItem, Item, ItemFetchTextResult, ItemReferences, ItemText } from '../lib/types.ts';
 import { PostInDetail } from './Post.tsx';
 import { Conversation } from './Conversation.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
@@ -47,7 +47,7 @@ function hostOf(url: string): string {
 const TEXT_FROM: Record<ItemText['origin'], string> = {
   feed: 'from this site\u2019s feed',
   site: 'from the site, with your sign-in',
-  saved: 'from the page you saved',
+  saved: 'from the article page',
   private_feed: 'from your subscriber feed',
   mail: 'from your newsletter',
 };
@@ -196,14 +196,18 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
   const href = safeLink(item.url);
   const commentsHref = safeLink(item.commentsUrl);
   const text = kind === 'post' ? item.summary || item.title : item.summary;
-  const { announce, fail } = useApp();
+  const { announce, bumpEpoch, fail } = useApp();
   const post = kind === 'post' ? item.post : undefined;
   const [whole, setWhole] = useState<ItemText | null>(null);
+  const [fetchingText, setFetchingText] = useState(false);
+  const [fetchNote, setFetchNote] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [scrollBox, setScrollBox] = useState<HTMLDivElement | null>(null);
   const [lightbox, setLightbox] = useState<{ images: LightboxImage[]; index: number } | null>(null);
   useEffect(() => {
     setWhole(null);
+    setFetchNote(null);
+    setFetchingText(false);
     setLightbox(null);
     if (kind === 'post' || !item.hasText) return;
     const controller = new AbortController();
@@ -212,6 +216,26 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
   }, [item.id, item.hasText, kind]);
   useEffect(() => { setCopied(false); }, [item.id]);
   const activeWhole = whole && whole.itemId === item.id ? whole : null;
+  const canFetchFullText = kind === 'article' && Boolean(href) && item.connectorId !== 'site' && !activeWhole?.whole && !item.textWhole;
+  const fetchFullArticle = async () => {
+    if (fetchingText) return;
+    setFetchingText(true);
+    setFetchNote(null);
+    try {
+      const result = await api<ItemFetchTextResult>(`/items/${encodeURIComponent(item.id)}/fetch-text`, { method: 'POST', body: {} });
+      if ((result.status === 'fetched' || result.status === 'already_whole') && result.text) {
+        setWhole(result.text);
+        bumpEpoch();
+        announce('Full article loaded.');
+      } else {
+        setFetchNote(result.message || 'Could not fetch full article text from this page.');
+      }
+    } catch (error) {
+      fail(error);
+    } finally {
+      setFetchingText(false);
+    }
+  };
   const readTime = kind === 'article' ? readingTime(activeWhole ? activeWhole.text : item.summary) : null;
   const copyLink = () => {
     if (!href) return;
@@ -302,6 +326,14 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
           )}
           {kind === 'podcast' && <><Picture item={item} className="detail-cover" fallback={<AudioLines size={34} />} /><PodcastPlayer key={item.id} item={item} /></>}
           {kind !== 'post' && <Words item={item} whole={activeWhole} summary={text} onLink={onLink} />}
+          {canFetchFullText && (
+            <div className="detail-fetch-bar">
+              <button type="button" className="btn btn-small" disabled={fetchingText} onClick={() => void fetchFullArticle()}>
+                <Download size={13} />{fetchingText ? 'Fetching article…' : 'Fetch full article'}
+              </button>
+              {fetchNote && <p className="detail-fetch-note">{fetchNote}</p>}
+            </div>
+          )}
           {href && <p className="detail-host">{hostOf(href)}</p>}
           {post && <Conversation key={item.id} item={item} onOpenItem={onOpenItem} onInspectImage={(images, index) => setLightbox({ images, index })} />}
           {reasons.length > 0 && (

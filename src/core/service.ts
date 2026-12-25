@@ -23,7 +23,7 @@ import { Inbox } from './inbox.js';
 import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
 import { imageUrl } from '../connectors/images.js';
 import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
-import { pageContents } from './pages.js';
+import { classifyPublicFetchError, extractPublicArticle, pageContents } from './pages.js';
 import { ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsVoices, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
@@ -52,11 +52,28 @@ import { createRssConnector } from '../connectors/rss.js';
 import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
-import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
+import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, FullTextMode, FullTextPauseReason, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemFetchTextResult, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SourceFetchTextResult, SourceFullTextStatus, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
 import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention } from './types.js';
 import { FIRST_COLLECTION } from './store.js';
 
 export { HomeChoiceError } from './home.js';
+const RSS_FULL_TEXT_PREFIX = 'rss.fullText.';
+const AUTO_FETCH_PER_SYNC = 5;
+const AUTO_FETCH_PAGE_TIMEOUT_MS = 10_000;
+const AUTO_FETCH_RUN_TIMEOUT_MS = 30_000;
+const AUTO_FETCH_PAUSE_AFTER_BLOCK = 3;
+const AUTO_FETCH_PAUSE_AFTER_NO_TEXT = 4;
+const fullTextModeSchema = z.enum(['auto', 'on', 'off']);
+
+interface StoredSourceFullText {
+  mode: FullTextMode;
+  pausedReason?: FullTextPauseReason;
+  pausedAt?: string;
+  consecutiveMisses?: number;
+  lastFetched?: number;
+  lastCheckedAt?: string;
+}
+
 const HOME_PAGE = HOME_FIRST_DESIGN;
 const HOME_DESIGNS_MAX = 12;
 const HOME_SCHEDULE = 'home.schedule';
@@ -404,6 +421,10 @@ export class InternetService {
   providerWrite: ProviderWriter = postProviderJson;
   pageFetcher: PageFetcher = fetchPage;
   feedFetcher: FeedFetcher = fetchFeed;
+  /** Politely fetch public article pages after an `rss` feed commits excerpt items. Disabled in unit tests unless opted in. */
+  autoFetchArticles = process.env.FN_INTERNET_NO_AUTO_ARTICLE_FETCH !== '1';
+  /** Polite pause between consecutive plain-HTTP public article fetches on the same source. Tests may set 0. */
+  autoFetchPauseMs = 400;
   /** Brave, Firecrawl, and Perplexity, each with the person's own key. */
   keyedFetcher: KeyedFetcher = fetchKeyedJson;
   /** OpenAI or ElevenLabs speech synthesis for personal audio briefings and desktop read-aloud. Replaced in tests so nothing really goes out. */
@@ -1500,7 +1521,8 @@ export class InternetService {
       }
       else if (source.connectorId === 'youtube') where = text('channelId') ?? text('playlistId') ?? null;
       else where = [text('url'), text('feedUrl'), text('feed')].map(address => address ? siteOf(address) : null).find(Boolean) ?? null;
-      return { ...source, where, favorite: fact.favorite, managedBy: fact.managedBy as SourceView['managedBy'], following: fact.following, items: fact.items, unread: fact.unread, saved: fact.saved };
+      const fullText = source.connectorId === 'rss' ? this.sourceFullTextGet(source.id) : undefined;
+      return { ...source, where, favorite: fact.favorite, managedBy: fact.managedBy as SourceView['managedBy'], following: fact.following, items: fact.items, unread: fact.unread, saved: fact.saved, ...(fullText ? { fullText } : {}) };
     });
   }
 
@@ -1508,12 +1530,59 @@ export class InternetService {
     return this.sourceViews([source])[0]!;
   }
 
+  private readSourceFullText(sourceId: string): StoredSourceFullText {
+    const value = this.store.settingGet(`${RSS_FULL_TEXT_PREFIX}${sourceId}`);
+    const raw = value && typeof value === 'object' ? value as Partial<StoredSourceFullText> : null;
+    const mode: FullTextMode = raw?.mode === 'on' || raw?.mode === 'off' ? raw.mode : 'auto';
+    const pausedReason: FullTextPauseReason | undefined = raw?.pausedReason === 'paywalled' || raw?.pausedReason === 'blocked' || raw?.pausedReason === 'no_text'
+      ? raw.pausedReason
+      : undefined;
+    return {
+      mode,
+      ...(pausedReason ? { pausedReason } : {}),
+      ...(typeof raw?.pausedAt === 'string' ? { pausedAt: raw.pausedAt } : {}),
+      ...(typeof raw?.consecutiveMisses === 'number' && Number.isFinite(raw.consecutiveMisses) ? { consecutiveMisses: Math.max(0, Math.floor(raw.consecutiveMisses)) } : {}),
+      ...(typeof raw?.lastFetched === 'number' && Number.isFinite(raw.lastFetched) ? { lastFetched: Math.max(0, Math.floor(raw.lastFetched)) } : {}),
+      ...(typeof raw?.lastCheckedAt === 'string' ? { lastCheckedAt: raw.lastCheckedAt } : {}),
+    };
+  }
+
+  sourceFullTextGet(sourceId: string): SourceFullTextStatus {
+    const state = this.readSourceFullText(sourceId);
+    return {
+      mode: state.mode,
+      ...(state.pausedReason ? { pausedReason: state.pausedReason } : {}),
+      ...(state.pausedAt ? { pausedAt: state.pausedAt } : {}),
+      ...(state.lastFetched !== undefined ? { lastFetched: state.lastFetched } : {}),
+      ...(state.lastCheckedAt ? { lastCheckedAt: state.lastCheckedAt } : {}),
+    };
+  }
+
+  sourceFullTextUpdate(id: string, mode: FullTextMode): Source {
+    const source = this.store.sourceGet(id);
+    if (source.connectorId !== 'rss') throw new AccountError('Full-article fetching only applies to website feeds.');
+    const parsedMode = fullTextModeSchema.parse(mode);
+    const prev = this.readSourceFullText(id);
+    const next: StoredSourceFullText = {
+      mode: parsedMode,
+      ...(prev.lastFetched !== undefined ? { lastFetched: prev.lastFetched } : {}),
+      ...(prev.lastCheckedAt ? { lastCheckedAt: prev.lastCheckedAt } : {}),
+    };
+    this.store.settingSet(`${RSS_FULL_TEXT_PREFIX}${id}`, next);
+    return source;
+  }
+
   sourceRead(id: string): Source {
     return this.store.sourceGet(id);
   }
 
-  sourceUpdate(id: string, change: { enabled?: boolean; weight?: number; name?: string; folder?: string | null }): Source {
-    return this.store.sourceUpdate(id, sourceChange.parse(change));
+  sourceUpdate(id: string, change: { enabled?: boolean; weight?: number; name?: string; folder?: string | null; fullTextMode?: FullTextMode }): Source {
+    const { fullTextMode, ...rest } = change;
+    const hasSourceChanges = Object.values(rest).some(value => value !== undefined);
+    if (!hasSourceChanges && fullTextMode === undefined) sourceChange.parse(rest);
+    let source = hasSourceChanges ? this.store.sourceUpdate(id, sourceChange.parse(rest)) : this.store.sourceGet(id);
+    if (fullTextMode !== undefined) source = this.sourceFullTextUpdate(id, fullTextMode);
+    return source;
   }
 
   /** The directory of suggested feeds, marked with what this library already follows. */
@@ -2558,10 +2627,14 @@ export class InternetService {
         const counts = collectionCounts(found);
         counts.excluded = found - usable.length;
         counts.outsideRetention = items.length - kept.length;
+        const insertedIds: string[] = [];
         const inserted = this.store.commitSync(currentSource, token, { items: kept, cursor, notModified: batch.notModified, incomplete: batch.incomplete, slowedDown: batch.slowedDown, imageUrl: artwork, ...(avatar ? { avatarUrl: avatar } : {}),
           ...(passed ? { passed } : {}),
           ...(source.connectorId === 'podcast' && batch.podcastDiscovery !== undefined ? { podcastDiscovery: showCredits.parse(batch.podcastDiscovery) } : {}) }, run, counts, this.now(),
-          ids => this.podcasts.queueFromRefresh(source.id, ids, currentSource.lastSyncedAt));
+          ids => this.podcasts.queueFromRefresh(source.id, ids, currentSource.lastSyncedAt), insertedIds);
+        if (source.connectorId === 'rss' && insertedIds.length > 0) {
+          try { await this.enrichRssFullText(currentSource, insertedIds); } catch { /* Feed items are already safely saved. */ }
+        }
         failing.delete(source.connectorId);
         done({ ...result, status: 'ok', fetched: items.length, inserted }, section, fetching);
       } catch (error) {
@@ -3053,6 +3126,132 @@ export class InternetService {
   /** Top unfollowed domains linked by followed sources (for blogroll discovery). */
   blogrollDiscover(options: { readable: readonly string[]; favoritesOnly?: boolean; folder?: string; limit?: number }): { items: BlogrollEntry[] } {
     return { items: this.store.blogrollDiscover({ ...options, hiddenWords: this.xHiddenWords() }) };
+  }
+
+  /** Fetches one public web page over plain HTTP, rejects paywalls/challenges/thin text, and stores it in item_texts. */
+  private async fetchOnePublicArticle(item: Item, signal: AbortSignal): Promise<{ status: 'fetched' | 'paywalled' | 'blocked' | 'no_text' | 'failed'; text?: ItemText }> {
+    try {
+      const parsed = parsePageUrl(item.url);
+      parsed.hash = '';
+      if (parsed.protocol === 'http:') parsed.protocol = 'https:';
+      const page = await this.pageFetcher(parsed.href, signal);
+      const extracted = extractPublicArticle(page.body, page.contentType, item.summary, item.title);
+      if (extracted.status !== 'ok') return { status: extracted.status };
+      const saved = this.store.itemTextSave(item.id, { text: extracted.text, truncated: extracted.truncated, whole: extracted.whole }, this.changedAt());
+      const stored = this.store.itemText(item.id);
+      if (!saved || !stored) return { status: 'no_text' };
+      return { status: 'fetched', text: stored };
+    } catch (error) {
+      return { status: classifyPublicFetchError(error) };
+    }
+  }
+
+  /**
+   * Politely fetches full article text for newly collected (or recent manual) excerpt items on a public website feed.
+   * Stops immediately on repeated paywalls or bot blocks and auto-pauses in `auto` mode so sites that refuse plain HTTP
+   * reads are not queried again unless the user explicitly resumes.
+   */
+  private async enrichRssFullText(source: Source, ids: readonly string[] | undefined, options: { manual?: boolean } = {}): Promise<{ attempted: number; fetched: number; skipped: number }> {
+    const state = this.readSourceFullText(source.id);
+    if (!options.manual) {
+      if (!this.autoFetchArticles || state.mode === 'off' || (state.mode === 'auto' && state.pausedReason)) {
+        return { attempted: 0, fetched: 0, skipped: 0 };
+      }
+    }
+    const candidates = this.store.itemsNeedingFullText(source.id, { ...(ids !== undefined ? { ids } : {}), limit: AUTO_FETCH_PER_SYNC });
+    if (!candidates.length) return { attempted: 0, fetched: 0, skipped: 0 };
+
+    const runSignal = AbortSignal.timeout(AUTO_FETCH_RUN_TIMEOUT_MS);
+    let attempted = 0;
+    let fetched = 0;
+    let skipped = 0;
+    let runHardStops = 0;
+    let misses = options.manual ? 0 : (state.consecutiveMisses ?? 0);
+    let lastMissKind: FullTextPauseReason | undefined;
+
+    for (const item of candidates) {
+      if (runSignal.aborted) break;
+      if (attempted > 0 && this.autoFetchPauseMs > 0) {
+        await new Promise(resolve => setTimeout(resolve, this.autoFetchPauseMs));
+        if (runSignal.aborted) break;
+      }
+      attempted += 1;
+      const outcome = await this.fetchOnePublicArticle(item, AbortSignal.any([runSignal, AbortSignal.timeout(AUTO_FETCH_PAGE_TIMEOUT_MS)]));
+      if (outcome.status === 'fetched') {
+        fetched += 1;
+        misses = 0;
+        runHardStops = 0;
+        lastMissKind = undefined;
+      } else if (outcome.status === 'paywalled' || outcome.status === 'blocked') {
+        skipped += 1;
+        misses += 1;
+        runHardStops += 1;
+        lastMissKind = outcome.status;
+        if (runHardStops >= 2) break;
+      } else if (outcome.status === 'no_text') {
+        skipped += 1;
+        misses += 1;
+        runHardStops = 0;
+        lastMissKind = lastMissKind ?? 'no_text';
+      } else {
+        skipped += 1;
+        runHardStops = 0;
+      }
+    }
+
+    const nowIso = new Date(this.now()).toISOString();
+    let pausedReason: FullTextPauseReason | undefined = options.manual ? undefined : state.pausedReason;
+    let pausedAt: string | undefined = options.manual ? undefined : state.pausedAt;
+    if (fetched > 0) {
+      pausedReason = undefined;
+      pausedAt = undefined;
+    } else if (state.mode === 'auto' && lastMissKind) {
+      const threshold = lastMissKind === 'no_text' ? AUTO_FETCH_PAUSE_AFTER_NO_TEXT : AUTO_FETCH_PAUSE_AFTER_BLOCK;
+      if (misses >= threshold) {
+        pausedReason = lastMissKind;
+        pausedAt = nowIso;
+      }
+    }
+    this.store.settingSet(`${RSS_FULL_TEXT_PREFIX}${source.id}`, {
+      mode: state.mode,
+      ...(pausedReason ? { pausedReason, pausedAt } : {}),
+      consecutiveMisses: misses,
+      lastFetched: fetched,
+      lastCheckedAt: nowIso,
+    } satisfies StoredSourceFullText);
+    return { attempted, fetched, skipped };
+  }
+
+  /** Manually fetches full article text for up to 5 recent excerpt items from a public website feed. */
+  async sourceFetchRecentText(id: string): Promise<SourceFetchTextResult> {
+    const source = this.store.sourceGet(id);
+    if (source.connectorId !== 'rss') throw new AccountError('Full-article fetching only applies to website feeds.');
+    const stats = await this.enrichRssFullText(source, undefined, { manual: true });
+    return { sourceId: id, ...stats, fullText: this.sourceFullTextGet(id) };
+  }
+
+  /** On-demand plain-HTTP fetch of one public article item's full text into `item_texts`. */
+  async itemFetchText(id: string): Promise<ItemFetchTextResult> {
+    const item = this.itemRead(id);
+    if (item.kind !== 'article' || item.connectorId === 'podcast' || item.connectorId === 'site') {
+      throw new AccountError('Full-article fetching is only available for public website articles.');
+    }
+    const existing = this.store.itemText(item.id);
+    if (existing?.whole) return { status: 'already_whole', text: existing, item };
+    const outcome = await this.fetchOnePublicArticle(item, AbortSignal.timeout(20_000));
+    if (outcome.status === 'fetched' && outcome.text) {
+      return { status: 'fetched', text: outcome.text, item: this.itemRead(id) };
+    }
+    if (outcome.status === 'paywalled') {
+      return { status: 'paywalled', message: 'This article appears to require a subscription or sign-in. Open the article to read it on the site.' };
+    }
+    if (outcome.status === 'blocked') {
+      return { status: 'blocked', message: 'This site did not allow plain article fetching. Open the article to read it on the site.' };
+    }
+    if (outcome.status === 'no_text') {
+      return { status: 'no_text', message: 'No full article text beyond the summary could be extracted from this page. Open the article to read it on the site.' };
+    }
+    return { status: 'failed', message: 'That article page could not be reached right now.' };
   }
 
   /** Fetches plain-text articles for up to 5 stored library article items and saves them into item_texts without overwriting feed/site text. */

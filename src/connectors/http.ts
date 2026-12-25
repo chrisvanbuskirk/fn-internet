@@ -225,6 +225,11 @@ function requestOnce(url: URL, pinned: PublicAddress, options: FeedFetchOptions,
         fail(new Error(`Feed returned HTTP ${status}.`));
         return;
       }
+      if (String(res.headers['cf-mitigated'] ?? '').toLowerCase() === 'challenge' || String(res.headers['x-datadome'] ?? '').toLowerCase() === 'protected') {
+        res.destroy();
+        fail(new Error('Page returned a challenge.'));
+        return;
+      }
       const encoding = (res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
       if (!['identity', 'gzip', 'x-gzip', 'deflate'].includes(encoding)) {
         res.destroy();

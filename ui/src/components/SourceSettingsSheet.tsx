@@ -8,12 +8,12 @@ import { useApp, useTask } from '../lib/context.ts';
 import { monogram, refreshedText, tone } from '../lib/format.ts';
 import { stopWords } from '../lib/people.ts';
 import type { SettingsSection } from '../lib/settings-nav.ts';
-import type { PublicSource } from '../lib/types.ts';
+import type { FullTextMode, PublicSource, SourceFetchTextResult } from '../lib/types.ts';
 import { CollectionHistory } from './CollectionHistory.tsx';
 import { PlaybackSettings } from './PlaybackSettings.tsx';
 import { PodcastSettings } from './PodcastSettings.tsx';
 import { RelatedPodcasts } from './RelatedPodcasts.tsx';
-import { ActionRow, Row, Section } from './form.tsx';
+import { ActionRow, Row, Section, StatusRow } from './form.tsx';
 import { TwoPaneModal } from './TwoPaneModal.tsx';
 import { Field } from './ui.tsx';
 import { Latest, SourceKeep, SourceOverview, SourceRefresh, SourceRemove } from '../views/ConnectionDetail.tsx';
@@ -48,16 +48,23 @@ const TAB_META: Record<SourceTab, { title: string; description: string }> = {
   remove: { title: 'Remove', description: 'Remove this source from your library' },
 };
 
+const PAUSE_REASON_LABEL: Record<string, string> = {
+  paywalled: 'Paused automatically: recent pages appear to require a subscription or sign-in.',
+  blocked: 'Paused automatically: this site refused plain HTTP article requests.',
+  no_text: 'Paused automatically: recent pages did not have readable article text beyond the feed summary.',
+};
+
 /**
  * Unified two-pane per-source settings modal matching SettingsModal and ConnectionsModal.
  * Stacks cleanly over the reader, Settings, or Connections without losing the view underneath.
  */
 export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }: { sourceId: string; error: string | null; onDismissError(): void; onClose(): void }) {
-  const { announce, loadSources, loadStatus, navigate, openConnections, openSettings, refreshSource, route, sources } = useApp();
+  const { announce, bumpEpoch, loadSources, loadStatus, navigate, openConnections, openSettings, refreshSource, route, sources } = useApp();
   const titleId = useId();
   const [tab, setTab] = useState<SourceTab>('overview');
   const [busy, run] = useTask();
   const [refreshing, refresh] = useTask();
+  const [fetchingFull, runFetchFull] = useTask();
 
   const source = sources.find(row => row.id === sourceId) ?? null;
   const isPodcast = source?.connectorId === 'podcast';
@@ -86,11 +93,21 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
   const meta = TAB_META[activeTab];
 
   const words = stopWords(source?.connectorId ?? '');
-  const update = (changes: Partial<Pick<PublicSource, 'enabled' | 'name' | 'weight' | 'folder'>>) => run(async () => {
+  const update = (changes: Partial<Pick<PublicSource, 'enabled' | 'name' | 'weight' | 'folder'>> & { fullTextMode?: FullTextMode }) => run(async () => {
     if (!source) return;
     await api(`/sources/${encodeURIComponent(source.id)}`, { method: 'PATCH', body: changes });
     await Promise.all([loadSources(), loadStatus()]);
     announce(changes.enabled === undefined ? 'Source updated.' : words.said(source.name, changes.enabled));
+  });
+
+  const fetchRecentFullText = () => runFetchFull(async () => {
+    if (!source) return;
+    const result = await api<SourceFetchTextResult>(`/sources/${encodeURIComponent(source.id)}/fetch-text`, { method: 'POST', body: {} });
+    await Promise.all([loadSources(), loadStatus()]);
+    bumpEpoch();
+    if (result.attempted === 0) announce('Recent articles from this website already have full text.');
+    else if (result.fetched > 0) announce(`Fetched full text for ${result.fetched} of ${result.attempted} recent articles.`);
+    else announce('No full article text could be fetched for recent items on this site.');
   });
 
   const handleRemoved = () => {
@@ -236,32 +253,65 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
           <CollectionHistory sourceId={source.id} collecting={refreshing} />
         </>
       ) : activeTab === 'details' ? (
-        <Section
-          title="Details"
-          onSubmit={() => {
-            const trimmed = name.trim();
-            const cleanedFolder = folder.replace(/\s+/g, ' ').trim() || null;
-            if (trimmed) {
-              setName(trimmed);
-              setFolder(cleanedFolder ?? '');
-              void update({ name: trimmed, weight, folder: cleanedFolder });
-            }
-          }}
-        >
-          <Field id={`name-${source.id}`} label="Name">
-            <input id={`name-${source.id}`} value={name} required maxLength={200} onChange={event => setName(event.currentTarget.value)} />
-          </Field>
-          {source.connectorId === 'rss' && (
-            <Field id={`folder-${source.id}`} label="Folder" hint="Group websites together in the sidebar.">
-              <input id={`folder-${source.id}`} list={`folders-${source.id}`} value={folder} maxLength={60} placeholder="None" onChange={event => setFolder(event.currentTarget.value)} />
-              <datalist id={`folders-${source.id}`}>{folders.map(existing => <option key={existing} value={existing} />)}</datalist>
+        <>
+          <Section
+            title="Details"
+            onSubmit={() => {
+              const trimmed = name.trim();
+              const cleanedFolder = folder.replace(/\s+/g, ' ').trim() || null;
+              if (trimmed) {
+                setName(trimmed);
+                setFolder(cleanedFolder ?? '');
+                void update({ name: trimmed, weight, folder: cleanedFolder });
+              }
+            }}
+          >
+            <Field id={`name-${source.id}`} label="Name">
+              <input id={`name-${source.id}`} value={name} required maxLength={200} onChange={event => setName(event.currentTarget.value)} />
             </Field>
+            {source.connectorId === 'rss' && (
+              <Field id={`folder-${source.id}`} label="Folder" hint="Group websites together in the sidebar.">
+                <input id={`folder-${source.id}`} list={`folders-${source.id}`} value={folder} maxLength={60} placeholder="None" onChange={event => setFolder(event.currentTarget.value)} />
+                <datalist id={`folders-${source.id}`}>{folders.map(existing => <option key={existing} value={existing} />)}</datalist>
+              </Field>
+            )}
+            <Row label="Priority (0–10)" htmlFor={`weight-${source.id}`}>
+              <input id={`weight-${source.id}`} type="number" min={0} max={10} step={0.5} value={weight} required onChange={event => setWeight(Number(event.currentTarget.value))} />
+            </Row>
+            <ActionRow submit disabled={busy}>Save</ActionRow>
+          </Section>
+          {source.connectorId === 'rss' && (
+            <Section
+              title="Full articles"
+              footer="When a public feed only includes a short summary, fn internet can politely fetch the article page over plain HTTP so you can read and listen without leaving the app. Paywalled or blocked sites are skipped automatically."
+            >
+              {source.fullText?.pausedReason && (
+                <StatusRow state="problem" hint={PAUSE_REASON_LABEL[source.fullText.pausedReason]}>
+                  Auto-fetch paused
+                </StatusRow>
+              )}
+              <Row
+                label="Fetch full text"
+                htmlFor={`full-text-mode-${source.id}`}
+                hint={source.fullText?.mode === 'off' ? 'Keep only what the RSS feed provides.' : source.fullText?.mode === 'on' ? 'Always try to fetch excerpt articles on refresh.' : 'Fetch excerpt articles automatically and pause if the site blocks or paywalls.'}
+              >
+                <select
+                  id={`full-text-mode-${source.id}`}
+                  value={source.fullText?.mode ?? 'auto'}
+                  disabled={busy}
+                  onChange={event => void update({ fullTextMode: event.currentTarget.value as FullTextMode })}
+                >
+                  <option value="auto">Automatic</option>
+                  <option value="on">Always try</option>
+                  <option value="off">Feed only</option>
+                </select>
+              </Row>
+              <ActionRow disabled={fetchingFull || busy} onClick={() => void fetchRecentFullText()}>
+                {fetchingFull ? 'Fetching recent articles…' : 'Fetch recent articles now'}
+              </ActionRow>
+            </Section>
           )}
-          <Row label="Priority (0–10)" htmlFor={`weight-${source.id}`}>
-            <input id={`weight-${source.id}`} type="number" min={0} max={10} step={0.5} value={weight} required onChange={event => setWeight(Number(event.currentTarget.value))} />
-          </Row>
-          <ActionRow submit disabled={busy}>Save</ActionRow>
-        </Section>
+        </>
       ) : activeTab === 'schedule' ? (
         <>
           <SourceRefresh sourceId={source.id} onNavigate={onClose} />
