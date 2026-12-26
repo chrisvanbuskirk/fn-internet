@@ -290,7 +290,7 @@ const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', 
  * What the agent wants to do, put to the person as a choice. The words are the app's own account of what happens, never
  * the model's, so a misled model can't misdescribe what a click does.
  */
-const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
+const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbound: 'Reaches outside this computer', cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
 
 export function ProposalCard({ card, state, message, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; message: string | null; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
   const { announce, fail, navigate } = useApp();
@@ -602,6 +602,18 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
             {exchange.proposals.map(({ card, state, message, audioNoteId, queueChanged }) => <ProposalCard key={card.id} card={card} state={state} message={message} audioNoteId={audioNoteId} queueChanged={queueChanged} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
             {exchange.running && <Working tool={exchange.tool ?? null} />}
             {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
+            {exchange.continuation && (
+              <div className="answer answer-continuation">
+                {exchange.continuation.text && <AnswerText text={exchange.continuation.text} running={!exchange.continuation.complete} cited={exchange.continuation.citations} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
+                {exchange.continuation.feeds && exchange.continuation.feeds.length > 0 && <SearchFeeds feeds={exchange.continuation.feeds} chatId={thread!.threadId} messageId={exchange.continuation.id} />}
+                {exchange.continuation.shows && exchange.continuation.shows.length > 0 && exchange.continuation.complete && <SuggestedShows shows={exchange.continuation.shows} />}
+                {!exchange.continuation.complete && !exchange.continuation.error && <Working tool={exchange.continuation.tools?.at(-1)?.name ?? null} />}
+                {exchange.continuation.error && <p className="error-text answer-error" role="alert">{exchange.continuation.error}</p>}
+                {exchange.continuation.complete && exchange.continuation.text && (
+                  <AnswerActions message={{ role: 'assistant', text: exchange.continuation.text, error: exchange.continuation.error, citations: exchange.continuation.citations, cards: [] }} rawText={exchange.continuation.text} noteTitle={exchange.question} speechId={`chat:${exchange.continuation.id}`} />
+                )}
+              </div>
+            )}
             {!exchange.running && (exchange.text || exchange.proposals.length > 0) && (() => {
               const inOnboarding = threadKey === 'onboarding' || threadKey.startsWith('onboarding:');
               const isItemOrNote = threadKey.startsWith('item:') || threadKey.startsWith('note:');

@@ -926,11 +926,15 @@ export class InternetService {
   localModelSettings(): LocalModelSettings | null {
     const raw = this.store.settingGet(LOCAL_MODEL_SETTING);
     if (!raw || typeof raw !== 'object') return null;
-    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; endpointId?: unknown; generation?: unknown };
+    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; searchProvider?: unknown; endpointId?: unknown; generation?: unknown };
     const baseUrl = typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '';
     if (!baseUrl) return null;
     const defaultModel = typeof record.defaultModel === 'string' && record.defaultModel.trim()
       ? record.defaultModel.trim()
+      : null;
+    const searchProvider = typeof record.searchProvider === 'string'
+      && (KEYED_SEARCH_PROVIDERS as readonly string[]).includes(record.searchProvider)
+      ? record.searchProvider as KeyedSearchProvider
       : null;
     const endpointId = typeof record.endpointId === 'string' && record.endpointId.trim()
       ? record.endpointId.trim()
@@ -938,7 +942,14 @@ export class InternetService {
     const generation = typeof record.generation === 'number' && Number.isInteger(record.generation) && record.generation >= 1
       ? record.generation
       : 1;
-    return { baseUrl, defaultModel, endpointId, generation };
+    return { baseUrl, defaultModel, searchProvider, endpointId, generation };
+  }
+
+  /** Effective default search provider for local models: null if none chosen or if that provider's API key was removed. */
+  localModelEffectiveSearchProvider(): KeyedSearchProvider | null {
+    const chosen = this.localModelSettings()?.searchProvider ?? null;
+    if (!chosen) return null;
+    return this.configuredSearchProviders().includes(chosen) ? chosen : null;
   }
 
   /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked or unreadable. */
@@ -962,10 +973,11 @@ export class InternetService {
   }
 
   /** Updates the local or Tailscale OpenAI-compatible model endpoint and optional encrypted API key on this computer. */
-  async localModelConfigUpdate(input: unknown): Promise<{ baseUrl: string | null; defaultModel: string | null; apiKeyConfigured: boolean; apiKeyUnreadable: boolean }> {
+  async localModelConfigUpdate(input: unknown): Promise<{ baseUrl: string | null; defaultModel: string | null; searchProvider: KeyedSearchProvider | null; apiKeyConfigured: boolean; apiKeyUnreadable: boolean }> {
     const parsed = z.object({
       baseUrl: z.string().max(512).nullable(),
       defaultModel: z.string().max(120).nullable().optional(),
+      searchProvider: z.enum(KEYED_SEARCH_PROVIDERS).nullable().optional(),
       apiKey: z.string().max(8192).nullable().optional(),
     }).strict().parse(input);
 
@@ -980,6 +992,21 @@ export class InternetService {
           throw new LocalModelConfigError('Model ID contains unsupported characters.', 'defaultModel');
         }
         validatedDefault = trimmedModel;
+      }
+    }
+
+    let validatedSearchProvider: KeyedSearchProvider | null | undefined = undefined;
+    if (parsed.searchProvider !== undefined) {
+      if (parsed.searchProvider === null) {
+        validatedSearchProvider = null;
+      } else {
+        if (!this.configuredSearchProviders().includes(parsed.searchProvider)) {
+          throw new LocalModelConfigError(
+            `Save a ${keyProvider(parsed.searchProvider).name} API key in Settings -> API Providers before selecting it for web search.`,
+            'searchProvider',
+          );
+        }
+        validatedSearchProvider = parsed.searchProvider;
       }
     }
 
@@ -1030,11 +1057,18 @@ export class InternetService {
       const nextDefault = validatedDefault !== undefined
         ? validatedDefault
         : (urlChanged ? null : (existing?.defaultModel ?? null));
+      const candidateSearch = validatedSearchProvider !== undefined
+        ? validatedSearchProvider
+        : (existing?.searchProvider ?? null);
+      const nextSearchProvider = candidateSearch && this.configuredSearchProviders().includes(candidateSearch)
+        ? candidateSearch
+        : null;
       const endpointId = !urlChanged && existing?.endpointId ? existing.endpointId : randomUUID();
       const generation = (existing?.generation ?? 0) + 1;
       this.store.settingSet(LOCAL_MODEL_SETTING, {
         baseUrl: normalized,
         defaultModel: nextDefault,
+        searchProvider: nextSearchProvider,
         endpointId,
         generation,
       });
@@ -1046,6 +1080,7 @@ export class InternetService {
     return {
       baseUrl: next?.baseUrl ?? null,
       defaultModel: next?.defaultModel ?? null,
+      searchProvider: this.localModelEffectiveSearchProvider(),
       apiKeyConfigured: key.configured,
       apiKeyUnreadable: key.unreadable,
     };

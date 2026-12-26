@@ -788,15 +788,135 @@ test('HTTP /api/v1/agent/local-model enforces 400 validation, cross-endpoint key
   assert.equal(service.localModelApiKeyStatus().configured, false);
 });
 
-test('compactLocalSystem includes web search provider instructions when web_search is selected', async () => {
-  const { compactLocalSystem, selectLocalTools } = await import('../dist/core/agent-local.js');
-  const fakeTools = Array.from({ length: 25 }, (_, i) => ({ name: i === 0 ? 'library_research' : i === 1 ? 'web_search' : `tool_${i}` }));
-  const selected = selectLocalTools(fakeTools, { scopeKind: 'item', section: null, itemConnectorId: 'rss', userText: 'Do a search for other articles on the internet about this' });
-  assert.ok(selected.some(tool => tool.name === 'web_search'));
+test('compactLocalSystem, selectLocalTools, and specializeLocalTool adapt web search to configured providers', async () => {
+  const { compactLocalSystem, selectLocalTools, specializeLocalTool } = await import('../dist/core/agent-local.js');
+  const fakeTools = Array.from({ length: 25 }, (_, i) => ({
+    name: i === 0 ? 'library_research' : i === 1 ? 'web_search' : i === 2 ? 'firecrawl_read' : `tool_${i}`,
+  }));
   const longSystem = `You work only on the person's existing fn internet app. ${'x'.repeat(4000)}`;
-  const promptWithSearch = compactLocalSystem(longSystem, selected.map(tool => tool.name));
-  assert.match(promptWithSearch, /WEB SEARCH: Local models have no built-in web search/);
-  assert.match(promptWithSearch, /Brave, Perplexity, or Firecrawl/);
+
+  // With Brave configured (and not Firecrawl): web_search stays, firecrawl_read is dropped, schema strips `native`.
+  const braveHint = {
+    scopeKind: 'item',
+    section: null,
+    itemConnectorId: 'rss',
+    userText: 'Do a search for more articles about this',
+    configuredSearchProviders: ['brave'],
+    defaultSearchProvider: 'brave',
+  };
+  const selectedWithBrave = selectLocalTools(fakeTools, braveHint);
+  assert.ok(selectedWithBrave.some(tool => tool.name === 'web_search'));
+  assert.equal(selectedWithBrave.some(tool => tool.name === 'firecrawl_read'), false);
+  const promptWithBrave = compactLocalSystem(longSystem, selectedWithBrave.map(tool => tool.name), braveHint);
+  assert.match(promptWithBrave, /WEB SEARCH: Local models have no built-in web search/);
+  assert.match(promptWithBrave, /brave \(Brave\)/);
+  assert.match(promptWithBrave, /Default search provider: brave/);
+  assert.doesNotMatch(promptWithBrave, /Connections -> Providers/);
+
+  const specialized = specializeLocalTool({
+    name: 'web_search',
+    description: 'Leave out provider to search with your own built-in web search...',
+    jsonSchema: { type: 'object', properties: { provider: { type: 'string', enum: ['native', 'brave'] }, query: { type: 'string' } } },
+  }, braveHint);
+  assert.doesNotMatch(specialized.function.description, /native|built-in/i);
+  assert.deepEqual(specialized.function.parameters.required, ['provider', 'query']);
+  assert.deepEqual(specialized.function.parameters.properties.provider.enum, ['brave']);
+
+  // With zero search keys saved: web_search and firecrawl_read are dropped, and system still points to Settings -> API Providers.
+  const noKeyHint = {
+    scopeKind: 'item',
+    section: null,
+    itemConnectorId: 'rss',
+    userText: 'Do a search for more articles about this',
+    configuredSearchProviders: [],
+    defaultSearchProvider: null,
+  };
+  const selectedNoKeys = selectLocalTools(fakeTools, noKeyHint);
+  assert.equal(selectedNoKeys.some(tool => tool.name === 'web_search'), false);
+  assert.equal(selectedNoKeys.some(tool => tool.name === 'firecrawl_read'), false);
+  const promptNoKeys = compactLocalSystem(longSystem, selectedNoKeys.map(tool => tool.name), noKeyHint);
+  assert.match(promptNoKeys, /Settings -> API Providers/);
+
   const promptWithoutSearch = compactLocalSystem(longSystem, ['library_research']);
   assert.doesNotMatch(promptWithoutSearch, /WEB SEARCH:/);
+});
+
+test('localModel searchProvider persists, validates key presence, and resets to null if key is removed', async t => {
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-local-search-pref-')));
+  const service = new InternetService(dir, []);
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const agent = new Agent(service, { runtimes: [] });
+
+  // Selecting brave without a saved Brave key is rejected cleanly.
+  await assert.rejects(
+    () => service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' }),
+    err => err.field === 'searchProvider' && /Brave Search API key/.test(err.message),
+  );
+
+  service.credentialSet('brave.apiKey', 'synthetic-brave-key-123456');
+  service.credentialSet('perplexity.apiKey', 'synthetic-perplexity-key-123456');
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+  const cfg = agent.localModelConfig();
+  assert.equal(cfg.searchProvider, 'brave');
+  assert.deepEqual(cfg.configuredSearchProviders.map(p => p.id), ['brave', 'perplexity']);
+  assert.equal(JSON.stringify(cfg).includes('synthetic-brave-key-123456'), false);
+
+  // Removing Brave key resets effective searchProvider to null (never silently switches to Perplexity).
+  service.credentialRemove('brave.apiKey');
+  assert.equal(service.localModelEffectiveSearchProvider(), null);
+  assert.equal(agent.localModelConfig().searchProvider, null);
+  assert.deepEqual(agent.localModelConfig().configuredSearchProviders.map(p => p.id), ['perplexity']);
+});
+
+test('LocalModelRuntime loop breaker removes web_search after pending and any tool after two refusals', async t => {
+  const seenToolLists = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    seenToolLists.push((payload.tools ?? []).map(entry => entry.function.name));
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const step = seenToolLists.length;
+    if (step === 1) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'web_search', arguments: '{"provider":"brave","query":"topic"}' } }] }, finish_reason: 'tool_calls' }] })}\n\n`);
+    } else if (step === 2 || step === 3) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: `c${step}`, function: { name: 'items_list', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] })}\n\n`);
+    } else {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Approve the card below.' }, finish_reason: 'stop' }] })}\n\n`);
+    }
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const runtime = new LocalModelRuntime({
+    source: {
+      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: 'brave', endpointId: 'ep', generation: 1 }),
+      apiKey: () => ({ value: undefined, configured: false, locked: false, unreadable: false }),
+      generation: () => 1,
+    },
+  });
+  const tools = [
+    { name: 'web_search', description: 'Search', inputSchema: null, jsonSchema: { type: 'object', properties: {} }, confirm: 'cost' },
+    { name: 'items_list', description: 'List', inputSchema: null, jsonSchema: { type: 'object', properties: {} }, confirm: 'none' },
+  ];
+  let out = '';
+  for await (const event of runtime.turn({
+    system: 'Test',
+    prompt: 'Search',
+    model: 'qwen3.6-35b-a3b',
+    tools,
+    localHint: { scopeKind: null, userText: 'Search', configuredSearchProviders: ['brave'], defaultSearchProvider: 'brave' },
+    callTool: async name => (name === 'web_search' ? { status: 'pending' } : { status: 'refused', reason: 'Nope' }),
+  }, AbortSignal.timeout(5_000))) {
+    if (event.type === 'text') out += event.text;
+  }
+  assert.equal(out, 'Approve the card below.');
+  assert.deepEqual(seenToolLists, [
+    ['web_search', 'items_list'],
+    ['items_list'],
+    ['items_list'],
+    [],
+  ]);
 });

@@ -63,7 +63,7 @@ test('the agent is offered exactly these tools, at these levels', async t => {
     home_shapes: 'none', home_read: 'none', home_versions: 'none', home_designs: 'none', home_publish: 'one_click', home_patch: 'one_click', home_undo: 'one_click', home_use: 'one_click', home_design_add: 'one_click', home_schedule_set: 'one_click', home_schedule_undo: 'one_click', home_choose: 'one_click',
     collection_log: 'none', sources_list: 'none', sources_audit: 'none', sources_tune: 'review', items_list: 'none', edition: 'none', library_research: 'none', today_read: 'none', item_read: 'none', podcast_transcript: 'none', podcast_status: 'none', podcast_episode: 'none', podcast_markers: 'none', podcast_mark: 'review', podcast_unmark: 'one_click', podcast_transcribe_downloads: 'review', podcast_related: 'none', podcast_add_related: 'outbound', podcast_queue: 'none', podcast_queue_change: 'outbound', podcast_queue_plan: 'outbound', podcast_quote_note: 'one_click', podcast_playback: 'one_click', podcast_preview: 'none', podcast_removal_preview: 'none', podcast_configure: 'removes', podcast_library: 'outbound', podcast_download: 'outbound', podcast_transcribe: 'outbound', podcast_cancel: 'one_click', podcast_pin: 'removes', podcast_progress: 'removes', podcast_remove_download: 'removes', podcast_remove_transcript: 'removes', podcast_remove_downloads: 'removes', catalog_search: 'none',
     schedule_read: 'none', retention_read: 'none', retention_preview: 'none', connectors_list: 'none', credentials_status: 'none', accounts_status: 'none', bluesky_status: 'none', mastodon_status: 'none', library_status: 'none', x_feed_status: 'none', app_settings_read: 'none', people_list: 'none',
-    chat_list: 'none', chat_read: 'none', chat_search: 'none', notes_find: 'none', notes_list: 'none', note_read: 'none', page_read: 'none', item_article: 'none', web_search: 'none', firecrawl_read: 'none',
+    chat_list: 'none', chat_read: 'none', chat_search: 'none', notes_find: 'none', notes_list: 'none', note_read: 'none', page_read: 'none', item_article: 'none', web_search: 'cost', firecrawl_read: 'none',
     items_update: 'removes', items_mark_read: 'review', item_save_url: 'outbound', item_related: 'none', blogroll_discover: 'none', thread_read: 'none', items_fetch_articles: 'outbound', note_save: 'one_click', note_to_audio: 'cost', note_audio_delete: 'one_click', chat_update: 'one_click', chat_export: 'one_click', library_backup: 'one_click',
     automation_list: 'none', automation_propose: 'cost', automation_delete: 'removes',
     ui_open_item: 'one_click', ui_show_items: 'one_click', ui_open_note: 'one_click', ui_open_view: 'one_click',
@@ -131,13 +131,19 @@ test('what a tool can do limits how it may be offered', () => {
     }
     // A company the person names, with their own key. It costs a little, so only the message they just sent can ask for it.
     if (tool.effect === 'uses_named_provider') {
-      assert.equal(tool.agent.confirm, 'none', tool.name);
       assert.equal(tool.annotations.readOnlyHint, true, tool.name);
-      assert.equal(typeof tool.agent.requested, 'function', `${tool.name} has to check the person asked for it`);
       assert.equal(tool.agent.spends?.({}), true, `${tool.name} has to count what it spends`);
       assert.equal(tool.agent.personOnly, true, `${tool.name} can't run from a program's message`);
       assert.equal(tool.agent.ownText, undefined, `${tool.name} returns strangers' words`);
       assert.equal(tool.mcp, false, `${tool.name} has no person's message to check over MCP`);
+      if (tool.agent.confirm === 'none') {
+        assert.equal(typeof tool.agent.requested, 'function', `${tool.name} has to check the person asked for it`);
+      } else {
+        assert.equal(tool.agent.confirm, 'cost', tool.name);
+        assert.equal(typeof tool.agent.atOnce, 'function', `${tool.name} has to check when it can run without a card`);
+        assert.equal(typeof tool.agent.card, 'function', `${tool.name} needs a confirmation card`);
+        assert.equal(typeof tool.agent.allowedAfterReading, 'function', `${tool.name} needs an explicit after-reading gate`);
+      }
       continue;
     }
     if (tool.agent.requested) assert.fail(`${tool.name} uses a rule only for a named provider`);

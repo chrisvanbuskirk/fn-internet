@@ -55,6 +55,19 @@ const NAMED: Record<KeyedSearchProvider, RegExp> = {
 const ASKS_TO_SEARCH = new RegExp(`${NOT_A_LETTER}(?:(?:re)?search(?:es|ed|ing)?|look(?:s|ed|ing)?\\s+(?:(?:it|them|this|that)\\s+)?(?:up|for|into)|find(?:s|ing)?|google(?:s|d|ing)?|web)${ENDS_A_WORD}`, 'iu');
 // Joiners stay, because Persian words and many emoji need them.
 const UNSENDABLE = /(?![‌‍])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+// Model-authored queries on confirmation cards must stay plain keywords without URLs or search operators.
+const RAW_URL_OR_OPERATOR = /(?:https?:\/\/|\bwww\.|\b(?:site|inurl|allinurl|intitle|allintitle|filetype|ext|link|cache|related):)/i;
+
+export interface WebSearchPolicyOptions {
+  nativeAvailable?: boolean;
+  configuredProviders?: readonly KeyedSearchProvider[];
+  defaultProvider?: KeyedSearchProvider | null;
+}
+
+export type WebSearchDecision =
+  | { action: 'run'; provider: WebSearchProvider }
+  | { action: 'confirm'; provider: WebSearchProvider }
+  | { action: 'refuse'; reason: string };
 
 export function keyProvider(id: KeyedSearchProvider): KeyProvider {
   const provider = KEY_PROVIDERS.find(entry => entry.id === id);
@@ -98,9 +111,9 @@ export function webSearchRefusal(
       const configured = (options.configuredProviders ?? []).map(id => keyProvider(id).company);
       const wordsNote = wordsRefusal(query, said) !== null ? ' and include the exact search words they want used' : '';
       if (configured.length > 0) {
-        return `This model cannot search the web on its own. Tell the person to ask again naming ${joinNames(configured)} (or another search provider in Connections -> Providers)${wordsNote}.`;
+        return `This model cannot search the web on its own. Tell the person to ask again naming ${joinNames(configured)} (or another search provider in Settings -> API Providers)${wordsNote}.`;
       }
-      return `This model cannot search the web on its own, and no web search provider API key is saved yet. Tell the person to add a Brave, Perplexity, or Firecrawl API key in Connections -> Providers, then ask again naming that provider${wordsNote}.`;
+      return `This model cannot search the web on its own, and no web search provider API key is saved yet. Tell the person to add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again naming that provider${wordsNote}.`;
     }
     if (!asksToSearch(latest)) return 'Search the web only when the message the person just sent asks you to search, find, or look something up.';
   } else {
@@ -108,6 +121,129 @@ export function webSearchRefusal(
     if (!namesProvider(latest, provider)) return `Search ${company} only when the message the person just sent names ${company}. Ask them to.`;
   }
   return wordsRefusal(query, said);
+}
+
+/**
+ * Resolves `native` to the concrete keyed provider on runtimes without built-in web search (such as local models)
+ * when the person did not name a specific company and has either a configured default or a single search key.
+ */
+export function resolveLocalSearchProvider(
+  latest: string,
+  provider: WebSearchProvider,
+  options?: WebSearchPolicyOptions,
+): WebSearchProvider {
+  if (provider !== 'native' || options?.nativeAvailable !== false) return provider;
+  if (KEYED_SEARCH_PROVIDERS.some(id => namesProvider(latest, id))) return provider;
+  const configured = options.configuredProviders ?? [];
+  if (options.defaultProvider && configured.includes(options.defaultProvider)) return options.defaultProvider;
+  if (configured.length === 1) return configured[0]!;
+  return provider;
+}
+
+/**
+ * Decides whether a web_search call may run immediately (`run`), must show a one-click confirmation card (`confirm`),
+ * or must be refused (`refuse`). Zero-click execution requires every query word to appear in what the person wrote
+ * AND either built-in search (when available and asked for) or the company explicitly named in their latest message.
+ * Model-authored topic queries (such as searching about an open article) or unnamed local-model searches raise a
+ * confirmation card showing the full query, company, and price, and never run until approved.
+ */
+export function webSearchDecision(
+  latest: string,
+  provider: WebSearchProvider,
+  query: string,
+  said: string = latest,
+  options?: WebSearchPolicyOptions,
+): WebSearchDecision {
+  if (UNSENDABLE.test(query)) return { action: 'refuse', reason: 'Those words hold characters that cannot be sent.' };
+  if (!wordsOf(query).length) return { action: 'refuse', reason: 'Search only for words the person wrote.' };
+
+  const nativeAvailable = options?.nativeAvailable ?? true;
+  const configured = options?.configuredProviders ?? [];
+  const defaultProvider = options?.defaultProvider && configured.includes(options.defaultProvider)
+    ? options.defaultProvider
+    : null;
+  const named = KEYED_SEARCH_PROVIDERS.filter(id => namesProvider(latest, id));
+
+  let resolved: WebSearchProvider;
+  if (provider === 'native') {
+    if (named.length > 0) {
+      return { action: 'refuse', reason: `The person named ${keyProvider(named[0]!).company}, so search with provider ${named[0]!}.` };
+    }
+    if (!asksToSearch(latest)) {
+      return { action: 'refuse', reason: 'Search the web only when the message the person just sent asks you to search, find, or look something up.' };
+    }
+    if (!nativeAvailable) {
+      if (configured.length === 0) {
+        return {
+          action: 'refuse',
+          reason: 'This model cannot search the web on its own, and no web search provider API key is saved yet. Tell the person to add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.',
+        };
+      }
+      if (defaultProvider) {
+        resolved = defaultProvider;
+      } else if (configured.length === 1) {
+        resolved = configured[0]!;
+      } else {
+        const names = configured.map(id => keyProvider(id).company);
+        return {
+          action: 'refuse',
+          reason: `This model cannot search the web on its own, and more than one search provider is configured (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
+        };
+      }
+    } else {
+      resolved = 'native';
+    }
+  } else {
+    const { company } = keyProvider(provider);
+    if (namesProvider(latest, provider)) {
+      resolved = provider;
+    } else if (!nativeAvailable && named.length === 0 && asksToSearch(latest)) {
+      const allowedImplicit = defaultProvider ?? (configured.length === 1 ? configured[0]! : null);
+      if (allowedImplicit === provider) {
+        resolved = provider;
+      } else if (configured.length === 0) {
+        return {
+          action: 'refuse',
+          reason: 'This model cannot search the web on its own, and no web search provider API key is saved yet. Tell the person to add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.',
+        };
+      } else if (defaultProvider) {
+        return {
+          action: 'refuse',
+          reason: `The person chose ${keyProvider(defaultProvider).company} as their default search provider, so search with provider ${defaultProvider}.`,
+        };
+      } else if (configured.length === 1) {
+        return {
+          action: 'refuse',
+          reason: `Only ${keyProvider(configured[0]!).company} is configured for web search, so search with provider ${configured[0]!}.`,
+        };
+      } else {
+        const names = configured.map(id => keyProvider(id).company);
+        return {
+          action: 'refuse',
+          reason: `This model cannot search the web on its own, and more than one search provider is configured (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
+        };
+      }
+    } else {
+      return { action: 'refuse', reason: `Search ${company} only when the message the person just sent names ${company}. Ask them to.` };
+    }
+  }
+
+  const wordProblem = wordsRefusal(query, said);
+  const providerExplicit = resolved === 'native'
+    ? (nativeAvailable && asksToSearch(latest) && named.length === 0)
+    : namesProvider(latest, resolved);
+
+  if (wordProblem === null && providerExplicit) {
+    return { action: 'run', provider: resolved };
+  }
+
+  if (wordProblem !== null && RAW_URL_OR_OPERATOR.test(query)) {
+    return { action: 'refuse', reason: 'A proposed web search query must be plain keywords without URLs or search operators like site: or inurl:.' };
+  }
+  if (resolved !== 'native' && options?.configuredProviders !== undefined && !configured.includes(resolved)) {
+    return { action: 'refuse', reason: `No ${keyProvider(resolved).name} key is saved. The person can add one under Settings -> API Providers.` };
+  }
+  return { action: 'confirm', provider: resolved };
 }
 
 function wordForms(word: string): string[] {
@@ -202,7 +338,7 @@ const SEARCHES: Record<KeyedSearchProvider, { request(query: string): { url: str
 function failure(error: unknown, company: string): Error {
   if (error instanceof ProviderBusyError) return new Error(`${company} is busy right now. Try again later.`);
   if (error instanceof ProviderRefusedError) {
-    if (error.status === 401 || error.status === 403) return new Error(`${company} did not accept the saved key. The person can check it under Providers in Connections.`);
+    if (error.status === 401 || error.status === 403) return new Error(`${company} did not accept the saved key. The person can check it under Settings -> API Providers.`);
     if (error.status === 402) return new Error(`${company} says this account has no credit left.`);
     return new Error(`${company} turned that request down.`);
   }
@@ -212,7 +348,7 @@ function failure(error: unknown, company: string): Error {
 
 function keyFor(host: WebSearchHost, provider: KeyProvider): string {
   const key = host.key(provider.credentialId);
-  if (!key) throw new Error(`No ${provider.name} key is saved. The person can add one under Providers in Connections.`);
+  if (!key) throw new Error(`No ${provider.name} key is saved. The person can add one under Settings -> API Providers.`);
   return key;
 }
 

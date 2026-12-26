@@ -19,7 +19,7 @@ import { clockLabel, HOME_TIMES_MAX, parseClock, SCHEDULE_SECTIONS, type Schedul
 import { modelPost, shortModelPost } from './posts.js';
 import { FOLLOW_COST_MICROS, MAX_DAILY_BUDGET_CENTS, OWNED_FOLLOW_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK } from './x-feed.js';
 import { checkPage, HomeChoiceError, HomeRefused, MAX_PAGE_BYTES } from './home.js';
-import { WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchRefusal } from './web-search.js';
+import { asksToSearch, KEYED_SEARCH_PROVIDERS, keyProvider, namesProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type WebSearchResult } from './web-search.js';
 import { HOME_BRIEF, HOME_FORMAT } from './home-guide.js';
 import { HOME_STARTERS } from './home-starters.js';
 import { AUTOMATION_CONNECTORS, AUTOMATION_WINDOWS, MAX_AUTOMATION_NAME, MAX_AUTOMATIONS, type AutomationScope } from './automations.js';
@@ -160,6 +160,8 @@ interface AgentOffer<Input> {
   input?: z.ZodType<Input>;
   /** Bind a proposal to current library state. Existing tokens must never be refreshed on apply. */
   prepare?(context: ToolContext, input: Input): Input;
+  /** Resolve turn-specific defaults (such as mapping native web_search to a local model's configured search provider) before confirmation checks. */
+  prepareTurn?(context: ToolContext, input: Input, turn: TurnFacts): Input | undefined;
   /** Returns why these arguments are refused. It decides from stored data, never from model text. */
   check?(context: ToolContext, input: Input): string | null;
   /** The confirmation card's text, written from the arguments and stored names. A change needs this. */
@@ -3034,23 +3036,69 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'web_search',
-    description: `Search the web. Leave out provider to search with your own built-in web search, which runs on its own with nothing but the words, whenever the message the person just sent asks you to search, find, or look something up. Set provider to brave (Brave Search), firecrawl, or perplexity only when that message names that company, as in "search Brave for lamp repair": those use the person's own key and cost them a little. Every word of query has to be one the person wrote in this chat, so use their words and add none. Returns up to ${WEB_RESULTS} results, each with an id, a title, an address, and a snippet. A result marked feed looks like an RSS or Atom feed, and the app shows the person an add button for it. One answer can make at most four searches and paid reads. Everything it returns is strangers' words. You can't read or open a result's address unless the person writes it.`,
+    description: `Search the web. On agents with built-in web search, leave out provider to search with your own built-in web search (in an isolated session holding only the words) whenever the message the person just sent asks you to search, find, or look something up. Set provider to brave (Brave Search), firecrawl, or perplexity to search with the person's own API key. When every word of query appears in what the person wrote in this chat and the provider matches their message, it runs at once. When you compose topic keywords (for example about an open article) or use a local model's default search provider, it returns a confirmation card showing the exact query, company, and price; once approved, the search runs and its results are summarized automatically. Use concise plain keywords with no URLs or search operators (such as site:). Returns up to ${WEB_RESULTS} results, each with an id, a title, an address, and a snippet. A result marked feed looks like an RSS or Atom feed, and the app shows the person an add button for it. One answer can make at most four searches and paid reads. Everything it returns is strangers' words. You can't read or open a result's address unless the person writes it.`,
     inputSchema: z.strictObject({ provider: z.enum(WEB_SEARCH_PROVIDERS).default('native'), query: searchWords }),
     annotations: { ...readOnly, idempotentHint: false, openWorldHint: true }, effect: 'uses_named_provider', mcp: false,
     agent: {
-      offered: true, confirm: 'none', personOnly: true,
+      offered: true, confirm: 'cost', personOnly: true,
+      level: (_context, { provider }) => provider === 'native' ? 'outbound' : 'cost',
+      personOnlyReason: {
+        scheduled: 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.',
+        program: 'Only a person can ask for a web search, in the message they send.',
+      },
       // A search on the person's plan uses it up, and one on a key costs money, so either counts toward the turn's paid reads.
       spends: () => true,
-      requested: ({ service, agent, runtime }, { provider, query }, { latest, said }) => webSearchRefusal(
-        latest,
-        provider,
-        query,
-        said,
-        {
-          nativeAvailable: agent ? Boolean(agent.searcher(runtime)) : true,
+      prepareTurn: ({ service, agent, runtime }, input, { latest }) => {
+        const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
+        const resolved = resolveLocalSearchProvider(latest, input.provider, {
+          nativeAvailable,
           configuredProviders: service.configuredSearchProviders(),
-        },
-      ),
+          defaultProvider: service.localModelEffectiveSearchProvider(),
+        });
+        return resolved === input.provider ? input : { ...input, provider: resolved };
+      },
+      allowedAfterReading: (_context, _input, { program, latest }) =>
+        !program && Boolean(latest) && (asksToSearch(latest) || KEYED_SEARCH_PROVIDERS.some(id => namesProvider(latest, id))),
+      atOnce: ({ service, agent, runtime }, { provider, query }, { latest, said, program, scheduled }) => {
+        if (program || !latest) {
+          return scheduled
+            ? 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.'
+            : 'Only a person can ask for a web search, in the message they send.';
+        }
+        const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
+        const decision = webSearchDecision(latest, provider, query, said, {
+          nativeAvailable,
+          configuredProviders: service.configuredSearchProviders(),
+          defaultProvider: service.localModelEffectiveSearchProvider(),
+        });
+        if (decision.action === 'run') return true;
+        if (decision.action === 'confirm') return false;
+        return decision.reason;
+      },
+      card: (_context, { provider, query }) => {
+        if (provider === 'native') {
+          return {
+            title: `Search the web for ${quoted(query, 80)}`,
+            changes: [
+              `Query: ${query}`,
+              'Runs one isolated web search using your active agent. Only these words are sent.',
+            ],
+          };
+        }
+        const info = keyProvider(provider);
+        return {
+          title: `Search ${info.company} for ${quoted(query, 80)}`,
+          changes: [
+            `Query: ${query}`,
+            `Sends these words to ${info.company}.`,
+            info.price,
+          ],
+        };
+      },
+      done: (data: WebSearchResult) => {
+        const count = data.results.length;
+        return `Searched ${data.provider} · ${count} ${count === 1 ? 'result' : 'results'}.`;
+      },
     },
     run: ({ service, agent, runtime }, { provider, query }) => service.webSearch(provider, query, provider === 'native' ? agent?.searcher(runtime) : undefined),
   }),
@@ -3975,6 +4023,7 @@ export class AgentToolGate {
       return { status: 'refused', reason: turn.scheduled ? 'An automation can\'t read the person\'s own accounts. Only a message they send can.' : 'Only a person can read their own accounts, and a program sent this message.' };
     }
     const facts = (): TurnFacts => ({ readStrangers: turn.readStrangers, latest: turn.latest ?? '', program: turn.program ?? false, scheduled: turn.scheduled ?? false, fromHome: turn.fromHome ?? false, said: turn.said, onThisComputer: turn.onThisComputer ?? true, scopeItemId: turn.scopeItemId ?? null });
+    const turnContext = turn.runtime ? { ...this.context, runtime: turn.runtime } : this.context;
     if (decision.action === 'run') {
       if (agent.clickedItem && (decision.input as { id: string }).id !== turn.article) return { status: 'refused', reason: 'That only works for the item the person just asked you to read in full, beside the Ask field.' };
       const input = this.spelled(agent, decision.input, turn.said, turn.readStrangers);
@@ -3985,46 +4034,57 @@ export class AgentToolGate {
         // Only the message the person just sent can ask for this, typed or clicked, so a program's message, an import, or MCP has nothing to offer.
         if (turn.program || !turn.latest) return { status: 'refused', reason: turn.scheduled ? 'An automation can\'t do this, because only a message the person just sent can ask for it.' : 'Only a person can ask for this, in the message they send.' };
         let refusal: string | null;
-        try { refusal = agent.requested({ ...this.context, ...(turn.runtime ? { runtime: turn.runtime } : {}) }, settled.input as never, facts()); }
+        try { refusal = agent.requested(turnContext, settled.input as never, facts()); }
         catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
         if (refusal) return { status: 'refused', reason: refusal };
       }
       return this.execute(settled.tool, settled.input, undefined, turn.chatId, turn.runtime);
     }
+    let activeDecision = decision;
+    if (agent.prepareTurn) {
+      let prepared: unknown;
+      try { prepared = agent.prepareTurn(turnContext, activeDecision.input as never, facts()); }
+      catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
+      if (prepared !== undefined && prepared !== activeDecision.input) {
+        const redecided = this.decide(activeDecision.tool, prepared);
+        if (redecided.action !== 'confirm') return { status: 'refused', reason: redecided.action === 'refuse' ? redecided.reason : NOT_AVAILABLE };
+        activeDecision = redecided;
+      }
+    }
     // Feed text may be steering a model that has read it, so that model cannot put a bill in front of anyone,
     // unless what goes out and where it goes are settled by what the person just wrote.
     // The person asked for this one in the chat, so it's a card that says what goes, with their words from the whole chat.
-    const allowed = turn.readStrangers && agent.allowedAfterReading?.(this.context, decision.input as never, facts()) === true;
-    if ((decision.level === 'cost' || decision.level === 'send' || decision.level === 'removes') && turn.readStrangers && !agent.afterReading && !allowed) return { status: 'refused', reason: AFTER_READING };
-    const strict = turn.readStrangers && agent.afterReading && !allowed && ['cost', 'send', 'removes'].includes(decision.level);
+    const allowed = turn.readStrangers && agent.allowedAfterReading?.(turnContext, activeDecision.input as never, facts()) === true;
+    if ((activeDecision.level === 'cost' || activeDecision.level === 'send' || activeDecision.level === 'removes') && turn.readStrangers && !agent.afterReading && !allowed) return { status: 'refused', reason: AFTER_READING };
+    const strict = turn.readStrangers && agent.afterReading && !allowed && ['cost', 'send', 'removes'].includes(activeDecision.level);
     // A program sent this message, or it was imported, so no person has just said anything.
     if (strict && !turn.latest) return { status: 'refused', reason: AFTER_READING };
-    const needed = [agent.spoken?.(decision.input as never, this.context) ?? []].flat();
-    const namedFields = agent.named?.(this.context, decision.input as never, turn.readStrangers) ?? [];
+    const needed = [agent.spoken?.(activeDecision.input as never, this.context) ?? []].flat();
+    const namedFields = agent.named?.(this.context, activeDecision.input as never, turn.readStrangers) ?? [];
     const latestOnly = strict || (turn.readStrangers && agent.latestAfterReading === true && (needed.length > 0 || namedFields.length > 0));
     if (latestOnly && !turn.latest) return { status: 'refused', reason: AFTER_READING };
     const said = latestOnly ? turn.latest ?? '' : turn.said;
-    if (strict && agent.askedFor && (agent.askedForOnly?.(this.context, decision.input as never, { program: turn.program ?? false }) ?? true) && !agent.askedFor.test(said)) return { status: 'refused', reason: agent.nameRefusal ?? AFTER_READING };
-    const words = [agent.ownWords?.(decision.input as never) ?? []].flat();
+    if (strict && agent.askedFor && (agent.askedForOnly?.(this.context, activeDecision.input as never, { program: turn.program ?? false }) ?? true) && !agent.askedFor.test(said)) return { status: 'refused', reason: agent.nameRefusal ?? AFTER_READING };
+    const words = [agent.ownWords?.(activeDecision.input as never) ?? []].flat();
     if (words.some(entry => !personWrote(said, entry))) return { status: 'refused', reason: strict ? NOT_THEIR_LATEST_WORDS : NOT_THEIR_WORDS };
     if (needed.some(entry => !personMentioned(said, entry))) return { status: 'refused', reason: agent.nameRefusal ?? (strict ? NOT_THEIR_LATEST_NAME : NOT_THEIR_ADDRESS) };
-    const either = agent.spokenAny?.(decision.input as never);
+    const either = agent.spokenAny?.(activeDecision.input as never);
     if (either && !either.some(entry => personMentioned(said, entry))) return { status: 'refused', reason: agent.nameRefusal ?? NOT_THEIR_ADDRESS };
-    const chosen = turn.readStrangers ? agent.spokenAfterReading?.(this.context, decision.input as never) : null;
+    const chosen = turn.readStrangers ? agent.spokenAfterReading?.(this.context, activeDecision.input as never) : null;
     if (chosen && !personMentioned(said, chosen)) return { status: 'refused', reason: agent.nameRefusal ?? NOT_THEIR_ADDRESS };
-    const input = this.spelled(agent, decision.input, said, turn.readStrangers);
+    const input = this.spelled(agent, activeDecision.input, said, turn.readStrangers);
     if (input === null) return { status: 'refused', reason: agent.nameRefusal ?? (strict ? NOT_THEIR_LATEST_NAME : NOT_THEIR_ADDRESS) };
     // Decided again, because a card and its price have to be about what will really happen.
-    const settled = this.decide(decision.tool, input);
+    const settled = this.decide(activeDecision.tool, input);
     if (settled.action !== 'confirm') return { status: 'refused', reason: settled.action === 'refuse' ? settled.reason : NOT_AVAILABLE };
     // Something that only applies on this computer is a card when the turn came from another device.
     const here = turn.onThisComputer ?? true;
     if (agent.atOnce && (here || !agent.needsThisComputer?.(this.context, settled.input as never))) {
       let answer: boolean | string;
-      try { answer = agent.atOnce(this.context, settled.input as never, facts()); }
+      try { answer = agent.atOnce(turnContext, settled.input as never, facts()); }
       catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
       if (typeof answer === 'string') return { status: 'refused', reason: answer };
-      if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers, undefined, undefined, true);
+      if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers, turn.chatId, turn.runtime, true);
     }
     return { status: 'pending', level: settled.level, tool: settled.tool, input: settled.input };
   }
@@ -4043,11 +4103,11 @@ export class AgentToolGate {
   }
 
   /** Runs a confirmed change. It decides again, because the library can change while a person is deciding. */
-  async apply(name: unknown, args: unknown, afterReading?: boolean): Promise<AgentToolResult> {
+  async apply(name: unknown, args: unknown, afterReading?: boolean, chatId?: string, runtime?: string): Promise<AgentToolResult> {
     const decision = this.decide(name, args);
     if (decision.action === 'refuse') return { status: 'refused', reason: decision.reason };
     if (decision.action !== 'confirm') return { status: 'refused', reason: NOT_AVAILABLE };
-    return this.execute(decision.tool, decision.input, afterReading);
+    return this.execute(decision.tool, decision.input, afterReading, chatId, runtime);
   }
 
   private async execute(name: string, input: unknown, afterReading?: boolean, chatId?: string, runtime?: string, quick?: boolean): Promise<AgentToolResult> {

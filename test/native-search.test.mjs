@@ -145,11 +145,49 @@ test('native searches count as paid reads, a program can\'t ask for one, and a C
   await ask(service, plain, 'search for lamps');
   assert.equal(plain.results[0].status, 'refused');
   assert.match(plain.results[0].reason, /cannot search the web on its own/i);
-  assert.match(plain.results[0].reason, /Connections -> Providers/);
+  assert.match(plain.results[0].reason, /Settings -> API Providers/);
 
   const failing = new SearchingRuntime([[{ call: nativeSearch('lamps') }]], new Error('Your Claude usage limit has been reached. Try again later.'));
   await ask(service, failing, 'search for lamps');
   assert.match(failing.results[0].error, /usage limit/);
+});
+
+test('native web search with model-composed words proposes an outbound confirmation card and continues on approval', async t => {
+  const { service } = library(t);
+  const runtime = new SearchingRuntime(
+    [
+      [{ call: nativeSearch('Kyiv missile ceasefire') }, { say: 'Approve the search card below to run it.' }],
+      [{ say: 'Here is what the web search found about Kyiv.' }],
+    ],
+    HITS,
+  );
+  const { agent, events, chatId } = await ask(service, runtime, 'Do a search for other articles on the internet about this');
+  assert.equal(runtime.results[0].status, 'pending');
+  assert.equal(runtime.searches.length, 0, 'nothing runs before the user approves the card');
+  const proposal = events.find(event => event.type === 'proposal')?.proposal;
+  assert.ok(proposal);
+  assert.equal(proposal.level, 'outbound');
+  assert.ok(proposal.changes.includes('Query: Kyiv missile ceasefire'));
+
+  const outcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(outcome.status, 'applied');
+  assert.ok(outcome.continuationMessageId);
+  assert.equal(runtime.searches.length, 1);
+  assert.equal(runtime.searches[0].request.query, 'Kyiv missile ceasefire');
+
+  let cont;
+  for (let i = 0; i < 50; i += 1) {
+    cont = agent.readChat(chatId).messages.items.find(m => m.id === outcome.continuationMessageId);
+    if (cont?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(cont?.complete, true);
+  assert.equal(cont?.readUntrusted, true);
+  assert.match(cont?.text ?? '', /web search found about Kyiv/);
+  assert.deepEqual(cont?.feeds, [{ title: 'Lamp Notes feed', url: 'https://lamps.synthetic-host.org/feed' }]);
+  // The continuation turn is strictly sandboxed to presentation tools only.
+  const contToolNames = runtime.inputs[1].tools.map(entry => entry.name).sort();
+  assert.deepEqual(contToolNames, ['suggest_replies', 'suggest_sources']);
 });
 
 test('it is not offered over MCP, and its policy says it can use a plan or spend', () => {
