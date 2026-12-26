@@ -11,7 +11,7 @@ export type AnswerBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4; text: string }
   | { type: 'paragraph'; text: string }
   | { type: 'ul'; items: string[] }
-  | { type: 'ol'; items: string[] }
+  | { type: 'ol'; start: number; items: string[] }
   | { type: 'quote'; lines: string[] }
   | { type: 'code'; text: string }
   | { type: 'table'; headers: string[]; rows: string[][] }
@@ -28,7 +28,7 @@ const FENCE = /^\s{0,3}(`{3,})/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
 const HR = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const UL_ITEM = /^\s{0,3}[-*•]\s+(.*)$/;
-const OL_ITEM = /^\s{0,3}\d+[.)]\s+(.*)$/;
+const OL_ITEM = /^\s{0,3}(\d+)[.)]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 const TABLE_SEP = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/;
 const MAX_TABLE_COLS = 12;
@@ -123,15 +123,17 @@ export function parseAnswerBlocks(raw: string): AnswerBlock[] {
       continue;
     }
 
-    if (OL_ITEM.test(line)) {
+    const firstOl = OL_ITEM.exec(line);
+    if (firstOl) {
+      const start = Math.max(1, Number(firstOl[1]) || 1);
       const items: string[] = [];
       while (i < lines.length) {
         const match = OL_ITEM.exec(lines[i]!);
         if (!match) break;
-        items.push(match[1]!);
+        items.push(match[2]!);
         i += 1;
       }
-      blocks.push({ type: 'ol', items });
+      blocks.push({ type: 'ol', start, items });
       continue;
     }
 

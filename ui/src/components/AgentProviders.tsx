@@ -369,6 +369,36 @@ export function LocalModelPanel() {
     });
   };
 
+  const saveOption = (
+    patch: { defaultModel?: string | null; searchProvider?: LocalModelSearchProvider | null },
+    notice: string,
+  ) => {
+    if (!config?.configured || urlChanged || apiKey.trim()) return;
+    void save(async () => {
+      setProblem(null);
+      try {
+        // Send only the changed field so we never save an unfinished draft or overwrite a concurrent update.
+        const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+          method: 'PUT',
+          body: {
+            baseUrl: savedUrl,
+            ...(patch.defaultModel !== undefined ? { defaultModel: patch.defaultModel } : {}),
+            ...(patch.searchProvider !== undefined ? { searchProvider: patch.searchProvider } : {}),
+          },
+        });
+        setConfig(saved);
+        if (patch.defaultModel !== undefined) setDefaultModel(saved.defaultModel ?? '');
+        if (patch.searchProvider !== undefined) setSearchProvider(saved.searchProvider ?? '');
+        refreshAgentStatus();
+        announce(notice);
+      } catch (error) {
+        setProblem(error instanceof Error ? error.message : 'Could not update local model settings.');
+        if (patch.defaultModel !== undefined) setDefaultModel(config.defaultModel ?? '');
+        if (patch.searchProvider !== undefined) setSearchProvider(config.searchProvider ?? '');
+      }
+    });
+  };
+
   const handleRemoveKey = () => void save(async () => {
     setProblem(null);
     try {
@@ -495,7 +525,17 @@ export function LocalModelPanel() {
                   <select
                     id="local-model-default"
                     value={defaultModel}
-                    onChange={event => { setDefaultModel(event.currentTarget.value); setProblem(null); }}
+                    onChange={event => {
+                      const next = event.currentTarget.value;
+                      setDefaultModel(next);
+                      setProblem(null);
+                      if (config.configured && !urlChanged && !apiKey.trim()) {
+                        saveOption(
+                          { defaultModel: next || null },
+                          next ? `Default local model set to ${next}.` : 'Default local model set to first loaded.',
+                        );
+                      }
+                    }}
                   >
                     <option value="">First loaded ({discoveredModels[0]})</option>
                     {defaultModel && !discoveredModels.includes(defaultModel) && <option value={defaultModel}>{defaultModel}</option>}
@@ -530,7 +570,18 @@ export function LocalModelPanel() {
                   <select
                     id="local-model-search-provider"
                     value={searchProvider}
-                    onChange={event => { setSearchProvider(event.currentTarget.value as '' | LocalModelSearchProvider); setProblem(null); }}
+                    onChange={event => {
+                      const next = event.currentTarget.value as '' | LocalModelSearchProvider;
+                      setSearchProvider(next);
+                      setProblem(null);
+                      if (config.configured && !urlChanged && !apiKey.trim()) {
+                        const picked = configuredSearch.find(entry => entry.id === next);
+                        saveOption(
+                          { searchProvider: next || null },
+                          picked ? `Local model web search set to ${picked.name}.` : 'Local model web search set to Ask in chat.',
+                        );
+                      }
+                    }}
                   >
                     <option value="">Ask in chat</option>
                     {configuredSearch.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}

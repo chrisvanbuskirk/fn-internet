@@ -7,9 +7,10 @@ import { openPage } from './browser.ts';
 import { openDirectorySearch } from './directory-search.ts';
 import { dispatchUiAction } from './ui-actions.ts';
 import { turnEnded } from './live-turn.ts';
+import { normalizeShortCitations } from '../../../src/core/citations.ts';
 import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent } from './composer-draft.ts';
 export { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent };
-import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
+import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, SearchLink, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
 
 export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null; audioNoteId?: string | undefined; queueChanged?: true | undefined }
 
@@ -29,6 +30,8 @@ export interface Exchange {
   messageId?: string;
   /** Results its web searches found that look like feeds, each with an add button. They're stored with the answer too. */
   feeds?: SearchFeed[];
+  /** Verified web search result URLs returned directly by the core's web_search tool. Stored with the answer too. */
+  links?: SearchLink[];
   /** Podcasts or channels it named, each with an add button. They're stored with the answer too. */
   shows?: SuggestedShow[];
   /** Changes it made with no card, each with Undo. They aren't stored, so they're only on the answer while it's on screen. */
@@ -393,6 +396,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     else if (event.type === 'search') openDirectorySearch(event.search);
     else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
+    else if (event.type === 'links') update(exchange => ({ ...exchange, links: [...(exchange.links ?? []), ...event.links.filter(link => !exchange.links?.some(shown => shown.url === link.url))] }));
     else if (event.type === 'undo') {
       update(exchange => {
         if (exchange.messageId) recordMessageChange(exchange.messageId, event.undo);
@@ -403,7 +407,11 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope: replyScope, runtime, model } }));
     else if (event.type === 'text') update(exchange => ({ ...exchange, text: exchange.text + event.text }));
     else if (event.type === 'proposal') update(exchange => ({ ...exchange, proposals: [...exchange.proposals, { card: event.proposal, state: 'open', message: null }] }));
-    else if (event.type === 'citations') update(exchange => ({ ...exchange, citations: event.items }));
+    else if (event.type === 'citations') update(exchange => ({
+      ...exchange,
+      citations: event.items,
+      text: normalizeShortCitations(exchange.text, new Set(event.items.map(item => item.id))),
+    }));
     else if (event.type === 'error') update(exchange => ({ ...exchange, error: event.message }));
     else if (event.type === 'done' && event.readUntrusted !== undefined) update(exchange => ({ ...exchange, readUntrusted: event.readUntrusted }));
   };

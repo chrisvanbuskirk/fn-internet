@@ -33,7 +33,7 @@ test('parses paragraphs, headings, lists, blockquotes, fenced code, and rules', 
         '**NOLA.com Saints**, Times-Picayune coverage',
       ],
     },
-    { type: 'ol', items: ['First step', 'Second step'] },
+    { type: 'ol', start: 1, items: ['First step', 'Second step'] },
     { type: 'quote', lines: ['Quoted line'] },
     { type: 'code', text: '{"ok": true}' },
     { type: 'hr' },
@@ -102,5 +102,25 @@ test('parses GFM pipe tables and leaves non-tables as paragraphs', () => {
 
   assert.deepEqual(parseAnswerBlocks('| Not a table |\njust text'), [
     { type: 'paragraph', text: '| Not a table |\njust text' },
+  ]);
+});
+
+test('preserves starting index on blank-line-separated numbered lists', () => {
+  const md = [
+    '1. First result',
+    'https://example.com/1',
+    '',
+    '2. Second result',
+    'https://example.com/2',
+    '',
+    '3. Third result',
+  ].join('\n');
+
+  assert.deepEqual(parseAnswerBlocks(md), [
+    { type: 'ol', start: 1, items: ['First result'] },
+    { type: 'paragraph', text: 'https://example.com/1' },
+    { type: 'ol', start: 2, items: ['Second result'] },
+    { type: 'paragraph', text: 'https://example.com/2' },
+    { type: 'ol', start: 3, items: ['Third result'] },
   ]);
 });

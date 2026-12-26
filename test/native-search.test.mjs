@@ -185,9 +185,13 @@ test('native web search with model-composed words proposes an outbound confirmat
   assert.equal(cont?.readUntrusted, true);
   assert.match(cont?.text ?? '', /web search found about Kyiv/);
   assert.deepEqual(cont?.feeds, [{ title: 'Lamp Notes feed', url: 'https://lamps.synthetic-host.org/feed' }]);
-  // The continuation turn is strictly sandboxed to presentation tools only.
+  assert.deepEqual(cont?.links, [
+    { title: 'Lamp Notes feed', url: 'https://lamps.synthetic-host.org/feed' },
+    { title: 'Lamp Notes', url: 'https://lamps.synthetic-host.org/' },
+  ]);
+  // The continuation turn is strictly sandboxed to suggest_sources only.
   const contToolNames = runtime.inputs[1].tools.map(entry => entry.name).sort();
-  assert.deepEqual(contToolNames, ['suggest_replies', 'suggest_sources']);
+  assert.deepEqual(contToolNames, ['suggest_sources']);
 });
 
 test('a local model can delegate isolated web search to a signed-in Claude Code or Codex subscription', async t => {

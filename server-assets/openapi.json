@@ -26955,6 +26955,26 @@
             "type": "object",
             "required": [
               "type",
+              "links"
+            ],
+            "description": "Verified public web search result links returned directly by web_search (never from model text or imported chats). Stored with the answer as its `links` so clients can open only exact search results safely.",
+            "properties": {
+              "type": {
+                "const": "links"
+              },
+              "links": {
+                "type": "array",
+                "maxItems": 40,
+                "items": {
+                  "$ref": "#/components/schemas/AgentSearchFeed"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
               "shows"
             ],
             "description": "Podcasts or YouTube channels the agent named, for an add button beside each. The names are the model's. Nothing is looked up until the person clicks: then the client searches with POST /directory/search, which names the company that gets the words, and adds with POST /directory/add. They're stored with the answer as its `shows`.",
@@ -28167,6 +28187,14 @@
             "type": "array",
             "maxItems": 40,
             "description": "Present on an answer whose web searches found results that look like RSS or Atom feeds. Each can be added through /agent/chats/{id}/feeds. Never present on an imported chat.",
+            "items": {
+              "$ref": "#/components/schemas/AgentSearchFeed"
+            }
+          },
+          "links": {
+            "type": "array",
+            "maxItems": 40,
+            "description": "Present on an answer whose web searches returned public web results. Populated only from core web_search outputs so clients can safely open exact search results. Never present on an imported chat.",
             "items": {
               "$ref": "#/components/schemas/AgentSearchFeed"
             }

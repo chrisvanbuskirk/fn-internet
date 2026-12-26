@@ -1,4 +1,4 @@
-import { citationKey, citationParts } from '../../../src/core/citations.ts';
+import { citationKey, citationParts, findCitedItem } from '../../../src/core/citations.ts';
 import { audioTime } from './podcasts.ts';
 import { safeLink } from './links.ts';
 
@@ -32,7 +32,7 @@ function answerBody(message: CopyMessage, format: CopyFormat): { body: string; c
   const cited: CopyCitation[] = [];
   const body = citationParts(message.text.replace(/\n{3,}/g, '\n\n')).map(part => {
     if (typeof part === 'string') return part;
-    const item = known.get(citationKey(part));
+    const item = findCitedItem(part, message.citations, known);
     if (!item) return part.raw;
     if (!cited.includes(item)) cited.push(item);
     if (format === 'text') return oneLine(citationTitle(item));

@@ -917,7 +917,7 @@ export class InternetService {
     return this.credentials.get('anthropic.apiKey');
   }
 
-  /** Monotonic counter bumped on every local-model URL, default model, or credential change. */
+  /** Monotonic counter bumped when the local-model server URL, credential, or connection changes. */
   localModelGeneration(): number {
     return this.localModelGen;
   }
@@ -1071,12 +1071,11 @@ export class InternetService {
       const nextDefault = validatedDefault !== undefined
         ? validatedDefault
         : (urlChanged ? null : (existing?.defaultModel ?? null));
-      const candidateSearch = validatedSearchProvider !== undefined
+      // Preserve an existing searchProvider preference when not explicitly changed so transient CLI unavailability never erases it.
+      const nextSearchProvider = validatedSearchProvider !== undefined
         ? validatedSearchProvider
         : (existing?.searchProvider ?? null);
-      const nextSearchProvider = candidateSearch && searchReady(candidateSearch)
-        ? candidateSearch
-        : null;
+      const endpointOrAuthChanged = !existing || urlChanged || validatedSecret !== undefined;
       const endpointId = !urlChanged && existing?.endpointId ? existing.endpointId : randomUUID();
       const generation = (existing?.generation ?? 0) + 1;
       this.store.settingSet(LOCAL_MODEL_SETTING, {
@@ -1086,7 +1085,9 @@ export class InternetService {
         endpointId,
         generation,
       });
-      this.localModelGen += 1;
+      if (endpointOrAuthChanged) {
+        this.localModelGen += 1;
+      }
     }
 
     const next = this.localModelSettings();

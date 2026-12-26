@@ -1,17 +1,17 @@
 import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
+import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Globe, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
 import type { ImageAskAttachment } from '../lib/image-viewer.ts';
 import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import { native } from '../lib/native.ts';
-import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
+import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchLink, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
 import { api, noteAudioUrl } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
-import { youtubeUrlAt } from '../lib/links.ts';
+import { safeLink, youtubeUrlAt } from '../lib/links.ts';
 import { addTitle, showMatch, SUGGESTED_NAMES, suggestionNote } from '../lib/shows.ts';
-import { citationKey, citationParts, type CitationRef } from '../../../src/core/citations.ts';
+import { citationKey, citationParts, findCitedItem, type CitationRef } from '../../../src/core/citations.ts';
 import { parseAnswerBlocks, parseAnswerInline, type AnswerInline } from '../lib/answer-markdown.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { audioTime } from '../lib/podcasts.ts';
@@ -45,13 +45,34 @@ const citedTitle = (title: string) => {
   return `${cut.slice(0, cut.lastIndexOf(' ') > 40 ? cut.lastIndexOf(' ') : CITED_LENGTH).replace(/[\s,;:.-]+$/, '')}…`;
 };
 
-/** Only a citation the core returned becomes a link. Markdown renders text-only formatting (no HTML, links, or images). */
-export function AnswerText<T extends CitationRef & { title: string; sourceName: string; url?: string; available?: boolean }>({ text, running, cited, onOpen }: {
-  text: string; running: boolean; cited: readonly T[]; onOpen(item: T): void;
+const normalizeTitleMatch = (value: string): string =>
+  value.replace(/\s+/g, ' ').replace(/^["“”'‘’]+|["“”'‘’.,;:!?]+$/g, '').trim().toLowerCase();
+
+function inlinePlainText(nodes: readonly AnswerInline[]): string {
+  return nodes.map(node => (node.type === 'text' || node.type === 'code' ? node.text : inlinePlainText(node.children))).join('');
+}
+
+const LEADING_PAREN_CITE = /^([ \t]*)\([ \t]*(item:[A-Za-z0-9-]+(?:@\d{1,6}(?:\.\d{1,17})?)?)[ \t]*\)/;
+const BARE_URL_TOKEN = /(https?:\/\/[^\s<>()[\]"']+)/g;
+
+/**
+ * Only core-verified library citations and exact core-verified web_search links become interactive.
+ * Markdown renders text-only formatting (no HTML, arbitrary links, or images).
+ */
+export function AnswerText<T extends CitationRef & { title: string; sourceName: string; url?: string; available?: boolean }>({ text, running, cited, links, onOpen }: {
+  text: string; running: boolean; cited: readonly T[]; links?: readonly SearchLink[] | undefined; onOpen(item: T): void;
 }) {
   const player = usePodcastPlayback();
   const { fail, navigate, sources } = useApp();
   const known = new Map(cited.map(item => [citationKey(item), item]));
+  const verifiedLinks = useMemo(() => {
+    const map = new Map<string, SearchLink>();
+    for (const entry of links ?? []) {
+      const safe = safeLink(entry.url);
+      if (safe && !map.has(safe)) map.set(safe, { title: entry.title || safe, url: safe });
+    }
+    return map;
+  }, [links]);
   const sourcesByName = useMemo(() => {
     const map = new Map<string, PublicSource>();
     for (const source of sources) {
@@ -60,31 +81,180 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
     }
     return map;
   }, [sources]);
-  const renderCitations = (raw: string, prefix: string): ReactNode =>
-    citationParts(raw).map((part, index) => {
-      if (typeof part === 'string') return part;
-      const item = known.get(citationKey(part));
-      if (!item) return running ? null : part.raw;
-      const label = citedTitle(item.title) + (item.seconds === undefined ? '' : ` · ${audioTime(item.seconds)}`);
-      if (item.seconds !== undefined && item.available === false) return <span key={`${prefix}-${index}`} title="This citation is unavailable">{label}</span>;
-      const open = () => {
-        if (item.seconds === undefined) { onOpen(item); return; }
-        const ytUrl = item.url ? youtubeUrlAt(item.url, item.seconds) : null;
-        if (ytUrl) { void openPage(ytUrl).catch(fail); return; }
-        void player.openPassage(item, item.seconds).catch(fail);
-      };
-      return <span key={`${prefix}-${index}`} role="link" tabIndex={0} className="citation" title={`${item.title}\n${item.sourceName}`} onClick={open}
-        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{label}</span>;
+
+  const renderCitationNode = (item: T, key: string, customLabel?: ReactNode): ReactNode => {
+    const label = customLabel ?? (citedTitle(item.title) + (item.seconds === undefined ? '' : ` · ${audioTime(item.seconds)}`));
+    if (item.seconds !== undefined && item.available === false) return <span key={key} title="This citation is unavailable">{label}</span>;
+    const open = () => {
+      if (item.seconds === undefined) { onOpen(item); return; }
+      const ytUrl = item.url ? youtubeUrlAt(item.url, item.seconds) : null;
+      if (ytUrl) { void openPage(ytUrl).catch(fail); return; }
+      void player.openPassage(item, item.seconds).catch(fail);
+    };
+    return <span key={key} role="link" tabIndex={0} className="citation" title={`${item.title}\n${item.sourceName}`} onClick={open}
+      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{label}</span>;
+  };
+
+  const renderWebLinkNode = (link: SearchLink, key: string, customLabel?: string): ReactNode => {
+    const open = () => { void openPage(link.url).catch(fail); };
+    return <span key={key} role="link" tabIndex={0} className="citation" title={`${link.title}\n${link.url}`} onClick={open}
+      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{customLabel || link.title}</span>;
+  };
+
+  const renderVerifiedUrls = (plain: string, prefix: string): ReactNode => {
+    if (!plain || !verifiedLinks.size || !plain.includes('http')) return plain;
+    const parts = plain.split(BARE_URL_TOKEN);
+    if (parts.length === 1) return plain;
+    return parts.map((segment, index) => {
+      if (index % 2 === 0) return segment;
+      const trimmed = segment.replace(/[.,;:!?)]+$/, '');
+      const trailing = segment.slice(trimmed.length);
+      const safe = safeLink(trimmed);
+      const matched = safe ? verifiedLinks.get(safe) : undefined;
+      if (!matched) return segment;
+      return <Fragment key={`${prefix}-u-${index}`}>{renderWebLinkNode(matched, `${prefix}-ul-${index}`, trimmed)}{trailing}</Fragment>;
     });
-  const renderInline = (nodes: readonly AnswerInline[], prefix: string): ReactNode =>
-    nodes.map((node, index) => {
+  };
+
+  const renderPlainSegment = (raw: string, prefix: string): ReactNode => {
+    const parts = citationParts(raw);
+    const out: ReactNode[] = [];
+    let consumeClosingParen = false;
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index]!;
+      if (typeof part === 'string') {
+        let textChunk = part;
+        if (consumeClosingParen) {
+          consumeClosingParen = false;
+          if (textChunk.startsWith(')')) textChunk = textChunk.slice(1);
+        }
+        // Check if this plain segment ends with `Title (` immediately before a matching citation `(item:ID)`.
+        const nextPart = parts[index + 1];
+        const afterNext = parts[index + 2];
+        if (nextPart && typeof nextPart !== 'string' && typeof afterNext === 'string' && afterNext.startsWith(')')) {
+          const item = findCitedItem(nextPart, cited, known);
+          if (item && textChunk.trimEnd().endsWith('(')) {
+            const openParenAt = textChunk.lastIndexOf('(');
+            const beforeParen = textChunk.slice(0, openParenAt);
+            const trimmedBefore = beforeParen.trimEnd();
+            const titleNorm = normalizeTitleMatch(item.title);
+            if (titleNorm && trimmedBefore.length >= item.title.length && normalizeTitleMatch(trimmedBefore.slice(-item.title.length)) === titleNorm) {
+              const keptPrefix = trimmedBefore.slice(0, trimmedBefore.length - item.title.length);
+              if (keptPrefix) out.push(<Fragment key={`${prefix}-s-${index}`}>{renderVerifiedUrls(keptPrefix, `${prefix}-s-${index}`)}</Fragment>);
+              out.push(renderCitationNode(item, `${prefix}-c-${index}`));
+              consumeClosingParen = true;
+              index += 1;
+              continue;
+            }
+          }
+        }
+        if (textChunk) out.push(<Fragment key={`${prefix}-t-${index}`}>{renderVerifiedUrls(textChunk, `${prefix}-t-${index}`)}</Fragment>);
+        continue;
+      }
+      const item = findCitedItem(part, cited, known);
+      if (!item) {
+        if (!running) out.push(part.raw);
+        continue;
+      }
+      out.push(renderCitationNode(item, `${prefix}-c-${index}`));
+    }
+    return out;
+  };
+
+  const singleCitation = (value: string): T | undefined => {
+    const parts = citationParts(value);
+    const first = parts.length === 1 ? parts[0] : undefined;
+    return first && typeof first !== 'string' ? findCitedItem(first, cited, known) : undefined;
+  };
+
+  /** Linearly recognizes `[Label](item:ID)` and `[Label](verifiedUrl)` while leaving all unverified links as literal text. */
+  const renderLeafText = (raw: string, prefix: string): ReactNode => {
+    if (!raw.includes('](')) return renderPlainSegment(raw, prefix);
+    const out: ReactNode[] = [];
+    let cursor = 0;
+    let i = 0;
+    let piece = 0;
+    while (i < raw.length) {
+      if (raw.charCodeAt(i) === 91) { // '['
+        let j = i + 1;
+        while (j < raw.length && raw.charCodeAt(j) !== 91 && raw.charCodeAt(j) !== 93 && raw.charCodeAt(j) !== 10) j += 1;
+        if (j < raw.length && raw.charCodeAt(j) === 93 && raw.charCodeAt(j + 1) === 40) {
+          let k = j + 2;
+          while (k < raw.length && raw.charCodeAt(k) !== 41 && raw.charCodeAt(k) !== 10) k += 1;
+          if (k < raw.length && raw.charCodeAt(k) === 41) {
+            const label = raw.slice(i + 1, j).trim();
+            const target = raw.slice(j + 2, k).trim();
+            const citedRef = singleCitation(target);
+            const safeUrl = !citedRef && verifiedLinks.size ? safeLink(target) : null;
+            const verifiedLink = safeUrl ? verifiedLinks.get(safeUrl) : undefined;
+            if (citedRef || verifiedLink) {
+              if (i > cursor) out.push(<Fragment key={`${prefix}-p-${piece++}`}>{renderPlainSegment(raw.slice(cursor, i), `${prefix}-p-${piece}`)}</Fragment>);
+              if (citedRef) {
+                const textLabel = label ? (citedRef.seconds === undefined ? label : `${label} · ${audioTime(citedRef.seconds)}`) : undefined;
+                out.push(renderCitationNode(citedRef, `${prefix}-ml-${piece++}`, textLabel));
+              } else if (verifiedLink) {
+                out.push(renderWebLinkNode(verifiedLink, `${prefix}-wl-${piece++}`, label || verifiedLink.title));
+              }
+              cursor = k + 1;
+              i = cursor;
+              continue;
+            }
+          }
+        }
+        i = j < raw.length && raw.charCodeAt(j) === 91 ? j : j + 1;
+        continue;
+      }
+      i += 1;
+    }
+    if (cursor === 0) return renderPlainSegment(raw, prefix);
+    if (cursor < raw.length) out.push(<Fragment key={`${prefix}-tail`}>{renderPlainSegment(raw.slice(cursor), `${prefix}-tail`)}</Fragment>);
+    return out;
+  };
+
+  const renderInline = (nodes: readonly AnswerInline[], prefix: string): ReactNode => {
+    const out: ReactNode[] = [];
+    let trimNextText = 0;
+    for (let index = 0; index < nodes.length; index += 1) {
+      const node = nodes[index]!;
       const key = `${prefix}-${index}`;
-      if (node.type === 'text') return <Fragment key={key}>{renderCitations(node.text, key)}</Fragment>;
-      if (node.type === 'code') return <code key={key}>{node.text}</code>;
-      if (node.type === 'strong') return <strong key={key}>{renderInline(node.children, key)}</strong>;
-      if (node.type === 'em') return <em key={key}>{renderInline(node.children, key)}</em>;
-      return <del key={key}>{renderInline(node.children, key)}</del>;
-    });
+      if (node.type === 'text') {
+        const textValue = trimNextText > 0 ? node.text.slice(trimNextText) : node.text;
+        trimNextText = 0;
+        if (textValue) out.push(<Fragment key={key}>{renderLeafText(textValue, key)}</Fragment>);
+        continue;
+      }
+      trimNextText = 0;
+      if (node.type === 'code') {
+        const citedCode = singleCitation(node.text.trim());
+        out.push(citedCode ? renderCitationNode(citedCode, key) : <code key={key}>{node.text}</code>);
+        continue;
+      }
+      if (node.type === 'strong' || node.type === 'em') {
+        // Collapse `**Story Title** (item:ID)` into a single bold/italic clickable citation link when the title matches.
+        const nextNode = nodes[index + 1];
+        if (nextNode?.type === 'text') {
+          const parenMatch = LEADING_PAREN_CITE.exec(nextNode.text);
+          if (parenMatch) {
+            const item = singleCitation(parenMatch[2]!);
+            if (item && normalizeTitleMatch(inlinePlainText(node.children)) === normalizeTitleMatch(item.title)) {
+              trimNextText = parenMatch[0].length;
+              const inner = node.type === 'strong'
+                ? <strong>{renderInline(node.children, key)}</strong>
+                : <em>{renderInline(node.children, key)}</em>;
+              out.push(renderCitationNode(item, key, inner));
+              continue;
+            }
+          }
+        }
+        out.push(node.type === 'strong'
+          ? <strong key={key}>{renderInline(node.children, key)}</strong>
+          : <em key={key}>{renderInline(node.children, key)}</em>);
+        continue;
+      }
+      out.push(<del key={key}>{renderInline(node.children, key)}</del>);
+    }
+    return out;
+  };
   const blocks = parseAnswerBlocks(text.replace(/\n{3,}/g, '\n\n'));
   return (
     <div className="answer-text answer-md">
@@ -95,7 +265,7 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
           ? <h3 key={key}>{renderInline(parseAnswerInline(block.text), key)}</h3>
           : <h4 key={key}>{renderInline(parseAnswerInline(block.text), key)}</h4>;
         if (block.type === 'ul') return <ul key={key}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{renderInline(parseAnswerInline(item), `${key}-${j}`)}</li>)}</ul>;
-        if (block.type === 'ol') return <ol key={key}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{renderInline(parseAnswerInline(item), `${key}-${j}`)}</li>)}</ol>;
+        if (block.type === 'ol') return <ol key={key} start={block.start > 1 ? block.start : undefined}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{renderInline(parseAnswerInline(item), `${key}-${j}`)}</li>)}</ol>;
         if (block.type === 'quote') return <blockquote key={key}>{renderInline(parseAnswerInline(block.lines.join('\n')), key)}</blockquote>;
         if (block.type === 'code') return <pre key={key}><code>{block.text}</code></pre>;
         if (block.type === 'table') {
@@ -553,6 +723,36 @@ export function SearchFeeds({ feeds, chatId, messageId }: { feeds: SearchFeed[];
   return <ul className="found-feeds" aria-label="Feeds the search found">{feeds.map(feed => <SearchFeedRow key={feed.url} feed={feed} chatId={chatId} messageId={messageId} />)}</ul>;
 }
 
+/** Verified web search results returned directly by the core's web_search tool, opening safely in the sandboxed browser pane. */
+export function SearchLinks({ links, feeds }: { links: SearchLink[]; feeds?: SearchFeed[] | undefined }) {
+  const { fail } = useApp();
+  const feedUrls = new Set((feeds ?? []).map(feed => feed.url));
+  const shown = links.filter(link => !feedUrls.has(link.url) && Boolean(safeLink(link.url)));
+  if (!shown.length) return null;
+  return (
+    <ul className="found-feeds" aria-label="Web search results">
+      {shown.map(link => {
+        const safe = safeLink(link.url)!;
+        const open = () => { void openPage(safe).catch(fail); };
+        return (
+          <li key={safe} className="dir-row">
+            <span className="tile" aria-hidden="true"><Globe size={16} /></span>
+            <div className="dir-copy">
+              <strong title={link.title}>{link.title}</strong>
+              <span title={safe}>{hostOf(safe)}</span>
+            </div>
+            <div className="dir-trailing">
+              <button type="button" className="icon-btn icon-btn-large" aria-label={`Open ${link.title}`} title={`Open ${safe}`} onClick={open}>
+                <ArrowUpRight size={17} />
+              </button>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** A change the agent made at once, because the person asked for it by name, with one click to take it back. The core decides what Undo does. */
 export function ChangeMade({ change, onUndo }: { change: QuickChange; onUndo(): Promise<boolean> }) {
   const { announce, loadSources, loadStatus } = useApp();
@@ -595,8 +795,9 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
         <div key={exchange.id} className="turn" ref={index === count - 1 ? last : undefined}>
           <Question text={exchange.question} />
           <div className="answer">
-            {exchange.text && <AnswerText text={exchange.text} running={exchange.running} cited={exchange.citations} onOpen={onOpen} />}
+            {exchange.text && <AnswerText text={exchange.text} running={exchange.running} cited={exchange.citations} links={exchange.links} onOpen={onOpen} />}
             {exchange.feeds && exchange.feeds.length > 0 && <SearchFeeds feeds={exchange.feeds} chatId={thread!.threadId} messageId={exchange.messageId} />}
+            {exchange.links && exchange.links.length > 0 && <SearchLinks links={exchange.links} feeds={exchange.feeds} />}
             {exchange.shows && exchange.shows.length > 0 && !exchange.running && <SuggestedShows shows={exchange.shows} />}
             {exchange.changes?.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoChange(threadKey, exchange.id, change.id)} />)}
             {exchange.proposals.map(({ card, state, message, audioNoteId, queueChanged }) => <ProposalCard key={card.id} card={card} state={state} message={message} audioNoteId={audioNoteId} queueChanged={queueChanged} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
@@ -604,8 +805,9 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
             {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
             {exchange.continuation && (
               <div className="answer answer-continuation">
-                {exchange.continuation.text && <AnswerText text={exchange.continuation.text} running={!exchange.continuation.complete} cited={exchange.continuation.citations} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
+                {exchange.continuation.text && <AnswerText text={exchange.continuation.text} running={!exchange.continuation.complete} cited={exchange.continuation.citations} links={exchange.continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
                 {exchange.continuation.feeds && exchange.continuation.feeds.length > 0 && <SearchFeeds feeds={exchange.continuation.feeds} chatId={thread!.threadId} messageId={exchange.continuation.id} />}
+                {exchange.continuation.links && exchange.continuation.links.length > 0 && <SearchLinks links={exchange.continuation.links} feeds={exchange.continuation.feeds} />}
                 {exchange.continuation.shows && exchange.continuation.shows.length > 0 && exchange.continuation.complete && <SuggestedShows shows={exchange.continuation.shows} />}
                 {!exchange.continuation.complete && !exchange.continuation.error && <Working tool={exchange.continuation.tools?.at(-1)?.name ?? null} />}
                 {exchange.continuation.error && <p className="error-text answer-error" role="alert">{exchange.continuation.error}</p>}

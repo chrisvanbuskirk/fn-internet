@@ -9,7 +9,7 @@ import { podcastLinks } from './podcast-audio.js';
  * up with exactly what this file makes, so the two can't drift apart. When a version ships to a real library, save its
  * schema as `test/fixtures/schema-N.sql`, definitions only, so that test keeps upgrading from it.
  */
-export const SCHEMA_VERSION = 47;
+export const SCHEMA_VERSION = 48;
 
 /**
  * The oldest version this app upgrades. Everything before it was made while the app was being built, before its first
@@ -370,6 +370,7 @@ CREATE TABLE agent_messages (
   scope TEXT, citations TEXT NOT NULL DEFAULT '[]', tools TEXT NOT NULL DEFAULT '[]', runtime TEXT,
   complete INTEGER NOT NULL DEFAULT 1, error TEXT, created_at TEXT NOT NULL, read_untrusted INTEGER NOT NULL DEFAULT 0, model TEXT, chosen INTEGER NOT NULL DEFAULT 0, feeds TEXT NOT NULL DEFAULT '[]',
   shows TEXT NOT NULL DEFAULT '[]',
+  links TEXT NOT NULL DEFAULT '[]',
   UNIQUE(chat_id, seq)
   );
 CREATE TABLE agent_proposals (
@@ -767,4 +768,6 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       }
     }
   },
+  // Verified web search result URLs kept with the message that found them (never populated on chat import).
+  48: db => db.exec("ALTER TABLE agent_messages ADD COLUMN links TEXT NOT NULL DEFAULT '[]'"),
 };
