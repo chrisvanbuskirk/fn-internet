@@ -19,11 +19,13 @@ const EVERY_MS = 1000;
  * It only reads: the refresh runs on the server whether this is open or not. Names come from feeds, so they're plain text.
  */
 export function RefreshPanel({ onClose }: { onClose(): void }) {
-  const { refreshing } = useApp();
+  const { bumpEpoch, loadStatus, refreshing } = useApp();
   const [running, setRunning] = useState<RefreshProgress | null>(null);
   const [ended, setEnded] = useState<RefreshProgress | null>(null);
   const [logged, setLogged] = useState<RefreshRun | null | undefined>(undefined);
   const openedAt = useRef(Date.now());
+  const wasRunning = useRef(false);
+  const lastFinishedAt = useRef<string | null>(null);
 
   // Looks once a second while it's open. Each look is a small local read, and nothing here changes anything.
   useEffect(() => {
@@ -33,18 +35,31 @@ export function RefreshPanel({ onClose }: { onClose(): void }) {
       try {
         const now = await api<{ running: RefreshProgress | null; last: RefreshProgress | null }>('/refreshes/current');
         if (stopped) return;
+        const finishedNow = now.last?.finishedAt ?? null;
+        const transitionedToDone = wasRunning.current && !now.running;
+        const newCompletion = Boolean(
+          !now.running
+          && finishedNow
+          && finishedNow !== lastFinishedAt.current
+          && Date.parse(finishedNow) >= openedAt.current,
+        );
+        wasRunning.current = Boolean(now.running);
+        if (finishedNow) lastFinishedAt.current = finishedNow;
         setRunning(now.running);
         setEnded(now.last);
         if (!now.running) {
           const page = await api<Page<RefreshRun>>('/refreshes?limit=1');
           if (!stopped) setLogged(page.items[0] ?? null);
+          if (transitionedToDone || newCompletion) {
+            void loadStatus().then(moved => { if (!moved) bumpEpoch(); }).catch(() => {});
+          }
         }
       } catch { /* The next look tries again. */ }
       if (!stopped) timer = setTimeout(() => void look(), EVERY_MS);
     };
     void look();
     return () => { stopped = true; clearTimeout(timer); };
-  }, []);
+  }, [bumpEpoch, loadStatus]);
 
   // A refresh that ended after this opened is the one it was following, even before the sidebar's spinner stops.
   const justEnded = Boolean(ended?.finishedAt && Date.parse(ended.finishedAt) >= openedAt.current);

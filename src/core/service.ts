@@ -440,6 +440,10 @@ export class InternetService {
   private localModelGen = 0;
   private synthesizingNoteAudio = false;
   private synthesizingSpeech = false;
+  /** Short-lived in-memory cache of synthesized read-aloud MP3s keyed by preview digest so retries never bill twice. */
+  private readonly speechClipCache = new Map<string, { bytes: Buffer; mime: 'audio/mpeg'; provider: SpeechProvider; voice: string; chars: number; until: number }>();
+  /** Monotonic per-note revision counter bumped on edit, delete, or audio removal to prevent stale synthesis writes. */
+  private readonly noteAudioEpoch = new Map<string, number>();
   private readonly now: () => number;
   private readonly connectors = new Map<string, Connector>();
   /** The person's own accounts, for the agent. */
@@ -1441,12 +1445,27 @@ export class InternetService {
     const status = this.credentials.set(id, secret);
     if (id === 'mastodon.accessToken') this.channels.forgetMastodon();
     if (id === 'localModel.apiKey') this.localModelGen += 1;
+    if (id === 'openai.apiKey') this.clearSpeechClipCache('openai');
+    if (id === 'elevenlabs.apiKey') this.clearSpeechClipCache('elevenlabs');
     return status;
   }
   credentialRemove(id: string): CredentialStatus {
     const status = this.credentials.remove(id);
     if (id === 'localModel.apiKey') this.localModelGen += 1;
+    if (id === 'openai.apiKey') this.clearSpeechClipCache('openai');
+    if (id === 'elevenlabs.apiKey') this.clearSpeechClipCache('elevenlabs');
     return status;
+  }
+
+  private clearSpeechClipCache(provider?: SpeechProvider) {
+    if (!provider) { this.speechClipCache.clear(); return; }
+    for (const [digest, entry] of this.speechClipCache) {
+      if (entry.provider === provider) this.speechClipCache.delete(digest);
+    }
+  }
+
+  private bumpNoteAudioEpoch(id: string) {
+    this.noteAudioEpoch.set(id, (this.noteAudioEpoch.get(id) ?? 0) + 1);
   }
 
   private reconciliationInterval(provider: AccountProvider): number { return provider === 'youtube' ? 24 : 168; }
@@ -2974,13 +2993,15 @@ export class InternetService {
     const now = new Date(this.now()).toISOString();
     if (id === undefined) return this.store.noteAdd({ id: randomUUID(), title, body, createdBy, createdAt: now, updatedAt: now });
     if (!this.store.noteChange(id, { title, body, createdBy, now })) throw new Error('Note not found.');
-    // Replacing a note's text invalidates any audio briefing synthesized from the old text.
+    // Replacing a note's text invalidates any in-flight or saved audio briefing from the old text.
+    this.bumpNoteAudioEpoch(id);
     this.briefingAudio.remove(id);
     return this.noteRead(id);
   }
 
   noteDelete(id: string): void {
     if (!this.store.noteRemove(id)) throw new Error('Note not found.');
+    this.bumpNoteAudioEpoch(id);
     this.briefingAudio.remove(id);
   }
 
@@ -3132,6 +3153,16 @@ export class InternetService {
     const keyId = prepared.provider === 'openai' ? 'openai.apiKey' : 'elevenlabs.apiKey';
     const apiKey = this.credentials.get(keyId);
     if (!apiKey) throw new KeyCheckError(`No ${prepared.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
+    const now = this.now();
+    for (const [digest, entry] of this.speechClipCache) {
+      if (entry.until <= now) this.speechClipCache.delete(digest);
+    }
+    const cached = this.speechClipCache.get(prepared.digest);
+    if (cached && cached.until > now) {
+      this.speechClipCache.delete(prepared.digest);
+      this.speechClipCache.set(prepared.digest, cached);
+      return { bytes: cached.bytes, mime: cached.mime, provider: cached.provider, voice: cached.voice, chars: cached.chars };
+    }
     if (this.synthesizingSpeech) throw new KeyCheckError('Another read-aloud request is already running.', 'busy');
     this.synthesizingSpeech = true;
     try {
@@ -3140,8 +3171,22 @@ export class InternetService {
         apiKey,
         text: prepared.spoken,
         voice: prepared.voice,
-        signal: signal ?? AbortSignal.timeout(90_000),
+        signal: signal ?? new AbortController().signal,
       });
+      const entry = {
+        bytes: result.bytes,
+        mime: result.mime,
+        provider: prepared.provider,
+        voice: prepared.voice,
+        chars: prepared.chars,
+        until: this.now() + 15 * 60_000,
+      };
+      this.speechClipCache.set(prepared.digest, entry);
+      while (this.speechClipCache.size > 8) {
+        const oldest = this.speechClipCache.keys().next().value;
+        if (!oldest) break;
+        this.speechClipCache.delete(oldest);
+      }
       return { bytes: result.bytes, mime: result.mime, provider: prepared.provider, voice: prepared.voice, chars: prepared.chars };
     } finally {
       this.synthesizingSpeech = false;
@@ -3171,9 +3216,28 @@ export class InternetService {
     return { note, provider, voice, spoken, truncated: fullSpoken.length > spoken.length, maxChars, digest };
   }
 
-  noteAudioMeta(id: string): { audio: NoteAudioMeta | null; providers: SpeechProvider[] } {
+  noteAudioMeta(id: string): {
+    audio: NoteAudioMeta | null;
+    providers: SpeechProvider[];
+    previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string }>>;
+  } {
     this.noteRead(id);
-    return { audio: this.briefingAudio.meta(id), providers: this.speechProvidersConfigured() };
+    const providers = this.speechProvidersConfigured();
+    const previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string }>> = {};
+    for (const provider of providers) {
+      try {
+        const preview = this.noteAudioPreview(id, { provider });
+        previews[provider] = {
+          chars: preview.spoken.length,
+          maxChars: preview.maxChars,
+          truncated: preview.truncated,
+          cost: estimateSpeechCost(provider, preview.spoken.length),
+          digest: preview.digest,
+          voice: preview.voice,
+        };
+      } catch { /* Empty note or unusable provider voice simply omits preview. */ }
+    }
+    return { audio: this.briefingAudio.meta(id), providers, previews };
   }
 
   noteAudioStream(id: string, range?: string) {
@@ -3183,7 +3247,10 @@ export class InternetService {
 
   noteAudioDelete(id: string): { deleted: boolean } {
     this.noteRead(id);
-    return { deleted: this.briefingAudio.remove(id) };
+    this.bumpNoteAudioEpoch(id);
+    const deleted = this.briefingAudio.remove(id);
+    if (deleted) this.store.noteTouch(id, new Date(this.now()).toISOString());
+    return { deleted };
   }
 
   async noteAudioGenerate(id: string, input: unknown = {}, signal?: AbortSignal): Promise<NoteAudioMeta> {
@@ -3201,6 +3268,8 @@ export class InternetService {
     const apiKey = this.credentials.get(credentialId);
     if (!apiKey) throw new KeyCheckError(`No ${preview.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
     if (this.synthesizingNoteAudio) throw new KeyCheckError('Another audio briefing is already being generated.', 'busy');
+    const startEpoch = this.noteAudioEpoch.get(id) ?? 0;
+    const startDigest = preview.digest;
     this.synthesizingNoteAudio = true;
     try {
       const result = await this.speechSynthesizer({
@@ -3208,19 +3277,28 @@ export class InternetService {
         apiKey,
         text: preview.spoken,
         voice: preview.voice,
-        signal: signal ?? AbortSignal.timeout(90_000),
+        signal: signal ?? new AbortController().signal,
       });
-      // Re-verify note still exists before saving audio so a deleted note never leaves an orphan file.
-      this.noteRead(id);
-      return this.briefingAudio.save(id, result.bytes, {
+      // Re-verify note was not edited, deleted, or had audio explicitly removed while synthesis ran.
+      if ((this.noteAudioEpoch.get(id) ?? 0) !== startEpoch) {
+        throw new AccountError('This note changed while its audio was generating. Generate again if you still want audio for the updated note.');
+      }
+      const after = this.noteAudioPreview(id, { provider: preview.provider, voice: preview.voice });
+      if (after.digest !== startDigest) {
+        throw new AccountError('This note changed while its audio was generating. Generate again if you still want audio for the updated note.');
+      }
+      const now = new Date(this.now()).toISOString();
+      const saved = this.briefingAudio.save(id, result.bytes, {
         noteId: id,
         provider: preview.provider,
         voice: preview.voice,
         mime: 'audio/mpeg',
         bytes: result.bytes.length,
         chars: preview.spoken.length,
-        generatedAt: new Date(this.now()).toISOString(),
+        generatedAt: now,
       });
+      this.store.noteTouch(id, now);
+      return saved;
     } finally {
       this.synthesizingNoteAudio = false;
     }
@@ -4023,7 +4101,7 @@ export class InternetService {
       else if (change.kind === 'source') sources.push(change.source);
       else if (change.kind === 'episode') feed.episodes.push(change.episode);
       else if (change.kind === 'chat') feed.chats?.push(change.chat);
-      else if (change.kind === 'note') feed.notes.push(change.note);
+      else if (change.kind === 'note') feed.notes.push(this.briefingAudio.meta(change.note.id) ? { ...change.note, hasAudio: true } : change.note);
       else feed.gone.push(change.gone);
     }
     feed.sources = this.sourceViews(sources);

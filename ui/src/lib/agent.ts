@@ -266,6 +266,31 @@ export async function agentApi<T>(path: string, { method = 'GET', body, signal }
   return data as T;
 }
 
+/** A POST expecting binary MP3 audio from a route gated by this server run's host token. */
+export async function agentAudioBlob(path: string, { body, signal }: { body: unknown; signal?: AbortSignal }): Promise<Blob> {
+  const response = await fetch(`${apiBase()}/api/v1${path}`, {
+    method: 'POST',
+    signal: signal ?? null,
+    credentials: 'omit',
+    cache: 'no-store',
+    headers: {
+      Accept: 'audio/mpeg, application/json',
+      'Content-Type': 'application/json',
+      'X-Fn-Internet': '1',
+      ...await agentHeaders(),
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    let payload: { error?: string; field?: string } = {};
+    try { payload = (await response.json()) as typeof payload; } catch { /* Non-JSON error body. */ }
+    const message = payload.error || `The request could not be completed (${response.status}).`;
+    const field = payload.field?.trim();
+    throw new Error(field && !message.toLowerCase().includes(field.toLowerCase()) ? `${message} (${field})` : message);
+  }
+  return response.blob();
+}
+
 /** Lets a stored chat carry on when someone sends another message. */
 export function seedThread(key: string, chatId: string, runtime: string | null): void {
   publish(key, thread => thread.threadId === chatId && thread.runtime === runtime ? thread : { ...thread, threadId: chatId, runtime });

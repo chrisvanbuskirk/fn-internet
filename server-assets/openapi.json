@@ -19973,7 +19973,7 @@
       "post": {
         "operationId": "listSpeechVoices",
         "summary": "List available voices for OpenAI or fetch the saved ElevenLabs account's voice library",
-        "description": "Returns built-in OpenAI voices immediately, or fetches the user's ElevenLabs account voice list with a free GET /v1/voices read using the saved ElevenLabs API key. Only on the host computer.",
+        "description": "Returns built-in OpenAI voices immediately, or fetches the user's ElevenLabs account voice list with a free GET /v1/voices read using the saved ElevenLabs API key. Only on the host computer with the app token.",
         "parameters": [
           {
             "name": "X-Fn-Internet",
@@ -19984,6 +19984,14 @@
               "const": "1"
             },
             "description": "Required mutation marker. This is not an authentication secret."
+          },
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Idempotency-Key",
@@ -20116,7 +20124,7 @@
       "post": {
         "operationId": "previewSpeechReadAloud",
         "summary": "Preview character count, cost ceiling, and confirmation digest before cloud read-aloud",
-        "description": "Cleans article or chat text locally and returns the character count, truncation flag, upper-bound dollar cost disclosure, and SHA-256 confirmation digest required by POST /speech/synthesize. Sends nothing over the network. Only on the host computer.",
+        "description": "Cleans article or chat text locally and returns the character count, truncation flag, upper-bound dollar cost disclosure, and SHA-256 confirmation digest required by POST /speech/synthesize. Sends nothing over the network. Only on the host computer with the app token.",
         "parameters": [
           {
             "name": "X-Fn-Internet",
@@ -20129,15 +20137,11 @@
             "description": "Required mutation marker. This is not an authentication secret."
           },
           {
-            "name": "Idempotency-Key",
+            "name": "X-Fn-Internet-Agent",
             "in": "header",
-            "required": false,
-            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID.",
+            "required": true,
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7e]+$"
+              "type": "string"
             }
           }
         ],
@@ -20216,7 +20220,7 @@
       "post": {
         "operationId": "synthesizeSpeechReadAloud",
         "summary": "Generate read-aloud MP3 audio via OpenAI or ElevenLabs after cost confirmation",
-        "description": "Synthesizes spoken MP3 audio for plain text using the saved OpenAI or ElevenLabs API key. Requires the matching SHA-256 digest from POST /speech/preview so no paid call can run without an upfront cost calculation. Only on the host computer, one synthesis at a time.",
+        "description": "Synthesizes spoken MP3 audio for plain text using the saved OpenAI or ElevenLabs API key. Requires the matching SHA-256 digest from POST /speech/preview so no paid call can run without an upfront cost calculation. Recent clips are cached in memory by digest so retries do not bill twice. Only on the host computer with the app token, one synthesis at a time.",
         "parameters": [
           {
             "name": "X-Fn-Internet",
@@ -20229,15 +20233,11 @@
             "description": "Required mutation marker. This is not an authentication secret."
           },
           {
-            "name": "Idempotency-Key",
+            "name": "X-Fn-Internet-Agent",
             "in": "header",
-            "required": false,
-            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID.",
+            "required": true,
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7e]+$"
+              "type": "string"
             }
           }
         ],
@@ -28823,6 +28823,40 @@
           }
         }
       },
+      "NoteAudioPreview": {
+        "type": "object",
+        "required": [
+          "chars",
+          "maxChars",
+          "truncated",
+          "cost",
+          "digest",
+          "voice"
+        ],
+        "properties": {
+          "chars": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "cost": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "voice": {
+            "type": "string"
+          }
+        }
+      },
       "NoteAudioStatus": {
         "type": "object",
         "required": [
@@ -28848,6 +28882,18 @@
                 "openai",
                 "elevenlabs"
               ]
+            }
+          },
+          "previews": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "openai": {
+                "$ref": "#/components/schemas/NoteAudioPreview"
+              },
+              "elevenlabs": {
+                "$ref": "#/components/schemas/NoteAudioPreview"
+              }
             }
           }
         }

@@ -146,6 +146,7 @@ export function App() {
   const [panel, showPanel] = useState<SidePanel | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const statusSeq = useRef(0);
   // What the window last knew of refreshing, when it last reloaded its views for one, and a refresh it asked for and is
   // following because its request was lost, with the section's name for the message.
   const seen = useRef<Seen | null>(null);
@@ -352,10 +353,14 @@ export function App() {
   }, []);
 
   const loadStatus = useCallback(async (): Promise<boolean> => {
+    const seq = ++statusSeq.current;
     clearTimeout(statusTimer.current);
     const next = await api<Status>('/status');
-    const moved = libraryMoved(seen.current, next);
-    seen.current = { syncing: next.syncing, lastSyncedAt: next.lastSyncedAt };
+    // Ignore stale responses if a newer status poll has already started.
+    if (seq !== statusSeq.current) return false;
+    const nextSeen: Seen = { syncing: next.syncing, lastSyncedAt: next.lastSyncedAt, total: next.total, sourceCount: next.sourceCount };
+    const moved = libraryMoved(seen.current, nextSeen);
+    seen.current = nextSeen;
     setStatus(next);
     // What People shows as unread is the core's count of its own list, read whenever the library's counts are.
     void api<{ total: number }>('/people/posts?unread=true&limit=1').then(page => setPeopleUnread(page.total)).catch(() => {});
@@ -384,7 +389,10 @@ export function App() {
     try {
       const result = await api<SyncResponse>('/sync', { method: 'POST', body });
       await loadStatus();
-      if (caughtUpAt.current < askedAt) setEpoch(value => value + 1);
+      if (caughtUpAt.current < askedAt) {
+        caughtUpAt.current = Date.now();
+        setEpoch(value => value + 1);
+      }
       reportSync(result, label);
     } catch (value) {
       // A long refresh can outlast the window's request, and one can already be running. Either way the server carries
@@ -394,7 +402,15 @@ export function App() {
       if (now?.syncing || ended) {
         followLabel.current = label;
         following.current = askedAt;
-        void loadStatus().catch(() => {});
+        if (ended) {
+          await loadStatus().catch(() => {});
+          if (caughtUpAt.current < askedAt) {
+            caughtUpAt.current = Date.now();
+            setEpoch(value => value + 1);
+          }
+        } else {
+          void loadStatus().catch(() => {});
+        }
       } else fail(value);
     } finally {
       clearTimeout(look);
@@ -411,6 +427,10 @@ export function App() {
     const askedAt = following.current;
     const label = followLabel.current;
     following.current = null;
+    if (caughtUpAt.current < askedAt) {
+      caughtUpAt.current = Date.now();
+      setEpoch(value => value + 1);
+    }
     void api<Page<RefreshRun>>('/refreshes?limit=1').then(async page => {
       const run = refreshFor(page.items, askedAt);
       if (run) reportSync({ ok: run.failed === 0, items: [], failures: [], run: await api<RefreshRunDetail>(`/refreshes/${encodeURIComponent(run.id)}`) }, label);
@@ -496,6 +516,15 @@ export function App() {
     void loadSources().catch(fail);
     void loadKeys().catch(() => {});
   }, [epoch, fail, loadKeys, loadSources, loadStatus, server?.state]);
+
+  // Quietly poll /status while the window is visible so scheduled or external refreshes update open views automatically.
+  useEffect(() => {
+    if (server?.state !== 'running') return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void loadStatus().catch(() => {});
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [loadStatus, server?.state]);
 
   // The app opens to Home once someone has chosen a page, unless the address says otherwise, as it does when the window
   // is replaced to get away from a frozen page. A page that never finished drawing, or was refused, opens as Today.

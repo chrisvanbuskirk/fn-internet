@@ -164,25 +164,23 @@ export function SpeechBar() {
             <option key={rate} value={rate}>{rate}×</option>
           ))}
         </select>
-        {!isSystem && (
-          <details className="playback-volume">
-            <summary className="icon-btn" aria-label="Volume" title="Volume">
-              {speech.volume ? <Volume2 size={16} /> : <VolumeX size={16} />}
-            </summary>
-            <label>
-              Volume
-              <input
-                type="range"
-                aria-label="Read aloud volume"
-                min={0}
-                max={1}
-                step={0.05}
-                value={speech.volume}
-                onChange={event => speech.setVolume(event.currentTarget.valueAsNumber)}
-              />
-            </label>
-          </details>
-        )}
+        <details className="playback-volume">
+          <summary className="icon-btn" aria-label="Volume" title="Volume">
+            {speech.volume ? <Volume2 size={16} /> : <VolumeX size={16} />}
+          </summary>
+          <label>
+            Volume
+            <input
+              type="range"
+              aria-label="Read aloud volume"
+              min={0}
+              max={1}
+              step={0.05}
+              value={speech.volume}
+              onChange={event => speech.setVolume(event.currentTarget.valueAsNumber)}
+            />
+          </label>
+        </details>
         <button
           type="button"
           className="icon-btn"

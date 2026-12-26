@@ -229,7 +229,8 @@ export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistan
 export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId: string; chatTitle: string; archived: boolean; messageId: string | null; proposalId: string | null; role: 'user' | 'assistant' | null; createdAt: string; snippet: string; highlights: [number, number][] }
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string; hasAudio?: boolean }
 export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; mime: 'audio/mpeg'; bytes: number; chars: number; generatedAt: string }
-export interface NoteAudioStatus { audio: NoteAudioMeta | null; providers: ('openai' | 'elevenlabs')[] }
+export interface NoteAudioPreview { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string }
+export interface NoteAudioStatus { audio: NoteAudioMeta | null; providers: ('openai' | 'elevenlabs')[]; previews?: Partial<Record<'openai' | 'elevenlabs', NoteAudioPreview>> }
 export type ReadAloudProvider = 'system' | 'openai' | 'elevenlabs';
 export type CloudSpeechProvider = 'openai' | 'elevenlabs';
 export interface SpeechVoiceOption { id: string; name: string; detail?: string; category?: string }

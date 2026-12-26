@@ -84,11 +84,12 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
  * earlier questions are here after the app was closed, or when they were asked on a phone. Nothing shows for a place
  * with no chat yet, or once the person has asked for a new one.
  */
-export function ChatSoFar({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: Item): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
+export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }: { threadKey: string; scrollToEnd?: boolean; onOpen(item: Item): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
   const { epoch, fail } = useApp();
   const thread = useThread(threadKey);
   const chatId = thread?.threadId ?? null;
   const [stored, setStored] = useState<{ chatId: string; messages: ChatMessage[] } | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const load = useCallback(async (id: string) => {
     const found = await loadChat(id);
     setStored(found.chat ? { chatId: id, messages: found.messages } : null);
@@ -101,9 +102,19 @@ export function ChatSoFar({ threadKey, onOpen, onChanged }: { threadKey: string;
       .catch(() => { if (current) setStored(null); });
     return () => { current = false; };
   }, [chatId, epoch]);
-  if (!stored || stored.chatId !== chatId) return null;
-  const earlier = settledMessages(stored.messages, thread?.exchanges ?? []);
-  if (!earlier.length) return null;
+  const earlier = stored && stored.chatId === chatId ? settledMessages(stored.messages, thread?.exchanges ?? []) : [];
+  const hasLiveExchange = Boolean(thread && thread.exchanges.length > 0);
+  // When prior history loads asynchronously above a newly submitted question (or in a dedicated section chat pane),
+  // scroll the enclosing .detail-scroll all the way down so the newest question and live answer stay in view.
+  useEffect(() => {
+    if (!earlier.length || (!scrollToEnd && !hasLiveExchange)) return;
+    const frame = requestAnimationFrame(() => {
+      const scroller = sectionRef.current?.closest('.detail-scroll');
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [chatId, earlier.length, scrollToEnd, hasLiveExchange]);
+  if (!stored || stored.chatId !== chatId || !earlier.length) return null;
   // A cited story opens here in the reader. One that has left the library (404) opens as its page.
   const cited = (item: ChatMessage['citations'][number]) => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen, error => {
     if (!isNotFound(error)) { fail(error); return; }
@@ -116,7 +127,7 @@ export function ChatSoFar({ threadKey, onOpen, onChanged }: { threadKey: string;
     if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed);
   };
   return (
-    <section className="answers answers-earlier" aria-label="Earlier in this chat">
+    <section ref={sectionRef} className="answers answers-earlier" aria-label="Earlier in this chat">
       {earlier.map((message, index) => {
         const question = message.role === 'assistant' ? earlier.slice(0, index).reverse().find(entry => entry.role === 'user')?.text : undefined;
         const canAutomate = !threadKey.startsWith('item:') && !threadKey.startsWith('note:') && threadKey !== 'onboarding' && !threadKey.startsWith('onboarding:');

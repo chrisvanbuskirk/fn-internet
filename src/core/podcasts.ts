@@ -758,6 +758,7 @@ export class PodcastLibrary {
     this.item(id);
     this.store.podcasts.cancel(id);
     this.store.settingRemove(`podcast.provider.${id}`);
+    this.store.settingRemove(`podcast.elevenlabsDispatched.${id}`);
     this.checkActive();
     return this.read(id);
   }
@@ -821,6 +822,7 @@ export class PodcastLibrary {
       if (kind === 'transcript') {
         if (provider) this.store.settingSet(`podcast.provider.${id}`, provider);
         else this.store.settingRemove(`podcast.provider.${id}`);
+        this.store.settingRemove(`podcast.elevenlabsDispatched.${id}`);
       }
     }
     this.store.podcasts.enqueue(id, kind, automatic);
@@ -956,7 +958,23 @@ export class PodcastLibrary {
     if (this.closed) return;
     if (this.probing) { this.store.podcasts.finishChapterFile(this.probing.token, null); this.probing.controller.abort(); }
     if (this.scanning) { this.store.podcasts.releaseSilences(this.scanning.token); this.scanning.controller.abort(); }
-    this.modelDownloads.stop(); this.closed = true; if (this.timer) clearInterval(this.timer); this.timer = null; for (const job of this.active.values()) { this.store.podcasts.release(job.token); job.controller.abort(); } }
+    this.modelDownloads.stop();
+    this.closed = true;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    for (const [lane, job] of this.active.entries()) {
+      const dispatchKey = `podcast.elevenlabsDispatched.${job.itemId}`;
+      if (lane === 'transcript' && (job.provider === 'elevenlabs' || Boolean(this.store.settingGet(dispatchKey)))) {
+        // Never re-queue a paid ElevenLabs upload across a restart; fail cleanly so the user can decide whether to retry.
+        this.store.podcasts.finish(job.token, 'ElevenLabs transcription was interrupted after starting. Request it again if you still need it.');
+        this.store.settingRemove(`podcast.provider.${job.itemId}`);
+        this.store.settingRemove(dispatchKey);
+      } else {
+        this.store.podcasts.release(job.token);
+      }
+      job.controller.abort();
+    }
+  }
   async settled() {
     await this.running;
     while (this.lanes.size) await Promise.allSettled([...this.lanes.values()]);
@@ -1073,7 +1091,10 @@ export class PodcastLibrary {
         if (!this.closed) this.store.podcasts.finish(token, null);
       } catch (error) {
         if (!this.closed) {
-          if (job.kind === 'transcript') this.store.settingRemove(`podcast.provider.${job.itemId}`);
+          if (job.kind === 'transcript') {
+            this.store.settingRemove(`podcast.provider.${job.itemId}`);
+            this.store.settingRemove(`podcast.elevenlabsDispatched.${job.itemId}`);
+          }
           this.store.podcasts.finish(token, error instanceof Error && /^(No audio|Not enough|Set up|Add your ElevenLabs|ElevenLabs |Automatic downloads|Local transcription|This episode|Podcast audio for the whole library)/.test(error.message) ? error.message : 'Podcast processing failed or was interrupted. You can retry this episode.');
         }
       } finally {
@@ -1175,6 +1196,12 @@ export class PodcastLibrary {
     let origin: PodcastTranscriptOrigin = 'publisher';
     if (requestedProvider === 'elevenlabs') {
       origin = 'elevenlabs';
+      const dispatchKey = `podcast.elevenlabsDispatched.${item.id}`;
+      if (this.store.settingGet(dispatchKey)) {
+        this.store.settingRemove(dispatchKey);
+        this.store.settingRemove(`podcast.provider.${item.id}`);
+        throw new PodcastError('ElevenLabs transcription was interrupted after starting. Request it again if you still need it to avoid duplicate charges.');
+      }
       this.setProgress('transcript', token, { provider: 'elevenlabs', stage: 'downloading', progress: null });
       const apiKey = this.elevenLabsKey();
       if (!apiKey) throw new PodcastError('Add your ElevenLabs API key in Connections first.', 'not_set_up');
@@ -1183,6 +1210,7 @@ export class PodcastLibrary {
       const show = this.source(item.sourceId);
       const credits = this.store.podcasts.discovery(item.sourceId);
       const keyterms = elevenLabsKeyterms({ showName: show.name, hosts: credits.hosts, episodeTitle: item.title });
+      this.store.settingSet(dispatchKey, { file: recordedFile, at: new Date(this.now()).toISOString() });
       this.setProgress('transcript', token, { stage: 'uploading', progress: 0 });
       const response = await this.elevenLabsTranscriber({
         apiKey,
@@ -1229,6 +1257,7 @@ export class PodcastLibrary {
       if (recordedFile?.endsWith('.media') && recordedFile !== this.store.podcasts.state(item.id).file) throw new PodcastError('This episode’s audio changed during transcription. Try again with the current download.');
       this.store.podcasts.setTranscript(item.id, { origin, createdAt: new Date(this.now()).toISOString(), segments, ...(speakers ? { speakers } : {}) }, recordedFile);
       this.store.settingRemove(`podcast.provider.${item.id}`);
+      this.store.settingRemove(`podcast.elevenlabsDispatched.${item.id}`);
     });
     this.maybeGenerateChapters(item.id, job.automatic);
   }

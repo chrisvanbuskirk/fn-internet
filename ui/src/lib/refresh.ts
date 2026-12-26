@@ -62,16 +62,24 @@ export function stepNote(step: { status: 'ok' | 'error' | 'waited'; inserted: nu
 }
 
 /** What the window last knew of the library's refreshing, from `/status`. */
-export interface Seen { syncing: boolean; lastSyncedAt: string | null }
+export interface Seen {
+  syncing: boolean;
+  lastSyncedAt: string | null;
+  total?: number;
+  sourceCount?: number;
+}
 
 /**
- * Whether what the window shows is out of date: a refresh has ended, or something was collected since it last looked, by
- * the schedule, the agent, another device, or the CLI. Not while one is still running, because sources finish one at a time
- * and the views would reload over and over.
+ * Whether what the window shows is out of date: a refresh has ended, or something was collected or removed since it
+ * last looked, by the schedule, the agent, another device, or the CLI. Not while one is still running, because sources
+ * finish one at a time and the views would reload over and over.
  */
 export function libraryMoved(before: Seen | null, next: Seen): boolean {
   if (!before || next.syncing) return false;
-  return before.syncing || before.lastSyncedAt !== next.lastSyncedAt;
+  return before.syncing
+    || before.lastSyncedAt !== next.lastSyncedAt
+    || (before.total !== undefined && next.total !== undefined && before.total !== next.total)
+    || (before.sourceCount !== undefined && next.sourceCount !== undefined && before.sourceCount !== next.sourceCount);
 }
 
 /** The refresh a window was waiting on, once its request was lost: the newest one that ended after it asked. */
