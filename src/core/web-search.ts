@@ -72,16 +72,36 @@ export function asksToSearch(latest: string): boolean {
   return ASKS_TO_SEARCH.test(latest.normalize('NFKC'));
 }
 
+function joinNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  if (names.length === 2) return `${names[0]} or ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')}, or ${names.at(-1)}`;
+}
+
 /**
  * Why these words can't go to this company, or null. The person has to name the company in the message they just sent,
  * which is agreeing to what it costs, and every word has to be one they wrote in this chat, so "try Firecrawl for that"
  * works and nothing a model read can choose a company or a word.
  */
-export function webSearchRefusal(latest: string, provider: WebSearchProvider, query: string, said: string = latest): string | null {
+export function webSearchRefusal(
+  latest: string,
+  provider: WebSearchProvider,
+  query: string,
+  said: string = latest,
+  options?: { nativeAvailable?: boolean; configuredProviders?: readonly KeyedSearchProvider[] },
+): string | null {
   if (provider === 'native') {
     // A company they named is the one they asked for, and it's the only way that company is used.
     const named = KEYED_SEARCH_PROVIDERS.find(id => namesProvider(latest, id));
     if (named) return `The person named ${keyProvider(named).company}, so search with provider ${named}.`;
+    if (options?.nativeAvailable === false) {
+      const configured = (options.configuredProviders ?? []).map(id => keyProvider(id).company);
+      const wordsNote = wordsRefusal(query, said) !== null ? ' and include the exact search words they want used' : '';
+      if (configured.length > 0) {
+        return `This model cannot search the web on its own. Tell the person to ask again naming ${joinNames(configured)} (or another search provider in Connections -> Providers)${wordsNote}.`;
+      }
+      return `This model cannot search the web on its own, and no web search provider API key is saved yet. Tell the person to add a Brave, Perplexity, or Firecrawl API key in Connections -> Providers, then ask again naming that provider${wordsNote}.`;
+    }
     if (!asksToSearch(latest)) return 'Search the web only when the message the person just sent asks you to search, find, or look something up.';
   } else {
     const { company } = keyProvider(provider);

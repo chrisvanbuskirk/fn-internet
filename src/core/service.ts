@@ -24,7 +24,7 @@ import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, rese
 import { imageUrl } from '../connectors/images.js';
 import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { classifyPublicFetchError, extractPublicArticle, pageContents } from './pages.js';
-import { ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsVoices, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
+import { ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsVoices, OPENAI_DEFAULT_VOICE, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechAudioMime, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
 import { postImage, postWords, type AgentImageSlot, type PostImageSlot } from './posts.js';
@@ -48,7 +48,7 @@ import { planConnection } from './connections.js';
 import { KEY_PROVIDERS } from './providers.js';
 import { LOCAL_MODEL_SETTING, LocalModelConfigError, parseLocalModelUrl, type LocalModelSettings } from './agent-local.js';
 import { checkKey, KeyCheckError, type KeyCheckResult } from './key-check.js';
-import { BRAVE_GAP_MS, readWebPage, RequestPacer, searchNatively, searchWeb, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
+import { BRAVE_GAP_MS, KEYED_SEARCH_PROVIDERS, keyProvider, readWebPage, RequestPacer, searchNatively, searchWeb, type KeyedSearchProvider, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
 import { createRssConnector } from '../connectors/rss.js';
 import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
@@ -440,8 +440,8 @@ export class InternetService {
   private localModelGen = 0;
   private synthesizingNoteAudio = false;
   private synthesizingSpeech = false;
-  /** Short-lived in-memory cache of synthesized read-aloud MP3s keyed by preview digest so retries never bill twice. */
-  private readonly speechClipCache = new Map<string, { bytes: Buffer; mime: 'audio/mpeg'; provider: SpeechProvider; voice: string; chars: number; until: number }>();
+  /** Short-lived in-memory cache of synthesized read-aloud clips keyed by preview digest so retries never bill twice. */
+  private readonly speechClipCache = new Map<string, { bytes: Buffer; mime: SpeechAudioMime; provider: SpeechProvider; voice: string; chars: number; until: number }>();
   /** Monotonic per-note revision counter bumped on edit, delete, or audio removal to prevent stale synthesis writes. */
   private readonly noteAudioEpoch = new Map<string, number>();
   private readonly now: () => number;
@@ -3005,6 +3005,16 @@ export class InternetService {
     this.briefingAudio.remove(id);
   }
 
+  /** Web search providers that have an API key saved on this computer (presence check only; never decrypts values). */
+  configuredSearchProviders(): KeyedSearchProvider[] {
+    if (this.credentials.locked()) return [];
+    const available: KeyedSearchProvider[] = [];
+    for (const id of KEYED_SEARCH_PROVIDERS) {
+      try { if (this.credentials.status(keyProvider(id).credentialId).configured) available.push(id); } catch { /* Unreadable key is skipped. */ }
+    }
+    return available;
+  }
+
   /** Speech providers that have an API key saved on this computer (presence check only; never decrypts values). */
   speechProvidersConfigured(): SpeechProvider[] {
     if (this.credentials.locked()) return [];
@@ -3021,7 +3031,7 @@ export class InternetService {
     const provider: ReadAloudProvider = raw?.provider === 'openai' || raw?.provider === 'elevenlabs' ? raw.provider : 'system';
     const openaiVoice = typeof raw?.openaiVoice === 'string' && (OPENAI_TTS_VOICES as readonly string[]).includes(raw.openaiVoice)
       ? raw.openaiVoice
-      : 'nova';
+      : OPENAI_DEFAULT_VOICE;
     const elevenlabsVoice = typeof raw?.elevenlabsVoice === 'string' && ELEVENLABS_VOICE_PATTERN.test(raw.elevenlabsVoice)
       ? raw.elevenlabsVoice
       : ELEVENLABS_DEFAULT_VOICE;
@@ -3043,7 +3053,7 @@ export class InternetService {
       elevenlabsPresets: ELEVENLABS_PRESET_VOICES,
       pricing: {
         system: 'Free, using voices on this computer',
-        openai: '$15 per 1M characters (~$0.015 per 1,000) via OpenAI API key',
+        openai: 'OpenAI Realtime (gpt-realtime-2.1-mini): $0.60/1M text in, $20/1M audio out (at most ~$0.09 per clip) via OpenAI API key',
         elevenlabs: 'Up to ~$0.30 per 1,000 characters via ElevenLabs API key',
       },
     };
@@ -3136,8 +3146,8 @@ export class InternetService {
     };
   }
 
-  /** Synthesizes spoken MP3 audio for desktop read-aloud after explicit cost confirmation (bound by preview digest). */
-  async speechSynthesize(input: unknown, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: 'audio/mpeg'; provider: SpeechProvider; voice: string; chars: number }> {
+  /** Synthesizes spoken WAV or MP3 audio for desktop read-aloud after explicit cost confirmation (bound by preview digest). */
+  async speechSynthesize(input: unknown, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: SpeechAudioMime; provider: SpeechProvider; voice: string; chars: number }> {
     const parsed = z.strictObject({
       provider: z.enum(['openai', 'elevenlabs']),
       title: z.string().max(400).optional(),
@@ -3292,7 +3302,7 @@ export class InternetService {
         noteId: id,
         provider: preview.provider,
         voice: preview.voice,
-        mime: 'audio/mpeg',
+        mime: result.mime,
         bytes: result.bytes.length,
         chars: preview.spoken.length,
         generatedAt: now,

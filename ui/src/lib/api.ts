@@ -77,7 +77,7 @@ export async function apiAudioBlob(path: string, { body, signal }: { body: unkno
     credentials: 'omit',
     cache: 'no-store',
     headers: {
-      Accept: 'audio/mpeg, application/json',
+      Accept: 'audio/wav, audio/mpeg, application/json',
       'Content-Type': 'application/json',
       'X-Fn-Internet': '1',
     },

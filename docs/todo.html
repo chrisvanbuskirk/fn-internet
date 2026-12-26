@@ -94,7 +94,7 @@
 
 <h3 id="reading">Reading</h3>
 <ul>
-<li><input disabled="" type="checkbox"> Read an article aloud with your own ElevenLabs, OpenAI, or xAI key, in the podcast player. It reads the article's whole text, which the library keeps when its feed carries it. The words go to the company you chose, so it starts only from a click on that article, which says what it costs: from xAI's $0.015 to ElevenLabs's $0.08 for each 1,000 characters, a 1,500-word article is about $0.15 to $0.70. OpenAI retires its speech models on January 6, 2027, so OpenAI would mean its realtime model, <code>gpt-realtime-2.1-mini</code>. Decide where the audio is kept and for how long, and whether the agent may propose one. The keys can be saved in <a href="account-setup.html#providers-with-an-api-key">Providers</a> already.</li>
+<li><input disabled="" type="checkbox"> Optional xAI speech synthesis (<code>xai.apiKey</code>) alongside the built-in system voices, OpenAI Realtime (<code>gpt-realtime-2.1-mini</code>), and ElevenLabs Read Aloud and note audio briefings already shipped. See <a href="audio.html">Read aloud &amp; audio</a>.</li>
 <li><input disabled="" type="checkbox"> Tell the agent which items have whole text when it lists them. <code>item_read</code> returns it, but a list doesn't say which items have more than a summary, so the agent finds out by reading one.</li>
 <li><input disabled="" type="checkbox"> Notifications for a favorite person posting or an automation that finished or waits on a card. Phone push delivery remains open.</li>
 <li><input disabled="" type="checkbox"> Decide whether sign-ins in the Browser view should last across launches. Today they end when the page closes, which is why nothing about them can leak, and why a paid site asks again each time.</li>

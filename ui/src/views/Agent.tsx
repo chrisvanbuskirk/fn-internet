@@ -413,8 +413,10 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
     }
     const capped = Math.min(noteBodyLength, provider === 'openai' ? 4_000 : 10_000);
     if (provider === 'openai') {
-      const ceilCents = Math.max(1, Math.ceil((capped / 1_000_000) * 15 * 100));
-      return `Sends up to ${capped.toLocaleString('en-US')} characters to OpenAI (at most $${(ceilCents / 100).toFixed(2)}).`;
+      const inputTokens = Math.ceil(capped / 3) + 80;
+      const outputTokens = Math.min(4_096, Math.max(100, Math.ceil(capped * 2.4)));
+      const ceilCents = Math.max(1, Math.ceil((inputTokens * 0.60 + outputTokens * 20) / 10_000));
+      return `Sends up to ${capped.toLocaleString('en-US')} characters to OpenAI Realtime (at most $${(ceilCents / 100).toFixed(2)}).`;
     }
     const ceilCents = Math.max(1, Math.ceil((capped / 1_000) * 0.30 * 100));
     return `Sends up to ${capped.toLocaleString('en-US')} characters to ElevenLabs (at most $${(ceilCents / 100).toFixed(2)}).`;

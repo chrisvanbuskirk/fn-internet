@@ -14,6 +14,7 @@ import { otherDevice } from './fixtures/other-device.mjs';
 const TAILNET = { 'x-forwarded-for': '100.64.0.1' };
 const AGENT_TOKEN = 'b'.repeat(43);
 const FAKE_MP3 = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'), Buffer.alloc(64, 0xaa)]);
+const FAKE_WAV = Buffer.concat([Buffer.from('RIFF\x4c\x00\x00\x00WAVEfmt '), Buffer.alloc(44, 0x11)]);
 
 async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'fn-internet-speech-'));
@@ -70,21 +71,26 @@ test('speech settings default to free system voice, persist updates, and drive n
   const initial = await call('/speech/settings');
   assert.equal(initial.status, 200);
   assert.equal(initial.data.provider, 'system');
-  assert.equal(initial.data.openaiVoice, 'nova');
+  assert.equal(initial.data.openaiVoice, 'marin');
   assert.equal(initial.data.elevenlabsVoice, ELEVENLABS_DEFAULT_VOICE);
   assert.equal(initial.data.elevenlabsVoiceName, 'Rachel');
   assert.equal(initial.data.speed, 1);
   assert.deepEqual(initial.data.providers, []);
-  assert.equal(initial.data.openaiVoices.length, 9);
+  assert.equal(initial.data.openaiVoices.length, 10);
   assert.ok(initial.data.elevenlabsPresets.length >= 6);
-  assert.match(initial.data.pricing.openai, /\$15/);
+  assert.match(initial.data.pricing.openai, /gpt-realtime-2\.1-mini/);
+
+  // Legacy retired tts-1 voice stored on disk cleanly falls back to the Realtime default voice.
+  service.store.settingSet('speech.settings', { provider: 'openai', openaiVoice: 'nova', speed: 1 });
+  assert.equal(service.speechSettings().openaiVoice, 'marin');
 
   // Only host computer with X-Fn-Internet marker may change speech settings.
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { speed: 1.25 }, headers: TAILNET })).status, 403);
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { speed: 1.25 }, omitMarker: true })).status, 403);
 
-  // Validation rejects unsupported voices and bad speeds.
+  // Validation rejects unsupported or retired voices and bad speeds.
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { openaiVoice: 'not-a-voice' } })).status, 400);
+  assert.equal((await call('/speech/settings', { method: 'PATCH', json: { openaiVoice: 'nova' } })).status, 400);
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { elevenlabsVoice: '../bad' } })).status, 400);
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { speed: 4 } })).status, 400);
 
@@ -92,7 +98,7 @@ test('speech settings default to free system voice, persist updates, and drive n
     method: 'PATCH',
     json: {
       provider: 'elevenlabs',
-      openaiVoice: 'onyx',
+      openaiVoice: 'cedar',
       elevenlabsVoice: 'pNInz6obpgDQGcFmaJgB',
       elevenlabsVoiceName: 'Adam',
       speed: 1.5,
@@ -100,7 +106,7 @@ test('speech settings default to free system voice, persist updates, and drive n
   });
   assert.equal(updated.status, 200);
   assert.equal(updated.data.provider, 'elevenlabs');
-  assert.equal(updated.data.openaiVoice, 'onyx');
+  assert.equal(updated.data.openaiVoice, 'cedar');
   assert.equal(updated.data.elevenlabsVoice, 'pNInz6obpgDQGcFmaJgB');
   assert.equal(updated.data.elevenlabsVoiceName, 'Adam');
   assert.equal(updated.data.speed, 1.5);
@@ -109,15 +115,15 @@ test('speech settings default to free system voice, persist updates, and drive n
   service.credentialSet('openai.apiKey', 'synthetic-openai-key-123456');
   service.credentialSet('elevenlabs.apiKey', 'synthetic-elevenlabs-key-123456');
   const note = service.noteSave({ title: 'Morning digest', body: 'Two calm stories from your feeds.' }, 'person');
-  assert.equal(service.noteAudioPreview(note.id, { provider: 'openai' }).voice, 'onyx');
+  assert.equal(service.noteAudioPreview(note.id, { provider: 'openai' }).voice, 'cedar');
   assert.equal(service.noteAudioPreview(note.id, { provider: 'elevenlabs' }).voice, 'pNInz6obpgDQGcFmaJgB');
 
   const meta = await call(`/notes/${note.id}/audio/meta`);
   assert.equal(meta.status, 200);
-  assert.equal(meta.data.previews.openai.voice, 'onyx');
+  assert.equal(meta.data.previews.openai.voice, 'cedar');
   assert.equal(meta.data.previews.elevenlabs.voice, 'pNInz6obpgDQGcFmaJgB');
   assert.match(meta.data.previews.openai.digest, /^[a-f0-9]{64}$/);
-  assert.match(meta.data.previews.openai.cost, /at most \$0\.01/);
+  assert.match(meta.data.previews.openai.cost, /at most \$0\.0\d/);
 });
 
 test('POST /speech/voices lists built-in OpenAI voices and fetches ElevenLabs voices only with host app token', async t => {
@@ -131,7 +137,7 @@ test('POST /speech/voices lists built-in OpenAI voices and fetches ElevenLabs vo
   const oa = await call('/speech/voices', { method: 'POST', json: { provider: 'openai' } });
   assert.equal(oa.status, 200);
   assert.equal(oa.data.fetchedFromAccount, false);
-  assert.equal(oa.data.voices.length, 9);
+  assert.equal(oa.data.voices.length, 10);
 
   // Missing ElevenLabs key returns 409 not_set_up.
   const noKey = await call('/speech/voices', { method: 'POST', json: { provider: 'elevenlabs' } });
@@ -170,7 +176,7 @@ test('POST /speech/preview and /speech/synthesize enforce host app token, digest
     assert.ok(!options.text.includes('item:abc-1'));
     if (failWith) throw failWith;
     if (releaseSynth) await releaseSynth;
-    return { bytes: FAKE_MP3, mime: 'audio/mpeg' };
+    return { bytes: FAKE_WAV, mime: 'audio/wav' };
   };
 
   // Preview requires host app token even on localhost.
@@ -188,7 +194,7 @@ test('POST /speech/preview and /speech/synthesize enforce host app token, digest
   assert.equal(preview.data.chars, 4000);
   assert.equal(preview.data.maxChars, 4000);
   assert.equal(preview.data.truncated, true);
-  assert.match(preview.data.cost, /at most \$0\.06/);
+  assert.match(preview.data.cost, /at most \$0\.09/);
   assert.match(preview.data.digest, /^[a-f0-9]{64}$/);
   assert.equal(synthCalls, 0);
 
@@ -243,13 +249,13 @@ test('POST /speech/preview and /speech/synthesize enforce host app token, digest
   releaseSynth = null;
   const first = await firstPromise;
   assert.equal(first.status, 200);
-  assert.equal(first.headers['content-type'], 'audio/mpeg');
+  assert.equal(first.headers['content-type'], 'audio/wav');
   assert.equal(first.headers['cache-control'], 'no-store');
   assert.equal(first.headers['x-content-type-options'], 'nosniff');
   assert.equal(first.headers['x-speech-provider'], 'openai');
   assert.equal(first.headers['x-speech-voice'], 'sage');
   assert.equal(first.headers['x-speech-chars'], '4000');
-  assert.deepEqual(first.buffer, FAKE_MP3);
+  assert.deepEqual(first.buffer, FAKE_WAV);
   assert.equal(synthCalls, 1);
 
   // Re-requesting the exact same confirmed digest within TTL serves cached bytes without billing again.
@@ -258,7 +264,8 @@ test('POST /speech/preview and /speech/synthesize enforce host app token, digest
     json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage', digest: preview.data.digest },
   });
   assert.equal(replayed.status, 200);
-  assert.deepEqual(replayed.buffer, FAKE_MP3);
+  assert.equal(replayed.headers['content-type'], 'audio/wav');
+  assert.deepEqual(replayed.buffer, FAKE_WAV);
   assert.equal(synthCalls, 1, 'cached digest did not bill provider a second time');
 
   // Rotating the provider key clears the speech cache, and TTL expiry also invalidates it.
@@ -322,18 +329,35 @@ test('noteAudioGenerate rejects mid-flight edits or deletes and advances /change
   const briefingsDir = join(dataDir, 'audio', 'briefings');
   assert.equal(existsSync(briefingsDir) ? readdirSync(briefingsDir).length : 0, 0);
 
-  // Sync check: generating and deleting note audio both advance /changes so remote clients stay in sync.
-  service.speechSynthesizer = async () => ({ bytes: FAKE_MP3, mime: 'audio/mpeg' });
+  // Sync check: generating OpenAI WAV audio, streaming audio/wav, switching to ElevenLabs MP3 without orphan files, and deleting advance /changes.
+  service.credentialSet('elevenlabs.apiKey', 'synthetic-elevenlabs-key-123456');
+  service.speechSynthesizer = async opts => (
+    opts.provider === 'openai' ? { bytes: FAKE_WAV, mime: 'audio/wav' } : { bytes: FAKE_MP3, mime: 'audio/mpeg' }
+  );
   const c0 = (await call('/changes')).data.cursor;
   const created = await call(`/notes/${note.id}/audio`, { method: 'POST', json: { provider: 'openai' } });
   assert.equal(created.status, 201);
+  assert.equal(created.data.mime, 'audio/wav');
+  const streamedWav = await call(`/notes/${note.id}/audio`);
+  assert.equal(streamedWav.status, 200);
+  assert.equal(streamedWav.headers['content-type'], 'audio/wav');
+  assert.deepEqual(streamedWav.buffer, FAKE_WAV);
+
   const afterAdd = await call(`/changes?since=${encodeURIComponent(c0)}`);
   assert.equal(afterAdd.status, 200);
   const addedNote = afterAdd.data.notes.find(entry => entry.id === note.id);
   assert.ok(addedNote, 'note appears in /changes after audio generation');
   assert.equal(addedNote.hasAudio, true);
 
-  const c1 = afterAdd.data.cursor;
+  // Regenerating with ElevenLabs replaces .wav with .mp3 so no stale format file stays on disk.
+  const replaced = await call(`/notes/${note.id}/audio`, { method: 'POST', json: { provider: 'elevenlabs' } });
+  assert.equal(replaced.status, 201);
+  assert.equal(replaced.data.mime, 'audio/mpeg');
+  const filesAfterSwitch = readdirSync(briefingsDir);
+  assert.equal(filesAfterSwitch.filter(f => f.endsWith('.wav')).length, 0);
+  assert.equal(filesAfterSwitch.filter(f => f.endsWith('.mp3')).length, 1);
+
+  const c1 = (await call('/changes')).data.cursor;
   const removed = await call(`/notes/${note.id}/audio`, { method: 'DELETE' });
   assert.equal(removed.status, 200);
   assert.equal(removed.data.deleted, true);

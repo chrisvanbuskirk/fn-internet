@@ -143,8 +143,9 @@ test('native searches count as paid reads, a program can\'t ask for one, and a C
 
   const plain = new ScriptedRuntime([[{ call: nativeSearch('lamps') }]]);
   await ask(service, plain, 'search for lamps');
-  assert.equal(plain.results[0].status, 'error');
-  assert.match(plain.results[0].error, /can't search the web by itself/);
+  assert.equal(plain.results[0].status, 'refused');
+  assert.match(plain.results[0].reason, /cannot search the web on its own/i);
+  assert.match(plain.results[0].reason, /Connections -> Providers/);
 
   const failing = new SearchingRuntime([[{ call: nativeSearch('lamps') }]], new Error('Your Claude usage limit has been reached. Try again later.'));
   await ask(service, failing, 'search for lamps');
