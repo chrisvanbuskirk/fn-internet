@@ -15,6 +15,11 @@ export function SpeechConfirmCard({ targetId, compact = false }: { targetId: str
 
   const { preview, voiceLabel, loading, error } = pending;
   const company = preview.provider === 'openai' ? 'OpenAI' : 'ElevenLabs';
+  const elevenModelLabel = preview.provider === 'elevenlabs' && preview.model
+    ? (speech.elevenlabsModels.find(entry => entry.id === preview.model)?.name
+      ?? speech.settings?.elevenlabsModelPresets.find(entry => entry.id === preview.model)?.name
+      ?? preview.model)
+    : null;
   const billingNote = preview.provider === 'openai'
     ? 'Billed to your OpenAI API key (separate from a ChatGPT or Codex subscription).'
     : 'Billed to your ElevenLabs API key.';
@@ -23,7 +28,7 @@ export function SpeechConfirmCard({ targetId, compact = false }: { targetId: str
     <div className={`speech-confirm${compact ? ' is-compact' : ''}`} role="region" aria-label={`Confirm ${company} read-aloud cost`}>
       <p className="speech-confirm-head">
         <strong>Read aloud with {company}</strong>
-        <span>{voiceLabel} · {preview.chars.toLocaleString('en-US')} characters</span>
+        <span>{voiceLabel}{elevenModelLabel ? ` · ${elevenModelLabel}` : ''} · {preview.chars.toLocaleString('en-US')} characters</span>
       </p>
       <p className="speech-confirm-cost">
         Estimated cost: <strong>{preview.cost}</strong>. {billingNote}
@@ -115,11 +120,16 @@ export function ArticleListenControl({ itemId, title, sourceName, text }: {
     void speech.requestListen(target, chosenProvider);
   };
 
+  const elevenModelName = speech.settings?.elevenlabsModel
+    ? (speech.elevenlabsModels.find(m => m.id === speech.settings?.elevenlabsModel)?.name
+      ?? speech.settings.elevenlabsModelPresets.find(m => m.id === speech.settings?.elevenlabsModel)?.name
+      ?? speech.settings.elevenlabsModel)
+    : null;
   const activeVoiceSummary = chosenProvider === 'system'
     ? (speech.resolvedSystemVoice ? `${speech.resolvedSystemVoice.name} · Free` : 'Free OS voice')
     : chosenProvider === 'openai'
-      ? `OpenAI · ${speech.settings?.openaiVoices.find(v => v.id === speech.settings?.openaiVoice)?.name ?? speech.settings?.openaiVoice ?? 'Nova'}`
-      : `ElevenLabs · ${speech.elevenlabsVoices.find(v => v.id === speech.settings?.elevenlabsVoice)?.name ?? speech.settings?.elevenlabsVoiceName ?? 'Custom voice'}`;
+      ? `OpenAI · ${speech.settings?.openaiVoices.find(v => v.id === speech.settings?.openaiVoice)?.name ?? speech.settings?.openaiVoice ?? 'Marin'}`
+      : `ElevenLabs · ${speech.elevenlabsVoices.find(v => v.id === speech.settings?.elevenlabsVoice)?.name ?? speech.settings?.elevenlabsVoiceName ?? 'Custom voice'}${elevenModelName ? ` · ${elevenModelName}` : ''}`;
 
   return (
     <div className="article-listen-wrap">

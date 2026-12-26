@@ -16,8 +16,8 @@
 <thead><tr><th>Feature</th><th>Where it runs</th><th>Cost</th><th>Where you can listen</th></tr></thead>
 <tbody>
 <tr><td><strong>System voice Read Aloud</strong></td><td>On your device</td><td>Free</td><td>Desktop, iPhone, iPad, Android</td></tr>
-<tr><td><strong>OpenAI Realtime Read Aloud</strong></td><td>OpenAI Realtime API (<code>gpt-realtime-2.1-mini</code>)</td><td>Token rates (~$0.09 max per 4,000-character clip), confirmed each time</td><td>Host computer</td></tr>
-<tr><td><strong>ElevenLabs Read Aloud</strong></td><td>ElevenLabs API (<code>eleven_multilingual_v2</code>)</td><td>Up to ~$0.30 per 1,000 characters (up to 10,000 chars), confirmed each time</td><td>Host computer</td></tr>
+<tr><td><strong>OpenAI Realtime Read Aloud</strong></td><td>OpenAI Realtime API (<code>gpt-realtime-2.1-mini</code>), encoded on your host computer</td><td>Token rates (~$0.09 max per 4,000-character clip), confirmed by default</td><td>Desktop, plus iPhone, iPad, Android (approved devices)</td></tr>
+<tr><td><strong>ElevenLabs Read Aloud</strong></td><td>ElevenLabs API (<code>eleven_flash_v2_5</code> default, switchable to Turbo v2.5, Multilingual v2, v3, or live account models), encoded on your host computer</td><td>Flash/Turbo: 0.5× credits (~$0.04/1,000 API, up to ~$0.15 on smaller plans); Multilingual/v3: 1× credits (up to ~$0.30/1,000), confirmed by default</td><td>Desktop, plus iPhone, iPad, Android (approved devices)</td></tr>
 <tr><td><strong>Note audio briefings</strong></td><td>Generated on host computer, saved privately in your library</td><td>OpenAI Realtime or ElevenLabs, confirmed each time</td><td>Desktop, iPhone, iPad, Android</td></tr>
 <tr><td><strong>Podcast playback &amp; local transcripts</strong></td><td>On your computer (FFmpeg + Whisper)</td><td>Free</td><td>Desktop, iPhone, iPad, Android</td></tr>
 <tr><td><strong>ElevenLabs podcast transcription</strong></td><td>ElevenLabs Scribe v3 (manual click only)</td><td>330 credits/min (~$0.22/hr on standard plans)</td><td>Desktop, iPhone, iPad, Android</td></tr>
@@ -43,7 +43,7 @@
 <p>On Android, Read Aloud uses Android's built-in text-to-speech service with background playback support. You can pick voices, install additional offline language packs, and tune speech defaults in Android <strong>Settings → Accessibility → Text-to-speech output</strong>.</p>
 
 <h2 id="cloud-read-aloud">Cloud Read Aloud (OpenAI Realtime &amp; ElevenLabs)</h2>
-<p>If you prefer neural cloud voices on the desktop app, add an OpenAI or ElevenLabs API key under <strong>Settings → API Providers</strong>. Cloud Read Aloud always runs on the computer hosting your library, requires the desktop app's host token, and shows you the exact character count, any truncation limit, and the maximum dollar cost in a confirmation bar before sending a single word out.</p>
+<p>If you prefer neural cloud voices, add an OpenAI or ElevenLabs API key under <strong>Settings → API Providers</strong> on the computer hosting your library. Cloud Read Aloud always encodes audio on your host computer (your API keys never leave it), works in the desktop app and on paired iPhone, iPad, and Android devices granted approval permission over Tailscale, and by default shows you the exact character count, any truncation limit, and the maximum dollar cost before sending a single word out. If you prefer one-click playback for your own clicks, you can turn on <strong>Skip cloud audio confirmations</strong> (off by default) in <strong>Settings → General → Read aloud</strong> or in the OpenAI or ElevenLabs provider settings on your host computer; agent-initiated audio requests still ask for approval first.</p>
 <p>Recent clips are cached in memory by content digest, so replaying the same article or retrying after a hiccup does not bill your API account twice. Cloud audio plays from a local in-memory blob with playback speed, scrubber, and volume controls.</p>
 
 <h3 id="openai-realtime">OpenAI Realtime (<code>gpt-realtime-2.1-mini</code>)</h3>
@@ -55,17 +55,18 @@
 <li><strong>Billing:</strong> Uses your OpenAI API key (separate from a ChatGPT or Codex subscription) at OpenAI Realtime token rates ($0.60 per 1M text input tokens and $20 per 1M audio output tokens, capped at 4,096 output tokens, or at most ~$0.09 per full clip). If a request is canceled or times out, fn internet sends <code>response.cancel</code> so billing stops promptly.</li>
 </ul>
 
-<h3 id="elevenlabs-speech">ElevenLabs (<code>eleven_multilingual_v2</code>)</h3>
+<h3 id="elevenlabs-speech">ElevenLabs (Flash v2.5 default, plus dynamic model &amp; voice loading)</h3>
 <ul>
-<li><strong>Format &amp; limit:</strong> Returns MP3 audio (<code>audio/mpeg</code>) up to 10,000 characters per clip.</li>
-<li><strong>Voices:</strong> Built-in preset voices are included out of the box. Because ElevenLabs periodically retires or reroutes older default presets, click <strong>Load voices from your ElevenLabs account</strong> in <strong>Settings → General → Read aloud</strong> (or <strong>Settings → API Providers → ElevenLabs</strong>). That free read pulls your live account, cloned, and saved voices straight into the picker. You can also paste any 10 to 40 character voice ID directly.</li>
-<li><strong>Billing:</strong> Billed to your ElevenLabs API account at standard character rates (up to ~$0.30 per 1,000 characters on Starter/Creator tiers). Loading your voice list is free.</li>
+<li><strong>Models &amp; cost tiers:</strong> Defaults to <strong>Eleven Flash v2.5</strong> (<code>eleven_flash_v2_5</code>), which uses <strong>0.5× credits</strong> (half the cost of Multilingual v2 or v3, around $0.04 per 1,000 characters at API rates or up to ~$0.15 on smaller subscription tiers). You can switch to <strong>Eleven Turbo v2.5</strong> (<code>0.5×</code> credits), <strong>Eleven Multilingual v2</strong> (<code>1×</code> credits), <strong>Eleven v3</strong> (<code>1×</code> credits), or any text-to-speech model available on your ElevenLabs account.</li>
+<li><strong>Format &amp; limit:</strong> Returns MP3 audio (<code>audio/mpeg</code>) up to 10,000 characters per clip (5,000 characters for <code>eleven_v3</code>).</li>
+<li><strong>Dynamic voices &amp; models:</strong> Built-in preset voices and models work out of the box. Click <strong>Load voices &amp; models from your ElevenLabs account</strong> in <strong>Settings → General → Read aloud</strong> (or <strong>Settings → API Providers → ElevenLabs</strong>) to run free account reads (<code>GET /v1/voices</code> and <code>GET /v1/models</code>) that populate your live voices, cloned voices, and every text-to-speech model enabled on your account along with its exact credit multiplier. You can also paste any 10 to 40 character voice ID directly.</li>
+<li><strong>Billing:</strong> Billed to your ElevenLabs API account according to the selected model's credit multiplier (up to ~$0.15 per 1,000 characters at 0.5× or up to ~$0.30 at 1× on smaller tiers; lower on API pay-as-you-go or larger plans). Every confirmation bar scales its dollar ceiling to the active model. Loading voices and models is free.</li>
 </ul>
 
 <h2 id="note-audio-briefings">Note audio briefings</h2>
 <p>Any note or agent-written research dossier can be turned into a saved audio briefing so you can listen to your morning digest or topic summary like a podcast episode on desktop, iPhone, iPad, or Android.</p>
 <ul>
-<li><strong>From a note:</strong> Open any note in <strong>Agent → Notes</strong> and click <strong>Listen with OpenAI</strong> or <strong>Listen with ElevenLabs</strong>. The bar displays the server-calculated character count, truncation status, and maximum cost before you click <strong>Confirm</strong>.</li>
+<li><strong>From a note:</strong> Open any note in <strong>Agent → Notes</strong> and click <strong>Listen with OpenAI</strong> or <strong>Listen with ElevenLabs</strong>. By default, the bar displays the server-calculated character count, truncation status, and maximum cost before you click <strong>Confirm</strong> (or starts right away if you turned on <strong>Skip cloud audio confirmations</strong>).</li>
 <li><strong>From the agent:</strong> Ask the agent to turn a note into an audio briefing. It proposes a cost confirmation card showing the exact provider, voice, character count, and dollar ceiling, and only runs after you click <strong>Yes</strong> on the host computer.</li>
 <li><strong>Storage &amp; sync:</strong> OpenAI briefings are stored as WAV (<code>audio/wav</code>) and ElevenLabs briefings as MP3 (<code>audio/mpeg</code>) privately inside your library's <code>audio/briefings/</code> folder (excluded from backups so backups stay small). Creating or deleting a briefing advances the sync feed so your iPhone, iPad, and Android apps pick up the change automatically and cache the audio locally for offline and Lock Screen playback.</li>
 <li><strong>Automatic invalidation:</strong> Editing or deleting a note removes its old briefing and blocks any in-flight generation from saving stale audio.</li>
@@ -79,7 +80,7 @@
 <ul>
 <li><strong>System voices stay offline:</strong> Automatic voice selection prefers local installed voices over remote network voices.</li>
 <li><strong>Private media proxying:</strong> On iPhone, iPad, and Android, downloaded podcast episodes and note audio briefings stream directly from your own Mac over Tailscale, never exposing your phone to third-party ad trackers.</li>
-<li><strong>No silent spending:</strong> Every cloud speech call, note audio briefing, and ElevenLabs podcast transcription requires an explicit click on the computer running your library, shows a concrete dollar ceiling beforehand, and enforces one synthesis at a time.</li>
+<li><strong>No silent spending:</strong> Every cloud speech call, note audio briefing, and ElevenLabs podcast transcription requires an explicit click on the computer running your library and enforces one synthesis at a time. Cost confirmation prompts are enabled by default and can only be skipped for your own direct Listen and note audio clicks via the host-only switch in Settings; agent tool proposals and ElevenLabs podcast transcription always ask first.</li>
 </ul>
 </main>
 </body>

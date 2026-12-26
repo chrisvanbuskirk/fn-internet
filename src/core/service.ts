@@ -24,7 +24,7 @@ import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, rese
 import { imageUrl } from '../connectors/images.js';
 import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { classifyPublicFetchError, extractPublicArticle, pageContents } from './pages.js';
-import { ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsVoices, OPENAI_DEFAULT_VOICE, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechAudioMime, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
+import { defaultElevenLabsCostMultiplier, ELEVENLABS_DEFAULT_MODEL, ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_MODEL_PATTERN, ELEVENLABS_PRESET_MODELS, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsModels, listElevenLabsVoices, OPENAI_DEFAULT_VOICE, OPENAI_REALTIME_MODEL, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsModelsFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechAudioMime, type SpeechModelOption, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
 import { postImage, postWords, type AgentImageSlot, type PostImageSlot } from './posts.js';
@@ -117,12 +117,16 @@ export interface SpeechSettings {
   openaiVoice: string;
   elevenlabsVoice: string;
   elevenlabsVoiceName: string | null;
+  elevenlabsModel: string;
+  elevenlabsModelCostMultiplier: number;
   speed: number;
+  skipConfirmation: boolean;
 }
 export interface SpeechSettingsView extends SpeechSettings {
   providers: SpeechProvider[];
   openaiVoices: readonly SpeechVoiceOption[];
   elevenlabsPresets: readonly SpeechVoiceOption[];
+  elevenlabsModelPresets: readonly SpeechModelOption[];
   pricing: {
     system: string;
     openai: string;
@@ -134,9 +138,15 @@ export interface SpeechVoicesResult {
   voices: SpeechVoiceOption[];
   fetchedFromAccount: boolean;
 }
+export interface SpeechModelsResult {
+  provider: SpeechProvider;
+  models: SpeechModelOption[];
+  fetchedFromAccount: boolean;
+}
 export interface SpeechPreviewResult {
   provider: SpeechProvider;
   voice: string;
+  model: string;
   chars: number;
   maxChars: number;
   truncated: boolean;
@@ -435,13 +445,15 @@ export class InternetService {
   speechSynthesizer: SpeechSynthesizer = synthesizeSpeech;
   /** Lists the user's ElevenLabs voices on explicit request. Replaced in tests so nothing really goes out. */
   speechVoicesFetcher: ElevenLabsVoicesFetcher = listElevenLabsVoices;
+  /** Lists the user's ElevenLabs TTS models on explicit request. Replaced in tests so nothing really goes out. */
+  speechModelsFetcher: ElevenLabsModelsFetcher = listElevenLabsModels;
   private readonly briefingAudio: BriefingAudioStore;
   /** Incremented whenever the local model URL, model, or saved API key changes so stale probes/turns invalidate immediately. */
   private localModelGen = 0;
   private synthesizingNoteAudio = false;
   private synthesizingSpeech = false;
   /** Short-lived in-memory cache of synthesized read-aloud clips keyed by preview digest so retries never bill twice. */
-  private readonly speechClipCache = new Map<string, { bytes: Buffer; mime: SpeechAudioMime; provider: SpeechProvider; voice: string; chars: number; until: number }>();
+  private readonly speechClipCache = new Map<string, { bytes: Buffer; mime: SpeechAudioMime; provider: SpeechProvider; voice: string; model: string; chars: number; until: number }>();
   /** Monotonic per-note revision counter bumped on edit, delete, or audio removal to prevent stale synthesis writes. */
   private readonly noteAudioEpoch = new Map<string, number>();
   private readonly now: () => number;
@@ -3025,7 +3037,7 @@ export class InternetService {
     return available;
   }
 
-  /** Saved read-aloud preferences (provider, voices, and speed). System voice URI lives per-device in the window. */
+  /** Saved read-aloud preferences (provider, voices, model, and speed). System voice URI lives per-device in the window. */
   speechSettings(): SpeechSettings {
     const raw = this.store.settingGet(SPEECH_SETTINGS_KEY) as Partial<SpeechSettings> | undefined;
     const provider: ReadAloudProvider = raw?.provider === 'openai' || raw?.provider === 'elevenlabs' ? raw.provider : 'system';
@@ -3039,22 +3051,34 @@ export class InternetService {
     const elevenlabsVoiceName = typeof raw?.elevenlabsVoiceName === 'string' && raw.elevenlabsVoiceName.trim()
       ? raw.elevenlabsVoiceName.trim().slice(0, 80)
       : presetName;
+    const elevenlabsModel = typeof raw?.elevenlabsModel === 'string' && ELEVENLABS_MODEL_PATTERN.test(raw.elevenlabsModel)
+      ? raw.elevenlabsModel
+      : ELEVENLABS_DEFAULT_MODEL;
+    const rawMult = raw?.elevenlabsModelCostMultiplier;
+    const elevenlabsModelCostMultiplier = typeof rawMult === 'number' && Number.isFinite(rawMult) && rawMult >= 0.1 && rawMult <= 4
+      ? Math.round(rawMult * 100) / 100
+      : defaultElevenLabsCostMultiplier(elevenlabsModel);
     const speed = typeof raw?.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= 0.5 && raw.speed <= 2.5
       ? Math.round(raw.speed * 100) / 100
       : 1;
-    return { provider, openaiVoice, elevenlabsVoice, elevenlabsVoiceName, speed };
+    const skipConfirmation = raw?.skipConfirmation === true;
+    return { provider, openaiVoice, elevenlabsVoice, elevenlabsVoiceName, elevenlabsModel, elevenlabsModelCostMultiplier, speed, skipConfirmation };
   }
 
   speechSettingsView(): SpeechSettingsView {
+    const current = this.speechSettings();
+    const maxPerThousand = (0.30 * current.elevenlabsModelCostMultiplier).toFixed(2);
+    const multLabel = `${Number(current.elevenlabsModelCostMultiplier.toFixed(2))}× credits`;
     return {
-      ...this.speechSettings(),
+      ...current,
       providers: this.speechProvidersConfigured(),
       openaiVoices: OPENAI_TTS_VOICE_LIST,
       elevenlabsPresets: ELEVENLABS_PRESET_VOICES,
+      elevenlabsModelPresets: ELEVENLABS_PRESET_MODELS,
       pricing: {
         system: 'Free, using voices on this computer',
         openai: 'OpenAI Realtime (gpt-realtime-2.1-mini): $0.60/1M text in, $20/1M audio out (at most ~$0.09 per clip) via OpenAI API key',
-        elevenlabs: 'Up to ~$0.30 per 1,000 characters via ElevenLabs API key',
+        elevenlabs: `Up to ~$${maxPerThousand} per 1,000 characters (${multLabel}) via ElevenLabs API key`,
       },
     };
   }
@@ -3065,7 +3089,10 @@ export class InternetService {
       openaiVoice: z.string().trim().min(1).max(40).optional(),
       elevenlabsVoice: z.string().trim().min(1).max(60).optional(),
       elevenlabsVoiceName: z.string().trim().max(80).nullable().optional(),
+      elevenlabsModel: z.string().trim().min(2).max(64).optional(),
+      elevenlabsModelCostMultiplier: z.number().min(0.1).max(4).optional(),
       speed: z.number().min(0.5).max(2.5).optional(),
+      skipConfirmation: z.boolean().optional(),
     }).parse(input);
     const current = this.speechSettings();
     if (patch.openaiVoice !== undefined && !(OPENAI_TTS_VOICES as readonly string[]).includes(patch.openaiVoice)) {
@@ -3074,6 +3101,9 @@ export class InternetService {
     if (patch.elevenlabsVoice !== undefined && !ELEVENLABS_VOICE_PATTERN.test(patch.elevenlabsVoice)) {
       throw new AccountError('Provide a valid ElevenLabs voice ID (10 to 40 letters and numbers).');
     }
+    if (patch.elevenlabsModel !== undefined && !ELEVENLABS_MODEL_PATTERN.test(patch.elevenlabsModel)) {
+      throw new AccountError('Provide a valid ElevenLabs model ID.');
+    }
     const nextElevenVoice = patch.elevenlabsVoice ?? current.elevenlabsVoice;
     let nextElevenName: string | null = current.elevenlabsVoiceName;
     if (patch.elevenlabsVoiceName !== undefined) {
@@ -3081,12 +3111,21 @@ export class InternetService {
     } else if (patch.elevenlabsVoice !== undefined && patch.elevenlabsVoice !== current.elevenlabsVoice) {
       nextElevenName = ELEVENLABS_PRESET_VOICES.find(entry => entry.id === nextElevenVoice)?.name ?? null;
     }
+    const nextElevenModel = patch.elevenlabsModel ?? current.elevenlabsModel;
+    const nextMultiplier = patch.elevenlabsModelCostMultiplier !== undefined
+      ? Math.round(patch.elevenlabsModelCostMultiplier * 100) / 100
+      : patch.elevenlabsModel !== undefined && patch.elevenlabsModel !== current.elevenlabsModel
+        ? defaultElevenLabsCostMultiplier(nextElevenModel)
+        : current.elevenlabsModelCostMultiplier;
     const next: SpeechSettings = {
       provider: patch.provider ?? current.provider,
       openaiVoice: patch.openaiVoice ?? current.openaiVoice,
       elevenlabsVoice: nextElevenVoice,
       elevenlabsVoiceName: nextElevenName,
+      elevenlabsModel: nextElevenModel,
+      elevenlabsModelCostMultiplier: nextMultiplier,
       speed: patch.speed !== undefined ? Math.round(patch.speed * 100) / 100 : current.speed,
+      skipConfirmation: patch.skipConfirmation ?? current.skipConfirmation,
     };
     this.store.settingSet(SPEECH_SETTINGS_KEY, next);
     return this.speechSettingsView();
@@ -3104,7 +3143,34 @@ export class InternetService {
     return { provider: 'elevenlabs', voices, fetchedFromAccount: true };
   }
 
-  private prepareSpeechText(input: { provider: SpeechProvider; title?: string | undefined; text: string; voice?: string | undefined }) {
+  /** Returns built-in OpenAI Realtime model info or fetches the user's ElevenLabs TTS models (free GET read). */
+  async speechModels(provider: SpeechProvider, signal?: AbortSignal): Promise<SpeechModelsResult> {
+    if (provider === 'openai') {
+      return {
+        provider: 'openai',
+        models: [{ id: OPENAI_REALTIME_MODEL, name: 'OpenAI Realtime 2.1 Mini', detail: '$0.60/1M text in, $20/1M audio out', costMultiplier: 1, maxChars: 4_000 }],
+        fetchedFromAccount: false,
+      };
+    }
+    if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
+    const apiKey = this.credentials.get('elevenlabs.apiKey');
+    if (!apiKey) throw new KeyCheckError('No ElevenLabs key is saved.', 'not_set_up');
+    const models = await this.speechModelsFetcher({ apiKey, signal: signal ?? AbortSignal.timeout(30_000) });
+    return { provider: 'elevenlabs', models, fetchedFromAccount: true };
+  }
+
+  private resolveElevenLabsModel(requested: string | undefined, saved: SpeechSettings): { model: string; multiplier: number } {
+    const model = requested ?? saved.elevenlabsModel;
+    if (!ELEVENLABS_MODEL_PATTERN.test(model)) {
+      throw new AccountError('Provide a valid ElevenLabs model ID.');
+    }
+    const multiplier = model === saved.elevenlabsModel
+      ? saved.elevenlabsModelCostMultiplier
+      : defaultElevenLabsCostMultiplier(model);
+    return { model, multiplier };
+  }
+
+  private prepareSpeechText(input: { provider: SpeechProvider; title?: string | undefined; text: string; voice?: string | undefined; model?: string | undefined }) {
     const configured = this.speechProvidersConfigured();
     if (!configured.includes(input.provider)) {
       throw new KeyCheckError(`No ${input.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
@@ -3117,13 +3183,16 @@ export class InternetService {
     if (input.provider === 'elevenlabs' && !ELEVENLABS_VOICE_PATTERN.test(voice)) {
       throw new AccountError('Provide a valid ElevenLabs voice ID.');
     }
-    const maxChars = maxSpeechChars(input.provider);
+    const resolvedModel = input.provider === 'elevenlabs'
+      ? this.resolveElevenLabsModel(input.model, saved)
+      : { model: OPENAI_REALTIME_MODEL, multiplier: 1 };
+    const maxChars = maxSpeechChars(input.provider, resolvedModel.model);
     const fullSpoken = noteToSpokenText(input.title ?? '', input.text, 200_000);
     const spoken = noteToSpokenText(input.title ?? '', input.text, maxChars);
     if (!spoken) throw new AccountError('There is no readable text to read aloud.');
-    const digest = createHash('sha256').update(JSON.stringify(['read-aloud', input.provider, voice, spoken])).digest('hex');
-    const cost = estimateSpeechCost(input.provider, spoken.length);
-    return { provider: input.provider, voice, spoken, chars: spoken.length, maxChars, truncated: fullSpoken.length > spoken.length, cost, digest };
+    const digest = createHash('sha256').update(JSON.stringify(['read-aloud', input.provider, voice, resolvedModel.model, spoken])).digest('hex');
+    const cost = estimateSpeechCost(input.provider, spoken.length, { modelMultiplier: resolvedModel.multiplier });
+    return { provider: input.provider, voice, model: resolvedModel.model, spoken, chars: spoken.length, maxChars, truncated: fullSpoken.length > spoken.length, cost, digest };
   }
 
   /** Calculates character count, truncation, dollar cost ceiling, and confirmation digest without sending anything out. */
@@ -3133,11 +3202,13 @@ export class InternetService {
       title: z.string().max(400).optional(),
       text: z.string().min(1).max(200_000),
       voice: z.string().trim().min(1).max(60).optional(),
+      model: z.string().trim().min(2).max(64).optional(),
     }).parse(input);
     const prepared = this.prepareSpeechText(parsed);
     return {
       provider: prepared.provider,
       voice: prepared.voice,
+      model: prepared.model,
       chars: prepared.chars,
       maxChars: prepared.maxChars,
       truncated: prepared.truncated,
@@ -3147,18 +3218,19 @@ export class InternetService {
   }
 
   /** Synthesizes spoken WAV or MP3 audio for desktop read-aloud after explicit cost confirmation (bound by preview digest). */
-  async speechSynthesize(input: unknown, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: SpeechAudioMime; provider: SpeechProvider; voice: string; chars: number }> {
+  async speechSynthesize(input: unknown, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: SpeechAudioMime; provider: SpeechProvider; voice: string; model: string; chars: number }> {
     const parsed = z.strictObject({
       provider: z.enum(['openai', 'elevenlabs']),
       title: z.string().max(400).optional(),
       text: z.string().min(1).max(200_000),
       voice: z.string().trim().min(1).max(60).optional(),
+      model: z.string().trim().min(2).max(64).optional(),
       digest: z.string().regex(/^[a-f0-9]{64}$/),
     }).parse(input);
     if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
     const prepared = this.prepareSpeechText(parsed);
     if (parsed.digest !== prepared.digest) {
-      throw new AccountError('This text or voice changed since its cost was calculated. Preview again before generating speech.');
+      throw new AccountError('This text, voice, or model changed since its cost was calculated. Preview again before generating speech.');
     }
     const keyId = prepared.provider === 'openai' ? 'openai.apiKey' : 'elevenlabs.apiKey';
     const apiKey = this.credentials.get(keyId);
@@ -3171,7 +3243,7 @@ export class InternetService {
     if (cached && cached.until > now) {
       this.speechClipCache.delete(prepared.digest);
       this.speechClipCache.set(prepared.digest, cached);
-      return { bytes: cached.bytes, mime: cached.mime, provider: cached.provider, voice: cached.voice, chars: cached.chars };
+      return { bytes: cached.bytes, mime: cached.mime, provider: cached.provider, voice: cached.voice, model: cached.model, chars: cached.chars };
     }
     if (this.synthesizingSpeech) throw new KeyCheckError('Another read-aloud request is already running.', 'busy');
     this.synthesizingSpeech = true;
@@ -3181,6 +3253,7 @@ export class InternetService {
         apiKey,
         text: prepared.spoken,
         voice: prepared.voice,
+        model: prepared.model,
         signal: signal ?? new AbortController().signal,
       });
       const entry = {
@@ -3188,6 +3261,7 @@ export class InternetService {
         mime: result.mime,
         provider: prepared.provider,
         voice: prepared.voice,
+        model: prepared.model,
         chars: prepared.chars,
         until: this.now() + 15 * 60_000,
       };
@@ -3197,14 +3271,14 @@ export class InternetService {
         if (!oldest) break;
         this.speechClipCache.delete(oldest);
       }
-      return { bytes: result.bytes, mime: result.mime, provider: prepared.provider, voice: prepared.voice, chars: prepared.chars };
+      return { bytes: result.bytes, mime: result.mime, provider: prepared.provider, voice: prepared.voice, model: prepared.model, chars: prepared.chars };
     } finally {
       this.synthesizingSpeech = false;
     }
   }
 
-  /** Computes the bound speech preview for a note (provider, voice, cleaned text, and content digest). */
-  noteAudioPreview(id: string, input: { provider?: SpeechProvider; voice?: string } = {}) {
+  /** Computes the bound speech preview for a note (provider, voice, model, cleaned text, cost, and content digest). */
+  noteAudioPreview(id: string, input: { provider?: SpeechProvider; voice?: string; model?: string } = {}) {
     const note = this.noteRead(id);
     const configured = this.speechProvidersConfigured();
     const provider: SpeechProvider | undefined = input.provider ?? configured[0];
@@ -3218,22 +3292,26 @@ export class InternetService {
     if (provider === 'elevenlabs' && !/^[A-Za-z0-9]{10,40}$/.test(voice)) {
       throw new AccountError('Provide a valid ElevenLabs voice ID.');
     }
-    const maxChars = maxSpeechChars(provider);
+    const resolvedModel = provider === 'elevenlabs'
+      ? this.resolveElevenLabsModel(input.model, savedSpeech)
+      : { model: OPENAI_REALTIME_MODEL, multiplier: 1 };
+    const maxChars = maxSpeechChars(provider, resolvedModel.model);
     const fullSpoken = noteToSpokenText(note.title, note.body, 100_000);
     const spoken = noteToSpokenText(note.title, note.body, maxChars);
     if (!spoken) throw new AccountError('This note has no text to read aloud.');
-    const digest = createHash('sha256').update(JSON.stringify([id, provider, voice, spoken])).digest('hex');
-    return { note, provider, voice, spoken, truncated: fullSpoken.length > spoken.length, maxChars, digest };
+    const digest = createHash('sha256').update(JSON.stringify([id, provider, voice, resolvedModel.model, spoken])).digest('hex');
+    const cost = estimateSpeechCost(provider, spoken.length, { modelMultiplier: resolvedModel.multiplier });
+    return { note, provider, voice, model: resolvedModel.model, spoken, truncated: fullSpoken.length > spoken.length, maxChars, cost, digest };
   }
 
   noteAudioMeta(id: string): {
     audio: NoteAudioMeta | null;
     providers: SpeechProvider[];
-    previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string }>>;
+    previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>>;
   } {
     this.noteRead(id);
     const providers = this.speechProvidersConfigured();
-    const previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string }>> = {};
+    const previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>> = {};
     for (const provider of providers) {
       try {
         const preview = this.noteAudioPreview(id, { provider });
@@ -3241,9 +3319,10 @@ export class InternetService {
           chars: preview.spoken.length,
           maxChars: preview.maxChars,
           truncated: preview.truncated,
-          cost: estimateSpeechCost(provider, preview.spoken.length),
+          cost: preview.cost,
           digest: preview.digest,
           voice: preview.voice,
+          model: preview.model,
         };
       } catch { /* Empty note or unusable provider voice simply omits preview. */ }
     }
@@ -3267,10 +3346,15 @@ export class InternetService {
     const options = z.strictObject({
       provider: z.enum(['openai', 'elevenlabs']).optional(),
       voice: z.string().trim().min(1).max(60).optional(),
+      model: z.string().trim().min(2).max(64).optional(),
       digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     }).parse(input ?? {});
     if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
-    const preview = this.noteAudioPreview(id, { ...(options.provider ? { provider: options.provider } : {}), ...(options.voice ? { voice: options.voice } : {}) });
+    const preview = this.noteAudioPreview(id, {
+      ...(options.provider ? { provider: options.provider } : {}),
+      ...(options.voice ? { voice: options.voice } : {}),
+      ...(options.model ? { model: options.model } : {}),
+    });
     if (options.digest && options.digest !== preview.digest) {
       throw new AccountError('This note or speech provider changed since it was proposed. Request a new approval.');
     }
@@ -3287,13 +3371,14 @@ export class InternetService {
         apiKey,
         text: preview.spoken,
         voice: preview.voice,
+        model: preview.model,
         signal: signal ?? new AbortController().signal,
       });
       // Re-verify note was not edited, deleted, or had audio explicitly removed while synthesis ran.
       if ((this.noteAudioEpoch.get(id) ?? 0) !== startEpoch) {
         throw new AccountError('This note changed while its audio was generating. Generate again if you still want audio for the updated note.');
       }
-      const after = this.noteAudioPreview(id, { provider: preview.provider, voice: preview.voice });
+      const after = this.noteAudioPreview(id, { provider: preview.provider, voice: preview.voice, model: preview.model });
       if (after.digest !== startDigest) {
         throw new AccountError('This note changed while its audio was generating. Generate again if you still want audio for the updated note.');
       }
@@ -3302,6 +3387,7 @@ export class InternetService {
         noteId: id,
         provider: preview.provider,
         voice: preview.voice,
+        model: preview.model,
         mime: result.mime,
         bytes: result.bytes.length,
         chars: preview.spoken.length,

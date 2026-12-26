@@ -9,15 +9,19 @@ import { truncateUtf16 } from './youtube-chapters.js';
 
 export const OPENAI_MAX_SPEECH_CHARS = 4_000;
 export const ELEVENLABS_MAX_SPEECH_CHARS = 10_000;
+export const ELEVENLABS_V3_MAX_SPEECH_CHARS = 5_000;
 
-export function maxSpeechChars(provider: SpeechProvider): number {
-  return provider === 'openai' ? OPENAI_MAX_SPEECH_CHARS : ELEVENLABS_MAX_SPEECH_CHARS;
+export function maxSpeechChars(provider: SpeechProvider, model?: string): number {
+  if (provider === 'openai') return OPENAI_MAX_SPEECH_CHARS;
+  if (model && /^eleven_v3\b/i.test(model)) return ELEVENLABS_V3_MAX_SPEECH_CHARS;
+  return ELEVENLABS_MAX_SPEECH_CHARS;
 }
 
 export interface NoteAudioMeta {
   noteId: string;
   provider: SpeechProvider;
   voice: string;
+  model?: string;
   mime: SpeechAudioMime;
   bytes: number;
   chars: number;
@@ -125,7 +129,7 @@ export function noteToSpokenText(title: string, body: string, maxChars = OPENAI_
  * Plain-text upper-bound cost disclosure including a concrete dollar ceiling for both providers
  * so confirmation cards and `costsMore()` always compare real dollar ceilings.
  */
-export function estimateSpeechCost(provider: SpeechProvider, chars: number): string {
+export function estimateSpeechCost(provider: SpeechProvider, chars: number, options?: { modelMultiplier?: number }): string {
   if (provider === 'openai') {
     // OpenAI gpt-realtime-2.1-mini token rates: $0.60/1M text input + $20/1M audio output, capped at 4,096 output tokens.
     const inputTextTokens = Math.ceil(chars / 3) + 80;
@@ -134,9 +138,12 @@ export function estimateSpeechCost(provider: SpeechProvider, chars: number): str
     const ceilCents = Math.max(1, Math.ceil(microUsd / 10_000));
     return `at most $${(ceilCents / 100).toFixed(2)} (OpenAI Realtime token rates)`;
   }
-  // ElevenLabs standard API pricing ceiling (~$0.30 per 1,000 characters on Starter/Creator tiers).
-  const ceilCents = Math.max(1, Math.ceil((chars / 1_000) * 0.30 * 100));
-  return `at most $${(ceilCents / 100).toFixed(2)} (${chars.toLocaleString('en-US')} characters on standard plans)`;
+  // ElevenLabs standard API pricing ceiling (~$0.30 per 1,000 characters at 1× credits; Flash/Turbo run at 0.5× credits).
+  const rawMult = options?.modelMultiplier;
+  const multiplier = typeof rawMult === 'number' && Number.isFinite(rawMult) && rawMult >= 0.1 && rawMult <= 4 ? rawMult : 1;
+  const ceilCents = Math.max(1, Math.ceil((chars / 1_000) * 0.30 * multiplier * 100));
+  const rateLabel = `${Number(multiplier.toFixed(2))}× credits`;
+  return `at most $${(ceilCents / 100).toFixed(2)} (${chars.toLocaleString('en-US')} characters, ${rateLabel})`;
 }
 
 /**
@@ -182,6 +189,7 @@ export class BriefingAudioStore {
         noteId,
         provider: parsed.provider,
         voice: parsed.voice,
+        ...(typeof parsed.model === 'string' && parsed.model.trim() ? { model: parsed.model.trim() } : {}),
         mime: parsed.mime,
         bytes: size,
         chars: typeof parsed.chars === 'number' && Number.isFinite(parsed.chars) ? parsed.chars : 0,

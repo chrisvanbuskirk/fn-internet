@@ -228,25 +228,31 @@ export type ChatCitation = import('../../../src/core/types.ts').AgentCitation & 
 export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; shows?: SuggestedShow[]; complete: boolean; error: string | null; createdAt: string }
 export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId: string; chatTitle: string; archived: boolean; messageId: string | null; proposalId: string | null; role: 'user' | 'assistant' | null; createdAt: string; snippet: string; highlights: [number, number][] }
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string; hasAudio?: boolean }
-export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; mime: 'audio/mpeg' | 'audio/wav'; bytes: number; chars: number; generatedAt: string }
-export interface NoteAudioPreview { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string }
+export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; model?: string; mime: 'audio/mpeg' | 'audio/wav'; bytes: number; chars: number; generatedAt: string }
+export interface NoteAudioPreview { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model?: string }
 export interface NoteAudioStatus { audio: NoteAudioMeta | null; providers: ('openai' | 'elevenlabs')[]; previews?: Partial<Record<'openai' | 'elevenlabs', NoteAudioPreview>> }
 export type ReadAloudProvider = 'system' | 'openai' | 'elevenlabs';
 export type CloudSpeechProvider = 'openai' | 'elevenlabs';
 export interface SpeechVoiceOption { id: string; name: string; detail?: string; category?: string }
+export interface SpeechModelOption { id: string; name: string; detail?: string; costMultiplier: number; maxChars?: number }
 export interface SpeechSettingsView {
   provider: ReadAloudProvider;
   openaiVoice: string;
   elevenlabsVoice: string;
   elevenlabsVoiceName: string | null;
+  elevenlabsModel: string;
+  elevenlabsModelCostMultiplier: number;
   speed: number;
+  skipConfirmation: boolean;
   providers: CloudSpeechProvider[];
   openaiVoices: SpeechVoiceOption[];
   elevenlabsPresets: SpeechVoiceOption[];
+  elevenlabsModelPresets: SpeechModelOption[];
   pricing: { system: string; openai: string; elevenlabs: string };
 }
 export interface SpeechVoicesResult { provider: CloudSpeechProvider; voices: SpeechVoiceOption[]; fetchedFromAccount: boolean }
-export interface SpeechPreview { provider: CloudSpeechProvider; voice: string; chars: number; maxChars: number; truncated: boolean; cost: string; digest: string }
+export interface SpeechModelsResult { provider: CloudSpeechProvider; models: SpeechModelOption[]; fetchedFromAccount: boolean }
+export interface SpeechPreview { provider: CloudSpeechProvider; voice: string; model?: string; chars: number; maxChars: number; truncated: boolean; cost: string; digest: string }
 export interface BackupFile { kind: 'library' | 'chats'; name: string; path: string; bytes: number; createdAt: string; automatic?: boolean }
 export interface BackupSettings { schedule: 'off' | 'daily' | 'weekly'; keep: number; copyTo: string | null; lastAutoAt: string | null; lastAutoError: string | null }
 export interface AgentSending {
