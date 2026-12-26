@@ -44,12 +44,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.79.0';
+export const CONTRACT_VERSION = '1.80.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'agent.image-review', 'agent.local-model'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -732,6 +732,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       const localApp = here && agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent']);
       const requireHere = (message: string) => { if (!here) throw new HttpError(403, message, 'this_computer_only'); };
       const requireLocalApp = (message: string) => { if (!localApp) throw new HttpError(403, message, 'this_computer_only'); };
+      const requireCloudSpeechCaller = () => {
+        if (localApp) return;
+        if (!here && caller) {
+          if (!caller.canApprove) {
+            res.setHeader('WWW-Authenticate', 'Bearer error="insufficient_scope", scope="agent.approve"');
+            throw new HttpError(403, 'Cloud read-aloud from another device requires approval permission (agent.approve).', 'scope_missing');
+          }
+          return;
+        }
+        throw new HttpError(403, 'Cloud read-aloud requires the app token on this computer, or a paired device allowed to approve changes.', 'this_computer_only');
+      };
       const requireMarker = () => { if (req.headers['x-fn-internet'] !== '1') throw new HttpError(403, 'Mutation requests require X-Fn-Internet: 1.', 'marker_missing'); };
       const withSyncLock = async <T>(work: () => Promise<T>): Promise<T> => {
         if (syncing) throw new HttpError(409, 'A refresh is already running.', 'busy');
@@ -1353,12 +1364,12 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           }
         } else if (path === '/api/speech/preview') {
           method(req, ['POST']); query(url, []);
-          requireLocalApp('Cloud read-aloud is only available on this computer, with the app token.');
+          requireCloudSpeechCaller();
           requireMarker();
           json(res, 200, service.speechPreview(await readJson(req, MAX_SPEECH_BODY_BYTES)));
         } else if (path === '/api/speech/synthesize') {
           method(req, ['POST']); query(url, []);
-          requireLocalApp('Cloud read-aloud is only available on this computer, with the app token.');
+          requireCloudSpeechCaller();
           requireMarker();
           try {
             // Do not abort synthesis on client disconnect: the provider may already bill for the request.

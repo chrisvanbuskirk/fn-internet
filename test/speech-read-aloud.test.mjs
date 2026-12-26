@@ -301,17 +301,42 @@ test('POST /speech/preview and /speech/synthesize enforce host app token, digest
   assert.match(preview.data.digest, /^[a-f0-9]{64}$/);
   assert.equal(synthCalls, 0);
 
-  // Tailnet and localhost without app token cannot preview or synthesize.
-  assert.equal((await call('/speech/preview', { method: 'POST', json: { provider: 'openai', text: 'Hello' }, headers: TAILNET })).status, 403);
-  assert.equal((await call('/speech/synthesize', {
+  // Localhost without app token cannot preview or synthesize, and paired devices without agent.approve get 403 scope_missing.
+  const noApprove = await otherDevice(service, ['library.read', 'library.write', 'agent']);
+  const noApprovePreview = await call('/speech/preview', {
+    method: 'POST',
+    json: { provider: 'openai', text: 'Hello' },
+    headers: { 'x-forwarded-for': '100.64.0.1', ...noApprove },
+  });
+  assert.equal(noApprovePreview.status, 403);
+  assert.equal(noApprovePreview.data.code, 'scope_missing');
+  const noApproveSynth = await call('/speech/synthesize', {
     method: 'POST',
     json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage', digest: preview.data.digest },
-    headers: TAILNET,
-  })).status, 403);
+    headers: { 'x-forwarded-for': '100.64.0.1', ...noApprove },
+  });
+  assert.equal(noApproveSynth.status, 403);
+  assert.equal(noApproveSynth.data.code, 'scope_missing');
   assert.equal((await call('/speech/synthesize', {
     method: 'POST',
     json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage', digest: preview.data.digest },
     omitAgentToken: true,
+  })).status, 403);
+
+  // Paired device with library.write + agent.approve CAN preview from the tailnet (with X-Fn-Internet: 1).
+  const remotePreview = await call('/speech/preview', {
+    method: 'POST',
+    json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage' },
+    headers: TAILNET,
+  });
+  assert.equal(remotePreview.status, 200);
+  assert.equal(remotePreview.data.digest, preview.data.digest);
+  // Missing X-Fn-Internet marker is still refused for remote paired devices.
+  assert.equal((await call('/speech/preview', {
+    method: 'POST',
+    json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage' },
+    headers: TAILNET,
+    omitMarker: true,
   })).status, 403);
 
   // Wrong digest is rejected with 400 and never calls synthesizer.
@@ -361,10 +386,11 @@ test('POST /speech/preview and /speech/synthesize enforce host app token, digest
   assert.deepEqual(first.buffer, FAKE_WAV);
   assert.equal(synthCalls, 1);
 
-  // Re-requesting the exact same confirmed digest within TTL serves cached bytes without billing again.
+  // Re-requesting the exact same confirmed digest from an approved paired tailnet device serves cached WAV without billing again.
   const replayed = await call('/speech/synthesize', {
     method: 'POST',
     json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage', digest: preview.data.digest },
+    headers: TAILNET,
   });
   assert.equal(replayed.status, 200);
   assert.equal(replayed.headers['content-type'], 'audio/wav');
