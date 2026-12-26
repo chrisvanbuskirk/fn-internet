@@ -26530,13 +26530,15 @@
               "brave",
               "firecrawl",
               "perplexity",
+              "claude",
+              "codex",
               null
             ],
-            "description": "Default keyed web search provider for local-model confirmation cards, or null to ask in chat."
+            "description": "Default web search provider (saved API key or signed-in Claude Code / Codex CLI) for local-model confirmation cards, or null to ask in chat."
           },
           "configuredSearchProviders": {
             "type": "array",
-            "description": "Web search providers that currently have an API key saved on this computer (metadata only, never secret values).",
+            "description": "Web search providers currently ready on this computer (saved search API keys and signed-in Claude Code / Codex CLIs; metadata only, never secret values).",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -26551,7 +26553,9 @@
                   "enum": [
                     "brave",
                     "firecrawl",
-                    "perplexity"
+                    "perplexity",
+                    "claude",
+                    "codex"
                   ]
                 },
                 "name": {
@@ -26604,6 +26608,8 @@
               "brave",
               "firecrawl",
               "perplexity",
+              "claude",
+              "codex",
               null
             ]
           },

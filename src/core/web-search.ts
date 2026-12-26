@@ -4,12 +4,66 @@ import { plainText } from '../connectors/markup.js';
 import { textContents, type PageContents } from './pages.js';
 import { KEY_PROVIDERS, type KeyProvider } from './providers.js';
 
-/** Companies that search with the person's own key. Each one is used only when the person names it. */
+/** Companies that search with the person's own key. Each one is used only when the person names it or approves a card. */
 export const KEYED_SEARCH_PROVIDERS = ['brave', 'firecrawl', 'perplexity'] as const;
 export type KeyedSearchProvider = (typeof KEYED_SEARCH_PROVIDERS)[number];
+/** Agent CLIs that can run an isolated search-only session on the person's login when delegated from another runtime (such as a local model). */
+export const CLI_SEARCH_PROVIDERS = ['claude', 'codex'] as const;
+export type CliSearchProvider = (typeof CLI_SEARCH_PROVIDERS)[number];
+export const DELEGATED_SEARCH_PROVIDERS = [...KEYED_SEARCH_PROVIDERS, ...CLI_SEARCH_PROVIDERS] as const;
+export type DelegatedSearchProvider = (typeof DELEGATED_SEARCH_PROVIDERS)[number];
 /** `native` is the search built into the CLI running the chat, run in a session of its own that holds nothing but the words. */
-export const WEB_SEARCH_PROVIDERS = ['native', ...KEYED_SEARCH_PROVIDERS] as const;
+export const WEB_SEARCH_PROVIDERS = ['native', ...DELEGATED_SEARCH_PROVIDERS] as const;
 export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
+
+export interface CliSearchProviderInfo {
+  id: CliSearchProvider;
+  runtimeId: 'claude-code' | 'codex';
+  name: string;
+  company: string;
+  providerCompany: string;
+  price: string;
+}
+
+export const CLI_SEARCH_INFO: Record<CliSearchProvider, CliSearchProviderInfo> = {
+  claude: {
+    id: 'claude',
+    runtimeId: 'claude-code',
+    name: 'Claude Code',
+    company: 'Claude',
+    providerCompany: 'Anthropic',
+    price: 'Uses your Claude Code login in an isolated search session (subscription limits, or Anthropic API key billing if a key is saved).',
+  },
+  codex: {
+    id: 'codex',
+    runtimeId: 'codex',
+    name: 'Codex',
+    company: 'Codex',
+    providerCompany: 'OpenAI',
+    price: 'Uses your ChatGPT / Codex login in an isolated cached search session (no per-search fee; counts against plan limits).',
+  },
+};
+
+export function isKeyedSearchProvider(id: string): id is KeyedSearchProvider {
+  return (KEYED_SEARCH_PROVIDERS as readonly string[]).includes(id);
+}
+
+export function isCliSearchProvider(id: string): id is CliSearchProvider {
+  return (CLI_SEARCH_PROVIDERS as readonly string[]).includes(id);
+}
+
+export function isDelegatedSearchProvider(id: string): id is DelegatedSearchProvider {
+  return isKeyedSearchProvider(id) || isCliSearchProvider(id);
+}
+
+export function searchProviderInfo(id: DelegatedSearchProvider): { id: DelegatedSearchProvider; name: string; company: string; price: string } {
+  if (isCliSearchProvider(id)) {
+    const info = CLI_SEARCH_INFO[id];
+    return { id, name: info.name, company: info.company, price: info.price };
+  }
+  const info = keyProvider(id);
+  return { id, name: info.name, company: info.company, price: info.price };
+}
 
 /** How many results a search asks for. Firecrawl charges by the ten, and the others by the search. */
 export const WEB_RESULTS = 10;
@@ -45,11 +99,13 @@ const WORDS = /[\p{L}\p{N}]+/gu;
 const wordsOf = (text: string) => text.normalize('NFKC').toLowerCase().match(WORDS) ?? [];
 const NOT_A_LETTER = String.raw`(?<![\p{L}\p{N}])`;
 const ENDS_A_WORD = String.raw`(?![\p{L}\p{N}])`;
-/** Each company by its name, as a whole word. "Brave" is also an ordinary word, so this checks the name, not the sense. */
-const NAMED: Record<KeyedSearchProvider, RegExp> = {
+/** Each search provider by its name, as a whole word. "Brave" is also an ordinary word, so this checks the name, not the sense. */
+const NAMED: Record<DelegatedSearchProvider, RegExp> = {
   brave: new RegExp(`${NOT_A_LETTER}brave${ENDS_A_WORD}`, 'iu'),
   firecrawl: new RegExp(`${NOT_A_LETTER}fire[ -]?crawl${ENDS_A_WORD}`, 'iu'),
   perplexity: new RegExp(`${NOT_A_LETTER}perplexity${ENDS_A_WORD}`, 'iu'),
+  claude: new RegExp(`${NOT_A_LETTER}claude(?:\\s+code)?${ENDS_A_WORD}`, 'iu'),
+  codex: new RegExp(`${NOT_A_LETTER}(?:codex|chatgpt)${ENDS_A_WORD}`, 'iu'),
 };
 /** The message asks for a search, so the chat's own CLI can run one. It doesn't decide the words: those are checked on their own. */
 const ASKS_TO_SEARCH = new RegExp(`${NOT_A_LETTER}(?:(?:re)?search(?:es|ed|ing)?|look(?:s|ed|ing)?\\s+(?:(?:it|them|this|that)\\s+)?(?:up|for|into)|find(?:s|ing)?|google(?:s|d|ing)?|web)${ENDS_A_WORD}`, 'iu');
@@ -60,8 +116,9 @@ const RAW_URL_OR_OPERATOR = /(?:https?:\/\/|\bwww\.|\b(?:site|inurl|allinurl|int
 
 export interface WebSearchPolicyOptions {
   nativeAvailable?: boolean;
-  configuredProviders?: readonly KeyedSearchProvider[];
-  defaultProvider?: KeyedSearchProvider | null;
+  activeRuntime?: string;
+  configuredProviders?: readonly DelegatedSearchProvider[];
+  defaultProvider?: DelegatedSearchProvider | null;
 }
 
 export type WebSearchDecision =
@@ -75,8 +132,8 @@ export function keyProvider(id: KeyedSearchProvider): KeyProvider {
   return provider;
 }
 
-/** Whether the message the person just sent names this company. */
-export function namesProvider(latest: string, provider: KeyedSearchProvider): boolean {
+/** Whether the message the person just sent names this provider. */
+export function namesProvider(latest: string, provider: DelegatedSearchProvider): boolean {
   return NAMED[provider].test(latest.normalize('NFKC'));
 }
 
@@ -101,31 +158,34 @@ export function webSearchRefusal(
   provider: WebSearchProvider,
   query: string,
   said: string = latest,
-  options?: { nativeAvailable?: boolean; configuredProviders?: readonly KeyedSearchProvider[] },
+  options?: { nativeAvailable?: boolean; activeRuntime?: string; configuredProviders?: readonly DelegatedSearchProvider[] },
 ): string | null {
   if (provider === 'native') {
     // A company they named is the one they asked for, and it's the only way that company is used.
-    const named = KEYED_SEARCH_PROVIDERS.find(id => namesProvider(latest, id));
-    if (named) return `The person named ${keyProvider(named).company}, so search with provider ${named}.`;
+    const named = DELEGATED_SEARCH_PROVIDERS.find(id =>
+      namesProvider(latest, id) && !(isCliSearchProvider(id) && CLI_SEARCH_INFO[id].runtimeId === options?.activeRuntime),
+    );
+    if (named) return `The person named ${searchProviderInfo(named).company}, so search with provider ${named}.`;
     if (options?.nativeAvailable === false) {
-      const configured = (options.configuredProviders ?? []).map(id => keyProvider(id).company);
+      const configured = (options.configuredProviders ?? []).map(id => searchProviderInfo(id).company);
       const wordsNote = wordsRefusal(query, said) !== null ? ' and include the exact search words they want used' : '';
       if (configured.length > 0) {
         return `This model cannot search the web on its own. Tell the person to ask again naming ${joinNames(configured)} (or another search provider in Settings -> API Providers)${wordsNote}.`;
       }
-      return `This model cannot search the web on its own, and no web search provider API key is saved yet. Tell the person to add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again naming that provider${wordsNote}.`;
+      return `This model cannot search the web on its own, and no web search provider is configured yet. Tell the person to sign in to Claude Code or Codex in Settings -> Agent, or add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again naming that provider${wordsNote}.`;
     }
     if (!asksToSearch(latest)) return 'Search the web only when the message the person just sent asks you to search, find, or look something up.';
   } else {
-    const { company } = keyProvider(provider);
+    const { company } = searchProviderInfo(provider);
     if (!namesProvider(latest, provider)) return `Search ${company} only when the message the person just sent names ${company}. Ask them to.`;
   }
   return wordsRefusal(query, said);
 }
 
 /**
- * Resolves `native` to the concrete keyed provider on runtimes without built-in web search (such as local models)
- * when the person did not name a specific company and has either a configured default or a single search key.
+ * Resolves `native` to the concrete delegated provider (saved API key or signed-in Claude/Codex CLI) on runtimes
+ * without built-in web search (such as local models) when the person did not name a specific provider and has either
+ * a configured default or a single available search provider.
  */
 export function resolveLocalSearchProvider(
   latest: string,
@@ -133,7 +193,7 @@ export function resolveLocalSearchProvider(
   options?: WebSearchPolicyOptions,
 ): WebSearchProvider {
   if (provider !== 'native' || options?.nativeAvailable !== false) return provider;
-  if (KEYED_SEARCH_PROVIDERS.some(id => namesProvider(latest, id))) return provider;
+  if (DELEGATED_SEARCH_PROVIDERS.some(id => namesProvider(latest, id))) return provider;
   const configured = options.configuredProviders ?? [];
   if (options.defaultProvider && configured.includes(options.defaultProvider)) return options.defaultProvider;
   if (configured.length === 1) return configured[0]!;
@@ -143,9 +203,9 @@ export function resolveLocalSearchProvider(
 /**
  * Decides whether a web_search call may run immediately (`run`), must show a one-click confirmation card (`confirm`),
  * or must be refused (`refuse`). Zero-click execution requires every query word to appear in what the person wrote
- * AND either built-in search (when available and asked for) or the company explicitly named in their latest message.
+ * AND either built-in search (when available and asked for) or the provider explicitly named in their latest message.
  * Model-authored topic queries (such as searching about an open article) or unnamed local-model searches raise a
- * confirmation card showing the full query, company, and price, and never run until approved.
+ * confirmation card showing the full query, provider, and price/plan note, and never run until approved.
  */
 export function webSearchDecision(
   latest: string,
@@ -162,21 +222,22 @@ export function webSearchDecision(
   const defaultProvider = options?.defaultProvider && configured.includes(options.defaultProvider)
     ? options.defaultProvider
     : null;
-  const named = KEYED_SEARCH_PROVIDERS.filter(id => namesProvider(latest, id));
+  const named = DELEGATED_SEARCH_PROVIDERS.filter(id => namesProvider(latest, id));
+  const namedOther = named.filter(id => !(isCliSearchProvider(id) && CLI_SEARCH_INFO[id].runtimeId === options?.activeRuntime));
 
   let resolved: WebSearchProvider;
   if (provider === 'native') {
-    if (named.length > 0) {
-      return { action: 'refuse', reason: `The person named ${keyProvider(named[0]!).company}, so search with provider ${named[0]!}.` };
+    if (namedOther.length > 0) {
+      return { action: 'refuse', reason: `The person named ${searchProviderInfo(namedOther[0]!).company}, so search with provider ${namedOther[0]!}.` };
     }
-    if (!asksToSearch(latest)) {
+    if (!asksToSearch(latest) && named.length === 0) {
       return { action: 'refuse', reason: 'Search the web only when the message the person just sent asks you to search, find, or look something up.' };
     }
     if (!nativeAvailable) {
       if (configured.length === 0) {
         return {
           action: 'refuse',
-          reason: 'This model cannot search the web on its own, and no web search provider API key is saved yet. Tell the person to add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.',
+          reason: 'This model cannot search the web on its own, and no web search provider is configured yet. Tell the person to sign in to Claude Code or Codex in Settings -> Agent, or add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.',
         };
       }
       if (defaultProvider) {
@@ -184,17 +245,17 @@ export function webSearchDecision(
       } else if (configured.length === 1) {
         resolved = configured[0]!;
       } else {
-        const names = configured.map(id => keyProvider(id).company);
+        const names = configured.map(id => searchProviderInfo(id).company);
         return {
           action: 'refuse',
-          reason: `This model cannot search the web on its own, and more than one search provider is configured (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
+          reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
         };
       }
     } else {
       resolved = 'native';
     }
   } else {
-    const { company } = keyProvider(provider);
+    const { company } = searchProviderInfo(provider);
     if (namesProvider(latest, provider)) {
       resolved = provider;
     } else if (!nativeAvailable && named.length === 0 && asksToSearch(latest)) {
@@ -204,23 +265,23 @@ export function webSearchDecision(
       } else if (configured.length === 0) {
         return {
           action: 'refuse',
-          reason: 'This model cannot search the web on its own, and no web search provider API key is saved yet. Tell the person to add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.',
+          reason: 'This model cannot search the web on its own, and no web search provider is configured yet. Tell the person to sign in to Claude Code or Codex in Settings -> Agent, or add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.',
         };
       } else if (defaultProvider) {
         return {
           action: 'refuse',
-          reason: `The person chose ${keyProvider(defaultProvider).company} as their default search provider, so search with provider ${defaultProvider}.`,
+          reason: `The person chose ${searchProviderInfo(defaultProvider).company} as their default search provider, so search with provider ${defaultProvider}.`,
         };
       } else if (configured.length === 1) {
         return {
           action: 'refuse',
-          reason: `Only ${keyProvider(configured[0]!).company} is configured for web search, so search with provider ${configured[0]!}.`,
+          reason: `Only ${searchProviderInfo(configured[0]!).company} is available for web search, so search with provider ${configured[0]!}.`,
         };
       } else {
-        const names = configured.map(id => keyProvider(id).company);
+        const names = configured.map(id => searchProviderInfo(id).company);
         return {
           action: 'refuse',
-          reason: `This model cannot search the web on its own, and more than one search provider is configured (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
+          reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
         };
       }
     } else {
@@ -230,8 +291,12 @@ export function webSearchDecision(
 
   const wordProblem = wordsRefusal(query, said);
   const providerExplicit = resolved === 'native'
-    ? (nativeAvailable && asksToSearch(latest) && named.length === 0)
+    ? (nativeAvailable && (asksToSearch(latest) || named.length > 0) && namedOther.length === 0)
     : namesProvider(latest, resolved);
+
+  if (resolved !== 'native' && isCliSearchProvider(resolved) && options?.configuredProviders !== undefined && !configured.includes(resolved)) {
+    return { action: 'refuse', reason: `${CLI_SEARCH_INFO[resolved].name} is not signed in or ready on this computer. Sign in under Settings -> Agent -> Agent CLIs first.` };
+  }
 
   if (wordProblem === null && providerExplicit) {
     return { action: 'run', provider: resolved };
@@ -241,7 +306,7 @@ export function webSearchDecision(
     return { action: 'refuse', reason: 'A proposed web search query must be plain keywords without URLs or search operators like site: or inurl:.' };
   }
   if (resolved !== 'native' && options?.configuredProviders !== undefined && !configured.includes(resolved)) {
-    return { action: 'refuse', reason: `No ${keyProvider(resolved).name} key is saved. The person can add one under Settings -> API Providers.` };
+    return { action: 'refuse', reason: `No ${searchProviderInfo(resolved).name} key is saved. The person can add one under Settings -> API Providers.` };
   }
   return { action: 'confirm', provider: resolved };
 }

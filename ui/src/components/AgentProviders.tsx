@@ -7,7 +7,7 @@ import { dateText, moment } from '../lib/format.ts';
 import { plainNote } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
 import { speechSettingsChanged } from '../lib/speech.tsx';
-import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider, LocalModelConfig, LocalModelTestResult } from '../lib/types.ts';
+import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider, LocalModelConfig, LocalModelSearchProvider, LocalModelTestResult } from '../lib/types.ts';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
 import { ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
 import { CopyValue, Field } from './ui.tsx';
@@ -240,7 +240,7 @@ export function LocalModelPanel() {
   const [unavailable, setUnavailable] = useState(false);
   const [baseUrl, setBaseUrl] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
-  const [searchProvider, setSearchProvider] = useState<'' | 'brave' | 'firecrawl' | 'perplexity'>('');
+  const [searchProvider, setSearchProvider] = useState<'' | LocalModelSearchProvider>('');
   const [apiKey, setApiKey] = useState('');
   const [testResult, setTestResult] = useState<LocalModelTestResult | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -287,7 +287,12 @@ export function LocalModelPanel() {
   useEffect(() => {
     let active = true;
     void load(() => active, true);
-    return () => { active = false; };
+    const onAgentStatusChanged = () => { void load(() => active, false); };
+    window.addEventListener('fn-agent-status-changed', onAgentStatusChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('fn-agent-status-changed', onAgentStatusChanged);
+    };
   }, [epoch, load]);
 
   const discoveredModels = urlChanged
@@ -520,12 +525,12 @@ export function LocalModelPanel() {
                   htmlFor="local-model-search-provider"
                   hint={selectedSearchOption
                     ? `Local models have no built-in web search. Unnamed searches propose a confirmation card for ${selectedSearchOption.name}. ${selectedSearchOption.price}`
-                    : 'Local models have no built-in web search. Choose a default search provider for confirmation cards, or leave on Ask in chat.'}
+                    : 'Local models have no built-in web search. Choose a saved search API key or a signed-in Claude Code or Codex CLI for confirmation cards, or leave on Ask in chat.'}
                 >
                   <select
                     id="local-model-search-provider"
                     value={searchProvider}
-                    onChange={event => { setSearchProvider(event.currentTarget.value as '' | 'brave' | 'firecrawl' | 'perplexity'); setProblem(null); }}
+                    onChange={event => { setSearchProvider(event.currentTarget.value as '' | LocalModelSearchProvider); setProblem(null); }}
                   >
                     <option value="">Ask in chat</option>
                     {configuredSearch.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
@@ -533,10 +538,10 @@ export function LocalModelPanel() {
                 </Row>
               ) : (
                 <StatusRow state="off">
-                  No web search API key saved yet. Add a Brave, Perplexity, or Firecrawl key in API Providers so local models can search the web.
+                  No web search provider is ready yet. Sign in to Claude Code or Codex above, or add a Brave, Perplexity, or Firecrawl key in API Providers so local models can search the web.
                 </StatusRow>
               )}
-              <ActionRow icon={KeyRound} onClick={() => openSettings('providers', 'settings-providers')} detail={configuredSearch.length > 0 ? `${configuredSearch.length} saved` : 'Set up'}>
+              <ActionRow icon={KeyRound} onClick={() => openSettings('providers', 'settings-providers')} detail={configuredSearch.length > 0 ? `${configuredSearch.length} ready` : 'Set up'}>
                 Manage search API keys
               </ActionRow>
               {problem && <p className="error-text" role="alert">{problem}</p>}

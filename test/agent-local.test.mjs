@@ -841,22 +841,37 @@ test('compactLocalSystem, selectLocalTools, and specializeLocalTool adapt web se
   assert.doesNotMatch(promptWithoutSearch, /WEB SEARCH:/);
 });
 
-test('localModel searchProvider persists, validates key presence, and resets to null if key is removed', async t => {
+test('localModel searchProvider persists, validates key and CLI readiness, and resets to null if unavailable', async t => {
   const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-local-search-pref-')));
   const service = new InternetService(dir, []);
   t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
-  const agent = new Agent(service, { runtimes: [] });
+  let claudeReady = false;
+  const fakeClaude = {
+    id: 'claude-code',
+    name: 'Claude Code',
+    status: async () => ({
+      id: 'claude-code', name: 'Claude Code', provider: 'Anthropic', dataUrl: 'https://anthropic.com',
+      ready: claudeReady, version: '2.1.305', method: 'subscription', plan: 'max', versionChecked: true, problem: claudeReady ? null : 'Not signed in.',
+    }),
+    async *turn() { /* unused */ },
+    search: async () => ({ results: [], cost: 'No charge per search.' }),
+  };
+  const agent = new Agent(service, { runtimes: [fakeClaude] });
 
-  // Selecting brave without a saved Brave key is rejected cleanly.
+  // Selecting brave without a saved Brave key, or claude when signed out, is rejected cleanly.
   await assert.rejects(
-    () => service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' }),
+    () => agent.updateLocalModelConfig({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' }),
     err => err.field === 'searchProvider' && /Brave Search API key/.test(err.message),
+  );
+  await assert.rejects(
+    () => agent.updateLocalModelConfig({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'claude' }),
+    err => err.field === 'searchProvider' && /Sign in to Claude Code/.test(err.message),
   );
 
   service.credentialSet('brave.apiKey', 'synthetic-brave-key-123456');
   service.credentialSet('perplexity.apiKey', 'synthetic-perplexity-key-123456');
-  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
-  const cfg = agent.localModelConfig();
+  await agent.updateLocalModelConfig({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+  const cfg = await agent.localModelConfig();
   assert.equal(cfg.searchProvider, 'brave');
   assert.deepEqual(cfg.configuredSearchProviders.map(p => p.id), ['brave', 'perplexity']);
   assert.equal(JSON.stringify(cfg).includes('synthetic-brave-key-123456'), false);
@@ -864,8 +879,20 @@ test('localModel searchProvider persists, validates key presence, and resets to 
   // Removing Brave key resets effective searchProvider to null (never silently switches to Perplexity).
   service.credentialRemove('brave.apiKey');
   assert.equal(service.localModelEffectiveSearchProvider(), null);
-  assert.equal(agent.localModelConfig().searchProvider, null);
-  assert.deepEqual(agent.localModelConfig().configuredSearchProviders.map(p => p.id), ['perplexity']);
+  assert.equal((await agent.localModelConfig()).searchProvider, null);
+  assert.deepEqual((await agent.localModelConfig()).configuredSearchProviders.map(p => p.id), ['perplexity']);
+
+  // Once Claude Code is signed in, it appears as a subscription search option and can be chosen as default.
+  claudeReady = true;
+  const withClaude = await agent.updateLocalModelConfig({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'claude' });
+  assert.equal(withClaude.searchProvider, 'claude');
+  const claudeOpt = withClaude.configuredSearchProviders.find(p => p.id === 'claude');
+  assert.ok(claudeOpt);
+  assert.match(claudeOpt.name, /Claude Code \(subscription\)/);
+
+  // Signing out of Claude Code resets effective searchProvider back to null (never falls back to Perplexity).
+  claudeReady = false;
+  assert.equal((await agent.localModelConfig()).searchProvider, null);
 });
 
 test('LocalModelRuntime loop breaker removes web_search after pending and any tool after two refusals', async t => {

@@ -944,7 +944,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, await agent.testLocalModel(controller.signal));
         } else if (area === 'local-model') {
           method(req, ['GET', 'PUT']); query(url, []);
-          json(res, 200, req.method === 'GET' ? agent.localModelConfig() : await agent.updateLocalModelConfig(await readJson(req)));
+          json(res, 200, req.method === 'GET' ? await agent.localModelConfig() : await agent.updateLocalModelConfig(await readJson(req)));
         } else if (area === 'automations' && !id) {
           // Each run is a model request on the person's own plan, so automations are made and run only on this computer.
           method(req, ['GET', 'POST']); query(url, []);

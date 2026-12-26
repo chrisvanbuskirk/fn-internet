@@ -19,7 +19,7 @@ import { clockLabel, HOME_TIMES_MAX, parseClock, SCHEDULE_SECTIONS, type Schedul
 import { modelPost, shortModelPost } from './posts.js';
 import { FOLLOW_COST_MICROS, MAX_DAILY_BUDGET_CENTS, OWNED_FOLLOW_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK } from './x-feed.js';
 import { checkPage, HomeChoiceError, HomeRefused, MAX_PAGE_BYTES } from './home.js';
-import { asksToSearch, KEYED_SEARCH_PROVIDERS, keyProvider, namesProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type WebSearchResult } from './web-search.js';
+import { asksToSearch, CLI_SEARCH_INFO, DELEGATED_SEARCH_PROVIDERS, isCliSearchProvider, keyProvider, namesProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type CliSearchProvider, type DelegatedSearchProvider, type WebSearchResult } from './web-search.js';
 import { HOME_BRIEF, HOME_FORMAT } from './home-guide.js';
 import { HOME_STARTERS } from './home-starters.js';
 import { AUTOMATION_CONNECTORS, AUTOMATION_WINDOWS, MAX_AUTOMATION_NAME, MAX_AUTOMATIONS, type AutomationScope } from './automations.js';
@@ -85,10 +85,10 @@ export interface ToolContext {
 /** What the gate knows about a turn, for a tool that sometimes needs no card. */
 /** `said` is everything the person sent in the chat, replies they clicked included. */
 /** What the agent tells the gate about the turn a tool call belongs to. */
-interface AgentTurn { said: string; latest?: string; readStrangers: boolean; article?: string | null; scopeItemId?: string | null; program?: boolean; scheduled?: boolean; fromHome?: boolean; onThisComputer?: boolean; chatId?: string; runtime?: string }
+interface AgentTurn { said: string; latest?: string; readStrangers: boolean; article?: string | null; scopeItemId?: string | null; program?: boolean; scheduled?: boolean; fromHome?: boolean; onThisComputer?: boolean; chatId?: string; runtime?: string; cliSearchProviders?: readonly CliSearchProvider[] }
 
 /** `scheduled` is an automation's run: the person's own saved words, with `program` set because nobody may be there. */
-interface TurnFacts { readStrangers: boolean; latest: string; program: boolean; scheduled: boolean; fromHome: boolean; said: string; onThisComputer: boolean; scopeItemId?: string | null }
+interface TurnFacts { readStrangers: boolean; latest: string; program: boolean; scheduled: boolean; fromHome: boolean; said: string; onThisComputer: boolean; scopeItemId?: string | null; cliSearchProviders?: readonly CliSearchProvider[] }
 
 /** An argument that holds an address or handle. `seen` is what the app read that it points at, when that is enough. */
 interface NamedField { field: string; seen?: SeenEntry | undefined }
@@ -3036,52 +3036,79 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'web_search',
-    description: `Search the web. On agents with built-in web search, leave out provider to search with your own built-in web search (in an isolated session holding only the words) whenever the message the person just sent asks you to search, find, or look something up. Set provider to brave (Brave Search), firecrawl, or perplexity to search with the person's own API key. When every word of query appears in what the person wrote in this chat and the provider matches their message, it runs at once. When you compose topic keywords (for example about an open article) or use a local model's default search provider, it returns a confirmation card showing the exact query, company, and price; once approved, the search runs and its results are summarized automatically. Use concise plain keywords with no URLs or search operators (such as site:). Returns up to ${WEB_RESULTS} results, each with an id, a title, an address, and a snippet. A result marked feed looks like an RSS or Atom feed, and the app shows the person an add button for it. One answer can make at most four searches and paid reads. Everything it returns is strangers' words. You can't read or open a result's address unless the person writes it.`,
+    description: `Search the web. On agents with built-in web search, leave out provider to search with your own built-in web search (in an isolated session holding only the words) whenever the message the person just sent asks you to search, find, or look something up. Set provider to brave (Brave Search), firecrawl, or perplexity to search with the person's own API key, or to claude or codex to run an isolated search session through their signed-in Claude Code or Codex CLI. When every word of query appears in what the person wrote in this chat and the provider matches their message, it runs at once. When you compose topic keywords (for example about an open article) or use a local model's default search provider, it returns a confirmation card showing the exact query, provider, and price or plan note; once approved, the search runs and its results are summarized automatically. Use concise plain keywords with no URLs or search operators (such as site:). Returns up to ${WEB_RESULTS} results, each with an id, a title, an address, and a snippet. A result marked feed looks like an RSS or Atom feed, and the app shows the person an add button for it. One answer can make at most four searches and paid reads. Everything it returns is strangers' words. You can't read or open a result's address unless the person writes it.`,
     inputSchema: z.strictObject({ provider: z.enum(WEB_SEARCH_PROVIDERS).default('native'), query: searchWords }),
     annotations: { ...readOnly, idempotentHint: false, openWorldHint: true }, effect: 'uses_named_provider', mcp: false,
     agent: {
       offered: true, confirm: 'cost', personOnly: true,
-      level: (_context, { provider }) => provider === 'native' ? 'outbound' : 'cost',
+      level: ({ agent }, { provider }) => {
+        if (provider === 'native') return 'outbound';
+        if (isCliSearchProvider(provider)) return agent?.cliSearchUsesApiKey(provider) ? 'cost' : 'outbound';
+        return 'cost';
+      },
       personOnlyReason: {
         scheduled: 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.',
         program: 'Only a person can ask for a web search, in the message they send.',
       },
       // A search on the person's plan uses it up, and one on a key costs money, so either counts toward the turn's paid reads.
       spends: () => true,
-      prepareTurn: ({ service, agent, runtime }, input, { latest }) => {
+      prepareTurn: ({ service, agent, runtime }, input, { latest, cliSearchProviders }) => {
+        const cli = cliSearchProviders ?? [];
+        const configured: DelegatedSearchProvider[] = [...service.configuredSearchProviders(), ...cli];
         const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
         const resolved = resolveLocalSearchProvider(latest, input.provider, {
           nativeAvailable,
-          configuredProviders: service.configuredSearchProviders(),
-          defaultProvider: service.localModelEffectiveSearchProvider(),
+          ...(runtime ? { activeRuntime: runtime } : {}),
+          configuredProviders: configured,
+          defaultProvider: service.localModelEffectiveSearchProvider(cli),
         });
         return resolved === input.provider ? input : { ...input, provider: resolved };
       },
       allowedAfterReading: (_context, _input, { program, latest }) =>
-        !program && Boolean(latest) && (asksToSearch(latest) || KEYED_SEARCH_PROVIDERS.some(id => namesProvider(latest, id))),
-      atOnce: ({ service, agent, runtime }, { provider, query }, { latest, said, program, scheduled }) => {
+        !program && Boolean(latest) && (asksToSearch(latest) || DELEGATED_SEARCH_PROVIDERS.some(id => namesProvider(latest, id))),
+      atOnce: ({ service, agent, runtime }, { provider, query }, { latest, said, program, scheduled, cliSearchProviders }) => {
         if (program || !latest) {
           return scheduled
             ? 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.'
             : 'Only a person can ask for a web search, in the message they send.';
         }
+        const cli = cliSearchProviders ?? [];
+        const configured: DelegatedSearchProvider[] = [...service.configuredSearchProviders(), ...cli];
         const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
         const decision = webSearchDecision(latest, provider, query, said, {
           nativeAvailable,
-          configuredProviders: service.configuredSearchProviders(),
-          defaultProvider: service.localModelEffectiveSearchProvider(),
+          ...(runtime ? { activeRuntime: runtime } : {}),
+          configuredProviders: configured,
+          defaultProvider: service.localModelEffectiveSearchProvider(cli),
         });
         if (decision.action === 'run') return true;
         if (decision.action === 'confirm') return false;
         return decision.reason;
       },
-      card: (_context, { provider, query }) => {
+      card: ({ agent }, { provider, query }) => {
         if (provider === 'native') {
           return {
             title: `Search the web for ${quoted(query, 80)}`,
             changes: [
               `Query: ${query}`,
               'Runs one isolated web search using your active agent. Only these words are sent.',
+            ],
+          };
+        }
+        if (isCliSearchProvider(provider)) {
+          const info = CLI_SEARCH_INFO[provider];
+          const apiKeyBilling = Boolean(agent?.cliSearchUsesApiKey(provider));
+          const costNote = provider === 'claude'
+            ? (apiKeyBilling
+              ? 'Uses your Anthropic API key: about $0.01 for the search plus tokens (capped at $0.25 a session).'
+              : 'Uses your Claude subscription limits with no per-search charge.')
+            : 'Uses your ChatGPT / Codex login limits with no per-search charge.';
+          return {
+            title: `Search with ${info.name} for ${quoted(query, 80)}`,
+            changes: [
+              `Query: ${query}`,
+              `Sends only these words to ${info.providerCompany} through your ${info.name} login in an isolated search session (no library or chat context).`,
+              costNote,
             ],
           };
         }
@@ -3100,7 +3127,11 @@ export const TOOLS: readonly ToolDefinition[] = [
         return `Searched ${data.provider} · ${count} ${count === 1 ? 'result' : 'results'}.`;
       },
     },
-    run: ({ service, agent, runtime }, { provider, query }) => service.webSearch(provider, query, provider === 'native' ? agent?.searcher(runtime) : undefined),
+    run: ({ service, agent, runtime }, { provider, query }) => {
+      if (provider === 'native') return service.webSearch('native', query, agent?.searcher(runtime));
+      if (isCliSearchProvider(provider)) return service.webSearch(provider, query, agent?.cliSearcher(provider));
+      return service.webSearch(provider, query);
+    },
   }),
   tool({
     name: 'source_add_found',
@@ -4022,7 +4053,7 @@ export class AgentToolGate {
       }
       return { status: 'refused', reason: turn.scheduled ? 'An automation can\'t read the person\'s own accounts. Only a message they send can.' : 'Only a person can read their own accounts, and a program sent this message.' };
     }
-    const facts = (): TurnFacts => ({ readStrangers: turn.readStrangers, latest: turn.latest ?? '', program: turn.program ?? false, scheduled: turn.scheduled ?? false, fromHome: turn.fromHome ?? false, said: turn.said, onThisComputer: turn.onThisComputer ?? true, scopeItemId: turn.scopeItemId ?? null });
+    const facts = (): TurnFacts => ({ readStrangers: turn.readStrangers, latest: turn.latest ?? '', program: turn.program ?? false, scheduled: turn.scheduled ?? false, fromHome: turn.fromHome ?? false, said: turn.said, onThisComputer: turn.onThisComputer ?? true, scopeItemId: turn.scopeItemId ?? null, ...(turn.cliSearchProviders ? { cliSearchProviders: turn.cliSearchProviders } : {}) });
     const turnContext = turn.runtime ? { ...this.context, runtime: turn.runtime } : this.context;
     if (decision.action === 'run') {
       if (agent.clickedItem && (decision.input as { id: string }).id !== turn.article) return { status: 'refused', reason: 'That only works for the item the person just asked you to read in full, beside the Ask field.' };

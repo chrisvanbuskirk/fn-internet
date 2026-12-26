@@ -165,8 +165,9 @@ export interface KeyProvider { id: string; name: string; company: string; descri
 export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credit' | 'limited' | 'unavailable' | 'unclear'; message: string; checkedAt: string }
 export interface AgentStatus { available: boolean; busy: boolean; readable: string[]; runtimes: AgentRuntimeStatus[] }
 export interface LocalModelProbe { reachable: boolean; models: string[]; problem: string | null; checkedAt: string | null }
-export interface LocalModelSearchProviderOption { id: 'brave' | 'firecrawl' | 'perplexity'; name: string; price: string }
-export interface LocalModelConfig { configured: boolean; baseUrl: string | null; defaultModel: string | null; searchProvider: 'brave' | 'firecrawl' | 'perplexity' | null; configuredSearchProviders: LocalModelSearchProviderOption[]; apiKeyConfigured: boolean; apiKeyUnreadable?: boolean; status: LocalModelProbe }
+export type LocalModelSearchProvider = 'brave' | 'firecrawl' | 'perplexity' | 'claude' | 'codex';
+export interface LocalModelSearchProviderOption { id: LocalModelSearchProvider; name: string; price: string }
+export interface LocalModelConfig { configured: boolean; baseUrl: string | null; defaultModel: string | null; searchProvider: LocalModelSearchProvider | null; configuredSearchProviders: LocalModelSearchProviderOption[]; apiKeyConfigured: boolean; apiKeyUnreadable?: boolean; status: LocalModelProbe }
 export interface LocalModelTestResult { ok: boolean; message: string; models: string[]; checkedAt: string }
 
 export type SectionFilter = { query?: string; unread?: boolean; favorite?: boolean; connectorId?: string };

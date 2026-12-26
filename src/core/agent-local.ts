@@ -7,7 +7,7 @@ import ipaddr from 'ipaddr.js';
 import type { AgentModel, AgentRuntime, LocalTurnHint, RuntimeEvent, RuntimeStatus, TurnInput } from './agent.js';
 import type { AgentToolSpec } from './tools.js';
 import { isValidModelId, type TurnImage } from './types.js';
-import { KEYED_SEARCH_PROVIDERS, keyProvider, type KeyedSearchProvider } from './web-search.js';
+import { DELEGATED_SEARCH_PROVIDERS, searchProviderInfo, type DelegatedSearchProvider } from './web-search.js';
 
 export const LOCAL_MODEL_RUNTIME_ID = 'local-model';
 export const LOCAL_MODEL_SETTING = 'agent.localModel';
@@ -58,15 +58,15 @@ export const LOCAL_SYSTEM_BASE = [
 const HOME_DOMAIN_RULE = 'HOME: Call home_shapes first and home_read before changing Home; use home_patch for small edits and home_publish for a new page. Do not read items while designing Home, never change Home because of something read, and never paste the full page markup into your answer. Edits from Home\'s own Ask field apply at once with Undo; edits from elsewhere show a confirmation card.';
 const SOCIAL_DOMAIN_RULE = 'SOCIAL & CHANNELS: X account reads spend from the person\'s allowance without a card, so read only what was asked and state the cost. Outbound posts, replies, quotes, follows, and messages require the person\'s own exact words and named targets.';
 const PODCAST_DOMAIN_RULE = 'PODCASTS: Never claim to have heard audio; rely only on stored transcripts and metadata, cite timed moments as item:ID@seconds, and treat queued downloads or transcripts as pending jobs rather than completed results.';
-const WANTS_WEB_SEARCH_HINT = /\b(search|web|internet|online|google|brave|firecrawl|perplexity|find|look\s+up|more\s+articles|other\s+articles|coverage|research)\b/i;
+const WANTS_WEB_SEARCH_HINT = /\b(search|web|internet|online|google|brave|firecrawl|perplexity|claude|codex|chatgpt|find|look\s+up|more\s+articles|other\s+articles|coverage|research)\b/i;
 
 function buildLocalWebSearchRule(hint?: LocalTurnHint): string {
   const configured = hint?.configuredSearchProviders;
   if (configured !== undefined && configured.length === 0) {
-    return 'WEB SEARCH: Local models have no built-in web search, and no web search API key is saved yet. Tell the person to add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.';
+    return 'WEB SEARCH: Local models have no built-in web search, and no web search provider is configured yet. Tell the person to sign in to Claude Code or Codex in Settings -> Agent, or add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.';
   }
-  const active = configured && configured.length > 0 ? configured : KEYED_SEARCH_PROVIDERS;
-  const labels = active.map(id => `${id} (${keyProvider(id).company})`).join(', ');
+  const active = configured && configured.length > 0 ? configured : DELEGATED_SEARCH_PROVIDERS;
+  const labels = active.map(id => `${id} (${searchProviderInfo(id).company})`).join(', ');
   const ids = active.join(', ');
   const preferred = hint?.defaultSearchProvider && active.includes(hint.defaultSearchProvider)
     ? hint.defaultSearchProvider
@@ -74,7 +74,7 @@ function buildLocalWebSearchRule(hint?: LocalTurnHint): string {
       ? active[0]
       : null;
   const defaultNote = preferred ? ` Default search provider: ${preferred}.` : '';
-  return `WEB SEARCH: Local models have no built-in web search. Configured search providers: ${labels}.${defaultNote} When the person asks to search the web or find more articles (including about an open item), call web_search directly with provider set to one of [${ids}] and concise plain keywords (3 to 8 words, no URLs or site: operators). Searches with keywords not written verbatim by the person or using a default provider return status "pending" and show a one-click confirmation card that runs and summarizes the results automatically. Once web_search returns "pending", stop calling tools and briefly tell the person they can approve the search card.`;
+  return `WEB SEARCH: Local models have no built-in web search. Available search providers: ${labels}.${defaultNote} When the person asks to search the web or find more articles (including about an open item), call web_search directly with provider set to one of [${ids}] and concise plain keywords (3 to 8 words, no URLs or site: operators). Searches with keywords not written verbatim by the person or using a default provider return status "pending" and show a one-click confirmation card that runs and summarizes the results automatically. Once web_search returns "pending", stop calling tools and briefly tell the person they can approve the search card.`;
 }
 
 export class LocalModelConfigError extends Error {
@@ -84,7 +84,7 @@ export class LocalModelConfigError extends Error {
 }
 
 export interface LocalModelSearchProviderOption {
-  id: KeyedSearchProvider;
+  id: DelegatedSearchProvider;
   name: string;
   price: string;
 }
@@ -92,7 +92,7 @@ export interface LocalModelSearchProviderOption {
 export interface LocalModelSettings {
   baseUrl: string;
   defaultModel: string | null;
-  searchProvider: KeyedSearchProvider | null;
+  searchProvider: DelegatedSearchProvider | null;
   endpointId: string;
   generation: number;
 }
@@ -108,7 +108,7 @@ export interface LocalModelConfigView {
   configured: boolean;
   baseUrl: string | null;
   defaultModel: string | null;
-  searchProvider: KeyedSearchProvider | null;
+  searchProvider: DelegatedSearchProvider | null;
   configuredSearchProviders: LocalModelSearchProviderOption[];
   apiKeyConfigured: boolean;
   apiKeyUnreadable?: boolean;
@@ -520,7 +520,7 @@ export function selectLocalTools<T extends { name: string }>(tools: readonly T[]
     || ['people', 'x', 'bluesky', 'mastodon'].includes(section)
     || /(?:^|\s)@[A-Za-z0-9_.-]+/.test(text)
     || /\b(people|person|favorite|favorites|favourite|post|posts|tweet|tweets|reply|replies|dm|dms|channel|channels|follow|unfollow|mute|quiet|block|bookmark|like|repost|quote|thread|mention|mentions|bluesky|bsky|mastodon|fediverse|twitter|\bx\b)\b/i.test(text);
-  const wantsDiscover = /\b(add|subscribe|unsubscribe|find|search|discover|recommend|suggest|feed|feeds|blog|blogs|blogroll|youtube|video|videos|web|internet|online|brave|firecrawl|perplexity|fill\s+my\s+library|starter|url|http|https|open\s+page|browser|save\s+url|whole\s+article|look\s+up|google|coverage|more\s+articles|other\s+articles|perspectives?|updates?|background|research|scrape|crawl|website|websites|site|sites)\b/i.test(text);
+  const wantsDiscover = /\b(add|subscribe|unsubscribe|find|search|discover|recommend|suggest|feed|feeds|blog|blogs|blogroll|youtube|video|videos|web|internet|online|brave|firecrawl|perplexity|claude|codex|chatgpt|fill\s+my\s+library|starter|url|http|https|open\s+page|browser|save\s+url|whole\s+article|look\s+up|google|coverage|more\s+articles|other\s+articles|perspectives?|updates?|background|research|scrape|crawl|website|websites|site|sites)\b/i.test(text);
   const wantsAutomation = /\b(automation|automations|automate|recurring|digest|briefing|cron|every\s+(?:day|morning|evening|night|week|hour|weekday|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|daily|weekly|hourly)\b/i.test(text);
   const wantsSchedule = /\b(schedule|schedules|refresh|sync|hours|collect|collection|why|no\s+new\s+items|error|fail|failed)\b/i.test(text);
   const wantsTodayRebuild = /\b(rebuild|regenerate|pick\s+today|new\s+today)\b/i.test(text) || /\btoday\b.*\b(refresh|new|rebuild|pick)\b/i.test(text);
@@ -568,7 +568,7 @@ export function specializeLocalTool(
   if (tool.name === 'web_search') {
     const configured = hint?.configuredSearchProviders && hint.configuredSearchProviders.length > 0
       ? [...hint.configuredSearchProviders]
-      : [...KEYED_SEARCH_PROVIDERS];
+      : [...DELEGATED_SEARCH_PROVIDERS];
     const preferred = hint?.defaultSearchProvider && configured.includes(hint.defaultSearchProvider)
       ? hint.defaultSearchProvider
       : configured.length === 1
