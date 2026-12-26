@@ -100,7 +100,7 @@ export function ElevenLabsVoiceControl({ idPrefix = 'speech-elevenlabs' }: { idP
         icon={Volume2}
         hint={speech.elevenlabsLoadedFromAccount
           ? `Showing ${voices.length} voices from your ElevenLabs account.`
-          : 'Used for ElevenLabs read-aloud and note audio briefings (up to ~$0.30 per 1,000 characters).'}
+          : 'Used for ElevenLabs read-aloud and note audio briefings (up to ~$0.30 per 1,000 characters). Load voices from your account below to browse current voices.'}
       >
         <select
           id={`${idPrefix}-voice`}
@@ -250,7 +250,7 @@ export function ReadAloudSettings() {
               onChange={event => speech.setSystemVoiceUri(event.currentTarget.value)}
             >
               <option value="">
-                Automatic{speech.resolvedSystemVoice ? ` (${speech.resolvedSystemVoice.name})` : ''}
+                Automatic{speech.automaticSystemVoice ? ` (${speech.automaticSystemVoice.name})` : ''}
               </option>
               {speech.systemVoices.map(voice => (
                 <option key={voice.voiceURI} value={voice.voiceURI}>

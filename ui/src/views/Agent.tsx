@@ -262,10 +262,19 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
     void loadSources().catch(() => {});
   };
   const last = useRef<HTMLDivElement>(null);
+  const exchangeCount = thread?.exchanges.length ?? 0;
   const latest = thread?.exchanges.at(-1);
   const latestProposals = latest?.proposals.length ?? 0;
-  useEffect(() => { if (latest?.running || latestProposals > 0) last.current?.scrollIntoView({ block: 'end' }); }, [latest?.running, latest?.text, latestProposals]);
-  useEffect(() => { if (!foundMessage) last.current?.scrollIntoView({ block: 'end' }); }, [foundMessage, messages.length]);
+  useEffect(() => {
+    if (!latest?.running && latestProposals === 0 && !latest?.error && exchangeCount === 0) return;
+    const frame = requestAnimationFrame(() => { last.current?.scrollIntoView({ block: 'end' }); });
+    return () => cancelAnimationFrame(frame);
+  }, [exchangeCount, latest?.running, latest?.text, latest?.tool, latest?.error, latestProposals]);
+  useEffect(() => {
+    if (foundMessage) return;
+    const frame = requestAnimationFrame(() => { last.current?.scrollIntoView({ block: 'end' }); });
+    return () => cancelAnimationFrame(frame);
+  }, [foundMessage, messages.length]);
   return (
     <section className="detail-pane" aria-label="Chat">
       {chat && <ChatBar chat={chat} automationNoteId={automationNoteId} editing={editing} actions={actions} onMenu={place => onMenu(chat, place)} />}
@@ -396,6 +405,12 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
     : null;
 
   const costNote = (provider: 'openai' | 'elevenlabs') => {
+    const preview = status.previews?.[provider];
+    const company = provider === 'openai' ? 'OpenAI' : 'ElevenLabs';
+    if (preview) {
+      const trunc = preview.truncated ? ` (truncated to ${preview.maxChars.toLocaleString('en-US')} characters)` : '';
+      return `Sends ${preview.chars.toLocaleString('en-US')} characters to ${company}${trunc} (${preview.cost}).`;
+    }
     const capped = Math.min(noteBodyLength, provider === 'openai' ? 4_000 : 10_000);
     if (provider === 'openai') {
       const ceilCents = Math.max(1, Math.ceil((capped / 1_000_000) * 15 * 100));
@@ -407,12 +422,20 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
 
   const generate = async (provider: 'openai' | 'elevenlabs') => {
     const target = noteId;
+    const preview = status.previews?.[provider];
     setConfirmProvider(null);
     setBusyAction(provider);
     try {
-      const audio = await agentApi<NoteAudioMeta>(`/notes/${encodeURIComponent(target)}/audio`, { method: 'POST', body: { provider } });
+      const audio = await agentApi<NoteAudioMeta>(`/notes/${encodeURIComponent(target)}/audio`, {
+        method: 'POST',
+        body: { provider, ...(preview ? { voice: preview.voice, digest: preview.digest } : {}) },
+      });
       if (activeNote.current !== target) return;
-      setStatus(prev => ({ audio, providers: prev?.providers ?? [provider] }));
+      setStatus(prev => ({
+        audio,
+        providers: prev?.providers ?? [provider],
+        ...(prev?.previews ? { previews: prev.previews } : {}),
+      }));
       setRevision(n => n + 1);
       window.dispatchEvent(new Event('fn:notes-changed'));
       announce('Audio briefing ready.');

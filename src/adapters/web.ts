@@ -156,9 +156,9 @@ const CHAT_MESSAGES = /^\/api\/agent\/(?:chats\/[^/]+\/)?messages$/;
 const MEDIA_LINK = /^\/api\/media\/[^/]+$/;
 /**
  * Changes that take no `Idempotency-Key`, because the library must never keep what they carry: a secret in the body, a
- * one-use ticket or pairing code in the answer, or a device's sign-in. And an import, which is too big to compare.
+ * one-use ticket or code in the answer, or a device's sign-in. Also imports and read-aloud preview/binary synthesis.
  */
-const UNKEYED = /^\/api\/(?:credentials(?:\/.+)?|accounts\/[^/]+\/(?:client|built-in|authorize)|agent\/sending\/mastodon|agent\/local-model(?:\/test)?|agent\/devices(?:\/.+)?|agent\/chats\/import)$/;
+const UNKEYED = /^\/api\/(?:credentials(?:\/.+)?|accounts\/[^/]+\/(?:client|built-in|authorize)|agent\/sending\/mastodon|agent\/local-model(?:\/test)?|agent\/devices(?:\/.+)?|agent\/chats\/import|speech\/(?:preview|synthesize))$/;
 
 function json(res: ServerResponse, status: number, value: unknown): void {
   if (res.destroyed || res.writableEnded) return;
@@ -1333,7 +1333,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           }
         } else if (path === '/api/speech/voices') {
           method(req, ['POST']); query(url, []);
-          requireHere('Loading provider voices is only available on this computer.');
+          requireLocalApp('Loading provider voices is only available on this computer, with the app token.');
           requireMarker();
           const { provider } = z.object({ provider: z.enum(['openai', 'elevenlabs']) }).strict().parse(await readJson(req));
           try {
@@ -1343,12 +1343,12 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           }
         } else if (path === '/api/speech/preview') {
           method(req, ['POST']); query(url, []);
-          requireHere('Cloud read-aloud is only available on this computer.');
+          requireLocalApp('Cloud read-aloud is only available on this computer, with the app token.');
           requireMarker();
           json(res, 200, service.speechPreview(await readJson(req, MAX_SPEECH_BODY_BYTES)));
         } else if (path === '/api/speech/synthesize') {
           method(req, ['POST']); query(url, []);
-          requireHere('Cloud read-aloud is only available on this computer.');
+          requireLocalApp('Cloud read-aloud is only available on this computer, with the app token.');
           requireMarker();
           try {
             // Do not abort synthesis on client disconnect: the provider may already bill for the request.

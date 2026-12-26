@@ -469,7 +469,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
               {placeThread?.threadId && <a className="text-btn" href={`#agent/${encodeURIComponent(placeThread.threadId)}`}>Open in Agent</a>}
               <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={() => setPlace('closed')}><X size={15} /></button>
             </div>
-            <div className="detail-scroll"><div className="detail"><ChatSoFar threadKey={placeKey!} onOpen={openCited} onChanged={applied} /><Answers threadKey={placeKey!} onOpen={openCited} onChanged={applied} /></div></div>
+            <div className="detail-scroll"><div className="detail"><ChatSoFar threadKey={placeKey!} scrollToEnd onOpen={openCited} onChanged={applied} /><Answers threadKey={placeKey!} onOpen={openCited} onChanged={applied} /></div></div>
           </>
         ) : selected && showsPage(beside, selected.id) ? (
           <PageBeside back={BACK_TO[kindOf(selected)]} onClose={() => moveBeside({ type: 'closed' })} />

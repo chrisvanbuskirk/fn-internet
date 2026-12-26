@@ -688,6 +688,20 @@ export class Store {
     });
   }
 
+  /** Bumps a note's updated_at (and sync sequence) when derived audio briefing state changes. */
+  noteTouch(id: string, now: string): boolean {
+    return this.atomically(() => {
+      const existing = this.noteFind(id);
+      if (!existing) return false;
+      let next = now;
+      if (next === existing.updatedAt) {
+        const ms = Date.parse(existing.updatedAt);
+        next = new Date((Number.isFinite(ms) ? ms : Date.now()) + 1).toISOString();
+      }
+      return Number(this.db.prepare('UPDATE notes SET updated_at = ? WHERE id = ?').run(next, id).changes) === 1;
+    });
+  }
+
   /** Notes and chats that cite or focus on a specific library item, newest first. */
   itemReferences(itemId: string, options: { includeChats: boolean }): ItemReferences {
     const notes = this.db.prepare(`SELECT n.id, n.title, n.updated_at

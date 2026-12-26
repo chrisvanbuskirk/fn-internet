@@ -717,13 +717,13 @@ export const synthesizeSpeech: SpeechSynthesizer = async options => {
           else resolve({ bytes: audio, mime: 'audio/mpeg' });
         }, reject);
       });
-      req.setTimeout(TTS_TIMEOUT_MS, () => req.destroy(new ApiRequestError(`${company} speech request timed out.`)));
+      req.setTimeout(TTS_TIMEOUT_MS, () => req.destroy(new ProviderUnavailableError(`${company} speech request timed out.`)));
       req.on('error', reject);
       req.end(reqSpec.body);
     });
   } catch (error) {
+    if (timeout.aborted && !options.signal.aborted) throw new ProviderUnavailableError(`${company} speech request timed out.`);
     if (options.signal.aborted) throw new Error('Speech request canceled.');
-    if (timeout.aborted) throw new Error('Speech request timed out.');
     if (error instanceof ApiRequestError) throw error;
     throw new ProviderUnavailableError(`${company} speech request failed.`);
   }

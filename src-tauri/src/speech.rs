@@ -13,6 +13,7 @@ const MAX_SPEAK_CHARS: usize = 16_000;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeSpeechVoice {
+    #[serde(rename = "voiceURI")]
     pub voice_uri: String,
     pub name: String,
     pub lang: String,
@@ -147,6 +148,11 @@ mod macos {
         unsafe impl NSObjectProtocol for SpeechDelegate {}
 
         impl SpeechDelegate {
+            #[unsafe(method(speechSynthesizer:didStartSpeechUtterance:))]
+            unsafe fn did_start(&self, _synthesizer: *mut AnyObject, utterance: *mut AnyObject) {
+                self.emit_if_active(utterance as usize, "start");
+            }
+
             #[unsafe(method(speechSynthesizer:didFinishSpeechUtterance:))]
             unsafe fn did_finish(&self, _synthesizer: *mut AnyObject, utterance: *mut AnyObject) {
                 self.finish_matching(utterance as usize, "end");
@@ -171,6 +177,23 @@ mod macos {
         fn set_active(&self, active: Option<ActiveUtterance>) {
             if let Ok(mut guard) = self.ivars().active.lock() {
                 *guard = active;
+            }
+        }
+
+        fn emit_if_active(&self, ptr: usize, kind: &'static str) {
+            let matched = {
+                let Ok(guard) = self.ivars().active.lock() else { return };
+                match *guard {
+                    Some(current) if current.ptr == ptr => Some(current.id),
+                    _ => None,
+                }
+            };
+            if let Some(id) = matched {
+                let _ = self.ivars().app.emit_to(
+                    EventTarget::webview(APP_WEBVIEW),
+                    EVENT_NAME,
+                    NativeSpeechEvent { id, kind },
+                );
             }
         }
 
@@ -290,6 +313,31 @@ mod macos {
         });
     }
 
+    /// Resolves an AVSpeechSynthesisVoice by identifier, falling back to scanning installed
+    /// `speechVoices` (some downloaded Enhanced/Premium/Siri voices are only returned by enumeration).
+    unsafe fn resolve_voice(voice_cls: &AnyClass, uri: &str) -> *const AnyObject {
+        let ns_uri = NSString::from_str(uri);
+        let direct: *const AnyObject = msg_send![voice_cls, voiceWithIdentifier: &*ns_uri];
+        if !direct.is_null() {
+            return direct;
+        }
+        let array: *const AnyObject = msg_send![voice_cls, speechVoices];
+        if !array.is_null() {
+            let count: usize = msg_send![array, count];
+            for index in 0..count {
+                let voice: *const AnyObject = msg_send![array, objectAtIndex: index];
+                if voice.is_null() {
+                    continue;
+                }
+                let id_ptr: *const AnyObject = msg_send![voice, identifier];
+                if nsstring_to_rust(id_ptr) == uri {
+                    return voice;
+                }
+            }
+        }
+        std::ptr::null()
+    }
+
     pub(super) fn speak(
         app: &AppHandle,
         id: u64,
@@ -300,69 +348,13 @@ mod macos {
     ) -> Result<(), String> {
         let handle = app.clone();
         app.run_on_main_thread(move || {
-            let Some(mtm) = MainThreadMarker::new() else { return };
-            let (Some(synth_cls), Some(utter_cls), Some(voice_cls)) = (
-                AnyClass::get(c"AVSpeechSynthesizer"),
-                AnyClass::get(c"AVSpeechUtterance"),
-                AnyClass::get(c"AVSpeechSynthesisVoice"),
-            ) else {
-                let _ = handle.emit_to(
-                    EventTarget::webview(APP_WEBVIEW),
-                    EVENT_NAME,
-                    NativeSpeechEvent { id, kind: "error" },
-                );
-                return;
-            };
-
-            CONTROLLER.with(|cell| {
-                let mut ctrl = cell.borrow_mut();
-
-                // Recreate the synthesizer whenever replacing an active/paused utterance so macOS's
-                // async stopSpeaking teardown can never cancel the newly queued utterance.
-                let needs_fresh = match ctrl.synthesizer.as_ref() {
-                    None => true,
-                    Some(existing) => unsafe {
-                        let speaking: bool = msg_send![&**existing, isSpeaking];
-                        let paused: bool = msg_send![&**existing, isPaused];
-                        speaking || paused
-                    },
-                };
-
-                if needs_fresh {
-                    if let Some(delegate) = ctrl.delegate.as_ref() {
-                        delegate.set_active(None);
-                    }
-                    if let Some(old) = ctrl.synthesizer.take() {
-                        unsafe {
-                            let _: () = msg_send![&*old, setDelegate: std::ptr::null::<AnyObject>()];
-                            let speaking: bool = msg_send![&*old, isSpeaking];
-                            let paused: bool = msg_send![&*old, isPaused];
-                            if speaking || paused {
-                                let _: bool = msg_send![&*old, stopSpeakingAtBoundary: AV_SPEECH_BOUNDARY_IMMEDIATE];
-                            }
-                        }
-                    }
-                    let delegate = SpeechDelegate::new(handle.clone(), mtm);
-                    let synth: Option<Retained<AnyObject>> = unsafe {
-                        let alloc: *mut AnyObject = msg_send![synth_cls, alloc];
-                        if alloc.is_null() {
-                            None
-                        } else {
-                            let raw: *mut AnyObject = msg_send![alloc, init];
-                            Retained::from_raw(raw)
-                        }
-                    };
-                    if let Some(synth) = synth {
-                        unsafe {
-                            let delegate_ptr: *const AnyObject = Retained::as_ptr(&delegate).cast();
-                            let _: () = msg_send![&*synth, setDelegate: delegate_ptr];
-                        }
-                        ctrl.delegate = Some(delegate);
-                        ctrl.synthesizer = Some(synth);
-                    }
-                }
-
-                let (Some(synth), Some(delegate)) = (ctrl.synthesizer.as_ref(), ctrl.delegate.as_ref()) else {
+            objc2::rc::autoreleasepool(|_| {
+                let Some(mtm) = MainThreadMarker::new() else { return };
+                let (Some(synth_cls), Some(utter_cls), Some(voice_cls)) = (
+                    AnyClass::get(c"AVSpeechSynthesizer"),
+                    AnyClass::get(c"AVSpeechUtterance"),
+                    AnyClass::get(c"AVSpeechSynthesisVoice"),
+                ) else {
                     let _ = handle.emit_to(
                         EventTarget::webview(APP_WEBVIEW),
                         EVENT_NAME,
@@ -371,10 +363,55 @@ mod macos {
                     return;
                 };
 
-                unsafe {
-                    let ns_text = NSString::from_str(&text);
-                    let utterance: Option<Retained<AnyObject>> = msg_send![utter_cls, speechUtteranceWithString: &*ns_text];
-                    let Some(utterance) = utterance else {
+                CONTROLLER.with(|cell| {
+                    let mut ctrl = cell.borrow_mut();
+
+                    // Recreate the synthesizer whenever replacing an active/paused utterance so macOS's
+                    // async stopSpeaking teardown can never cancel the newly queued utterance.
+                    let needs_fresh = match ctrl.synthesizer.as_ref() {
+                        None => true,
+                        Some(existing) => unsafe {
+                            let speaking: bool = msg_send![&**existing, isSpeaking];
+                            let paused: bool = msg_send![&**existing, isPaused];
+                            speaking || paused
+                        },
+                    };
+
+                    if needs_fresh {
+                        if let Some(delegate) = ctrl.delegate.as_ref() {
+                            delegate.set_active(None);
+                        }
+                        if let Some(old) = ctrl.synthesizer.take() {
+                            unsafe {
+                                let _: () = msg_send![&*old, setDelegate: std::ptr::null::<AnyObject>()];
+                                let speaking: bool = msg_send![&*old, isSpeaking];
+                                let paused: bool = msg_send![&*old, isPaused];
+                                if speaking || paused {
+                                    let _: bool = msg_send![&*old, stopSpeakingAtBoundary: AV_SPEECH_BOUNDARY_IMMEDIATE];
+                                }
+                            }
+                        }
+                        let delegate = SpeechDelegate::new(handle.clone(), mtm);
+                        let synth: Option<Retained<AnyObject>> = unsafe {
+                            let alloc: *mut AnyObject = msg_send![synth_cls, alloc];
+                            if alloc.is_null() {
+                                None
+                            } else {
+                                let raw: *mut AnyObject = msg_send![alloc, init];
+                                Retained::from_raw(raw)
+                            }
+                        };
+                        if let Some(synth) = synth {
+                            unsafe {
+                                let delegate_ptr: *const AnyObject = Retained::as_ptr(&delegate).cast();
+                                let _: () = msg_send![&*synth, setDelegate: delegate_ptr];
+                            }
+                            ctrl.delegate = Some(delegate);
+                            ctrl.synthesizer = Some(synth);
+                        }
+                    }
+
+                    let (Some(synth), Some(delegate)) = (ctrl.synthesizer.as_ref(), ctrl.delegate.as_ref()) else {
                         let _ = handle.emit_to(
                             EventTarget::webview(APP_WEBVIEW),
                             EVENT_NAME,
@@ -383,23 +420,48 @@ mod macos {
                         return;
                     };
 
-                    if let Some(ref uri) = voice_uri {
-                        let ns_uri = NSString::from_str(uri);
-                        let voice: *const AnyObject = msg_send![voice_cls, voiceWithIdentifier: &*ns_uri];
-                        if !voice.is_null() {
-                            let _: () = msg_send![&*utterance, setVoice: voice];
+                    unsafe {
+                        let resolved_voice = if let Some(ref uri) = voice_uri {
+                            let voice = resolve_voice(voice_cls, uri);
+                            if voice.is_null() {
+                                // Never silently fall back to compact Samantha when an explicit voice ID is unavailable.
+                                let _ = handle.emit_to(
+                                    EventTarget::webview(APP_WEBVIEW),
+                                    EVENT_NAME,
+                                    NativeSpeechEvent { id, kind: "error" },
+                                );
+                                return;
+                            }
+                            voice
+                        } else {
+                            std::ptr::null()
+                        };
+
+                        let ns_text = NSString::from_str(&text);
+                        let utterance: Option<Retained<AnyObject>> = msg_send![utter_cls, speechUtteranceWithString: &*ns_text];
+                        let Some(utterance) = utterance else {
+                            let _ = handle.emit_to(
+                                EventTarget::webview(APP_WEBVIEW),
+                                EVENT_NAME,
+                                NativeSpeechEvent { id, kind: "error" },
+                            );
+                            return;
+                        };
+
+                        if !resolved_voice.is_null() {
+                            let _: () = msg_send![&*utterance, setVoice: resolved_voice];
                         }
+
+                        let _: () = msg_send![&*utterance, setRate: rate];
+                        let _: () = msg_send![&*utterance, setVolume: volume];
+                        let _: () = msg_send![&*utterance, setPreUtteranceDelay: 0.0_f64];
+                        let _: () = msg_send![&*utterance, setPostUtteranceDelay: 0.06_f64];
+
+                        let ptr = Retained::as_ptr(&utterance) as usize;
+                        delegate.set_active(Some(ActiveUtterance { ptr, id }));
+                        let _: () = msg_send![&**synth, speakUtterance: &*utterance];
                     }
-
-                    let _: () = msg_send![&*utterance, setRate: rate];
-                    let _: () = msg_send![&*utterance, setVolume: volume];
-                    let _: () = msg_send![&*utterance, setPreUtteranceDelay: 0.0_f64];
-                    let _: () = msg_send![&*utterance, setPostUtteranceDelay: 0.06_f64];
-
-                    let ptr = Retained::as_ptr(&utterance) as usize;
-                    delegate.set_active(Some(ActiveUtterance { ptr, id }));
-                    let _: () = msg_send![&**synth, speakUtterance: &*utterance];
-                }
+                });
             });
         })
         .map_err(|_| "Could not start system speech.".to_string())
@@ -468,6 +530,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn serializes_voice_uri_using_exact_ui_contract_key() {
+        let voice = NativeSpeechVoice {
+            voice_uri: "com.apple.voice.premium.en-US.Zoe".into(),
+            name: "Zoe (Premium)".into(),
+            lang: "en-US".into(),
+            local_service: true,
+            default: true,
+            quality: "premium",
+        };
+        let value = serde_json::to_value(&voice).expect("voice should serialize");
+        assert_eq!(value.get("voiceURI").and_then(|v| v.as_str()), Some("com.apple.voice.premium.en-US.Zoe"));
+        assert!(value.get("voiceUri").is_none(), "must serialize as voiceURI to match SystemVoiceCandidate");
+        assert_eq!(value.get("localService").and_then(|v| v.as_bool()), Some(true));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn lists_installed_macos_avfoundation_voices() {
@@ -475,5 +553,8 @@ mod tests {
         assert!(result.available);
         assert!(!result.voices.is_empty(), "macOS should expose at least one AVSpeechSynthesisVoice");
         assert!(result.voices.iter().all(|voice| !voice.voice_uri.is_empty() && !voice.name.is_empty()));
+        let serialized = serde_json::to_value(&result).expect("voices result should serialize");
+        let list = serialized.get("voices").and_then(|v| v.as_array()).expect("voices array");
+        assert!(list.iter().all(|entry| entry.get("voiceURI").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty())));
     }
 }

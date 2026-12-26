@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SpeechProvider } from '../connectors/api-http.js';
@@ -23,27 +23,46 @@ export interface NoteAudioMeta {
   generatedAt: string;
 }
 
-/** Linear-time replacement of markdown links `[label](url)` -> `label`. Never backtracks quadratically. */
+/** Single-pass O(n) replacement of markdown links `[label](url)` -> `label`. Never backtracks quadratically. */
 function stripMarkdownLinks(text: string): string {
-  let out = '';
+  const out: string[] = [];
   let i = 0;
-  while (i < text.length) {
+  let cursor = 0;
+  let noParenUntil = -1;
+  const len = text.length;
+  while (i < len) {
     if (text.charCodeAt(i) === 91) { // '['
-      const closeBracket = text.indexOf(']', i + 1);
-      if (closeBracket !== -1 && closeBracket + 1 < text.length && text.charCodeAt(closeBracket + 1) === 40) { // '('
-        const closeParen = text.indexOf(')', closeBracket + 2);
-        const nestedBracket = text.indexOf('[', i + 1);
-        if (closeParen !== -1 && (nestedBracket === -1 || nestedBracket > closeBracket)) {
-          out += text.slice(i + 1, closeBracket);
-          i = closeParen + 1;
-          continue;
+      let j = i + 1;
+      let matched = false;
+      while (j < len) {
+        const ch = text.charCodeAt(j);
+        if (ch === 91) break;
+        if (ch === 93) { // ']'
+          if (j + 1 < len && text.charCodeAt(j + 1) === 40 && j + 2 > noParenUntil) { // '('
+            let k = j + 2;
+            while (k < len && text.charCodeAt(k) !== 41 && text.charCodeAt(k) !== 10) k += 1;
+            if (k < len && text.charCodeAt(k) === 41) {
+              if (i > cursor) out.push(text.slice(cursor, i));
+              out.push(text.slice(i + 1, j));
+              i = k + 1;
+              cursor = i;
+              matched = true;
+            } else {
+              noParenUntil = k;
+            }
+          }
+          break;
         }
+        j += 1;
       }
+      if (matched) continue;
+      i = j < len && text.charCodeAt(j) === 91 ? j : j + 1;
+      continue;
     }
-    out += text[i]!;
     i += 1;
   }
-  return out;
+  if (cursor < len) out.push(text.slice(cursor));
+  return out.join('');
 }
 
 /** Linear-time removal of fenced code blocks ```...```. */
@@ -166,8 +185,9 @@ export class BriefingAudioStore {
     privateDirectory(this.dir);
     const audio = this.audioPath(noteId);
     const metaFile = this.metaPath(noteId);
-    const tmpAudio = `${audio}.partial`;
-    const tmpMeta = `${metaFile}.partial`;
+    const suffix = randomUUID();
+    const tmpAudio = `${audio}.${suffix}.partial`;
+    const tmpMeta = `${metaFile}.${suffix}.partial`;
     const stored: NoteAudioMeta = { ...meta, noteId, mime: 'audio/mpeg', bytes: bytes.length };
     try {
       writeFileSync(tmpAudio, bytes, { mode: 0o600 });

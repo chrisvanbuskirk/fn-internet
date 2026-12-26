@@ -101,6 +101,7 @@ fn open_without_home(app: &AppHandle) {
     }
     // The new window opens on Today, so it has no page to say it's alive for.
     app.state::<AppState>().home_watch.lock().unwrap().stop();
+    let _ = speech::stop(app);
     browser::close(app);
     let app = app.clone();
     // On a thread of its own, because finding the window's content process waits on the main thread.

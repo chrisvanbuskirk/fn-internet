@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, apiAudioBlob } from './api.ts';
+import { agentApi, agentAudioBlob } from './agent.ts';
+import { api } from './api.ts';
 import { useApp } from './context.ts';
 import { native } from './native.ts';
 import { usePodcastPlayback } from './podcast-playback.tsx';
@@ -8,6 +9,8 @@ import type { CloudSpeechProvider, ReadAloudProvider, SpeechPreview, SpeechSetti
 
 const SYSTEM_VOICE_STORAGE_KEY = 'fn-speech-system-voice';
 const MAX_CACHED_CLIPS = 6;
+const MAX_SPEECH_PAYLOAD_CHARS = 40_000;
+const NATIVE_START_WATCHDOG_MS = 4_000;
 const SPEECH_SETTINGS_EVENT = 'fn:speech-settings-changed';
 
 export function speechSettingsChanged(): void {
@@ -62,6 +65,14 @@ function hasSpeechSynthesis(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
 }
 
+function trimSpeechInput(text: string): string {
+  if (text.length <= MAX_SPEECH_PAYLOAD_CHARS) return text;
+  let end = MAX_SPEECH_PAYLOAD_CHARS;
+  const prev = text.charCodeAt(end - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
 function voiceLabelFor(settings: SpeechSettingsView | null, elevenVoices: readonly SpeechVoiceOption[], provider: CloudSpeechProvider, voiceId: string): string {
   if (provider === 'openai') {
     const match = settings?.openaiVoices.find(entry => entry.id === voiceId);
@@ -99,6 +110,9 @@ function useSpeechController() {
   const chunksRef = useRef<string[]>([]);
   const chunkIndexRef = useRef(0);
   const generationRef = useRef(0);
+  const settingsSeqRef = useRef(0);
+  const previewReqRef = useRef(0);
+  const watchdogRef = useRef<number | undefined>(undefined);
   const sessionRef = useRef<SpeechSession | null>(null);
   sessionRef.current = session;
   const speedRef = useRef(speed);
@@ -122,13 +136,37 @@ function useSpeechController() {
   // Bounded session cache of generated cloud MP3 clips by SHA-256 digest so replaying costs $0.
   const clipCacheRef = useRef<Map<string, string>>(new Map());
 
+  const clearWatchdog = useCallback(() => {
+    if (watchdogRef.current !== undefined) {
+      window.clearTimeout(watchdogRef.current);
+      watchdogRef.current = undefined;
+    }
+  }, []);
+
+  const stopEngines = useCallback(() => {
+    clearWatchdog();
+    if (nativeSpeechRef.current) {
+      void native.speechStop().catch(() => {});
+    }
+    if (webSpeechAvailable) {
+      try { window.speechSynthesis.cancel(); } catch { /* Ignore engine error. */ }
+    }
+  }, [clearWatchdog, webSpeechAvailable]);
+
   const loadSettings = useCallback(async () => {
     if (server.state !== 'running') return;
+    const seq = ++settingsSeqRef.current;
     try {
       const next = await api<SpeechSettingsView>('/speech/settings');
+      if (seq !== settingsSeqRef.current) return;
       setSettings(next);
       setSpeedState(next.speed);
-      setElevenlabsVoices(current => (current.length > 0 ? current : next.elevenlabsPresets));
+      if (!next.providers.includes('elevenlabs')) {
+        setElevenlabsLoadedFromAccount(false);
+        setElevenlabsVoices(next.elevenlabsPresets);
+      } else {
+        setElevenlabsVoices(current => (current.length > 0 ? current : next.elevenlabsPresets));
+      }
     } catch { /* Non-fatal if server is restarting. */ }
   }, [server.state]);
 
@@ -139,6 +177,20 @@ function useSpeechController() {
     return () => window.removeEventListener(SPEECH_SETTINGS_EVENT, onChanged);
   }, [epoch, loadSettings]);
 
+  const reconcileStoredVoice = useCallback((loaded: readonly SystemVoiceCandidate[]) => {
+    const stored = systemVoiceUriRef.current;
+    if (!stored || !loaded.length) return;
+    if (loaded.some(voice => voice.voiceURI === stored)) return;
+    // Migrate legacy display-label values saved before the voiceURI serialization fix.
+    const byLabel = loaded.find(voice => `${voice.name} (${voice.lang})` === stored);
+    const nextUri = byLabel ? byLabel.voiceURI : '';
+    if (byLabel || /\([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\)$/.test(stored)) {
+      systemVoiceUriRef.current = nextUri;
+      setSystemVoiceUriState(nextUri);
+      writeStoredSystemVoice(nextUri);
+    }
+  }, []);
+
   const refreshSystemVoices = useCallback(async () => {
     const locale = typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US';
     try {
@@ -146,7 +198,10 @@ function useSpeechController() {
       if (nativeResult.available) {
         nativeSpeechRef.current = true;
         setNativeSpeechAvailable(true);
-        setSystemVoices(sortSystemVoices(nativeResult.voices, locale));
+        const sorted = sortSystemVoices(nativeResult.voices, locale);
+        systemVoicesRef.current = sorted;
+        setSystemVoices(sorted);
+        reconcileStoredVoice(sorted);
         return;
       }
     } catch { /* Fall back to Web Speech API outside macOS shell. */ }
@@ -154,9 +209,13 @@ function useSpeechController() {
     const loaded = window.speechSynthesis.getVoices();
     if (loaded.length > 0) {
       webVoicesRef.current = loaded;
-      setSystemVoices(sortSystemVoices(loaded, locale));
+      const localOnly = loaded.filter(voice => voice.localService);
+      const sorted = sortSystemVoices(localOnly.length > 0 ? localOnly : loaded, locale);
+      systemVoicesRef.current = sorted;
+      setSystemVoices(sorted);
+      reconcileStoredVoice(sorted);
     }
-  }, [webSpeechAvailable]);
+  }, [reconcileStoredVoice, webSpeechAvailable]);
 
   // Load installed OS voices (preferring native macOS AVFoundation so downloaded Premium/Enhanced voices appear).
   useEffect(() => {
@@ -172,7 +231,11 @@ function useSpeechController() {
         const loaded = synth.getVoices();
         if (loaded.length > 0) {
           webVoicesRef.current = loaded;
-          setSystemVoices(sortSystemVoices(loaded, navigator.language || 'en-US'));
+          const localOnly = loaded.filter(voice => voice.localService);
+          const sorted = sortSystemVoices(localOnly.length > 0 ? localOnly : loaded, navigator.language || 'en-US');
+          systemVoicesRef.current = sorted;
+          setSystemVoices(sorted);
+          reconcileStoredVoice(sorted);
         }
       };
       synth.addEventListener?.('voiceschanged', onVoicesChanged);
@@ -185,15 +248,11 @@ function useSpeechController() {
         window.speechSynthesis.removeEventListener?.('voiceschanged', onVoicesChanged);
       }
     };
-  }, [refreshSystemVoices, webSpeechAvailable]);
+  }, [reconcileStoredVoice, refreshSystemVoices, webSpeechAvailable]);
 
   const stop = useCallback(() => {
     generationRef.current += 1;
-    if (nativeSpeechRef.current) {
-      void native.speechStop().catch(() => {});
-    } else if (webSpeechAvailable) {
-      try { window.speechSynthesis.cancel(); } catch { /* Ignore engine error. */ }
-    }
+    stopEngines();
     const player = audioRef.current;
     if (player) {
       player.pause();
@@ -203,7 +262,7 @@ function useSpeechController() {
     chunksRef.current = [];
     chunkIndexRef.current = 0;
     setSession(null);
-  }, [webSpeechAvailable]);
+  }, [stopEngines]);
 
   // Stop read-aloud if the user starts a podcast episode.
   useEffect(() => {
@@ -217,14 +276,10 @@ function useSpeechController() {
   // Revoke any in-memory MP3 blob URLs and stop speech on unmount.
   useEffect(() => () => {
     generationRef.current += 1;
-    if (nativeSpeechRef.current) {
-      void native.speechStop().catch(() => {});
-    } else if (webSpeechAvailable) {
-      try { window.speechSynthesis.cancel(); } catch { /* Ignore. */ }
-    }
+    stopEngines();
     for (const url of clipCacheRef.current.values()) URL.revokeObjectURL(url);
     clipCacheRef.current.clear();
-  }, [webSpeechAvailable]);
+  }, [stopEngines]);
 
   const updateSettings = useCallback(async (patch: {
     provider?: ReadAloudProvider;
@@ -243,15 +298,10 @@ function useSpeechController() {
     return next;
   }, []);
 
-  const setSystemVoiceUri = useCallback((uri: string) => {
-    setSystemVoiceUriState(uri);
-    writeStoredSystemVoice(uri);
-  }, []);
-
   const loadElevenLabsVoices = useCallback(async (): Promise<SpeechVoiceOption[]> => {
     setLoadingElevenLabsVoices(true);
     try {
-      const result = await api<SpeechVoicesResult>('/speech/voices', { method: 'POST', body: { provider: 'elevenlabs' } });
+      const result = await agentApi<SpeechVoicesResult>('/speech/voices', { method: 'POST', body: { provider: 'elevenlabs' } });
       setElevenlabsVoices(result.voices);
       setElevenlabsLoadedFromAccount(result.fetchedFromAccount);
       return result.voices;
@@ -260,29 +310,39 @@ function useSpeechController() {
     }
   }, []);
 
-  const speakChunk = useCallback((index: number, gen: number, overrideRate?: number) => {
+  const speakChunk = useCallback((index: number, gen: number, overrideRate?: number, overrideVolume?: number) => {
     if ((!nativeSpeechRef.current && !webSpeechAvailable) || gen !== generationRef.current) return;
     const chunks = chunksRef.current;
     if (index < 0 || index >= chunks.length) {
+      clearWatchdog();
       setSession(null);
       return;
     }
     chunkIndexRef.current = index;
-    setSession(prev => prev ? { ...prev, playing: true, chunkIndex: index } : null);
     const locale = typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US';
     const voice = chooseBestSystemVoice(systemVoicesRef.current, systemVoiceUriRef.current, locale);
     const rate = overrideRate ?? speedRef.current;
-    const volume = volumeRef.current;
+    const vol = overrideVolume ?? volumeRef.current;
+    setSession(prev => prev ? { ...prev, playing: true, chunkIndex: index, voiceLabel: voice ? voice.name : 'Default voice' } : null);
 
     if (nativeSpeechRef.current) {
+      clearWatchdog();
+      watchdogRef.current = window.setTimeout(() => {
+        if (gen !== generationRef.current) return;
+        watchdogRef.current = undefined;
+        void native.speechStop().catch(() => {});
+        setSession(prev => prev ? { ...prev, playing: false } : null);
+        fail(new Error('Your system speech voice did not start. Try refreshing system voices or choosing another voice in Settings.'));
+      }, NATIVE_START_WATCHDOG_MS);
       void native.speechSpeak({
         id: gen,
         text: chunks[index]!,
         voiceUri: voice?.voiceURI ?? null,
         rate,
-        volume,
+        volume: vol,
       }).catch(() => {
         if (gen !== generationRef.current) return;
+        clearWatchdog();
         setSession(prev => prev ? { ...prev, playing: false } : null);
         fail(new Error('Your system speech voice stopped unexpectedly.'));
       });
@@ -298,7 +358,7 @@ function useSpeechController() {
       utterance.lang = webVoice.lang;
     }
     utterance.rate = rate;
-    utterance.volume = volume;
+    utterance.volume = vol;
     utterance.onend = () => {
       if (gen !== generationRef.current) return;
       const nextIndex = index + 1;
@@ -315,11 +375,31 @@ function useSpeechController() {
       fail(new Error('Your system speech voice stopped unexpectedly.'));
     };
     synth.speak(utterance);
-  }, [fail, webSpeechAvailable]);
+  }, [clearWatchdog, fail, webSpeechAvailable]);
 
-  // Advance native macOS speech chunks when AVSpeechSynthesizer reports completion.
+  const setSystemVoiceUri = useCallback((uri: string) => {
+    systemVoiceUriRef.current = uri;
+    setSystemVoiceUriState(uri);
+    writeStoredSystemVoice(uri);
+    const current = sessionRef.current;
+    if (current?.mode === 'system') {
+      const locale = typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US';
+      const voice = chooseBestSystemVoice(systemVoicesRef.current, uri, locale);
+      setSession(prev => prev ? { ...prev, voiceLabel: voice ? voice.name : 'Default voice' } : null);
+      if (current.playing) {
+        const gen = ++generationRef.current;
+        speakChunk(chunkIndexRef.current, gen);
+      }
+    }
+  }, [speakChunk]);
+
+  // Advance native macOS speech chunks when AVSpeechSynthesizer reports lifecycle events.
   useEffect(() => native.onNativeSpeechEvent(event => {
     if (event.id !== generationRef.current) return;
+    clearWatchdog();
+    if (event.kind === 'start') {
+      return;
+    }
     if (event.kind === 'end') {
       const current = sessionRef.current;
       if (!current || current.mode !== 'system' || !current.playing) return;
@@ -330,11 +410,13 @@ function useSpeechController() {
       } else {
         setSession(null);
       }
+    } else if (event.kind === 'cancel') {
+      setSession(prev => prev && prev.mode === 'system' ? { ...prev, playing: false } : prev);
     } else if (event.kind === 'error') {
       setSession(prev => prev ? { ...prev, playing: false } : null);
-      fail(new Error('Your system speech voice stopped unexpectedly.'));
+      fail(new Error('The selected system speech voice could not play. Try refreshing voices or picking another voice in Settings.'));
     }
-  }), [fail, speakChunk]);
+  }), [clearWatchdog, fail, speakChunk]);
 
   const startSystemSpeech = useCallback((target: SpeechTarget) => {
     if (!systemAvailable) {
@@ -376,6 +458,7 @@ function useSpeechController() {
     podcast.pause();
     const player = audioRef.current;
     if (!player) return;
+    const gen = ++generationRef.current;
     const label = voiceLabelFor(settingsRef.current, elevenVoicesRef.current, preview.provider, preview.voice);
     setSession({
       target,
@@ -393,7 +476,16 @@ function useSpeechController() {
     player.playbackRate = speedRef.current;
     player.volume = volumeRef.current;
     void player.play().catch(error => {
-      if ((error as Error).name !== 'AbortError') fail(error);
+      if (gen !== generationRef.current || (error as Error).name === 'AbortError') return;
+      if (clipCacheRef.current.get(preview.digest) === blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        clipCacheRef.current.delete(preview.digest);
+      }
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+      setSession(null);
+      fail(error);
     });
   }, [fail, podcast, stop]);
 
@@ -414,18 +506,21 @@ function useSpeechController() {
       fail(new Error(`Add your ${name} API key in Settings → API Providers to use ${name} read-aloud, or switch to the free System voice.`));
       return;
     }
+    const reqId = ++previewReqRef.current;
+    const playbackGen = generationRef.current;
     setPreviewingTargetId(target.id);
     try {
       const voice = provider === 'openai' ? currentSettings.openaiVoice : currentSettings.elevenlabsVoice;
-      const preview = await api<SpeechPreview>('/speech/preview', {
+      const preview = await agentApi<SpeechPreview>('/speech/preview', {
         method: 'POST',
         body: {
           provider,
           ...(target.kind === 'article' ? { title: target.title } : {}),
-          text: target.text,
+          text: trimSpeechInput(target.text),
           voice,
         },
       });
+      if (reqId !== previewReqRef.current || playbackGen !== generationRef.current) return;
       const cachedUrl = clipCacheRef.current.get(preview.digest);
       if (cachedUrl) {
         playCloudAudio(target, preview, cachedUrl);
@@ -439,33 +534,35 @@ function useSpeechController() {
         error: null,
       });
     } catch (error) {
-      fail(error);
+      if (reqId === previewReqRef.current) fail(error);
     } finally {
-      setPreviewingTargetId(null);
+      if (reqId === previewReqRef.current) setPreviewingTargetId(null);
     }
-  }, [fail, playCloudAudio, startSystemSpeech]);
+  }, [announce, fail, playCloudAudio, startSystemSpeech, systemAvailable]);
 
   const confirmCloudListen = useCallback(async () => {
     const current = pendingConfirm;
     if (!current || current.loading) return;
+    const playbackGen = generationRef.current;
+    const confirmDigest = current.preview.digest;
     setPendingConfirm({ ...current, loading: true, error: null });
     try {
-      const blob = await apiAudioBlob('/speech/synthesize', {
+      const blob = await agentAudioBlob('/speech/synthesize', {
         body: {
           provider: current.preview.provider,
           ...(current.target.kind === 'article' ? { title: current.target.title } : {}),
-          text: current.target.text,
+          text: trimSpeechInput(current.target.text),
           voice: current.preview.voice,
-          digest: current.preview.digest,
+          digest: confirmDigest,
         },
       });
       const url = URL.createObjectURL(blob);
       const cache = clipCacheRef.current;
-      if (cache.has(current.preview.digest)) {
-        URL.revokeObjectURL(cache.get(current.preview.digest)!);
-        cache.delete(current.preview.digest);
+      if (cache.has(confirmDigest)) {
+        URL.revokeObjectURL(cache.get(confirmDigest)!);
+        cache.delete(confirmDigest);
       }
-      cache.set(current.preview.digest, url);
+      cache.set(confirmDigest, url);
       while (cache.size > MAX_CACHED_CLIPS) {
         const oldestKey = cache.keys().next().value;
         if (!oldestKey) break;
@@ -473,9 +570,18 @@ function useSpeechController() {
         if (oldestUrl) URL.revokeObjectURL(oldestUrl);
         cache.delete(oldestKey);
       }
+      // If the user started something else or stopped playback while synthesis ran, cache the paid clip without hijacking playback.
+      if (playbackGen !== generationRef.current) {
+        setPendingConfirm(prev => prev && prev.preview.digest === confirmDigest ? null : prev);
+        return;
+      }
       playCloudAudio(current.target, current.preview, url);
     } catch (error) {
-      setPendingConfirm(prev => prev ? { ...prev, loading: false, error: error instanceof Error ? error.message : 'Speech synthesis failed.' } : null);
+      setPendingConfirm(prev => (
+        prev && prev.preview.digest === confirmDigest
+          ? { ...prev, loading: false, error: error instanceof Error ? error.message : 'Speech synthesis failed.' }
+          : prev
+      ));
     }
   }, [pendingConfirm, playCloudAudio]);
 
@@ -490,11 +596,7 @@ function useSpeechController() {
       if (!systemAvailable) return;
       if (current.playing) {
         generationRef.current += 1;
-        if (nativeSpeechRef.current) {
-          void native.speechStop().catch(() => {});
-        } else if (webSpeechAvailable) {
-          try { window.speechSynthesis.cancel(); } catch { /* Ignore. */ }
-        }
+        stopEngines();
         setSession(prev => prev ? { ...prev, playing: false } : null);
       } else {
         podcast.pause();
@@ -511,7 +613,7 @@ function useSpeechController() {
     } else {
       player.pause();
     }
-  }, [fail, podcast, speakChunk, systemAvailable]);
+  }, [fail, podcast, speakChunk, stopEngines, systemAvailable]);
 
   const stepChunk = useCallback((delta: -1 | 1) => {
     const current = sessionRef.current;
@@ -544,15 +646,20 @@ function useSpeechController() {
     } else if (audioRef.current) {
       audioRef.current.playbackRate = nextSpeed;
     }
-    void updateSettings({ speed: nextSpeed }).catch(() => {});
-  }, [speakChunk, updateSettings]);
+    void updateSettings({ speed: nextSpeed }).catch(fail);
+  }, [fail, speakChunk, updateSettings]);
 
   const setVolume = useCallback((nextVolume: number) => {
     const clamped = Math.max(0, Math.min(1, nextVolume));
     setVolumeState(clamped);
     volumeRef.current = clamped;
     if (audioRef.current) audioRef.current.volume = clamped;
-  }, []);
+    const current = sessionRef.current;
+    if (current?.mode === 'system' && current.playing) {
+      const gen = ++generationRef.current;
+      speakChunk(chunkIndexRef.current, gen, undefined, clamped);
+    }
+  }, [speakChunk]);
 
   const previewSystemVoice = useCallback((uri?: string) => {
     if (!systemAvailable) {
@@ -560,6 +667,7 @@ function useSpeechController() {
       return;
     }
     stop();
+    podcast.pause();
     const locale = typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US';
     const voice = chooseBestSystemVoice(systemVoicesRef.current, uri ?? systemVoiceUriRef.current, locale);
     const sample = 'This is how fn internet will read articles and answers aloud.';
@@ -587,7 +695,7 @@ function useSpeechController() {
     utterance.volume = volumeRef.current;
     synth.speak(utterance);
     announce(`Previewing ${voice?.name ?? 'system voice'}.`);
-  }, [announce, fail, stop, systemAvailable]);
+  }, [announce, fail, podcast, stop, systemAvailable]);
 
   const audioEvents = {
     onLoadedMetadata: () => {
@@ -609,19 +717,35 @@ function useSpeechController() {
       setSession(prev => prev ? { ...prev, time: player.currentTime, duration: Number.isFinite(player.duration) ? player.duration : prev.duration } : null);
     },
     onEnded: () => {
-      setSession(prev => prev ? { ...prev, playing: false, time: prev.duration } : null);
+      const player = audioRef.current;
+      if (player) {
+        player.removeAttribute('src');
+        player.load();
+      }
+      setSession(null);
     },
     onError: () => {
       if (sessionRef.current && sessionRef.current.mode !== 'system') {
-        setSession(prev => prev ? { ...prev, playing: false } : null);
+        const player = audioRef.current;
+        if (player) {
+          player.pause();
+          player.removeAttribute('src');
+          player.load();
+        }
+        setSession(null);
         fail(new Error('The read-aloud audio could not be played.'));
       }
     },
   };
 
+  const locale = typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US';
+  const automaticSystemVoice = useMemo(
+    () => chooseBestSystemVoice(systemVoices, '', locale),
+    [systemVoices, locale],
+  );
   const resolvedSystemVoice = useMemo(
-    () => chooseBestSystemVoice(systemVoices, systemVoiceUri, typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US'),
-    [systemVoices, systemVoiceUri],
+    () => chooseBestSystemVoice(systemVoices, systemVoiceUri, locale),
+    [systemVoices, systemVoiceUri, locale],
   );
 
   return {
@@ -635,6 +759,7 @@ function useSpeechController() {
     refreshSystemVoices,
     systemVoiceUri,
     setSystemVoiceUri,
+    automaticSystemVoice,
     resolvedSystemVoice,
     elevenlabsVoices,
     elevenlabsLoadedFromAccount,

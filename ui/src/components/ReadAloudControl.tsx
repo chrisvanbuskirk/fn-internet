@@ -94,7 +94,7 @@ export function ArticleListenControl({ itemId, title, sourceName, text }: {
   if (!trimmed && !title.trim()) return null;
   if (!speech.systemAvailable && configuredCloud.length === 0) return null;
 
-  const isThisSession = speech.session?.target.id === targetId;
+  const isThisSession = speech.session?.target.id === targetId && speech.session.mode === chosenProvider;
   const isPlaying = isThisSession && speech.session?.playing === true;
   const isPreviewing = speech.previewingTargetId === targetId;
   const isGenerating = speech.pendingConfirm?.target.id === targetId && speech.pendingConfirm.loading;

@@ -106,6 +106,7 @@ function usePlayback() {
   const lastWrite = useRef(0);
   const writes = useRef(Promise.resolve());
   const finished = useRef(false);
+  const dirtyProgress = useRef(false);
 
   const refreshQueue = useCallback(async () => {
     const request = ++queueRead.current;
@@ -160,6 +161,9 @@ function usePlayback() {
     const player = audio.current, current = active.current;
     if (!current || !player || !Number.isFinite(player.duration) || requestedTime.current !== null) return Promise.resolve();
     if (finished.current && !complete) return writes.current;
+    // Never overwrite newer progress synced from another device when closing a paused or freshly restored player.
+    if (!complete && !dirtyProgress.current) return Promise.resolve();
+    dirtyProgress.current = false;
     lastWrite.current = Date.now();
     const body = { position: player.currentTime, duration: player.duration, completed: complete, at: new Date(lastWrite.current).toISOString() };
     const path = episodePath(current.item.id);
@@ -209,6 +213,7 @@ function usePlayback() {
       requestedTime.current = detail.position;
       player.defaultPlaybackRate = detail.playback?.settings.speed ?? 1;
       finished.current = false;
+      dirtyProgress.current = false;
       setTime(detail.position);
       setDuration(detail.duration || detail.details?.duration || 0);
       const revision = detail.audioRevision ? `?revision=${encodeURIComponent(detail.audioRevision)}` : '';
@@ -244,6 +249,7 @@ function usePlayback() {
       requestedTime.current = at ?? (detail.completed ? 0 : detail.position);
       player.defaultPlaybackRate = detail.playback?.settings.speed ?? 1;
       finished.current = false;
+      dirtyProgress.current = false;
       setTime(requestedTime.current); setDuration(detail.duration || detail.details?.duration || 0);
       if (sleepRef.current.option === 'end_of_chapter') {
         applySleepState(seekSleepTimer(sleepRef.current, requestedTime.current, detail.chapters), false);
@@ -295,6 +301,7 @@ function usePlayback() {
       player.currentTime = chosenTime.current;
       setTime(player.currentTime);
       finished.current = false;
+      dirtyProgress.current = true;
       if (sleepRef.current.option === 'end_of_chapter') {
         applySleepState(seekSleepTimer(sleepRef.current, player.currentTime, active.current?.detail.chapters ?? []), !player.paused);
       }
@@ -471,6 +478,7 @@ function usePlayback() {
     },
     onPlay: () => {
       window.dispatchEvent(new Event('fn:podcast-started'));
+      dirtyProgress.current = true;
       setPlaying(true);
       if (sleepRef.current.option !== 'off') {
         applySleepState(resumeSleepTimer(sleepRef.current, Date.now()), true);
@@ -488,6 +496,7 @@ function usePlayback() {
       if (!player || requestedTime.current !== null) return;
       const playback = active.current?.detail.playback;
       if (playback && !player.paused && !player.seeking) {
+        dirtyProgress.current = true;
         const sponsorTarget = sponsorSkipTarget(player.currentTime, player.duration, playback.settings, chosenTime.current, active.current?.detail.adBreaks, active.current?.detail.chapterSource ?? null);
         const target = sponsorTarget ?? playbackSkip(player.currentTime, player.duration, playback.settings, playback.silences, chosenTime.current, active.current?.detail.adBreaks, active.current?.detail.chapterSource ?? null);
         if (target !== null) {

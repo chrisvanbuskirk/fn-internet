@@ -577,10 +577,17 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
   const count = thread?.exchanges.length ?? 0;
   const latest = thread?.exchanges.at(-1);
   const proposalCount = latest?.proposals.length ?? 0;
-  // The answer stays in view as it arrives and when its confirmation cards land, then is left alone.
+  const hasReplies = Boolean(thread?.replies?.replies.length);
+  // Keep the latest question, streaming answer, tool indicator, cards, and replies scrolled into view.
   useEffect(() => {
-    if (latest?.running || proposalCount > 0 || latest?.text) last.current?.scrollIntoView({ block: 'end' });
-  }, [count, latest?.running, latest?.text, proposalCount]);
+    if (!latest?.running && proposalCount === 0 && !latest?.text && !latest?.error && !hasReplies) return;
+    const frame = requestAnimationFrame(() => {
+      const scroller = last.current?.closest('.detail-scroll');
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+      else last.current?.scrollIntoView({ block: 'end' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [count, latest?.running, latest?.text, latest?.tool, latest?.error, proposalCount, hasReplies]);
   if (!count) return thread?.replies ? <Replies threadKey={threadKey} /> : null;
   return (
     <section className="answers" aria-label="Answers" aria-live="polite">
@@ -600,7 +607,7 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
               const isItemOrNote = threadKey.startsWith('item:') || threadKey.startsWith('note:');
               const isHome = threadKey.startsWith('home:');
               const canAutomate = !inOnboarding && !isItemOrNote;
-              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} speechId={`chat:${exchange.id}`} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} />;
+              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} speechId={exchange.messageId ? `chat:${exchange.messageId}` : `chat:${exchange.id}`} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} />;
             })()}
           </div>
         </div>
