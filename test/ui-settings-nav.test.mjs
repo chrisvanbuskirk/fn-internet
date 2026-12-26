@@ -139,6 +139,21 @@ test('searchSettings returns precise multi-word matches without cross-entry keyw
   const port = searchSettings('server port');
   assert.equal(port[0]?.section, 'server');
 
+  // Typing "search" finds both local-model Web search settings and API Provider search keys.
+  const searchHits = searchSettings('search');
+  assert.ok(searchHits.some(hit => hit.section === 'agent' && hit.anchor === 'settings-local-model' && /web search/i.test(hit.label)));
+  assert.ok(searchHits.some(hit => hit.section === 'providers' && hit.anchor === 'settings-providers'));
+
+  // Recent settings (local model, read aloud, Android pairing, iCloud backups, auto chapters, sponsor skipping) are all searchable.
+  assert.ok(searchSettings('local web search').some(hit => hit.section === 'agent' && hit.anchor === 'settings-local-model'));
+  assert.ok(searchSettings('claude search').some(hit => hit.section === 'agent' && hit.anchor === 'settings-local-model'));
+  assert.ok(searchSettings('read aloud').some(hit => hit.section === 'general' && hit.anchor === 'settings-read-aloud'));
+  assert.ok(searchSettings('realtime voice').some(hit => hit.section === 'general' && hit.anchor === 'settings-read-aloud'));
+  assert.ok(searchSettings('android qr').some(hit => hit.section === 'devices' && hit.anchor === 'settings-devices'));
+  assert.ok(searchSettings('icloud').some(hit => hit.section === 'library' && hit.anchor === 'settings-backups'));
+  assert.ok(searchSettings('auto chapters').some(hit => hit.section === 'podcasts' && hit.anchor === 'settings-podcasts-defaults'));
+  assert.ok(searchSettings('skip sponsors').some(hit => hit.section === 'podcasts' && hit.anchor === 'settings-podcasts-playback'));
+
   assert.deepEqual(searchSettings('xyznonexistentsetting123'), []);
 });
 

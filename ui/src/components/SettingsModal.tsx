@@ -120,6 +120,18 @@ export function SettingsModal({
     const scrollToTarget = (behavior: ScrollBehavior) => {
       const target = container.querySelector<HTMLElement>(selector);
       if (!target) return false;
+      // Expand any ancestor <details> or a single-panel disclosure (such as Local or Tailscale model) so the target control is immediately visible.
+      let ancestor = target.closest('details');
+      while (ancestor) {
+        ancestor.open = true;
+        ancestor = ancestor.parentElement?.closest('details') ?? null;
+      }
+      if (target instanceof HTMLDetailsElement) {
+        target.open = true;
+      } else {
+        const disclosures = target.querySelectorAll<HTMLDetailsElement>(':scope > .form-group > details.form-disclosure');
+        if (disclosures.length === 1) disclosures[0]!.open = true;
+      }
       target.scrollIntoView({ behavior, block: 'start' });
       return true;
     };
