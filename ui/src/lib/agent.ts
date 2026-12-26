@@ -266,7 +266,7 @@ export async function agentApi<T>(path: string, { method = 'GET', body, signal }
   return data as T;
 }
 
-/** A POST expecting binary MP3 audio from a route gated by this server run's host token. */
+/** A POST expecting binary audio (WAV or MP3) from a route gated by this server run's host token. */
 export async function agentAudioBlob(path: string, { body, signal }: { body: unknown; signal?: AbortSignal }): Promise<Blob> {
   const response = await fetch(`${apiBase()}/api/v1${path}`, {
     method: 'POST',
@@ -274,7 +274,7 @@ export async function agentAudioBlob(path: string, { body, signal }: { body: unk
     credentials: 'omit',
     cache: 'no-store',
     headers: {
-      Accept: 'audio/mpeg, application/json',
+      Accept: 'audio/wav, audio/mpeg, application/json',
       'Content-Type': 'application/json',
       'X-Fn-Internet': '1',
       ...await agentHeaders(),

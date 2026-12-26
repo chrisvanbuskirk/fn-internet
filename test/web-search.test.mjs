@@ -161,6 +161,29 @@ test('a search runs only when the message the person just sent names the company
   assert.doesNotMatch(extraWord, /"saints"|"rss"|"feed"/);
   const capped = webSearchRefusal('Find Saints feeds', 'native', 'alpha beta gamma delta epsilon zeta eta alpha');
   assert.match(capped, /"alpha", "beta", "gamma", "delta", "epsilon" \(and 2 more\)/);
+
+  // Runtimes without built-in web search (such as local models) explicitly direct users to name search providers.
+  const localWithBrave = webSearchRefusal(
+    'Do a search for other articles on the internet about this',
+    'native',
+    'Kyiv missile ceasefire',
+    'Do a search for other articles on the internet about this',
+    { nativeAvailable: false, configuredProviders: ['brave'] },
+  );
+  assert.match(localWithBrave, /cannot search the web on its own/i);
+  assert.match(localWithBrave, /Brave/);
+  assert.match(localWithBrave, /exact search words/);
+
+  const localWithoutKeys = webSearchRefusal(
+    'Search the web for Kyiv missile ceasefire',
+    'native',
+    'Kyiv missile ceasefire',
+    'Search the web for Kyiv missile ceasefire',
+    { nativeAvailable: false, configuredProviders: [] },
+  );
+  assert.match(localWithoutKeys, /cannot search the web on its own/i);
+  assert.match(localWithoutKeys, /Connections -> Providers/);
+  assert.doesNotMatch(localWithoutKeys, /exact search words/);
 });
 
 test('results are plain text, public addresses only, and say what they cost', async t => {

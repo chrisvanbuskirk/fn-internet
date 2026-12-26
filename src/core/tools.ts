@@ -3041,7 +3041,16 @@ export const TOOLS: readonly ToolDefinition[] = [
       offered: true, confirm: 'none', personOnly: true,
       // A search on the person's plan uses it up, and one on a key costs money, so either counts toward the turn's paid reads.
       spends: () => true,
-      requested: (_context, { provider, query }, { latest, said }) => webSearchRefusal(latest, provider, query, said),
+      requested: ({ service, agent, runtime }, { provider, query }, { latest, said }) => webSearchRefusal(
+        latest,
+        provider,
+        query,
+        said,
+        {
+          nativeAvailable: agent ? Boolean(agent.searcher(runtime)) : true,
+          configuredProviders: service.configuredSearchProviders(),
+        },
+      ),
     },
     run: ({ service, agent, runtime }, { provider, query }) => service.webSearch(provider, query, provider === 'native' ? agent?.searcher(runtime) : undefined),
   }),
@@ -3976,7 +3985,7 @@ export class AgentToolGate {
         // Only the message the person just sent can ask for this, typed or clicked, so a program's message, an import, or MCP has nothing to offer.
         if (turn.program || !turn.latest) return { status: 'refused', reason: turn.scheduled ? 'An automation can\'t do this, because only a message the person just sent can ask for it.' : 'Only a person can ask for this, in the message they send.' };
         let refusal: string | null;
-        try { refusal = agent.requested(this.context, settled.input as never, facts()); }
+        try { refusal = agent.requested({ ...this.context, ...(turn.runtime ? { runtime: turn.runtime } : {}) }, settled.input as never, facts()); }
         catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
         if (refusal) return { status: 'refused', reason: refusal };
       }

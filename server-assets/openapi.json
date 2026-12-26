@@ -13749,6 +13749,12 @@
                   "type": "string",
                   "format": "binary"
                 }
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
@@ -13756,6 +13762,12 @@
             "description": "Requested byte range of the audio briefing.",
             "content": {
               "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/wav": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -13843,7 +13855,7 @@
       },
       "post": {
         "operationId": "generateNoteAudio",
-        "summary": "Generate a local MP3 audio briefing for a note using OpenAI or ElevenLabs",
+        "summary": "Generate a local WAV or MP3 audio briefing for a note using OpenAI Realtime or ElevenLabs",
         "parameters": [
           {
             "name": "X-Fn-Internet",
@@ -20219,8 +20231,8 @@
     "/speech/synthesize": {
       "post": {
         "operationId": "synthesizeSpeechReadAloud",
-        "summary": "Generate read-aloud MP3 audio via OpenAI or ElevenLabs after cost confirmation",
-        "description": "Synthesizes spoken MP3 audio for plain text using the saved OpenAI or ElevenLabs API key. Requires the matching SHA-256 digest from POST /speech/preview so no paid call can run without an upfront cost calculation. Recent clips are cached in memory by digest so retries do not bill twice. Only on the host computer with the app token, one synthesis at a time.",
+        "summary": "Generate read-aloud WAV or MP3 audio via OpenAI Realtime or ElevenLabs after cost confirmation",
+        "description": "Synthesizes spoken audio (24 kHz WAV via OpenAI Realtime gpt-realtime-2.1-mini or MP3 via ElevenLabs) for plain text using the saved provider API key. Requires the matching SHA-256 digest from POST /speech/preview so no paid call can run without an upfront cost calculation. Recent clips are cached in memory by digest so retries do not bill twice. Only on the host computer with the app token, one synthesis at a time.",
         "parameters": [
           {
             "name": "X-Fn-Internet",
@@ -20253,9 +20265,15 @@
         },
         "responses": {
           "200": {
-            "description": "Generated MP3 audio",
+            "description": "Generated WAV or MP3 audio",
             "content": {
               "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/wav": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -28807,7 +28825,10 @@
           },
           "mime": {
             "type": "string",
-            "const": "audio/mpeg"
+            "enum": [
+              "audio/mpeg",
+              "audio/wav"
+            ]
           },
           "bytes": {
             "type": "integer",

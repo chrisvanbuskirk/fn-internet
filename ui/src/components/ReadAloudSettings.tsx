@@ -19,7 +19,7 @@ export function OpenAiVoiceControl({ idPrefix = 'speech-openai' }: { idPrefix?: 
     <Row
       label="OpenAI voice"
       icon={Volume2}
-      hint="Used for OpenAI read-aloud and note audio briefings ($15 per 1M characters via OpenAI API key)."
+      hint="Used for OpenAI Realtime (gpt-realtime-2.1-mini) read-aloud and note audio briefings ($0.60/1M text in, $20/1M audio out; at most ~$0.09 per clip via OpenAI API key)."
     >
       <select
         id={`${idPrefix}-voice`}
@@ -197,7 +197,7 @@ export function ReadAloudSettings() {
   return (
     <Section
       title="Read aloud"
-      footer="System voices are free and run on this computer. OpenAI ($15 per 1M characters via an OpenAI API key, separate from a ChatGPT or Codex subscription) and ElevenLabs (up to ~$0.30 per 1,000 characters) always show the character count and maximum cost for confirmation before spending."
+      footer="System voices are free and run on this computer. OpenAI Realtime (gpt-realtime-2.1-mini, $0.60/1M text in and $20/1M audio out via an OpenAI API key, separate from a ChatGPT or Codex subscription) and ElevenLabs (up to ~$0.30 per 1,000 characters) always show the character count and maximum cost for confirmation before spending."
     >
       <Row
         label="Default service"
@@ -226,7 +226,7 @@ export function ReadAloudSettings() {
             System voice (Free){!speech.systemAvailable ? ' (unavailable)' : ''}
           </option>
           <option value="openai" disabled={!hasOpenAi}>
-            OpenAI (~$0.015 / 1,000 chars){!hasOpenAi ? ' (add API key)' : ''}
+            OpenAI Realtime (up to ~$0.09 / clip){!hasOpenAi ? ' (add API key)' : ''}
           </option>
           <option value="elevenlabs" disabled={!hasElevenLabs}>
             ElevenLabs (up to ~$0.30 / 1,000 chars){!hasElevenLabs ? ' (add API key)' : ''}

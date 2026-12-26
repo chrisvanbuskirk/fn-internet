@@ -258,11 +258,13 @@ test('speech keys stay bounded: unused ones reach only their free check, and Ope
   assert.ok(stt.fields.some(([k, v]) => k === 'infer_speaker_names' && v === 'true'));
   assert.deepEqual(stt.fields.filter(([k]) => k === 'keyterms').map(([, v]) => v), ['Hard Fork', 'Dana Kim']);
   assert.throws(() => elevenLabsSpeechToTextRequest({ apiKey: 'bad\nkey' }), /Invalid provider credential/);
-  // OpenAI and ElevenLabs TTS requests stay bound to fixed speech endpoints and reject keys in text.
-  const oaTts = openaiSpeechRequest({ apiKey: oaKey, text: 'Morning briefing.', voice: 'nova' });
-  assert.equal(oaTts.url.href, 'https://api.openai.com/v1/audio/speech');
+  // OpenAI Realtime and ElevenLabs TTS requests stay bound to fixed speech endpoints and reject keys in text or retired voices.
+  const oaTts = openaiSpeechRequest({ apiKey: oaKey, text: 'Morning briefing.', voice: 'marin' });
+  assert.equal(oaTts.url.href, 'wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+  assert.equal(oaTts.model, 'gpt-realtime-2.1-mini');
   assert.equal(oaTts.headers.Authorization, `Bearer ${oaKey}`);
   assert.throws(() => openaiSpeechRequest({ apiKey: oaKey, text: `Leak ${oaKey}` }), /key cannot be sent/);
+  assert.throws(() => openaiSpeechRequest({ apiKey: oaKey, text: 'Hi', voice: 'nova' }), /Unsupported OpenAI/);
   assert.throws(() => openaiSpeechRequest({ apiKey: oaKey, text: 'Hi', voice: 'evil' }), /Unsupported OpenAI/);
   const elTts = elevenLabsSpeechRequest({ apiKey: elKey, text: 'Morning briefing.' });
   assert.match(elTts.url.href, /^https:\/\/api\.elevenlabs\.io\/v1\/text-to-speech\/[A-Za-z0-9]{10,40}$/);

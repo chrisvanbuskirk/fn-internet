@@ -2,9 +2,22 @@ import { randomBytes } from 'node:crypto';
 import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import https from 'node:https';
+import tls from 'node:tls';
 import type { Readable } from 'node:stream';
 import { createGunzip, createInflate } from 'node:zlib';
 import { resolvePublicCandidates as resolveFeedCandidates, withAddressFallback, type PublicAddress } from './http.js';
+import {
+  OPENAI_DEFAULT_VOICE,
+  OPENAI_REALTIME_MODEL,
+  OPENAI_REALTIME_TIMEOUT_MS,
+  OPENAI_TTS_VOICES,
+  RealtimeSpeechError,
+  looksLikeWav,
+  runRealtimeSpeechSocket,
+  validateRealtimeSpeechText,
+  type OpenAiTtsVoice,
+} from './openai-realtime-speech.js';
+export { OPENAI_DEFAULT_VOICE, OPENAI_REALTIME_MODEL, OPENAI_TTS_VOICES, type OpenAiTtsVoice };
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
@@ -534,8 +547,7 @@ async function requestJson(url: URL, parentSignal: AbortSignal, extraHeaders: Re
 }
 
 export type SpeechProvider = 'openai' | 'elevenlabs';
-export const OPENAI_TTS_VOICES = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'] as const;
-export type OpenAiTtsVoice = (typeof OPENAI_TTS_VOICES)[number];
+export type SpeechAudioMime = 'audio/mpeg' | 'audio/wav';
 export const ELEVENLABS_DEFAULT_VOICE = '21m00Tcm4TlvDq8ikWAM';
 
 export interface SpeechVoiceOption {
@@ -546,15 +558,16 @@ export interface SpeechVoiceOption {
 }
 
 export const OPENAI_TTS_VOICE_LIST: readonly SpeechVoiceOption[] = [
-  { id: 'nova', name: 'Nova', detail: 'Clear, natural (default)', category: 'built-in' },
+  { id: 'marin', name: 'Marin', detail: 'Warm, natural (default)', category: 'built-in' },
+  { id: 'cedar', name: 'Cedar', detail: 'Grounded, clear', category: 'built-in' },
   { id: 'alloy', name: 'Alloy', detail: 'Neutral, balanced', category: 'built-in' },
-  { id: 'ash', name: 'Ash', detail: 'Warm, grounded', category: 'built-in' },
+  { id: 'ash', name: 'Ash', detail: 'Warm, steady', category: 'built-in' },
+  { id: 'ballad', name: 'Ballad', detail: 'Expressive, storytelling', category: 'built-in' },
   { id: 'coral', name: 'Coral', detail: 'Bright, conversational', category: 'built-in' },
-  { id: 'echo', name: 'Echo', detail: 'Steady, smooth', category: 'built-in' },
-  { id: 'fable', name: 'Fable', detail: 'Expressive, storytelling', category: 'built-in' },
-  { id: 'onyx', name: 'Onyx', detail: 'Deep, calm', category: 'built-in' },
+  { id: 'echo', name: 'Echo', detail: 'Smooth, resonant', category: 'built-in' },
   { id: 'sage', name: 'Sage', detail: 'Measured, crisp', category: 'built-in' },
   { id: 'shimmer', name: 'Shimmer', detail: 'Soft, clear', category: 'built-in' },
+  { id: 'verse', name: 'Verse', detail: 'Dynamic, expressive', category: 'built-in' },
 ];
 
 export const ELEVENLABS_PRESET_VOICES: readonly SpeechVoiceOption[] = [
@@ -616,9 +629,8 @@ export interface SpeechSynthesisOptions {
   voice?: string;
   signal: AbortSignal;
 }
-export type SpeechSynthesizer = (options: SpeechSynthesisOptions) => Promise<{ bytes: Buffer; mime: 'audio/mpeg' }>;
+export type SpeechSynthesizer = (options: SpeechSynthesisOptions) => Promise<{ bytes: Buffer; mime: SpeechAudioMime }>;
 
-const OPENAI_TTS_MAX_CHARS = 4_000;
 const ELEVENLABS_TTS_MAX_CHARS = 10_000;
 const TTS_MAX_BYTES = 32 * 1024 * 1024;
 const TTS_TIMEOUT_MS = 90_000;
@@ -630,20 +642,25 @@ function looksLikeMp3(buffer: Buffer): boolean {
   return buffer[0] === 0xFF && (buffer[1]! & 0xE0) === 0xE0;
 }
 
-/** What an OpenAI TTS request sends and where. Exported so tests can verify it without a network. */
+/** What an OpenAI Realtime speech request sends and where. Exported so tests can verify it without a network. */
 export function openaiSpeechRequest(options: { apiKey: string; text: string; voice?: string }) {
   const { apiKey, text } = options;
   if (!apiKey || apiKey.length > 8_192 || /[\r\n\x00]/.test(apiKey)) throw new ApiRequestError('Invalid provider credential.');
-  const trimmed = text.trim();
-  if (!trimmed || trimmed.length > OPENAI_TTS_MAX_CHARS) throw new ApiRequestError(`OpenAI speech text must be between 1 and ${OPENAI_TTS_MAX_CHARS.toLocaleString('en-US')} characters.`);
+  let trimmed: string;
+  try {
+    trimmed = validateRealtimeSpeechText(text);
+  } catch (error) {
+    throw new ApiRequestError(error instanceof Error ? error.message : 'Invalid OpenAI speech text.');
+  }
   if (trimmed.includes(apiKey)) throw new ApiRequestError('A key cannot be sent as part of a request.');
-  const voice = (options.voice ?? 'nova') as OpenAiTtsVoice;
+  const voice = (options.voice ?? OPENAI_DEFAULT_VOICE) as OpenAiTtsVoice;
   if (!(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) throw new ApiRequestError('Unsupported OpenAI speech voice.');
   return {
-    url: new URL('https://api.openai.com/v1/audio/speech'),
+    url: new URL(`wss://api.openai.com/v1/realtime?model=${OPENAI_REALTIME_MODEL}`),
+    model: OPENAI_REALTIME_MODEL,
     voice,
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-    body: JSON.stringify({ model: 'tts-1', input: trimmed, voice, response_format: 'mp3' }),
+    headers: { Authorization: `Bearer ${apiKey}` },
+    text: trimmed,
   };
 }
 
@@ -666,15 +683,69 @@ export function elevenLabsSpeechRequest(options: { apiKey: string; text: string;
   };
 }
 
+function mapRealtimeError(error: RealtimeSpeechError): ApiRequestError {
+  if (error.kind === 'busy') return new ProviderBusyError(error.message, error.status ?? 429);
+  if (error.kind === 'refused') return new ProviderRefusedError(error.message, error.status ?? 400);
+  if (error.kind === 'invalid') return new ApiRequestError(error.message);
+  return new ProviderUnavailableError(error.message);
+}
+
 /**
- * Synthesizes plain text into an MP3 buffer via OpenAI or ElevenLabs.
- * DNS-pinned, no redirects, bounded response (32 MiB), never retries a paid request.
+ * Synthesizes plain text into WAV (OpenAI Realtime gpt-realtime-2.1-mini) or MP3 (ElevenLabs).
+ * DNS-pinned, no redirects, bounded response, never retries a paid request.
  */
 export const synthesizeSpeech: SpeechSynthesizer = async options => {
-  const reqSpec = options.provider === 'openai'
-    ? openaiSpeechRequest(options)
-    : elevenLabsSpeechRequest(options);
-  const company = options.provider === 'openai' ? 'OpenAI' : 'ElevenLabs';
+  if (options.provider === 'openai') {
+    const reqSpec = openaiSpeechRequest(options);
+    const timeout = AbortSignal.timeout(OPENAI_REALTIME_TIMEOUT_MS);
+    const signal = AbortSignal.any([options.signal, timeout]);
+    try {
+      signal.throwIfAborted();
+      const pinned = await resolvePublic(reqSpec.url.hostname, signal);
+      signal.throwIfAborted();
+      const socket = await new Promise<tls.TLSSocket>((resolve, reject) => {
+        const s = tls.connect({
+          host: pinned.address,
+          port: 443,
+          servername: reqSpec.url.hostname,
+          lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
+        });
+        const onAbort = () => {
+          s.destroy();
+          reject(new Error('Speech request aborted.'));
+        };
+        const cleanup = () => {
+          signal.removeEventListener('abort', onAbort);
+          s.removeListener('secureConnect', onConnect);
+          s.removeListener('error', onError);
+        };
+        const onConnect = () => { cleanup(); resolve(s); };
+        const onError = (err: Error) => { cleanup(); s.destroy(); reject(err); };
+        signal.addEventListener('abort', onAbort, { once: true });
+        s.once('secureConnect', onConnect);
+        s.once('error', onError);
+      });
+      const audio = await runRealtimeSpeechSocket({
+        socket,
+        url: reqSpec.url,
+        apiKey: options.apiKey,
+        voice: reqSpec.voice,
+        text: reqSpec.text,
+        signal,
+      });
+      if (!looksLikeWav(audio.bytes)) throw new ApiRequestError('OpenAI returned invalid WAV audio.');
+      return audio;
+    } catch (error) {
+      if (timeout.aborted && !options.signal.aborted) throw new ProviderUnavailableError('OpenAI speech request timed out.');
+      if (options.signal.aborted) throw new Error('Speech request canceled.');
+      if (error instanceof RealtimeSpeechError) throw mapRealtimeError(error);
+      if (error instanceof ApiRequestError) throw error;
+      throw new ProviderUnavailableError('OpenAI speech request failed.');
+    }
+  }
+
+  const reqSpec = elevenLabsSpeechRequest(options);
+  const company = 'ElevenLabs';
   const timeout = AbortSignal.timeout(TTS_TIMEOUT_MS);
   const signal = AbortSignal.any([options.signal, timeout]);
   try {

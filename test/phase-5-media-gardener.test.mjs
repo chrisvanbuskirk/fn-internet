@@ -373,12 +373,15 @@ test('Personal Audio Briefings: OpenAI/ElevenLabs, bound digest, HTTP 201/idempo
   service.credentialSet('openai.apiKey', 'synthetic-openai-key-555555');
   service.credentialSet('elevenlabs.apiKey', 'synthetic-elevenlabs-key-555555');
   const fakeMp3 = Buffer.from('ID3-SYNTHETIC-BRIEFING-MP3-BYTES-0123456789');
+  const fakeWav = Buffer.concat([Buffer.from('RIFF$\x00\x00\x00WAVEfmt '), Buffer.alloc(32, 0x01)]);
   let synthCalls = 0;
   let customSynth = null;
   service.speechSynthesizer = async opts => {
     synthCalls += 1;
     if (customSynth) return customSynth(opts);
-    return { bytes: fakeMp3, mime: 'audio/mpeg' };
+    return opts.provider === 'openai'
+      ? { bytes: fakeWav, mime: 'audio/wav' }
+      : { bytes: fakeMp3, mime: 'audio/mpeg' };
   };
 
   // After reading strangers' text, note_to_audio is refused.
@@ -399,11 +402,12 @@ test('Personal Audio Briefings: OpenAI/ElevenLabs, bound digest, HTTP 201/idempo
 
   // HTTP POST 201 + Idempotency-Key replay!
   const authHeaders = { 'x-fn-internet': '1', 'x-fn-internet-agent': agentToken };
-  const post1 = await request(`/notes/${note.id}/audio`, { method: 'POST', json: { provider: 'openai', voice: 'nova' }, headers: { ...authHeaders, 'idempotency-key': 'audio-key-1' } });
+  const post1 = await request(`/notes/${note.id}/audio`, { method: 'POST', json: { provider: 'openai', voice: 'marin' }, headers: { ...authHeaders, 'idempotency-key': 'audio-key-1' } });
   assert.equal(post1.status, 201);
   assert.equal(post1.data.provider, 'openai');
+  assert.equal(post1.data.mime, 'audio/wav');
   assert.equal(synthCalls, 1);
-  const postReplay = await request(`/notes/${note.id}/audio`, { method: 'POST', json: { provider: 'openai', voice: 'nova' }, headers: { ...authHeaders, 'idempotency-key': 'audio-key-1' } });
+  const postReplay = await request(`/notes/${note.id}/audio`, { method: 'POST', json: { provider: 'openai', voice: 'marin' }, headers: { ...authHeaders, 'idempotency-key': 'audio-key-1' } });
   assert.equal(postReplay.status, 201);
   assert.equal(postReplay.headers['idempotent-replayed'], 'true');
   assert.equal(synthCalls, 1, 'replayed idempotency key did not call provider twice');

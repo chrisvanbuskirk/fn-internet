@@ -787,3 +787,16 @@ test('HTTP /api/v1/agent/local-model enforces 400 validation, cross-endpoint key
   assert.equal(cleared.apiKeyConfigured, false);
   assert.equal(service.localModelApiKeyStatus().configured, false);
 });
+
+test('compactLocalSystem includes web search provider instructions when web_search is selected', async () => {
+  const { compactLocalSystem, selectLocalTools } = await import('../dist/core/agent-local.js');
+  const fakeTools = Array.from({ length: 25 }, (_, i) => ({ name: i === 0 ? 'library_research' : i === 1 ? 'web_search' : `tool_${i}` }));
+  const selected = selectLocalTools(fakeTools, { scopeKind: 'item', section: null, itemConnectorId: 'rss', userText: 'Do a search for other articles on the internet about this' });
+  assert.ok(selected.some(tool => tool.name === 'web_search'));
+  const longSystem = `You work only on the person's existing fn internet app. ${'x'.repeat(4000)}`;
+  const promptWithSearch = compactLocalSystem(longSystem, selected.map(tool => tool.name));
+  assert.match(promptWithSearch, /WEB SEARCH: Local models have no built-in web search/);
+  assert.match(promptWithSearch, /Brave, Perplexity, or Firecrawl/);
+  const promptWithoutSearch = compactLocalSystem(longSystem, ['library_research']);
+  assert.doesNotMatch(promptWithoutSearch, /WEB SEARCH:/);
+});
