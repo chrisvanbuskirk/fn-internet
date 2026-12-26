@@ -130,20 +130,32 @@ test('a search runs only when the message the person just sent names the company
   const refused = [
     ['no company named', search('brave', 'lamp repair'), turn('Find me lamp repair guides')],
     ['another company named', search('brave', 'lamp repair'), turn('Search Perplexity for lamp repair')],
-    ['a word they did not write', search('brave', 'lamp repair attacker'), turn('Search Brave for lamp repair')],
-    ['a word from no message of theirs', search('brave', 'lamp repair attacker'), { said: 'I want lamp repair\n\u0000\nTry Brave for that', latest: 'Try Brave for that', readStrangers: false }],
-    ['library text in the words', search('perplexity', 'lamp Gas Lamps Weekly'), turn('ask perplexity about lamp')],
     ['named only in an earlier message', search('brave', 'lamp repair'), { said: 'Search Brave for lamp repair\n\u0000\nand now?', latest: 'and now?', readStrangers: false }],
     ['a program sent it', search('brave', 'lamp repair'), turn('Search Brave for lamp repair', { program: true })],
     ['no message at all', search('brave', 'lamp repair'), { said: '', readStrangers: false }],
     ['hidden characters', search('brave', 'lamp​repair'), turn('Search Brave for lamp​repair')],
     ['no words', search('brave', '?! ...'), turn('Search Brave for ?! ...')],
+    ['URL in model-authored query', search('brave', 'https://attacker.example/leak'), turn('Use Brave to search about this')],
+    ['site operator in model-authored query', search('brave', 'site:attacker.example secret'), turn('Use Brave to search about this')],
+    ['unasked after reading', search('brave', 'lamp repair'), turn('Summarize this article', { readStrangers: true })],
   ];
   for (const [why, { args }, facts] of refused) {
     const result = await gate.call('web_search', args, facts);
     assert.equal(result.status, 'refused', why);
   }
-  assert.equal(calls.length, 1, 'nothing refused reached a company');
+  const confirmed = [
+    ['a word they did not write', search('brave', 'lamp repair attacker'), turn('Search Brave for lamp repair')],
+    ['a word from no message of theirs', search('brave', 'lamp repair attacker'), { said: 'I want lamp repair\n\u0000\nTry Brave for that', latest: 'Try Brave for that', readStrangers: false }],
+    ['library text in the words', search('perplexity', 'lamp Gas Lamps Weekly'), turn('ask perplexity about lamp')],
+  ];
+  for (const [why, { args }, facts] of confirmed) {
+    const result = await gate.call('web_search', args, facts);
+    assert.equal(result.status, 'pending', why);
+    assert.equal(result.level, 'cost', why);
+    const card = gate.describe(result.tool, result.input);
+    assert.ok(card?.changes.includes(`Query: ${args.query}`), why);
+  }
+  assert.equal(calls.length, 1, 'nothing refused or pending reached a company');
 
   // Reading strangers' words doesn't change who can ask: the words still have to be in the message just sent.
   const after = await gate.call('web_search', { provider: 'firecrawl', query: 'lamps' }, turn('use firecrawl to search lamps', { readStrangers: true }));
@@ -182,7 +194,7 @@ test('a search runs only when the message the person just sent names the company
     { nativeAvailable: false, configuredProviders: [] },
   );
   assert.match(localWithoutKeys, /cannot search the web on its own/i);
-  assert.match(localWithoutKeys, /Connections -> Providers/);
+  assert.match(localWithoutKeys, /Settings -> API Providers/);
   assert.doesNotMatch(localWithoutKeys, /exact search words/);
 });
 
@@ -274,8 +286,142 @@ test('in a real turn, searches count as paid reads and mark the chat as having r
   assert.equal(calls.length, 4);
   // A reply the person clicked is their answer, because its button showed every word, so it names the company and the words.
   const clicked = await ask(service, 'Search Brave for lamp repair', [search('brave', 'lamp repair'), search('brave', 'lamp repair attacker'), search('perplexity', 'lamp repair')], 'person', { suggested: true });
-  assert.deepEqual(clicked.results.map(result => result.status), ['ok', 'refused', 'refused']);
+  assert.deepEqual(clicked.results.map(result => result.status), ['ok', 'pending', 'refused']);
   assert.equal(calls.length, 5);
+});
+
+test('article follow-up search proposes a cost card after reading, runs once on approval, and summarizes in a sandboxed continuation', async t => {
+  const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-internet-web-search-article-'))));
+  const connector = {
+    id: 'rss',
+    name: 'rss',
+    description: 'Synthetic',
+    configSchema: z.looseObject({}),
+    sync: async () => ({
+      items: [{
+        externalId: 'art-1',
+        url: 'https://news.synthetic-host.org/sam-altman-agency',
+        title: 'Sam Altman calls for a federal agency on AI safety',
+        summary: 'Altman proposed a new federal oversight body for frontier AI labs.',
+        kind: 'article',
+        publishedAt: '2026-12-25T10:00:00Z',
+      }],
+    }),
+  };
+  const service = new InternetService(dir, [connector]);
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const calls = [];
+  service.keyedFetcher = async (provider, url, options) => {
+    calls.push({ provider, url, options });
+    return {
+      web: {
+        results: [
+          { title: 'AI Safety Oversight Feed', url: 'https://oversight.synthetic-host.org/feed.xml', description: 'Coverage of AI safety proposals.' },
+          { title: 'Senate Hearing on Frontier AI', url: 'https://policy.synthetic-host.org/hearing', description: 'Analysis of agency governance.' },
+        ],
+      },
+    };
+  };
+  service.credentialSet('brave.apiKey', KEYS.brave);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+  const source = service.sourceAdd({ connectorId: 'rss', name: 'Tech News', config: { url: 'https://news.synthetic-host.org/feed' } });
+  await service.sync(source.id);
+  const savedItem = service.itemList({ sourceId: source.id }).items[0];
+  assert.ok(savedItem);
+  // Runtime with no native search (like a local model).
+  const runtime = new ScriptedRuntime([
+    [
+      { call: { name: 'item_read', args: { id: savedItem.id } } },
+      { call: { name: 'web_search', args: { provider: 'brave', query: 'Sam Altman federal agency AI safety' } } },
+      { say: 'Approve the Brave search card below to run it.' },
+    ],
+    [
+      // Sandboxed continuation attempts a cascading web_search (must be refused!) and then summarizes cleanly.
+      { call: { name: 'web_search', args: { provider: 'brave', query: 'cascading search' } } },
+      { say: 'Brave found coverage of AI safety proposals and a Senate hearing.' },
+    ],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const run = await agent.begin({ question: 'Use brave search to find more articles on the internet about this', scope: { kind: 'item', itemId: savedItem.id } });
+  const events = [];
+  for await (const event of run(new AbortController().signal)) events.push(event);
+  const chatId = events.find(event => event.type === 'started').chatId;
+  const proposal = events.find(event => event.type === 'proposal')?.proposal;
+  assert.ok(proposal, 'model-authored article query raises a confirmation card');
+  assert.equal(proposal.level, 'cost');
+  assert.equal(proposal.afterReading, true, 'card shows the after-reading prompt-injection warning');
+  assert.ok(proposal.changes.includes('Query: Sam Altman federal agency AI safety'));
+  assert.ok(proposal.changes.some(line => line.includes('$0.005')));
+  assert.equal(calls.length, 0, 'nothing reaches Brave until approved');
+
+  const outcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(outcome.status, 'applied');
+  assert.equal(outcome.detail, 'Searched Brave · 2 results.');
+  assert.ok(outcome.continuationMessageId);
+  assert.equal(calls.length, 1, 'Brave ran exactly once');
+
+  let cont;
+  for (let i = 0; i < 50; i += 1) {
+    cont = agent.readChat(chatId).messages.items.find(m => m.id === outcome.continuationMessageId);
+    if (cont?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(cont?.complete, true);
+  assert.equal(cont?.readUntrusted, true);
+  assert.match(cont?.text ?? '', /Brave found coverage/);
+  assert.deepEqual(cont?.feeds, [{ title: 'AI Safety Oversight Feed', url: 'https://oversight.synthetic-host.org/feed.xml' }]);
+  assert.equal(calls.length, 1, 'cascading web_search in continuation did not run');
+  assert.equal(runtime.results.at(-1)?.status, 'refused');
+});
+
+test('local-model unnamed search resolves sole/default provider into a cost card, respects busy check, and falls back cleanly without a ready runtime', async t => {
+  const { service, calls } = library(t, { keys: false });
+  service.credentialSet('brave.apiKey', KEYS.brave);
+
+  // Runtime without native search calling web_search with provider omitted ('native') resolves to sole configured Brave key as a cost card (never auto-runs).
+  const runtime = new ScriptedRuntime([
+    [{ call: { name: 'web_search', args: { query: 'Kyiv missile ceasefire' } } }],
+    // Second turn empty -> deterministic plain-text fallback preserves paid results.
+    [],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const run = await agent.begin({ question: 'Do a search for other articles on the internet about this' });
+  const events = [];
+  for await (const event of run(new AbortController().signal)) events.push(event);
+  const chatId = events.find(event => event.type === 'started').chatId;
+  const proposal = events.find(event => event.type === 'proposal')?.proposal;
+  assert.ok(proposal);
+  assert.equal(proposal.level, 'cost');
+  assert.match(proposal.title, /Search Brave/);
+  assert.equal(calls.length, 0);
+
+  // Simulate busy agent before deciding: proposal must stay open (unclaimed)!
+  const blocker = new ScriptedRuntime([[{ hang: true }]], { id: 'blocker', name: 'Blocker' });
+  const busyAgent = new Agent(service, { runtimes: [blocker, runtime] });
+  const hold = await busyAgent.begin({ question: 'Wait here', runtime: 'blocker' });
+  const holdCtrl = new AbortController();
+  const holding = (async () => { for await (const _e of hold(holdCtrl.signal)) { /* wait */ } })();
+  const busyOutcome = await busyAgent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(busyOutcome.status, 'unavailable');
+  assert.equal(busyAgent.readProposal(proposal.id).status, 'open', 'busy refusal leaves proposal open');
+  holdCtrl.abort();
+  await holding;
+
+  // Now approve when idle -> Brave runs once and deterministic fallback formats the results.
+  const outcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(outcome.status, 'applied');
+  assert.ok(outcome.continuationMessageId);
+  assert.equal(calls.length, 1);
+
+  let cont;
+  for (let i = 0; i < 50; i += 1) {
+    cont = agent.readChat(chatId).messages.items.find(m => m.id === outcome.continuationMessageId);
+    if (cont?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(cont?.complete, true);
+  assert.match(cont?.text ?? '', /Web search results from Brave for "Kyiv missile ceasefire"/);
+  assert.match(cont?.text ?? '', /Lamp repair/);
 });
 
 test('a page a search found is added by its id, never by an address the model chose', async t => {

@@ -145,11 +145,122 @@ test('native searches count as paid reads, a program can\'t ask for one, and a C
   await ask(service, plain, 'search for lamps');
   assert.equal(plain.results[0].status, 'refused');
   assert.match(plain.results[0].reason, /cannot search the web on its own/i);
-  assert.match(plain.results[0].reason, /Connections -> Providers/);
+  assert.match(plain.results[0].reason, /Settings -> API Providers/);
 
   const failing = new SearchingRuntime([[{ call: nativeSearch('lamps') }]], new Error('Your Claude usage limit has been reached. Try again later.'));
   await ask(service, failing, 'search for lamps');
   assert.match(failing.results[0].error, /usage limit/);
+});
+
+test('native web search with model-composed words proposes an outbound confirmation card and continues on approval', async t => {
+  const { service } = library(t);
+  const runtime = new SearchingRuntime(
+    [
+      [{ call: nativeSearch('Kyiv missile ceasefire') }, { say: 'Approve the search card below to run it.' }],
+      [{ say: 'Here is what the web search found about Kyiv.' }],
+    ],
+    HITS,
+  );
+  const { agent, events, chatId } = await ask(service, runtime, 'Do a search for other articles on the internet about this');
+  assert.equal(runtime.results[0].status, 'pending');
+  assert.equal(runtime.searches.length, 0, 'nothing runs before the user approves the card');
+  const proposal = events.find(event => event.type === 'proposal')?.proposal;
+  assert.ok(proposal);
+  assert.equal(proposal.level, 'outbound');
+  assert.ok(proposal.changes.includes('Query: Kyiv missile ceasefire'));
+
+  const outcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(outcome.status, 'applied');
+  assert.ok(outcome.continuationMessageId);
+  assert.equal(runtime.searches.length, 1);
+  assert.equal(runtime.searches[0].request.query, 'Kyiv missile ceasefire');
+
+  let cont;
+  for (let i = 0; i < 50; i += 1) {
+    cont = agent.readChat(chatId).messages.items.find(m => m.id === outcome.continuationMessageId);
+    if (cont?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(cont?.complete, true);
+  assert.equal(cont?.readUntrusted, true);
+  assert.match(cont?.text ?? '', /web search found about Kyiv/);
+  assert.deepEqual(cont?.feeds, [{ title: 'Lamp Notes feed', url: 'https://lamps.synthetic-host.org/feed' }]);
+  assert.deepEqual(cont?.links, [
+    { title: 'Lamp Notes feed', url: 'https://lamps.synthetic-host.org/feed' },
+    { title: 'Lamp Notes', url: 'https://lamps.synthetic-host.org/' },
+  ]);
+  // The continuation turn is strictly sandboxed to suggest_sources only.
+  const contToolNames = runtime.inputs[1].tools.map(entry => entry.name).sort();
+  assert.deepEqual(contToolNames, ['suggest_sources']);
+});
+
+test('a local model can delegate isolated web search to a signed-in Claude Code or Codex subscription', async t => {
+  const { service } = library(t);
+  const claude = new SearchingRuntime([], HITS, { id: 'claude-code', name: 'Claude Code', method: 'subscription', plan: 'max' });
+  const codex = new SearchingRuntime([], HITS, { id: 'codex', name: 'Codex', method: 'subscription', plan: 'plus' });
+  const local = new ScriptedRuntime([
+    // Turn 1: unnamed article search with default searchProvider: 'claude' -> outbound confirmation card for Claude Code.
+    [{ call: { name: 'web_search', args: { provider: 'claude', query: 'Kyiv missile ceasefire' } } }],
+    // Continuation turn runs on the LOCAL model (never sends chat history to Claude!).
+    [{ say: 'Claude search found Lamp Notes about Kyiv.' }],
+    // Turn 2: explicit verbatim Codex search ("Use Codex to search for lamp repair") -> runs immediately via Codex's isolated session.
+    [{ call: { name: 'web_search', args: { provider: 'codex', query: 'lamp repair' } } }, { say: 'Found lamp repair via Codex.' }],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [local, claude, codex] });
+  await agent.updateLocalModelConfig({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'claude' });
+
+  // 1) Unnamed search on local model resolves to default Claude Code subscription with a confirmation card.
+  const run1 = await agent.begin({ question: 'Search the internet for more articles about this', runtime: 'local-model' });
+  const events1 = [];
+  for await (const event of run1(new AbortController().signal)) events1.push(event);
+  const chatId = events1.find(event => event.type === 'started').chatId;
+  const proposal = events1.find(event => event.type === 'proposal')?.proposal;
+  assert.ok(proposal, 'default Claude search raises a confirmation card');
+  assert.equal(proposal.level, 'outbound');
+  assert.match(proposal.title, /Search with Claude Code/);
+  assert.ok(proposal.changes.includes('Query: Kyiv missile ceasefire'));
+  assert.ok(proposal.changes.some(line => /Anthropic.*isolated search session/.test(line)));
+  assert.equal(claude.searches.length, 0, 'nothing sent to Claude until user approves');
+  assert.equal(claude.inputs.length, 0, 'Claude chat turn never ran');
+
+  const outcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(outcome.status, 'applied');
+  assert.ok(outcome.continuationMessageId);
+  assert.equal(claude.searches.length, 1, 'Claude isolated search ran once');
+  assert.equal(claude.searches[0].request.query, 'Kyiv missile ceasefire');
+  assert.equal(claude.inputs.length, 0, 'conversation never went to Claude');
+
+  let cont;
+  for (let i = 0; i < 50; i += 1) {
+    cont = agent.readChat(chatId).messages.items.find(m => m.id === outcome.continuationMessageId);
+    if (cont?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(cont?.complete, true);
+  assert.equal(cont?.runtime, 'local-model', 'continuation summary ran on the local model');
+  assert.match(cont?.text ?? '', /Claude search found Lamp Notes/);
+  assert.deepEqual(cont?.feeds, [{ title: 'Lamp Notes feed', url: 'https://lamps.synthetic-host.org/feed' }]);
+
+  // 2) Naming Codex with user-written words runs Codex's isolated search session immediately.
+  const run2 = await agent.begin({ question: 'Use Codex to search for lamp repair', runtime: 'local-model' });
+  for await (const _e of run2(new AbortController().signal)) { /* run */ }
+  assert.equal(codex.searches.length, 1);
+  assert.equal(codex.searches[0].request.query, 'lamp repair');
+  assert.equal(codex.inputs.length, 0, 'conversation never went to Codex');
+
+  // 3) If Claude switches to API key billing, confirmation card escalates to level 'cost'.
+  claude.method = 'apiKey';
+  const localApi = new ScriptedRuntime([
+    [{ call: { name: 'web_search', args: { provider: 'claude', query: 'AI safety agency' } } }],
+  ], { id: 'local-model', name: 'Local model' });
+  const agentApi = new Agent(service, { runtimes: [localApi, claude] });
+  const run3 = await agentApi.begin({ question: 'Use Claude to find more articles about this', runtime: 'local-model' });
+  const events3 = [];
+  for await (const event of run3(new AbortController().signal)) events3.push(event);
+  const apiProposal = events3.find(event => event.type === 'proposal')?.proposal;
+  assert.ok(apiProposal);
+  assert.equal(apiProposal.level, 'cost');
+  assert.ok(apiProposal.changes.some(line => /\$0\.01/.test(line)));
 });
 
 test('it is not offered over MCP, and its policy says it can use a plan or spend', () => {

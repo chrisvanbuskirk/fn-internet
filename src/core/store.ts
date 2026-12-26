@@ -27,7 +27,7 @@ const parseConfig = (value: unknown): Record<string, unknown> => {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch { return {}; }
 };
-import type { AccountSourceProvider, AppSettingsChange, DirectorySearchChange, FeedImportResult, OpenPageChange, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, ItemReferences, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText, UiNavView } from './types.js';
+import type { AccountSourceProvider, AppSettingsChange, DirectorySearchChange, FeedImportResult, OpenPageChange, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, SearchLink, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, ItemReferences, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText, UiNavView } from './types.js';
 
 // The file keeps its original name, so a library made before the app was renamed still opens.
 export const LIBRARY_FILE = 'fn-internet.sqlite';
@@ -205,7 +205,7 @@ function automationFromRow(row: Row): Automation {
 }
 
 function messageFromRow(row: Row): AgentMessage {
-  return { id: String(row.id), chatId: String(row.chat_id), seq: Number(row.seq), role: row.role as AgentMessage['role'], text: String(row.text), scope: row.scope === null ? null : JSON.parse(String(row.scope)), citations: JSON.parse(String(row.citations)), tools: JSON.parse(String(row.tools)), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, complete: Boolean(row.complete), readUntrusted: Boolean(row.read_untrusted), ...(row.chosen ? { chosen: true } : {}), ...(typeof row.feeds === 'string' && row.feeds !== '[]' ? { feeds: JSON.parse(row.feeds) } : {}), ...(typeof row.shows === 'string' && row.shows !== '[]' ? { shows: JSON.parse(row.shows) } : {}), error: row.error === null ? null : String(row.error), createdAt: String(row.created_at) };
+  return { id: String(row.id), chatId: String(row.chat_id), seq: Number(row.seq), role: row.role as AgentMessage['role'], text: String(row.text), scope: row.scope === null ? null : JSON.parse(String(row.scope)), citations: JSON.parse(String(row.citations)), tools: JSON.parse(String(row.tools)), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, complete: Boolean(row.complete), readUntrusted: Boolean(row.read_untrusted), ...(row.chosen ? { chosen: true } : {}), ...(typeof row.feeds === 'string' && row.feeds !== '[]' ? { feeds: JSON.parse(row.feeds) } : {}), ...(typeof row.links === 'string' && row.links !== '[]' ? { links: JSON.parse(row.links) } : {}), ...(typeof row.shows === 'string' && row.shows !== '[]' ? { shows: JSON.parse(row.shows) } : {}), error: row.error === null ? null : String(row.error), createdAt: String(row.created_at) };
 }
 
 /**
@@ -944,9 +944,9 @@ export class Store {
   }
 
   messageAdd(message: Omit<AgentMessage, 'seq'>): void {
-    this.db.prepare(`INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, chosen, error, created_at)
-      VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_messages WHERE chat_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(message.id, message.chatId, message.chatId, message.role, message.text, message.scope ? JSON.stringify(message.scope) : null, JSON.stringify(message.citations), JSON.stringify(message.tools), message.runtime, message.model, Number(message.complete), Number(message.readUntrusted), Number(message.chosen === true), message.error, message.createdAt);
+    this.db.prepare(`INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, chosen, feeds, links, shows, error, created_at)
+      VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_messages WHERE chat_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(message.id, message.chatId, message.chatId, message.role, message.text, message.scope ? JSON.stringify(message.scope) : null, JSON.stringify(message.citations), JSON.stringify(message.tools), message.runtime, message.model, Number(message.complete), Number(message.readUntrusted), Number(message.chosen === true), JSON.stringify(message.feeds ?? []), JSON.stringify(message.links ?? []), JSON.stringify(message.shows ?? []), message.error, message.createdAt);
     this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(message.createdAt, message.chatId);
   }
 
@@ -961,14 +961,14 @@ export class Store {
   }
 
   /** Keeps an answer as it is written, so a crash loses at most the last moment of it. */
-  messageProgress(id: string, text: string, tools: AgentMessage['tools'], feeds: SearchFeed[] = [], shows: SuggestedShow[] = []): void {
-    this.db.prepare('UPDATE agent_messages SET text = ?, tools = ?, feeds = ?, shows = ? WHERE id = ?').run(text, JSON.stringify(tools), JSON.stringify(feeds), JSON.stringify(shows), id);
+  messageProgress(id: string, text: string, tools: AgentMessage['tools'], feeds: SearchFeed[] = [], shows: SuggestedShow[] = [], links: SearchLink[] = []): void {
+    this.db.prepare('UPDATE agent_messages SET text = ?, tools = ?, feeds = ?, links = ?, shows = ? WHERE id = ?').run(text, JSON.stringify(tools), JSON.stringify(feeds), JSON.stringify(links), JSON.stringify(shows), id);
   }
 
-  messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; shows?: SuggestedShow[] }, now: string): void {
+  messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[] }, now: string): void {
     this.atomically(() => {
-      this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, shows = ?, error = ?, complete = 1 WHERE id = ?')
-        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.shows ?? []), result.error, id);
+      this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, links = ?, shows = ?, error = ?, complete = 1 WHERE id = ?')
+        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.links ?? []), JSON.stringify(result.shows ?? []), result.error, id);
       if (result.citations.length) {
         const addCite = this.db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
         for (const cited of result.citations) addCite.run(chatId, cited.id);

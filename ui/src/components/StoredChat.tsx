@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { agentApi, decideCard, undoMessageChange, useMessageChanges, useThread, type Proposal } from '../lib/agent.ts';
+import { agentApi, clearExchanges, decideCard, undoMessageChange, useMessageChanges, useThread, type Proposal } from '../lib/agent.ts';
 import { api, isNotFound } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import type { CopyMessage } from '../lib/chat-copy.ts';
@@ -7,7 +7,7 @@ import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
 import { settledMessages } from '../lib/live-turn.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
-import { AnswerActions, AnswerText, ChangeMade, ProposalCard, Question, SearchFeeds, SuggestedShows, Working } from './Ask.tsx';
+import { AnswerActions, AnswerText, ChangeMade, ProposalCard, Question, SearchFeeds, SearchLinks, SuggestedShows, Working } from './Ask.tsx';
 
 const MAX_MESSAGES = 2000;
 
@@ -67,8 +67,9 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
   if (message.role === 'user') return <Question ref={ref} text={message.text} found={found} />;
   return (
     <div ref={ref} className={`answer${found ? ' is-found' : ''}`}>
-      {message.text && <AnswerText text={message.text} running={false} cited={message.citations} onOpen={open} />}
+      {message.text && <AnswerText text={message.text} running={false} cited={message.citations} links={message.links} onOpen={open} />}
       {message.feeds && message.feeds.length > 0 && <SearchFeeds feeds={message.feeds} chatId={chatId} messageId={message.id} />}
+      {message.links && message.links.length > 0 && <SearchLinks links={message.links} feeds={message.feeds} />}
       {message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} />}
       {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} onDecided={onDecided} />)}
@@ -88,32 +89,62 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   const { epoch, fail } = useApp();
   const thread = useThread(threadKey);
   const chatId = thread?.threadId ?? null;
+  const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
   const [stored, setStored] = useState<{ chatId: string; messages: ChatMessage[] } | null>(null);
+  const [pollTick, setPollTick] = useState(0);
   const sectionRef = useRef<HTMLElement>(null);
   const load = useCallback(async (id: string) => {
     const found = await loadChat(id);
     setStored(found.chat ? { chatId: id, messages: found.messages } : null);
+    return found;
   }, []);
+  useEffect(() => {
+    if (!chatId) return;
+    const onContinued = (event: Event) => {
+      const detail = (event as CustomEvent<{ chatId?: string; threadKey?: string }>).detail;
+      if (detail?.chatId && detail.chatId !== chatId) return;
+      if (detail?.threadKey && detail.threadKey !== threadKey) return;
+      setPollTick(tick => tick + 1);
+    };
+    window.addEventListener('fn:chat-continued', onContinued);
+    return () => window.removeEventListener('fn:chat-continued', onContinued);
+  }, [chatId, threadKey]);
   useEffect(() => {
     if (!chatId) { setStored(null); return; }
     let current = true;
-    void loadChat(chatId).then(found => { if (current) setStored(found.chat ? { chatId, messages: found.messages } : null); })
-      // A chat deleted elsewhere has nothing to show, and the next question starts another.
-      .catch(() => { if (current) setStored(null); });
-    return () => { current = false; };
-  }, [chatId, epoch]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      void loadChat(chatId).then(found => {
+        if (!current) return;
+        setStored(found.chat ? { chatId, messages: found.messages } : null);
+        if (!found.chat) return;
+        const incomplete = found.messages.some(message => !message.complete);
+        // Once a server-side continuation is running (and no live SSE stream is active), hand display over cleanly to the stored log.
+        if (incomplete && !running) {
+          clearExchanges(threadKey);
+          timer = setTimeout(poll, 800);
+        }
+      })
+        // A chat deleted elsewhere has nothing to show, and the next question starts another.
+        .catch(() => { if (current) setStored(null); });
+    };
+    poll();
+    return () => { current = false; clearTimeout(timer); };
+  }, [chatId, epoch, pollTick, running, threadKey]);
   const earlier = stored && stored.chatId === chatId ? settledMessages(stored.messages, thread?.exchanges ?? []) : [];
   const hasLiveExchange = Boolean(thread && thread.exchanges.length > 0);
-  // When prior history loads asynchronously above a newly submitted question (or in a dedicated section chat pane),
+  const hasIncomplete = earlier.some(message => !message.complete);
+  const lastEarlierTextLen = earlier.at(-1)?.text.length ?? 0;
+  // When prior history loads asynchronously above a newly submitted question (or while a continuation streams in),
   // scroll the enclosing .detail-scroll all the way down so the newest question and live answer stay in view.
   useEffect(() => {
-    if (!earlier.length || (!scrollToEnd && !hasLiveExchange)) return;
+    if (!earlier.length || (!scrollToEnd && !hasLiveExchange && !hasIncomplete && pollTick === 0)) return;
     const frame = requestAnimationFrame(() => {
       const scroller = sectionRef.current?.closest('.detail-scroll');
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
     });
     return () => cancelAnimationFrame(frame);
-  }, [chatId, earlier.length, scrollToEnd, hasLiveExchange]);
+  }, [chatId, earlier.length, scrollToEnd, hasLiveExchange, hasIncomplete, lastEarlierTextLen, pollTick]);
   if (!stored || stored.chatId !== chatId || !earlier.length) return null;
   // A cited story opens here in the reader. One that has left the library (404) opens as its page.
   const cited = (item: ChatMessage['citations'][number]) => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen, error => {
@@ -124,6 +155,7 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   });
   const decided = (outcome: ConfirmationOutcome) => {
     void load(stored.chatId).catch(() => {});
+    if (outcome.status === 'applied' && outcome.continuationMessageId) setPollTick(tick => tick + 1);
     if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed);
   };
   return (

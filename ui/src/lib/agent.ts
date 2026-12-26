@@ -7,9 +7,10 @@ import { openPage } from './browser.ts';
 import { openDirectorySearch } from './directory-search.ts';
 import { dispatchUiAction } from './ui-actions.ts';
 import { turnEnded } from './live-turn.ts';
+import { normalizeShortCitations } from '../../../src/core/citations.ts';
 import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent } from './composer-draft.ts';
 export { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent };
-import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
+import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, SearchLink, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
 
 export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null; audioNoteId?: string | undefined; queueChanged?: true | undefined }
 
@@ -29,12 +30,16 @@ export interface Exchange {
   messageId?: string;
   /** Results its web searches found that look like feeds, each with an add button. They're stored with the answer too. */
   feeds?: SearchFeed[];
+  /** Verified web search result URLs returned directly by the core's web_search tool. Stored with the answer too. */
+  links?: SearchLink[];
   /** Podcasts or channels it named, each with an add button. They're stored with the answer too. */
   shows?: SuggestedShow[];
   /** Changes it made with no card, each with Undo. They aren't stored, so they're only on the answer while it's on screen. */
   changes?: QuickChange[];
   /** Whether the chat read strangers' words by the end of this turn. */
   readUntrusted?: boolean;
+  /** Follow-up assistant message generated after approving a web_search card (used in views without ChatSoFar). */
+  continuation?: ChatMessage;
 }
 
 /** Replies the agent offered after its last answer, and what a click needs to send one. */
@@ -391,6 +396,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     else if (event.type === 'search') openDirectorySearch(event.search);
     else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
+    else if (event.type === 'links') update(exchange => ({ ...exchange, links: [...(exchange.links ?? []), ...event.links.filter(link => !exchange.links?.some(shown => shown.url === link.url))] }));
     else if (event.type === 'undo') {
       update(exchange => {
         if (exchange.messageId) recordMessageChange(exchange.messageId, event.undo);
@@ -401,7 +407,11 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope: replyScope, runtime, model } }));
     else if (event.type === 'text') update(exchange => ({ ...exchange, text: exchange.text + event.text }));
     else if (event.type === 'proposal') update(exchange => ({ ...exchange, proposals: [...exchange.proposals, { card: event.proposal, state: 'open', message: null }] }));
-    else if (event.type === 'citations') update(exchange => ({ ...exchange, citations: event.items }));
+    else if (event.type === 'citations') update(exchange => ({
+      ...exchange,
+      citations: event.items,
+      text: normalizeShortCitations(exchange.text, new Set(event.items.map(item => item.id))),
+    }));
     else if (event.type === 'error') update(exchange => ({ ...exchange, error: event.message }));
     else if (event.type === 'done' && event.readUntrusted !== undefined) update(exchange => ({ ...exchange, readUntrusted: event.readUntrusted }));
   };
@@ -483,9 +493,40 @@ export async function decideCard(card: ConfirmationCard, decision: 'apply' | 'de
     if (data.status === 'applied' && data.podcastsChanged) window.dispatchEvent(new Event('podcast-playback-changed'));
     if (data.status === 'applied' && data.queueChanged) window.dispatchEvent(new Event('fn:open-up-next'));
     if (data.status === 'applied' && (data.notesChanged || data.audioNoteId)) window.dispatchEvent(new Event('fn:notes-changed'));
+    if (data.status === 'applied' && data.continuationMessageId) {
+      window.dispatchEvent(new CustomEvent('fn:chat-continued', { detail: { messageId: data.continuationMessageId } }));
+    }
     return response.ok ? data : { status: 'failed', message: data.error || 'That change could not be made.' };
   } catch (error) {
     return { status: 'failed', message: typeof error === 'string' ? error : 'The local server could not be reached.' };
+  }
+}
+
+async function pollExchangeContinuation(key: string, exchangeId: number, chatId: string, messageId: string): Promise<void> {
+  for (let attempt = 0; attempt < 180; attempt += 1) {
+    const current = threads.get(key);
+    if (!current || !current.exchanges.some(exchange => exchange.id === exchangeId)) return;
+    try {
+      let found: ChatMessage | undefined;
+      let offset: number | null = 0;
+      while (offset !== null && !found) {
+        const page: { messages: { items: ChatMessage[]; nextOffset: number | null } } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=${offset}`);
+        found = page.messages.items.find(message => message.id === messageId);
+        offset = page.messages.nextOffset;
+      }
+      const stillPresent = threads.get(key)?.exchanges.some(exchange => exchange.id === exchangeId);
+      if (!stillPresent) return;
+      if (found) {
+        publish(key, thread => ({
+          ...thread,
+          exchanges: thread.exchanges.map(exchange => exchange.id === exchangeId ? { ...exchange, continuation: found } : exchange),
+        }));
+        if (found.complete) return;
+      }
+    } catch {
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 800));
   }
 }
 
@@ -493,8 +534,14 @@ export async function decide(key: string, exchangeId: number, card: Confirmation
   const mark = (state: Proposal['state'], message: string | null = null, extra: Pick<Proposal, 'audioNoteId' | 'queueChanged'> = {}) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id !== exchangeId ? exchange : { ...exchange, proposals: exchange.proposals.map(proposal => proposal.card.id === card.id ? { ...proposal, state, message, ...extra } : proposal) }) }));
   mark('working');
   const outcome = await decideCard(card, decision);
-  if (outcome.status === 'applied') mark('applied', outcome.detail ?? null, { ...(outcome.audioNoteId ? { audioNoteId: outcome.audioNoteId } : {}), ...(outcome.queueChanged ? { queueChanged: true } : {}) });
-  else if (outcome.status === 'declined') mark('declined');
+  if (outcome.status === 'applied') {
+    mark('applied', outcome.detail ?? null, { ...(outcome.audioNoteId ? { audioNoteId: outcome.audioNoteId } : {}), ...(outcome.queueChanged ? { queueChanged: true } : {}) });
+    const chatId = threads.get(key)?.threadId;
+    if (outcome.continuationMessageId && chatId) {
+      window.dispatchEvent(new CustomEvent('fn:chat-continued', { detail: { chatId, threadKey: key, messageId: outcome.continuationMessageId } }));
+      void pollExchangeContinuation(key, exchangeId, chatId, outcome.continuationMessageId);
+    }
+  } else if (outcome.status === 'declined') mark('declined');
   else mark('failed', outcome.message);
   return outcome;
 }

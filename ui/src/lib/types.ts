@@ -1,5 +1,5 @@
-export type { CitedItem, FullTextMode, FullTextPauseReason, InboxEvent, InboxPage, InboxRefresh, ItemFetchTextResult, Person, PeoplePage, SourceFetchTextResult, SourceFullTextStatus, ThreadNode, ThreadView, PostDetails, PostLink, PostMedia, PostPerson, Item, ItemText, ItemPage, EditionItem, DailyEdition, Page, SyncResult, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, RefreshStep, AccountReconcileResult, KeysStatus, HomeDesignList, HomePageNode, HomeSchedule, HomeMore, HomeVersion, HomeView, OnboardingKind, OnboardingState, OnboardingStepId, OnboardingView } from '../../../src/core/types.ts';
-import type { AccountReconciliationStatus, AccountStatus, EditionItem, CitedItem, Item, Page, RefreshRunDetail, SyncResult } from '../../../src/core/types.ts';
+export type { CitedItem, FullTextMode, FullTextPauseReason, InboxEvent, InboxPage, InboxRefresh, ItemFetchTextResult, Person, PeoplePage, SearchLink, SourceFetchTextResult, SourceFullTextStatus, ThreadNode, ThreadView, PostDetails, PostLink, PostMedia, PostPerson, Item, ItemText, ItemPage, EditionItem, DailyEdition, Page, SyncResult, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, RefreshStep, AccountReconcileResult, KeysStatus, HomeDesignList, HomePageNode, HomeSchedule, HomeMore, HomeVersion, HomeView, OnboardingKind, OnboardingState, OnboardingStepId, OnboardingView } from '../../../src/core/types.ts';
+import type { AccountReconciliationStatus, AccountStatus, EditionItem, CitedItem, Item, Page, RefreshRunDetail, SearchLink, SyncResult } from '../../../src/core/types.ts';
 
 export type PublicSource = import('../../../src/core/types.ts').SourceView;
 export type Status = import('../../../src/core/types.ts').LibraryStatus & { syncing: boolean };
@@ -165,7 +165,9 @@ export interface KeyProvider { id: string; name: string; company: string; descri
 export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credit' | 'limited' | 'unavailable' | 'unclear'; message: string; checkedAt: string }
 export interface AgentStatus { available: boolean; busy: boolean; readable: string[]; runtimes: AgentRuntimeStatus[] }
 export interface LocalModelProbe { reachable: boolean; models: string[]; problem: string | null; checkedAt: string | null }
-export interface LocalModelConfig { configured: boolean; baseUrl: string | null; defaultModel: string | null; apiKeyConfigured: boolean; apiKeyUnreadable?: boolean; status: LocalModelProbe }
+export type LocalModelSearchProvider = 'brave' | 'firecrawl' | 'perplexity' | 'claude' | 'codex';
+export interface LocalModelSearchProviderOption { id: LocalModelSearchProvider; name: string; price: string }
+export interface LocalModelConfig { configured: boolean; baseUrl: string | null; defaultModel: string | null; searchProvider: LocalModelSearchProvider | null; configuredSearchProviders: LocalModelSearchProviderOption[]; apiKeyConfigured: boolean; apiKeyUnreadable?: boolean; status: LocalModelProbe }
 export interface LocalModelTestResult { ok: boolean; message: string; models: string[]; checkedAt: string }
 
 export type SectionFilter = { query?: string; unread?: boolean; favorite?: boolean; connectorId?: string };
@@ -225,7 +227,7 @@ export interface ItemReferences {
 /** `scheduled` is false where the app's own schedule is off, so nothing runs by itself. */
 export interface AutomationList { items: Automation[]; scheduled: boolean }
 export type ChatCitation = import('../../../src/core/types.ts').AgentCitation & { available: boolean };
-export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; shows?: SuggestedShow[]; complete: boolean; error: string | null; createdAt: string }
+export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; complete: boolean; error: string | null; createdAt: string }
 export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId: string; chatTitle: string; archived: boolean; messageId: string | null; proposalId: string | null; role: 'user' | 'assistant' | null; createdAt: string; snippet: string; highlights: [number, number][] }
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string; hasAudio?: boolean }
 export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; mime: 'audio/mpeg' | 'audio/wav'; bytes: number; chars: number; generatedAt: string }
@@ -257,7 +259,7 @@ export interface AgentSending {
 export interface AgentSharing { items: { id: string; name: string; shared: boolean }[] }
 
 export type ConfirmationOutcome =
-  | { status: 'applied'; title: string; detail?: string; podcastsChanged?: true; queueChanged?: true; audioNoteId?: string; notesChanged?: true; item?: Item; removed?: { itemId?: string; sourceId?: string } }
+  | { status: 'applied'; title: string; detail?: string; continuationMessageId?: string; podcastsChanged?: true; queueChanged?: true; audioNoteId?: string; notesChanged?: true; item?: Item; removed?: { itemId?: string; sourceId?: string } }
   | { status: 'declined'; title: string }
   | { status: 'failed' | 'unavailable'; message: string };
 
@@ -274,6 +276,7 @@ export type AgentEvent =
   | { type: 'search'; search: DirectorySearchChange }
   | { type: 'ui'; action: UiWindowAction }
   | { type: 'feeds'; feeds: SearchFeed[] }
+  | { type: 'links'; links: SearchLink[] }
   | { type: 'undo'; undo: QuickChange }
   | { type: 'replies'; replies: string[] }
   | { type: 'shows'; shows: SuggestedShow[] }

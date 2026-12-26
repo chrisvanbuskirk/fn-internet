@@ -48,7 +48,7 @@ import { planConnection } from './connections.js';
 import { KEY_PROVIDERS } from './providers.js';
 import { LOCAL_MODEL_SETTING, LocalModelConfigError, parseLocalModelUrl, type LocalModelSettings } from './agent-local.js';
 import { checkKey, KeyCheckError, type KeyCheckResult } from './key-check.js';
-import { BRAVE_GAP_MS, KEYED_SEARCH_PROVIDERS, keyProvider, readWebPage, RequestPacer, searchNatively, searchWeb, type KeyedSearchProvider, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
+import { BRAVE_GAP_MS, CLI_SEARCH_INFO, DELEGATED_SEARCH_PROVIDERS, isCliSearchProvider, isDelegatedSearchProvider, KEYED_SEARCH_PROVIDERS, keyProvider, readWebPage, RequestPacer, searchNatively, searchWeb, type CliSearchProvider, type DelegatedSearchProvider, type KeyedSearchProvider, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
 import { createRssConnector } from '../connectors/rss.js';
 import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
@@ -917,7 +917,7 @@ export class InternetService {
     return this.credentials.get('anthropic.apiKey');
   }
 
-  /** Monotonic counter bumped on every local-model URL, default model, or credential change. */
+  /** Monotonic counter bumped when the local-model server URL, credential, or connection changes. */
   localModelGeneration(): number {
     return this.localModelGen;
   }
@@ -926,11 +926,15 @@ export class InternetService {
   localModelSettings(): LocalModelSettings | null {
     const raw = this.store.settingGet(LOCAL_MODEL_SETTING);
     if (!raw || typeof raw !== 'object') return null;
-    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; endpointId?: unknown; generation?: unknown };
+    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; searchProvider?: unknown; endpointId?: unknown; generation?: unknown };
     const baseUrl = typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '';
     if (!baseUrl) return null;
     const defaultModel = typeof record.defaultModel === 'string' && record.defaultModel.trim()
       ? record.defaultModel.trim()
+      : null;
+    const searchProvider = typeof record.searchProvider === 'string'
+      && isDelegatedSearchProvider(record.searchProvider)
+      ? record.searchProvider
       : null;
     const endpointId = typeof record.endpointId === 'string' && record.endpointId.trim()
       ? record.endpointId.trim()
@@ -938,7 +942,17 @@ export class InternetService {
     const generation = typeof record.generation === 'number' && Number.isInteger(record.generation) && record.generation >= 1
       ? record.generation
       : 1;
-    return { baseUrl, defaultModel, endpointId, generation };
+    return { baseUrl, defaultModel, searchProvider, endpointId, generation };
+  }
+
+  /** Effective default search provider for local models: null if none chosen, if that provider's API key was removed, or if that CLI is no longer ready. */
+  localModelEffectiveSearchProvider(availableCliSearch: readonly CliSearchProvider[] = []): DelegatedSearchProvider | null {
+    const chosen = this.localModelSettings()?.searchProvider ?? null;
+    if (!chosen) return null;
+    if (isCliSearchProvider(chosen)) {
+      return availableCliSearch.includes(chosen) ? chosen : null;
+    }
+    return this.configuredSearchProviders().includes(chosen) ? chosen : null;
   }
 
   /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked or unreadable. */
@@ -962,12 +976,19 @@ export class InternetService {
   }
 
   /** Updates the local or Tailscale OpenAI-compatible model endpoint and optional encrypted API key on this computer. */
-  async localModelConfigUpdate(input: unknown): Promise<{ baseUrl: string | null; defaultModel: string | null; apiKeyConfigured: boolean; apiKeyUnreadable: boolean }> {
+  async localModelConfigUpdate(
+    input: unknown,
+    options?: { cliSearchProviders?: readonly CliSearchProvider[] },
+  ): Promise<{ baseUrl: string | null; defaultModel: string | null; searchProvider: DelegatedSearchProvider | null; apiKeyConfigured: boolean; apiKeyUnreadable: boolean }> {
     const parsed = z.object({
       baseUrl: z.string().max(512).nullable(),
       defaultModel: z.string().max(120).nullable().optional(),
+      searchProvider: z.enum(DELEGATED_SEARCH_PROVIDERS).nullable().optional(),
       apiKey: z.string().max(8192).nullable().optional(),
     }).strict().parse(input);
+    const availableCliSearch = options?.cliSearchProviders ?? [];
+    const searchReady = (id: DelegatedSearchProvider): boolean =>
+      isCliSearchProvider(id) ? availableCliSearch.includes(id) : this.configuredSearchProviders().includes(id);
 
     // Validate every supplied field before mutating any state so a failed update never leaves partial changes.
     let validatedDefault: string | null | undefined = undefined;
@@ -980,6 +1001,26 @@ export class InternetService {
           throw new LocalModelConfigError('Model ID contains unsupported characters.', 'defaultModel');
         }
         validatedDefault = trimmedModel;
+      }
+    }
+
+    let validatedSearchProvider: DelegatedSearchProvider | null | undefined = undefined;
+    if (parsed.searchProvider !== undefined) {
+      if (parsed.searchProvider === null) {
+        validatedSearchProvider = null;
+      } else if (!searchReady(parsed.searchProvider)) {
+        if (isCliSearchProvider(parsed.searchProvider)) {
+          throw new LocalModelConfigError(
+            `Sign in to ${CLI_SEARCH_INFO[parsed.searchProvider].name} in Settings -> Agent -> Agent CLIs before selecting it for web search.`,
+            'searchProvider',
+          );
+        }
+        throw new LocalModelConfigError(
+          `Save a ${keyProvider(parsed.searchProvider).name} API key in Settings -> API Providers before selecting it for web search.`,
+          'searchProvider',
+        );
+      } else {
+        validatedSearchProvider = parsed.searchProvider;
       }
     }
 
@@ -1030,15 +1071,23 @@ export class InternetService {
       const nextDefault = validatedDefault !== undefined
         ? validatedDefault
         : (urlChanged ? null : (existing?.defaultModel ?? null));
+      // Preserve an existing searchProvider preference when not explicitly changed so transient CLI unavailability never erases it.
+      const nextSearchProvider = validatedSearchProvider !== undefined
+        ? validatedSearchProvider
+        : (existing?.searchProvider ?? null);
+      const endpointOrAuthChanged = !existing || urlChanged || validatedSecret !== undefined;
       const endpointId = !urlChanged && existing?.endpointId ? existing.endpointId : randomUUID();
       const generation = (existing?.generation ?? 0) + 1;
       this.store.settingSet(LOCAL_MODEL_SETTING, {
         baseUrl: normalized,
         defaultModel: nextDefault,
+        searchProvider: nextSearchProvider,
         endpointId,
         generation,
       });
-      this.localModelGen += 1;
+      if (endpointOrAuthChanged) {
+        this.localModelGen += 1;
+      }
     }
 
     const next = this.localModelSettings();
@@ -1046,6 +1095,7 @@ export class InternetService {
     return {
       baseUrl: next?.baseUrl ?? null,
       defaultModel: next?.defaultModel ?? null,
+      searchProvider: this.localModelEffectiveSearchProvider(availableCliSearch),
       apiKeyConfigured: key.configured,
       apiKeyUnreadable: key.unreadable,
     };
@@ -3852,8 +3902,10 @@ export class InternetService {
    * ID, and its address is kept here for an hour, so the agent can add one by its ID and never by an address of its choosing.
    */
   async webSearch(provider: WebSearchProvider, query: string, native?: NativeSearcher) {
-    // Native is the chat's own CLI, searching in a session that holds only these words.
-    const found = provider === 'native' ? await searchNatively(native, query) : await searchWeb(this.webHost, provider, query);
+    // Native or delegated CLI search (Claude Code / Codex) runs in an isolated session holding only these words.
+    const found = (provider === 'native' || isCliSearchProvider(provider))
+      ? await searchNatively(native, query)
+      : await searchWeb(this.webHost, provider, query);
     const now = Date.now();
     this.foundPages.prune(now);
     const results = found.results.map(result => {

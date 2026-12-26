@@ -206,6 +206,7 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const [chat, setChat] = useState<AgentChat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [automationNoteId, setAutomationNoteId] = useState<string | null>(null);
+  const [pollTick, setPollTick] = useState(0);
   const hadIncomplete = useRef(false);
   const threadKey = `chat:${chatId}`;
   const thread = useThread(threadKey);
@@ -217,6 +218,15 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
     return found.messages;
   }, [threadKey]);
   const load = useCallback(async () => apply(await loadChat(chatId)), [apply, chatId]);
+  useEffect(() => {
+    const onContinued = (event: Event) => {
+      const detail = (event as CustomEvent<{ chatId?: string }>).detail;
+      if (detail?.chatId && detail.chatId !== chatId) return;
+      setPollTick(tick => tick + 1);
+    };
+    window.addEventListener('fn:chat-continued', onContinued);
+    return () => window.removeEventListener('fn:chat-continued', onContinued);
+  }, [chatId]);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -245,7 +255,7 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
     return () => { active = false; clearTimeout(timer); };
   // A running turn reloads when it ends, by way of `reload`.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apply, chatId, epoch, reload, running, threadKey]);
+  }, [apply, chatId, epoch, pollTick, reload, running, threadKey]);
   const hasIncomplete = messages.some(message => !message.complete);
   useEffect(() => {
     if (!chat?.automationId) { setAutomationNoteId(null); return; }
@@ -257,6 +267,7 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   }, [chat?.automationId, hasIncomplete, messages.length, reload]);
   const decided = () => {
     onDecided();
+    setPollTick(tick => tick + 1);
     void load().catch(fail);
     void loadStatus().catch(() => {});
     void loadSources().catch(() => {});
