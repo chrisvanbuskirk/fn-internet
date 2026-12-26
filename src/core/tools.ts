@@ -10,7 +10,6 @@ import { DIRECTORY_KINDS, directorySearchRefusal, ONLINE_DIRECTORIES, type Direc
 import { CHANNEL_ACTIONS, CHANNEL_NAMES, CHANNEL_READS, CHANNELS, LIST_ACTIONS, NAMED_ACTIONS, POST_ACTIONS, PRIVATE_ACTIONS, type ChannelAction, type ChannelId, type ChannelRead, type ChannelTarget, type ListAction } from './channel-types.js';
 import type { SeenEntry } from './channels.js';
 import { playbackChange, queueChange, upNextPlanInput, podcastLibraryChange, podcastSettingsChange, type QueueChange, type TranscriptSegment } from './podcast-types.js';
-import { estimateSpeechCost } from './briefing-audio.js';
 import { excerptTime, MAX_CLIP_SECONDS } from './podcast-excerpts.js';
 import { parseYoutubeChapters, truncateUtf16 } from './youtube-chapters.js';
 import { MAX_KEEP_DAYS } from './retention.js';
@@ -2594,9 +2593,9 @@ export const TOOLS: readonly ToolDefinition[] = [
         return {
           title: `Generate audio briefing for ${quoted(preview.note.title, 70)}`,
           changes: [
-            `Sends ${preview.spoken.length.toLocaleString('en-US')} characters of this note’s plain text to ${company} (voice: ${preview.voice}).${preview.truncated ? ` Long note trimmed to ${preview.maxChars.toLocaleString('en-US')} characters for ${company}.` : ''}`,
-            `Estimated cost: ${estimateSpeechCost(preview.provider, preview.spoken.length)} on your ${company} account.`,
-            'Saves the MP3 privately on this computer so you can play it from Notes.',
+            `Sends ${preview.spoken.length.toLocaleString('en-US')} characters of this note’s plain text to ${company} (voice: ${preview.voice}, model: ${preview.model}).${preview.truncated ? ` Long note trimmed to ${preview.maxChars.toLocaleString('en-US')} characters for ${company}.` : ''}`,
+            `Estimated cost: ${preview.cost} on your ${company} account.`,
+            'Saves the audio briefing privately on this computer so you can play it from Notes.',
           ],
         };
       },

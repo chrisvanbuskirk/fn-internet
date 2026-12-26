@@ -20132,6 +20132,157 @@
         ]
       }
     },
+    "/speech/models": {
+      "post": {
+        "operationId": "listSpeechModels",
+        "summary": "List available TTS models for OpenAI or fetch the saved ElevenLabs account's TTS models",
+        "description": "Returns built-in OpenAI Realtime model details immediately, or fetches the user's ElevenLabs account text-to-speech models and credit multipliers with a free GET /v1/models read using the saved ElevenLabs API key. Only on the host computer with the app token.",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Required mutation marker. This is not an authentication secret."
+          },
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7e]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "provider"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "openai",
+                      "elevenlabs"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Available text-to-speech models for the chosen provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeechModelsResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not on this computer, or without the mutation header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No key is saved for this provider (`not_set_up`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The provider rate-limited this request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The provider refused or could not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The credential store is locked or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.write"
+            ]
+          }
+        ]
+      }
+    },
     "/speech/preview": {
       "post": {
         "operationId": "previewSpeechReadAloud",
@@ -25766,7 +25917,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand. `items.references` adds `GET /items/{id}/references` to list citing notes and authorized chats for an item. `items.related` adds `GET /items/{id}/related` to find cross-medium items and posts sharing a normalized URL. `notes.audio` adds local MP3 audio briefings for notes via `GET /notes/{id}/audio`, `GET /notes/{id}/audio/meta`, `POST /notes/{id}/audio`, and `DELETE /notes/{id}/audio`. `speech.read-aloud` adds desktop read-aloud settings, voice listing, cost preview, and confirmed synthesis via `GET/PATCH /speech/settings`, `POST /speech/voices`, `POST /speech/preview`, and `POST /speech/synthesize`. `agent.image-review` adds optional `imageSlot` on an item-scoped `AgentQuestion` so a person can attach one library image slot to a single agent turn through the server's private image proxy. `items.fetch-text` adds on-demand plain-HTTP public article fetching via `POST /items/{id}/fetch-text`, per-website `fullText` status and `fullTextMode` on `PATCH /sources/{id}`, and `POST /sources/{id}/fetch-text` for backfilling recent excerpt items. `agent.local-model` adds the self-hosted local or Tailscale OpenAI-compatible agent runtime (`local-model`) and host-only configuration/test routes `GET/PUT /agent/local-model` and `POST /agent/local-model/test`."
+            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand. `items.references` adds `GET /items/{id}/references` to list citing notes and authorized chats for an item. `items.related` adds `GET /items/{id}/related` to find cross-medium items and posts sharing a normalized URL. `notes.audio` adds local MP3 audio briefings for notes via `GET /notes/{id}/audio`, `GET /notes/{id}/audio/meta`, `POST /notes/{id}/audio`, and `DELETE /notes/{id}/audio`. `speech.read-aloud` adds desktop read-aloud settings, voice and model listing, cost preview, and confirmed synthesis via `GET/PATCH /speech/settings`, `POST /speech/voices`, `POST /speech/models`, `POST /speech/preview`, and `POST /speech/synthesize`. `agent.image-review` adds optional `imageSlot` on an item-scoped `AgentQuestion` so a person can attach one library image slot to a single agent turn through the server's private image proxy. `items.fetch-text` adds on-demand plain-HTTP public article fetching via `POST /items/{id}/fetch-text`, per-website `fullText` status and `fullTextMode` on `PATCH /sources/{id}`, and `POST /sources/{id}/fetch-text` for backfilling recent excerpt items. `agent.local-model` adds the self-hosted local or Tailscale OpenAI-compatible agent runtime (`local-model`) and host-only configuration/test routes `GET/PUT /agent/local-model` and `POST /agent/local-model/test`."
           },
           "tailscaleOrigin": {
             "type": [
@@ -28795,6 +28946,15 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 60
+          },
+          "model": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           }
         }
       },
@@ -28821,6 +28981,9 @@
             ]
           },
           "voice": {
+            "type": "string"
+          },
+          "model": {
             "type": "string"
           },
           "mime": {
@@ -28874,6 +29037,9 @@
             "pattern": "^[a-f0-9]{64}$"
           },
           "voice": {
+            "type": "string"
+          },
+          "model": {
             "type": "string"
           }
         }
@@ -28940,6 +29106,34 @@
           }
         }
       },
+      "SpeechModelOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "costMultiplier"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "costMultiplier": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 4
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 100
+          }
+        }
+      },
       "SpeechSettingsView": {
         "type": "object",
         "required": [
@@ -28947,10 +29141,13 @@
           "openaiVoice",
           "elevenlabsVoice",
           "elevenlabsVoiceName",
+          "elevenlabsModel",
+          "elevenlabsModelCostMultiplier",
           "speed",
           "providers",
           "openaiVoices",
           "elevenlabsPresets",
+          "elevenlabsModelPresets",
           "pricing"
         ],
         "properties": {
@@ -28973,6 +29170,14 @@
               "string",
               "null"
             ]
+          },
+          "elevenlabsModel": {
+            "type": "string"
+          },
+          "elevenlabsModelCostMultiplier": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 4
           },
           "speed": {
             "type": "number",
@@ -28999,6 +29204,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SpeechVoiceOption"
+            }
+          },
+          "elevenlabsModelPresets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeechModelOption"
             }
           },
           "pricing": {
@@ -29051,6 +29262,16 @@
             ],
             "maxLength": 80
           },
+          "elevenlabsModel": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64
+          },
+          "elevenlabsModelCostMultiplier": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 4
+          },
           "speed": {
             "type": "number",
             "minimum": 0.5,
@@ -29077,6 +29298,32 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SpeechVoiceOption"
+            }
+          },
+          "fetchedFromAccount": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SpeechModelsResult": {
+        "type": "object",
+        "required": [
+          "provider",
+          "models",
+          "fetchedFromAccount"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "elevenlabs"
+            ]
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeechModelOption"
             }
           },
           "fetchedFromAccount": {
@@ -29112,6 +29359,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 60
+          },
+          "model": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64
           }
         }
       },
@@ -29135,6 +29387,9 @@
             ]
           },
           "voice": {
+            "type": "string"
+          },
+          "model": {
             "type": "string"
           },
           "chars": {
@@ -29186,6 +29441,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 60
+          },
+          "model": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64
           },
           "digest": {
             "type": "string",

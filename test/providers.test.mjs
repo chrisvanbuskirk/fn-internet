@@ -243,6 +243,8 @@ test('speech keys stay bounded: unused ones reach only their free check, and Ope
   assert.equal(keyedRequest('elevenlabs', KEY_CHECKS.elevenlabs.url, { apiKey: elKey }).method, 'GET');
   assert.equal(keyedRequest('elevenlabs', 'https://api.elevenlabs.io/v1/voices', { apiKey: elKey }).method, 'GET');
   assert.throws(() => keyedRequest('elevenlabs', 'https://api.elevenlabs.io/v1/voices', { apiKey: elKey, body: {} }), /Invalid/);
+  assert.equal(keyedRequest('elevenlabs', 'https://api.elevenlabs.io/v1/models', { apiKey: elKey }).method, 'GET');
+  assert.throws(() => keyedRequest('elevenlabs', 'https://api.elevenlabs.io/v1/models', { apiKey: elKey, body: {} }), /Invalid/);
   for (const path of ['/v1/text-to-speech/voice', '/v1/dubbing', '/v1/speech-to-text'])
     assert.throws(() => keyedRequest('elevenlabs', `https://api.elevenlabs.io${path}`, { apiKey: elKey, body: { text: 'hello' } }), /not allowed/, `elevenlabs ${path}`);
   assert.equal(keyedRequest('openai', KEY_CHECKS.openai.url, { apiKey: oaKey }).method, 'GET');
@@ -269,8 +271,15 @@ test('speech keys stay bounded: unused ones reach only their free check, and Ope
   const elTts = elevenLabsSpeechRequest({ apiKey: elKey, text: 'Morning briefing.' });
   assert.match(elTts.url.href, /^https:\/\/api\.elevenlabs\.io\/v1\/text-to-speech\/[A-Za-z0-9]{10,40}$/);
   assert.equal(elTts.headers['xi-api-key'], elKey);
+  assert.equal(elTts.model, 'eleven_flash_v2_5');
+  assert.equal(JSON.parse(elTts.body).model_id, 'eleven_flash_v2_5');
+  const elMulti = elevenLabsSpeechRequest({ apiKey: elKey, text: 'Morning briefing.', model: 'eleven_multilingual_v2' });
+  assert.equal(elMulti.model, 'eleven_multilingual_v2');
+  assert.equal(JSON.parse(elMulti.body).model_id, 'eleven_multilingual_v2');
+  assert.throws(() => elevenLabsSpeechRequest({ apiKey: elKey, text: 'a'.repeat(5_001), model: 'eleven_v3' }), /5,000/);
   assert.throws(() => elevenLabsSpeechRequest({ apiKey: elKey, text: `Leak ${elKey}` }), /key cannot be sent/);
   assert.throws(() => elevenLabsSpeechRequest({ apiKey: elKey, text: 'Hi', voice: '../bad' }), /Unsupported ElevenLabs/);
+  assert.throws(() => elevenLabsSpeechRequest({ apiKey: elKey, text: 'Hi', model: '../bad' }), /Unsupported ElevenLabs model/);
 
   for (const provider of unusedSpeech) {
     assert.equal(WEB_SEARCH_PROVIDERS.includes(provider.id), false, provider.id);

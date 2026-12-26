@@ -5,7 +5,7 @@ import { useApp } from './context.ts';
 import { native } from './native.ts';
 import { usePodcastPlayback } from './podcast-playback.tsx';
 import { chooseBestSystemVoice, chunksForArticle, chunksForChat, sortSystemVoices, type SystemVoiceCandidate } from './speech-text.ts';
-import type { CloudSpeechProvider, ReadAloudProvider, SpeechPreview, SpeechSettingsView, SpeechVoiceOption, SpeechVoicesResult } from './types.ts';
+import type { CloudSpeechProvider, ReadAloudProvider, SpeechModelOption, SpeechModelsResult, SpeechPreview, SpeechSettingsView, SpeechVoiceOption, SpeechVoicesResult } from './types.ts';
 
 const SYSTEM_VOICE_STORAGE_KEY = 'fn-speech-system-voice';
 const MAX_CACHED_CLIPS = 6;
@@ -99,6 +99,9 @@ function useSpeechController() {
   const [elevenlabsVoices, setElevenlabsVoices] = useState<SpeechVoiceOption[]>([]);
   const [elevenlabsLoadedFromAccount, setElevenlabsLoadedFromAccount] = useState(false);
   const [loadingElevenLabsVoices, setLoadingElevenLabsVoices] = useState(false);
+  const [elevenlabsModels, setElevenlabsModels] = useState<SpeechModelOption[]>([]);
+  const [elevenlabsModelsLoadedFromAccount, setElevenlabsModelsLoadedFromAccount] = useState(false);
+  const [loadingElevenLabsModels, setLoadingElevenLabsModels] = useState(false);
 
   const [session, setSession] = useState<SpeechSession | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<SpeechPendingConfirm | null>(null);
@@ -164,8 +167,11 @@ function useSpeechController() {
       if (!next.providers.includes('elevenlabs')) {
         setElevenlabsLoadedFromAccount(false);
         setElevenlabsVoices(next.elevenlabsPresets);
+        setElevenlabsModelsLoadedFromAccount(false);
+        setElevenlabsModels(next.elevenlabsModelPresets);
       } else {
         setElevenlabsVoices(current => (current.length > 0 ? current : next.elevenlabsPresets));
+        setElevenlabsModels(current => (current.length > 0 ? current : next.elevenlabsModelPresets));
       }
     } catch { /* Non-fatal if server is restarting. */ }
   }, [server.state]);
@@ -286,6 +292,8 @@ function useSpeechController() {
     openaiVoice?: string;
     elevenlabsVoice?: string;
     elevenlabsVoiceName?: string | null;
+    elevenlabsModel?: string;
+    elevenlabsModelCostMultiplier?: number;
     speed?: number;
   }): Promise<SpeechSettingsView> => {
     const next = await api<SpeechSettingsView>('/speech/settings', { method: 'PATCH', body: patch });
@@ -307,6 +315,18 @@ function useSpeechController() {
       return result.voices;
     } finally {
       setLoadingElevenLabsVoices(false);
+    }
+  }, []);
+
+  const loadElevenLabsModels = useCallback(async (): Promise<SpeechModelOption[]> => {
+    setLoadingElevenLabsModels(true);
+    try {
+      const result = await agentApi<SpeechModelsResult>('/speech/models', { method: 'POST', body: { provider: 'elevenlabs' } });
+      setElevenlabsModels(result.models);
+      setElevenlabsModelsLoadedFromAccount(result.fetchedFromAccount);
+      return result.models;
+    } finally {
+      setLoadingElevenLabsModels(false);
     }
   }, []);
 
@@ -518,6 +538,7 @@ function useSpeechController() {
           ...(target.kind === 'article' ? { title: target.title } : {}),
           text: trimSpeechInput(target.text),
           voice,
+          ...(provider === 'elevenlabs' ? { model: currentSettings.elevenlabsModel } : {}),
         },
       });
       if (reqId !== previewReqRef.current || playbackGen !== generationRef.current) return;
@@ -553,6 +574,7 @@ function useSpeechController() {
           ...(current.target.kind === 'article' ? { title: current.target.title } : {}),
           text: trimSpeechInput(current.target.text),
           voice: current.preview.voice,
+          ...(current.preview.model ? { model: current.preview.model } : {}),
           digest: confirmDigest,
         },
       });
@@ -765,6 +787,10 @@ function useSpeechController() {
     elevenlabsLoadedFromAccount,
     loadingElevenLabsVoices,
     loadElevenLabsVoices,
+    elevenlabsModels,
+    elevenlabsModelsLoadedFromAccount,
+    loadingElevenLabsModels,
+    loadElevenLabsModels,
     session,
     pendingConfirm,
     previewingTargetId,

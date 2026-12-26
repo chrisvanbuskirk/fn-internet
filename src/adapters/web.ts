@@ -1341,6 +1341,16 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           } catch (error) {
             rethrowSpeechProviderError(error);
           }
+        } else if (path === '/api/speech/models') {
+          method(req, ['POST']); query(url, []);
+          requireLocalApp('Loading provider models is only available on this computer, with the app token.');
+          requireMarker();
+          const { provider } = z.object({ provider: z.enum(['openai', 'elevenlabs']) }).strict().parse(await readJson(req));
+          try {
+            json(res, 200, await service.speechModels(provider));
+          } catch (error) {
+            rethrowSpeechProviderError(error);
+          }
         } else if (path === '/api/speech/preview') {
           method(req, ['POST']); query(url, []);
           requireLocalApp('Cloud read-aloud is only available on this computer, with the app token.');
@@ -1360,6 +1370,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
               'X-Content-Type-Options': 'nosniff',
               'X-Speech-Provider': audio.provider,
               'X-Speech-Voice': audio.voice,
+              'X-Speech-Model': audio.model,
               'X-Speech-Chars': String(audio.chars),
             });
             res.end(audio.bytes);

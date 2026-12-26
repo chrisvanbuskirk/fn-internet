@@ -394,8 +394,15 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
       setRevision(n => n + 1);
       loadMeta();
     };
+    const onSpeechSettingsChanged = () => {
+      loadMeta();
+    };
     window.addEventListener('fn:notes-changed', onNotesChanged);
-    return () => window.removeEventListener('fn:notes-changed', onNotesChanged);
+    window.addEventListener('fn:speech-settings-changed', onSpeechSettingsChanged);
+    return () => {
+      window.removeEventListener('fn:notes-changed', onNotesChanged);
+      window.removeEventListener('fn:speech-settings-changed', onSpeechSettingsChanged);
+    };
   }, [loadMeta]);
 
   if (!status || (!status.audio && !status.providers.length)) return null;
@@ -430,7 +437,10 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
     try {
       const audio = await agentApi<NoteAudioMeta>(`/notes/${encodeURIComponent(target)}/audio`, {
         method: 'POST',
-        body: { provider, ...(preview ? { voice: preview.voice, digest: preview.digest } : {}) },
+        body: {
+          provider,
+          ...(preview ? { voice: preview.voice, ...(preview.model ? { model: preview.model } : {}), digest: preview.digest } : {}),
+        },
       });
       if (activeNote.current !== target) return;
       setStatus(prev => ({
