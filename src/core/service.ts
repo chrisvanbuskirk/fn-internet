@@ -46,6 +46,7 @@ import { CredentialDamaged, CredentialStore, CredentialsUnavailable, credentialI
 import { showCredits } from './podcast-discovery.js';
 import { planConnection } from './connections.js';
 import { KEY_PROVIDERS } from './providers.js';
+import { LOCAL_MODEL_SETTING, LocalModelConfigError, parseLocalModelUrl, type LocalModelSettings } from './agent-local.js';
 import { checkKey, KeyCheckError, type KeyCheckResult } from './key-check.js';
 import { BRAVE_GAP_MS, readWebPage, RequestPacer, searchNatively, searchWeb, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
 import { createRssConnector } from '../connectors/rss.js';
@@ -53,7 +54,7 @@ import { AccountError, AccountManager, type AccountManagerOptions, type AccountP
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
 import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, FullTextMode, FullTextPauseReason, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemFetchTextResult, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SourceFetchTextResult, SourceFullTextStatus, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
-import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention } from './types.js';
+import { isValidModelId, MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention } from './types.js';
 import { FIRST_COLLECTION } from './store.js';
 
 export { HomeChoiceError } from './home.js';
@@ -145,6 +146,9 @@ export interface SpeechPreviewResult {
 
 const ELEVENLABS_VOICE_PATTERN = /^[A-Za-z0-9]{10,40}$/;
 const SPEECH_SETTINGS_KEY = 'speech.settings';
+const LOCAL_MODEL_CHAT_ENDPOINTS = 'agent.localModel.chatEndpoints';
+const LOCAL_MODEL_AUTOMATION_ENDPOINTS = 'agent.localModel.automationEndpoints';
+const MAX_CHAT_ENDPOINT_BINDINGS = 200;
 
 const personPosition = (person: { name: string; id: string }) => Buffer.from(JSON.stringify([person.name.toLowerCase(), person.id]), 'utf8').toString('base64url');
 /** Where to continue a list of people kept newest post first. Someone with no posts yet has no time, and comes last. */
@@ -432,6 +436,8 @@ export class InternetService {
   /** Lists the user's ElevenLabs voices on explicit request. Replaced in tests so nothing really goes out. */
   speechVoicesFetcher: ElevenLabsVoicesFetcher = listElevenLabsVoices;
   private readonly briefingAudio: BriefingAudioStore;
+  /** Incremented whenever the local model URL, model, or saved API key changes so stale probes/turns invalidate immediately. */
+  private localModelGen = 0;
   private synthesizingNoteAudio = false;
   private synthesizingSpeech = false;
   private readonly now: () => number;
@@ -907,6 +913,183 @@ export class InternetService {
     return this.credentials.get('anthropic.apiKey');
   }
 
+  /** Monotonic counter bumped on every local-model URL, default model, or credential change. */
+  localModelGeneration(): number {
+    return this.localModelGen;
+  }
+
+  /** Configured OpenAI-compatible local or Tailscale model server, or null if not set up. */
+  localModelSettings(): LocalModelSettings | null {
+    const raw = this.store.settingGet(LOCAL_MODEL_SETTING);
+    if (!raw || typeof raw !== 'object') return null;
+    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; endpointId?: unknown; generation?: unknown };
+    const baseUrl = typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '';
+    if (!baseUrl) return null;
+    const defaultModel = typeof record.defaultModel === 'string' && record.defaultModel.trim()
+      ? record.defaultModel.trim()
+      : null;
+    const endpointId = typeof record.endpointId === 'string' && record.endpointId.trim()
+      ? record.endpointId.trim()
+      : createHash('sha256').update(baseUrl).digest('hex').slice(0, 16);
+    const generation = typeof record.generation === 'number' && Number.isInteger(record.generation) && record.generation >= 1
+      ? record.generation
+      : 1;
+    return { baseUrl, defaultModel, endpointId, generation };
+  }
+
+  /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked or unreadable. */
+  localModelApiKeyStatus(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean } {
+    if (this.credentials.locked()) {
+      try {
+        const status = this.credentials.status('localModel.apiKey');
+        return { value: undefined, configured: status.configured, locked: status.configured, unreadable: false };
+      } catch {
+        return { value: undefined, configured: false, locked: false, unreadable: true };
+      }
+    }
+    try {
+      const status = this.credentials.status('localModel.apiKey');
+      if (!status.configured) return { value: undefined, configured: false, locked: false, unreadable: false };
+      const value = this.credentials.get('localModel.apiKey');
+      return { value, configured: true, locked: false, unreadable: false };
+    } catch {
+      return { value: undefined, configured: false, locked: false, unreadable: true };
+    }
+  }
+
+  /** Updates the local or Tailscale OpenAI-compatible model endpoint and optional encrypted API key on this computer. */
+  async localModelConfigUpdate(input: unknown): Promise<{ baseUrl: string | null; defaultModel: string | null; apiKeyConfigured: boolean; apiKeyUnreadable: boolean }> {
+    const parsed = z.object({
+      baseUrl: z.string().max(512).nullable(),
+      defaultModel: z.string().max(120).nullable().optional(),
+      apiKey: z.string().max(8192).nullable().optional(),
+    }).strict().parse(input);
+
+    // Validate every supplied field before mutating any state so a failed update never leaves partial changes.
+    let validatedDefault: string | null | undefined = undefined;
+    if (parsed.defaultModel !== undefined) {
+      if (parsed.defaultModel === null) {
+        validatedDefault = null;
+      } else {
+        const trimmedModel = parsed.defaultModel.trim();
+        if (!trimmedModel || !isValidModelId(trimmedModel)) {
+          throw new LocalModelConfigError('Model ID contains unsupported characters.', 'defaultModel');
+        }
+        validatedDefault = trimmedModel;
+      }
+    }
+
+    let validatedSecret: string | null | undefined = undefined;
+    if (parsed.apiKey === null) {
+      validatedSecret = null;
+    } else if (typeof parsed.apiKey === 'string') {
+      const secret = parsed.apiKey.trim();
+      if (secret.length < 8 || !/^[\x21-\x7e]+$/.test(secret)) {
+        throw new LocalModelConfigError('API key must be 8 to 8192 printable characters without spaces.', 'apiKey');
+      }
+      validatedSecret = secret;
+    }
+
+    const trimmedUrl = parsed.baseUrl === null ? '' : parsed.baseUrl.trim();
+    const existing = this.localModelSettings();
+    const existingKey = this.localModelApiKeyStatus();
+
+    if (!trimmedUrl) {
+      if (typeof validatedSecret === 'string') {
+        throw new LocalModelConfigError('Enter a server URL before saving an API key.', 'baseUrl');
+      }
+      // Always clear any stored bearer key when disconnecting so it cannot be re-sent to a different server later.
+      if (existingKey.configured || existingKey.unreadable || validatedSecret === null) {
+        this.credentials.remove('localModel.apiKey');
+      }
+      this.store.settingRemove(LOCAL_MODEL_SETTING);
+      this.localModelGen += 1;
+    } else {
+      const normalized = parseLocalModelUrl(trimmedUrl).href;
+      const urlChanged = Boolean(existing && existing.baseUrl !== normalized);
+      // Never silently reuse an existing bearer token against a different server URL.
+      if (urlChanged && (existingKey.configured || existingKey.unreadable) && validatedSecret === undefined) {
+        throw new LocalModelConfigError(
+          'When changing the server URL, enter the new server API key or remove the saved key first.',
+          'apiKey',
+        );
+      }
+
+      // Apply credential changes before updating the endpoint URL so a failed key write never leaves the new URL active with the old key.
+      if (validatedSecret === null) {
+        this.credentials.remove('localModel.apiKey');
+      } else if (typeof validatedSecret === 'string') {
+        await this.prepareCredentials(undefined, { thisComputer: true });
+        this.credentials.set('localModel.apiKey', validatedSecret);
+      }
+
+      const nextDefault = validatedDefault !== undefined
+        ? validatedDefault
+        : (urlChanged ? null : (existing?.defaultModel ?? null));
+      const endpointId = !urlChanged && existing?.endpointId ? existing.endpointId : randomUUID();
+      const generation = (existing?.generation ?? 0) + 1;
+      this.store.settingSet(LOCAL_MODEL_SETTING, {
+        baseUrl: normalized,
+        defaultModel: nextDefault,
+        endpointId,
+        generation,
+      });
+      this.localModelGen += 1;
+    }
+
+    const next = this.localModelSettings();
+    const key = this.localModelApiKeyStatus();
+    return {
+      baseUrl: next?.baseUrl ?? null,
+      defaultModel: next?.defaultModel ?? null,
+      apiKeyConfigured: key.configured,
+      apiKeyUnreadable: key.unreadable,
+    };
+  }
+
+  /** Endpoint binding helpers so chats and automations stay isolated to the local model server they were created on. */
+  localModelChatEndpointGet(chatId: string): string | null {
+    const map = this.store.settingGet(LOCAL_MODEL_CHAT_ENDPOINTS);
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+    const value = (map as Record<string, unknown>)[chatId];
+    return typeof value === 'string' && value ? value : null;
+  }
+
+  localModelChatEndpointSet(chatId: string, endpointId: string): void {
+    const raw = this.store.settingGet(LOCAL_MODEL_CHAT_ENDPOINTS);
+    const entries = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? Object.entries(raw as Record<string, unknown>).filter(([k, v]) => k !== chatId && typeof v === 'string' && v.length > 0)
+      : [];
+    entries.push([chatId, endpointId]);
+    const trimmed = entries.slice(-MAX_CHAT_ENDPOINT_BINDINGS);
+    this.store.settingSet(LOCAL_MODEL_CHAT_ENDPOINTS, Object.fromEntries(trimmed));
+  }
+
+  localModelAutomationEndpointGet(id: string): string | null {
+    const map = this.store.settingGet(LOCAL_MODEL_AUTOMATION_ENDPOINTS);
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+    const value = (map as Record<string, unknown>)[id];
+    return typeof value === 'string' && value ? value : null;
+  }
+
+  localModelAutomationEndpointSet(id: string, endpointId: string): void {
+    const raw = this.store.settingGet(LOCAL_MODEL_AUTOMATION_ENDPOINTS);
+    const next: Record<string, string> = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter(([, v]) => typeof v === 'string' && v.length > 0)) as Record<string, string>
+      : {};
+    next[id] = endpointId;
+    this.store.settingSet(LOCAL_MODEL_AUTOMATION_ENDPOINTS, next);
+  }
+
+  localModelAutomationEndpointDelete(id: string): void {
+    const raw = this.store.settingGet(LOCAL_MODEL_AUTOMATION_ENDPOINTS);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const next = { ...(raw as Record<string, unknown>) };
+    if (!(id in next)) return;
+    delete next[id];
+    this.store.settingSet(LOCAL_MODEL_AUTOMATION_ENDPOINTS, next);
+  }
+
   /** The saved ElevenLabs API key, used only when the user explicitly requests ElevenLabs podcast transcription. */
   private elevenLabsApiKey(): string | undefined {
     if (this.credentials.locked()) return undefined;
@@ -1257,9 +1440,14 @@ export class InternetService {
   credentialSet(id: string, secret: string): CredentialStatus {
     const status = this.credentials.set(id, secret);
     if (id === 'mastodon.accessToken') this.channels.forgetMastodon();
+    if (id === 'localModel.apiKey') this.localModelGen += 1;
     return status;
   }
-  credentialRemove(id: string): CredentialStatus { return this.credentials.remove(id); }
+  credentialRemove(id: string): CredentialStatus {
+    const status = this.credentials.remove(id);
+    if (id === 'localModel.apiKey') this.localModelGen += 1;
+    return status;
+  }
 
   private reconciliationInterval(provider: AccountProvider): number { return provider === 'youtube' ? 24 : 168; }
 

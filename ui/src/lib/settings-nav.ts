@@ -194,6 +194,7 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // Agent
   { section: 'agent', label: 'Agent CLIs (Claude Code, Codex, Grok Build)', description: 'Check sign-in status, update commands, and custom program paths', keywords: ['agent', 'ai', 'claude', 'codex', 'grok', 'cli', 'login', 'sign in', 'install', 'path', 'binary', 'program', 'version', 'update'], anchor: 'settings-agent-clis' },
+  { section: 'agent', label: 'Local or Tailscale model', description: 'Connect LM Studio, Ollama, llama.cpp, vLLM, or MLX on this computer or over Tailscale', keywords: ['local', 'model', 'tailscale', 'lm studio', 'ollama', 'llama', 'mlx', 'vllm', 'qwen', 'gemma', 'self-hosted', 'openai', 'endpoint', 'agent'], anchor: 'settings-local-model' },
   { section: 'agent', label: 'Shared with the agent', description: 'Choose which sections the on-board agent is allowed to read', keywords: ['agent', 'sharing', 'shared', 'privacy', 'readable', 'permissions', 'websites', 'podcasts', 'bluesky', 'mastodon', 'youtube', 'x'], anchor: 'settings-agent-sharing' },
 
   // API Providers

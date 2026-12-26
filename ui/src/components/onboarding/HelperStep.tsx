@@ -77,7 +77,7 @@ export function HelperStep({
 
   const submit = async () => {
     const text = draft.trim();
-    if (!runtime || !seen || !text || busy || busyElsewhere) return;
+    if (!runtime || !runtime.ready || !seen || !text || busy || busyElsewhere) return;
     if (!(await agentFree())) return;
     setDraft('');
     setPicked([]);
@@ -90,19 +90,22 @@ export function HelperStep({
     textareaRef.current?.focus();
   };
 
-  // Ready state: at least one agent CLI is signed in and usable.
-  if (runtime) {
+  // Ready state: at least one agent runtime is ready, or the user's chosen local model is configured.
+  if (runtime && (runtime.ready || ready.length > 0)) {
+    const helperChoices = ready.some(entry => entry.id === runtime.id) ? ready : [runtime, ...ready];
     return (
       <div className="wiz-col">
         <span className="wiz-badge"><WizardIcon name="spark" size={26} /></span>
         <h1>Want some suggestions?</h1>
         <p className="wiz-lede">
-          {runtime.name} is set up on this computer. Say what you like, and it will suggest more to follow.
+          {runtime.ready
+            ? `${runtime.name} is set up on this computer. Say what you like, and it will suggest more to follow.`
+            : `${runtime.name} is currently unavailable${runtime.problem ? `: ${runtime.problem}` : '.'} Check your server or pick another helper below.`}
         </p>
 
-        {ready.length > 1 && (
+        {helperChoices.length > 1 && (
           <div className="wiz-chips" role="group" aria-label="Helper">
-            {ready.map(entry => (
+            {helperChoices.map(entry => (
               <button
                 key={entry.id}
                 type="button"
@@ -110,7 +113,7 @@ export function HelperStep({
                 disabled={busy}
                 onClick={() => chooseRuntime(entry.id)}
               >
-                {entry.name}
+                {entry.name}{entry.ready ? '' : ' (unavailable)'}
               </button>
             ))}
           </div>
@@ -118,9 +121,9 @@ export function HelperStep({
 
         {busyElsewhere && <div className="wiz-card"><BusyElsewhere /></div>}
 
-        {!seen ? (
+        {!runtime.ready ? null : !seen ? (
           <div className="wiz-card">
-            <FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} />
+            <FirstUseNotice runtime={runtime} choices={helperChoices} onDone={() => markNoticeSeen(runtime.id)} />
           </div>
         ) : exchanges.length === 0 ? (
           <>

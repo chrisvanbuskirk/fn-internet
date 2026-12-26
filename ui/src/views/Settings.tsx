@@ -9,7 +9,7 @@ import { inApp, native } from '../lib/native.ts';
 import { chooseTheme as saveTheme, onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
 import type { AgentSharing, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
-import { AgentClisPanel, ApiProvidersPanel } from '../components/AgentProviders.tsx';
+import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
 import { HomeThemes } from '../components/HomeThemes.tsx';
 import { FontTiles, PaletteTiles, ThemeTiles } from '../components/Appearance.tsx';
@@ -442,6 +442,7 @@ export function AgentPane() {
   return (
     <div className="settings-embedded">
       <AgentClisPanel />
+      <LocalModelPanel />
       <AgentSharingSection />
     </div>
   );

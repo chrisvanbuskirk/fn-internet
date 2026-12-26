@@ -36,6 +36,7 @@ test('credentials persist privately outside SQLite and expose metadata without v
     { id: 'elevenlabs.apiKey', configured: false, storage: 'private-file' },
     { id: 'openai.apiKey', configured: false, storage: 'private-file' },
     { id: 'xai.apiKey', configured: false, storage: 'private-file' },
+    { id: 'localModel.apiKey', configured: false, storage: 'private-file' },
   ] });
   const result = store.set('x.bearerToken', `${secret}\n`);
   assert.equal(result.configured, true);

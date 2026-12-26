@@ -859,7 +859,7 @@ test('plain copies left in an encrypted library are found, cleared if they match
   plant(folder, 'x.bearerToken.secret', planted);
   const report = new CredentialStore(root, { keyStore }).storage();
   assert.equal(report.mode, 'os-store');
-  assert.equal(report.records.length, 14, 'every record there is');
+  assert.equal(report.records.length, 15, 'every record there is');
   assert.deepEqual([...report.plainCopies].sort(), ['x.bearerToken', 'youtube.apiKey']);
   assert.equal(report.temporaryFiles, 1);
   assert.ok(!JSON.stringify(report).includes(token), 'it holds no value');

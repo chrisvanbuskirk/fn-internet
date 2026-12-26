@@ -61,7 +61,7 @@ async function setup(t, { scripts = [], gate } = {}) {
 }
 
 // The library must never keep what these carry: a secret, a one-use ticket or code, or a device's sign-in.
-const UNKEYED = /^\/(?:credentials(?:\/.+)?|accounts\/[^/]+\/(?:client|built-in|authorize)|agent\/sending\/mastodon|agent\/devices(?:\/.+)?|agent\/chats\/import|podcasts\/episodes\/[^/]+\/clip)$/;
+const UNKEYED = /^\/(?:credentials(?:\/.+)?|accounts\/[^/]+\/(?:client|built-in|authorize)|agent\/sending\/mastodon|agent\/local-model(?:\/test)?|agent\/devices(?:\/.+)?|agent\/chats\/import|podcasts\/episodes\/[^/]+\/clip)$/;
 
 test('every change in the contract takes a key, but those that carry a secret, an import, and sign-in', () => {
   const missing = [];
@@ -138,7 +138,7 @@ test('a key sent with a different request is refused, and a bad key is named', a
   assert.equal(imported.status, 400);
   assert.equal(imported.json.field, 'Idempotency-Key');
   // A key's request is kept in the library, so nothing that carries a secret takes one.
-  for (const [path, method] of [['/api/v1/credentials/youtube.apiKey', 'PUT'], ['/api/v1/accounts/x/client', 'PUT'], ['/api/v1/agent/devices/pairing', 'POST'], ['/api/v1/agent/sending/mastodon', 'POST']]) {
+  for (const [path, method] of [['/api/v1/credentials/youtube.apiKey', 'PUT'], ['/api/v1/accounts/x/client', 'PUT'], ['/api/v1/agent/devices/pairing', 'POST'], ['/api/v1/agent/sending/mastodon', 'POST'], ['/api/v1/agent/local-model', 'PUT'], ['/api/v1/agent/local-model/test', 'POST']]) {
     const secret = await call(path, { method, body: { value: 'synthetic-value' }, key: 'secret-1' });
     assert.equal(secret.status, 400, path);
     assert.equal(secret.json.field, 'Idempotency-Key', path);

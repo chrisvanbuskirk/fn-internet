@@ -152,8 +152,9 @@ export function agentStatusChecked(status: AgentStatus): boolean {
 }
 const AGENT_STATUS_EVENT = 'fn-agent-status-changed';
 
-/** Notifies mounted views that agent CLIs or agent sharing changed inside Settings. */
+/** Notifies mounted views that agent CLIs, local model settings, or agent sharing changed inside Settings. */
 export function refreshAgentStatus(): void {
+  modelLists.clear();
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(AGENT_STATUS_EVENT));
 }
 
@@ -201,12 +202,18 @@ function modelsOf(runtime: string): Promise<AgentModel[]> {
 
 export function useModels(runtime: string | undefined): AgentModel[] {
   const [models, setModels] = useState<AgentModel[]>([]);
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    const onRefresh = () => setVersion(v => v + 1);
+    window.addEventListener(AGENT_STATUS_EVENT, onRefresh);
+    return () => window.removeEventListener(AGENT_STATUS_EVENT, onRefresh);
+  }, []);
   useEffect(() => {
     let current = true;
     setModels([]);
     if (runtime) void modelsOf(runtime).then(list => { if (current) setModels(list); });
     return () => { current = false; };
-  }, [runtime]);
+  }, [runtime, version]);
   return models;
 }
 
@@ -486,11 +493,20 @@ const RUNTIME_KEY = 'fn-internet.agent-runtime';
 let chosenRuntime: string | null = null;
 try { chosenRuntime = localStorage.getItem(RUNTIME_KEY); } catch { /* The first ready agent is used. */ }
 
-/** The agent in use: the one chosen earlier if it is still ready, otherwise the first that is. */
+/**
+ * The agent in use: preserves an explicitly chosen self-hosted local model even while temporarily
+ * unavailable so prompts never silently fall back to a cloud provider, otherwise uses the chosen
+ * ready agent or the first ready one.
+ */
 export function useChosenRuntime(status: AgentStatus): { runtime: AgentRuntimeStatus | undefined; ready: AgentRuntimeStatus[] } {
   const chosen = useSyncExternalStore(subscribe, () => chosenRuntime);
   const ready = status.runtimes.filter(entry => entry.ready);
-  return { runtime: ready.find(entry => entry.id === chosen) ?? ready[0], ready };
+  const picked = chosen ? status.runtimes.find(entry => entry.id === chosen) : undefined;
+  if (picked) {
+    if (picked.ready) return { runtime: picked, ready };
+    if (picked.id === 'local-model' && picked.plan === 'self-hosted') return { runtime: picked, ready };
+  }
+  return { runtime: ready[0], ready };
 }
 
 export function chooseRuntime(id: string): void {
@@ -499,12 +515,20 @@ export function chooseRuntime(id: string): void {
   for (const listener of listeners) listener();
 }
 
+export function clearChosenRuntime(onlyIfId?: string): void {
+  if (onlyIfId && chosenRuntime !== onlyIfId) return;
+  chosenRuntime = null;
+  try { localStorage.removeItem(RUNTIME_KEY); } catch { /* It lasts until the app closes. */ }
+  for (const listener of listeners) listener();
+}
+
 const NOTICE_KEY = 'fn-internet.agent-notice';
 let noticeSeen = new Set<string>();
 try { noticeSeen = new Set((localStorage.getItem(NOTICE_KEY) ?? '').split(',').filter(Boolean)); } catch { /* It shows again next time. */ }
 
 export function useNoticeSeen(runtime: string): boolean {
-  return useSyncExternalStore(subscribe, () => noticeSeen.has(runtime));
+  // Self-hosted local/Tailscale models are explicitly configured by the user in Settings and never send data to a cloud provider.
+  return useSyncExternalStore(subscribe, () => runtime === 'local-model' || noticeSeen.has(runtime));
 }
 
 export function markNoticeSeen(runtime: string): void {

@@ -29,7 +29,8 @@ const ACCOUNT_LOGIN_LABEL: Record<string, string> = {
   'grok-build': 'Grok account',
 };
 
-export function loginLabel({ id, method, plan }: AgentRuntimeStatus): string {
+export function loginLabel({ id, method, plan, provider }: AgentRuntimeStatus): string {
+  if (id === 'local-model') return provider || 'local server';
   if (method === 'apiKey') return 'API key, billed to that key';
   if (method === 'subscription') return plan ? `${plan} plan` : (ACCOUNT_LOGIN_LABEL[id] ?? 'account');
   return 'signed in';
@@ -609,12 +610,20 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
   );
 }
 
-export function FirstUseNotice({ runtime, onDone }: { runtime: AgentRuntimeStatus; onDone(): void }) {
+export function FirstUseNotice({ runtime, choices, onDone }: { runtime: AgentRuntimeStatus; choices?: AgentRuntimeStatus[] | undefined; onDone(): void }) {
   const { fail } = useApp();
+  const switcherChoices = choices && choices.length > 0
+    ? (choices.some(entry => entry.id === runtime.id) ? choices : [runtime, ...choices])
+    : [];
   return (
     <div className="ask-notice">
       <p>Your questions, and the titles, summaries, authors, source names, links, stored podcast transcript passages, and any library images you attach, go to {runtime.provider} through your own login. That account's data settings apply, and questions count against its plan limits or usage credits.</p>
       <div className="actions">
+        {switcherChoices.length > 1 && (
+          <select className="ask-runtime" aria-label="Agent" value={runtime.id} onChange={event => chooseRuntime(event.currentTarget.value)}>
+            {switcherChoices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}
+          </select>
+        )}
         <button type="button" className="btn btn-small" onClick={() => void native.openExternal(runtime.dataUrl).catch(fail)}>How {runtime.provider} uses data</button>
         <button type="button" className="btn btn-small btn-primary" onClick={onDone}>OK</button>
       </div>
@@ -711,10 +720,11 @@ export const AskField = forwardRef<HTMLInputElement, {
   }, [threadKey, scope.kind]);
   // The notice shows once, beside the item. The list's field waits for it.
   if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that is not ready here. {newChat}</p>;
-  if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
+  if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} choices={!kept ? choices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
+  const switcherChoices = choices.some(entry => entry.id === runtime.id) ? choices : [runtime, ...choices];
   const submit = () => {
     const question = draft.trim();
-    if (!question || busy) return;
+    if (!question || busy || !runtime.ready) return;
     const savedDraft = draft;
     const savedWhole = whole;
     const savedAttachment = attachedImage;
@@ -788,14 +798,15 @@ export const AskField = forwardRef<HTMLInputElement, {
         {mentions.list}
         {busy
           ? <button type="button" className="icon-btn send-btn is-stop" title="Stop" aria-label="Stop" onClick={stopAsking}><Square size={11} fill="currentColor" /></button>
-          : <button type="submit" className="icon-btn send-btn" title="Ask" aria-label="Ask" disabled={!draft.trim()}><ArrowUp size={15} /></button>}
+          : <button type="submit" className="icon-btn send-btn" title="Ask" aria-label="Ask" disabled={!draft.trim() || !runtime.ready}><ArrowUp size={15} /></button>}
       </div>
       <BusyElsewhere />
+      {!runtime.ready && <p className="ask-state" role="status">{runtime.name} is unavailable{runtime.problem ? `: ${runtime.problem}` : '.'}</p>}
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
       <p className="ask-state">
-        {choices.length > 1 && !kept
-          ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select>
-          : runtime.name}<ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} /> · {loginLabel(runtime)}
+        {switcherChoices.length > 1 && !kept
+          ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{switcherChoices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}</select>
+          : runtime.name}{runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />} · {loginLabel(runtime)}
         {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
         {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
         {newChat && !busy && <> · {newChat}</>}

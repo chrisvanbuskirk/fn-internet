@@ -124,7 +124,11 @@ export interface Item extends Omit<IncomingItem, 'text' | 'textTruncated' | 'tex
   saved: boolean;
 }
 
-export type CredentialId = 'x.bearerToken' | 'youtube.apiKey' | 'bluesky.appPassword' | 'mastodon.accessToken' | 'anthropic.apiKey' | 'brave.apiKey' | 'firecrawl.apiKey' | 'perplexity.apiKey' | 'elevenlabs.apiKey' | 'openai.apiKey' | 'xai.apiKey';
+export type CredentialId = 'x.bearerToken' | 'youtube.apiKey' | 'bluesky.appPassword' | 'mastodon.accessToken' | 'anthropic.apiKey' | 'brave.apiKey' | 'firecrawl.apiKey' | 'perplexity.apiKey' | 'elevenlabs.apiKey' | 'openai.apiKey' | 'xai.apiKey' | 'localModel.apiKey';
+
+/** Valid agent model identifier shared across chat, automations, and local model discovery (allows org/model and @quant tags, forbids leading '-' and '..'). */
+export const MODEL_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]{0,119}$/;
+export const isValidModelId = (value: unknown): value is string => typeof value === 'string' && MODEL_ID_REGEX.test(value) && !value.includes('..');
 export interface CredentialDefinition {
   id: CredentialId;
   label: string;
