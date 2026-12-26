@@ -9,7 +9,7 @@ import { native } from '../lib/native.ts';
 import { speechSettingsChanged } from '../lib/speech.tsx';
 import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider, LocalModelConfig, LocalModelTestResult } from '../lib/types.ts';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
-import { ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
+import { CloudSpeechConfirmControl, ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
 import { CopyValue, Field } from './ui.tsx';
 
 const ACCOUNT_LABEL: Record<AgentCliStatus['id'], string> = {
@@ -572,6 +572,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
         {provider.configured && !provider.unreadable && <ActionRow disabled={busy || testing} onClick={test} detail="Free">{testing ? 'Testing…' : shown ? 'Test again' : 'Test key'}</ActionRow>}
         {provider.configured && !provider.unreadable && provider.id === 'openai' && <OpenAiVoiceControl idPrefix="provider-openai" />}
         {provider.configured && !provider.unreadable && provider.id === 'elevenlabs' && <ElevenLabsVoiceControl idPrefix="provider-elevenlabs" />}
+        {provider.configured && !provider.unreadable && (provider.id === 'openai' || provider.id === 'elevenlabs') && <CloudSpeechConfirmControl />}
         {provider.unreadable && <ActionRow danger disabled={busy} onClick={remove}>Remove key</ActionRow>}
         {!provider.unreadable && (
           <form className="form-sub" onSubmit={event => {

@@ -77,6 +77,7 @@ test('speech settings default to free system voice, persist updates, and drive n
   assert.equal(initial.data.elevenlabsModel, ELEVENLABS_DEFAULT_MODEL);
   assert.equal(initial.data.elevenlabsModelCostMultiplier, 0.5);
   assert.equal(initial.data.speed, 1);
+  assert.equal(initial.data.skipConfirmation, false);
   assert.deepEqual(initial.data.providers, []);
   assert.equal(initial.data.openaiVoices.length, 10);
   assert.ok(initial.data.elevenlabsPresets.length >= 6);
@@ -99,6 +100,7 @@ test('speech settings default to free system voice, persist updates, and drive n
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { elevenlabsModel: '../bad' } })).status, 400);
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { elevenlabsModelCostMultiplier: 9 } })).status, 400);
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { speed: 4 } })).status, 400);
+  assert.equal((await call('/speech/settings', { method: 'PATCH', json: { skipConfirmation: 'yes' } })).status, 400);
 
   const updated = await call('/speech/settings', {
     method: 'PATCH',
@@ -109,6 +111,7 @@ test('speech settings default to free system voice, persist updates, and drive n
       elevenlabsVoiceName: 'Adam',
       elevenlabsModel: 'eleven_multilingual_v2',
       speed: 1.5,
+      skipConfirmation: true,
     },
   });
   assert.equal(updated.status, 200);
@@ -120,6 +123,11 @@ test('speech settings default to free system voice, persist updates, and drive n
   assert.equal(updated.data.elevenlabsModelCostMultiplier, 1);
   assert.match(updated.data.pricing.elevenlabs, /\$0\.30.*1× credits/);
   assert.equal(updated.data.speed, 1.5);
+  assert.equal(updated.data.skipConfirmation, true);
+
+  const restored = await call('/speech/settings', { method: 'PATCH', json: { skipConfirmation: false } });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.data.skipConfirmation, false);
 
   // Note audio preview and /notes/{id}/audio/meta inherit the saved voice preferences.
   service.credentialSet('openai.apiKey', 'synthetic-openai-key-123456');

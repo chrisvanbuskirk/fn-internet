@@ -29144,6 +29144,7 @@
           "elevenlabsModel",
           "elevenlabsModelCostMultiplier",
           "speed",
+          "skipConfirmation",
           "providers",
           "openaiVoices",
           "elevenlabsPresets",
@@ -29183,6 +29184,9 @@
             "type": "number",
             "minimum": 0.5,
             "maximum": 2.5
+          },
+          "skipConfirmation": {
+            "type": "boolean"
           },
           "providers": {
             "type": "array",
@@ -29276,6 +29280,9 @@
             "type": "number",
             "minimum": 0.5,
             "maximum": 2.5
+          },
+          "skipConfirmation": {
+            "type": "boolean"
           }
         }
       },

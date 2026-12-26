@@ -1,11 +1,40 @@
 import { useEffect, useState } from 'react';
-import { Gauge, Headphones, KeyRound, Play, RefreshCw, Sparkles, Volume2 } from 'lucide-react';
+import { Gauge, Headphones, KeyRound, Play, RefreshCw, ShieldCheck, Sparkles, Volume2 } from 'lucide-react';
 import { useApp, useTask } from '../lib/context.ts';
 import { SPEECH_SPEEDS } from '../lib/speech-text.ts';
 import { useSpeech } from '../lib/speech.tsx';
 import type { ReadAloudProvider } from '../lib/types.ts';
 import { ActionRow, Row, Section } from './form.tsx';
-import { Field } from './ui.tsx';
+import { Field, Switch } from './ui.tsx';
+
+/** Opt-out switch (off by default) for direct OpenAI Realtime and ElevenLabs audio cost confirmations. */
+export function CloudSpeechConfirmControl() {
+  const { announce, fail } = useApp();
+  const speech = useSpeech();
+  const [saving, run] = useTask();
+  const settings = speech.settings;
+  if (!settings) return null;
+
+  return (
+    <Switch
+      icon={ShieldCheck}
+      label="Skip cloud audio confirmations"
+      hint="Off by default. When on, clicking Listen or generating note audio with OpenAI Realtime or ElevenLabs starts immediately without a cost prompt. Agent tool requests still ask first."
+      checked={settings.skipConfirmation}
+      disabled={saving}
+      onChange={next => {
+        void run(async () => {
+          try {
+            await speech.updateSettings({ skipConfirmation: next });
+            announce(next ? 'Cloud audio cost confirmations turned off.' : 'Cloud audio cost confirmations turned on.');
+          } catch (error) {
+            fail(error);
+          }
+        });
+      }}
+    />
+  );
+}
 
 /** OpenAI TTS voice selector shared between Settings -> General -> Read aloud and Settings -> API Providers -> OpenAI. */
 export function OpenAiVoiceControl({ idPrefix = 'speech-openai' }: { idPrefix?: string }) {
@@ -266,7 +295,7 @@ export function ReadAloudSettings() {
   return (
     <Section
       title="Read aloud"
-      footer="System voices are free and run on this computer. OpenAI Realtime (gpt-realtime-2.1-mini, $0.60/1M text in and $20/1M audio out via an OpenAI API key, separate from a ChatGPT or Codex subscription) and ElevenLabs (Flash v2.5 uses 0.5× credits at up to ~$0.15 per 1,000 chars; Multilingual v2 and v3 use 1× credits at up to ~$0.30) always show the character count and maximum cost for confirmation before spending."
+      footer="System voices are free and run on this computer. OpenAI Realtime (gpt-realtime-2.1-mini, $0.60/1M text in and $20/1M audio out via an OpenAI API key, separate from a ChatGPT or Codex subscription) and ElevenLabs (Flash v2.5 uses 0.5× credits at up to ~$0.15 per 1,000 chars; Multilingual v2 and v3 use 1× credits at up to ~$0.30) show the character count and maximum cost before spending by default; you can skip that prompt for direct clicks above."
     >
       <Row
         label="Default service"
@@ -363,6 +392,7 @@ export function ReadAloudSettings() {
         </select>
       </Row>
 
+      {(hasOpenAi || hasElevenLabs) && <CloudSpeechConfirmControl />}
       {hasOpenAi && <OpenAiVoiceControl idPrefix="general-openai" />}
       {hasElevenLabs && <ElevenLabsVoiceControl idPrefix="general-elevenlabs" />}
 

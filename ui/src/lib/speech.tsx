@@ -295,6 +295,7 @@ function useSpeechController() {
     elevenlabsModel?: string;
     elevenlabsModelCostMultiplier?: number;
     speed?: number;
+    skipConfirmation?: boolean;
   }): Promise<SpeechSettingsView> => {
     const next = await api<SpeechSettingsView>('/speech/settings', { method: 'PATCH', body: patch });
     setSettings(next);
@@ -509,6 +510,24 @@ function useSpeechController() {
     });
   }, [fail, podcast, stop]);
 
+  const cacheClipUrl = useCallback((digest: string, blob: Blob): string => {
+    const url = URL.createObjectURL(blob);
+    const cache = clipCacheRef.current;
+    if (cache.has(digest)) {
+      URL.revokeObjectURL(cache.get(digest)!);
+      cache.delete(digest);
+    }
+    cache.set(digest, url);
+    while (cache.size > MAX_CACHED_CLIPS) {
+      const oldestKey = cache.keys().next().value;
+      if (!oldestKey) break;
+      const oldestUrl = cache.get(oldestKey);
+      if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+      cache.delete(oldestKey);
+    }
+    return url;
+  }, []);
+
   const requestListen = useCallback(async (target: SpeechTarget, chosenProvider?: ReadAloudProvider) => {
     const currentSettings = settingsRef.current;
     const provider: ReadAloudProvider = chosenProvider ?? currentSettings?.provider ?? 'system';
@@ -547,6 +566,24 @@ function useSpeechController() {
         playCloudAudio(target, preview, cachedUrl);
         return;
       }
+      if (currentSettings.skipConfirmation) {
+        setPendingConfirm(null);
+        const blob = await agentAudioBlob('/speech/synthesize', {
+          body: {
+            provider: preview.provider,
+            ...(target.kind === 'article' ? { title: target.title } : {}),
+            text: trimSpeechInput(target.text),
+            voice: preview.voice,
+            ...(preview.model ? { model: preview.model } : {}),
+            digest: preview.digest,
+          },
+        });
+        const url = cacheClipUrl(preview.digest, blob);
+        // If the user started something else or stopped playback while synthesis ran, cache the paid clip without hijacking playback.
+        if (playbackGen !== generationRef.current) return;
+        playCloudAudio(target, preview, url);
+        return;
+      }
       setPendingConfirm({
         target,
         preview,
@@ -559,7 +596,7 @@ function useSpeechController() {
     } finally {
       if (reqId === previewReqRef.current) setPreviewingTargetId(null);
     }
-  }, [announce, fail, playCloudAudio, startSystemSpeech, systemAvailable]);
+  }, [announce, cacheClipUrl, fail, playCloudAudio, startSystemSpeech, systemAvailable]);
 
   const confirmCloudListen = useCallback(async () => {
     const current = pendingConfirm;
@@ -578,20 +615,7 @@ function useSpeechController() {
           digest: confirmDigest,
         },
       });
-      const url = URL.createObjectURL(blob);
-      const cache = clipCacheRef.current;
-      if (cache.has(confirmDigest)) {
-        URL.revokeObjectURL(cache.get(confirmDigest)!);
-        cache.delete(confirmDigest);
-      }
-      cache.set(confirmDigest, url);
-      while (cache.size > MAX_CACHED_CLIPS) {
-        const oldestKey = cache.keys().next().value;
-        if (!oldestKey) break;
-        const oldestUrl = cache.get(oldestKey);
-        if (oldestUrl) URL.revokeObjectURL(oldestUrl);
-        cache.delete(oldestKey);
-      }
+      const url = cacheClipUrl(confirmDigest, blob);
       // If the user started something else or stopped playback while synthesis ran, cache the paid clip without hijacking playback.
       if (playbackGen !== generationRef.current) {
         setPendingConfirm(prev => prev && prev.preview.digest === confirmDigest ? null : prev);
@@ -605,7 +629,7 @@ function useSpeechController() {
           : prev
       ));
     }
-  }, [pendingConfirm, playCloudAudio]);
+  }, [cacheClipUrl, pendingConfirm, playCloudAudio]);
 
   const cancelConfirm = useCallback(() => {
     setPendingConfirm(null);

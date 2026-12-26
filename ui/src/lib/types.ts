@@ -243,6 +243,7 @@ export interface SpeechSettingsView {
   elevenlabsModel: string;
   elevenlabsModelCostMultiplier: number;
   speed: number;
+  skipConfirmation: boolean;
   providers: CloudSpeechProvider[];
   openaiVoices: SpeechVoiceOption[];
   elevenlabsPresets: SpeechVoiceOption[];

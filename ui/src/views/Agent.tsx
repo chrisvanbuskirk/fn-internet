@@ -11,6 +11,7 @@ import { ago, plural } from '../lib/format.ts';
 import { SECTION_NAMES } from '../lib/refresh.ts';
 import { NETWORK_NAMES } from '../lib/people.ts';
 import { useOpenItem } from '../lib/open-item.ts';
+import { useSpeech } from '../lib/speech.tsx';
 import { settledMessages } from '../lib/live-turn.ts';
 import type { AgentChat, AgentRuntimeStatus, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
 import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy } from '../components/Ask.tsx';
@@ -372,6 +373,7 @@ function NoteEditor({ initial, onSave, onCancel }: { initial: { id?: string; tit
 
 function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; noteBodyLength: number; refreshKey: number }) {
   const { fail, announce } = useApp();
+  const speech = useSpeech();
   const [status, setStatus] = useState<NoteAudioStatus | null>(null);
   const [busyAction, setBusyAction] = useState<'openai' | 'elevenlabs' | 'remove' | null>(null);
   const [confirmProvider, setConfirmProvider] = useState<'openai' | 'elevenlabs' | null>(null);
@@ -475,6 +477,14 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
     }
   };
 
+  const requestGenerate = (provider: 'openai' | 'elevenlabs') => {
+    if (speech.settings?.skipConfirmation) {
+      void generate(provider);
+    } else {
+      setConfirmProvider(provider);
+    }
+  };
+
   return (
     <div className="note-audio-bar">
       <div className="note-audio-head">
@@ -489,7 +499,7 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
           ) : status.audio ? (
             <>
               {regenerateProvider && (
-                <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => setConfirmProvider(regenerateProvider)}>
+                <button type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => requestGenerate(regenerateProvider)}>
                   {busyAction === regenerateProvider ? 'Generating…' : 'Regenerate'}
                 </button>
               )}
@@ -499,7 +509,7 @@ function NoteAudioBar({ noteId, noteBodyLength, refreshKey }: { noteId: string; 
             </>
           ) : (
             status.providers.map(provider => (
-              <button key={provider} type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => setConfirmProvider(provider)}>
+              <button key={provider} type="button" className="btn btn-small" disabled={busyAction !== null} onClick={() => requestGenerate(provider)}>
                 {busyAction === provider ? 'Generating…' : `Listen with ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'}`}
               </button>
             ))

@@ -120,6 +120,7 @@ export interface SpeechSettings {
   elevenlabsModel: string;
   elevenlabsModelCostMultiplier: number;
   speed: number;
+  skipConfirmation: boolean;
 }
 export interface SpeechSettingsView extends SpeechSettings {
   providers: SpeechProvider[];
@@ -3060,7 +3061,8 @@ export class InternetService {
     const speed = typeof raw?.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= 0.5 && raw.speed <= 2.5
       ? Math.round(raw.speed * 100) / 100
       : 1;
-    return { provider, openaiVoice, elevenlabsVoice, elevenlabsVoiceName, elevenlabsModel, elevenlabsModelCostMultiplier, speed };
+    const skipConfirmation = raw?.skipConfirmation === true;
+    return { provider, openaiVoice, elevenlabsVoice, elevenlabsVoiceName, elevenlabsModel, elevenlabsModelCostMultiplier, speed, skipConfirmation };
   }
 
   speechSettingsView(): SpeechSettingsView {
@@ -3090,6 +3092,7 @@ export class InternetService {
       elevenlabsModel: z.string().trim().min(2).max(64).optional(),
       elevenlabsModelCostMultiplier: z.number().min(0.1).max(4).optional(),
       speed: z.number().min(0.5).max(2.5).optional(),
+      skipConfirmation: z.boolean().optional(),
     }).parse(input);
     const current = this.speechSettings();
     if (patch.openaiVoice !== undefined && !(OPENAI_TTS_VOICES as readonly string[]).includes(patch.openaiVoice)) {
@@ -3122,6 +3125,7 @@ export class InternetService {
       elevenlabsModel: nextElevenModel,
       elevenlabsModelCostMultiplier: nextMultiplier,
       speed: patch.speed !== undefined ? Math.round(patch.speed * 100) / 100 : current.speed,
+      skipConfirmation: patch.skipConfirmation ?? current.skipConfirmation,
     };
     this.store.settingSet(SPEECH_SETTINGS_KEY, next);
     return this.speechSettingsView();

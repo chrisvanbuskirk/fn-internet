@@ -43,7 +43,7 @@
 <p>On Android, Read Aloud uses Android's built-in text-to-speech service with background playback support. You can pick voices, install additional offline language packs, and tune speech defaults in Android <strong>Settings → Accessibility → Text-to-speech output</strong>.</p>
 
 <h2 id="cloud-read-aloud">Cloud Read Aloud (OpenAI Realtime &amp; ElevenLabs)</h2>
-<p>If you prefer neural cloud voices on the desktop app, add an OpenAI or ElevenLabs API key under <strong>Settings → API Providers</strong>. Cloud Read Aloud always runs on the computer hosting your library, requires the desktop app's host token, and shows you the exact character count, any truncation limit, and the maximum dollar cost in a confirmation bar before sending a single word out.</p>
+<p>If you prefer neural cloud voices on the desktop app, add an OpenAI or ElevenLabs API key under <strong>Settings → API Providers</strong>. Cloud Read Aloud always runs on the computer hosting your library, requires the desktop app's host token, and by default shows you the exact character count, any truncation limit, and the maximum dollar cost in a confirmation bar before sending a single word out. If you prefer one-click playback for your own clicks, you can turn on <strong>Skip cloud audio confirmations</strong> (off by default) in <strong>Settings → General → Read aloud</strong> or in the OpenAI or ElevenLabs provider settings; agent-initiated audio requests still ask for approval first.</p>
 <p>Recent clips are cached in memory by content digest, so replaying the same article or retrying after a hiccup does not bill your API account twice. Cloud audio plays from a local in-memory blob with playback speed, scrubber, and volume controls.</p>
 
 <h3 id="openai-realtime">OpenAI Realtime (<code>gpt-realtime-2.1-mini</code>)</h3>
@@ -66,7 +66,7 @@
 <h2 id="note-audio-briefings">Note audio briefings</h2>
 <p>Any note or agent-written research dossier can be turned into a saved audio briefing so you can listen to your morning digest or topic summary like a podcast episode on desktop, iPhone, iPad, or Android.</p>
 <ul>
-<li><strong>From a note:</strong> Open any note in <strong>Agent → Notes</strong> and click <strong>Listen with OpenAI</strong> or <strong>Listen with ElevenLabs</strong>. The bar displays the server-calculated character count, truncation status, and maximum cost before you click <strong>Confirm</strong>.</li>
+<li><strong>From a note:</strong> Open any note in <strong>Agent → Notes</strong> and click <strong>Listen with OpenAI</strong> or <strong>Listen with ElevenLabs</strong>. By default, the bar displays the server-calculated character count, truncation status, and maximum cost before you click <strong>Confirm</strong> (or starts right away if you turned on <strong>Skip cloud audio confirmations</strong>).</li>
 <li><strong>From the agent:</strong> Ask the agent to turn a note into an audio briefing. It proposes a cost confirmation card showing the exact provider, voice, character count, and dollar ceiling, and only runs after you click <strong>Yes</strong> on the host computer.</li>
 <li><strong>Storage &amp; sync:</strong> OpenAI briefings are stored as WAV (<code>audio/wav</code>) and ElevenLabs briefings as MP3 (<code>audio/mpeg</code>) privately inside your library's <code>audio/briefings/</code> folder (excluded from backups so backups stay small). Creating or deleting a briefing advances the sync feed so your iPhone, iPad, and Android apps pick up the change automatically and cache the audio locally for offline and Lock Screen playback.</li>
 <li><strong>Automatic invalidation:</strong> Editing or deleting a note removes its old briefing and blocks any in-flight generation from saving stale audio.</li>
@@ -80,7 +80,7 @@
 <ul>
 <li><strong>System voices stay offline:</strong> Automatic voice selection prefers local installed voices over remote network voices.</li>
 <li><strong>Private media proxying:</strong> On iPhone, iPad, and Android, downloaded podcast episodes and note audio briefings stream directly from your own Mac over Tailscale, never exposing your phone to third-party ad trackers.</li>
-<li><strong>No silent spending:</strong> Every cloud speech call, note audio briefing, and ElevenLabs podcast transcription requires an explicit click on the computer running your library, shows a concrete dollar ceiling beforehand, and enforces one synthesis at a time.</li>
+<li><strong>No silent spending:</strong> Every cloud speech call, note audio briefing, and ElevenLabs podcast transcription requires an explicit click on the computer running your library and enforces one synthesis at a time. Cost confirmation prompts are enabled by default and can only be skipped for your own direct Listen and note audio clicks via the host-only switch in Settings; agent tool proposals and ElevenLabs podcast transcription always ask first.</li>
 </ul>
 </main>
 </body>
