@@ -73,22 +73,33 @@ export function useStickToBottom(anchorRef: RefObject<HTMLElement | null>, bindK
   useEffect(() => {
     const scroller = anchorRef.current?.closest(SCROLL_CONTAINER_SELECTOR);
     if (!scroller) return;
-    const onScroll = () => { nearBottomRef.current = isNearBottom(scroller); };
-    onScroll();
+    let lastTop = scroller.scrollTop;
+    const onScroll = () => {
+      const top = scroller.scrollTop;
+      if (isNearBottom(scroller)) {
+        nearBottomRef.current = true;
+      } else if (top < lastTop - 2) {
+        // Only unpin when the reader actually scrolled up, not when tall cards, attachments, or reply buttons mount below.
+        nearBottomRef.current = false;
+      }
+      lastTop = top;
+    };
+    nearBottomRef.current = isNearBottom(scroller);
     scroller.addEventListener('scroll', onScroll, { passive: true });
     return () => scroller.removeEventListener('scroll', onScroll);
   }, [anchorRef, bindKey]);
   return nearBottomRef;
 }
 
-/** Scrolls the nearest matching scroll container to the bottom on the next animation frame. */
+/** Scrolls the nearest matching scroll container to the bottom across two animation frames so late-wrapping replies and cards stay in view. */
 export function scheduleScrollToBottom(
   anchorRef: RefObject<HTMLElement | null>,
   nearBottomRef: { current: boolean },
   options: { selector?: string; fallbackIntoView?: boolean } = {},
 ): () => void {
   const { selector = SCROLL_CONTAINER_SELECTOR, fallbackIntoView = false } = options;
-  const frame = requestAnimationFrame(() => {
+  let frame2 = 0;
+  const snap = () => {
     const scroller = anchorRef.current?.closest(selector);
     if (scroller) {
       scroller.scrollTop = scroller.scrollHeight;
@@ -96,8 +107,15 @@ export function scheduleScrollToBottom(
     } else if (fallbackIntoView) {
       anchorRef.current?.scrollIntoView({ block: 'end' });
     }
+  };
+  const frame1 = requestAnimationFrame(() => {
+    snap();
+    frame2 = requestAnimationFrame(snap);
   });
-  return () => cancelAnimationFrame(frame);
+  return () => {
+    cancelAnimationFrame(frame1);
+    if (frame2) cancelAnimationFrame(frame2);
+  };
 }
 
 /**
@@ -899,23 +917,26 @@ function LiveProposalCard({ threadKey, chatId, exchangeId, exchangeRunning, prop
 export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
   const { fail } = useApp();
   const thread = useThread(threadKey);
+  const busy = useAgentBusy();
   const last = useRef<HTMLDivElement>(null);
   const prevCount = useRef(0);
   const count = thread?.exchanges.length ?? 0;
   const latest = thread?.exchanges.at(-1);
   const proposalCount = latest?.proposals.length ?? 0;
   const continuationSig = latest?.continuations?.map(entry => `${entry.id}:${entry.text.length}:${entry.complete ? 1 : 0}:${entry.error ? 1 : 0}`).join('|') ?? '';
-  const hasReplies = Boolean(thread?.replies?.replies.length);
-  const nearBottomRef = useStickToBottom(last, `${threadKey}:${count > 0 ? 1 : 0}`);
-  // Keep new questions in view, and keep streaming content/cards scrolled when the reader was at the bottom before commit.
+  const repliesSig = !busy && !latest?.running && thread?.replies?.replies.length ? thread.replies.replies.join('\n') : '';
+  const attachSig = !latest?.running ? `${latest?.feeds?.length ?? 0}:${latest?.links?.length ?? 0}:${latest?.shows?.length ?? 0}` : '';
+  const nearBottomRef = useStickToBottom(last, `${threadKey}:${count > 0 || Boolean(repliesSig) ? 1 : 0}`);
+  // Keep new questions in view, and keep streaming content, cards, attachments, and reply buttons scrolled when the reader was at the bottom.
   useEffect(() => {
     const newTurn = count > prevCount.current;
     prevCount.current = count;
-    if (!newTurn && !latest?.running && !continuationSig && proposalCount === 0 && !latest?.text && !latest?.error && !hasReplies) return;
+    if (newTurn) nearBottomRef.current = true;
+    if (!newTurn && !latest?.running && !continuationSig && proposalCount === 0 && !latest?.text && !latest?.error && !repliesSig && !attachSig) return;
     if (!newTurn && !nearBottomRef.current) return;
     return scheduleScrollToBottom(last, nearBottomRef, { fallbackIntoView: newTurn });
-  }, [count, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, hasReplies, nearBottomRef]);
-  if (!count) return thread?.replies ? <Replies threadKey={threadKey} /> : null;
+  }, [count, busy, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, repliesSig, attachSig, nearBottomRef]);
+  if (!count) return repliesSig ? <div ref={last}><Replies threadKey={threadKey} /></div> : null;
   return (
     <section className="answers" aria-label="Answers" aria-live="polite">
       {thread!.exchanges.map((exchange, index) => (

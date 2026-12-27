@@ -86,9 +86,20 @@ export function useStoredChatPoll({
       if (eventThreadKey && detail?.threadKey && detail.threadKey !== eventThreadKey) return;
       setPollTick(tick => tick + 1);
     };
+    const onRefresh = () => {
+      if (!running) setPollTick(tick => tick + 1);
+    };
     window.addEventListener('fn:chat-continued', onContinued);
-    return () => window.removeEventListener('fn:chat-continued', onContinued);
-  }, [chatId, eventThreadKey]);
+    window.addEventListener('fn:chats-changed', onRefresh);
+    window.addEventListener('fn:agent-turn-done', onRefresh);
+    window.addEventListener('focus', onRefresh);
+    return () => {
+      window.removeEventListener('fn:chat-continued', onContinued);
+      window.removeEventListener('fn:chats-changed', onRefresh);
+      window.removeEventListener('fn:agent-turn-done', onRefresh);
+      window.removeEventListener('focus', onRefresh);
+    };
+  }, [chatId, eventThreadKey, running]);
 
   useEffect(() => {
     if (!chatId) {
@@ -257,17 +268,21 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   const earlier = stored && stored.chatId === chatId ? settledMessages(stored.messages, thread?.exchanges ?? []) : [];
   const hasLiveExchange = Boolean(thread && thread.exchanges.length > 0);
   const hasIncomplete = earlier.some(message => !message.complete);
+  const lastEarlierId = earlier.at(-1)?.id ?? '';
   const lastEarlierTextLen = earlier.at(-1)?.text.length ?? 0;
   const nearBottomRef = useStickToBottom(sectionRef, `${chatId ?? ''}:${earlier.length > 0 ? 1 : 0}`);
-  // Scroll to bottom on initial load when requested, or during streaming only if the reader was at the bottom before commit.
+  // Scroll to bottom on initial load when requested, or when fresh messages arrive while the reader was at the bottom.
   useEffect(() => {
     if (!earlier.length) return;
     const firstLoad = Boolean(chatId && initialScrolledChat.current !== chatId && (scrollToEnd || hasLiveExchange));
-    if (firstLoad) initialScrolledChat.current = chatId;
+    if (firstLoad) {
+      initialScrolledChat.current = chatId;
+      nearBottomRef.current = true;
+    }
     if (!firstLoad && !hasIncomplete && pollTick === 0) return;
     if (!firstLoad && !nearBottomRef.current) return;
     return scheduleScrollToBottom(sectionRef, nearBottomRef, { selector: '.detail-scroll' });
-  }, [chatId, earlier.length, scrollToEnd, hasLiveExchange, hasIncomplete, lastEarlierTextLen, pollTick, nearBottomRef]);
+  }, [chatId, earlier.length, scrollToEnd, hasLiveExchange, hasIncomplete, lastEarlierId, lastEarlierTextLen, pollTick, nearBottomRef]);
   if (!stored || stored.chatId !== chatId || !earlier.length) return null;
   // A cited story opens here in the reader. One that has left the library (404) opens as its page.
   const cited = (item: ChatMessage['citations'][number]) => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen, error => {

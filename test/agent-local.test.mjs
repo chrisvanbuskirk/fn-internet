@@ -1610,3 +1610,34 @@ test('saving identical local-model settings (same API key or null when unset) do
   assert.equal(ev2.some(e => e.type === 'error'), false);
   assert.equal(ev2.filter(e => e.type === 'text').map(e => e.text).join(''), 'Completed cleanly.');
 });
+
+test('turnPrompt includes today’s current date and Ask-each-time refusal instructs explicit provider prompt', async t => {
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-today-prompt-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const service = new InternetService(dir, []);
+  t.after(() => service.close());
+  service.credentialSet('brave.apiKey', 'brave-test-key-123456');
+  service.credentialSet('perplexity.apiKey', 'pplx-test-key-123456');
+
+  let seenPrompt = '';
+  let refusalReason = '';
+  const fakeRuntime = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({
+      id: 'local-model', name: 'Local model', provider: '127.0.0.1', dataUrl: 'https://fninter.net/docs/architecture.html',
+      ready: true, version: null, method: 'other', plan: 'self-hosted', versionChecked: true, problem: null,
+    }),
+    async *turn(input) {
+      seenPrompt = input.prompt;
+      const res = await input.callTool('web_search', { provider: 'brave', query: 'chip controls' });
+      refusalReason = res.reason ?? '';
+      yield { type: 'text', text: 'Which search provider would you like me to use?' };
+    },
+  };
+  const agent = new Agent(service, { runtimes: [fakeRuntime], now: () => Date.parse('2026-12-27T17:00:00.000Z') });
+  const run = await agent.begin({ question: 'Find more articles about this on the web', runtime: 'local-model' });
+  for await (const _e of run(new AbortController().signal)) { /* drain */ }
+  assert.match(seenPrompt, /^Today is .*2026 \(2026-12-27\)\./);
+  assert.match(refusalReason, /Explicitly ask the person in your reply which provider to use/);
+  assert.match(refusalReason, /suggest_replies/);
+});

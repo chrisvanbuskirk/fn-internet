@@ -273,7 +273,7 @@ function resolveImplicitLocalProvider(
   if (configured.length === 1) return { provider: configured[0]! };
   const names = configured.map(id => searchProviderInfo(id).company);
   return {
-    reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
+    reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Explicitly ask the person in your reply which provider to use (and offer them with suggest_replies), or let them choose a default in Settings -> Agent.`,
   };
 }
 

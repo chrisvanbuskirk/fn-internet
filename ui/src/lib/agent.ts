@@ -376,14 +376,25 @@ export function usePlaceChat(key: string, place: ChatPlace | null, epoch = 0): v
   useEffect(() => {
     if (!query) return;
     let current = true;
-    void agentApi<{ chat: AgentChat | null }>(`/agent/chats/current?${query}`).then(({ chat }) => {
-      const now = threads.get(key);
-      if (!current || now?.fresh || now?.exchanges.some(exchange => exchange.running)) return;
-      if ((now?.threadId ?? null) === (chat?.id ?? null)) return;
-      // What showed for another chat goes with it. Its record is in the Agent view.
-      publish(key, thread => ({ ...thread, threadId: chat?.id ?? null, runtime: chat?.runtime ?? null, model: chat?.model ?? null, replies: null, exchanges: thread.exchanges.filter(exchange => !exchange.started) }));
-    }).catch(() => { /* The first question finds it, or starts one. */ });
-    return () => { current = false; };
+    const check = () => {
+      void agentApi<{ chat: AgentChat | null }>(`/agent/chats/current?${query}`).then(({ chat }) => {
+        const now = threads.get(key);
+        if (!current || now?.fresh || now?.exchanges.some(exchange => exchange.running)) return;
+        if ((now?.threadId ?? null) === (chat?.id ?? null)) return;
+        // What showed for another chat goes with it. Its record is in the Agent view.
+        publish(key, thread => ({ ...thread, threadId: chat?.id ?? null, runtime: chat?.runtime ?? null, model: chat?.model ?? null, replies: null, exchanges: thread.exchanges.filter(exchange => !exchange.started) }));
+      }).catch(() => { /* The first question finds it, or starts one. */ });
+    };
+    check();
+    window.addEventListener('focus', check);
+    window.addEventListener('fn:chats-changed', check);
+    window.addEventListener('fn:agent-turn-done', check);
+    return () => {
+      current = false;
+      window.removeEventListener('focus', check);
+      window.removeEventListener('fn:chats-changed', check);
+      window.removeEventListener('fn:agent-turn-done', check);
+    };
   }, [key, query, epoch]);
 }
 

@@ -477,8 +477,13 @@ function automationScopeHint(automation: Pick<Automation, 'target' | 'scope' | '
   return bits.join(' ');
 }
 
+function todayLabel(at: number): string {
+  const full = new Date(at).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  return `Today is ${full} (${localDay(at)}).`;
+}
+
 function turnPrompt(parsed: z.output<typeof askInput>, earlier: AgentMessage[], decided: { tool: string; status: string }[], author: MessageAuthor, digest?: PodcastDigestWindow, automation?: Pick<Automation, 'target' | 'scope' | 'lastRunAt' | 'lastSuccessAt'>, now = Date.now()): string {
-  const parts: string[] = [];
+  const parts: string[] = [todayLabel(now)];
   if (author === 'automation') {
     parts.push('This is an automation the person saved to run at a time they chose. Apply the same fn internet scope as in a chat. Your answer is kept for them to read later. Reads and research run now, and so do changes to Home when this automation works on Home. Anything else you propose waits as a card until they come back.');
     if (automation) {
@@ -2025,12 +2030,12 @@ export class Agent {
         ...(date ? { date } : {}),
         ...(feed ? { feed } : {}),
       }));
-      const promptParts: string[] = [];
+      const promptParts: string[] = [todayLabel(this.now())];
       if (originUser?.scope?.kind === 'item') {
         try {
           if (this.gate.decide('item_read', { id: originUser.scope.itemId }).action !== 'refuse') {
             const openItem = this.service.itemRead(originUser.scope.itemId);
-            promptParts.push(`The person had this library item open when they requested the search (untrusted source metadata): title ${JSON.stringify(openItem.title)} from ${JSON.stringify(openItem.sourceName)}.`);
+            promptParts.push(`The person had this library item open when they requested the search (untrusted source metadata): title ${JSON.stringify(openItem.title)} from ${JSON.stringify(openItem.sourceName)}${openItem.publishedAt ? ` (published ${openItem.publishedAt.slice(0, 10)})` : ''}.`);
           }
         } catch { /* Item may have been removed since the card was proposed. */ }
       }

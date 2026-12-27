@@ -248,15 +248,19 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   };
   const last = useRef<HTMLDivElement>(null);
   const initialScrolledChat = useRef<string | null>(null);
+  const lastStoredId = messages.at(-1)?.id ?? '';
   const lastStoredTextLen = messages.at(-1)?.text.length ?? 0;
   const nearBottomRef = useStickToBottom(last, chatId);
   useEffect(() => {
     if (foundMessage || !messages.length) return;
     const firstForChat = initialScrolledChat.current !== chatId;
-    if (firstForChat) initialScrolledChat.current = chatId;
+    if (firstForChat) {
+      initialScrolledChat.current = chatId;
+      nearBottomRef.current = true;
+    }
     if (!firstForChat && !nearBottomRef.current) return;
     return scheduleScrollToBottom(last, nearBottomRef, { selector: '.detail-scroll', fallbackIntoView: true });
-  }, [chatId, foundMessage, messages.length, lastStoredTextLen, nearBottomRef]);
+  }, [chatId, foundMessage, messages.length, lastStoredId, lastStoredTextLen, nearBottomRef]);
   return (
     <section className="detail-pane" aria-label="Chat">
       {chat && <ChatBar chat={chat} automationNoteId={automationNoteId} editing={editing} actions={actions} onMenu={place => onMenu(chat, place)} />}
@@ -617,9 +621,13 @@ export function AgentView() {
     const refresh = () => setReload(value => value + 1);
     window.addEventListener('fn:notes-changed', refresh);
     window.addEventListener('fn:chats-changed', refresh);
+    window.addEventListener('fn:agent-turn-done', refresh);
+    window.addEventListener('focus', refresh);
     return () => {
       window.removeEventListener('fn:notes-changed', refresh);
       window.removeEventListener('fn:chats-changed', refresh);
+      window.removeEventListener('fn:agent-turn-done', refresh);
+      window.removeEventListener('focus', refresh);
     };
   }, []);
   const unsent = useThread(chatId ? null : NEW_CHAT);
