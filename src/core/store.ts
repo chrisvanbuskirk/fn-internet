@@ -935,8 +935,13 @@ export class Store {
   }
 
   /** A turn that turned out to need longer, such as writing a page. Only the turn holding the chat can do this. */
-  chatTurnExtend(id: string, token: string, until: string): void {
-    this.db.prepare('UPDATE agent_chats SET turn_until = ? WHERE id = ? AND turn_token = ?').run(until, id, token);
+  chatTurnExtend(id: string, token: string, until: string): boolean {
+    return Number(this.db.prepare('UPDATE agent_chats SET turn_until = ? WHERE id = ? AND turn_token = ?').run(until, id, token).changes) === 1;
+  }
+
+  /** Checks whether `token` still owns the active turn lease on `id`. */
+  chatTurnOwned(id: string, token: string): boolean {
+    return this.db.prepare('SELECT 1 FROM agent_chats WHERE id = ? AND turn_token = ?').get(id, token) !== undefined;
   }
 
   chatTurnEnd(id: string, token: string): void {
@@ -962,19 +967,23 @@ export class Store {
 
   /** Keeps an answer as it is written, so a crash loses at most the last moment of it. */
   messageProgress(id: string, text: string, tools: AgentMessage['tools'], feeds: SearchFeed[] = [], shows: SuggestedShow[] = [], links: SearchLink[] = []): void {
-    this.db.prepare('UPDATE agent_messages SET text = ?, tools = ?, feeds = ?, links = ?, shows = ? WHERE id = ?').run(text, JSON.stringify(tools), JSON.stringify(feeds), JSON.stringify(links), JSON.stringify(shows), id);
+    this.db.prepare('UPDATE agent_messages SET text = ?, tools = ?, feeds = ?, links = ?, shows = ? WHERE id = ? AND complete = 0').run(text, JSON.stringify(tools), JSON.stringify(feeds), JSON.stringify(links), JSON.stringify(shows), id);
   }
 
-  messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[] }, now: string): void {
+  messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[] }, now: string): boolean {
+    let updated = false;
     this.atomically(() => {
-      this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, links = ?, shows = ?, error = ?, complete = 1 WHERE id = ?')
-        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.links ?? []), JSON.stringify(result.shows ?? []), result.error, id);
+      const changed = Number(this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, links = ?, shows = ?, error = ?, complete = 1 WHERE id = ? AND chat_id = ?')
+        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.links ?? []), JSON.stringify(result.shows ?? []), result.error, id, chatId).changes);
+      if (changed !== 1) return;
+      updated = true;
       if (result.citations.length) {
         const addCite = this.db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
         for (const cited of result.citations) addCite.run(chatId, cited.id);
       }
       this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(now, chatId);
     });
+    return updated;
   }
 
   /** An unfinished answer in a chat nobody holds was left by a process that died. */
@@ -1038,6 +1047,13 @@ export class Store {
 
   proposalAll(chatId: string): AgentProposal[] {
     return this.db.prepare('SELECT * FROM agent_proposals WHERE chat_id = ? ORDER BY created_at, id').all(chatId).map(row => proposalFromRow(row, this.podcasts));
+  }
+
+  /** Fetches all proposals attached to a specific set of messages so long histories with >500 proposals never hide recent cards. */
+  proposalListForMessages(chatId: string, messageIds: readonly string[]): AgentProposal[] {
+    if (!messageIds.length) return [];
+    const placeholders = messageIds.map(() => '?').join(', ');
+    return this.db.prepare(`SELECT * FROM agent_proposals WHERE chat_id = ? AND message_id IN (${placeholders}) ORDER BY created_at, id`).all(chatId, ...messageIds).map(row => proposalFromRow(row, this.podcasts));
   }
 
   /** Searches titles people chose, messages with what they cite, and proposals. Pieces of words count when no whole word matches. */
@@ -1175,6 +1191,69 @@ export class Store {
 
   proposalExpire(now: string): void {
     this.db.prepare("UPDATE agent_proposals SET status = 'expired', decided_at = ? WHERE status = 'open' AND expires_at <= ?").run(now, now);
+  }
+
+  /**
+   * Atomically marks a `working` proposal as `applied` and inserts its continuation assistant message,
+   * verifying that `token` still owns the chat's active lease so an expired owner can never overwrite recovery
+   * or append into another turn, and a failed message write never leaves the proposal marked applied.
+   */
+  proposalApplyWithMessage(params: {
+    proposalId: string;
+    detail: string | null;
+    chatId: string;
+    token: string;
+    extendUntil?: string;
+    message: Omit<AgentMessage, 'seq'>;
+    now: string;
+  }): boolean {
+    const { proposalId, detail, chatId, token, extendUntil, message, now } = params;
+    let applied = false;
+    this.atomically(() => {
+      const owned = this.db.prepare('SELECT 1 FROM agent_chats WHERE id = ? AND turn_token = ?').get(chatId, token);
+      if (!owned) return;
+      const changed = Number(
+        this.db.prepare("UPDATE agent_proposals SET status = 'applied', outcome = ?, decided_at = ? WHERE id = ? AND chat_id = ? AND status = 'working'")
+          .run(detail, now, proposalId, chatId).changes,
+      );
+      if (changed !== 1) return;
+      if (extendUntil) {
+        this.db.prepare('UPDATE agent_chats SET turn_until = ? WHERE id = ? AND turn_token = ?').run(extendUntil, chatId, token);
+      }
+      this.messageAdd(message);
+      applied = true;
+    });
+    return applied;
+  }
+
+  /** Marks a `working` proposal as `failed` only while it is still `working` and `token` still owns the chat lease. */
+  proposalFailIfOwned(id: string, chatId: string, token: string, outcome: string, now: string): boolean {
+    return Number(
+      this.db.prepare(`UPDATE agent_proposals SET status = 'failed', outcome = ?, decided_at = ?
+        WHERE id = ? AND chat_id = ? AND status = 'working'
+        AND EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = ? AND c.turn_token = ?)`).run(outcome, now, id, chatId, chatId, token).changes,
+    ) === 1;
+  }
+
+  /**
+   * Marks proposals left in `working` after a process crash/quit (where the chat no longer holds an active lease)
+   * as interrupted so cards never hang forever in a spinner state, and bumps chat updated_at for sync clients.
+   */
+  proposalRecoverAbandoned(now: string, tool?: string): void {
+    const toolClause = tool ? ' AND tool = ?' : '';
+    const params = tool ? [tool, now] : [now];
+    this.atomically(() => {
+      const affected = this.db.prepare(`SELECT DISTINCT chat_id FROM agent_proposals
+        WHERE status = 'working'${toolClause}
+        AND NOT EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = agent_proposals.chat_id AND c.turn_until IS NOT NULL AND c.turn_until > ?)`).all(...params) as { chat_id: string }[];
+      if (!affected.length) return;
+      const updateParams = tool ? [now, tool, now] : [now, now];
+      this.db.prepare(`UPDATE agent_proposals SET status = 'failed', outcome = COALESCE(outcome, 'Interrupted when fn internet closed.'), decided_at = ?
+        WHERE status = 'working'${toolClause}
+        AND NOT EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = agent_proposals.chat_id AND c.turn_until IS NOT NULL AND c.turn_until > ?)`).run(...updateParams);
+      const touch = this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?');
+      for (const row of affected) touch.run(now, row.chat_id);
+    });
   }
 
   blueskyIdentity(): {id:string;username:string;name:string}|undefined {

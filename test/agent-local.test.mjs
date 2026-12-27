@@ -1195,6 +1195,7 @@ test('LocalModelRuntime preserves thinking-off answers, real short answers, part
         send({ choices: [{ delta: { content: 'Approve the card below.' }, finish_reason: 'stop' }] });
       }
     } else if (mode === 'partial-text-on-length-cutoff') {
+      send({ choices: [{ delta: { reasoning_content: 'Checking context...' } }] });
       send({ choices: [{ delta: { content: 'Substantive partial answer before hitting limit.' }, finish_reason: 'length' }] });
     } else if (mode === 'reread-after-write') {
       if (stepCount === 1) {
@@ -1415,4 +1416,156 @@ test('Agent expands turn-seen short IDs in tool arguments and note_save, returns
   assert.equal(imported.imported, 1);
   const importedChat = agent.readChat('imported-chat-links-1');
   assert.equal(importedChat.messages.items[0].links, undefined, 'imported chat must never keep links');
+});
+
+test('selectLocalTools keeps pure web searches compact, ThinkFilter drops unclosed reasoning on abort, and citations SSE emits core-normalized text without ambiguous prefix hijacking', async t => {
+  // 1. Pure web search question should NOT drag in podcast/youtube/catalog/source_add schemas.
+  const all = [
+    'library_research', 'items_list', 'item_read', 'item_article', 'items_update', 'today_read', 'edition',
+    'sources_list', 'sources_find', 'note_save', 'notes_list', 'note_read', 'web_search', 'suggest_sources',
+    'suggest_replies', 'catalog_search', 'podcast_search', 'podcast_top', 'podcast_queue', 'youtube_search',
+    'source_add_found', 'source_add_address', 'home_read', 'home_publish', 'channel_read',
+  ].map(name => ({ name, description: name, inputSchema: { type: 'object', properties: {} } }));
+  const picked = selectLocalTools(all, {
+    scopeKind: null,
+    userText: 'Let me know about other stories about Kwanzaa around the web.',
+    configuredSearchProviders: ['codex'],
+    defaultSearchProvider: 'codex',
+  }).map(tool => tool.name);
+  assert.equal(picked.includes('web_search'), true);
+  assert.equal(picked.includes('podcast_search'), false);
+  assert.equal(picked.includes('youtube_search'), false);
+  assert.equal(picked.includes('catalog_search'), false);
+  assert.equal(picked.includes('source_add_found'), false);
+
+  // 2. ThinkFilter.flush(false) drops unclosed prefilled reasoning instead of leaking it on abort/truncation.
+  const filter = new ThinkFilter({ expectPrefilledThink: true });
+  assert.equal(filter.push('internal chain of thought without closing tag'), '');
+  assert.equal(filter.flush(false), '', 'aborted unclosed prefilled think must not leak');
+  const cleanFilter = new ThinkFilter({ expectPrefilledThink: true });
+  assert.equal(cleanFilter.push('short plain answer with no think tag'), '');
+  assert.equal(cleanFilter.flush(true), 'short plain answer with no think tag', 'clean finish preserves plain non-think answer');
+
+  // 3. Ambiguous prefix stay literal while unambiguous full ID resolves cleanly (no client-side hijacking).
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-ambig-cite-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rss = {
+    id: 'rss', name: 'Websites', description: 'Web feeds', configSchema: { parse: value => value },
+    sync: async () => ({
+      items: [
+        { externalId: 'ext-1', title: 'Alpha Story', url: 'https://example.com/a', summary: 'One', kind: 'article', publishedAt: '2026-12-25T10:00:00.000Z' },
+        { externalId: 'ext-2', title: 'Beta Story', url: 'https://example.com/b', summary: 'Two', kind: 'article', publishedAt: '2026-12-25T11:00:00.000Z' },
+      ],
+    }),
+  };
+  const service = new InternetService(dir, [rss]);
+  t.after(() => service.close());
+  const source = service.sourceAdd({ connectorId: 'rss', name: 'Feed', config: { url: 'https://example.com/feed.xml' } });
+  await service.sync(source.id);
+  const items = service.itemList({ limit: 5 }).items;
+  // Insert deterministic colliding-prefix item IDs directly via store so both share prefix `deadbeef`.
+  const store = service.agentStore();
+  const id1 = 'deadbeef-1111-4000-8000-000000000001';
+  const id2 = 'deadbeef-2222-4000-8000-000000000002';
+  store.db.exec('PRAGMA foreign_keys = OFF');
+  store.db.prepare('UPDATE items SET id = ? WHERE id = ?').run(id1, items[0].id);
+  store.db.prepare('UPDATE items SET id = ? WHERE id = ?').run(id2, items[1].id);
+  store.db.exec('PRAGMA foreign_keys = ON');
+
+  const fakeRuntime = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({
+      id: 'local-model', name: 'Local model', provider: '127.0.0.1', dataUrl: 'https://fninter.net/docs/architecture.html',
+      ready: true, version: null, method: 'other', plan: 'self-hosted', versionChecked: true, problem: null,
+    }),
+    async *turn(input) {
+      await input.callTool('items_list', { connectorId: 'rss', limit: 5 });
+      yield { type: 'text', text: `Exact item:${id1} and ambiguous item:deadbeef.` };
+    },
+  };
+  const agent = new Agent(service, { runtimes: [fakeRuntime] });
+  const run = await agent.begin({ question: 'List items', runtime: 'local-model' });
+  const events = [];
+  for await (const e of run(AbortSignal.timeout(5_000))) events.push(e);
+  const citeEvent = events.find(e => e.type === 'citations');
+  assert.deepEqual(citeEvent?.items.map(i => i.id), [id1]);
+  assert.equal(citeEvent?.text, undefined, 'ambiguous prefix was not rewritten');
+  const storedMsg = agent.readChat(events.find(e => e.type === 'started').chatId).messages.items.at(-1);
+  assert.equal(storedMsg.text, `Exact item:${id1} and ambiguous item:deadbeef.`);
+});
+
+test('Round 2 local-model fixes: truncated prefilled reasoning never leaks, stepAllowed blocks unoffered tools, and short follow-up keeps domain tools', async t => {
+  const mkTool = name => ({ name, description: name, jsonSchema: { type: 'object', properties: {} } });
+  // 1. Short follow-up preserves prior domain tools (podcasts) without leaking prior web-search authorization.
+  const catalog = Array.from({ length: 25 }, (_, i) => mkTool(i === 0 ? 'items_list' : i === 1 ? 'podcast_search' : i === 2 ? 'web_search' : i === 3 ? 'source_add_found' : `extra_${i}`));
+  const followUp = selectLocalTools(catalog, {
+    scopeKind: null,
+    userText: 'StarTalk Radio',
+    previousUserText: 'Which podcast should I follow?',
+    configuredSearchProviders: ['codex'],
+    defaultSearchProvider: 'codex',
+  }).map(t => t.name);
+  assert.equal(followUp.includes('podcast_search'), true, 'short follow-up retains podcast tools from previous user turn');
+  assert.equal(followUp.includes('web_search'), false, 'short follow-up does not gain web_search');
+
+  // 2. Truncated prefilled <think> reasoning with finish_reason="length" + [DONE] never leaks to visible text.
+  let mode = 'truncated-think';
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'qwen3.6-35b-a3b' }] }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const send = obj => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+      if (mode === 'truncated-think') {
+        send({ choices: [{ delta: { content: 'SECRET_PREFILLED_THOUGHT_LEAK without closing tag' }, finish_reason: 'length' }] });
+        res.write('data: [DONE]\n\n');
+        res.end();
+      } else if (mode === 'unoffered-step-tool') {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const hasToolMsg = body.messages.some(m => m.role === 'tool');
+        if (!hasToolMsg) {
+          send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'podcast_search', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] });
+        } else {
+          send({ choices: [{ delta: { content: 'Answered without unoffered tool.' }, finish_reason: 'stop' }] });
+        }
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const runtime = new LocalModelRuntime({
+    source: {
+      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', endpointId: 'ep-r2' }),
+      apiKey: () => ({ configured: false, unreadable: false }),
+      generation: () => 1,
+    },
+  });
+
+  const evThink = [];
+  for await (const e of runtime.turn({
+    system: 'Test', prompt: 'Explain', model: 'qwen3.6-35b-a3b', tools: [mkTool('items_list')],
+    callTool: async () => ({ status: 'ok' }),
+  }, AbortSignal.timeout(5_000))) evThink.push(e);
+  assert.equal(evThink.filter(e => e.type === 'text').map(e => e.text).join(''), '', 'unclosed prefilled reasoning must not emit visible text on finish_reason=length');
+  assert.equal(evThink.at(-1)?.type, 'failed');
+
+  // 3. Tool excluded by selectLocalTools (not in stepAllowed) cannot execute even if it exists in input.tools!
+  mode = 'unoffered-step-tool';
+  const executed = [];
+  const evStep = [];
+  for await (const e of runtime.turn({
+    system: 'Test', prompt: 'List items', model: 'qwen3.6-35b-a3b', tools: catalog,
+    localHint: { scopeKind: null, userText: 'List my recent articles' },
+    callTool: async name => { executed.push(name); return { status: 'ok' }; },
+  }, AbortSignal.timeout(5_000))) evStep.push(e);
+  assert.deepEqual(executed, [], 'unoffered tool from full catalog must be refused by stepAllowed');
+  assert.match(evStep.filter(e => e.type === 'text').map(e => e.text).join(''), /Answered without unoffered tool/);
 });

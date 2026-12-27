@@ -1,8 +1,8 @@
+import { citationKey, citationParts } from '../../../src/core/citations.ts';
+import { collectRenderedVerifiedUrls } from './answer-markdown.ts';
 import { safeLink } from './links.ts';
 
 const READS_LIBRARY = new Set(['items_list', 'item_read', 'today_read', 'edition', 'sources_list', 'sources_find', 'catalog_search', 'chat_list', 'chat_read', 'chat_search', 'notes_list', 'note_read', 'library_status', 'collection_log', 'schedule_read', 'retention_read', 'app_settings_read', 'x_feed_status']);
-const BARE_URL_TOKEN = /https?:\/\/[^\s<>()[\]"']+/g;
-const MARKDOWN_LINK_TARGET = /\]\((https?:\/\/[^\s)\n]+)\)/g;
 
 /** What the agent is doing, from the last tool it used. A model writing a page streams nothing for a minute, so this is all there is to go on. */
 export function workingLabel(tool: string | null): string {
@@ -30,7 +30,7 @@ export function workingLabel(tool: string | null): string {
 
 /**
  * Accurate progress label for an in-progress stored message (such as a post-approval web search continuation
- * or a reloaded turn). Never shows "Searching the web" after web_search has already succeeded.
+ * or a reloaded turn). Never shows "Searching the web" after web_search has succeeded, or when pending/refused/failed.
  */
 export function storedWorkingLabel(message: {
   text: string;
@@ -43,6 +43,10 @@ export function storedWorkingLabel(message: {
     return searched ? 'Writing summary' : 'Writing answer';
   }
   const last = tools.at(-1);
+  if (last?.name === 'web_search') {
+    if (last.status === 'pending') return 'Waiting for approval';
+    if (last.status === 'refused' || last.status === 'error') return 'Working';
+  }
   if (searched) {
     if (last?.name === 'suggest_sources') return 'Preparing source suggestions';
     const count = message.links?.length ?? 0;
@@ -50,18 +54,20 @@ export function storedWorkingLabel(message: {
       ? `Found ${count} ${count === 1 ? 'result' : 'results'}, summarizing`
       : 'Summarizing search results';
   }
+  if (last?.name === 'web_search') return 'Searching the web';
   return workingLabel(last?.name ?? null);
 }
 
 /**
- * Returns only verified web search links that are not already shown as feed rows or linked inline
- * inside the answer text (matching AnswerText's exact safeLink normalization), so every result is
- * clickable once and never duplicated in a wall below an already-linked summary.
+ * Returns only verified web search links that are not already shown as feed rows or rendered as
+ * interactive inline links inside the answer text (using AnswerText's exact parser and safeLink
+ * normalization), so every result is clickable once and never duplicated or silently lost.
  */
 export function unlinkedSearchLinks<Link extends { title: string; url: string }>(
   links: readonly Link[],
   feeds: readonly { url: string }[] | undefined,
   text: string | undefined,
+  cited?: readonly { id: string; seconds?: number }[] | undefined,
 ): { items: Link[]; inlineCount: number } {
   const feedUrls = new Set<string>();
   for (const feed of feeds ?? []) {
@@ -69,20 +75,24 @@ export function unlinkedSearchLinks<Link extends { title: string; url: string }>
     if (safe) feedUrls.add(safe);
     feedUrls.add(feed.url);
   }
-  const citedInText = new Set<string>();
-  if (text && text.includes('http')) {
-    // Strip fenced and inline code spans since AnswerText renders code verbatim rather than as clickable links.
-    const prose = text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]+`/g, ' ');
-    for (const match of prose.matchAll(MARKDOWN_LINK_TARGET)) {
-      const safe = safeLink(match[1]?.trim());
-      if (safe) citedInText.add(safe);
-    }
-    for (const match of prose.matchAll(BARE_URL_TOKEN)) {
-      const trimmed = match[0].replace(/[.,;:!?)]+$/, '');
-      const safe = safeLink(trimmed);
-      if (safe) citedInText.add(safe);
-    }
+  const verifiedSet = new Set<string>();
+  for (const link of links) {
+    const safe = safeLink(link.url);
+    if (safe) verifiedSet.add(safe);
   }
+  const knownCitations = cited?.length ? new Set(cited.map(item => citationKey(item))) : null;
+  const matchCitationTarget = knownCitations
+    ? (target: string): string | null => {
+      const nonEmpty = citationParts(target.trim()).filter(part => part !== '');
+      const first = nonEmpty.length === 1 ? nonEmpty[0] : undefined;
+      if (first && typeof first !== 'string') {
+        const key = citationKey(first);
+        if (knownCitations.has(key)) return key;
+      }
+      return null;
+    }
+    : undefined;
+  const citedInText = text ? collectRenderedVerifiedUrls(text, verifiedSet, safeLink, matchCitationTarget) : new Set<string>();
   const seen = new Set<string>();
   const items: Link[] = [];
   let inlineCount = 0;

@@ -120,14 +120,14 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   readonly id = 'claude-code';
   // The agent itself may not be called Claude Code, though the app can say that it runs it.
   readonly name = 'Claude';
-  private readonly detector: Pick<AgentCliDetector, 'status' | 'launch'>;
+  private readonly detector: Pick<AgentCliDetector, 'status' | 'launch'> & { refresh?(force?: boolean): Promise<Awaited<ReturnType<AgentCliDetector['status']>>> };
   private readonly workDirectory: string;
   private readonly version: string;
   private readonly sdk: Sdk | undefined;
   private readonly listModelsMs: number;
   private readonly apiKey: () => string | undefined;
 
-  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'>; workDirectory: string; appVersion?: string; sdk?: Sdk; listModelsMs?: number; apiKey?: () => string | undefined }) {
+  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'> & { refresh?(force?: boolean): Promise<Awaited<ReturnType<AgentCliDetector['status']>>> }; workDirectory: string; appVersion?: string; sdk?: Sdk; listModelsMs?: number; apiKey?: () => string | undefined }) {
     this.listModelsMs = options.listModelsMs ?? LIST_MODELS_MS;
     this.detector = options.detector;
     this.workDirectory = options.workDirectory;
@@ -141,7 +141,16 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   async status(): Promise<RuntimeStatus> {
-    const cli = (await this.detector.status()).items.find(item => item.id === 'claude');
+    return this.readStatus(false);
+  }
+
+  async refreshStatus(): Promise<RuntimeStatus> {
+    return this.readStatus(true);
+  }
+
+  private async readStatus(force: boolean): Promise<RuntimeStatus> {
+    const report = force && this.detector.refresh ? await this.detector.refresh(true) : await this.detector.status();
+    const cli = report.items.find(item => item.id === 'claude');
     const version = cli?.version ?? null;
     const known = cliVersionState('claude', version);
     const savedKey = Boolean(this.savedApiKey());
@@ -234,10 +243,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   async search(request: NativeSearch, signal: AbortSignal): Promise<NativeSearchAnswer> {
     const launch = this.detector.launch('claude');
     if (!launch) throw new Error('Claude Code could not be found.');
-    const status = await this.status();
+    const status = await this.refreshStatus();
     if (!status.ready) throw new Error(status.problem ?? GENERIC);
     const savedKey = this.savedApiKey();
     const apiKey = Boolean(savedKey) || status.method === 'apiKey';
+    if (request.forbidApiKey && apiKey) {
+      throw new Error('Claude Code switched to API key billing since this search card was made, so nothing ran. Ask again for a new card.');
+    }
     const sdk = this.sdk ?? await import('@anthropic-ai/claude-agent-sdk');
     const abortController = new AbortController();
     const onAbort = () => abortController.abort();

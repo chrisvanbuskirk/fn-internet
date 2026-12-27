@@ -67,8 +67,9 @@ export function Home() {
   const [shownChat, setShownChat] = useState<string | null>(null);
   const thread = useThread(shownChat);
   const asking = Boolean(thread?.exchanges.some(exchange => exchange.running));
-  const threadTainted = Boolean(thread?.exchanges.some(exchange => exchange.readUntrusted || (exchange.error && exchange.tool)));
-  const cardWaiting = Boolean(thread?.exchanges.some(exchange => exchange.proposals.some(proposal => proposal.state === 'open')));
+  const continuing = Boolean(thread?.exchanges.some(exchange => exchange.continuations?.some(entry => !entry.complete)));
+  const threadTainted = Boolean(thread?.exchanges.some(exchange => exchange.readUntrusted || Boolean(exchange.continuations?.length) || (exchange.error && exchange.tool)));
+  const cardWaiting = Boolean(thread?.exchanges.some(exchange => exchange.proposals.some(proposal => proposal.state === 'open' || proposal.state === 'working')));
   const wasAsking = useRef(false);
   // Stay in the same Home design thread across iterative layout tweaks, rotating to a clean chat only if this chat read strangers' words.
   useEffect(() => {
@@ -104,7 +105,7 @@ export function Home() {
   const reload = useCallback(() => { void load().catch(fail); }, [fail, load]);
   const scheduled = useMemo(() => view && { design: view.design.id, changesAt: view.changesAt }, [view]);
   const ask = useMemo(() => ({ schedule: () => api<Schedule>('/home/schedule'), refresh: async () => (await api<ServerInfo>('/server')).schedule }), []);
-  useHomeSwitch(scheduled, { itemOpen: open !== null, answering: asking, cardWaiting, changing: busy }, reload, ask);
+  useHomeSwitch(scheduled, { itemOpen: open !== null, answering: asking || continuing, cardWaiting, changing: busy }, reload, ask);
   const change = useCallback((path: string, body: Record<string, unknown> = {}) => run(async () => {
     setOpen(null);
     setTryAgain(false);
@@ -386,7 +387,7 @@ export function Home() {
           {shownChat && (
             <div className="home-answers">
               <Answers threadKey={shownChat} onOpen={item => setOpen(item)} onChanged={() => void load().catch(fail)} />
-              {!asking && (
+              {!asking && !continuing && (
                 <div className="home-answers-bar">
                   {nextChat !== shownChat
                     ? <>

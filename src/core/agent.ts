@@ -56,6 +56,8 @@ export interface LocalTurnHint {
   itemConnectorId?: string | null;
   /** Trusted user text only (never assistant replies or untrusted feed content). */
   userText: string;
+  /** Previous trusted user turn for domain-tool continuity on short follow-up replies (never used for web-search authorization). */
+  previousUserText?: string;
   isAutomation?: boolean;
   configuredSearchProviders?: readonly DelegatedSearchProvider[];
   defaultSearchProvider?: DelegatedSearchProvider | null;
@@ -82,6 +84,8 @@ export interface AgentRuntime {
   id: string;
   name: string;
   status(): Promise<RuntimeStatus>;
+  /** Forces a fresh live auth/readiness probe (bypassing startup caches) before billing-sensitive actions. */
+  refreshStatus?(): Promise<RuntimeStatus>;
   /** What this login can run, from the CLI itself. It starts the CLI, and never asks a model anything. */
   models?(): Promise<AgentModel[]>;
   turn(input: TurnInput, signal: AbortSignal): AsyncIterable<RuntimeEvent>;
@@ -112,7 +116,7 @@ export type AgentEvent =
   /** A change that ran with no card, for the window to offer Undo on. It isn't stored, so it lasts as long as the answer is on screen. */
   | { type: 'undo'; undo: { id: string; text: string } }
   | { type: 'proposal'; proposal: AgentProposal }
-  | { type: 'citations'; items: CitedItem[] }
+  | { type: 'citations'; items: CitedItem[]; text?: string }
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; readUntrusted?: boolean };
 
@@ -120,7 +124,7 @@ export type ProposalOutcome =
   | { status: 'applied'; title: string; detail?: string; continuationMessageId?: string; podcastsChanged?: true; queueChanged?: true; audioNoteId?: string; notesChanged?: true; item?: Item; removed?: { itemId?: string; sourceId?: string } }
   | { status: 'declined'; title: string }
   | { status: 'failed'; message: string }
-  | { status: 'unavailable'; message: string };
+  | { status: 'unavailable'; message: string; retryable?: true };
 
 export interface AnswerSummary {
   chatId: string;
@@ -705,7 +709,11 @@ export class Agent {
   private readonly programHidden: readonly string[] | undefined;
   private active: AbortController | null = null;
   private activeRuntimeId: string | null = null;
+  private activeChatId: string | null = null;
+  private activeMessageId: string | null = null;
+  private continuationTask: Promise<void> | null = null;
   private runningAutomation: string | null = null;
+  private readonly runtimeMethods = new Map<string, RuntimeStatus['method']>();
   private readonly modelLists = new Map<string, { until: number; list: Promise<{ runtime: string; available: boolean; items: AgentModel[] }> }>();
   private hostSchedule: () => ScheduleStatus | null = () => null;
 
@@ -719,6 +727,11 @@ export class Agent {
     this.confirmationMs = options.confirmationMs ?? 7 * 24 * 60 * 60_000;
     this.now = options.now ?? Date.now;
     this.service.podcasts.chapterGenerator = (input, signal) => this.generatePodcastChapters(input, signal);
+    try {
+      // Only recover `web_search` working cards (which hold a SQLite turn lease); ordinary cards do not hold a lease
+      // and could still be running in another process or CLI/MCP invocation.
+      this.chats.proposalRecoverAbandoned(this.iso(), 'web_search');
+    } catch { /* Library may be unavailable or read-only in synthetic setups. */ }
   }
 
   /**
@@ -787,30 +800,43 @@ export class Agent {
     return this.searcher(CLI_SEARCH_INFO[provider].runtimeId);
   }
 
-  private readonly cliSearchMethods = new Map<CliSearchProvider, RuntimeStatus['method']>();
+  /** Whether a runtime is currently configured with API-key billing (vs subscription). */
+  runtimeUsesApiKey(runtimeId: string): boolean {
+    return this.runtimeMethods.get(runtimeId) === 'apiKey';
+  }
+
+  /** Refreshes one runtime's auth method (subscription vs apiKey) live before billing-sensitive checks. Returns false if probing failed. */
+  private async refreshRuntimeMethod(runtimeId: string): Promise<boolean> {
+    const runtime = this.runtimes.get(runtimeId);
+    if (!runtime) return true;
+    try {
+      const status = runtime.refreshStatus ? await runtime.refreshStatus() : await runtime.status();
+      this.runtimeMethods.set(runtimeId, status.method);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   /** Whether a delegated CLI search provider is currently configured with API-key billing (vs subscription). */
   cliSearchUsesApiKey(provider: CliSearchProvider): boolean {
-    return this.cliSearchMethods.get(provider) === 'apiKey';
+    return this.runtimeMethods.get(CLI_SEARCH_INFO[provider].runtimeId) === 'apiKey';
   }
 
   /** Signed-in agent CLIs on this computer that support isolated web search sessions. */
-  async availableCliSearchProviders(): Promise<{ id: CliSearchProvider; name: string; price: string; method: RuntimeStatus['method'] }[]> {
+  async availableCliSearchProviders(forceRefresh = false): Promise<{ id: CliSearchProvider; name: string; price: string; method: RuntimeStatus['method'] }[]> {
     const out: { id: CliSearchProvider; name: string; price: string; method: RuntimeStatus['method'] }[] = [];
     for (const id of CLI_SEARCH_PROVIDERS) {
       const info = CLI_SEARCH_INFO[id];
       const runtime = this.runtimes.get(info.runtimeId);
       if (!runtime?.search) {
-        this.cliSearchMethods.delete(id);
+        this.runtimeMethods.delete(info.runtimeId);
         continue;
       }
       try {
-        const status = await runtime.status();
-        if (!status.ready) {
-          this.cliSearchMethods.delete(id);
-          continue;
-        }
-        this.cliSearchMethods.set(id, status.method);
+        const status = forceRefresh && runtime.refreshStatus ? await runtime.refreshStatus() : await runtime.status();
+        this.runtimeMethods.set(info.runtimeId, status.method);
+        if (!status.ready) continue;
         const price = id === 'claude'
           ? (status.method === 'apiKey'
             ? 'Uses your Anthropic API key in an isolated Claude search session (about $0.01 a search plus tokens, capped at $0.25).'
@@ -823,7 +849,7 @@ export class Agent {
             : info.name;
         out.push({ id, name: label, price, method: status.method });
       } catch {
-        this.cliSearchMethods.delete(id);
+        // Leave unknown so callers can fail closed on billing checks.
       }
     }
     return out;
@@ -869,7 +895,19 @@ export class Agent {
   private iso(offsetMs = 0): string { return new Date(this.now() + offsetMs).toISOString(); }
 
   async status() {
-    return { available: true, busy: this.active !== null, readable: this.readable, runtimes: await Promise.all([...this.runtimes.values()].map(runtime => runtime.status())) };
+    const runtimes = await Promise.all([...this.runtimes.values()].map(async runtime => {
+      const s = await runtime.status();
+      this.runtimeMethods.set(runtime.id, s.method);
+      return s;
+    }));
+    return {
+      available: true,
+      busy: this.active !== null,
+      ...(this.activeChatId ? { activeChatId: this.activeChatId } : {}),
+      ...(this.activeMessageId ? { activeMessageId: this.activeMessageId } : {}),
+      readable: this.readable,
+      runtimes,
+    };
   }
 
   /** Drops cached model lists (and local-model probe cache) after runtime settings change. */
@@ -1020,6 +1058,30 @@ export class Agent {
     return running;
   }
 
+  /** Stops the running turn or approved web search only if it belongs to `chatId`. */
+  stopChat(chatId: string): boolean {
+    if (this.active && this.activeChatId === chatId) {
+      this.active.abort('stopped');
+      return true;
+    }
+    return false;
+  }
+
+  /** Waits up to `timeoutMs` for an in-flight post-approval search continuation to settle before shutdown. */
+  async waitForIdle(timeoutMs = 10_000): Promise<void> {
+    const pending = this.continuationTask;
+    if (!pending) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      pending.catch(() => {}),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+  }
+
   /** Stops the running turn only if it belongs to the specified runtime. */
   stopIfRuntime(runtimeId: string): boolean {
     if (this.active && this.activeRuntimeId === runtimeId) {
@@ -1159,8 +1221,9 @@ export class Agent {
     this.chats.messageSettle(id, this.iso(), STOPPED_BEFORE_FINISHING);
     const page = this.chats.messageList(id, limit, offset);
     this.chats.proposalExpire(this.iso());
+    this.chats.proposalRecoverAbandoned(this.iso(), 'web_search');
     const chat = shownChat(this.chat(id), shows);
-    const proposals = this.chats.proposalList({ chatId: id, limit: 500, offset: 0 }).items;
+    const proposals = this.chats.proposalListForMessages(id, page.items.map(message => message.id));
     return { chat, messages: { ...page, items: page.items.map(message => this.shownMessage(message, proposals)) } };
   }
 
@@ -1171,8 +1234,9 @@ export class Agent {
     const message = this.chats.messageGet(chatId, messageId);
     if (!message) throw new Error('That message isn\'t in this chat. Read the chat to find its messages.');
     this.chats.proposalExpire(this.iso());
+    this.chats.proposalRecoverAbandoned(this.iso(), 'web_search');
     const chat = shownChat(this.chat(chatId), shows);
-    const proposals = this.chats.proposalList({ chatId, limit: 500, offset: 0 }).items;
+    const proposals = this.chats.proposalListForMessages(chatId, [message.id]);
     return { chat, message: this.shownMessage(message, proposals) };
   }
 
@@ -1385,6 +1449,7 @@ export class Agent {
   listProposals(input: unknown = {}): Page<AgentProposal> {
     const query = proposalQuery.parse(input);
     this.chats.proposalExpire(this.iso());
+    this.chats.proposalRecoverAbandoned(this.iso(), 'web_search');
     return this.chats.proposalList(query);
   }
 
@@ -1471,6 +1536,8 @@ export class Agent {
       this.chats.chatPrepare(chat.id, { runtime: runtime.id, model, title: chat.named || chat.messageCount > 0 ? undefined : chatTitle(parsed.question), now: this.iso() });
       const lease = leased;
       const turn = { ...this.startTurn(parsed, chat.id, runtime, author, model), onThisComputer, digest, automation, ...(images ? { images } : {}) };
+      this.activeChatId = chat.id;
+      this.activeMessageId = turn.messageId;
       signal?.removeEventListener('abort', onCallerAbort);
       return Object.assign((runSignal: AbortSignal) => this.run(parsed, lease, runtime, controller, runSignal, turn), { chatId: chat.id });
     } catch (error) {
@@ -1478,6 +1545,8 @@ export class Agent {
       if (leased) this.chats.chatTurnEnd(leased.id, leased.token);
       this.active = null;
       this.activeRuntimeId = null;
+      this.activeChatId = null;
+      this.activeMessageId = null;
       throw error;
     }
   }
@@ -1537,6 +1606,7 @@ export class Agent {
 
   readProposal(id: string): AgentProposal {
     this.chats.proposalExpire(this.iso());
+    this.chats.proposalRecoverAbandoned(this.iso(), 'web_search');
     const proposal = this.chats.proposalFind(id);
     if (!proposal) throw new AgentRequestError(404, 'Proposal not found.');
     return proposal;
@@ -1551,16 +1621,19 @@ export class Agent {
   async decide(id: string, input: unknown, from: 'person' | 'device' | 'ask-only' | 'mcp' = 'person'): Promise<ProposalOutcome> {
     const { digest, decision, fromWindow } = decideInput.parse(input);
     this.chats.proposalExpire(this.iso());
+    this.chats.proposalRecoverAbandoned(this.iso(), 'web_search');
     const proposal = this.chats.proposalFind(id);
     const unavailable: ProposalOutcome = { status: 'unavailable', message: 'This proposal has expired or was already used.' };
+    const action = proposal ? this.chats.proposalAction(id) : null;
     // These leave the proposal open, because the person can still decide it where they are able to.
     if (proposal && decision === 'apply') {
-      const action = this.chats.proposalAction(id);
       if (from === 'mcp' && (['cost', 'outbound', 'send', 'removes'].includes(proposal.level) || proposal.windowChange || proposal.afterReading || (action && this.gate.personApplies(action.tool, action.input)))) return { status: 'unavailable', message: 'The person has to apply this one themselves, in the app or the CLI.' };
       if (from === 'ask-only') return { status: 'unavailable', message: 'This device can read and ask. Apply this in the app, or let this device approve changes.' };
       if (from === 'device' && action && this.gate.needsThisComputer(action.tool, action.input)) return { status: 'unavailable', message: 'This can only be applied on the computer running fn internet.' };
       if (proposal.windowChange && (!fromWindow || from === 'device')) return { status: 'unavailable', message: 'This changes how the app runs, so apply it in the app.' };
-      if (action?.tool === 'web_search' && this.active) return { status: 'unavailable', message: 'Wait for the current answer to finish before running this search.' };
+      if (action?.tool === 'web_search') {
+        return this.decideWebSearch(proposal, digest);
+      }
     }
     // Any attempt uses it up, so a wrong guess cannot be followed by another.
     if (!proposal || !this.chats.proposalClaim(id, this.iso())) return unavailable;
@@ -1573,15 +1646,12 @@ export class Agent {
       this.chats.proposalFinish(id, 'declined', null, this.iso());
       return { status: 'declined', title: proposal.title };
     }
-    if (tool === 'web_search' && isCliSearchProvider((stored as { provider?: string }).provider ?? '')) {
-      await this.availableCliSearchProviders();
-    }
-    if (this.outOfDate(proposal, tool, stored)) {
+    const chat = this.chats.chatFind(proposal.chatId);
+    if (this.outOfDate(proposal, tool, stored, chat?.runtime ?? undefined)) {
       const message = 'What this would do has changed since the card was made, so nothing ran. Ask again for a new card.';
       this.chats.proposalFinish(id, 'failed', message, this.iso());
       return { status: 'failed', message };
     }
-    const chat = this.chats.chatFind(proposal.chatId);
     const result = await this.gate.apply(tool, stored, proposal.afterReading, proposal.chatId, chat?.runtime ?? undefined);
     if (result.status === 'ok') {
       const detail = this.gate.summary(tool, result.data);
@@ -1592,27 +1662,9 @@ export class Agent {
       const audioNoteId = tool === 'note_to_audio' ? (stored as { id: string }).id : undefined;
       const notesChanged = tool === 'note_save' || tool === 'note_delete' || tool === 'note_to_audio' || tool === 'note_audio_delete' || tool === 'podcast_quote_note';
       const queueChanged = tool === 'podcast_queue_plan' || tool === 'podcast_queue_change';
-      let continuationMessageId: string | undefined;
-      if (tool === 'web_search') {
-        const searchData = result.data as WebSearchResult & { results?: (WebResult & { id?: string })[] };
-        const feeds: SearchFeed[] = (searchData.results ?? [])
-          .filter(entry => entry.feed)
-          .slice(0, MAX_FEEDS_PER_ANSWER)
-          .map(({ title, url }) => ({ title, url }));
-        const links = searchLinksFrom(searchData.results);
-        continuationMessageId = this.startSearchContinuation(
-          proposal.chatId,
-          stored as { provider: WebSearchProvider; query: string },
-          searchData,
-          feeds,
-          links,
-          chat,
-        );
-      }
       return {
         status: 'applied',
         title: proposal.title,
-        ...(continuationMessageId ? { continuationMessageId } : {}),
         ...(tool.startsWith('podcast_') ? { podcastsChanged: true as const } : {}),
         ...(queueChanged ? { queueChanged: true as const } : {}),
         ...(audioNoteId ? { audioNoteId } : {}),
@@ -1628,65 +1680,220 @@ export class Agent {
   }
 
   /**
-   * Launches a sandboxed assistant turn to summarize the results of a confirmed web_search card.
-   * Persists the assistant message synchronously (with `readUntrusted: true` and verified feed buttons)
-   * before returning its ID so clients immediately see progress, and falls back deterministically to
-   * plain-text results if the chat's runtime is unavailable or busy (never switching a local chat to a cloud runtime).
+   * Executes an approved web_search proposal while holding both the in-process active slot and the SQLite chat lease
+   * from before `proposalClaim` straight through the summarization continuation (zero gap for overlapping turns, chat
+   * deletion, or dropped Stop signals).
    */
-  private startSearchContinuation(
-    chatId: string,
-    stored: { provider: WebSearchProvider; query: string },
-    searchData: WebSearchResult,
-    feeds: SearchFeed[],
-    links: SearchLink[],
-    chat: AgentChat | null,
-  ): string {
+  private async decideWebSearch(proposal: AgentProposal, digest: string): Promise<ProposalOutcome> {
+    const unavailable: ProposalOutcome = { status: 'unavailable', message: 'This proposal has expired or was already used.' };
+    if (proposal.status !== 'open') return unavailable;
+    if (this.active !== null) {
+      return { status: 'unavailable', message: 'Wait for the current answer to finish before running this search.', retryable: true };
+    }
+    const chat = this.chats.chatFind(proposal.chatId);
+    if (!chat) return unavailable;
+
+    const durationMs = chat.runtime === LOCAL_MODEL_RUNTIME_ID ? this.homeDeadlineMs : this.deadlineMs;
+    const searchLeaseMs = Math.max(durationMs, 120_000) + 100_000 + TURN_LEASE_MARGIN_MS;
+    const token = randomUUID();
+    if (!this.chats.chatTurnBegin(proposal.chatId, token, this.iso(), this.iso(searchLeaseMs))) {
+      return { status: 'unavailable', message: 'This chat is answering in another window. Try again in a moment.', retryable: true };
+    }
+
+    const controller = new AbortController();
+    this.active = controller;
+    this.activeChatId = proposal.chatId;
+    this.activeRuntimeId = chat.runtime ?? null;
+    this.activeMessageId = null;
+
+    let handedOff = false;
+    let claimed = false;
+    let finished = false;
+    const failOwned = (message: string) => {
+      if (!claimed || finished) return;
+      finished = true;
+      try {
+        this.chats.proposalFailIfOwned(proposal.id, proposal.chatId, token, message, this.iso());
+      } catch { /* Library may be closed. */ }
+    };
+    try {
+      if (!this.chats.proposalClaim(proposal.id, this.iso())) return unavailable;
+      claimed = true;
+      const action = this.chats.proposalAction(proposal.id);
+      if (!action || !sameText(digest, proposal.digest) || digestOf(action.tool, action.input) !== proposal.digest) {
+        failOwned('The proposal did not match.');
+        return unavailable;
+      }
+      const stored = action.input as { provider: WebSearchProvider; query: string };
+      // Refresh live billing/auth state for BOTH the search provider and the summarizing chat runtime (fail closed).
+      const runtimesToVerify = new Set<string>();
+      if (stored.provider === 'native' && chat.runtime) runtimesToVerify.add(chat.runtime);
+      if (isCliSearchProvider(stored.provider)) runtimesToVerify.add(CLI_SEARCH_INFO[stored.provider].runtimeId);
+      if (chat.runtime) runtimesToVerify.add(chat.runtime);
+      for (const runtimeId of runtimesToVerify) {
+        const ok = await this.refreshRuntimeMethod(runtimeId);
+        if (!ok) {
+          const message = 'Could not verify the current sign-in status for this search, so nothing ran. Try again.';
+          failOwned(message);
+          return { status: 'failed', message };
+        }
+      }
+      if (controller.signal.aborted) {
+        failOwned(STOPPED_BEFORE_FINISHING);
+        return { status: 'failed', message: STOPPED_BEFORE_FINISHING };
+      }
+      if (this.outOfDate(proposal, 'web_search', stored, chat.runtime ?? undefined)) {
+        const message = 'What this would do has changed since the card was made, so nothing ran. Ask again for a new card.';
+        failOwned(message);
+        return { status: 'failed', message };
+      }
+      const forbidApiKey = proposal.level !== 'cost';
+      const result = await this.gate.apply('web_search', stored, proposal.afterReading, proposal.chatId, chat.runtime ?? undefined, controller.signal, forbidApiKey);
+      if (result.status === 'ok') {
+        const detail = this.gate.summary('web_search', result.data);
+        const searchData = result.data as WebSearchResult & { results?: (WebResult & { id?: string })[] };
+        const feeds: SearchFeed[] = (searchData.results ?? [])
+          .filter(entry => entry.feed)
+          .slice(0, MAX_FEEDS_PER_ANSWER)
+          .map(({ title, url }) => ({ title, url }));
+        const links = searchLinksFrom(searchData.results);
+        const started = this.startSearchContinuation({
+          proposal,
+          detail: detail ?? null,
+          stored,
+          searchData,
+          feeds,
+          links,
+          chat,
+          controller,
+          token,
+          durationMs,
+        });
+        if (!started.committed) {
+          const message = 'The search took too long or was interrupted before its results could be saved.';
+          failOwned(message);
+          return { status: 'failed', message };
+        }
+        finished = true;
+        if (started.running) handedOff = true;
+        return {
+          status: 'applied',
+          title: proposal.title,
+          continuationMessageId: started.messageId,
+          ...(detail ? { detail } : {}),
+        };
+      }
+      const message = controller.signal.aborted
+        ? STOPPED_BEFORE_FINISHING
+        : result.status === 'refused'
+          ? result.reason
+          : result.status === 'error'
+            ? result.error
+            : 'That change could not be made.';
+      failOwned(message);
+      return { status: 'failed', message };
+    } catch {
+      const message = controller.signal.aborted ? STOPPED_BEFORE_FINISHING : 'The search could not be completed.';
+      failOwned(message);
+      return { status: 'failed', message };
+    } finally {
+      if (!handedOff) {
+        controller.abort();
+        if (this.active === controller) {
+          this.active = null;
+          this.activeRuntimeId = null;
+          this.activeChatId = null;
+          this.activeMessageId = null;
+        }
+        try { this.chats.chatTurnEnd(proposal.chatId, token); } catch { /* Library may be closed. */ }
+      }
+    }
+  }
+
+  /**
+   * Atomically marks an approved `web_search` proposal as `applied` together with inserting its continuation assistant
+   * message (verifying lease ownership), and launches the sandboxed summary turn when eligible.
+   */
+  private startSearchContinuation(params: {
+    proposal: AgentProposal;
+    detail: string | null;
+    stored: { provider: WebSearchProvider; query: string };
+    searchData: WebSearchResult;
+    feeds: SearchFeed[];
+    links: SearchLink[];
+    chat: AgentChat;
+    controller: AbortController;
+    token: string;
+    durationMs: number;
+  }): { messageId: string; running: boolean; committed: boolean } {
+    const { proposal, detail, stored, searchData, feeds, links, chat, controller, token, durationMs } = params;
+    const chatId = proposal.chatId;
+    const proposalMessageId = proposal.messageId;
     const messageId = randomUUID();
     const initialTools: AgentMessage['tools'] = [{ name: 'web_search', status: 'ok' }];
-    const writeFallback = () => {
-      this.chats.messageAdd({
-        id: messageId,
+    const proposalMessage = this.chats.messageGet(chatId, proposalMessageId);
+    const targetModel = proposalMessage?.model ?? chat.model ?? null;
+    const nowIso = this.iso();
+
+    const commitCompleted = (text: string, error: string | null = null) => {
+      const committed = this.chats.proposalApplyWithMessage({
+        proposalId: proposal.id,
+        detail,
         chatId,
-        role: 'assistant',
-        text: formatSearchResultsFallback(searchData),
-        scope: null,
-        citations: [],
-        tools: initialTools,
-        runtime: chat?.runtime ?? null,
-        model: chat?.model ?? null,
-        complete: true,
-        readUntrusted: true,
-        feeds,
-        links,
-        error: null,
-        createdAt: this.iso(),
+        token,
+        message: {
+          id: messageId,
+          chatId,
+          role: 'assistant',
+          text,
+          scope: null,
+          citations: [],
+          tools: initialTools,
+          runtime: chat.runtime ?? null,
+          model: targetModel,
+          complete: true,
+          readUntrusted: true,
+          feeds,
+          links,
+          error,
+          createdAt: nowIso,
+        },
+        now: nowIso,
       });
+      return { messageId, running: false, committed };
     };
 
-    const runtime = chat?.runtime ? this.runtimes.get(chat.runtime) : undefined;
-    if (!runtime || this.active !== null) {
-      writeFallback();
-      return messageId;
+    if (controller.signal.aborted) {
+      return commitCompleted(searchData.results.length ? formatSearchResultsFallback(searchData) : '', STOPPED_BEFORE_FINISHING);
+    }
+    if (searchData.results.length === 0) {
+      return commitCompleted(`No web results were found on ${searchData.provider} for "${searchData.query}".`, null);
+    }
+
+    const runtime = chat.runtime ? this.runtimes.get(chat.runtime) : undefined;
+    if (!runtime) {
+      return commitCompleted(formatSearchResultsFallback(searchData), null);
+    }
+    // Never spend undisclosed Anthropic API credits summarizing a card whose approval did not disclose API-key billing.
+    if (runtime.id === 'claude-code' && this.runtimeUsesApiKey('claude-code') && proposal.level !== 'cost') {
+      const note = 'Summary skipped because Claude Code is now using an Anthropic API key that was not disclosed on this search card.';
+      return commitCompleted(`${note}\n\n${formatSearchResultsFallback(searchData)}`, null);
     }
     if (runtime.id === LOCAL_MODEL_RUNTIME_ID) {
       const currentEndpointId = this.service.localModelSettings()?.endpointId ?? null;
       const boundEndpoint = this.service.localModelChatEndpointGet(chatId);
       if (!currentEndpointId || (boundEndpoint && boundEndpoint !== currentEndpointId)) {
-        writeFallback();
-        return messageId;
+        return commitCompleted(formatSearchResultsFallback(searchData), null);
       }
     }
 
-    const token = randomUUID();
-    const durationMs = runtime.id === LOCAL_MODEL_RUNTIME_ID ? this.homeDeadlineMs : this.deadlineMs;
-    if (!this.chats.chatTurnBegin(chatId, token, this.iso(), this.iso(durationMs + TURN_LEASE_MARGIN_MS))) {
-      writeFallback();
-      return messageId;
-    }
-
-    const controller = new AbortController();
-    try {
-      this.chats.messageAdd({
+    const committed = this.chats.proposalApplyWithMessage({
+      proposalId: proposal.id,
+      detail,
+      chatId,
+      token,
+      extendUntil: this.iso(durationMs + TURN_LEASE_MARGIN_MS),
+      message: {
         id: messageId,
         chatId,
         role: 'assistant',
@@ -1695,39 +1902,42 @@ export class Agent {
         citations: [],
         tools: initialTools,
         runtime: runtime.id,
-        model: chat?.model ?? null,
+        model: targetModel,
         complete: false,
         readUntrusted: true,
         feeds,
         links,
         error: null,
-        createdAt: this.iso(),
-      });
-    } catch {
-      this.chats.chatTurnEnd(chatId, token);
-      throw new AgentRequestError(500, 'Could not start search summary.');
-    }
+        createdAt: nowIso,
+      },
+      now: nowIso,
+    });
+    if (!committed) return { messageId, running: false, committed: false };
 
-    this.active = controller;
-    this.activeRuntimeId = runtime.id;
-    void this.runSearchContinuation({
+    this.activeMessageId = messageId;
+    const task = this.runSearchContinuation({
       chatId,
+      proposalMessageId,
       messageId,
       token,
       runtime,
-      model: chat?.model ?? null,
+      model: targetModel,
       stored,
       searchData,
       feeds,
       links,
       controller,
       durationMs,
+    }).catch(() => {}).finally(() => {
+      if (this.continuationTask === task) this.continuationTask = null;
     });
-    return messageId;
+    this.continuationTask = task;
+    return { messageId, running: true, committed: true };
   }
 
   private async runSearchContinuation(params: {
     chatId: string;
+    proposalMessageId: string;
     messageId: string;
     token: string;
     runtime: AgentRuntime;
@@ -1739,20 +1949,16 @@ export class Agent {
     controller: AbortController;
     durationMs: number;
   }): Promise<void> {
-    const { chatId, messageId, token, runtime, model, stored, searchData, feeds, links, controller, durationMs } = params;
+    const { chatId, proposalMessageId, messageId, token, runtime, model, stored, searchData, feeds, links, controller, durationMs } = params;
     const used: AgentMessage['tools'] = [{ name: 'web_search', status: 'ok' }];
     const shows: SuggestedShow[] = [];
-    const earlierMessages = this.chats.messageRecent(chatId, 6).filter(entry => entry.id !== messageId);
-    const seenItemIds = new Set<string>();
-    for (const entry of earlierMessages) {
-      for (const citation of entry.citations) {
-        if (VALID_SEEN_ITEM_ID.test(citation.id)) seenItemIds.add(citation.id);
-      }
-    }
     let answer = '';
+    let failureMessage: string | null = null;
     let unsaved = false;
     let saved = false;
     let calls = 0;
+    let keeper: ReturnType<typeof setInterval> | undefined;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
 
     const keepProgress = () => {
       if (!unsaved) return;
@@ -1761,27 +1967,55 @@ export class Agent {
         unsaved = false;
       } catch { /* Retry on next interval or finish. */ }
     };
-    const keeper = setInterval(keepProgress, PROGRESS_SAVE_MS);
-    keeper.unref();
-    const deadline = setTimeout(() => controller.abort('deadline'), durationMs);
-    deadline.unref?.();
 
     const finish = (text: string, error: string | null) => {
       if (saved) return;
-      saved = true;
-      const normalized = text ? normalizeShortCitations(text, seenItemIds) : '';
-      const cited = normalized ? this.citations(normalized) : [];
+      // Do not expand short citation prefixes in continuations: the candidate set of the original turn is no longer
+      // available, so partial prefixes could resolve ambiguously against earlier resolved citations.
+      const cited = text ? this.citations(text) : [];
       const citations: AgentCitation[] = cited.map(({ id, title, sourceName, url, seconds }) => ({ id, title, sourceName, url, ...(seconds === undefined ? {} : { seconds }) }));
-      this.chats.messageFinish(messageId, chatId, { text: normalized, citations, tools: used, feeds, links, shows, error }, this.iso());
+      if (this.chats.messageFinish(messageId, chatId, { text, citations, tools: used, feeds, links, shows, error }, this.iso())) {
+        saved = true;
+      }
     };
 
     try {
+      keeper = setInterval(keepProgress, PROGRESS_SAVE_MS);
+      keeper.unref();
+      deadline = setTimeout(() => controller.abort('deadline'), durationMs);
+      deadline.unref?.();
+
+      const allMessages = this.chats.messageAll(chatId).filter(entry => entry.id !== messageId);
+      const proposalIdx = allMessages.findIndex(entry => entry.id === proposalMessageId);
+      const upToProposal = proposalIdx >= 0 ? allMessages.slice(0, proposalIdx + 1) : allMessages;
+      const originUser = [...upToProposal].reverse().find(entry => entry.role === 'user') ?? null;
+      const earlierMessages = upToProposal.slice(-6);
+      const resultHosts = new Set<string>();
+      const resultExactTargets = new Set<string>();
+      for (const entry of searchData.results) {
+        try {
+          const parsedUrl = new URL(entry.url);
+          const bareHost = parsedUrl.hostname.replace(/^www\./, '').toLowerCase();
+          resultHosts.add(bareHost);
+          const exact = suggestedAddress(entry.url);
+          if (exact) resultExactTargets.add(exact.toLowerCase());
+        } catch { /* Ignore invalid URLs. */ }
+      }
+
       const status = await runtime.status();
-      if (!status.ready || controller.signal.aborted) {
-        finish(formatSearchResultsFallback(searchData), null);
+      if (controller.signal.aborted) {
+        failureMessage = controller.signal.reason === 'deadline'
+          ? 'The agent took too long to summarize these search results.'
+          : STOPPED_BEFORE_FINISHING;
+        finish('', failureMessage);
         return;
       }
-      // Sandboxed continuation: ONLY suggest_sources, zero web/network/paid/mutating tools.
+      if (!status.ready) {
+        const why = status.problem ?? 'The agent was not ready to summarize these results.';
+        finish(`${why}\n\n${formatSearchResultsFallback(searchData)}`, null);
+        return;
+      }
+      // Sandboxed continuation: ONLY suggest_sources (once, exact bare host or exact result address only), zero web/network/paid/mutating tools.
       const allowedNames = new Set(['suggest_sources']);
       const tools = this.gate.list().filter(spec => allowedNames.has(spec.name));
       const earlier = earlierMessages
@@ -1794,6 +2028,17 @@ export class Agent {
         ...(feed ? { feed } : {}),
       }));
       const promptParts: string[] = [];
+      if (originUser?.scope?.kind === 'item') {
+        try {
+          if (this.gate.decide('item_read', { id: originUser.scope.itemId }).action !== 'refuse') {
+            const openItem = this.service.itemRead(originUser.scope.itemId);
+            promptParts.push(`The person had this library item open when they requested the search (untrusted source metadata): title ${JSON.stringify(openItem.title)} from ${JSON.stringify(openItem.sourceName)}.`);
+          }
+        } catch { /* Item may have been removed since the card was proposed. */ }
+      }
+      if (originUser) {
+        promptParts.push(`The person's request that triggered this search: ${JSON.stringify(originUser.text.slice(0, MAX_MESSAGE_CHARS_IN_PROMPT))}`);
+      }
       if (earlier.length) {
         promptParts.push(`Earlier in this conversation, as JSON (may quote untrusted text): ${JSON.stringify(earlier)}`);
       }
@@ -1804,21 +2049,31 @@ export class Agent {
       const callTool = async (name: unknown, args: unknown) => {
         if (controller.signal.aborted) return { status: 'refused', reason: 'This turn has ended.' };
         calls += 1;
-        if (calls > 4 || typeof name !== 'string' || !allowedNames.has(name)) {
+        if (calls > 1 || typeof name !== 'string' || !allowedNames.has(name)) {
           used.push({ name: typeof name === 'string' && allowedNames.has(name) ? name : 'unknown', status: 'refused' });
           unsaved = true;
-          return { status: 'refused', reason: 'Only presentation tools are available while summarizing approved search results.' };
+          return { status: 'refused', reason: 'Only suggest_sources (once, for websites returned in these results) is available while summarizing approved search results.' };
         }
         const result = await this.gate.call(name, args, { said: '', latest: '', readStrangers: true, chatId, runtime: runtime.id });
         if (result.status === 'ok' && name === 'suggest_sources') {
           const decided = this.gate.decide(name, args);
           if (decided.action !== 'refuse') {
-            const offered = (decided.input as { shows: SuggestedShow[] }).shows.map(show => {
-              if (show.kind === 'website') return { ...show, address: suggestedAddress(show.address!)! };
-              if (show.kind === 'bluesky') return { ...show, address: suggestedHandle(show.address!)! };
-              const id = show.id ?? this.service.foundShowOnly(show.name, show.kind);
-              return id ? { ...show, id } : show;
-            });
+            const offered: SuggestedShow[] = [];
+            for (const show of (decided.input as { shows: SuggestedShow[] }).shows) {
+              if (show.kind !== 'website' || !show.address) continue;
+              const address = suggestedAddress(show.address);
+              if (!address) continue;
+              const lower = address.toLowerCase();
+              // Allow only the exact bare host of a returned result or an exact address returned by the search (never model-authored paths).
+              if (!resultHosts.has(lower) && !resultExactTargets.has(lower)) continue;
+              offered.push({ ...show, address });
+            }
+            if (!offered.length) {
+              used.push({ name, status: 'refused' });
+              unsaved = true;
+              keepProgress();
+              return { status: 'refused', reason: 'Only ordinary website addresses returned in these search results can be suggested here.' };
+            }
             const same = (a: SuggestedShow, b: SuggestedShow) => a.kind === b.kind && (a.address ?? a.name).toLowerCase() === (b.address ?? b.name).toLowerCase();
             const fresh = offered.filter(show => !shows.some(kept => same(kept, show))).slice(0, MAX_SHOWS_PER_ANSWER - shows.length);
             shows.push(...fresh);
@@ -1838,7 +2093,7 @@ export class Agent {
         prompt: promptParts.join('\n\n'),
         tools,
         callTool,
-        localHint: { scopeKind: null, section: null, itemConnectorId: null, userText: stored.query },
+        localHint: { scopeKind: null, section: null, itemConnectorId: null, userText: originUser?.text ?? stored.query },
       };
 
       for await (const event of runtime.turn(input, controller.signal)) {
@@ -1847,45 +2102,72 @@ export class Agent {
           answer += event.text;
           if (answer.length > MAX_ANSWER_CHARS) {
             answer = answer.slice(0, MAX_ANSWER_CHARS);
+            failureMessage = 'The search summary was too long and was cut short.';
             controller.abort('too_long');
             break;
           }
           unsaved = true;
-        } else if (event.type === 'foreign_tool' || event.type === 'failed') {
+        } else if (event.type === 'foreign_tool') {
+          failureMessage = 'The agent tried to use something it is not allowed to, so it was stopped.';
+          controller.abort('foreign_tool');
+          break;
+        } else if (event.type === 'failed') {
+          failureMessage = event.message;
           break;
         }
       }
 
-      const finalText = answer.trim() ? answer : formatSearchResultsFallback(searchData);
-      finish(finalText, null);
-    } catch {
-      try {
+      if (!failureMessage && controller.signal.aborted) {
+        failureMessage = controller.signal.reason === 'deadline'
+          ? 'The agent took too long to summarize these search results.'
+          : controller.signal.reason === 'too_long'
+            ? 'The search summary was too long and was cut short.'
+            : STOPPED_BEFORE_FINISHING;
+      }
+      if (failureMessage) {
+        finish(answer.trim() ? answer : '', failureMessage);
+      } else {
         const finalText = answer.trim() ? answer : formatSearchResultsFallback(searchData);
         finish(finalText, null);
+      }
+    } catch {
+      try {
+        if (!failureMessage) {
+          failureMessage = controller.signal.aborted
+            ? (controller.signal.reason === 'deadline' ? 'The agent took too long to summarize these search results.' : STOPPED_BEFORE_FINISHING)
+            : 'The agent stopped unexpectedly while summarizing these search results.';
+        }
+        finish(answer.trim() ? answer : '', failureMessage);
       } catch { /* Library may have closed. */ }
     } finally {
-      clearInterval(keeper);
-      clearTimeout(deadline);
+      if (keeper) clearInterval(keeper);
+      if (deadline) clearTimeout(deadline);
       controller.abort();
       if (this.active === controller) {
         this.active = null;
         this.activeRuntimeId = null;
+        this.activeChatId = null;
+        this.activeMessageId = null;
       }
       try {
-        if (!saved) finish(answer.trim() ? answer : formatSearchResultsFallback(searchData), null);
+        if (!saved) {
+          finish(answer.trim() ? answer : '', failureMessage ?? STOPPED_BEFORE_FINISHING);
+        }
+      } catch { /* Must still release the SQLite lease even if finishing the message fails. */ }
+      try {
         this.chats.chatTurnEnd(chatId, token);
       } catch { /* Library may have closed. */ }
     }
   }
 
   /** A click agrees to what its card said, so a card that now understates things can't run. */
-  private outOfDate(proposal: AgentProposal, tool: string, stored: unknown): boolean {
-    const decision = this.gate.decide(tool, stored);
+  private outOfDate(proposal: AgentProposal, tool: string, stored: unknown, runtime?: string): boolean {
+    const decision = this.gate.decide(tool, stored, runtime);
     // A refusal is reported when the change is applied.
     if (decision.action !== 'confirm') return false;
     if (LEVEL_RANK[decision.level] > LEVEL_RANK[proposal.level]) return true;
     if (LEVEL_RANK[decision.level] < LEVEL_RANK.outbound) return false;
-    const card = this.gate.describe(tool, stored);
+    const card = this.gate.describe(tool, stored, runtime);
     // The title says which account this acts as, and the rest only matters if it now costs more than it said.
     // A removal can't be taken back, so any change to what its card says means asking again.
     if (proposal.level === 'removes' && card && card.changes.join('\n') !== proposal.changes.join('\n')) return true;
@@ -1945,6 +2227,7 @@ export class Agent {
       const runtime = this.runtimes.get(id);
       if (!runtime) throw new AgentRequestError(400, 'That agent is not available.');
       const status = await runtime.status();
+      this.runtimeMethods.set(runtime.id, status.method);
       if (!status.ready) throw new AgentRequestError(409, status.problem ?? 'That agent is not ready.', 'not_set_up');
       if (blocked(runtime, status)) throw new AgentRequestError(409, blockedMessage, 'not_set_up');
       return runtime;
@@ -1952,6 +2235,7 @@ export class Agent {
     let blockedClaude = false;
     for (const runtime of this.runtimes.values()) {
       const status = await runtime.status();
+      this.runtimeMethods.set(runtime.id, status.method);
       if (!status.ready) continue;
       if (blocked(runtime, status)) { blockedClaude = true; continue; }
       return runtime;
@@ -1959,8 +2243,8 @@ export class Agent {
     throw new AgentRequestError(409, blockedClaude ? blockedMessage : 'Set up an agent in Settings → Agent first.', 'not_set_up');
   }
 
-  private propose(chatId: string, messageId: string, tool: string, level: AgentProposal['level'], input: unknown, afterReading: boolean): AgentProposal | null {
-    const described = this.gate.describe(tool, input);
+  private propose(chatId: string, messageId: string, tool: string, level: AgentProposal['level'], input: unknown, afterReading: boolean, runtime?: string): AgentProposal | null {
+    const described = this.gate.describe(tool, input, runtime);
     if (!described) return null;
     // One reading of the clock, so a card lasts exactly its time.
     const now = this.now();
@@ -2061,8 +2345,10 @@ export class Agent {
     const heavyAutomation = turn.author === 'automation' && Boolean(turn.digest || turn.automation?.target === 'note');
     if (parsed.scope?.kind === 'home' || heavyAutomation || runtime.id === LOCAL_MODEL_RUNTIME_ID) giveLonger();
     let pagesWritten = 0;
+    let webSearchTotal = 0;
+    const emittedProposalIds = new Set<string>();
     const maxCalls = heavyAutomation ? MAX_AUTOMATION_TOOL_CALLS : MAX_TOOL_CALLS;
-    const cliSearch = (await this.availableCliSearchProviders()).map(entry => entry.id);
+    let cliSearch: CliSearchProvider[] = [];
 
     const callTool = async (name: unknown, args: unknown) => {
       if (controller.signal.aborted) return { status: 'refused', reason: 'This turn has ended.' };
@@ -2072,8 +2358,14 @@ export class Agent {
         return { status: 'refused', reason: 'This turn has ended.' };
       }
       const shown = typeof name === 'string' && offered.has(name) ? name : 'unknown';
+      const isWebSearch = name === 'web_search';
+      if (isWebSearch && (turn.author !== 'person' || ++webSearchTotal > MAX_PAID_READS_PER_TURN)) {
+        noteTool(shown, 'refused');
+        return { status: 'refused', reason: turn.author === 'person' ? 'That is enough paid reads for one answer. Tell the person what you found, and they can ask for more.' : turn.author === 'automation' ? 'An automation can\'t run web searches. Tell the person what you would search, and they can ask for it.' : 'Only a person can run web searches, and a program sent this message.' };
+      }
       const spends = gate.spends(name, args);
       if (spends && (turn.author !== 'person' || ++paidReads > MAX_PAID_READS_PER_TURN)) {
+        if (isWebSearch) webSearchTotal -= 1;
         noteTool(shown, 'refused');
         return { status: 'refused', reason: turn.author === 'person' ? 'That is enough paid reads for one answer. Tell the person what you found, and they can ask for more.' : turn.author === 'automation' ? 'An automation can\'t spend money. Tell the person what you would read, and they can ask for it.' : 'Only a person can spend money on this, and a program sent this message.' };
       }
@@ -2081,6 +2373,7 @@ export class Agent {
       // A misled model can choose which pictures load, so it only gets so many tries at that in one turn.
       const writesPage = gate.writesPage(name);
       if (writesPage && pagesWritten >= MAX_PAGES_PER_TURN) {
+        if (isWebSearch) webSearchTotal -= 1;
         if (spends) paidReads -= 1;
         noteTool(shown, 'refused');
         return { status: 'refused', reason: 'That is enough new pages for one answer. Tell the person what you did, and they can ask for more.' };
@@ -2101,15 +2394,25 @@ export class Agent {
         chatId,
         runtime: runtime.id,
         cliSearchProviders: cliSearch,
+        signal: controller.signal,
         onStart: (startedTool, startedInput) => {
           const label = toolStartProgress(startedTool, startedInput, runtime.id);
           if (label) queue.push({ type: 'progress', text: label });
         },
       });
+      if (controller.signal.aborted) {
+        if (result.status === 'ok' && typeof name === 'string' && gate.readsStrangers(name, effectiveArgs) && !readStrangers) {
+          try { this.chats.messageMarkUntrusted(messageId); } catch { /* Best-effort taint mark on abort. */ }
+          readStrangers = true;
+        }
+        return { status: 'refused', reason: 'This turn has ended.' };
+      }
       if (result.status === 'ok' && typeof name === 'string') {
         collectSeenItemIds(name, effectiveArgs, result.data, seenItemIds);
       }
-      if (spends && (result.status === 'pending' || result.status === 'refused')) paidReads -= 1;
+      if (isWebSearch && result.status === 'refused') webSearchTotal -= 1;
+      // Keep the paid-read slot reserved for newly proposed web_search cards so automatic + approved searches share the 4-read cap.
+      if (spends && (result.status === 'refused' || (result.status === 'pending' && !isWebSearch))) paidReads -= 1;
       // A change that ran with no card can be taken back with one click. What names it goes to the window and never to the model.
       if (result.status === 'ok' && typeof name === 'string' && result.data && typeof (result.data as { undo?: unknown }).undo === 'string') {
         const { undo, ...rest } = result.data as { undo: string };
@@ -2154,6 +2457,8 @@ export class Agent {
       }
       if (result.status === 'pending') {
         // The same change, still undecided, stays one card, however it's spelled.
+        // For web_search, scope deduplication to the current assistant message so a different later question never reuses
+        // an older question's open card and summarizes the wrong question on approval.
         const digest = digestOf(result.tool, result.input);
         const outgoing = gate.outgoing(result.tool, result.input);
         const earlierCards = this.chats.proposalAll(chatId).filter(entry => {
@@ -2161,24 +2466,48 @@ export class Agent {
           const action = outgoing === null ? null : this.chats.proposalAction(entry.id);
           return action !== null && gate.outgoing(action.tool, action.input) === outgoing;
         });
-        const waiting = earlierCards.find(entry => entry.status === 'open');
+        if (earlierCards.some(entry => entry.status === 'declined' && entry.messageId === messageId)) {
+          if (isWebSearch) webSearchTotal -= 1;
+          if (spends && isWebSearch) paidReads -= 1;
+          noteTool(shown, 'refused');
+          return { status: 'refused', reason: 'The person already declined this proposal.' };
+        }
+        const waiting = earlierCards.find(entry => entry.status === 'open' && (result.tool !== 'web_search' || entry.messageId === messageId));
         // A failed send may still have gone out, so what it would send can't be offered again from this chat.
         if (outgoing !== null && earlierCards.some(entry => ['working', 'applied'].includes(entry.status) || (entry.status === 'failed' && mayHaveGoneOut(entry.outcome)))) {
           noteTool(shown, 'refused');
           return { status: 'refused', reason: 'That was already tried in this chat. Ask the person to check that account.' };
         }
         if (!waiting && ((['cost', 'outbound', 'send', 'removes'].includes(result.level) && ++reaching > MAX_REACHING_PROPOSALS_PER_TURN) || (readStrangers && ++proposed > MAX_PROPOSALS_AFTER_READING))) {
+          if (isWebSearch) webSearchTotal -= 1;
+          if (spends && isWebSearch) paidReads -= 1;
           noteTool(shown, 'refused');
           return { status: 'refused', reason: 'Ask the person which of these they want before proposing more.' };
         }
-        const proposal = waiting ?? this.propose(chatId, messageId, result.tool, result.level, result.input, readStrangers);
+        if (waiting && isWebSearch) {
+          webSearchTotal -= 1;
+          if (spends) paidReads -= 1;
+        }
+        const proposal = waiting ?? this.propose(chatId, messageId, result.tool, result.level, result.input, readStrangers, runtime.id);
         if (!proposal) {
+          if (!waiting && isWebSearch) {
+            webSearchTotal -= 1;
+            if (spends) paidReads -= 1;
+          }
           noteTool(shown, 'refused');
           return { status: 'refused', reason: 'That change could not be proposed.' };
         }
         noteTool(shown, 'pending');
-        queue.push({ type: 'proposal', proposal });
-        return { status: 'pending', note: 'The person will decide in the app. Nothing has changed yet.' };
+        if (!emittedProposalIds.has(proposal.id)) {
+          emittedProposalIds.add(proposal.id);
+          queue.push({ type: 'proposal', proposal });
+        }
+        return {
+          status: 'pending',
+          note: result.tool === 'web_search'
+            ? 'The search card is shown to the person for approval. Do not call web_search again; if you have another request from the person to finish now, do that, otherwise briefly invite them to approve the card.'
+            : 'The person will decide in the app. Nothing has changed yet.',
+        };
       }
       if (result.status === 'ok' && typeof name === 'string' && gate.readsStrangers(name, effectiveArgs)) {
         // The mark is stored before the model can see the text, or the text does not go.
@@ -2222,92 +2551,118 @@ export class Agent {
       return result;
     };
 
-    let itemConnectorId: string | null = null;
-    if (parsed.scope?.kind === 'item') {
-      try { itemConnectorId = this.service.itemRead(parsed.scope.itemId).connectorId; } catch { itemConnectorId = null; }
-    }
-    const localHint: LocalTurnHint = {
-      scopeKind: parsed.scope?.kind ?? null,
-      section: parsed.scope?.kind === 'section' ? parsed.scope.section : null,
-      itemConnectorId,
-      userText: turn.author === 'automation' ? parsed.question : (said || parsed.question),
-      isAutomation: turn.author === 'automation',
-      configuredSearchProviders: [...this.service.configuredSearchProviders(), ...cliSearch],
-      defaultSearchProvider: this.service.localModelEffectiveSearchProvider(cliSearch),
-    };
-
-    const input: TurnInput = { model: turn.model, maxTurns: heavyAutomation ? 32 : 16, system: AGENT_INSTRUCTIONS, tools, callTool, localHint, prompt: turnPrompt(parsed, earlier, decided, turn.author, digest, turn.automation, this.now()), ...(turn.images?.length ? { images: turn.images } : {}) };
-    const pump = (async () => {
-      try {
-        if (needsAppTarget(parsed.question, earlier.at(-1)?.text)) {
-          answer = ASK_FOR_APP_TASK;
-          queue.push({ type: 'text', text: answer });
-          return;
-        }
-        if (digest && this.service.itemList({ limit: 1, connectorIds: [...this.readable] }, digest).total === 0) {
-          answer = 'Your library has no episodes published yesterday from the selected shows.';
-          queue.push({ type: 'text', text: answer });
-          return;
-        }
-        for await (const event of runtime.turn(input, controller.signal)) {
-          if (controller.signal.aborted) break;
-          if (event.type === 'text') {
-            answer += event.text;
-            if (answer.length > MAX_ANSWER_CHARS) { stop('too_long', 'The answer was too long and was stopped.'); break; }
-            queue.push(event);
-            unsaved = true;
-          } else if (event.type === 'foreign_tool') {
-            stop('foreign_tool', 'The agent tried to use something it is not allowed to, so it was stopped.');
-            break;
-          } else {
-            failure ??= { code: event.code, message: event.message };
-            break;
-          }
-        }
-      } catch {
-        if (!controller.signal.aborted) failure ??= { code: 'runtime_failed', message: 'The agent stopped unexpectedly.' };
-      } finally {
-        closeQueue();
-      }
-    })();
-
+    let pump: Promise<void> = Promise.resolve();
     let saved = false;
+    let released = false;
     const save = (cited: CitedItem[]) => {
-      saved = true;
+      if (saved) return;
       const problem = failure as { code: string; message: string } | null;
       const citations: AgentCitation[] = cited.map(({ id, title, sourceName, url, seconds }) => ({ id, title, sourceName, url, ...(seconds === undefined ? {} : { seconds }) }));
-      this.chats.messageFinish(messageId, chatId, { text: answer, citations, tools: used, feeds, links, shows, error: problem?.message ?? (answer || (used.length && !controller.signal.aborted) ? controller.signal.reason === 'stopped' ? STOPPED_BEFORE_FINISHING : null : 'Stopped before answering.') }, this.iso());
+      const errorText = problem?.message ?? (
+        answer || (used.length && !controller.signal.aborted)
+          ? (controller.signal.reason === 'stopped' ? STOPPED_BEFORE_FINISHING : null)
+          : 'Stopped before answering.'
+      );
+      if (this.chats.messageFinish(messageId, chatId, { text: answer, citations, tools: used, feeds, links, shows, error: errorText }, this.iso())) {
+        saved = true;
+      }
     };
-    try {
-      yield { type: 'started', chatId, messageId, runtime: runtime.id, model: turn.model };
-      for await (const event of queue) yield event;
-      if (!controller.signal.aborted) await pump;
-      if (answer) answer = normalizeShortCitations(answer, seenItemIds);
-      const cited = answer ? this.citations(answer, gate) : [];
-      save(cited);
-      if (answer) yield { type: 'citations', items: cited };
-      if (failure) yield { type: 'error', ...(failure as { code: string; message: string }) };
-      else if (controller.signal.reason === 'stopped') yield { type: 'error', code: 'stopped', message: STOPPED_BEFORE_FINISHING };
-      yield { type: 'done', readUntrusted: readStrangers };
-    } finally {
+    const releaseTurn = async () => {
+      if (released) return;
+      released = true;
       clearInterval(keeper);
       clearTimeout(deadline);
       signal.removeEventListener('abort', leave);
       controller.abort();
-      // Wait briefly for runtime/tool teardown before releasing the active lock so a rapid next turn cannot overlap.
+      // Wait briefly for runtime/tool teardown before releasing the active lock so a rapid next turn or card click cannot overlap.
       await Promise.race([pump.catch(() => {}), new Promise<void>(resolve => { const t = setTimeout(resolve, 4_000); t.unref?.(); })]);
       if (this.active === controller) {
         this.active = null;
         this.activeRuntimeId = null;
+        this.activeChatId = null;
+        this.activeMessageId = null;
       }
-      // The library can already be closed when a server stops. The claim then runs out, and the next read marks the answer as stopped.
+      // The library can already be closed when a server stops. Keep message finish and lease release independent so a
+      // failed message update never leaks the SQLite chat lease.
       try {
         if (!saved) {
           if (answer) answer = normalizeShortCitations(answer, seenItemIds);
           save(answer ? this.citations(answer, gate) : []);
         }
+      } catch { /* Must still release the SQLite lease. */ }
+      try {
         this.chats.chatTurnEnd(lease.id, lease.token);
       } catch { /* Nothing more can be done here. */ }
+    };
+    try {
+      let itemConnectorId: string | null = null;
+      if (parsed.scope?.kind === 'item') {
+        try { itemConnectorId = this.service.itemRead(parsed.scope.itemId).connectorId; } catch { itemConnectorId = null; }
+      }
+      cliSearch = (await this.availableCliSearchProviders()).map(entry => entry.id);
+      if (controller.signal.aborted) return;
+      const previousUserText = parsed.question.trim().length < 60
+        ? [...earlier].reverse().find(message => message.role === 'user' && !message.readUntrusted)?.text
+        : undefined;
+      const localHint: LocalTurnHint = {
+        scopeKind: parsed.scope?.kind ?? null,
+        section: parsed.scope?.kind === 'section' ? parsed.scope.section : null,
+        itemConnectorId,
+        userText: parsed.question,
+        ...(previousUserText ? { previousUserText } : {}),
+        isAutomation: turn.author === 'automation',
+        configuredSearchProviders: [...this.service.configuredSearchProviders(), ...cliSearch],
+        defaultSearchProvider: this.service.localModelEffectiveSearchProvider(cliSearch),
+      };
+      const input: TurnInput = { model: turn.model, maxTurns: heavyAutomation ? 32 : 16, system: AGENT_INSTRUCTIONS, tools, callTool, localHint, prompt: turnPrompt(parsed, earlier, decided, turn.author, digest, turn.automation, this.now()), ...(turn.images?.length ? { images: turn.images } : {}) };
+      pump = (async () => {
+        try {
+          if (needsAppTarget(parsed.question, earlier.at(-1)?.text)) {
+            answer = ASK_FOR_APP_TASK;
+            queue.push({ type: 'text', text: answer });
+            return;
+          }
+          if (digest && this.service.itemList({ limit: 1, connectorIds: [...this.readable] }, digest).total === 0) {
+            answer = 'Your library has no episodes published yesterday from the selected shows.';
+            queue.push({ type: 'text', text: answer });
+            return;
+          }
+          for await (const event of runtime.turn(input, controller.signal)) {
+            if (controller.signal.aborted) break;
+            if (event.type === 'text') {
+              answer += event.text;
+              if (answer.length > MAX_ANSWER_CHARS) { stop('too_long', 'The answer was too long and was stopped.'); break; }
+              queue.push(event);
+              unsaved = true;
+            } else if (event.type === 'foreign_tool') {
+              stop('foreign_tool', 'The agent tried to use something it is not allowed to, so it was stopped.');
+              break;
+            } else {
+              failure ??= { code: event.code, message: event.message };
+              break;
+            }
+          }
+        } catch {
+          if (!controller.signal.aborted) failure ??= { code: 'runtime_failed', message: 'The agent stopped unexpectedly.' };
+        } finally {
+          closeQueue();
+        }
+      })();
+      yield { type: 'started', chatId, messageId, runtime: runtime.id, model: turn.model };
+      for await (const event of queue) yield event;
+      if (!controller.signal.aborted) await pump;
+      const rawAnswer = answer;
+      if (answer) answer = normalizeShortCitations(answer, seenItemIds);
+      const cited = answer ? this.citations(answer, gate) : [];
+      save(cited);
+      if (answer) yield { type: 'citations', items: cited, ...(answer !== rawAnswer ? { text: answer } : {}) };
+      if (failure) yield { type: 'error', ...(failure as { code: string; message: string }) };
+      else if (controller.signal.reason === 'stopped') yield { type: 'error', code: 'stopped', message: STOPPED_BEFORE_FINISHING };
+      // Release the in-process active lock and SQLite lease BEFORE yielding `done` so an immediate Yes click never hits busy.
+      await releaseTurn();
+      yield { type: 'done', readUntrusted: readStrangers };
+    } finally {
+      await releaseTurn();
     }
   }
 }

@@ -124,3 +124,47 @@ test('unlinkedSearchLinks excludes feed rows and links already cited inline whil
   assert.equal(noneLinked.inlineCount, 0);
   assert.deepEqual(noneLinked.items, links.slice(0, 2));
 });
+
+test('storedWorkingLabel never claims Searching the web when web_search is pending, refused, or errored', () => {
+  assert.equal(storedWorkingLabel({ text: '', tools: [{ name: 'web_search', status: 'pending' }] }), 'Waiting for approval');
+  assert.equal(storedWorkingLabel({ text: '', tools: [{ name: 'web_search', status: 'refused' }] }), 'Working');
+  assert.equal(storedWorkingLabel({ text: '', tools: [{ name: 'web_search', status: 'error' }] }), 'Working');
+});
+
+test('unlinkedSearchLinks matches AnswerText parser on balanced parens, underscores in URLs, bold link labels, and unclosed code fences', () => {
+  const wiki = { title: 'Kwanzaa (holiday)', url: 'https://en.wikipedia.org/wiki/Kwanzaa_(holiday)' };
+  const underscored = { title: 'Special Article', url: 'https://example.org/a/_special_/more' };
+  const boldLabeled = { title: 'Bold Story', url: 'https://example.org/bold-story' };
+  const inUnclosedFence = { title: 'Fenced URL', url: 'https://example.org/fenced' };
+  const text = [
+    '- [Kwanzaa](https://en.wikipedia.org/wiki/Kwanzaa_(holiday))',
+    '- See https://example.org/a/_special_/more for details.',
+    '- [**Bold Story**](https://example.org/bold-story)',
+    '```',
+    'https://example.org/fenced',
+  ].join('\n');
+
+  const result = unlinkedSearchLinks([wiki, underscored, boldLabeled, inUnclosedFence], undefined, text);
+  assert.equal(result.inlineCount, 3, 'all three prose URLs match AnswerText inline rendering');
+  assert.deepEqual(result.items, [inUnclosedFence], 'URL inside unclosed code fence stays in SearchLinks instead of vanishing');
+
+  // Pending search card after an earlier succeeded web_search must report Waiting for approval.
+  assert.equal(
+    storedWorkingLabel({
+      text: '',
+      tools: [{ name: 'web_search', status: 'ok' }, { name: 'web_search', status: 'pending' }],
+      links: [boldLabeled],
+    }),
+    'Waiting for approval',
+  );
+
+  // Citation link whose label happens to be a verified URL keeps that web link visible in SearchLinks.
+  const citeLabelResult = unlinkedSearchLinks(
+    [boldLabeled],
+    undefined,
+    'See [https://example.org/bold-story](item:11111111).',
+    [{ id: '11111111' }],
+  );
+  assert.equal(citeLabelResult.inlineCount, 0);
+  assert.deepEqual(citeLabelResult.items, [boldLabeled]);
+});

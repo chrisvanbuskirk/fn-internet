@@ -7,7 +7,7 @@ import ipaddr from 'ipaddr.js';
 import type { AgentModel, AgentRuntime, LocalTurnHint, RuntimeEvent, RuntimeStatus, TurnInput } from './agent.js';
 import type { AgentToolSpec } from './tools.js';
 import { isValidModelId, type TurnImage } from './types.js';
-import { DELEGATED_SEARCH_PROVIDERS, searchProviderInfo, type DelegatedSearchProvider } from './web-search.js';
+import { analyzeSearchIntent, DELEGATED_SEARCH_PROVIDERS, searchProviderInfo, type DelegatedSearchProvider } from './web-search.js';
 
 export const LOCAL_MODEL_RUNTIME_ID = 'local-model';
 export const LOCAL_MODEL_SETTING = 'agent.localModel';
@@ -499,7 +499,7 @@ export class ThinkFilter {
     return clean;
   }
 
-  flush(): string {
+  flush(cleanFinish = true): string {
     if (this.expectPrefilled && this.prefilledBuffer) {
       const buffered = this.prefilledBuffer;
       this.prefilledBuffer = '';
@@ -509,7 +509,9 @@ export class ThinkFilter {
       if (closeAt >= 0) {
         return this.emitVisible(buffered.slice(closeAt + '</think>'.length));
       }
-      return this.emitVisible(buffered);
+      // Only emit buffered prefilled text when the model finished cleanly without ever emitting </think>;
+      // on aborts/timeouts/truncation, drop unclosed reasoning rather than leaking chain-of-thought.
+      return cleanFinish ? this.emitVisible(buffered) : '';
     }
     if (this.inside) {
       this.pending = '';
@@ -549,38 +551,46 @@ export function selectLocalTools<T extends { name: string }>(tools: readonly T[]
     return filtered.length > 0 ? filtered : [...tools];
   }
   const text = structured.userText;
+  const domainText = structured.previousUserText ? `${structured.previousUserText}\n${text}` : text;
   const section = structured.section ?? '';
   const connector = structured.itemConnectorId ?? '';
 
   const wantsHome = structured.scopeKind === 'home'
-    || /\b(home|theme|themes|layout|design|designs|widget|widgets|newspaper|broadsheet|restyle|front\s*page|dashboard)\b/i.test(text);
+    || /\b(home|theme|themes|layout|design|designs|widget|widgets|newspaper|broadsheet|restyle|front\s*page|dashboard)\b/i.test(domainText);
   const wantsPodcast = connector === 'podcast'
     || section === 'podcasts' || section === 'transcripts'
-    || /\b(podcast|podcasts|episode|episodes|transcript|transcripts|queue|up\s*next|chapter|chapters|sponsor|sponsors|ad\s*break|clip|listen|listening|audio|playback|show|shows)\b/i.test(text);
+    || /\b(podcast|podcasts|episode|episodes|transcript|transcripts|queue|up\s*next|chapter|chapters|sponsor|sponsors|ad\s*break|clip|listen|listening|audio|playback|show|shows)\b/i.test(domainText);
   const wantsSocial = ['x', 'bluesky', 'mastodon'].includes(connector)
     || ['people', 'x', 'bluesky', 'mastodon'].includes(section)
-    || /(?:^|\s)@[A-Za-z0-9_.-]+/.test(text)
-    || /\b(people|person|favorite|favorites|favourite|post|posts|tweet|tweets|reply|replies|dm|dms|channel|channels|follow|unfollow|mute|quiet|block|bookmark|like|repost|quote|thread|mention|mentions|bluesky|bsky|mastodon|fediverse|twitter|\bx\b)\b/i.test(text);
-  const wantsDiscover = /\b(add|subscribe|unsubscribe|find|search|discover|recommend|suggest|feed|feeds|blog|blogs|blogroll|youtube|video|videos|web|internet|online|brave|firecrawl|perplexity|claude|codex|chatgpt|fill\s+my\s+library|starter|url|http|https|open\s+page|browser|save\s+url|whole\s+article|look\s+up|google|coverage|more\s+articles|other\s+articles|perspectives?|updates?|background|research|scrape|crawl|website|websites|site|sites)\b/i.test(text);
-  const wantsAutomation = /\b(automation|automations|automate|recurring|digest|briefing|cron|every\s+(?:day|morning|evening|night|week|hour|weekday|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|daily|weekly|hourly)\b/i.test(text);
-  const wantsSchedule = /\b(schedule|schedules|refresh|sync|hours|collect|collection|why|no\s+new\s+items|error|fail|failed)\b/i.test(text);
-  const wantsTodayRebuild = /\b(rebuild|regenerate|pick\s+today|new\s+today)\b/i.test(text) || /\btoday\b.*\b(refresh|new|rebuild|pick)\b/i.test(text);
-  const wantsMarkRead = /\bmark\b[\s\S]{0,40}\b(read|unread|seen)\b/i.test(text);
-  const wantsManage = /\b(remove|delete|pause|unpause|rename|folder|folders|audit|tune|weight|noisy|stale|fetch|retention|keep|expire|prune|backup|export|chat|chats|history|setting|settings|dark|light|text\s+size|account|accounts|credential|related|audio\s+briefing)\b/i.test(text);
+    || /(?:^|\s)@[A-Za-z0-9_.-]+/.test(domainText)
+    || /\b(people|person|favorite|favorites|favourite|post|posts|tweet|tweets|reply|replies|dm|dms|channel|channels|follow|unfollow|mute|quiet|block|bookmark|like|repost|quote|thread|mention|mentions|bluesky|bsky|mastodon|fediverse|twitter|\bx\b)\b/i.test(domainText);
+  // Web search intent strictly uses the current message only — never prior turns!
+  const searchIntent = analyzeSearchIntent(text);
+  const wantsWebSearch = searchIntent.asks
+    || searchIntent.namedProviders.length > 0
+    || /\b(url|http|https|open\s+page|browser|save\s+url|whole\s+article|scrape|crawl)\b/i.test(text);
+  const wantsCatalogDiscover = /\b(add|subscribe|unsubscribe|discover|recommend|suggest|feed|feeds|blog|blogs|blogroll|youtube|video|videos|fill\s+my\s+library|starter|website|websites|site|sites)\b/i.test(domainText);
+  const wantsAutomation = /\b(automation|automations|automate|recurring|digest|briefing|cron|every\s+(?:day|morning|evening|night|week|hour|weekday|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|daily|weekly|hourly)\b/i.test(domainText);
+  const wantsSchedule = /\b(schedule|schedules|refresh|sync|hours|collect|collection|why|no\s+new\s+items|error|fail|failed)\b/i.test(domainText);
+  const wantsTodayRebuild = /\b(rebuild|regenerate|pick\s+today|new\s+today)\b/i.test(domainText) || /\btoday\b.*\b(refresh|new|rebuild|pick)\b/i.test(domainText);
+  const wantsMarkRead = /\bmark\b[\s\S]{0,40}\b(read|unread|seen)\b/i.test(domainText);
+  const wantsManage = /\b(remove|delete|pause|unpause|rename|folder|folders|audit|tune|weight|noisy|stale|fetch|retention|keep|expire|prune|backup|export|chat|chats|history|setting|settings|dark|light|text\s+size|account|accounts|credential|related|audio\s+briefing)\b/i.test(domainText);
 
   const selected = tools.filter(tool => {
     const { name } = tool;
     if (!searchAllowed(name)) return false;
     if (CORE_LOCAL_TOOLS.has(name)) return true;
     if (name.startsWith('home_')) return wantsHome;
-    if (name === 'podcast_search' || name === 'podcast_top' || name === 'podcast_subscribe') return wantsPodcast || wantsDiscover;
+    if (name === 'podcast_search' || name === 'podcast_top' || name === 'podcast_subscribe') return wantsPodcast || wantsCatalogDiscover;
     if (name.startsWith('podcast_')) return wantsPodcast;
     if (name.startsWith('channel_') || name.startsWith('people_') || name.startsWith('x_') || name.startsWith('bluesky_') || name.startsWith('mastodon_') || name === 'thread_read') return wantsSocial;
     if (name.startsWith('automation_')) return wantsAutomation;
     if (name === 'today_rebuild') return wantsTodayRebuild || wantsManage;
     if (name === 'items_mark_read') return wantsMarkRead || wantsManage;
     if (name === 'schedule_read' || name === 'schedule_set' || name === 'sync' || name === 'collection_log') return wantsSchedule || wantsAutomation || wantsManage;
-    if (name.startsWith('youtube_') || name.startsWith('catalog_') || name.startsWith('source_add') || name === 'suggest_sources' || name === 'web_search' || name === 'firecrawl_read' || name === 'page_read' || name === 'item_article' || name === 'item_save_url' || name === 'browser_open' || name === 'directory_search_open' || name === 'blogroll_discover') return wantsDiscover;
+    if (name === 'web_search' || name === 'firecrawl_read' || name === 'page_read' || name === 'item_article' || name === 'item_save_url' || name === 'browser_open') return wantsWebSearch || wantsCatalogDiscover;
+    if (name === 'suggest_sources') return wantsWebSearch || wantsCatalogDiscover;
+    if (name.startsWith('youtube_') || name.startsWith('catalog_') || name.startsWith('source_add') || name === 'directory_search_open' || name === 'blogroll_discover') return wantsCatalogDiscover;
     if (wantsManage) return true;
     return false;
   });
@@ -1054,7 +1064,8 @@ export class LocalModelRuntime implements AgentRuntime {
       }
 
       // Reserve the final step for a plain-text answer when multiple steps are allowed so turns do not fail at the step ceiling.
-      const stepTools = maxTurns > 1 && step === maxTurns - 1 ? [] : activeTools;
+      const isLastStep = maxTurns > 1 && step === maxTurns - 1;
+      const stepTools = isLastStep ? [] : activeTools;
       const body = JSON.stringify({
         model,
         messages,
@@ -1150,12 +1161,24 @@ export class LocalModelRuntime implements AgentRuntime {
         response.destroy();
       }
 
-      // Validate the ENTIRE tool-call batch before flushing buffered text or executing any call so a foreign tool in slot 2 never lets slot 1 run.
+      // Validate the ENTIRE tool-call batch against approved tools before dispatching any call.
+      const stepAllowed = new Set(stepTools.map(entry => entry.function.name));
       for (const call of stepResult.toolCalls) {
         if (!allApproved.has(call.name)) {
           yield { type: 'foreign_tool', name: call.name || 'unknown' };
           return;
         }
+      }
+      if (isLastStep && stepResult.toolCalls.length > 0) {
+        if (bufferedText) {
+          const ready = bufferedText;
+          bufferedText = '';
+          for (const event of flushChunk(ready)) yield event;
+          return;
+        }
+        if (emittedAnyText) return;
+        yield { type: 'failed', code: 'runtime_failed', message: 'The agent used too many steps and was stopped.' };
+        return;
       }
 
       const allTerminalTools = stepResult.toolCalls.length > 0
@@ -1186,14 +1209,14 @@ export class LocalModelRuntime implements AgentRuntime {
           emittedSinceWorkingTool = false;
         }
 
-        if (removedTools.has(call.name)) {
+        if (removedTools.has(call.name) || !stepAllowed.has(call.name)) {
           allCallsOk = false;
           messages.push({
             role: 'tool',
             tool_call_id: call.id,
             content: JSON.stringify({
               status: 'refused',
-              reason: `${call.name} is no longer available in this turn. Write your final answer from the results already in context.`,
+              reason: `${call.name} is not available in this step. Write your final answer from the results already in context.`,
             }),
           });
           continue;
@@ -1249,6 +1272,7 @@ export class LocalModelRuntime implements AgentRuntime {
         }
 
         const result = await input.callTool(call.name, parsedArgs);
+        if (signal.aborted) return;
         const status = result && typeof result === 'object' ? (result as { status?: unknown }).status : undefined;
         const reason = result && typeof result === 'object' && typeof (result as { reason?: unknown }).reason === 'string'
           ? (result as { reason: string }).reason
@@ -1552,17 +1576,19 @@ export class LocalModelRuntime implements AgentRuntime {
       if (idleTimer) clearTimeout(idleTimer);
     }
 
-    const tail = filter.flush();
-    if (tail) { out.visibleText += tail; yield tail; }
-
     if (stepAbort.signal.aborted) {
       throw stepAbort.signal.reason ?? Object.assign(new Error('Aborted.'), { name: 'AbortError' });
     }
 
+    // Validate finish_reason BEFORE flushing prefilled <think> buffers so truncated/filtered reasoning never leaks.
     validateFinishReason(finishReason);
     if (!sawDone && finishReason !== 'stop' && finishReason !== 'tool_calls') {
       throw new LocalModelError('The local model stream ended unexpectedly before finishing.');
     }
+
+    const cleanFinish = finishReason !== 'length' && finishReason !== 'content_filter' && (sawDone || finishReason === 'stop' || finishReason === 'tool_calls');
+    const tail = filter.flush(cleanFinish);
+    if (tail) { out.visibleText += tail; yield tail; }
     out.toolCalls = calls;
 
     if (!out.visibleText.trim() && !out.toolCalls.length) {

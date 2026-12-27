@@ -1,7 +1,7 @@
-import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Globe, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
 import type { ImageAskAttachment } from '../lib/image-viewer.ts';
-import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
@@ -11,8 +11,8 @@ import { api, noteAudioUrl } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { safeLink, youtubeUrlAt } from '../lib/links.ts';
 import { addTitle, showMatch, SUGGESTED_NAMES, suggestionNote } from '../lib/shows.ts';
-import { citationKey, citationParts, findCitedItem, type CitationRef } from '../../../src/core/citations.ts';
-import { parseAnswerBlocks, parseAnswerInline, type AnswerInline } from '../lib/answer-markdown.ts';
+import { citationKey, citationParts, type CitationRef } from '../../../src/core/citations.ts';
+import { parseAnswerBlocks, parseAnswerInline, type AnswerInline, type ParseInlineOptions } from '../lib/answer-markdown.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { audioTime } from '../lib/podcasts.ts';
 import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
@@ -49,11 +49,37 @@ const normalizeTitleMatch = (value: string): string =>
   value.replace(/\s+/g, ' ').replace(/^["“”'‘’]+|["“”'‘’.,;:!?]+$/g, '').trim().toLowerCase();
 
 function inlinePlainText(nodes: readonly AnswerInline[]): string {
-  return nodes.map(node => (node.type === 'text' || node.type === 'code' ? node.text : inlinePlainText(node.children))).join('');
+  return nodes.map(node => (
+    node.type === 'text' || node.type === 'code'
+      ? node.text
+      : node.type === 'url'
+        ? node.text
+        : inlinePlainText(node.children)
+  )).join('');
 }
 
 const LEADING_PAREN_CITE = /^([ \t]*)\([ \t]*(item:[A-Za-z0-9-]+(?:@\d{1,6}(?:\.\d{1,17})?)?)[ \t]*\)/;
-const BARE_URL_TOKEN = /(https?:\/\/[^\s<>()[\]"']+)/g;
+const NEAR_BOTTOM_PX = 140;
+const SCROLL_CONTAINER_SELECTOR = '.detail-scroll, .home-answers, .single-scroll, .wiz-helper-thread';
+export const isNearBottom = (el: Element): boolean => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
+const isWebSearchCard = (card: ConfirmationCard): boolean => /^Search\b/i.test(card.title) && card.changes.some(change => change.startsWith('Query:'));
+
+/**
+ * Tracks whether the user was near the bottom BEFORE React commits taller DOM nodes (such as a confirmation card
+ * or streamed paragraph), so auto-follow never stops on tall cards and never steals scroll from a scrolled-up reader.
+ */
+export function useStickToBottom(anchorRef: RefObject<HTMLElement | null>, bindKey?: unknown) {
+  const nearBottomRef = useRef(true);
+  useEffect(() => {
+    const scroller = anchorRef.current?.closest(SCROLL_CONTAINER_SELECTOR);
+    if (!scroller) return;
+    const onScroll = () => { nearBottomRef.current = isNearBottom(scroller); };
+    onScroll();
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
+  }, [anchorRef, bindKey]);
+  return nearBottomRef;
+}
 
 /**
  * Only core-verified library citations and exact core-verified web_search links become interactive.
@@ -64,7 +90,7 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
 }) {
   const player = usePodcastPlayback();
   const { fail, navigate, sources } = useApp();
-  const known = new Map(cited.map(item => [citationKey(item), item]));
+  const known = useMemo(() => new Map(cited.map(item => [citationKey(item), item])), [cited]);
   const verifiedLinks = useMemo(() => {
     const map = new Map<string, SearchLink>();
     for (const entry of links ?? []) {
@@ -82,6 +108,29 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
     return map;
   }, [sources]);
 
+  const singleCitation = useCallback((value: string): T | undefined => {
+    const nonEmpty = citationParts(value.trim()).filter(part => part !== '');
+    const first = nonEmpty.length === 1 ? nonEmpty[0] : undefined;
+    return first && typeof first !== 'string' ? known.get(citationKey(first)) : undefined;
+  }, [known]);
+
+  const inlineOptions = useMemo<ParseInlineOptions>(() => ({
+    matchLinkTarget: target => {
+      const citedItem = singleCitation(target);
+      if (citedItem) return { kind: 'citation', target: citationKey(citedItem) };
+      if (verifiedLinks.size) {
+        const safe = safeLink(target);
+        if (safe && verifiedLinks.has(safe)) return { kind: 'web', target: safe };
+      }
+      return null;
+    },
+    matchBareUrl: candidate => {
+      if (!verifiedLinks.size) return null;
+      const safe = safeLink(candidate);
+      return safe && verifiedLinks.has(safe) ? safe : null;
+    },
+  }), [singleCitation, verifiedLinks]);
+
   const renderCitationNode = (item: T, key: string, customLabel?: ReactNode): ReactNode => {
     const label = customLabel ?? (citedTitle(item.title) + (item.seconds === undefined ? '' : ` · ${audioTime(item.seconds)}`));
     if (item.seconds !== undefined && item.available === false) return <span key={key} title="This citation is unavailable">{label}</span>;
@@ -95,25 +144,10 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{label}</span>;
   };
 
-  const renderWebLinkNode = (link: SearchLink, key: string, customLabel?: string): ReactNode => {
+  const renderWebLinkNode = (link: SearchLink, key: string, customLabel?: ReactNode): ReactNode => {
     const open = () => { void openPage(link.url).catch(fail); };
     return <span key={key} role="link" tabIndex={0} className="citation" title={`${link.title}\n${link.url}`} onClick={open}
-      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{customLabel || link.title}</span>;
-  };
-
-  const renderVerifiedUrls = (plain: string, prefix: string): ReactNode => {
-    if (!plain || !verifiedLinks.size || !plain.includes('http')) return plain;
-    const parts = plain.split(BARE_URL_TOKEN);
-    if (parts.length === 1) return plain;
-    return parts.map((segment, index) => {
-      if (index % 2 === 0) return segment;
-      const trimmed = segment.replace(/[.,;:!?)]+$/, '');
-      const trailing = segment.slice(trimmed.length);
-      const safe = safeLink(trimmed);
-      const matched = safe ? verifiedLinks.get(safe) : undefined;
-      if (!matched) return segment;
-      return <Fragment key={`${prefix}-u-${index}`}>{renderWebLinkNode(matched, `${prefix}-ul-${index}`, trimmed)}{trailing}</Fragment>;
-    });
+      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{customLabel ?? link.title}</span>;
   };
 
   const renderPlainSegment = (raw: string, prefix: string): ReactNode => {
@@ -132,7 +166,7 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
         const nextPart = parts[index + 1];
         const afterNext = parts[index + 2];
         if (nextPart && typeof nextPart !== 'string' && typeof afterNext === 'string' && afterNext.startsWith(')')) {
-          const item = findCitedItem(nextPart, cited, known);
+          const item = known.get(citationKey(nextPart));
           if (item && textChunk.trimEnd().endsWith('(')) {
             const openParenAt = textChunk.lastIndexOf('(');
             const beforeParen = textChunk.slice(0, openParenAt);
@@ -140,7 +174,7 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
             const titleNorm = normalizeTitleMatch(item.title);
             if (titleNorm && trimmedBefore.length >= item.title.length && normalizeTitleMatch(trimmedBefore.slice(-item.title.length)) === titleNorm) {
               const keptPrefix = trimmedBefore.slice(0, trimmedBefore.length - item.title.length);
-              if (keptPrefix) out.push(<Fragment key={`${prefix}-s-${index}`}>{renderVerifiedUrls(keptPrefix, `${prefix}-s-${index}`)}</Fragment>);
+              if (keptPrefix) out.push(keptPrefix);
               out.push(renderCitationNode(item, `${prefix}-c-${index}`));
               consumeClosingParen = true;
               index += 1;
@@ -148,10 +182,10 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
             }
           }
         }
-        if (textChunk) out.push(<Fragment key={`${prefix}-t-${index}`}>{renderVerifiedUrls(textChunk, `${prefix}-t-${index}`)}</Fragment>);
+        if (textChunk) out.push(textChunk);
         continue;
       }
-      const item = findCitedItem(part, cited, known);
+      const item = known.get(citationKey(part));
       if (!item) {
         if (!running) out.push(part.raw);
         continue;
@@ -161,57 +195,7 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
     return out;
   };
 
-  const singleCitation = (value: string): T | undefined => {
-    const parts = citationParts(value);
-    const first = parts.length === 1 ? parts[0] : undefined;
-    return first && typeof first !== 'string' ? findCitedItem(first, cited, known) : undefined;
-  };
-
-  /** Linearly recognizes `[Label](item:ID)` and `[Label](verifiedUrl)` while leaving all unverified links as literal text. */
-  const renderLeafText = (raw: string, prefix: string): ReactNode => {
-    if (!raw.includes('](')) return renderPlainSegment(raw, prefix);
-    const out: ReactNode[] = [];
-    let cursor = 0;
-    let i = 0;
-    let piece = 0;
-    while (i < raw.length) {
-      if (raw.charCodeAt(i) === 91) { // '['
-        let j = i + 1;
-        while (j < raw.length && raw.charCodeAt(j) !== 91 && raw.charCodeAt(j) !== 93 && raw.charCodeAt(j) !== 10) j += 1;
-        if (j < raw.length && raw.charCodeAt(j) === 93 && raw.charCodeAt(j + 1) === 40) {
-          let k = j + 2;
-          while (k < raw.length && raw.charCodeAt(k) !== 41 && raw.charCodeAt(k) !== 10) k += 1;
-          if (k < raw.length && raw.charCodeAt(k) === 41) {
-            const label = raw.slice(i + 1, j).trim();
-            const target = raw.slice(j + 2, k).trim();
-            const citedRef = singleCitation(target);
-            const safeUrl = !citedRef && verifiedLinks.size ? safeLink(target) : null;
-            const verifiedLink = safeUrl ? verifiedLinks.get(safeUrl) : undefined;
-            if (citedRef || verifiedLink) {
-              if (i > cursor) out.push(<Fragment key={`${prefix}-p-${piece++}`}>{renderPlainSegment(raw.slice(cursor, i), `${prefix}-p-${piece}`)}</Fragment>);
-              if (citedRef) {
-                const textLabel = label ? (citedRef.seconds === undefined ? label : `${label} · ${audioTime(citedRef.seconds)}`) : undefined;
-                out.push(renderCitationNode(citedRef, `${prefix}-ml-${piece++}`, textLabel));
-              } else if (verifiedLink) {
-                out.push(renderWebLinkNode(verifiedLink, `${prefix}-wl-${piece++}`, label || verifiedLink.title));
-              }
-              cursor = k + 1;
-              i = cursor;
-              continue;
-            }
-          }
-        }
-        i = j < raw.length && raw.charCodeAt(j) === 91 ? j : j + 1;
-        continue;
-      }
-      i += 1;
-    }
-    if (cursor === 0) return renderPlainSegment(raw, prefix);
-    if (cursor < raw.length) out.push(<Fragment key={`${prefix}-tail`}>{renderPlainSegment(raw.slice(cursor), `${prefix}-tail`)}</Fragment>);
-    return out;
-  };
-
-  const renderInline = (nodes: readonly AnswerInline[], prefix: string): ReactNode => {
+  const renderInline = (nodes: readonly AnswerInline[], prefix: string, insideLink = false): ReactNode => {
     const out: ReactNode[] = [];
     let trimNextText = 0;
     for (let index = 0; index < nodes.length; index += 1) {
@@ -220,72 +204,104 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
       if (node.type === 'text') {
         const textValue = trimNextText > 0 ? node.text.slice(trimNextText) : node.text;
         trimNextText = 0;
-        if (textValue) out.push(<Fragment key={key}>{renderLeafText(textValue, key)}</Fragment>);
+        if (textValue) out.push(<Fragment key={key}>{insideLink ? textValue : renderPlainSegment(textValue, key)}</Fragment>);
         continue;
       }
       trimNextText = 0;
+      if (node.type === 'url') {
+        const matched = !insideLink ? verifiedLinks.get(node.url) : undefined;
+        out.push(matched ? renderWebLinkNode(matched, key, node.text) : node.text);
+        continue;
+      }
+      if (node.type === 'link') {
+        const hasLabel = inlinePlainText(node.children).trim().length > 0;
+        if (!insideLink && node.kind === 'citation') {
+          const citedRef = known.get(node.target);
+          if (citedRef) {
+            const inner = hasLabel
+              ? (citedRef.seconds === undefined
+                ? renderInline(node.children, key, true)
+                : <>{renderInline(node.children, key, true)} · {audioTime(citedRef.seconds)}</>)
+              : undefined;
+            out.push(renderCitationNode(citedRef, key, inner));
+            continue;
+          }
+        } else if (!insideLink) {
+          const verifiedLink = verifiedLinks.get(node.target);
+          if (verifiedLink) {
+            out.push(renderWebLinkNode(verifiedLink, key, hasLabel ? renderInline(node.children, key, true) : verifiedLink.title));
+            continue;
+          }
+        }
+        out.push(<Fragment key={key}>{renderInline(node.children, key, insideLink)}</Fragment>);
+        continue;
+      }
       if (node.type === 'code') {
-        const citedCode = singleCitation(node.text.trim());
+        const citedCode = !insideLink ? singleCitation(node.text.trim()) : undefined;
         out.push(citedCode ? renderCitationNode(citedCode, key) : <code key={key}>{node.text}</code>);
         continue;
       }
       if (node.type === 'strong' || node.type === 'em') {
         // Collapse `**Story Title** (item:ID)` into a single bold/italic clickable citation link when the title matches.
-        const nextNode = nodes[index + 1];
-        if (nextNode?.type === 'text') {
-          const parenMatch = LEADING_PAREN_CITE.exec(nextNode.text);
-          if (parenMatch) {
-            const item = singleCitation(parenMatch[2]!);
-            if (item && normalizeTitleMatch(inlinePlainText(node.children)) === normalizeTitleMatch(item.title)) {
-              trimNextText = parenMatch[0].length;
-              const inner = node.type === 'strong'
-                ? <strong>{renderInline(node.children, key)}</strong>
-                : <em>{renderInline(node.children, key)}</em>;
-              out.push(renderCitationNode(item, key, inner));
-              continue;
+        if (!insideLink) {
+          const nextNode = nodes[index + 1];
+          if (nextNode?.type === 'text') {
+            const parenMatch = LEADING_PAREN_CITE.exec(nextNode.text);
+            if (parenMatch) {
+              const item = singleCitation(parenMatch[2]!);
+              if (item && normalizeTitleMatch(inlinePlainText(node.children)) === normalizeTitleMatch(item.title)) {
+                trimNextText = parenMatch[0].length;
+                const inner = node.type === 'strong'
+                  ? <strong>{renderInline(node.children, key, true)}</strong>
+                  : <em>{renderInline(node.children, key, true)}</em>;
+                out.push(renderCitationNode(item, key, inner));
+                continue;
+              }
             }
           }
         }
         out.push(node.type === 'strong'
-          ? <strong key={key}>{renderInline(node.children, key)}</strong>
-          : <em key={key}>{renderInline(node.children, key)}</em>);
+          ? <strong key={key}>{renderInline(node.children, key, insideLink)}</strong>
+          : <em key={key}>{renderInline(node.children, key, insideLink)}</em>);
         continue;
       }
-      out.push(<del key={key}>{renderInline(node.children, key)}</del>);
+      out.push(<del key={key}>{renderInline(node.children, key, insideLink)}</del>);
     }
     return out;
   };
   const blocks = parseAnswerBlocks(text.replace(/\n{3,}/g, '\n\n'));
+  const inline = (value: string, key: string) => renderInline(parseAnswerInline(value, 0, inlineOptions), key);
   return (
     <div className="answer-text answer-md">
       {blocks.map((block, index) => {
         const key = `b-${index}`;
-        if (block.type === 'paragraph') return <p key={key}>{renderInline(parseAnswerInline(block.text), key)}</p>;
+        if (block.type === 'paragraph') return <p key={key}>{inline(block.text, key)}</p>;
         if (block.type === 'heading') return block.level <= 2
-          ? <h3 key={key}>{renderInline(parseAnswerInline(block.text), key)}</h3>
-          : <h4 key={key}>{renderInline(parseAnswerInline(block.text), key)}</h4>;
-        if (block.type === 'ul') return <ul key={key}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{renderInline(parseAnswerInline(item), `${key}-${j}`)}</li>)}</ul>;
-        if (block.type === 'ol') return <ol key={key} start={block.start > 1 ? block.start : undefined}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{renderInline(parseAnswerInline(item), `${key}-${j}`)}</li>)}</ol>;
-        if (block.type === 'quote') return <blockquote key={key}>{renderInline(parseAnswerInline(block.lines.join('\n')), key)}</blockquote>;
+          ? <h3 key={key}>{inline(block.text, key)}</h3>
+          : <h4 key={key}>{inline(block.text, key)}</h4>;
+        if (block.type === 'ul') return <ul key={key}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{inline(item, `${key}-${j}`)}</li>)}</ul>;
+        if (block.type === 'ol') return <ol key={key} start={block.start > 1 ? block.start : undefined}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{inline(item, `${key}-${j}`)}</li>)}</ol>;
+        if (block.type === 'quote') return <blockquote key={key}>{inline(block.lines.join('\n'), key)}</blockquote>;
         if (block.type === 'code') return <pre key={key}><code>{block.text}</code></pre>;
         if (block.type === 'table') {
           return (
             <div key={key} className="answer-table-wrap">
               <table className="answer-table">
                 <thead>
-                  <tr>{block.headers.map((header, j) => <th key={`${key}-h-${j}`}>{renderInline(parseAnswerInline(header), `${key}-h-${j}`)}</th>)}</tr>
+                  <tr>{block.headers.map((header, j) => <th key={`${key}-h-${j}`}>{inline(header, `${key}-h-${j}`)}</th>)}</tr>
                 </thead>
                 <tbody>
                   {block.rows.map((row, r) => (
                     <tr key={`${key}-r-${r}`}>
                       {row.map((cell, c) => {
-                        const lookup = c === 0 ? cell.trim().replace(/^\*\*|\*\*$/g, '').trim().toLowerCase() : '';
+                        const cellHasAction = verifiedLinks.size > 0 && /https?:\/\//i.test(cell);
+                        const lookup = c === 0 && !cellHasAction && !singleCitation(cell) ? cell.trim().replace(/^\*\*|\*\*$/g, '').trim().toLowerCase() : '';
                         const matched = lookup ? sourcesByName.get(lookup) : undefined;
                         return (
                           <td key={`${key}-r-${r}-c-${c}`}>
                             {matched
                               ? <button type="button" className="answer-source-link" title={`Open ${matched.name}`} onClick={() => navigate(`source/${encodeURIComponent(matched.id)}`)}>{matched.name}</button>
-                              : renderInline(parseAnswerInline(cell), `${key}-r-${r}-c-${c}`)}
+                              : inline(cell, `${key}-r-${r}-c-${c}`)}
                           </td>
                         );
                       })}
@@ -462,15 +478,17 @@ const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', 
  */
 const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbound: 'Reaches outside this computer', cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
 
-export function ProposalCard({ card, state, message, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; message: string | null; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
+export function ProposalCard({ card, state, decision, message, notice, applyDisabled = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; applyDisabled?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
   const { announce, fail, navigate } = useApp();
   const [audioRemoved, setAudioRemoved] = useState(false);
   const [removingAudio, setRemovingAudio] = useState(false);
   const choose = onChoose;
   const open = state === 'open' || state === 'working';
   const level = LEVEL_LABEL[card.level];
-  const isAudioCost = card.level === 'cost' && /audio/i.test(card.title);
-  const isWebSearch = /^Search\b/i.test(card.title) && card.changes.some(change => change.startsWith('Query:'));
+  const isWebSearch = isWebSearchCard(card);
+  const isAudioCost = !isWebSearch && card.level === 'cost' && /audio/i.test(card.title);
+  const declining = state === 'working' && decision === 'decline';
+  const applying = state === 'working' && !declining;
   const removeAudio = async () => {
     if (!audioNoteId || removingAudio) return;
     setRemovingAudio(true);
@@ -490,15 +508,29 @@ export function ProposalCard({ card, state, message, audioNoteId, queueChanged, 
       {open ? (
         <>
           <div className="actions">
-            <button type="button" className="reply reply-yes" disabled={state === 'working'} onClick={() => choose('apply')}>
-              {state === 'working'
+            <button
+              type="button"
+              className="reply reply-yes"
+              disabled={state === 'working' || applyDisabled}
+              title={applyDisabled ? 'Waiting for the current answer to finish…' : undefined}
+              onClick={() => choose('apply')}
+            >
+              {applying
                 ? <><RefreshCw size={13} className="spinning" aria-hidden="true" /> {isAudioCost ? 'Generating audio…' : isWebSearch ? 'Searching…' : 'Working…'}</>
                 : card.level === 'cost' ? 'Yes, approve the cost' : card.level === 'send' ? 'Yes, send it' : card.level === 'removes' ? 'Yes, remove them' : 'Yes'}
             </button>
-            <button type="button" className="reply" disabled={state === 'working'} onClick={() => choose('decline')}>No</button>
+            <button type="button" className="reply" disabled={state === 'working'} onClick={() => choose('decline')}>
+              {declining ? 'Declining…' : 'No'}
+            </button>
           </div>
-          {state === 'working' && isAudioCost && <p className="hint" role="status">Synthesizing speech and saving MP3…</p>}
-          {state === 'working' && isWebSearch && <p className="hint" role="status">Running web search…</p>}
+          {applying && isAudioCost && <p className="hint" role="status">Synthesizing speech and saving MP3…</p>}
+          {applying && isWebSearch && (
+            <p className="hint" role="status">
+              Running web search…{' '}
+              <button type="button" className="text-btn working-stop" onClick={() => void stopChat(chatId ?? null).catch(fail)}>Stop</button>
+            </p>
+          )}
+          {state === 'open' && notice && <p className="hint" role="status">{notice}</p>}
         </>
       ) : state === 'failed' ? <p className="error-text" role="alert">{message}</p> : <p className="proposal-outcome">{message ?? SETTLED[state]}</p>}
       {state === 'applied' && audioNoteId && (
@@ -526,8 +558,14 @@ export function ProposalCard({ card, state, message, audioNoteId, queueChanged, 
 
 /** The conversation for one item or section, shown in the same type as what it is about. */
 /** Shows the agent is working, and on what. A model can go quiet for a minute, and a Stop button alone doesn't say so. */
-export function Working({ tool, label, className = 'working', size = 26 }: { tool: string | null; label?: string | undefined; className?: string; size?: number }) {
-  return <p className={className} role="status"><Orbit size={size} /><span>{label ?? workingLabel(tool)}…</span></p>;
+export function Working({ tool, label, onStop, className = 'working', size = 26 }: { tool: string | null; label?: string | undefined; onStop?: (() => void) | undefined; className?: string; size?: number }) {
+  return (
+    <p className={className} role="status">
+      <Orbit size={size} />
+      <span>{label ?? workingLabel(tool)}…</span>
+      {onStop && <button type="button" className="text-btn working-stop" onClick={onStop}>Stop</button>}
+    </p>
+  );
 }
 
 /** The replies the agent offered, as buttons, and a way to type your own. A click sends that reply as the person's answer. */
@@ -732,9 +770,9 @@ export function SearchFeeds({ feeds, chatId, messageId }: { feeds: SearchFeed[];
 }
 
 /** Verified web search results returned directly by the core's web_search tool, excluding any already linked inline in the answer. */
-export function SearchLinks({ links, feeds, text }: { links: SearchLink[]; feeds?: SearchFeed[] | undefined; text?: string | undefined }) {
+export function SearchLinks({ links, feeds, text, cited }: { links: SearchLink[]; feeds?: SearchFeed[] | undefined; text?: string | undefined; cited?: readonly CitationRef[] | undefined }) {
   const { fail } = useApp();
-  const { items: shown, inlineCount } = unlinkedSearchLinks(links, feeds, text);
+  const { items: shown, inlineCount } = unlinkedSearchLinks(links, feeds, text, cited);
   if (!shown.length) return null;
   return (
     <div className="answer-card-group">
@@ -781,23 +819,66 @@ export function ChangeMade({ change, onUndo }: { change: QuickChange; onUndo(): 
   );
 }
 
+function LiveProposalCard({ threadKey, chatId, exchangeId, exchangeRunning, proposal, onChanged }: {
+  threadKey: string;
+  chatId: string | null;
+  exchangeId: number;
+  exchangeRunning: boolean;
+  proposal: Proposal;
+  onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void;
+}) {
+  const overlay = useProposalOverlay(proposal.card.id);
+  const state = overlay?.state ?? proposal.state;
+  const decision = overlay?.decision ?? proposal.decision;
+  const message = overlay ? overlay.message : proposal.message;
+  const notice = overlay ? overlay.notice : proposal.notice;
+  const audioNoteId = overlay?.audioNoteId ?? proposal.audioNoteId;
+  const queueChanged = overlay?.queueChanged ?? proposal.queueChanged;
+  return (
+    <ProposalCard
+      card={proposal.card}
+      state={state}
+      decision={decision}
+      message={message}
+      notice={notice}
+      applyDisabled={exchangeRunning && isWebSearchCard(proposal.card)}
+      chatId={chatId}
+      audioNoteId={audioNoteId}
+      queueChanged={queueChanged}
+      onChoose={chosen => void decide(threadKey, exchangeId, proposal.card, chosen).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })}
+    />
+  );
+}
+
 export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
+  const { fail } = useApp();
   const thread = useThread(threadKey);
   const last = useRef<HTMLDivElement>(null);
+  const prevCount = useRef(0);
   const count = thread?.exchanges.length ?? 0;
   const latest = thread?.exchanges.at(-1);
   const proposalCount = latest?.proposals.length ?? 0;
+  const continuationSig = latest?.continuations?.map(entry => `${entry.id}:${entry.text.length}:${entry.complete ? 1 : 0}:${entry.error ? 1 : 0}`).join('|') ?? '';
   const hasReplies = Boolean(thread?.replies?.replies.length);
-  // Keep the latest question, streaming answer, tool indicator, cards, continuation, and replies scrolled into view.
+  const nearBottomRef = useStickToBottom(last, `${threadKey}:${count > 0 ? 1 : 0}`);
+  // Keep new questions in view, and keep streaming content/cards scrolled when the reader was at the bottom before commit.
   useEffect(() => {
-    if (!latest?.running && !latest?.continuation && proposalCount === 0 && !latest?.text && !latest?.error && !hasReplies) return;
+    const newTurn = count > prevCount.current;
+    prevCount.current = count;
+    if (!newTurn && !latest?.running && !continuationSig && proposalCount === 0 && !latest?.text && !latest?.error && !hasReplies) return;
+    const shouldFollow = newTurn || nearBottomRef.current;
+    if (!shouldFollow) return;
     const frame = requestAnimationFrame(() => {
-      const scroller = last.current?.closest('.detail-scroll');
-      if (scroller) scroller.scrollTop = scroller.scrollHeight;
-      else last.current?.scrollIntoView({ block: 'end' });
+      const scroller = last.current?.closest(SCROLL_CONTAINER_SELECTOR);
+      if (scroller) {
+        scroller.scrollTop = scroller.scrollHeight;
+        nearBottomRef.current = true;
+      } else if (newTurn) {
+        last.current?.scrollIntoView({ block: 'end' });
+      }
     });
     return () => cancelAnimationFrame(frame);
-  }, [count, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, latest?.continuation?.text, latest?.continuation?.complete, proposalCount, hasReplies]);
+  }, [count, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, hasReplies, nearBottomRef]);
   if (!count) return thread?.replies ? <Replies threadKey={threadKey} /> : null;
   return (
     <section className="answers" aria-label="Answers" aria-live="polite">
@@ -807,25 +888,27 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
           <div className="answer">
             {exchange.text && <AnswerText text={exchange.text} running={exchange.running} cited={exchange.citations} links={exchange.links} onOpen={onOpen} />}
             {!exchange.running && exchange.feeds && exchange.feeds.length > 0 && <SearchFeeds feeds={exchange.feeds} chatId={thread!.threadId} messageId={exchange.messageId} />}
-            {!exchange.running && exchange.links && exchange.links.length > 0 && <SearchLinks links={exchange.links} feeds={exchange.feeds} text={exchange.text} />}
+            {!exchange.running && exchange.links && exchange.links.length > 0 && <SearchLinks links={exchange.links} feeds={exchange.feeds} text={exchange.text} cited={exchange.citations} />}
             {!exchange.running && exchange.shows && exchange.shows.length > 0 && <SuggestedShows shows={exchange.shows} label="Follow in your library" />}
             {exchange.changes?.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoChange(threadKey, exchange.id, change.id)} />)}
-            {exchange.proposals.map(({ card, state, message, audioNoteId, queueChanged }) => <ProposalCard key={card.id} card={card} state={state} message={message} audioNoteId={audioNoteId} queueChanged={queueChanged} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
+            {exchange.proposals.map(proposal => (
+              <LiveProposalCard key={proposal.card.id} threadKey={threadKey} chatId={thread!.threadId} exchangeId={exchange.id} exchangeRunning={exchange.running} proposal={proposal} onChanged={onChanged} />
+            ))}
             {exchange.running && <Working tool={exchange.tool ?? null} label={exchange.status} />}
             {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
-            {exchange.continuation && (
-              <div className="answer answer-continuation">
-                {exchange.continuation.text && <AnswerText text={exchange.continuation.text} running={!exchange.continuation.complete} cited={exchange.continuation.citations} links={exchange.continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
-                {exchange.continuation.complete && exchange.continuation.feeds && exchange.continuation.feeds.length > 0 && <SearchFeeds feeds={exchange.continuation.feeds} chatId={thread!.threadId} messageId={exchange.continuation.id} />}
-                {exchange.continuation.complete && exchange.continuation.links && exchange.continuation.links.length > 0 && <SearchLinks links={exchange.continuation.links} feeds={exchange.continuation.feeds} text={exchange.continuation.text} />}
-                {exchange.continuation.complete && exchange.continuation.shows && exchange.continuation.shows.length > 0 && <SuggestedShows shows={exchange.continuation.shows} label="Follow in your library" />}
-                {!exchange.continuation.complete && !exchange.continuation.error && <Working tool={exchange.continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(exchange.continuation)} />}
-                {exchange.continuation.error && <p className="error-text answer-error" role="alert">{exchange.continuation.error}</p>}
-                {exchange.continuation.complete && exchange.continuation.text && (
-                  <AnswerActions message={{ role: 'assistant', text: exchange.continuation.text, error: exchange.continuation.error, citations: exchange.continuation.citations, cards: [] }} rawText={exchange.continuation.text} noteTitle={exchange.question} speechId={`chat:${exchange.continuation.id}`} />
+            {exchange.continuations?.map(continuation => (
+              <div key={continuation.id} className="answer answer-continuation">
+                {continuation.text && <AnswerText text={continuation.text} running={!continuation.complete} cited={continuation.citations} links={continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
+                {continuation.complete && continuation.feeds && continuation.feeds.length > 0 && <SearchFeeds feeds={continuation.feeds} chatId={thread!.threadId} messageId={continuation.id} />}
+                {continuation.complete && continuation.links && continuation.links.length > 0 && <SearchLinks links={continuation.links} feeds={continuation.feeds} text={continuation.text} cited={continuation.citations} />}
+                {continuation.complete && continuation.shows && continuation.shows.length > 0 && <SuggestedShows shows={continuation.shows} label="Follow in your library" />}
+                {!continuation.complete && !continuation.error && <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />}
+                {continuation.error && <p className="error-text answer-error" role="alert">{continuation.error}</p>}
+                {continuation.complete && continuation.text && (
+                  <AnswerActions message={{ role: 'assistant', text: continuation.text, error: continuation.error, citations: continuation.citations, cards: [] }} rawText={continuation.text} noteTitle={exchange.question} speechId={`chat:${continuation.id}`} />
                 )}
               </div>
-            )}
+            ))}
             {!exchange.running && (exchange.text || exchange.proposals.length > 0) && (() => {
               const inOnboarding = threadKey === 'onboarding' || threadKey.startsWith('onboarding:');
               const isItemOrNote = threadKey.startsWith('item:') || threadKey.startsWith('note:');

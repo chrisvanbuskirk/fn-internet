@@ -372,3 +372,51 @@ test('a newer Codex that rejects a retired feature flag (like 0.180.0) probes kn
   assert.equal(finalSettings.includes('features.statsig_gates=false'), true);
   assert.equal(finalSettings.includes('features.incremental_exec_tools=false'), true);
 });
+
+test('Codex feature probe paginates experimentalFeature/list across cursors', { timeout: 20_000 }, async t => {
+  const supported = CODEX_FEATURES_OFF.filter(name => name !== 'incremental_tools_legacy_gcp');
+  const mid = Math.ceil(supported.length / 2);
+  const page0 = supported.slice(0, mid).map(name => ({ name, stage: 'stable', enabled: false }));
+  const page1 = supported.slice(mid).map(name => ({ name, stage: 'stable', enabled: false }));
+  const { runtime, records } = setup(t, {
+    rejectFeatureFlags: ['incremental_tools_legacy_gcp'],
+    featurePages: [page0, page1],
+    steps: [item('agentMessage'), delta('Paginated probe works.'), done],
+  }, { detectorItem: { version: '0.181.0' } });
+
+  const events = await play(runtime);
+  assert.deepEqual(events, [{ type: 'text', text: 'Paginated probe works.' }]);
+  const featureReads = records().filter(record => record.method === 'experimentalFeature/list');
+  assert.ok(featureReads.length >= 2, 'followed nextCursor across multiple experimentalFeature/list pages');
+  const starts = records().filter(record => record.started).map(record => record.started.args);
+  const finalSettings = starts.at(-1).filter((_, index, arr) => arr[index - 1] === '-c');
+  assert.equal(finalSettings.includes('features.incremental_tools_legacy_gcp=false'), false);
+  assert.equal(finalSettings.includes('features.statsig_gates=false'), true);
+  assert.equal(finalSettings.includes('features.incremental_exec_tools=false'), true);
+});
+
+test('Codex session validation checks all experimentalFeature/list pages and rejects live API-key sign-in', { timeout: 20_000 }, async t => {
+  const supported = CODEX_FEATURES_OFF.filter(name => name !== 'incremental_tools_legacy_gcp');
+  const page0 = supported.map(name => ({ name, stage: 'stable', enabled: false }));
+  const page1 = [{ name: 'unreviewed_dangerous_beta_feature', stage: 'beta', enabled: true }];
+  const { runtime } = setup(t, {
+    rejectFeatureFlags: ['incremental_tools_legacy_gcp'],
+    featurePages: [page0, page1],
+    steps: [item('agentMessage'), delta('SHOULD NOT RUN'), done],
+  }, { detectorItem: { version: '0.181.0' } });
+
+  const events = await play(runtime);
+  assert.equal(events.some(e => e.type === 'text'), false, 'unreviewed enabled feature on page 2 must block turn/start');
+  assert.equal(events.at(-1)?.type, 'failed');
+  assert.match(events.at(-1)?.message ?? '', /unreviewed_dangerous_beta_feature/);
+
+  // Live account/read returning apiKey refuses to start a Codex turn even if cached detector status still said subscription.
+  const { runtime: apiKeyRt } = setup(t, {
+    account: { type: 'apiKey' },
+    steps: [item('agentMessage'), delta('SHOULD NOT RUN'), done],
+  });
+  const keyEvents = await play(apiKeyRt);
+  assert.equal(keyEvents.some(e => e.type === 'text'), false);
+  assert.equal(keyEvents.at(-1)?.type, 'failed');
+  assert.match(keyEvents.at(-1)?.message ?? '', /API key/);
+});

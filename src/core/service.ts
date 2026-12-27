@@ -945,6 +945,11 @@ export class InternetService {
     return { baseUrl, defaultModel, searchProvider, endpointId, generation };
   }
 
+  /** Explicitly saved default search provider for local models (even if currently unavailable), or null if set to Ask in chat. */
+  localModelPinnedSearchProvider(): DelegatedSearchProvider | null {
+    return this.localModelSettings()?.searchProvider ?? null;
+  }
+
   /** Effective default search provider for local models: null if none chosen, if that provider's API key was removed, or if that CLI is no longer ready. */
   localModelEffectiveSearchProvider(availableCliSearch: readonly CliSearchProvider[] = []): DelegatedSearchProvider | null {
     const chosen = this.localModelSettings()?.searchProvider ?? null;
@@ -3901,11 +3906,11 @@ export class InternetService {
    * Words the person wrote, to the company they named, with their own key. The results are strangers' words. Each gets an
    * ID, and its address is kept here for an hour, so the agent can add one by its ID and never by an address of its choosing.
    */
-  async webSearch(provider: WebSearchProvider, query: string, native?: NativeSearcher) {
+  async webSearch(provider: WebSearchProvider, query: string, native?: NativeSearcher, signal?: AbortSignal, forbidApiKey = false) {
     // Native or delegated CLI search (Claude Code / Codex) runs in an isolated session holding only these words.
     const found = (provider === 'native' || isCliSearchProvider(provider))
-      ? await searchNatively(native, query)
-      : await searchWeb(this.webHost, provider, query);
+      ? await searchNatively(native, query, signal, forbidApiKey)
+      : await searchWeb(this.webHost, provider, query, signal);
     const now = Date.now();
     this.foundPages.prune(now);
     const results = found.results.map(result => {

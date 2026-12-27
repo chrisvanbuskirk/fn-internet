@@ -1005,11 +1005,18 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (area === 'chats' && messages === 'stop') {
           method(req, ['POST']); query(url, []);
           z.object({}).strict().parse(await readJson(req));
-          const turn = turns.get(decodeURIComponent(id!));
+          const chatId = decodeURIComponent(id!);
+          const turn = turns.get(chatId);
           // A device can only stop what it started. This computer can stop anything.
           if (device && turn && turn.deviceId !== device.id) throw new HttpError(403, 'That answer was started somewhere else.');
-          turn?.controller.abort('stopped');
-          json(res, 200, { stopped: Boolean(turn) });
+          if (turn) {
+            turn.controller.abort('stopped');
+            json(res, 200, { stopped: true });
+          } else if (!device) {
+            json(res, 200, { stopped: agent.stopChat(chatId) });
+          } else {
+            json(res, 200, { stopped: false });
+          }
         } else if (area === 'chats' && messages === 'feeds') {
           // A feed's add button. The address has to be one that answer's search returned.
           method(req, ['POST']); query(url, []);

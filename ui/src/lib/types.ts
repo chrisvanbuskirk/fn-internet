@@ -163,7 +163,7 @@ export interface AgentRuntimeStatus {
 export interface KeyProvider { id: string; name: string; company: string; description: string; use: string; credentialId: string; setupUrl: string; price: string; configured: boolean; updatedAt?: string; unreadable?: boolean }
 /** What a company answered about a saved key. The message comes from the core. */
 export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credit' | 'limited' | 'unavailable' | 'unclear'; message: string; checkedAt: string }
-export interface AgentStatus { available: boolean; busy: boolean; readable: string[]; runtimes: AgentRuntimeStatus[] }
+export interface AgentStatus { available: boolean; busy: boolean; activeChatId?: string; activeMessageId?: string; readable: string[]; runtimes: AgentRuntimeStatus[] }
 export interface LocalModelProbe { reachable: boolean; models: string[]; problem: string | null; checkedAt: string | null }
 export type LocalModelSearchProvider = 'brave' | 'firecrawl' | 'perplexity' | 'claude' | 'codex';
 export interface LocalModelSearchProviderOption { id: LocalModelSearchProvider; name: string; price: string }
@@ -261,7 +261,8 @@ export interface AgentSharing { items: { id: string; name: string; shared: boole
 export type ConfirmationOutcome =
   | { status: 'applied'; title: string; detail?: string; continuationMessageId?: string; podcastsChanged?: true; queueChanged?: true; audioNoteId?: string; notesChanged?: true; item?: Item; removed?: { itemId?: string; sourceId?: string } }
   | { status: 'declined'; title: string }
-  | { status: 'failed' | 'unavailable'; message: string };
+  | { status: 'failed'; message: string; localFailure?: true }
+  | { status: 'unavailable'; message: string; retryable?: true };
 
 /** Someone offered after an @ in a message to the agent. `mention` is what the core says to write, so it can only mean them. */
 export interface PersonMention { id: string; network: 'x' | 'bluesky' | 'mastodon'; name: string; handle: string | null; avatar: boolean; favorite: boolean; mention: string }
@@ -282,7 +283,7 @@ export type AgentEvent =
   | { type: 'replies'; replies: string[] }
   | { type: 'shows'; shows: SuggestedShow[] }
   | { type: 'proposal'; proposal: ConfirmationCard }
-  | { type: 'citations'; items: CitedItem[] }
+  | { type: 'citations'; items: CitedItem[]; text?: string }
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; readUntrusted?: boolean };
 export interface Device { id: string; name: string; canApprove: boolean; createdAt: string; lastUsedAt: string | null; scopes: string[] | null }

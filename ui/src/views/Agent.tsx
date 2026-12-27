@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, FileText, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
-import { agentApi, agentFree, ask, chooseRuntime, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, chooseRuntime, clearBusyElsewhere, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
 import { automationStarterPrompts } from '../lib/composer-draft.ts';
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
@@ -13,7 +13,7 @@ import { NETWORK_NAMES } from '../lib/people.ts';
 import { useOpenItem } from '../lib/open-item.ts';
 import { settledMessages } from '../lib/live-turn.ts';
 import type { AgentChat, AgentRuntimeStatus, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
-import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy } from '../components/Ask.tsx';
+import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy, useStickToBottom } from '../components/Ask.tsx';
 import { ChatSoFar, loadChat, Message, messageCopy } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { useMentions } from '../components/Mentions.tsx';
@@ -230,25 +230,36 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutiveErrors = 0;
     const poll = (initial: boolean) => {
       void loadChat(chatId).then(found => {
         if (!active) return;
+        consecutiveErrors = 0;
         const rows = apply(found);
         // What's on screen is the stored record once a turn has finished.
         if (running) return;
         clearExchanges(threadKey);
         const incomplete = rows.some(message => !message.complete);
-        if (incomplete) {
+        const workingProposal = rows.some(message => message.proposals.some(card => card.status === 'working'));
+        if (incomplete || workingProposal) {
           hadIncomplete.current = true;
           timer = setTimeout(() => poll(false), 800);
         } else if (hadIncomplete.current) {
           hadIncomplete.current = false;
+          clearBusyElsewhere();
           window.dispatchEvent(new Event('fn:notes-changed'));
         }
       }).catch(error => {
         if (!active) return;
-        if (error instanceof Error && error.message === 'Chat not found.') navigate('agent', { replace: true });
-        else if (initial) fail(error);
+        if (error instanceof Error && error.message === 'Chat not found.') {
+          navigate('agent', { replace: true });
+          return;
+        }
+        consecutiveErrors += 1;
+        if (initial && consecutiveErrors === 1 && !hadIncomplete.current) fail(error);
+        if (consecutiveErrors < 8) {
+          timer = setTimeout(() => poll(false), Math.min(2_500, 800 * consecutiveErrors));
+        }
       });
     };
     poll(true);
@@ -273,19 +284,45 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
     void loadSources().catch(() => {});
   };
   const last = useRef<HTMLDivElement>(null);
+  const prevExchangeCount = useRef(0);
+  const initialScrolledChat = useRef<string | null>(null);
   const exchangeCount = thread?.exchanges.length ?? 0;
   const latest = thread?.exchanges.at(-1);
   const latestProposals = latest?.proposals.length ?? 0;
+  const lastStoredTextLen = messages.at(-1)?.text.length ?? 0;
+  const nearBottomRef = useStickToBottom(last, chatId);
   useEffect(() => {
-    if (!latest?.running && latestProposals === 0 && !latest?.error && exchangeCount === 0) return;
-    const frame = requestAnimationFrame(() => { last.current?.scrollIntoView({ block: 'end' }); });
+    const newTurn = exchangeCount > prevExchangeCount.current;
+    prevExchangeCount.current = exchangeCount;
+    if (!newTurn && !latest?.running && latestProposals === 0 && !latest?.error && exchangeCount === 0) return;
+    if (!newTurn && !nearBottomRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      const scroller = last.current?.closest('.detail-scroll');
+      if (scroller) {
+        scroller.scrollTop = scroller.scrollHeight;
+        nearBottomRef.current = true;
+      } else {
+        last.current?.scrollIntoView({ block: 'end' });
+      }
+    });
     return () => cancelAnimationFrame(frame);
-  }, [exchangeCount, latest?.running, latest?.text, latest?.tool, latest?.error, latestProposals]);
+  }, [exchangeCount, latest?.running, latest?.text, latest?.tool, latest?.error, latestProposals, nearBottomRef]);
   useEffect(() => {
-    if (foundMessage) return;
-    const frame = requestAnimationFrame(() => { last.current?.scrollIntoView({ block: 'end' }); });
+    if (foundMessage || !messages.length) return;
+    const firstForChat = initialScrolledChat.current !== chatId;
+    if (firstForChat) initialScrolledChat.current = chatId;
+    if (!firstForChat && !nearBottomRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      const scroller = last.current?.closest('.detail-scroll');
+      if (scroller) {
+        scroller.scrollTop = scroller.scrollHeight;
+        nearBottomRef.current = true;
+      } else {
+        last.current?.scrollIntoView({ block: 'end' });
+      }
+    });
     return () => cancelAnimationFrame(frame);
-  }, [foundMessage, messages.length]);
+  }, [chatId, foundMessage, messages.length, lastStoredTextLen, nearBottomRef]);
   return (
     <section className="detail-pane" aria-label="Chat">
       {chat && <ChatBar chat={chat} automationNoteId={automationNoteId} editing={editing} actions={actions} onMenu={place => onMenu(chat, place)} />}

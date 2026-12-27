@@ -52,7 +52,15 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (scenario.failStart === method) send({ id, error: { code: -32000, message: 'private detail' } });
   else if (method === 'initialize') respond(id, { userAgent: 'stub', codexHome: '/stub' });
   else if (method === 'config/read') respond(id, { config: config() });
-  else if (method === 'experimentalFeature/list') respond(id, { data: scenario.features ?? [{ name: 'code_mode_host', stage: 'stable', enabled: true }, { name: 'collaboration_modes', stage: 'removed', enabled: true }, { name: 'unreleased', stage: 'beta', enabled: false }] });
+  else if (method === 'experimentalFeature/list') {
+    if (Array.isArray(scenario.featurePages)) {
+      const idx = message.params?.cursor ? Number(message.params.cursor) : 0;
+      const page = scenario.featurePages[idx] ?? [];
+      respond(id, { data: page, nextCursor: idx + 1 < scenario.featurePages.length ? String(idx + 1) : null });
+    } else {
+      respond(id, { data: scenario.features ?? [{ name: 'code_mode_host', stage: 'stable', enabled: true }, { name: 'collaboration_modes', stage: 'removed', enabled: true }, { name: 'unreleased', stage: 'beta', enabled: false }] });
+    }
+  }
   else if (method === 'model/list') respond(id, { data: scenario.models ?? [] });
   else if (method === 'account/read' && scenario.hangAccount) { /* Never answers. */ }
   else if (method === 'account/read') respond(id, { account: scenario.account ?? { type: 'chatgpt', email: 'stand-in@example.com', planType: 'plus' }, requiresOpenaiAuth: true });

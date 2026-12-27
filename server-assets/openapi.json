@@ -26442,6 +26442,14 @@
           "busy": {
             "type": "boolean"
           },
+          "activeChatId": {
+            "type": "string",
+            "description": "Chat currently running a turn or approved search continuation, when busy."
+          },
+          "activeMessageId": {
+            "type": "string",
+            "description": "Assistant message currently being written, when busy."
+          },
           "runtimes": {
             "type": "array",
             "items": {
@@ -27053,6 +27061,10 @@
                     }
                   ]
                 }
+              },
+              "text": {
+                "type": "string",
+                "description": "Core-normalized answer text when unambiguous short item IDs were expanded against items seen in the turn."
               }
             }
           },
@@ -27131,6 +27143,11 @@
           },
           "message": {
             "type": "string"
+          },
+          "retryable": {
+            "type": "boolean",
+            "const": true,
+            "description": "When status is unavailable because another answer is still running, the card stays open and can be retried."
           },
           "item": {
             "$ref": "#/components/schemas/Item",
