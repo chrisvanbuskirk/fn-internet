@@ -38,20 +38,20 @@ const downloads = [
 
 const releaseHighlights = [
   {
-    title: 'Automatic & on-demand full articles for public feeds',
-    text: 'Website feeds that carry only short excerpts now politely fetch clean full articles over plain HTTPS during sync, automatically skip and pause paywalled or blocked sites, and offer per-website Full articles settings plus a one-click Fetch full article button in the reader.',
+    title: 'Local & Tailscale models with web search',
+    text: 'Connect self-hosted OpenAI-compatible servers (LM Studio, Ollama, llama.cpp, vLLM, or MLX) over private loopback or Tailscale HTTPS, pick a default web search provider (Brave, Perplexity, Firecrawl, Claude Code, or Codex) with one-click confirmation cards and automatic summaries, and optionally skip confirmations for explicit web searches or opening sites in the built-in browser.',
   },
   {
-    title: 'Native macOS Enhanced & Premium Read Aloud voices',
-    text: 'Desktop Read Aloud on macOS now connects directly to AVSpeechSynthesizer so downloaded Apple Enhanced and Premium voices like Zoe appear right alongside system, OpenAI, and ElevenLabs voices in Settings.',
+    title: 'OpenAI Realtime speech, ElevenLabs models & mobile cloud Read Aloud',
+    text: 'Upgraded OpenAI Read Aloud and note briefings to OpenAI Realtime (gpt-realtime-2.1-mini), defaulted ElevenLabs to 0.5x-credit Flash v2.5 with live account model and voice loading, added a host-only toggle to skip direct cloud audio confirmations, and enabled server-encoded cloud Read Aloud streaming to approved iPhone, iPad, and Android devices over Tailscale.',
   },
   {
-    title: 'Leaner desktop app',
-    text: 'Removed unused Playwright browser-scraping scaffolding and pre-1.0 site routes, shrinking the packaged server by 7 MiB while keeping website collection fast, lightweight, and predictable.',
+    title: 'Live library search in ⌘K & smoother chat',
+    text: 'Search stored articles, posts, episodes, videos, and chats live right from Command+K alongside search-as-you-type in Everything, People, and Transcripts, ask the agent to open websites in the built-in browser, and switch agent models directly inside article chats.',
   },
   {
-    title: 'Read aloud, image lightbox & earlier Beta highlights',
-    text: 'Builds on earlier v0.4.0 beta additions including Read Aloud cloud providers, zoomable image galleries with sandboxed agent image review, custom X budgets, unified 24-hour schedule pickers, Create automations with chat, Podcast Recently Played recall, and automatic library backups.',
+    title: 'Earlier Beta highlights included',
+    text: 'Builds on automatic and on-demand full articles for public feeds, native macOS Enhanced and Premium Read Aloud voices, zoomable image galleries with sandboxed agent image review, custom X daily budgets, Create automations with chat, Podcast Recently Played recall, and automatic library backups.',
   },
 ];
 
@@ -68,7 +68,7 @@ const features = [
     id: 'today',
     shot: 'today',
     title: 'A daily selection that actually ends',
-    text: 'Today picks up to 20 items across your websites, podcasts, videos, and people, with a plain reason for each pick. It stays put through reloads and refreshes until you ask for a new one, so you can finish reading and close the app.',
+    text: 'Today picks up to 20 items across your websites, podcasts, videos, and people, with a plain reason for each pick. It stays put through reloads and later refreshes until you ask for a new one (except when the first qualifying refresh of the day adds fresh items and repicks while keeping anything you already read or saved), so you can finish reading and close the app.',
     alt: 'Today in fn internet: a short list grouped by The New York Times, Podcasts, YouTube, and X, with an article open beside it.',
   },
   {
@@ -166,7 +166,7 @@ const features = [
   <section class="band" id="agent">
     <div class="wrap">
       <h2>Your own AI agent, working on your library</h2>
-      <p class="sub">Connect the Claude Code, Codex, or Grok Build plan you already have, or use the app with no agent at all. Research across your articles, podcast transcripts, notes, and social posts, organize your feeds, or build a custom Home page.</p>
+      <p class="sub">Connect the Claude Code, Codex, or Grok Build plan you already have, point at a self-hosted Local or Tailscale OpenAI-compatible model server (LM Studio, Ollama, llama.cpp, vLLM, or MLX), or use the app with no agent at all. Research across your articles, podcast transcripts, notes, and social posts, organize your feeds, or build a custom Home page.</p>
       <ul class="facts">
         <li>
           <h3>Research with real citations</h3>
@@ -178,7 +178,7 @@ const features = [
         </li>
         <li>
           <h3>Living Home, dossiers &amp; audio briefings</h3>
-          <p>Design custom Home pages that embed your latest briefing note or folder, schedule scoped automations and living dossiers, audit stale feeds, or turn any note into a saved MP3 audio briefing with OpenAI or ElevenLabs.</p>
+          <p>Design custom Home pages that embed your latest briefing note or folder, schedule scoped automations and living dossiers, audit stale feeds, or listen to articles and saved note audio briefings with system voices, OpenAI Realtime, or ElevenLabs. <a href="/docs/audio">Read aloud &amp; audio guide</a></p>
         </li>
         <li>
           <h3>Private by default</h3>

@@ -22,6 +22,7 @@
 <thead><tr><th>I want to…</th><th>Start here</th></tr></thead>
 <tbody><tr><td>Get started and see what the app does</td><td><a href="overview.html">Getting started</a></td></tr>
 <tr><td>Learn the desktop app, notes, automations, podcasts, and Home</td><td><a href="desktop.html">Using the desktop app</a></td></tr>
+<tr><td>Listen to articles, replies, note briefings, and podcasts with system or cloud voices</td><td><a href="audio.html">Read aloud &amp; audio</a></td></tr>
 <tr><td>Read and listen on my iPhone, iPad, or another Mac</td><td><a href="tailscale.html">Phone &amp; iPad (Tailscale)</a></td></tr>
 <tr><td>Connect my X follows, YouTube subscriptions, or AI agent</td><td><a href="account-setup.html">Connect X, YouTube &amp; agents</a></td></tr>
 <tr><td>Shape my X feed and set a daily budget</td><td><a href="x-feed.html">Your X feed</a></td></tr>
@@ -34,12 +35,12 @@
 </table>
 
 <h2 id="recommended-onboarding">Your first run</h2>
-<p>The first time you open fn internet on a new library, the <strong>Setup guide</strong> walks you through connecting an AI agent (optional), importing websites and podcasts from OPML or the built-in directory, importing YouTube subscriptions, choosing social accounts, and picking a starting Home theme. You can skip any step or run it again later from <strong>Settings → General → Setup guide</strong>.</p>
-<p>When you are ready to read from your phone or iPad, follow <a href="tailscale.html">Phone &amp; iPad (Tailscale)</a>. To connect X or YouTube accounts, see <a href="account-setup.html">Account setup</a>. New X follows start paused so nothing spends money until you choose who to collect.</p>
+<p>The first time you open fn internet on a new library, the <strong>Setup guide</strong> walks you through picking the kinds of content you want (Websites, Podcasts, YouTube, and People), adding starter feeds or importing OPML files, Apple Podcasts searches, or a Google Takeout <code>.zip</code>, optionally connecting Bluesky or Mastodon, setting up your AI helper, and collecting only what you added. You can skip any step or run it again later from <strong>Settings → General → Setup guide</strong>.</p>
+<p>When you are ready to read from your phone or iPad, follow <a href="tailscale.html">Phone &amp; iPad (Tailscale)</a>. To connect X or YouTube accounts, see <a href="account-setup.html">Account setup</a>. New X follows imported individually start paused so nothing spends money until you choose who to collect (when shared following-timeline collection is enabled, posts from followed accounts returned in that timeline are included under your daily budget).</p>
 
 <h2 id="three-useful-distinctions">Three things worth knowing</h2>
 <p><strong>Connecting an account is separate from collecting posts.</strong> Signing in gives read permission. Checking follows adds people to your list. Refreshing fetches new posts or videos. Nothing starts collecting or spending money behind your back.</p>
-<p><strong>Today is a short daily selection, not an endless feed.</strong> Today picks up to 20 items across your sections and stays put until you click <strong>New selection</strong>. Everything else stays organized in its own section and in Everything.</p>
+<p><strong>Today is a short daily selection, not an endless feed.</strong> Today picks up to 20 items across your sections and stays put through reloads and later refreshes until you click <strong>New selection</strong> (except when the first qualifying refresh of the day adds fresh items and repicks while keeping anything you already read or saved). Everything else stays organized in its own section and in Everything.</p>
 <p><strong>Your library stays private on your own computer.</strong> Tailscale lets your own devices reach your Mac privately without ever putting your library on the public internet. Everyone you approve on your Mac shares the same library and read/save state.</p>
 
 <section data-where="repository">
@@ -60,7 +61,7 @@
 </tbody>
 </table>
 <p>For development, read the architecture and AGENTS.md, use an isolated data directory, and run <code>npm run check</code>. A development checkout can be newer than the copy running on a host; inspect the running app or LaunchAgent before claiming a change is live.</p>
-<p>For client development, start with the API guide and OpenAPI document. The CLI and local stdio MCP server already use the shared core. The universal <a href="api.html#iphone-reader">Apple client</a> in <code>clients/iphone/</code> already builds for iPhone, iPad, and Mac Catalyst over the private API, with offline cache/sync, podcast playback, a Share Extension, and Agent chat. Android and App Store distribution remain planned.</p>
+<p>For client development, start with the API guide and OpenAPI document. The CLI and local stdio MCP server already use the shared core. The universal <a href="api.html#iphone-reader">Apple client</a> in <code>clients/iphone/</code> already builds for iPhone, iPad, and Mac Catalyst over the private API, with offline cache/sync, podcast playback, a Share Extension, and Agent chat. Companion Apple and Android apps for store distribution are maintained in the separate clients repository.</p>
 </section>
 
 <section data-where="repository">

@@ -8,6 +8,7 @@ import { Agent } from './core/agent.js';
 import { ClaudeCodeRuntime } from './core/agent-claude.js';
 import { CodexRuntime } from './core/agent-codex.js';
 import { GrokRuntime } from './core/agent-grok.js';
+import { LocalModelRuntime } from './core/agent-local.js';
 import { AgentCliDetector, validateAgentCliPath, type AgentCliPaths } from './core/agent-clis.js';
 import { InternetService } from './core/service.js';
 import { join } from 'node:path';
@@ -31,5 +32,12 @@ export function createAgent(service: InternetService, options: { paths?: AgentCl
   const workDirectory = join(service.dataDirectory, 'agent-cli-empty');
   const detector = new AgentCliDetector({ workDirectory, paths: { ...fromEnvironment, ...options.paths } });
   const shared = { detector, workDirectory, ...(options.appVersion ? { appVersion: options.appVersion } : {}) };
-  return { detector, agent: new Agent(service, { runtimes: [new ClaudeCodeRuntime({ ...shared, apiKey: () => service.claudeApiKey() }), new CodexRuntime(shared), new GrokRuntime(shared)] }) };
+  const localModel = new LocalModelRuntime({
+    source: {
+      config: () => service.localModelSettings(),
+      apiKey: () => service.localModelApiKeyStatus(),
+      generation: () => service.localModelGeneration(),
+    },
+  });
+  return { detector, agent: new Agent(service, { runtimes: [new ClaudeCodeRuntime({ ...shared, apiKey: () => service.claudeApiKey() }), new CodexRuntime(shared), new GrokRuntime(shared), localModel] }) };
 }

@@ -2,12 +2,11 @@ import { useEffect } from 'react';
 import { Headphones, Pause, Play, RotateCcw, RotateCw, SkipBack, SkipForward, SlidersHorizontal, Volume2, VolumeX, X } from 'lucide-react';
 import { useApp } from '../lib/context.ts';
 import { audioTime } from '../lib/podcasts.ts';
-import { SPEECH_SPEEDS } from '../lib/speech-text.ts';
-import { useSpeech } from '../lib/speech.tsx';
+import { speedOptions, useSpeech } from '../lib/speech.tsx';
 
 /**
  * Bottom read-aloud player bar across the window whenever an article or agent answer is being read aloud.
- * Uses the same calm `.playback-bar` surface as PodcastBar, adapting transport controls for OS speech vs cloud MP3.
+ * Uses the same calm `.playback-bar` surface as PodcastBar, adapting transport controls for OS speech vs cloud audio.
  */
 export function SpeechBar() {
   const { openSettings, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen } = useApp();
@@ -160,29 +159,27 @@ export function SpeechBar() {
           value={speech.speed}
           onChange={event => speech.setSpeed(Number(event.currentTarget.value))}
         >
-          {[...new Set([...SPEECH_SPEEDS, speech.speed])].sort((a, b) => a - b).map(rate => (
+          {speedOptions(speech.speed).map(rate => (
             <option key={rate} value={rate}>{rate}×</option>
           ))}
         </select>
-        {!isSystem && (
-          <details className="playback-volume">
-            <summary className="icon-btn" aria-label="Volume" title="Volume">
-              {speech.volume ? <Volume2 size={16} /> : <VolumeX size={16} />}
-            </summary>
-            <label>
-              Volume
-              <input
-                type="range"
-                aria-label="Read aloud volume"
-                min={0}
-                max={1}
-                step={0.05}
-                value={speech.volume}
-                onChange={event => speech.setVolume(event.currentTarget.valueAsNumber)}
-              />
-            </label>
-          </details>
-        )}
+        <details className="playback-volume">
+          <summary className="icon-btn" aria-label="Volume" title="Volume">
+            {speech.volume ? <Volume2 size={16} /> : <VolumeX size={16} />}
+          </summary>
+          <label>
+            Volume
+            <input
+              type="range"
+              aria-label="Read aloud volume"
+              min={0}
+              max={1}
+              step={0.05}
+              value={speech.volume}
+              onChange={event => speech.setVolume(event.currentTarget.valueAsNumber)}
+            />
+          </label>
+        </details>
         <button
           type="button"
           className="icon-btn"

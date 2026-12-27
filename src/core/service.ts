@@ -22,9 +22,9 @@ import { Threads } from './threads.js';
 import { Inbox } from './inbox.js';
 import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
 import { imageUrl } from '../connectors/images.js';
-import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
+import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { classifyPublicFetchError, extractPublicArticle, pageContents } from './pages.js';
-import { ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsVoices, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
+import { defaultElevenLabsCostMultiplier, ELEVENLABS_DEFAULT_MODEL, ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_MODEL_PATTERN, ELEVENLABS_PRESET_MODELS, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsModels, listElevenLabsVoices, OPENAI_DEFAULT_VOICE, OPENAI_REALTIME_MODEL, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsModelsFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechAudioMime, type SpeechModelOption, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
 import { postImage, postWords, type AgentImageSlot, type PostImageSlot } from './posts.js';
@@ -46,15 +46,15 @@ import { CredentialDamaged, CredentialStore, CredentialsUnavailable, credentialI
 import { showCredits } from './podcast-discovery.js';
 import { planConnection } from './connections.js';
 import { KEY_PROVIDERS } from './providers.js';
+import { LOCAL_MODEL_SETTING, LocalModelConfigError, parseLocalModelUrl, type LocalModelSettings } from './agent-local.js';
 import { checkKey, KeyCheckError, type KeyCheckResult } from './key-check.js';
-import { BRAVE_GAP_MS, readWebPage, RequestPacer, searchNatively, searchWeb, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
+import { BRAVE_GAP_MS, CLI_SEARCH_INFO, DELEGATED_SEARCH_PROVIDERS, isCliSearchProvider, isDelegatedSearchProvider, KEYED_SEARCH_PROVIDERS, keyProvider, readWebPage, RequestPacer, searchNatively, searchWeb, type CliSearchProvider, type DelegatedSearchProvider, type KeyedSearchProvider, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
 import { createRssConnector } from '../connectors/rss.js';
 import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
 import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, FullTextMode, FullTextPauseReason, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemFetchTextResult, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SourceFetchTextResult, SourceFullTextStatus, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
-import { MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention } from './types.js';
-import { FIRST_COLLECTION } from './store.js';
+import { isValidModelId, MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention } from './types.js';
 
 export { HomeChoiceError } from './home.js';
 const RSS_FULL_TEXT_PREFIX = 'rss.fullText.';
@@ -116,12 +116,20 @@ export interface SpeechSettings {
   openaiVoice: string;
   elevenlabsVoice: string;
   elevenlabsVoiceName: string | null;
+  elevenlabsModel: string;
+  elevenlabsModelCostMultiplier: number;
   speed: number;
+  skipConfirmation: boolean;
+}
+export interface WebSearchSettings {
+  skipConfirmation: boolean;
+  skipBrowserConfirmation: boolean;
 }
 export interface SpeechSettingsView extends SpeechSettings {
   providers: SpeechProvider[];
   openaiVoices: readonly SpeechVoiceOption[];
   elevenlabsPresets: readonly SpeechVoiceOption[];
+  elevenlabsModelPresets: readonly SpeechModelOption[];
   pricing: {
     system: string;
     openai: string;
@@ -133,9 +141,15 @@ export interface SpeechVoicesResult {
   voices: SpeechVoiceOption[];
   fetchedFromAccount: boolean;
 }
+export interface SpeechModelsResult {
+  provider: SpeechProvider;
+  models: SpeechModelOption[];
+  fetchedFromAccount: boolean;
+}
 export interface SpeechPreviewResult {
   provider: SpeechProvider;
   voice: string;
+  model: string;
   chars: number;
   maxChars: number;
   truncated: boolean;
@@ -145,6 +159,17 @@ export interface SpeechPreviewResult {
 
 const ELEVENLABS_VOICE_PATTERN = /^[A-Za-z0-9]{10,40}$/;
 const SPEECH_SETTINGS_KEY = 'speech.settings';
+const WEB_SEARCH_SETTINGS_KEY = 'agent.webSearch';
+const webSearchSettingsInput = z.object({
+  skipConfirmation: z.boolean().optional(),
+  skipBrowserConfirmation: z.boolean().optional(),
+}).strict().refine(
+  value => value.skipConfirmation !== undefined || value.skipBrowserConfirmation !== undefined,
+  'Provide at least one setting.',
+);
+const LOCAL_MODEL_CHAT_ENDPOINTS = 'agent.localModel.chatEndpoints';
+const LOCAL_MODEL_AUTOMATION_ENDPOINTS = 'agent.localModel.automationEndpoints';
+const MAX_CHAT_ENDPOINT_BINDINGS = 200;
 
 const personPosition = (person: { name: string; id: string }) => Buffer.from(JSON.stringify([person.name.toLowerCase(), person.id]), 'utf8').toString('base64url');
 /** Where to continue a list of people kept newest post first. Someone with no posts yet has no time, and comes last. */
@@ -431,9 +456,17 @@ export class InternetService {
   speechSynthesizer: SpeechSynthesizer = synthesizeSpeech;
   /** Lists the user's ElevenLabs voices on explicit request. Replaced in tests so nothing really goes out. */
   speechVoicesFetcher: ElevenLabsVoicesFetcher = listElevenLabsVoices;
+  /** Lists the user's ElevenLabs TTS models on explicit request. Replaced in tests so nothing really goes out. */
+  speechModelsFetcher: ElevenLabsModelsFetcher = listElevenLabsModels;
   private readonly briefingAudio: BriefingAudioStore;
+  /** Incremented whenever the local model endpoint or saved API key changes (not on model-only or search-provider edits) so stale probes/turns invalidate immediately. */
+  private localModelGen = 0;
   private synthesizingNoteAudio = false;
   private synthesizingSpeech = false;
+  /** Short-lived in-memory cache of synthesized read-aloud clips keyed by preview digest so retries never bill twice. */
+  private readonly speechClipCache = new Map<string, { bytes: Buffer; mime: SpeechAudioMime; provider: SpeechProvider; voice: string; model: string; chars: number; until: number }>();
+  /** Monotonic per-note revision counter bumped on edit, delete, or audio removal to prevent stale synthesis writes. */
+  private readonly noteAudioEpoch = new Map<string, number>();
   private readonly now: () => number;
   private readonly connectors = new Map<string, Connector>();
   /** The person's own accounts, for the agent. */
@@ -907,6 +940,232 @@ export class InternetService {
     return this.credentials.get('anthropic.apiKey');
   }
 
+  /** Monotonic counter bumped when the local-model server URL, credential, or connection changes. */
+  localModelGeneration(): number {
+    return this.localModelGen;
+  }
+
+  /** Configured OpenAI-compatible local or Tailscale model server, or null if not set up. */
+  localModelSettings(): LocalModelSettings | null {
+    const raw = this.store.settingGet(LOCAL_MODEL_SETTING);
+    if (!raw || typeof raw !== 'object') return null;
+    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; searchProvider?: unknown; endpointId?: unknown };
+    const baseUrl = typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '';
+    if (!baseUrl) return null;
+    const defaultModel = typeof record.defaultModel === 'string' && record.defaultModel.trim()
+      ? record.defaultModel.trim()
+      : null;
+    const searchProvider = typeof record.searchProvider === 'string'
+      && isDelegatedSearchProvider(record.searchProvider)
+      ? record.searchProvider
+      : null;
+    const endpointId = typeof record.endpointId === 'string' && record.endpointId.trim()
+      ? record.endpointId.trim()
+      : createHash('sha256').update(baseUrl).digest('hex').slice(0, 16);
+    return { baseUrl, defaultModel, searchProvider, endpointId };
+  }
+
+  /** Explicitly saved default search provider for local models (even if currently unavailable), or null if set to Ask in chat. */
+  localModelPinnedSearchProvider(): DelegatedSearchProvider | null {
+    return this.localModelSettings()?.searchProvider ?? null;
+  }
+
+  /** Effective default search provider for local models: null if none chosen, if that provider's API key was removed, or if that CLI is no longer ready. */
+  localModelEffectiveSearchProvider(availableCliSearch: readonly CliSearchProvider[] = []): DelegatedSearchProvider | null {
+    const chosen = this.localModelSettings()?.searchProvider ?? null;
+    if (!chosen) return null;
+    if (isCliSearchProvider(chosen)) {
+      return availableCliSearch.includes(chosen) ? chosen : null;
+    }
+    return this.configuredSearchProviders().includes(chosen) ? chosen : null;
+  }
+
+  /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked or unreadable. */
+  localModelApiKeyStatus(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean } {
+    if (this.credentials.locked()) {
+      try {
+        const status = this.credentials.status('localModel.apiKey');
+        return { value: undefined, configured: status.configured, locked: status.configured, unreadable: false };
+      } catch {
+        return { value: undefined, configured: false, locked: false, unreadable: true };
+      }
+    }
+    try {
+      const status = this.credentials.status('localModel.apiKey');
+      if (!status.configured) return { value: undefined, configured: false, locked: false, unreadable: false };
+      const value = this.credentials.get('localModel.apiKey');
+      return { value, configured: true, locked: false, unreadable: false };
+    } catch {
+      return { value: undefined, configured: false, locked: false, unreadable: true };
+    }
+  }
+
+  /** Updates the local or Tailscale OpenAI-compatible model endpoint and optional encrypted API key on this computer. */
+  async localModelConfigUpdate(
+    input: unknown,
+    options?: { cliSearchProviders?: readonly CliSearchProvider[] },
+  ): Promise<void> {
+    const parsed = z.object({
+      baseUrl: z.string().max(512).nullable(),
+      defaultModel: z.string().max(120).nullable().optional(),
+      searchProvider: z.enum(DELEGATED_SEARCH_PROVIDERS).nullable().optional(),
+      apiKey: z.string().max(8192).nullable().optional(),
+    }).strict().parse(input);
+    const availableCliSearch = options?.cliSearchProviders ?? [];
+    const searchReady = (id: DelegatedSearchProvider): boolean =>
+      isCliSearchProvider(id) ? availableCliSearch.includes(id) : this.configuredSearchProviders().includes(id);
+
+    // Validate every supplied field before mutating any state so a failed update never leaves partial changes.
+    let validatedDefault: string | null | undefined = undefined;
+    if (parsed.defaultModel !== undefined) {
+      if (parsed.defaultModel === null) {
+        validatedDefault = null;
+      } else {
+        const trimmedModel = parsed.defaultModel.trim();
+        if (!trimmedModel || !isValidModelId(trimmedModel)) {
+          throw new LocalModelConfigError('Model ID contains unsupported characters.', 'defaultModel');
+        }
+        validatedDefault = trimmedModel;
+      }
+    }
+
+    let validatedSearchProvider: DelegatedSearchProvider | null | undefined = undefined;
+    if (parsed.searchProvider !== undefined) {
+      if (parsed.searchProvider === null) {
+        validatedSearchProvider = null;
+      } else if (!searchReady(parsed.searchProvider)) {
+        if (isCliSearchProvider(parsed.searchProvider)) {
+          throw new LocalModelConfigError(
+            `Sign in to ${CLI_SEARCH_INFO[parsed.searchProvider].name} in Settings -> Agent -> Agent CLIs before selecting it for web search.`,
+            'searchProvider',
+          );
+        }
+        throw new LocalModelConfigError(
+          `Save a ${keyProvider(parsed.searchProvider).name} API key in Settings -> API Providers before selecting it for web search.`,
+          'searchProvider',
+        );
+      } else {
+        validatedSearchProvider = parsed.searchProvider;
+      }
+    }
+
+    let validatedSecret: string | null | undefined = undefined;
+    if (parsed.apiKey === null) {
+      validatedSecret = null;
+    } else if (typeof parsed.apiKey === 'string') {
+      const secret = parsed.apiKey.trim();
+      if (secret.length < 8 || !/^[\x21-\x7e]+$/.test(secret)) {
+        throw new LocalModelConfigError('API key must be 8 to 8192 printable characters without spaces.', 'apiKey');
+      }
+      validatedSecret = secret;
+    }
+
+    const trimmedUrl = parsed.baseUrl === null ? '' : parsed.baseUrl.trim();
+    const existing = this.localModelSettings();
+    const existingKey = this.localModelApiKeyStatus();
+
+    if (!trimmedUrl) {
+      if (typeof validatedSecret === 'string') {
+        throw new LocalModelConfigError('Enter a server URL before saving an API key.', 'baseUrl');
+      }
+      const hadConfigOrKey = Boolean(existing || existingKey.configured || existingKey.unreadable);
+      // Always clear any stored bearer key when disconnecting so it cannot be re-sent to a different server later.
+      if (existingKey.configured || existingKey.unreadable || validatedSecret === null) {
+        this.credentials.remove('localModel.apiKey');
+      }
+      this.store.settingRemove(LOCAL_MODEL_SETTING);
+      if (hadConfigOrKey) this.localModelGen += 1;
+    } else {
+      const normalized = parseLocalModelUrl(trimmedUrl).href;
+      const urlChanged = Boolean(existing && existing.baseUrl !== normalized);
+      // Never silently reuse an existing bearer token against a different server URL.
+      if (urlChanged && (existingKey.configured || existingKey.unreadable) && validatedSecret === undefined) {
+        throw new LocalModelConfigError(
+          'When changing the server URL, enter the new server API key or remove the saved key first.',
+          'apiKey',
+        );
+      }
+
+      // Apply credential changes before updating the endpoint URL so a failed key write never leaves the new URL active with the old key.
+      let keyChanged = false;
+      if (validatedSecret === null) {
+        keyChanged = existingKey.configured || existingKey.unreadable;
+        if (keyChanged) this.credentials.remove('localModel.apiKey');
+      } else if (typeof validatedSecret === 'string') {
+        const prevSecret = existingKey.configured ? (() => {
+          try { return this.credentials.get('localModel.apiKey'); } catch { return null; }
+        })() : null;
+        keyChanged = existingKey.unreadable || prevSecret !== validatedSecret;
+        if (keyChanged) {
+          await this.prepareCredentials(undefined, { thisComputer: true });
+          this.credentials.set('localModel.apiKey', validatedSecret);
+        }
+      }
+
+      const nextDefault = validatedDefault !== undefined
+        ? validatedDefault
+        : (urlChanged ? null : (existing?.defaultModel ?? null));
+      // Preserve an existing searchProvider preference when not explicitly changed so transient CLI unavailability never erases it.
+      const nextSearchProvider = validatedSearchProvider !== undefined
+        ? validatedSearchProvider
+        : (existing?.searchProvider ?? null);
+      const endpointOrAuthChanged = !existing || urlChanged || keyChanged;
+      const endpointId = !urlChanged && existing?.endpointId ? existing.endpointId : randomUUID();
+      this.store.settingSet(LOCAL_MODEL_SETTING, {
+        baseUrl: normalized,
+        defaultModel: nextDefault,
+        searchProvider: nextSearchProvider,
+        endpointId,
+      });
+      if (endpointOrAuthChanged) {
+        this.localModelGen += 1;
+      }
+    }
+  }
+
+  /** Endpoint binding helpers so chats and automations stay isolated to the local model server they were created on. */
+  localModelChatEndpointGet(chatId: string): string | null {
+    const map = this.store.settingGet(LOCAL_MODEL_CHAT_ENDPOINTS);
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+    const value = (map as Record<string, unknown>)[chatId];
+    return typeof value === 'string' && value ? value : null;
+  }
+
+  localModelChatEndpointSet(chatId: string, endpointId: string): void {
+    const raw = this.store.settingGet(LOCAL_MODEL_CHAT_ENDPOINTS);
+    const entries = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? Object.entries(raw as Record<string, unknown>).filter(([k, v]) => k !== chatId && typeof v === 'string' && v.length > 0)
+      : [];
+    entries.push([chatId, endpointId]);
+    const trimmed = entries.slice(-MAX_CHAT_ENDPOINT_BINDINGS);
+    this.store.settingSet(LOCAL_MODEL_CHAT_ENDPOINTS, Object.fromEntries(trimmed));
+  }
+
+  localModelAutomationEndpointGet(id: string): string | null {
+    const map = this.store.settingGet(LOCAL_MODEL_AUTOMATION_ENDPOINTS);
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+    const value = (map as Record<string, unknown>)[id];
+    return typeof value === 'string' && value ? value : null;
+  }
+
+  localModelAutomationEndpointSet(id: string, endpointId: string): void {
+    const raw = this.store.settingGet(LOCAL_MODEL_AUTOMATION_ENDPOINTS);
+    const next: Record<string, string> = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter(([, v]) => typeof v === 'string' && v.length > 0)) as Record<string, string>
+      : {};
+    next[id] = endpointId;
+    this.store.settingSet(LOCAL_MODEL_AUTOMATION_ENDPOINTS, next);
+  }
+
+  localModelAutomationEndpointDelete(id: string): void {
+    const raw = this.store.settingGet(LOCAL_MODEL_AUTOMATION_ENDPOINTS);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const next = { ...(raw as Record<string, unknown>) };
+    if (!(id in next)) return;
+    delete next[id];
+    this.store.settingSet(LOCAL_MODEL_AUTOMATION_ENDPOINTS, next);
+  }
+
   /** The saved ElevenLabs API key, used only when the user explicitly requests ElevenLabs podcast transcription. */
   private elevenLabsApiKey(): string | undefined {
     if (this.credentials.locked()) return undefined;
@@ -1257,9 +1516,30 @@ export class InternetService {
   credentialSet(id: string, secret: string): CredentialStatus {
     const status = this.credentials.set(id, secret);
     if (id === 'mastodon.accessToken') this.channels.forgetMastodon();
+    this.onCredentialChanged(id);
     return status;
   }
-  credentialRemove(id: string): CredentialStatus { return this.credentials.remove(id); }
+  credentialRemove(id: string): CredentialStatus {
+    const status = this.credentials.remove(id);
+    this.onCredentialChanged(id);
+    return status;
+  }
+
+  private onCredentialChanged(id: string) {
+    if (id === 'localModel.apiKey') this.localModelGen += 1;
+    if (id === 'openai.apiKey') this.clearSpeechClipCache('openai');
+    if (id === 'elevenlabs.apiKey') this.clearSpeechClipCache('elevenlabs');
+  }
+
+  private clearSpeechClipCache(provider: SpeechProvider) {
+    for (const [digest, entry] of this.speechClipCache) {
+      if (entry.provider === provider) this.speechClipCache.delete(digest);
+    }
+  }
+
+  private bumpNoteAudioEpoch(id: string) {
+    this.noteAudioEpoch.set(id, (this.noteAudioEpoch.get(id) ?? 0) + 1);
+  }
 
   private reconciliationInterval(provider: AccountProvider): number { return provider === 'youtube' ? 24 : 168; }
 
@@ -2786,14 +3066,47 @@ export class InternetService {
     const now = new Date(this.now()).toISOString();
     if (id === undefined) return this.store.noteAdd({ id: randomUUID(), title, body, createdBy, createdAt: now, updatedAt: now });
     if (!this.store.noteChange(id, { title, body, createdBy, now })) throw new Error('Note not found.');
-    // Replacing a note's text invalidates any audio briefing synthesized from the old text.
+    // Replacing a note's text invalidates any in-flight or saved audio briefing from the old text.
+    this.bumpNoteAudioEpoch(id);
     this.briefingAudio.remove(id);
     return this.noteRead(id);
   }
 
   noteDelete(id: string): void {
     if (!this.store.noteRemove(id)) throw new Error('Note not found.');
+    this.bumpNoteAudioEpoch(id);
     this.briefingAudio.remove(id);
+  }
+
+  /** Web search providers that have an API key saved on this computer (presence check only; never decrypts values). */
+  configuredSearchProviders(): KeyedSearchProvider[] {
+    if (this.credentials.locked()) return [];
+    const available: KeyedSearchProvider[] = [];
+    for (const id of KEYED_SEARCH_PROVIDERS) {
+      try { if (this.credentials.status(keyProvider(id).credentialId).configured) available.push(id); } catch { /* Unreadable key is skipped. */ }
+    }
+    return available;
+  }
+
+  /** Whether explicitly requested web searches or browser opens may run immediately without a confirmation card (both off by default). */
+  webSearchSettings(): WebSearchSettings {
+    const raw = this.store.settingGet(WEB_SEARCH_SETTINGS_KEY) as Partial<WebSearchSettings> | undefined;
+    return {
+      skipConfirmation: raw?.skipConfirmation === true,
+      skipBrowserConfirmation: raw?.skipBrowserConfirmation === true,
+    };
+  }
+
+  /** Updates the host-only web search and browser confirmation preferences. Never offered to a model or paired device. */
+  webSearchSettingsUpdate(input: unknown): WebSearchSettings {
+    const parsed = webSearchSettingsInput.parse(input);
+    const current = this.webSearchSettings();
+    const next: WebSearchSettings = {
+      skipConfirmation: parsed.skipConfirmation ?? current.skipConfirmation,
+      skipBrowserConfirmation: parsed.skipBrowserConfirmation ?? current.skipBrowserConfirmation,
+    };
+    this.store.settingSet(WEB_SEARCH_SETTINGS_KEY, next);
+    return next;
   }
 
   /** Speech providers that have an API key saved on this computer (presence check only; never decrypts values). */
@@ -2806,13 +3119,13 @@ export class InternetService {
     return available;
   }
 
-  /** Saved read-aloud preferences (provider, voices, and speed). System voice URI lives per-device in the window. */
+  /** Saved read-aloud preferences (provider, voices, model, and speed). System voice URI lives per-device in the window. */
   speechSettings(): SpeechSettings {
     const raw = this.store.settingGet(SPEECH_SETTINGS_KEY) as Partial<SpeechSettings> | undefined;
     const provider: ReadAloudProvider = raw?.provider === 'openai' || raw?.provider === 'elevenlabs' ? raw.provider : 'system';
     const openaiVoice = typeof raw?.openaiVoice === 'string' && (OPENAI_TTS_VOICES as readonly string[]).includes(raw.openaiVoice)
       ? raw.openaiVoice
-      : 'nova';
+      : OPENAI_DEFAULT_VOICE;
     const elevenlabsVoice = typeof raw?.elevenlabsVoice === 'string' && ELEVENLABS_VOICE_PATTERN.test(raw.elevenlabsVoice)
       ? raw.elevenlabsVoice
       : ELEVENLABS_DEFAULT_VOICE;
@@ -2820,22 +3133,34 @@ export class InternetService {
     const elevenlabsVoiceName = typeof raw?.elevenlabsVoiceName === 'string' && raw.elevenlabsVoiceName.trim()
       ? raw.elevenlabsVoiceName.trim().slice(0, 80)
       : presetName;
+    const elevenlabsModel = typeof raw?.elevenlabsModel === 'string' && ELEVENLABS_MODEL_PATTERN.test(raw.elevenlabsModel)
+      ? raw.elevenlabsModel
+      : ELEVENLABS_DEFAULT_MODEL;
+    const rawMult = raw?.elevenlabsModelCostMultiplier;
+    const elevenlabsModelCostMultiplier = typeof rawMult === 'number' && Number.isFinite(rawMult) && rawMult >= 0.1 && rawMult <= 4
+      ? Math.round(rawMult * 100) / 100
+      : defaultElevenLabsCostMultiplier(elevenlabsModel);
     const speed = typeof raw?.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= 0.5 && raw.speed <= 2.5
       ? Math.round(raw.speed * 100) / 100
       : 1;
-    return { provider, openaiVoice, elevenlabsVoice, elevenlabsVoiceName, speed };
+    const skipConfirmation = raw?.skipConfirmation === true;
+    return { provider, openaiVoice, elevenlabsVoice, elevenlabsVoiceName, elevenlabsModel, elevenlabsModelCostMultiplier, speed, skipConfirmation };
   }
 
   speechSettingsView(): SpeechSettingsView {
+    const current = this.speechSettings();
+    const maxPerThousand = (0.30 * current.elevenlabsModelCostMultiplier).toFixed(2);
+    const multLabel = `${Number(current.elevenlabsModelCostMultiplier.toFixed(2))}× credits`;
     return {
-      ...this.speechSettings(),
+      ...current,
       providers: this.speechProvidersConfigured(),
       openaiVoices: OPENAI_TTS_VOICE_LIST,
       elevenlabsPresets: ELEVENLABS_PRESET_VOICES,
+      elevenlabsModelPresets: ELEVENLABS_PRESET_MODELS,
       pricing: {
         system: 'Free, using voices on this computer',
-        openai: '$15 per 1M characters (~$0.015 per 1,000) via OpenAI API key',
-        elevenlabs: 'Up to ~$0.30 per 1,000 characters via ElevenLabs API key',
+        openai: 'OpenAI Realtime (gpt-realtime-2.1-mini): $0.60/1M text in, $20/1M audio out (at most ~$0.09 per clip) via OpenAI API key',
+        elevenlabs: `Up to ~$${maxPerThousand} per 1,000 characters (${multLabel}) via ElevenLabs API key`,
       },
     };
   }
@@ -2846,7 +3171,10 @@ export class InternetService {
       openaiVoice: z.string().trim().min(1).max(40).optional(),
       elevenlabsVoice: z.string().trim().min(1).max(60).optional(),
       elevenlabsVoiceName: z.string().trim().max(80).nullable().optional(),
+      elevenlabsModel: z.string().trim().min(2).max(64).optional(),
+      elevenlabsModelCostMultiplier: z.number().min(0.1).max(4).optional(),
       speed: z.number().min(0.5).max(2.5).optional(),
+      skipConfirmation: z.boolean().optional(),
     }).parse(input);
     const current = this.speechSettings();
     if (patch.openaiVoice !== undefined && !(OPENAI_TTS_VOICES as readonly string[]).includes(patch.openaiVoice)) {
@@ -2855,6 +3183,9 @@ export class InternetService {
     if (patch.elevenlabsVoice !== undefined && !ELEVENLABS_VOICE_PATTERN.test(patch.elevenlabsVoice)) {
       throw new AccountError('Provide a valid ElevenLabs voice ID (10 to 40 letters and numbers).');
     }
+    if (patch.elevenlabsModel !== undefined && !ELEVENLABS_MODEL_PATTERN.test(patch.elevenlabsModel)) {
+      throw new AccountError('Provide a valid ElevenLabs model ID.');
+    }
     const nextElevenVoice = patch.elevenlabsVoice ?? current.elevenlabsVoice;
     let nextElevenName: string | null = current.elevenlabsVoiceName;
     if (patch.elevenlabsVoiceName !== undefined) {
@@ -2862,12 +3193,21 @@ export class InternetService {
     } else if (patch.elevenlabsVoice !== undefined && patch.elevenlabsVoice !== current.elevenlabsVoice) {
       nextElevenName = ELEVENLABS_PRESET_VOICES.find(entry => entry.id === nextElevenVoice)?.name ?? null;
     }
+    const nextElevenModel = patch.elevenlabsModel ?? current.elevenlabsModel;
+    const nextMultiplier = patch.elevenlabsModelCostMultiplier !== undefined
+      ? Math.round(patch.elevenlabsModelCostMultiplier * 100) / 100
+      : patch.elevenlabsModel !== undefined && patch.elevenlabsModel !== current.elevenlabsModel
+        ? defaultElevenLabsCostMultiplier(nextElevenModel)
+        : current.elevenlabsModelCostMultiplier;
     const next: SpeechSettings = {
       provider: patch.provider ?? current.provider,
       openaiVoice: patch.openaiVoice ?? current.openaiVoice,
       elevenlabsVoice: nextElevenVoice,
       elevenlabsVoiceName: nextElevenName,
+      elevenlabsModel: nextElevenModel,
+      elevenlabsModelCostMultiplier: nextMultiplier,
       speed: patch.speed !== undefined ? Math.round(patch.speed * 100) / 100 : current.speed,
+      skipConfirmation: patch.skipConfirmation ?? current.skipConfirmation,
     };
     this.store.settingSet(SPEECH_SETTINGS_KEY, next);
     return this.speechSettingsView();
@@ -2885,26 +3225,61 @@ export class InternetService {
     return { provider: 'elevenlabs', voices, fetchedFromAccount: true };
   }
 
-  private prepareSpeechText(input: { provider: SpeechProvider; title?: string | undefined; text: string; voice?: string | undefined }) {
+  /** Returns built-in OpenAI Realtime model info or fetches the user's ElevenLabs TTS models (free GET read). */
+  async speechModels(provider: SpeechProvider, signal?: AbortSignal): Promise<SpeechModelsResult> {
+    if (provider === 'openai') {
+      return {
+        provider: 'openai',
+        models: [{ id: OPENAI_REALTIME_MODEL, name: 'OpenAI Realtime 2.1 Mini', detail: '$0.60/1M text in, $20/1M audio out', costMultiplier: 1, maxChars: 4_000 }],
+        fetchedFromAccount: false,
+      };
+    }
+    if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
+    const apiKey = this.credentials.get('elevenlabs.apiKey');
+    if (!apiKey) throw new KeyCheckError('No ElevenLabs key is saved.', 'not_set_up');
+    const models = await this.speechModelsFetcher({ apiKey, signal: signal ?? AbortSignal.timeout(30_000) });
+    return { provider: 'elevenlabs', models, fetchedFromAccount: true };
+  }
+
+  private resolveSpeechVoice(provider: SpeechProvider, requested?: string, saved = this.speechSettings()): string {
+    const voice = requested ?? (provider === 'openai' ? saved.openaiVoice : saved.elevenlabsVoice);
+    if (provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
+      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
+    }
+    if (provider === 'elevenlabs' && !ELEVENLABS_VOICE_PATTERN.test(voice)) {
+      throw new AccountError('Provide a valid ElevenLabs voice ID.');
+    }
+    return voice;
+  }
+
+  private resolveElevenLabsModel(requested: string | undefined, saved: SpeechSettings): { model: string; multiplier: number } {
+    const model = requested ?? saved.elevenlabsModel;
+    if (!ELEVENLABS_MODEL_PATTERN.test(model)) {
+      throw new AccountError('Provide a valid ElevenLabs model ID.');
+    }
+    const multiplier = model === saved.elevenlabsModel
+      ? saved.elevenlabsModelCostMultiplier
+      : defaultElevenLabsCostMultiplier(model);
+    return { model, multiplier };
+  }
+
+  private prepareSpeechText(input: { provider: SpeechProvider; title?: string | undefined; text: string; voice?: string | undefined; model?: string | undefined }) {
     const configured = this.speechProvidersConfigured();
     if (!configured.includes(input.provider)) {
       throw new KeyCheckError(`No ${input.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
     }
     const saved = this.speechSettings();
-    const voice = input.voice ?? (input.provider === 'openai' ? saved.openaiVoice : saved.elevenlabsVoice);
-    if (input.provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
-      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
-    }
-    if (input.provider === 'elevenlabs' && !ELEVENLABS_VOICE_PATTERN.test(voice)) {
-      throw new AccountError('Provide a valid ElevenLabs voice ID.');
-    }
-    const maxChars = maxSpeechChars(input.provider);
+    const voice = this.resolveSpeechVoice(input.provider, input.voice, saved);
+    const resolvedModel = input.provider === 'elevenlabs'
+      ? this.resolveElevenLabsModel(input.model, saved)
+      : { model: OPENAI_REALTIME_MODEL, multiplier: 1 };
+    const maxChars = maxSpeechChars(input.provider, resolvedModel.model);
     const fullSpoken = noteToSpokenText(input.title ?? '', input.text, 200_000);
     const spoken = noteToSpokenText(input.title ?? '', input.text, maxChars);
     if (!spoken) throw new AccountError('There is no readable text to read aloud.');
-    const digest = createHash('sha256').update(JSON.stringify(['read-aloud', input.provider, voice, spoken])).digest('hex');
-    const cost = estimateSpeechCost(input.provider, spoken.length);
-    return { provider: input.provider, voice, spoken, chars: spoken.length, maxChars, truncated: fullSpoken.length > spoken.length, cost, digest };
+    const digest = createHash('sha256').update(JSON.stringify(['read-aloud', input.provider, voice, resolvedModel.model, spoken])).digest('hex');
+    const cost = estimateSpeechCost(input.provider, spoken.length, { modelMultiplier: resolvedModel.multiplier });
+    return { provider: input.provider, voice, model: resolvedModel.model, spoken, chars: spoken.length, maxChars, truncated: fullSpoken.length > spoken.length, cost, digest };
   }
 
   /** Calculates character count, truncation, dollar cost ceiling, and confirmation digest without sending anything out. */
@@ -2914,11 +3289,13 @@ export class InternetService {
       title: z.string().max(400).optional(),
       text: z.string().min(1).max(200_000),
       voice: z.string().trim().min(1).max(60).optional(),
+      model: z.string().trim().min(2).max(64).optional(),
     }).parse(input);
     const prepared = this.prepareSpeechText(parsed);
     return {
       provider: prepared.provider,
       voice: prepared.voice,
+      model: prepared.model,
       chars: prepared.chars,
       maxChars: prepared.maxChars,
       truncated: prepared.truncated,
@@ -2927,23 +3304,34 @@ export class InternetService {
     };
   }
 
-  /** Synthesizes spoken MP3 audio for desktop read-aloud after explicit cost confirmation (bound by preview digest). */
-  async speechSynthesize(input: unknown, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: 'audio/mpeg'; provider: SpeechProvider; voice: string; chars: number }> {
+  /** Synthesizes spoken WAV or MP3 audio for desktop read-aloud after explicit cost confirmation (bound by preview digest). */
+  async speechSynthesize(input: unknown, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: SpeechAudioMime; provider: SpeechProvider; voice: string; model: string; chars: number }> {
     const parsed = z.strictObject({
       provider: z.enum(['openai', 'elevenlabs']),
       title: z.string().max(400).optional(),
       text: z.string().min(1).max(200_000),
       voice: z.string().trim().min(1).max(60).optional(),
+      model: z.string().trim().min(2).max(64).optional(),
       digest: z.string().regex(/^[a-f0-9]{64}$/),
     }).parse(input);
     if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
     const prepared = this.prepareSpeechText(parsed);
     if (parsed.digest !== prepared.digest) {
-      throw new AccountError('This text or voice changed since its cost was calculated. Preview again before generating speech.');
+      throw new AccountError('This text, voice, or model changed since its cost was calculated. Preview again before generating speech.');
     }
     const keyId = prepared.provider === 'openai' ? 'openai.apiKey' : 'elevenlabs.apiKey';
     const apiKey = this.credentials.get(keyId);
     if (!apiKey) throw new KeyCheckError(`No ${prepared.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
+    const now = this.now();
+    for (const [digest, entry] of this.speechClipCache) {
+      if (entry.until <= now) this.speechClipCache.delete(digest);
+    }
+    const cached = this.speechClipCache.get(prepared.digest);
+    if (cached && cached.until > now) {
+      this.speechClipCache.delete(prepared.digest);
+      this.speechClipCache.set(prepared.digest, cached);
+      return { bytes: cached.bytes, mime: cached.mime, provider: cached.provider, voice: cached.voice, model: cached.model, chars: cached.chars };
+    }
     if (this.synthesizingSpeech) throw new KeyCheckError('Another read-aloud request is already running.', 'busy');
     this.synthesizingSpeech = true;
     try {
@@ -2952,40 +3340,74 @@ export class InternetService {
         apiKey,
         text: prepared.spoken,
         voice: prepared.voice,
-        signal: signal ?? AbortSignal.timeout(90_000),
+        model: prepared.model,
+        signal: signal ?? new AbortController().signal,
       });
-      return { bytes: result.bytes, mime: result.mime, provider: prepared.provider, voice: prepared.voice, chars: prepared.chars };
+      const entry = {
+        bytes: result.bytes,
+        mime: result.mime,
+        provider: prepared.provider,
+        voice: prepared.voice,
+        model: prepared.model,
+        chars: prepared.chars,
+        until: this.now() + 15 * 60_000,
+      };
+      this.speechClipCache.set(prepared.digest, entry);
+      while (this.speechClipCache.size > 8) {
+        const oldest = this.speechClipCache.keys().next().value;
+        if (!oldest) break;
+        this.speechClipCache.delete(oldest);
+      }
+      return { bytes: result.bytes, mime: result.mime, provider: prepared.provider, voice: prepared.voice, model: prepared.model, chars: prepared.chars };
     } finally {
       this.synthesizingSpeech = false;
     }
   }
 
-  /** Computes the bound speech preview for a note (provider, voice, cleaned text, and content digest). */
-  noteAudioPreview(id: string, input: { provider?: SpeechProvider; voice?: string } = {}) {
+  /** Computes the bound speech preview for a note (provider, voice, model, cleaned text, cost, and content digest). */
+  noteAudioPreview(id: string, input: { provider?: SpeechProvider; voice?: string; model?: string } = {}) {
     const note = this.noteRead(id);
     const configured = this.speechProvidersConfigured();
     const provider: SpeechProvider | undefined = input.provider ?? configured[0];
     if (!provider) throw new KeyCheckError('Add an OpenAI or ElevenLabs API key in Connections to generate audio briefings.', 'not_set_up');
     if (!configured.includes(provider)) throw new KeyCheckError(`No ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
     const savedSpeech = this.speechSettings();
-    const voice = input.voice ?? (provider === 'openai' ? savedSpeech.openaiVoice : savedSpeech.elevenlabsVoice);
-    if (provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
-      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
-    }
-    if (provider === 'elevenlabs' && !/^[A-Za-z0-9]{10,40}$/.test(voice)) {
-      throw new AccountError('Provide a valid ElevenLabs voice ID.');
-    }
-    const maxChars = maxSpeechChars(provider);
+    const voice = this.resolveSpeechVoice(provider, input.voice, savedSpeech);
+    const resolvedModel = provider === 'elevenlabs'
+      ? this.resolveElevenLabsModel(input.model, savedSpeech)
+      : { model: OPENAI_REALTIME_MODEL, multiplier: 1 };
+    const maxChars = maxSpeechChars(provider, resolvedModel.model);
     const fullSpoken = noteToSpokenText(note.title, note.body, 100_000);
     const spoken = noteToSpokenText(note.title, note.body, maxChars);
     if (!spoken) throw new AccountError('This note has no text to read aloud.');
-    const digest = createHash('sha256').update(JSON.stringify([id, provider, voice, spoken])).digest('hex');
-    return { note, provider, voice, spoken, truncated: fullSpoken.length > spoken.length, maxChars, digest };
+    const digest = createHash('sha256').update(JSON.stringify([id, provider, voice, resolvedModel.model, spoken])).digest('hex');
+    const cost = estimateSpeechCost(provider, spoken.length, { modelMultiplier: resolvedModel.multiplier });
+    return { note, provider, voice, model: resolvedModel.model, spoken, truncated: fullSpoken.length > spoken.length, maxChars, cost, digest };
   }
 
-  noteAudioMeta(id: string): { audio: NoteAudioMeta | null; providers: SpeechProvider[] } {
+  noteAudioMeta(id: string): {
+    audio: NoteAudioMeta | null;
+    providers: SpeechProvider[];
+    previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>>;
+  } {
     this.noteRead(id);
-    return { audio: this.briefingAudio.meta(id), providers: this.speechProvidersConfigured() };
+    const providers = this.speechProvidersConfigured();
+    const previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>> = {};
+    for (const provider of providers) {
+      try {
+        const preview = this.noteAudioPreview(id, { provider });
+        previews[provider] = {
+          chars: preview.spoken.length,
+          maxChars: preview.maxChars,
+          truncated: preview.truncated,
+          cost: preview.cost,
+          digest: preview.digest,
+          voice: preview.voice,
+          model: preview.model,
+        };
+      } catch { /* Empty note or unusable provider voice simply omits preview. */ }
+    }
+    return { audio: this.briefingAudio.meta(id), providers, previews };
   }
 
   noteAudioStream(id: string, range?: string) {
@@ -2995,17 +3417,25 @@ export class InternetService {
 
   noteAudioDelete(id: string): { deleted: boolean } {
     this.noteRead(id);
-    return { deleted: this.briefingAudio.remove(id) };
+    this.bumpNoteAudioEpoch(id);
+    const deleted = this.briefingAudio.remove(id);
+    if (deleted) this.store.noteTouch(id, new Date(this.now()).toISOString());
+    return { deleted };
   }
 
   async noteAudioGenerate(id: string, input: unknown = {}, signal?: AbortSignal): Promise<NoteAudioMeta> {
     const options = z.strictObject({
       provider: z.enum(['openai', 'elevenlabs']).optional(),
       voice: z.string().trim().min(1).max(60).optional(),
+      model: z.string().trim().min(2).max(64).optional(),
       digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     }).parse(input ?? {});
     if (this.credentials.locked()) throw new CredentialsUnavailable('Keys are locked.');
-    const preview = this.noteAudioPreview(id, { ...(options.provider ? { provider: options.provider } : {}), ...(options.voice ? { voice: options.voice } : {}) });
+    const preview = this.noteAudioPreview(id, {
+      ...(options.provider ? { provider: options.provider } : {}),
+      ...(options.voice ? { voice: options.voice } : {}),
+      ...(options.model ? { model: options.model } : {}),
+    });
     if (options.digest && options.digest !== preview.digest) {
       throw new AccountError('This note or speech provider changed since it was proposed. Request a new approval.');
     }
@@ -3013,6 +3443,8 @@ export class InternetService {
     const apiKey = this.credentials.get(credentialId);
     if (!apiKey) throw new KeyCheckError(`No ${preview.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
     if (this.synthesizingNoteAudio) throw new KeyCheckError('Another audio briefing is already being generated.', 'busy');
+    const startEpoch = this.noteAudioEpoch.get(id) ?? 0;
+    const startDigest = preview.digest;
     this.synthesizingNoteAudio = true;
     try {
       const result = await this.speechSynthesizer({
@@ -3020,19 +3452,30 @@ export class InternetService {
         apiKey,
         text: preview.spoken,
         voice: preview.voice,
-        signal: signal ?? AbortSignal.timeout(90_000),
+        model: preview.model,
+        signal: signal ?? new AbortController().signal,
       });
-      // Re-verify note still exists before saving audio so a deleted note never leaves an orphan file.
-      this.noteRead(id);
-      return this.briefingAudio.save(id, result.bytes, {
+      // Re-verify note was not edited, deleted, or had audio explicitly removed while synthesis ran.
+      if ((this.noteAudioEpoch.get(id) ?? 0) !== startEpoch) {
+        throw new AccountError('This note changed while its audio was generating. Generate again if you still want audio for the updated note.');
+      }
+      const after = this.noteAudioPreview(id, { provider: preview.provider, voice: preview.voice, model: preview.model });
+      if (after.digest !== startDigest) {
+        throw new AccountError('This note changed while its audio was generating. Generate again if you still want audio for the updated note.');
+      }
+      const now = new Date(this.now()).toISOString();
+      const saved = this.briefingAudio.save(id, result.bytes, {
         noteId: id,
         provider: preview.provider,
         voice: preview.voice,
-        mime: 'audio/mpeg',
+        model: preview.model,
+        mime: result.mime,
         bytes: result.bytes.length,
         chars: preview.spoken.length,
-        generatedAt: new Date(this.now()).toISOString(),
+        generatedAt: now,
       });
+      this.store.noteTouch(id, now);
+      return saved;
     } finally {
       this.synthesizingNoteAudio = false;
     }
@@ -3487,6 +3930,39 @@ export class InternetService {
     return this.store.itemUrlKnown(url);
   }
 
+  /** Whether this address is a clean homepage for a site the person already follows in their library. */
+  sourceSiteKnown(address: string): boolean {
+    let parsed: URL;
+    try { parsed = parsePageUrl(address); } catch { return false; }
+    if (parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.port || parsed.username || parsed.password) return false;
+    const host = siteOf(parsed.href);
+    if (!host) return false;
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page = this.store.sourceList(500, offset);
+      for (const source of page.items) {
+        for (const field of ['url', 'feedUrl', 'siteUrl'] as const) {
+          const value = source.config[field];
+          if (typeof value === 'string' && siteOf(value) === host) return true;
+        }
+      }
+      offset = page.nextOffset;
+    }
+    return this.store.itemSiteKnown(host);
+  }
+
+  /** Whether this exact address was returned by a web search in the last hour. */
+  foundPageUrlKnown(address: string): boolean {
+    let target: string;
+    try { target = parsePageUrl(address).href; } catch { return false; }
+    for (const [, page] of this.foundPages.entries()) {
+      try {
+        if (parsePageUrl(page.url).href === target) return true;
+      } catch { /* Ignore malformed stored entries. */ }
+    }
+    return false;
+  }
+
   /** The text anyone would get from a public page. It is strangers' words, and goes no further than the caller. */
   async pageRead(address: string): Promise<{ url: string } & ReturnType<typeof pageContents>> {
     const url = parsePageUrl(address);
@@ -3575,9 +4051,11 @@ export class InternetService {
    * Words the person wrote, to the company they named, with their own key. The results are strangers' words. Each gets an
    * ID, and its address is kept here for an hour, so the agent can add one by its ID and never by an address of its choosing.
    */
-  async webSearch(provider: WebSearchProvider, query: string, native?: NativeSearcher) {
-    // Native is the chat's own CLI, searching in a session that holds only these words.
-    const found = provider === 'native' ? await searchNatively(native, query) : await searchWeb(this.webHost, provider, query);
+  async webSearch(provider: WebSearchProvider, query: string, native?: NativeSearcher, signal?: AbortSignal, forbidApiKey = false) {
+    // Native or delegated CLI search (Claude Code / Codex) runs in an isolated session holding only these words.
+    const found = (provider === 'native' || isCliSearchProvider(provider))
+      ? await searchNatively(native, query, signal, forbidApiKey)
+      : await searchWeb(this.webHost, provider, query, signal);
     const now = Date.now();
     this.foundPages.prune(now);
     const results = found.results.map(result => {
@@ -3835,7 +4313,7 @@ export class InternetService {
       else if (change.kind === 'source') sources.push(change.source);
       else if (change.kind === 'episode') feed.episodes.push(change.episode);
       else if (change.kind === 'chat') feed.chats?.push(change.chat);
-      else if (change.kind === 'note') feed.notes.push(change.note);
+      else if (change.kind === 'note') feed.notes.push(this.briefingAudio.meta(change.note.id) ? { ...change.note, hasAudio: true } : change.note);
       else feed.gone.push(change.gone);
     }
     feed.sources = this.sourceViews(sources);

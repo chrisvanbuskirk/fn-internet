@@ -1,15 +1,43 @@
 import { useEffect, useState } from 'react';
-import { Gauge, Headphones, KeyRound, Play, RefreshCw, Volume2 } from 'lucide-react';
+import { Gauge, Headphones, KeyRound, Play, RefreshCw, ShieldCheck, Sparkles, Volume2 } from 'lucide-react';
 import { useApp, useTask } from '../lib/context.ts';
-import { SPEECH_SPEEDS } from '../lib/speech-text.ts';
-import { useSpeech } from '../lib/speech.tsx';
+import { speedOptions, useSpeech } from '../lib/speech.tsx';
 import type { ReadAloudProvider } from '../lib/types.ts';
 import { ActionRow, Row, Section } from './form.tsx';
-import { Field } from './ui.tsx';
+import { Field, Switch } from './ui.tsx';
+
+/** Opt-out switch (off by default) for direct OpenAI Realtime and ElevenLabs audio cost confirmations. */
+export function CloudSpeechConfirmControl() {
+  const { announce, fail } = useApp();
+  const speech = useSpeech();
+  const [saving, run] = useTask();
+  const settings = speech.settings;
+  if (!settings) return null;
+
+  return (
+    <Switch
+      icon={ShieldCheck}
+      label="Skip cloud audio confirmations"
+      hint="Off by default. When on, clicking Listen or generating note audio with OpenAI Realtime or ElevenLabs starts immediately without a cost prompt. Agent tool requests still ask first."
+      checked={settings.skipConfirmation}
+      disabled={saving}
+      onChange={next => {
+        void run(async () => {
+          try {
+            await speech.updateSettings({ skipConfirmation: next });
+            announce(next ? 'Cloud audio cost confirmations turned off.' : 'Cloud audio cost confirmations turned on.');
+          } catch (error) {
+            fail(error);
+          }
+        });
+      }}
+    />
+  );
+}
 
 /** OpenAI TTS voice selector shared between Settings -> General -> Read aloud and Settings -> API Providers -> OpenAI. */
 export function OpenAiVoiceControl({ idPrefix = 'speech-openai' }: { idPrefix?: string }) {
-  const { announce, fail } = useApp();
+  const { announce } = useApp();
   const speech = useSpeech();
   const [saving, run] = useTask();
   const settings = speech.settings;
@@ -19,7 +47,7 @@ export function OpenAiVoiceControl({ idPrefix = 'speech-openai' }: { idPrefix?: 
     <Row
       label="OpenAI voice"
       icon={Volume2}
-      hint="Used for OpenAI read-aloud and note audio briefings ($15 per 1M characters via OpenAI API key)."
+      hint="Used for OpenAI Realtime (gpt-realtime-2.1-mini) read-aloud and note audio briefings ($0.60/1M text in, $20/1M audio out; at most ~$0.09 per clip via OpenAI API key)."
     >
       <select
         id={`${idPrefix}-voice`}
@@ -29,13 +57,9 @@ export function OpenAiVoiceControl({ idPrefix = 'speech-openai' }: { idPrefix?: 
         onChange={event => {
           const voice = event.currentTarget.value;
           void run(async () => {
-            try {
-              await speech.updateSettings({ openaiVoice: voice });
-              const label = settings.openaiVoices.find(entry => entry.id === voice)?.name ?? voice;
-              announce(`OpenAI voice set to ${label}.`);
-            } catch (error) {
-              fail(error);
-            }
+            await speech.updateSettings({ openaiVoice: voice });
+            const label = settings.openaiVoices.find(entry => entry.id === voice)?.name ?? voice;
+            announce(`OpenAI voice set to ${label}.`);
           });
         }}
       >
@@ -69,44 +93,107 @@ export function ElevenLabsVoiceControl({ idPrefix = 'speech-elevenlabs' }: { idP
 
   const voices = speech.elevenlabsVoices.length > 0 ? speech.elevenlabsVoices : settings.elevenlabsPresets;
   const currentInList = voices.some(entry => entry.id === settings.elevenlabsVoice);
+  const models = speech.elevenlabsModels.length > 0 ? speech.elevenlabsModels : settings.elevenlabsModelPresets;
+  const currentModelInList = models.some(entry => entry.id === settings.elevenlabsModel);
+  const activeMultiplier = Number(settings.elevenlabsModelCostMultiplier.toFixed(2));
+  const maxPerThousand = (0.30 * settings.elevenlabsModelCostMultiplier).toFixed(2);
   const hasKey = settings.providers.includes('elevenlabs');
+  const loadingAccount = speech.loadingElevenLabsVoices || speech.loadingElevenLabsModels;
+  const loadedFromAccount = speech.elevenlabsLoadedFromAccount || speech.elevenlabsModelsLoadedFromAccount;
 
   const saveVoice = (voiceId: string, voiceName?: string | null) => {
     void run(async () => {
+      await speech.updateSettings({
+        elevenlabsVoice: voiceId,
+        ...(voiceName !== undefined ? { elevenlabsVoiceName: voiceName } : {}),
+      });
+      const matched = voices.find(entry => entry.id === voiceId);
+      announce(`ElevenLabs voice set to ${voiceName ?? matched?.name ?? voiceId}.`);
+    });
+  };
+
+  const saveModel = (modelId: string, costMultiplier: number) => {
+    void run(async () => {
       try {
         await speech.updateSettings({
-          elevenlabsVoice: voiceId,
-          ...(voiceName !== undefined ? { elevenlabsVoiceName: voiceName } : {}),
+          elevenlabsModel: modelId,
+          elevenlabsModelCostMultiplier: costMultiplier,
         });
-        const matched = voices.find(entry => entry.id === voiceId);
-        announce(`ElevenLabs voice set to ${voiceName ?? matched?.name ?? voiceId}.`);
+        const matched = models.find(entry => entry.id === modelId);
+        announce(`ElevenLabs model set to ${matched?.name ?? modelId}.`);
       } catch (error) {
         fail(error);
       }
     });
   };
 
-  const loadAccountVoices = () => {
-    void speech.loadElevenLabsVoices().then(
-      loaded => announce(`Loaded ${loaded.length} ${loaded.length === 1 ? 'voice' : 'voices'} from your ElevenLabs account.`),
-      error => fail(error),
-    );
+  const loadAccountCatalog = () => {
+    void Promise.allSettled([speech.loadElevenLabsVoices(), speech.loadElevenLabsModels()]).then(([voicesResult, modelsResult]) => {
+      if (voicesResult.status === 'fulfilled' && modelsResult.status === 'fulfilled') {
+        const v = voicesResult.value.length;
+        const m = modelsResult.value.length;
+        announce(`Loaded ${v} ${v === 1 ? 'voice' : 'voices'} and ${m} TTS ${m === 1 ? 'model' : 'models'} from your ElevenLabs account.`);
+      } else if (voicesResult.status === 'fulfilled') {
+        const v = voicesResult.value.length;
+        announce(`Loaded ${v} ${v === 1 ? 'voice' : 'voices'} from your ElevenLabs account.`);
+      } else if (modelsResult.status === 'fulfilled') {
+        const m = modelsResult.value.length;
+        announce(`Loaded ${m} TTS ${m === 1 ? 'model' : 'models'} from your ElevenLabs account.`);
+      } else {
+        fail(voicesResult.reason ?? modelsResult.reason);
+      }
+    });
   };
 
   return (
     <>
       <Row
+        label="ElevenLabs model"
+        icon={Sparkles}
+        hint={speech.elevenlabsModelsLoadedFromAccount
+          ? `Showing ${models.length} text-to-speech models from your ElevenLabs account. Selected model uses ${activeMultiplier}× credits (up to ~$${maxPerThousand} per 1,000 characters).`
+          : `Flash and Turbo models use 0.5× credits (half the cost of Multilingual v2 or v3). Selected model uses ${activeMultiplier}× credits (up to ~$${maxPerThousand} per 1,000 characters).`}
+      >
+        <select
+          id={`${idPrefix}-model`}
+          aria-label="ElevenLabs model"
+          value={settings.elevenlabsModel}
+          disabled={saving || loadingAccount}
+          onChange={event => {
+            const value = event.currentTarget.value;
+            const matched = models.find(entry => entry.id === value);
+            if (!matched) return;
+            saveModel(matched.id, matched.costMultiplier);
+          }}
+        >
+          {!currentModelInList && (
+            <option value={settings.elevenlabsModel}>
+              {settings.elevenlabsModel} ({activeMultiplier}× credits)
+            </option>
+          )}
+          {models.map(model => {
+            const mult = Number(model.costMultiplier.toFixed(2));
+            return (
+              <option key={model.id} value={model.id}>
+                {model.name} ({mult}× credits)
+              </option>
+            );
+          })}
+        </select>
+      </Row>
+
+      <Row
         label="ElevenLabs voice"
         icon={Volume2}
         hint={speech.elevenlabsLoadedFromAccount
           ? `Showing ${voices.length} voices from your ElevenLabs account.`
-          : 'Used for ElevenLabs read-aloud and note audio briefings (up to ~$0.30 per 1,000 characters).'}
+          : `Used for ElevenLabs read-aloud and note audio briefings (up to ~$${maxPerThousand} per 1,000 characters with the selected model). Load voices and models from your account below to browse current options.`}
       >
         <select
           id={`${idPrefix}-voice`}
           aria-label="ElevenLabs voice"
           value={currentInList ? settings.elevenlabsVoice : '__custom__'}
-          disabled={saving || speech.loadingElevenLabsVoices}
+          disabled={saving || loadingAccount}
           onChange={event => {
             const value = event.currentTarget.value;
             if (value === '__custom__') return;
@@ -132,15 +219,15 @@ export function ElevenLabsVoiceControl({ idPrefix = 'speech-elevenlabs' }: { idP
       {hasKey && (
         <ActionRow
           icon={RefreshCw}
-          disabled={speech.loadingElevenLabsVoices || saving}
+          disabled={loadingAccount || saving}
           detail="Free"
-          onClick={loadAccountVoices}
+          onClick={loadAccountCatalog}
         >
-          {speech.loadingElevenLabsVoices
-            ? 'Loading voices from ElevenLabs…'
-            : speech.elevenlabsLoadedFromAccount
-              ? 'Refresh voices from ElevenLabs'
-              : 'Load voices from your ElevenLabs account'}
+          {loadingAccount
+            ? 'Loading voices & models from ElevenLabs…'
+            : loadedFromAccount
+              ? 'Refresh voices & models from ElevenLabs'
+              : 'Load voices & models from your ElevenLabs account'}
         </ActionRow>
       )}
 
@@ -186,18 +273,20 @@ export function ElevenLabsVoiceControl({ idPrefix = 'speech-elevenlabs' }: { idP
 
 /** Full Read aloud section shown inside Settings -> General. */
 export function ReadAloudSettings() {
-  const { announce, fail, openSettings } = useApp();
+  const { announce, openSettings } = useApp();
   const speech = useSpeech();
   const [saving, run] = useTask();
   const settings = speech.settings;
   const configured = settings?.providers ?? [];
   const hasOpenAi = configured.includes('openai');
   const hasElevenLabs = configured.includes('elevenlabs');
+  const elevenMult = settings?.elevenlabsModelCostMultiplier ?? 0.5;
+  const elevenMaxPerK = (0.30 * elevenMult).toFixed(2);
 
   return (
     <Section
       title="Read aloud"
-      footer="System voices are free and run on this computer. OpenAI ($15 per 1M characters via an OpenAI API key, separate from a ChatGPT or Codex subscription) and ElevenLabs (up to ~$0.30 per 1,000 characters) always show the character count and maximum cost for confirmation before spending."
+      footer="System voices are free and run on this computer. OpenAI Realtime (gpt-realtime-2.1-mini, $0.60/1M text in and $20/1M audio out via an OpenAI API key, separate from a ChatGPT or Codex subscription) and ElevenLabs (Flash v2.5 uses 0.5× credits at up to ~$0.15 per 1,000 chars; Multilingual v2 and v3 use 1× credits at up to ~$0.30) show the character count and maximum cost before spending by default; you can skip that prompt for direct clicks above."
     >
       <Row
         label="Default service"
@@ -212,13 +301,9 @@ export function ReadAloudSettings() {
           onChange={event => {
             const provider = event.currentTarget.value as ReadAloudProvider;
             void run(async () => {
-              try {
-                await speech.updateSettings({ provider });
-                const label = provider === 'system' ? 'System voice (Free)' : provider === 'openai' ? 'OpenAI' : 'ElevenLabs';
-                announce(`Default read-aloud service set to ${label}.`);
-              } catch (error) {
-                fail(error);
-              }
+              await speech.updateSettings({ provider });
+              const label = provider === 'system' ? 'System voice (Free)' : provider === 'openai' ? 'OpenAI' : 'ElevenLabs';
+              announce(`Default read-aloud service set to ${label}.`);
             });
           }}
         >
@@ -226,10 +311,10 @@ export function ReadAloudSettings() {
             System voice (Free){!speech.systemAvailable ? ' (unavailable)' : ''}
           </option>
           <option value="openai" disabled={!hasOpenAi}>
-            OpenAI (~$0.015 / 1,000 chars){!hasOpenAi ? ' (add API key)' : ''}
+            OpenAI Realtime (up to ~$0.09 / clip){!hasOpenAi ? ' (add API key)' : ''}
           </option>
           <option value="elevenlabs" disabled={!hasElevenLabs}>
-            ElevenLabs (up to ~$0.30 / 1,000 chars){!hasElevenLabs ? ' (add API key)' : ''}
+            ElevenLabs ({Number(elevenMult.toFixed(2))}×, up to ~${elevenMaxPerK} / 1,000 chars){!hasElevenLabs ? ' (add API key)' : ''}
           </option>
         </select>
       </Row>
@@ -250,7 +335,7 @@ export function ReadAloudSettings() {
               onChange={event => speech.setSystemVoiceUri(event.currentTarget.value)}
             >
               <option value="">
-                Automatic{speech.resolvedSystemVoice ? ` (${speech.resolvedSystemVoice.name})` : ''}
+                Automatic{speech.automaticSystemVoice ? ` (${speech.automaticSystemVoice.name})` : ''}
               </option>
               {speech.systemVoices.map(voice => (
                 <option key={voice.voiceURI} value={voice.voiceURI}>
@@ -288,12 +373,13 @@ export function ReadAloudSettings() {
           disabled={saving || !settings}
           onChange={event => speech.setSpeed(Number(event.currentTarget.value))}
         >
-          {[...new Set([...SPEECH_SPEEDS, speech.speed])].sort((a, b) => a - b).map(rate => (
+          {speedOptions(speech.speed).map(rate => (
             <option key={rate} value={rate}>{rate}×</option>
           ))}
         </select>
       </Row>
 
+      {(hasOpenAi || hasElevenLabs) && <CloudSpeechConfirmControl />}
       {hasOpenAi && <OpenAiVoiceControl idPrefix="general-openai" />}
       {hasElevenLabs && <ElevenLabsVoiceControl idPrefix="general-elevenlabs" />}
 

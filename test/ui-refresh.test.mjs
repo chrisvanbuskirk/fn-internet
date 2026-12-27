@@ -11,6 +11,9 @@ test('the window catches up when a refresh ends, wherever it was started', () =>
   assert.equal(libraryMoved({ syncing: false, lastSyncedAt: at(0) }, { syncing: false, lastSyncedAt: at(22) }), true);
   // One that collected nothing new still ended, so its errors show.
   assert.equal(libraryMoved({ syncing: true, lastSyncedAt: at(0) }, { syncing: false, lastSyncedAt: at(0) }), true);
+  // New items or sources added without changing the max sync timestamp still reload open views.
+  assert.equal(libraryMoved({ syncing: false, lastSyncedAt: at(18), total: 10, sourceCount: 3 }, { syncing: false, lastSyncedAt: at(18), total: 12, sourceCount: 3 }), true);
+  assert.equal(libraryMoved({ syncing: false, lastSyncedAt: at(18), total: 10, sourceCount: 3 }, { syncing: false, lastSyncedAt: at(18), total: 10, sourceCount: 4 }), true);
 });
 
 test('the window does not reload while a refresh runs, or when nothing changed', () => {

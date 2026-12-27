@@ -11,6 +11,7 @@
       ['index.html', 'All guides'],
       ['overview.html', 'Getting started'],
       ['desktop.html', 'Using the desktop app'],
+      ['audio.html', 'Read aloud & audio'],
       ['tailscale.html', 'Phone & iPad (Tailscale)'],
     ]],
     ['Accounts and sources', [

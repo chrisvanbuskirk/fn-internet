@@ -27,7 +27,7 @@ const parseConfig = (value: unknown): Record<string, unknown> => {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch { return {}; }
 };
-import type { AccountSourceProvider, AppSettingsChange, DirectorySearchChange, FeedImportResult, OpenPageChange, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, ItemReferences, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText, UiNavView } from './types.js';
+import type { AccountSourceProvider, AppSettingsChange, DirectorySearchChange, FeedImportResult, OpenPageChange, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, SearchLink, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, ItemReferences, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText, UiNavView } from './types.js';
 
 // The file keeps its original name, so a library made before the app was renamed still opens.
 export const LIBRARY_FILE = 'fn-internet.sqlite';
@@ -205,7 +205,7 @@ function automationFromRow(row: Row): Automation {
 }
 
 function messageFromRow(row: Row): AgentMessage {
-  return { id: String(row.id), chatId: String(row.chat_id), seq: Number(row.seq), role: row.role as AgentMessage['role'], text: String(row.text), scope: row.scope === null ? null : JSON.parse(String(row.scope)), citations: JSON.parse(String(row.citations)), tools: JSON.parse(String(row.tools)), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, complete: Boolean(row.complete), readUntrusted: Boolean(row.read_untrusted), ...(row.chosen ? { chosen: true } : {}), ...(typeof row.feeds === 'string' && row.feeds !== '[]' ? { feeds: JSON.parse(row.feeds) } : {}), ...(typeof row.shows === 'string' && row.shows !== '[]' ? { shows: JSON.parse(row.shows) } : {}), error: row.error === null ? null : String(row.error), createdAt: String(row.created_at) };
+  return { id: String(row.id), chatId: String(row.chat_id), seq: Number(row.seq), role: row.role as AgentMessage['role'], text: String(row.text), scope: row.scope === null ? null : JSON.parse(String(row.scope)), citations: JSON.parse(String(row.citations)), tools: JSON.parse(String(row.tools)), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, complete: Boolean(row.complete), readUntrusted: Boolean(row.read_untrusted), ...(row.chosen ? { chosen: true } : {}), ...(typeof row.feeds === 'string' && row.feeds !== '[]' ? { feeds: JSON.parse(row.feeds) } : {}), ...(typeof row.links === 'string' && row.links !== '[]' ? { links: JSON.parse(row.links) } : {}), ...(typeof row.shows === 'string' && row.shows !== '[]' ? { shows: JSON.parse(row.shows) } : {}), error: row.error === null ? null : String(row.error), createdAt: String(row.created_at) };
 }
 
 /**
@@ -688,6 +688,20 @@ export class Store {
     });
   }
 
+  /** Bumps a note's updated_at (and sync sequence) when derived audio briefing state changes. */
+  noteTouch(id: string, now: string): boolean {
+    return this.atomically(() => {
+      const existing = this.noteFind(id);
+      if (!existing) return false;
+      let next = now;
+      if (next === existing.updatedAt) {
+        const ms = Date.parse(existing.updatedAt);
+        next = new Date((Number.isFinite(ms) ? ms : Date.now()) + 1).toISOString();
+      }
+      return Number(this.db.prepare('UPDATE notes SET updated_at = ? WHERE id = ?').run(next, id).changes) === 1;
+    });
+  }
+
   /** Notes and chats that cite or focus on a specific library item, newest first. */
   itemReferences(itemId: string, options: { includeChats: boolean }): ItemReferences {
     const notes = this.db.prepare(`SELECT n.id, n.title, n.updated_at
@@ -921,8 +935,13 @@ export class Store {
   }
 
   /** A turn that turned out to need longer, such as writing a page. Only the turn holding the chat can do this. */
-  chatTurnExtend(id: string, token: string, until: string): void {
-    this.db.prepare('UPDATE agent_chats SET turn_until = ? WHERE id = ? AND turn_token = ?').run(until, id, token);
+  chatTurnExtend(id: string, token: string, until: string): boolean {
+    return Number(this.db.prepare('UPDATE agent_chats SET turn_until = ? WHERE id = ? AND turn_token = ?').run(until, id, token).changes) === 1;
+  }
+
+  /** Checks whether `token` still owns the active turn lease on `id`. */
+  chatTurnOwned(id: string, token: string): boolean {
+    return this.db.prepare('SELECT 1 FROM agent_chats WHERE id = ? AND turn_token = ?').get(id, token) !== undefined;
   }
 
   chatTurnEnd(id: string, token: string): void {
@@ -930,9 +949,9 @@ export class Store {
   }
 
   messageAdd(message: Omit<AgentMessage, 'seq'>): void {
-    this.db.prepare(`INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, chosen, error, created_at)
-      VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_messages WHERE chat_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(message.id, message.chatId, message.chatId, message.role, message.text, message.scope ? JSON.stringify(message.scope) : null, JSON.stringify(message.citations), JSON.stringify(message.tools), message.runtime, message.model, Number(message.complete), Number(message.readUntrusted), Number(message.chosen === true), message.error, message.createdAt);
+    this.db.prepare(`INSERT INTO agent_messages(id, chat_id, seq, role, text, scope, citations, tools, runtime, model, complete, read_untrusted, chosen, feeds, links, shows, error, created_at)
+      VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_messages WHERE chat_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(message.id, message.chatId, message.chatId, message.role, message.text, message.scope ? JSON.stringify(message.scope) : null, JSON.stringify(message.citations), JSON.stringify(message.tools), message.runtime, message.model, Number(message.complete), Number(message.readUntrusted), Number(message.chosen === true), JSON.stringify(message.feeds ?? []), JSON.stringify(message.links ?? []), JSON.stringify(message.shows ?? []), message.error, message.createdAt);
     this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(message.createdAt, message.chatId);
   }
 
@@ -947,20 +966,24 @@ export class Store {
   }
 
   /** Keeps an answer as it is written, so a crash loses at most the last moment of it. */
-  messageProgress(id: string, text: string, tools: AgentMessage['tools'], feeds: SearchFeed[] = [], shows: SuggestedShow[] = []): void {
-    this.db.prepare('UPDATE agent_messages SET text = ?, tools = ?, feeds = ?, shows = ? WHERE id = ?').run(text, JSON.stringify(tools), JSON.stringify(feeds), JSON.stringify(shows), id);
+  messageProgress(id: string, text: string, tools: AgentMessage['tools'], feeds: SearchFeed[] = [], shows: SuggestedShow[] = [], links: SearchLink[] = []): void {
+    this.db.prepare('UPDATE agent_messages SET text = ?, tools = ?, feeds = ?, links = ?, shows = ? WHERE id = ? AND complete = 0').run(text, JSON.stringify(tools), JSON.stringify(feeds), JSON.stringify(links), JSON.stringify(shows), id);
   }
 
-  messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; shows?: SuggestedShow[] }, now: string): void {
+  messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[] }, now: string): boolean {
+    let updated = false;
     this.atomically(() => {
-      this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, shows = ?, error = ?, complete = 1 WHERE id = ?')
-        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.shows ?? []), result.error, id);
+      const changed = Number(this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, links = ?, shows = ?, error = ?, complete = 1 WHERE id = ? AND chat_id = ?')
+        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.links ?? []), JSON.stringify(result.shows ?? []), result.error, id, chatId).changes);
+      if (changed !== 1) return;
+      updated = true;
       if (result.citations.length) {
         const addCite = this.db.prepare('INSERT OR IGNORE INTO chat_citations(chat_id, item_id) VALUES (?, ?)');
         for (const cited of result.citations) addCite.run(chatId, cited.id);
       }
       this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?').run(now, chatId);
     });
+    return updated;
   }
 
   /** An unfinished answer in a chat nobody holds was left by a process that died. */
@@ -1024,6 +1047,13 @@ export class Store {
 
   proposalAll(chatId: string): AgentProposal[] {
     return this.db.prepare('SELECT * FROM agent_proposals WHERE chat_id = ? ORDER BY created_at, id').all(chatId).map(row => proposalFromRow(row, this.podcasts));
+  }
+
+  /** Fetches all proposals attached to a specific set of messages so long histories with >500 proposals never hide recent cards. */
+  proposalListForMessages(chatId: string, messageIds: readonly string[]): AgentProposal[] {
+    if (!messageIds.length) return [];
+    const placeholders = messageIds.map(() => '?').join(', ');
+    return this.db.prepare(`SELECT * FROM agent_proposals WHERE chat_id = ? AND message_id IN (${placeholders}) ORDER BY created_at, id`).all(chatId, ...messageIds).map(row => proposalFromRow(row, this.podcasts));
   }
 
   /** Searches titles people chose, messages with what they cite, and proposals. Pieces of words count when no whole word matches. */
@@ -1161,6 +1191,63 @@ export class Store {
 
   proposalExpire(now: string): void {
     this.db.prepare("UPDATE agent_proposals SET status = 'expired', decided_at = ? WHERE status = 'open' AND expires_at <= ?").run(now, now);
+  }
+
+  /**
+   * Atomically marks a `working` proposal as `applied` and inserts its continuation assistant message,
+   * verifying that `token` still owns the chat's active lease so an expired owner can never overwrite recovery
+   * or append into another turn, and a failed message write never leaves the proposal marked applied.
+   */
+  proposalApplyWithMessage(params: {
+    proposalId: string;
+    detail: string | null;
+    chatId: string;
+    token: string;
+    extendUntil?: string;
+    message: Omit<AgentMessage, 'seq'>;
+    now: string;
+  }): boolean {
+    const { proposalId, detail, chatId, token, extendUntil, message, now } = params;
+    let applied = false;
+    this.atomically(() => {
+      if (!this.chatTurnOwned(chatId, token)) return;
+      const changed = Number(
+        this.db.prepare("UPDATE agent_proposals SET status = 'applied', outcome = ?, decided_at = ? WHERE id = ? AND chat_id = ? AND status = 'working'")
+          .run(detail, now, proposalId, chatId).changes,
+      );
+      if (changed !== 1) return;
+      if (extendUntil) {
+        this.chatTurnExtend(chatId, token, extendUntil);
+      }
+      this.messageAdd(message);
+      applied = true;
+    });
+    return applied;
+  }
+
+  /** Marks a `working` proposal as `failed` only while it is still `working` and `token` still owns the chat lease. */
+  proposalFailIfOwned(id: string, chatId: string, token: string, outcome: string, now: string): boolean {
+    return Number(
+      this.db.prepare(`UPDATE agent_proposals SET status = 'failed', outcome = ?, decided_at = ?
+        WHERE id = ? AND chat_id = ? AND status = 'working'
+        AND EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = ? AND c.turn_token = ?)`).run(outcome, now, id, chatId, chatId, token).changes,
+    ) === 1;
+  }
+
+  /**
+   * Marks proposals left in `working` after a process crash/quit (where the chat no longer holds an active lease)
+   * as interrupted so cards never hang forever in a spinner state, and bumps chat updated_at for sync clients.
+   */
+  proposalRecoverAbandoned(now: string, tool: string): void {
+    this.atomically(() => {
+      const rows = this.db.prepare(`UPDATE agent_proposals SET status = 'failed', outcome = COALESCE(outcome, 'Interrupted when fn internet closed.'), decided_at = ?
+        WHERE status = 'working' AND tool = ?
+        AND NOT EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = agent_proposals.chat_id AND c.turn_until IS NOT NULL AND c.turn_until > ?)
+        RETURNING chat_id`).all(now, tool, now) as { chat_id: string }[];
+      if (!rows.length) return;
+      const touch = this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?');
+      for (const chatId of new Set(rows.map(row => row.chat_id))) touch.run(now, chatId);
+    });
   }
 
   blueskyIdentity(): {id:string;username:string;name:string}|undefined {
@@ -2030,6 +2117,24 @@ export class Store {
 
   itemUrlKnown(url: string): boolean {
     return this.db.prepare('SELECT 1 FROM items WHERE url = ? LIMIT 1').get(url) !== undefined;
+  }
+
+  /** Whether any stored item comes from this bare host (with or without www), for allowing clean subscribed homepages. */
+  itemSiteKnown(host: string): boolean {
+    const bare = host.trim().toLowerCase().replace(/^www\./, '');
+    if (!bare || /[%_\\/\s]/.test(bare)) return false;
+    const patterns = [
+      `https://${bare}/%`,
+      `https://www.${bare}/%`,
+      `http://${bare}/%`,
+      `http://www.${bare}/%`,
+    ];
+    return this.db.prepare(
+      'SELECT 1 FROM items WHERE url LIKE ? OR url LIKE ? OR url LIKE ? OR url LIKE ? OR url IN (?, ?, ?, ?) LIMIT 1',
+    ).get(
+      patterns[0]!, patterns[1]!, patterns[2]!, patterns[3]!,
+      `https://${bare}`, `https://www.${bare}`, `http://${bare}`, `http://www.${bare}`,
+    ) !== undefined;
   }
 
   /** Finds an existing stored item matching any of these URLs (preferring live sources). */

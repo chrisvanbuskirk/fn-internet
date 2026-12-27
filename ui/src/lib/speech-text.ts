@@ -3,6 +3,8 @@
  * Kept free of DOM and `api.ts` imports so unit tests can exercise it directly under Node.
  */
 
+import { stripCodeFences, stripMarkdownLinks } from '../../../src/core/speech-markdown.ts';
+
 export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
 export interface SystemVoiceCandidate {
@@ -12,44 +14,6 @@ export interface SystemVoiceCandidate {
   localService: boolean;
   default: boolean;
   quality?: 'premium' | 'enhanced' | 'default';
-}
-
-/** Linear-time replacement of markdown links `[label](url)` -> `label`. */
-function stripMarkdownLinks(text: string): string {
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    if (text.charCodeAt(i) === 91) {
-      const closeBracket = text.indexOf(']', i + 1);
-      if (closeBracket !== -1 && closeBracket + 1 < text.length && text.charCodeAt(closeBracket + 1) === 40) {
-        const closeParen = text.indexOf(')', closeBracket + 2);
-        const nestedBracket = text.indexOf('[', i + 1);
-        if (closeParen !== -1 && (nestedBracket === -1 || nestedBracket > closeBracket)) {
-          out += text.slice(i + 1, closeBracket);
-          i = closeParen + 1;
-          continue;
-        }
-      }
-    }
-    out += text[i]!;
-    i += 1;
-  }
-  return out;
-}
-
-/** Linear-time removal of fenced code blocks ```...```. */
-function stripCodeFences(text: string): string {
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    const start = text.indexOf('```', i);
-    if (start === -1) { out += text.slice(i); break; }
-    out += text.slice(i, start) + ' ';
-    const end = text.indexOf('```', start + 3);
-    if (end === -1) break;
-    i = end + 3;
-  }
-  return out;
 }
 
 /** Converts markdown and library item citations into clean, speakable plain text. */
@@ -102,6 +66,11 @@ function splitLongParagraph(paragraph: string, maxChunkLength: number): string[]
     if (splitAt === -1) {
       const lastSpace = window.lastIndexOf(' ');
       splitAt = lastSpace > Math.floor(maxChunkLength * 0.3) ? lastSpace : maxChunkLength;
+    }
+    // Never split between a UTF-16 high surrogate and its trailing low surrogate.
+    if (splitAt > 0 && splitAt < remaining.length) {
+      const prev = remaining.charCodeAt(splitAt - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) splitAt -= 1;
     }
     const piece = remaining.slice(0, splitAt).trim();
     if (piece) chunks.push(piece);
@@ -187,7 +156,7 @@ function voiceQualityScore(voice: SystemVoiceCandidate, locale: string): number 
   return score;
 }
 
-/** Picks the user's chosen OS voice when available, otherwise ranks installed voices to prefer natural/enhanced voices. */
+/** Picks the user's chosen OS voice when available, otherwise ranks installed local voices to prefer natural/enhanced voices. */
 export function chooseBestSystemVoice<T extends SystemVoiceCandidate>(
   voices: readonly T[],
   preferredUri?: string | null,
@@ -198,10 +167,13 @@ export function chooseBestSystemVoice<T extends SystemVoiceCandidate>(
     const exact = voices.find(voice => voice.voiceURI === preferredUri);
     if (exact) return exact;
   }
-  let best = voices[0]!;
+  // Never pick a remote browser speech voice automatically when on-device local voices exist.
+  const localOnly = voices.filter(voice => voice.localService);
+  const pool = localOnly.length > 0 ? localOnly : voices;
+  let best = pool[0]!;
   let bestScore = voiceQualityScore(best, locale);
-  for (let i = 1; i < voices.length; i += 1) {
-    const candidate = voices[i]!;
+  for (let i = 1; i < pool.length; i += 1) {
+    const candidate = pool[i]!;
     const score = voiceQualityScore(candidate, locale);
     if (score > bestScore) {
       best = candidate;
@@ -211,12 +183,13 @@ export function chooseBestSystemVoice<T extends SystemVoiceCandidate>(
   return best;
 }
 
-/** Sorts installed OS voices for the Settings dropdown: matching language and higher-quality voices first. */
+/** Sorts installed OS voices for the Settings dropdown: local voices first, then matching language and higher quality. */
 export function sortSystemVoices<T extends SystemVoiceCandidate>(
   voices: readonly T[],
   locale = 'en-US',
 ): T[] {
   return [...voices].sort((a, b) => {
+    if (a.localService !== b.localService) return a.localService ? -1 : 1;
     const diff = voiceQualityScore(b, locale) - voiceQualityScore(a, locale);
     if (diff !== 0) return diff;
     return a.name.localeCompare(b.name);

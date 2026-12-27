@@ -16,6 +16,7 @@ import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyErr
 import { MORE_LIMIT } from '../core/home.js';
 import { holdLibrary, HomeConflict } from '../core/store.js';
 import { AgentRequestError, agentTokenMatches, createAgentToken, type Agent } from '../core/agent.js';
+import { LocalModelConfigError } from '../core/agent-local.js';
 import { DeviceError, type Device } from '../core/devices.js';
 import { KeyCheckError } from '../core/key-check.js';
 import { ApiRequestError, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError } from '../connectors/api-http.js';
@@ -43,12 +44,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.78.0';
+export const CONTRACT_VERSION = '1.82.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'agent.image-review'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.proposal-continuation'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -155,9 +156,9 @@ const CHAT_MESSAGES = /^\/api\/agent\/(?:chats\/[^/]+\/)?messages$/;
 const MEDIA_LINK = /^\/api\/media\/[^/]+$/;
 /**
  * Changes that take no `Idempotency-Key`, because the library must never keep what they carry: a secret in the body, a
- * one-use ticket or pairing code in the answer, or a device's sign-in. And an import, which is too big to compare.
+ * one-use ticket or code in the answer, or a device's sign-in. Also imports and read-aloud preview/binary synthesis.
  */
-const UNKEYED = /^\/api\/(?:credentials(?:\/.+)?|accounts\/[^/]+\/(?:client|built-in|authorize)|agent\/sending\/mastodon|agent\/devices(?:\/.+)?|agent\/chats\/import)$/;
+const UNKEYED = /^\/api\/(?:credentials(?:\/.+)?|accounts\/[^/]+\/(?:client|built-in|authorize)|agent\/sending\/mastodon|agent\/local-model(?:\/test)?|agent\/devices(?:\/.+)?|agent\/chats\/import|speech\/(?:preview|synthesize))$/;
 
 function json(res: ServerResponse, status: number, value: unknown): void {
   if (res.destroyed || res.writableEnded) return;
@@ -191,6 +192,11 @@ function fail(res: ServerResponse, error: unknown): void {
     status = error.status;
     message = error.message;
     code = error.code ?? errorCodeFor(error.status);
+  } else if (error instanceof LocalModelConfigError) {
+    status = 400;
+    message = error.message;
+    code = 'invalid_request';
+    field = error.field;
   } else if (error instanceof DirectorySearchError) {
     status = error.status;
     message = error.message;
@@ -725,6 +731,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       const localApp = here && agentTokenMatches(options.agent?.token, req.headers['x-fn-internet-agent']);
       const requireHere = (message: string) => { if (!here) throw new HttpError(403, message, 'this_computer_only'); };
       const requireLocalApp = (message: string) => { if (!localApp) throw new HttpError(403, message, 'this_computer_only'); };
+      const requireCloudSpeechCaller = () => {
+        if (localApp) return;
+        if (!here && caller) {
+          if (!caller.canApprove) {
+            res.setHeader('WWW-Authenticate', 'Bearer error="insufficient_scope", scope="agent.approve"');
+            throw new HttpError(403, 'Cloud read-aloud from another device requires approval permission (agent.approve).', 'scope_missing');
+          }
+          return;
+        }
+        throw new HttpError(403, 'Cloud read-aloud requires the app token on this computer, or a paired device allowed to approve changes.', 'this_computer_only');
+      };
       const requireMarker = () => { if (req.headers['x-fn-internet'] !== '1') throw new HttpError(403, 'Mutation requests require X-Fn-Internet: 1.', 'marker_missing'); };
       const withSyncLock = async <T>(work: () => Promise<T>): Promise<T> => {
         if (syncing) throw new HttpError(409, 'A refresh is already running.', 'busy');
@@ -841,7 +858,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 201, await service.devices().pair(await readJson(req)));
           return true;
         }
-        if (!/^\/api\/agent\/(?:status|sharing|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
+        if (!/^\/api\/agent\/(?:status|sharing|web-search|local-model(?:\/test)?|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
           return false;
         }
         // Starts a CLI under someone's own login, so only callers on this computer holding the token, or a device the
@@ -918,6 +935,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             service.podcasts.unlink(deviceId);
             // A device that's gone doesn't get to finish.
             for (const turn of turns.values()) if (turn.deviceId === deviceId) turn.controller.abort('stopped');
+            agent.stopDevice(deviceId);
             json(res, 200, { deleted: true });
           }
         } else if (area === 'sending' && id === 'mastodon') {
@@ -929,6 +947,18 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (area === 'sharing') {
           method(req, ['GET', 'PATCH']); query(url, []);
           json(res, 200, req.method === 'GET' ? agent.sharing() : agent.updateSharing(await readJson(req)));
+        } else if (area === 'web-search') {
+          method(req, ['GET', 'PATCH']); query(url, []);
+          json(res, 200, req.method === 'GET' ? agent.webSearchSettings() : agent.updateWebSearchSettings(await readJson(req)));
+        } else if (area === 'local-model' && id === 'test') {
+          method(req, ['POST']); query(url, []);
+          z.object({}).strict().parse(await readJson(req));
+          const controller = new AbortController();
+          res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+          json(res, 200, await agent.testLocalModel(controller.signal));
+        } else if (area === 'local-model') {
+          method(req, ['GET', 'PUT']); query(url, []);
+          json(res, 200, req.method === 'GET' ? await agent.localModelConfig() : await agent.updateLocalModelConfig(await readJson(req)));
         } else if (area === 'automations' && !id) {
           // Each run is a model request on the person's own plan, so automations are made and run only on this computer.
           method(req, ['GET', 'POST']); query(url, []);
@@ -989,11 +1019,18 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (area === 'chats' && messages === 'stop') {
           method(req, ['POST']); query(url, []);
           z.object({}).strict().parse(await readJson(req));
-          const turn = turns.get(decodeURIComponent(id!));
+          const chatId = decodeURIComponent(id!);
+          const turn = turns.get(chatId);
           // A device can only stop what it started. This computer can stop anything.
           if (device && turn && turn.deviceId !== device.id) throw new HttpError(403, 'That answer was started somewhere else.');
-          turn?.controller.abort('stopped');
-          json(res, 200, { stopped: Boolean(turn) });
+          if (turn) {
+            turn.controller.abort('stopped');
+            json(res, 200, { stopped: true });
+          } else {
+            const stopped = agent.stopChatForCaller(chatId, device?.id ?? null);
+            if (stopped === 'forbidden') throw new HttpError(403, 'That answer was started somewhere else.');
+            json(res, 200, { stopped: stopped === 'stopped' });
+          }
         } else if (area === 'chats' && messages === 'feeds') {
           // A feed's add button. The address has to be one that answer's search returned.
           method(req, ['POST']); query(url, []);
@@ -1018,7 +1055,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, agent.listProposals({ ...paging(values), ...(values.chat ? { chatId: values.chat } : {}), ...(values.status ? { status: values.status } : {}) }));
         } else {
           method(req, ['POST']); query(url, []);
-          json(res, 200, await agent.decide(decodeURIComponent(id), await readJson(req), device ? device.canApprove ? 'device' : 'ask-only' : 'person'));
+          json(res, 200, await agent.decide(decodeURIComponent(id), await readJson(req), device ? device.canApprove ? 'device' : 'ask-only' : 'person', device?.id ?? null));
         }
         return true;
       };
@@ -1027,7 +1064,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         if (error instanceof ProviderBusyError) throw new HttpError(429, error.message, 'rate_limited');
         if (error instanceof ProviderRefusedError) throw new HttpError(error.status === 422 ? 400 : 502, error.message, error.status === 422 ? 'invalid_request' : 'provider_failed');
         if (error instanceof ProviderUnavailableError || error instanceof ApiRequestError) throw new HttpError(502, error.message, 'provider_failed');
-        if (error instanceof Error && (error.message === 'Speech request timed out.' || error.message === 'Provider request timed out.')) throw new HttpError(502, error.message, 'provider_failed');
+        if (error instanceof Error && error.message === 'Provider request timed out.') throw new HttpError(502, error.message, 'provider_failed');
         throw error;
       };
 
@@ -1280,19 +1317,23 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, await service.credentialUsePrivateFilesAfterFailure());
         } else if (/^\/api\/credentials\/[^/]+$/.test(path)) {
           method(req, ['PUT', 'DELETE']); query(url, []);
-          const id = z.enum(['x.bearerToken', 'youtube.apiKey', 'bluesky.appPassword', 'mastodon.accessToken', 'anthropic.apiKey', 'brave.apiKey', 'firecrawl.apiKey', 'perplexity.apiKey', 'elevenlabs.apiKey', 'openai.apiKey', 'xai.apiKey']).parse(path.slice('/api/credentials/'.length));
-          const hostOnly = id === 'bluesky.appPassword' || id === 'mastodon.accessToken' || isProviderKey(id);
+          const id = z.enum(['x.bearerToken', 'youtube.apiKey', 'bluesky.appPassword', 'mastodon.accessToken', 'anthropic.apiKey', 'brave.apiKey', 'firecrawl.apiKey', 'perplexity.apiKey', 'elevenlabs.apiKey', 'openai.apiKey', 'xai.apiKey', 'localModel.apiKey']).parse(path.slice('/api/credentials/'.length));
+          const hostOnly = id === 'bluesky.appPassword' || id === 'mastodon.accessToken' || id === 'localModel.apiKey' || isProviderKey(id);
           // It can post under someone's name or spend their credit, so only this computer can set it or take it back.
           if (hostOnly) requireHere('This can only be changed on this computer.');
           if (req.method === 'DELETE') {
             if (!hostOnly) throw new HttpError(405, 'Method not allowed.', 'method_not_allowed', { allow: 'PUT' });
             requireMarker();
-            json(res, 200, service.credentialRemove(id));
+            const removed = service.credentialRemove(id);
+            if (id === 'localModel.apiKey') options.agent?.service.onLocalModelCredentialChanged();
+            json(res, 200, removed);
             return true;
           }
           const input = z.object({ secret: z.string().trim().min(8).max(8192).regex(/^[\x21-\x7e]+$/, 'Use a single-line key without spaces.') }).strict().parse(await readJson(req));
           await service.prepareCredentials(undefined, { thisComputer: here });
-          json(res, 200, service.credentialSet(id, input.secret));
+          const saved = service.credentialSet(id, input.secret);
+          if (id === 'localModel.apiKey') options.agent?.service.onLocalModelCredentialChanged();
+          json(res, 200, saved);
         } else if (path === '/api/providers') {
           method(req, ['GET']); query(url, []);
           json(res, 200, service.providerStatus());
@@ -1313,7 +1354,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           }
         } else if (path === '/api/speech/voices') {
           method(req, ['POST']); query(url, []);
-          requireHere('Loading provider voices is only available on this computer.');
+          requireLocalApp('Loading provider voices is only available on this computer, with the app token.');
           requireMarker();
           const { provider } = z.object({ provider: z.enum(['openai', 'elevenlabs']) }).strict().parse(await readJson(req));
           try {
@@ -1321,14 +1362,24 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           } catch (error) {
             rethrowSpeechProviderError(error);
           }
+        } else if (path === '/api/speech/models') {
+          method(req, ['POST']); query(url, []);
+          requireLocalApp('Loading provider models is only available on this computer, with the app token.');
+          requireMarker();
+          const { provider } = z.object({ provider: z.enum(['openai', 'elevenlabs']) }).strict().parse(await readJson(req));
+          try {
+            json(res, 200, await service.speechModels(provider));
+          } catch (error) {
+            rethrowSpeechProviderError(error);
+          }
         } else if (path === '/api/speech/preview') {
           method(req, ['POST']); query(url, []);
-          requireHere('Cloud read-aloud is only available on this computer.');
+          requireCloudSpeechCaller();
           requireMarker();
           json(res, 200, service.speechPreview(await readJson(req, MAX_SPEECH_BODY_BYTES)));
         } else if (path === '/api/speech/synthesize') {
           method(req, ['POST']); query(url, []);
-          requireHere('Cloud read-aloud is only available on this computer.');
+          requireCloudSpeechCaller();
           requireMarker();
           try {
             // Do not abort synthesis on client disconnect: the provider may already bill for the request.
@@ -1340,6 +1391,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
               'X-Content-Type-Options': 'nosniff',
               'X-Speech-Provider': audio.provider,
               'X-Speech-Voice': audio.voice,
+              'X-Speech-Model': audio.model,
               'X-Speech-Chars': String(audio.chars),
             });
             res.end(audio.bytes);

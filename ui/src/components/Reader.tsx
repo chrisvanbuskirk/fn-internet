@@ -422,11 +422,18 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
     return entries;
   }, [agent.readable, announce, choose, fail, items, loadSources, markAboveRead, navigate, open, openBeside, openOutside, openSourceSettings, player, rowMenu, runtime, sources, toggle]);
 
+  const detailShowsAsk = Boolean(
+    selected
+    && !(place === 'answer' && placeOpen)
+    && !showsPage(beside, selected.id)
+    && agent.readable.includes(selected.connectorId),
+  );
+
   return (
     <div className="reader">
       <section className="list-pane" aria-label="Items">
         <div className="pane-head" data-tauri-drag-region>{head}</div>
-        {ask && runtime && <AskField runtime={runtime} choices={runtimes} threadKey={placeKey!} scope={{ kind: 'section', section: ask.section, ...(ask.filter ? { filter: ask.filter } : {}) }} placeholder={`Ask about ${ask.label}…`} className="list-ask" onAsked={() => { setCitedOpen(null); setPlace('answer'); }} onEscape={() => setPlace('closed')} onShow={place === 'answer' && placeOpen ? undefined : () => { setCitedOpen(null); setPlace('answer'); }} />}
+        {ask && runtime && <AskField runtime={runtime} choices={runtimes} threadKey={placeKey!} scope={{ kind: 'section', section: ask.section, ...(ask.filter ? { filter: ask.filter } : {}) }} placeholder={`Ask about ${ask.label}…`} className="list-ask" showNotice={!detailShowsAsk} onAsked={() => { setCitedOpen(null); setPlace('answer'); }} onEscape={() => setPlace('closed')} onShow={place === 'answer' && placeOpen ? undefined : () => { setCitedOpen(null); setPlace('answer'); }} />}
         <div className="list-scroll">
           {!citing && banner}
           {!citing && list}
@@ -462,7 +469,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
               {placeThread?.threadId && <a className="text-btn" href={`#agent/${encodeURIComponent(placeThread.threadId)}`}>Open in Agent</a>}
               <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={() => setPlace('closed')}><X size={15} /></button>
             </div>
-            <div className="detail-scroll"><div className="detail"><ChatSoFar threadKey={placeKey!} onOpen={openCited} onChanged={applied} /><Answers threadKey={placeKey!} onOpen={openCited} onChanged={applied} /></div></div>
+            <div className="detail-scroll"><div className="detail"><ChatSoFar threadKey={placeKey!} scrollToEnd onOpen={openCited} onChanged={applied} /><Answers threadKey={placeKey!} onOpen={openCited} onChanged={applied} /></div></div>
           </>
         ) : selected && showsPage(beside, selected.id) ? (
           <PageBeside back={BACK_TO[kindOf(selected)]} onClose={() => moveBeside({ type: 'closed' })} />

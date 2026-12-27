@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   chooseBestSystemVoice,
   chunksForArticle,
@@ -93,4 +95,37 @@ test('chooseBestSystemVoice prefers native macOS premium quality tier over enhan
 
   const sorted = sortSystemVoices(voices, 'en-US');
   assert.deepEqual(sorted.map(v => v.name), ['Zoe (Premium)', 'Siri Voice 4 (Enhanced)', 'Samantha']);
+});
+
+test('chooseBestSystemVoice prefers local offline voices over remote network voices in Automatic mode', () => {
+  const voices = [
+    { voiceURI: 'remote.enhanced', name: 'Cloud Voice (Enhanced)', lang: 'en-US', localService: false, default: false },
+    { voiceURI: 'local.compact', name: 'Samantha', lang: 'en-US', localService: true, default: true },
+  ];
+
+  const auto = chooseBestSystemVoice(voices, '', 'en-US');
+  assert.equal(auto?.voiceURI, 'local.compact');
+  assert.equal(sortSystemVoices(voices, 'en-US')[0]?.voiceURI, 'local.compact');
+});
+
+test('stripMarkdownForSpeech stays linear on adversarial brackets and chunksForArticle preserves UTF-16 surrogate pairs', () => {
+  const start = performance.now();
+  assert.equal(stripMarkdownForSpeech('['.repeat(100_000)).length, 100_000);
+  assert.equal(stripMarkdownForSpeech('[a]('.repeat(30_000)).length, 120_000);
+  assert.ok(performance.now() - start < 500, 'stripMarkdownForSpeech stayed linear');
+
+  // Construct an unbroken emoji string that forces hard splitting right on a surrogate pair boundary (odd maxChunk = 81).
+  const emojis = '😀'.repeat(120);
+  const chunks = chunksForArticle('', emojis, null, 81);
+  assert.ok(chunks.length >= 3);
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 81);
+    assert.equal(chunk.isWellFormed(), true, 'chunk must never contain lone UTF-16 surrogates');
+  }
+});
+
+test('desktop Tauri CSP permits blob: media sources for cloud read-aloud MP3 playback', () => {
+  const config = JSON.parse(readFileSync(fileURLToPath(new URL('../src-tauri/tauri.conf.json', import.meta.url)), 'utf8'));
+  const mediaSrc = String(config.app?.security?.csp?.['media-src'] ?? '');
+  assert.match(mediaSrc, /\bblob:/);
 });

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { AudioLines, Bookmark, BookmarkPlus, CalendarClock, CalendarDays, Folder, Globe, House, Keyboard, Layers, MessageSquare, Plug, Rss, Search, Settings, StickyNote, Users } from 'lucide-react';
+import { AudioLines, Bookmark, BookmarkPlus, CalendarClock, CalendarDays, FileText, Folder, Globe, House, Keyboard, Layers, MessageSquare, Plug, Rss, Search, Settings, StickyNote, Users } from 'lucide-react';
 import { api } from '../lib/api.ts';
-import { agentFree, ask, clearUnsent, CREATE_AUTOMATION, openAgentDraft, useAgentStatus, useChosenRuntime, useNoticeSeen } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, clearUnsent, CREATE_AUTOMATION, openAgentDraft, useAgentStatus, useChosenRuntime, useNoticeSeen } from '../lib/agent.ts';
 import { useApp } from '../lib/context.ts';
 import { linkHost, safeLink } from '../lib/links.ts';
-import type { Item, Note, Page } from '../lib/types.ts';
+import { useOpenItem } from '../lib/open-item.ts';
+import type { ChatSearchHit, Item, ItemPage, Note, Page } from '../lib/types.ts';
 import { closeAgentReadingList } from '../lib/ui-actions.ts';
 import { YouTubeGlyph } from './glyphs.tsx';
 
@@ -18,17 +19,32 @@ interface PaletteAction {
   run(): void;
 }
 
+const ITEM_SEARCH_LIMIT = 8;
+const CHAT_SEARCH_LIMIT = 4;
+const LIVE_SEARCH_DEBOUNCE_MS = 150;
+
+function itemIcon(item: Item): React.ReactNode {
+  if (item.connectorId === 'podcast') return <AudioLines size={15} />;
+  if (item.connectorId === 'youtube') return <YouTubeGlyph size={15} />;
+  if (item.connectorId === 'x' || item.connectorId === 'bluesky' || item.connectorId === 'mastodon') return <Users size={15} />;
+  return <FileText size={15} />;
+}
+
 /**
- * Global Cmd+K / Ctrl+K navigation and Quick-Ask palette. Jumps to any view, folder, source, or note,
- * or sends a typed question straight to the on-board agent.
+ * Global Cmd+K / Ctrl+K library search, navigation, and Quick-Ask palette.
+ * Searches library items, chats, views, folders, sources, and notes, or sends a question to the agent.
  */
 export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; onOpenShortcuts?: () => void }) {
   const { navigate, openSettings, openConnections, sources, homeFrame, announce, bumpEpoch, loadStatus, fail } = useApp();
+  const { openItem } = useOpenItem();
   const agent = useAgentStatus();
   const { runtime } = useChosenRuntime(agent);
   const noticeSeen = useNoticeSeen(runtime?.id ?? '');
   const [query, setQuery] = useState('');
   const [notes, setNotes] = useState<Note[]>([]);
+  const [itemSearch, setItemSearch] = useState<{ query: string; items: Item[]; total: number }>({ query: '', items: [], total: 0 });
+  const [chatSearch, setChatSearch] = useState<{ query: string; items: ChatSearchHit[] }>({ query: '', items: [] });
+  const [searching, setSearching] = useState(false);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -54,11 +70,68 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
     };
   }, [onClose]);
 
+  const trimmedQuery = query.trim();
+  const isPastedUrl = /^https?:\/\/\S+$/i.test(trimmedQuery) && Boolean(safeLink(trimmedQuery));
+
+  useEffect(() => {
+    if (trimmedQuery.length < 2 || isPastedUrl) {
+      setItemSearch({ query: '', items: [], total: 0 });
+      setChatSearch({ query: '', items: [] });
+      setSearching(false);
+      return;
+    }
+    let current = true;
+    const controller = new AbortController();
+    setSearching(true);
+    const timer = setTimeout(() => {
+      const encoded = encodeURIComponent(trimmedQuery);
+      const itemsReq = api<ItemPage>(`/items?limit=${ITEM_SEARCH_LIMIT}&query=${encoded}`, { signal: controller.signal })
+        .then(page => {
+          if (current) setItemSearch({ query: trimmedQuery, items: page.items, total: page.total });
+        })
+        .catch(() => {
+          if (current && !controller.signal.aborted) setItemSearch({ query: trimmedQuery, items: [], total: 0 });
+        });
+      const chatsReq = agent.available
+        ? agentApi<Page<ChatSearchHit>>(`/agent/chats/search?limit=12&query=${encoded}`, { signal: controller.signal })
+          .then(page => {
+            if (!current) return;
+            const seen = new Set<string>();
+            const unique: ChatSearchHit[] = [];
+            for (const hit of page.items) {
+              if (seen.has(hit.chatId)) continue;
+              seen.add(hit.chatId);
+              unique.push(hit);
+              if (unique.length >= CHAT_SEARCH_LIMIT) break;
+            }
+            setChatSearch({ query: trimmedQuery, items: unique });
+          })
+          .catch(() => {
+            if (current && !controller.signal.aborted) setChatSearch({ query: trimmedQuery, items: [] });
+          })
+        : Promise.resolve().then(() => { if (current) setChatSearch({ query: trimmedQuery, items: [] }); });
+      void Promise.all([itemsReq, chatsReq]).finally(() => {
+        if (current) setSearching(false);
+      });
+    }, LIVE_SEARCH_DEBOUNCE_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [agent.available, isPastedUrl, trimmedQuery]);
+
   const go = useCallback((hash: string) => {
     closeAgentReadingList();
     navigate(hash);
     onClose();
   }, [navigate, onClose]);
+
+  const openLibraryItem = useCallback((item: Item) => {
+    closeAgentReadingList();
+    openItem(item);
+    onClose();
+  }, [onClose, openItem]);
 
   const prefillAgent = useCallback((text: string) => {
     openAgentDraft(text, navigate);
@@ -68,8 +141,8 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
     const text = question.trim();
     if (!text) { go('agent'); return; }
     closeAgentReadingList();
-    // Respect FirstUseNotice consent and busy state before sending anything to the provider.
-    if (!runtime || !noticeSeen) {
+    // Respect readiness, FirstUseNotice consent, and busy state before sending anything to the provider.
+    if (!runtime || !runtime.ready || !noticeSeen) {
       prefillAgent(text);
       onClose();
       return;
@@ -104,7 +177,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
   }, [announce, bumpEpoch, fail, loadStatus, onClose]);
 
   const actions = useMemo<PaletteAction[]>(() => {
-    const trimmed = query.trim();
+    const trimmed = trimmedQuery;
     const pastedUrl = /^https?:\/\/\S+$/i.test(trimmed) ? safeLink(trimmed) : null;
     const list: PaletteAction[] = [
       ...(homeFrame?.available ? [{ id: 'v:home', group: 'Views', label: 'Home', keywords: 'home start page', icon: <House size={15} />, run: () => go('home') }] : []),
@@ -167,7 +240,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
 
     if (!trimmed) return list.slice(0, 20);
     const words = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
-    const matched = list.filter(entry => words.every(word => entry.label.toLowerCase().includes(word) || entry.keywords.includes(word))).slice(0, 19);
+    const matched = list.filter(entry => words.every(word => entry.label.toLowerCase().includes(word) || entry.keywords.includes(word))).slice(0, 12);
     if (pastedUrl) {
       const host = linkHost(pastedUrl);
       matched.unshift({
@@ -180,22 +253,76 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
         run: () => saveUrl(pastedUrl),
       });
     }
-    // Navigation matches come first so typing "saved" + Enter jumps to Saved; Ask Agent appears below (or first when nothing local matched).
+
+    const liveItems = itemSearch.query === trimmed ? itemSearch.items : [];
+    const liveItemTotal = itemSearch.query === trimmed ? itemSearch.total : 0;
+    const liveChats = chatSearch.query === trimmed ? chatSearch.items : [];
+
+    for (const item of liveItems) {
+      matched.push({
+        id: `item:${item.id}`,
+        group: 'Library',
+        label: item.title,
+        detail: item.sourceName,
+        keywords: `${item.title.toLowerCase()} ${item.sourceName.toLowerCase()}`,
+        icon: itemIcon(item),
+        run: () => openLibraryItem(item),
+      });
+    }
+
+    const searchEverythingAction: PaletteAction | null = !pastedUrl && trimmed.length >= 2
+      ? {
+        id: 'search-everything',
+        group: 'Library',
+        label: liveItemTotal > liveItems.length
+          ? `See all ${liveItemTotal.toLocaleString()} matches in Everything`
+          : `Search Everything for “${trimmed}”`,
+        detail: searching ? 'Searching…' : liveItemTotal > 0 ? 'Everything' : 'All items',
+        keywords: trimmed.toLowerCase(),
+        icon: <Search size={15} />,
+        run: () => go(`everything?q=${encodeURIComponent(trimmed)}`),
+      }
+      : null;
+
+    if (searchEverythingAction && (liveItemTotal > liveItems.length || (searching && !trimmed.endsWith('?')))) {
+      matched.push(searchEverythingAction);
+    }
+
+    for (const hit of liveChats) {
+      matched.push({
+        id: `chat:${hit.chatId}`,
+        group: 'Chats',
+        label: hit.chatTitle,
+        detail: hit.archived ? 'Archived chat' : 'Chat',
+        keywords: hit.chatTitle.toLowerCase(),
+        icon: <MessageSquare size={15} />,
+        run: () => go(`agent/${encodeURIComponent(hit.chatId)}`),
+      });
+    }
+
+    // Navigation and library matches come first; Ask Agent appears below (or first for unmatched questions).
     if (runtime) {
       matched.push({
         id: 'ask-agent',
         group: 'Agent',
         label: `Ask agent: “${trimmed}”`,
-        detail: noticeSeen ? `Send to ${runtime.name}` : `Open in Agent`,
+        detail: runtime.ready && noticeSeen ? `Send to ${runtime.name}` : 'Open in Agent',
         keywords: trimmed.toLowerCase(),
         icon: <MessageSquare size={15} />,
         run: () => askNow(trimmed),
       });
     }
+
+    if (searchEverythingAction && !(liveItemTotal > liveItems.length || (searching && !trimmed.endsWith('?')))) {
+      matched.push(searchEverythingAction);
+    }
     return matched;
-  }, [askNow, go, homeFrame?.available, notes, noticeSeen, onClose, onOpenShortcuts, openConnections, openSettings, query, runtime, saveUrl, sources]);
+  }, [askNow, chatSearch, go, homeFrame?.available, itemSearch, notes, noticeSeen, onClose, onOpenShortcuts, openConnections, openLibraryItem, openSettings, runtime, saveUrl, searching, sources, trimmedQuery]);
 
   useEffect(() => { setActive(0); }, [query]);
+  useEffect(() => {
+    if (active >= actions.length && actions.length > 0) setActive(0);
+  }, [active, actions.length]);
   useEffect(() => {
     const row = listRef.current?.children[active] as HTMLElement | undefined;
     row?.scrollIntoView({ block: 'nearest' });
@@ -214,15 +341,15 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
 
   return (
     <div className="palette-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="palette" role="dialog" aria-modal="true" aria-label="Quick navigation and ask" onKeyDown={onKeyDown}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Search library, jump, or ask" onKeyDown={onKeyDown}>
         <div className="palette-head">
           <Search size={15} aria-hidden="true" />
           <input
             ref={inputRef}
             type="text"
             value={query}
-            placeholder={runtime ? 'Jump, paste a link to save, or ask the agent…' : 'Jump to a view, source, note, or paste a link to save…'}
-            aria-label="Jump or ask"
+            placeholder={runtime ? 'Search library, jump, paste a link, or ask…' : 'Search library, jump to a view or source, or paste a link…'}
+            aria-label="Search library, jump, or ask"
             onChange={event => setQuery(event.currentTarget.value)}
           />
           <kbd className="palette-kbd">Esc</kbd>

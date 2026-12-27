@@ -20,7 +20,7 @@ export interface NativeSpeechVoicesResult {
 
 export interface NativeSpeechEvent {
   id: number;
-  kind: 'end' | 'cancel' | 'error';
+  kind: 'start' | 'end' | 'cancel' | 'error';
 }
 
 export const inApp = '__TAURI_INTERNALS__' in window;
@@ -86,7 +86,15 @@ export const native = {
   homeFrozen: (): Promise<number | null> => inApp ? invoke('home_frozen') : Promise.resolve(null),
   /** Lists installed native macOS AVFoundation voices (including downloaded Enhanced/Premium and Siri voices). */
   speechVoices: (): Promise<NativeSpeechVoicesResult> => inApp
-    ? invoke('speech_voices')
+    ? invoke<{ available: boolean; voices: Array<Omit<NativeSpeechVoice, 'voiceURI'> & { voiceURI?: string; voiceUri?: string }> }>('speech_voices').then(result => ({
+      available: result.available,
+      voices: result.voices.flatMap(voice => {
+        const uri = (voice.voiceURI ?? voice.voiceUri ?? '').trim();
+        if (!uri) return [];
+        const { voiceUri: _legacy, ...rest } = voice;
+        return [{ ...rest, voiceURI: uri }];
+      }),
+    }))
     : Promise.resolve({ available: false, voices: [] }),
   speechSpeak: (request: { id: number; text: string; voiceUri: string | null; rate: number; volume: number }): Promise<void> => inApp
     ? invoke('speech_speak', { request })

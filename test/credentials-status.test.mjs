@@ -177,7 +177,7 @@ test('the contract describes what comes back', () => {
   const { CredentialStatusList: list, KeysStatus: keys } = spec.components.schemas;
   assert.deepEqual(list.required, ['items', 'keys']);
   assert.deepEqual(keys.properties.state.enum, ['none', 'no-store', 'encrypted', 'unchecked', 'waiting', 'locked', 'missing', 'plain', 'moving', 'going-back', 'unreadable']);
-  assert.equal(list.properties.items.maxItems, 11);
+  assert.equal(list.properties.items.maxItems, 12);
 });
 
 /** The way a computer with no store behaves: Linux with no session bus, say. */

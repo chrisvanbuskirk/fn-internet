@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Asterisk, AudioLines, Check, CircleSlash2, Compass, Flame, KeyRound, Languages, RefreshCw, Search, Speech, SquareTerminal } from 'lucide-react';
-import { refreshAgentStatus } from '../lib/agent.ts';
+import { Asterisk, AudioLines, Check, CircleSlash2, Compass, Flame, KeyRound, Languages, RefreshCw, Search, Server, Speech, SquareTerminal } from 'lucide-react';
+import { agentApi, clearChosenRuntime, onAgentStatusChanged, refreshAgentStatus } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { dateText, moment } from '../lib/format.ts';
 import { plainNote } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
 import { speechSettingsChanged } from '../lib/speech.tsx';
-import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider } from '../lib/types.ts';
+import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider, LocalModelConfig, LocalModelSearchProvider, LocalModelTestResult } from '../lib/types.ts';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
-import { ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
+import { CloudSpeechConfirmControl, ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
 import { CopyValue, Field } from './ui.tsx';
 
 const ACCOUNT_LABEL: Record<AgentCliStatus['id'], string> = {
@@ -18,7 +18,7 @@ const ACCOUNT_LABEL: Record<AgentCliStatus['id'], string> = {
   grok: 'Grok account',
 };
 
-export function toolSummary(tool: AgentCliStatus, apiKeySaved = false): string {
+function toolSummary(tool: AgentCliStatus, apiKeySaved = false): string {
   if (tool.problem === 'not_found') return 'Not installed';
   if (tool.problem === 'configured_missing') return 'The chosen program was not found';
   if (tool.problem === 'not_runnable') return 'Installed, but it would not run';
@@ -61,7 +61,7 @@ function ToolVersions({ tool }: { tool: AgentCliStatus }) {
   );
 }
 
-export function ToolTile({ id }: { id: AgentCliStatus['id'] }) {
+function ToolTile({ id }: { id: AgentCliStatus['id'] }) {
   if (id === 'claude') return <span className="tile tile-glyph tile-claude" aria-hidden="true"><Asterisk size={18} /></span>;
   if (id === 'grok') return <span className="tile tile-glyph tile-grok" aria-hidden="true"><CircleSlash2 size={17} /></span>;
   return <span className="tile tile-glyph tile-codex" aria-hidden="true"><SquareTerminal size={17} /></span>;
@@ -156,15 +156,19 @@ function ToolCard({ tool, checkedAt, busy, onRefresh, anthropicKey, onOpenAnthro
   );
 }
 
-/** Agent CLI runtimes (Claude Code, Codex, Grok Build) rendered inline inside Settings → Agent. */
-export function AgentClisPanel() {
-  const { epoch, fail, openSettings, server } = useApp();
+/** Loads `/agent-clis`, re-probes local sign-in status on focus without querying npm, and exposes full refresh. */
+export function useAgentCliReport(options?: { reportErrors?: boolean }): {
+  report: AgentCliReport | null;
+  checking: boolean;
+  refresh: () => Promise<void>;
+} {
+  const { epoch, fail, server } = useApp();
   const [report, setReport] = useState<AgentCliReport | null>(null);
-  const [keyProviders, setKeyProviders] = useState<KeyProvider[]>([]);
   const [checking, check] = useTask();
   const reportRef = useRef<AgentCliReport | null>(null);
   const reprobingRef = useRef(false);
   reportRef.current = report;
+  const reportErrors = Boolean(options?.reportErrors);
 
   const refresh = useCallback(() => check(async () => {
     setReport(await api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: {} }));
@@ -174,15 +178,15 @@ export function AgentClisPanel() {
   useEffect(() => {
     if (server.state !== 'running') return;
     let active = true;
-    void Promise.all([
-      api<AgentCliReport>('/agent-clis').then(next => { if (active) setReport(next); }).catch(fail),
-      api<{ items: KeyProvider[] }>('/providers').then(rows => { if (active) setKeyProviders(rows.items); }).catch(() => {}),
-    ]);
+    void api<AgentCliReport>('/agent-clis')
+      .then(next => { if (active) setReport(next); })
+      .catch(error => { if (active && reportErrors) fail(error); });
+
+    // Any tool not yet signed in, including one not installed yet, since people install and sign in from a
+    // terminal and come back. This runs the fixed status commands only, and never asks npm.
     const onFocus = () => {
       const current = reportRef.current;
       if (reprobingRef.current || !current?.available) return;
-      // Any tool not yet signed in, including one not installed yet, since people install and sign in from a
-      // terminal and come back. This runs the fixed status commands only, and never asks npm.
       if (!current.items.some(tool => !tool.signedIn)) return;
       reprobingRef.current = true;
       void api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: { checkReleases: false } })
@@ -192,7 +196,23 @@ export function AgentClisPanel() {
     };
     window.addEventListener('focus', onFocus);
     return () => { active = false; window.removeEventListener('focus', onFocus); };
-  }, [epoch, fail, server.state]);
+  }, [epoch, fail, reportErrors, server.state]);
+
+  return { report, checking, refresh };
+}
+
+/** Agent CLI runtimes (Claude Code, Codex, Grok Build) rendered inline inside Settings → Agent. */
+export function AgentClisPanel() {
+  const { epoch, openSettings, server } = useApp();
+  const { report, checking, refresh } = useAgentCliReport({ reportErrors: true });
+  const [keyProviders, setKeyProviders] = useState<KeyProvider[]>([]);
+
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void api<{ items: KeyProvider[] }>('/providers').then(rows => { if (active) setKeyProviders(rows.items); }).catch(() => {});
+    return () => { active = false; };
+  }, [epoch, server.state]);
 
   const anthropicKey = keyProviders.find(provider => provider.id === 'anthropic');
 
@@ -224,6 +244,384 @@ export function AgentClisPanel() {
           onOpenAnthropicKey={tool.id === 'claude' ? () => openSettings('providers', 'settings-providers') : undefined}
         />
       ))}
+    </Section>
+  );
+}
+
+function localModelHost(baseUrl: string | null): string | null {
+  if (!baseUrl) return null;
+  try { return new URL(baseUrl).hostname; } catch { return baseUrl; }
+}
+
+/** Local or Tailscale OpenAI-compatible model server configuration rendered inside Settings → Agent. */
+export function LocalModelPanel() {
+  const { announce, bumpEpoch, epoch, keys, openSettings, server } = useApp();
+  const [config, setConfig] = useState<LocalModelConfig | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [baseUrl, setBaseUrl] = useState('');
+  const [defaultModel, setDefaultModel] = useState('');
+  const [searchProvider, setSearchProvider] = useState<'' | LocalModelSearchProvider>('');
+  const [apiKey, setApiKey] = useState('');
+  const [testResult, setTestResult] = useState<LocalModelTestResult | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [saving, save] = useTask();
+  const [testing, runTest] = useTask();
+
+  const savedUrl = config?.baseUrl ?? '';
+  const savedModel = config?.defaultModel ?? '';
+  const savedSearchProvider = config?.searchProvider ?? '';
+  const isDirty = baseUrl.trim() !== savedUrl || defaultModel.trim() !== savedModel || searchProvider !== savedSearchProvider || apiKey.trim().length > 0;
+  const urlChanged = Boolean(config?.configured && baseUrl.trim() && baseUrl.trim() !== savedUrl);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = isDirty;
+
+  const applyLoaded = useCallback((next: LocalModelConfig, forceSync: boolean) => {
+    setConfig(next);
+    if (forceSync || !dirtyRef.current) {
+      setBaseUrl(next.baseUrl ?? '');
+      setDefaultModel(next.defaultModel ?? '');
+      setSearchProvider(next.searchProvider ?? '');
+    }
+  }, []);
+
+  const load = useCallback(async (isActive: () => boolean = () => true, forceSync = false) => {
+    if (server.state !== 'running') return;
+    try {
+      const next = await agentApi<LocalModelConfig>('/agent/local-model');
+      if (!isActive()) return;
+      setUnavailable(false);
+      applyLoaded(next, forceSync);
+      if (next.configured && !next.status.checkedAt) {
+        await agentApi('/agent/status').catch(() => {});
+        const warmed = await agentApi<LocalModelConfig>('/agent/local-model').catch(() => null);
+        if (warmed && isActive()) applyLoaded(warmed, forceSync);
+      }
+    } catch {
+      if (isActive()) { setUnavailable(true); setConfig(null); }
+    }
+  }, [applyLoaded, server.state]);
+
+  useEffect(() => {
+    let active = true;
+    void load(() => active, true);
+    const stop = onAgentStatusChanged(() => { void load(() => active, false); });
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [epoch, load]);
+
+  const discoveredModels = urlChanged
+    ? []
+    : (testResult?.models.length ? testResult.models : (config?.status.models ?? []));
+  const configuredSearch = config?.configuredSearchProviders ?? [];
+  const selectedSearchOption = configuredSearch.find(entry => entry.id === searchProvider);
+  const host = localModelHost(config?.baseUrl ?? null);
+  const isReady = Boolean(config?.configured && (testResult ? testResult.ok : (config.status.reachable && config.status.models.length > 0 && !config.status.problem)));
+  const hasProblem = Boolean(config?.configured && (config.apiKeyUnreadable || (testResult && !testResult.ok) || config.status.problem));
+  const state: 'on' | 'off' | 'problem' = isReady ? 'on' : hasProblem ? 'problem' : 'off';
+  const badge = !config?.configured ? 'Set up' : isReady ? 'Ready' : hasProblem ? 'Check server' : 'Saved';
+  const activeSearchLabel = config?.searchProvider
+    ? configuredSearch.find(entry => entry.id === config.searchProvider)?.name
+    : undefined;
+  const summaryHint = !config?.configured
+    ? 'LM Studio, Ollama, llama.cpp, vLLM, or MLX on this computer or over Tailscale'
+    : config.apiKeyUnreadable
+      ? 'The saved API key cannot be read'
+      : [host, config.defaultModel || discoveredModels[0], activeSearchLabel ? `Web search: ${activeSearchLabel}` : null].filter(Boolean).join(' · ') || config.baseUrl || '';
+
+  const runConnectionTest = useCallback(async () => {
+    setProblem(null);
+    try {
+      const result = await agentApi<LocalModelTestResult>('/agent/local-model/test', { method: 'POST', body: {} });
+      setTestResult(result);
+      refreshAgentStatus();
+      announce(result.message);
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'Could not test the local model server.');
+    }
+  }, [announce]);
+
+  const handleSave = (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmedUrl = baseUrl.trim();
+    const trimmedKey = apiKey.trim();
+    if (!trimmedUrl) {
+      setProblem('Enter a local or Tailscale server URL.');
+      return;
+    }
+    if (urlChanged && (config?.apiKeyConfigured || config?.apiKeyUnreadable) && !trimmedKey) {
+      setProblem('Changing the server URL will not reuse the previous server’s API key. Enter the new server’s key, or click Remove saved API key below first.');
+      return;
+    }
+    void save(async () => {
+      setProblem(null);
+      try {
+        const trimmedModel = defaultModel.trim();
+        const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+          method: 'PUT',
+          body: {
+            baseUrl: trimmedUrl,
+            defaultModel: trimmedModel || null,
+            searchProvider: searchProvider || null,
+            ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+          },
+        });
+        applyLoaded(saved, true);
+        setApiKey('');
+        try {
+          const probe = await agentApi<LocalModelTestResult>('/agent/local-model/test', { method: 'POST', body: {} });
+          setTestResult(probe);
+          announce(`Local model saved. ${probe.message}`);
+        } finally {
+          refreshAgentStatus();
+          bumpEpoch();
+        }
+      } catch (error) {
+        setProblem(error instanceof Error ? error.message : 'Could not save the local model server.');
+      }
+    });
+  };
+
+  const saveOption = (
+    patch: { defaultModel?: string | null; searchProvider?: LocalModelSearchProvider | null },
+    notice: string,
+  ) => {
+    if (!config?.configured || urlChanged || apiKey.trim()) return;
+    void save(async () => {
+      setProblem(null);
+      try {
+        // Send only the changed field so we never save an unfinished draft or overwrite a concurrent update.
+        const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+          method: 'PUT',
+          body: {
+            baseUrl: savedUrl,
+            ...(patch.defaultModel !== undefined ? { defaultModel: patch.defaultModel } : {}),
+            ...(patch.searchProvider !== undefined ? { searchProvider: patch.searchProvider } : {}),
+          },
+        });
+        setConfig(saved);
+        if (patch.defaultModel !== undefined) setDefaultModel(saved.defaultModel ?? '');
+        if (patch.searchProvider !== undefined) setSearchProvider(saved.searchProvider ?? '');
+        refreshAgentStatus();
+        announce(notice);
+      } catch (error) {
+        setProblem(error instanceof Error ? error.message : 'Could not update local model settings.');
+        if (patch.defaultModel !== undefined) setDefaultModel(config.defaultModel ?? '');
+        if (patch.searchProvider !== undefined) setSearchProvider(config.searchProvider ?? '');
+      }
+    });
+  };
+
+  const handleRemoveKey = () => void save(async () => {
+    setProblem(null);
+    try {
+      const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+        method: 'PUT',
+        body: { baseUrl: config?.baseUrl ?? null, apiKey: null },
+      });
+      setConfig(saved);
+      setApiKey('');
+      setTestResult(null);
+      refreshAgentStatus();
+      bumpEpoch();
+      announce('Local model API key removed.');
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'Could not remove the API key.');
+    }
+  });
+
+  const handleDisconnect = () => void save(async () => {
+    setProblem(null);
+    try {
+      const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+        method: 'PUT',
+        body: { baseUrl: null, defaultModel: null, searchProvider: null, apiKey: null },
+      });
+      setConfig(saved);
+      setBaseUrl('');
+      setDefaultModel('');
+      setSearchProvider('');
+      setApiKey('');
+      setTestResult(null);
+      clearChosenRuntime('local-model');
+      refreshAgentStatus();
+      bumpEpoch();
+      announce('Local model server disconnected.');
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'Could not disconnect the local model server.');
+    }
+  });
+
+  return (
+    <Section
+      id="settings-local-model"
+      title="Local or Tailscale model"
+      footer="Connect any OpenAI-compatible server on this computer, your local network, or your Tailscale tailnet. Public internet addresses are refused, and non-loopback servers require https://. Requests go only to your configured server."
+    >
+      {server.state !== 'running' && <p className="hint">Waiting for the local server…</p>}
+      {server.state === 'running' && unavailable && <p className="hint">Local model servers can only be configured on the computer running fn internet.</p>}
+      {server.state === 'running' && !unavailable && !config && <p className="hint">Checking local model settings…</p>}
+      {config && (
+        <DisclosureRow
+          summary={
+            <span className="settings-provider-summary">
+              <span className="tile tile-glyph tile-local-model" aria-hidden="true"><Server size={17} /></span>
+              <span className="settings-provider-copy">
+                <strong>OpenAI-compatible server</strong>
+                <span className="hint">{summaryHint}</span>
+              </span>
+              <span className={`settings-pill is-${state}`}>{state === 'on' && <Check size={12} aria-hidden="true" />}{badge}</span>
+            </span>
+          }
+        >
+          <div className="form-sub">
+            {testResult && (
+              <StatusRow state={testResult.ok ? 'on' : 'problem'} hint={`Tested ${moment(testResult.checkedAt)}`}>
+                {testResult.message}
+              </StatusRow>
+            )}
+            {!testResult && config.configured && config.status.checkedAt && (
+              <StatusRow state={state} hint={`Checked ${moment(config.status.checkedAt)}`}>
+                {config.status.problem ?? `Connected to ${host} (${config.status.models.length} ${config.status.models.length === 1 ? 'model' : 'models'}).`}
+              </StatusRow>
+            )}
+            {config.apiKeyUnreadable && (
+              <StatusRow state="problem">The saved API key cannot be read. Remove it below, then save it again.</StatusRow>
+            )}
+            <form className="form-sub" onSubmit={handleSave}>
+              <Field
+                id="local-model-url"
+                label="Server URL"
+                hint="Use https:// for Tailscale or LAN servers (for example, https://your-mac.tailnet.ts.net/v1), or http://127.0.0.1:1234/v1 on this computer. /v1 is added automatically if omitted."
+              >
+                <input
+                  id="local-model-url"
+                  type="url"
+                  value={baseUrl}
+                  placeholder="https://your-mac.tailnet.ts.net/v1"
+                  maxLength={512}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={event => {
+                    const nextUrl = event.currentTarget.value;
+                    const changingAway = Boolean(savedUrl && nextUrl.trim() !== savedUrl);
+                    setBaseUrl(nextUrl);
+                    if (changingAway) {
+                      setTestResult(null);
+                      setDefaultModel(current => (current === savedModel ? '' : current));
+                    }
+                    setProblem(null);
+                  }}
+                />
+              </Field>
+              <Field
+                id="local-model-key"
+                label={config.apiKeyConfigured ? 'Replacement API key (optional)' : 'API key (optional)'}
+                hint={urlChanged && (config.apiKeyConfigured || config.apiKeyUnreadable)
+                  ? `Changing the server URL will not reuse the previous server’s key. Enter the new server’s key here, or remove the saved key below first.${plainNote(keys)}`
+                  : config.apiKeyConfigured
+                    ? `A key is already saved on this computer. Leave blank to keep it.${plainNote(keys)}`
+                    : `Only needed if your server requires bearer authentication. Saved on this computer and never displayed again.${plainNote(keys)}`}
+              >
+                <input
+                  id="local-model-key"
+                  type="password"
+                  value={apiKey}
+                  placeholder={config.apiKeyConfigured ? (urlChanged ? 'Enter new server key or remove saved key below' : 'Saved (leave blank to keep)') : 'Optional bearer token'}
+                  maxLength={8192}
+                  autoComplete="new-password"
+                  onChange={event => { setApiKey(event.currentTarget.value); setProblem(null); }}
+                />
+              </Field>
+              {discoveredModels.length > 0 ? (
+                <Row label="Default model" htmlFor="local-model-default" hint="Used when you leave the model menu on Default. You can still switch between loaded models in Ask and Automations.">
+                  <select
+                    id="local-model-default"
+                    value={defaultModel}
+                    onChange={event => {
+                      const next = event.currentTarget.value;
+                      setDefaultModel(next);
+                      setProblem(null);
+                      saveOption(
+                        { defaultModel: next || null },
+                        next ? `Default local model set to ${next}.` : 'Default local model set to first loaded.',
+                      );
+                    }}
+                  >
+                    <option value="">First loaded ({discoveredModels[0]})</option>
+                    {defaultModel && !discoveredModels.includes(defaultModel) && <option value={defaultModel}>{defaultModel}</option>}
+                    {discoveredModels.map(id => <option key={id} value={id}>{id}</option>)}
+                  </select>
+                </Row>
+              ) : (
+                <Field
+                  id="local-model-default-text"
+                  label="Default model (optional)"
+                  hint="Leave blank to use the first model your server reports."
+                >
+                  <input
+                    id="local-model-default-text"
+                    value={defaultModel}
+                    placeholder="e.g. qwen3.6-35b-a3b"
+                    maxLength={120}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={event => { setDefaultModel(event.currentTarget.value); setProblem(null); }}
+                  />
+                </Field>
+              )}
+              {configuredSearch.length > 0 ? (
+                <Row
+                  label="Web search"
+                  htmlFor="local-model-search-provider"
+                  hint={selectedSearchOption
+                    ? `Local models have no built-in web search. Unnamed searches propose a confirmation card for ${selectedSearchOption.name}. ${selectedSearchOption.price}`
+                    : 'Local models have no built-in web search. Choose a saved search API key or a signed-in Claude Code or Codex CLI for confirmation cards, or leave on Ask in chat.'}
+                >
+                  <select
+                    id="local-model-search-provider"
+                    value={searchProvider}
+                    onChange={event => {
+                      const next = event.currentTarget.value as '' | LocalModelSearchProvider;
+                      setSearchProvider(next);
+                      setProblem(null);
+                      const picked = configuredSearch.find(entry => entry.id === next);
+                      saveOption(
+                        { searchProvider: next || null },
+                        picked ? `Local model web search set to ${picked.name}.` : 'Local model web search set to Ask in chat.',
+                      );
+                    }}
+                  >
+                    <option value="">Ask in chat</option>
+                    {configuredSearch.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                  </select>
+                </Row>
+              ) : (
+                <StatusRow state="off">
+                  No web search provider is ready yet. Sign in to Claude Code or Codex above, or add a Brave, Perplexity, or Firecrawl key in API Providers so local models can search the web.
+                </StatusRow>
+              )}
+              <ActionRow icon={KeyRound} onClick={() => openSettings('providers', 'settings-providers')} detail={configuredSearch.length > 0 ? `${configuredSearch.length} ready` : 'Set up'}>
+                Manage search API keys
+              </ActionRow>
+              {problem && <p className="error-text" role="alert">{problem}</p>}
+              <ActionRow submit disabled={saving || testing}>{saving ? 'Saving…' : 'Save and test'}</ActionRow>
+            </form>
+            {config.configured && (
+              <ActionRow disabled={saving || testing || isDirty} onClick={() => void runTest(runConnectionTest)} detail={isDirty ? 'Save first' : 'Local / Tailscale'}>
+                {testing ? 'Testing…' : 'Test connection'}
+              </ActionRow>
+            )}
+            {(config.apiKeyConfigured || config.apiKeyUnreadable) && (
+              <ActionRow danger disabled={saving || testing} onClick={handleRemoveKey}>Remove saved API key</ActionRow>
+            )}
+            {config.configured && (
+              <ActionRow danger disabled={saving || testing} onClick={handleDisconnect}>Disconnect server</ActionRow>
+            )}
+          </div>
+        </DisclosureRow>
+      )}
     </Section>
   );
 }
@@ -277,6 +675,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
         {provider.configured && !provider.unreadable && <ActionRow disabled={busy || testing} onClick={test} detail="Free">{testing ? 'Testing…' : shown ? 'Test again' : 'Test key'}</ActionRow>}
         {provider.configured && !provider.unreadable && provider.id === 'openai' && <OpenAiVoiceControl idPrefix="provider-openai" />}
         {provider.configured && !provider.unreadable && provider.id === 'elevenlabs' && <ElevenLabsVoiceControl idPrefix="provider-elevenlabs" />}
+        {provider.configured && !provider.unreadable && (provider.id === 'openai' || provider.id === 'elevenlabs') && <CloudSpeechConfirmControl />}
         {provider.unreadable && <ActionRow danger disabled={busy} onClick={remove}>Remove key</ActionRow>}
         {!provider.unreadable && (
           <form className="form-sub" onSubmit={event => {

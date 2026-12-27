@@ -6,10 +6,10 @@ import { useApp, useTask } from '../lib/context.ts';
 import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
-import { chooseTheme as saveTheme, onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
+import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
-import type { AgentSharing, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
-import { AgentClisPanel, ApiProvidersPanel } from '../components/AgentProviders.tsx';
+import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
+import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
 import { HomeThemes } from '../components/HomeThemes.tsx';
 import { FontTiles, PaletteTiles, ThemeTiles } from '../components/Appearance.tsx';
@@ -43,7 +43,6 @@ export interface HostState {
   autostart: boolean;
   setAutostart(next: boolean): void;
   theme: Theme;
-  chooseTheme(next: Theme): void;
 }
 
 export function GeneralPane({ host }: { host: HostState }) {
@@ -413,6 +412,53 @@ const CONNECTION_ICONS: Record<string, RowIcon> = {
   mastodon: props => <MastodonGlyph {...props} size={14} />,
 };
 
+function AgentWebSearchSection() {
+  const { announce, epoch, server } = useApp();
+  const [settings, setSettings] = useState<AgentWebSearchSettings | null>(null);
+  const [busy, run] = useTask();
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void agentApi<AgentWebSearchSettings>('/agent/web-search')
+      .then(next => { if (active) setSettings(next); })
+      .catch(() => { if (active) setSettings(null); });
+    return () => { active = false; };
+  }, [epoch, server.state]);
+  if (!settings) return <div id="settings-agent-web-search" />;
+  return (
+    <Section
+      id="settings-agent-web-search"
+      title="Web search & browser"
+      footer={<p>Trade-off: if you ask the agent to search the web or open a page while reading an article, untrusted text in that article could try to influence the search keywords or destination without you reviewing them first, and saved search API keys (Brave, Perplexity, Firecrawl) will charge per search without a prompt. Automations, paired devices, query-string URLs after reading, and messages that do not ask to search or open a page still require a card or are blocked.</p>}
+    >
+      <Switch
+        icon={ShieldCheck}
+        label="Skip web search confirmations"
+        hint="Off by default. When on, web searches you ask for run immediately without a confirmation card, even when the agent composes keywords from an article or uses a local model's default search provider."
+        checked={settings.skipConfirmation}
+        disabled={busy}
+        onChange={next => void run(async () => {
+          const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: next, skipBrowserConfirmation: Boolean(settings.skipBrowserConfirmation) } });
+          setSettings(saved);
+          announce(next ? 'Web search confirmations turned off.' : 'Web search confirmations turned on.');
+        })}
+      />
+      <Switch
+        icon={Globe}
+        label="Skip browser open confirmations"
+        hint="Off by default. When on, explicit requests on this computer to open a site or page (such as Wikipedia or a publication) open straight in the built-in browser without a confirmation card."
+        checked={Boolean(settings.skipBrowserConfirmation)}
+        disabled={busy}
+        onChange={next => void run(async () => {
+          const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: settings.skipConfirmation, skipBrowserConfirmation: next } });
+          setSettings(saved);
+          announce(next ? 'Browser open confirmations turned off.' : 'Browser open confirmations turned on.');
+        })}
+      />
+    </Section>
+  );
+}
+
 function AgentSharingSection() {
   const { epoch, server } = useApp();
   const [sharing, setSharing] = useState<AgentSharing | null>(null);
@@ -442,6 +488,8 @@ export function AgentPane() {
   return (
     <div className="settings-embedded">
       <AgentClisPanel />
+      <LocalModelPanel />
+      <AgentWebSearchSection />
       <AgentSharingSection />
     </div>
   );
@@ -833,9 +881,5 @@ export function useHostState(): HostState {
   useEffect(() => {
     if (server.state === 'running') void api<ServerInfo>('/server').then(setInfo).catch(fail);
   }, [epoch, fail, server.state, settings]);
-  const chooseTheme = useCallback((next: Theme) => {
-    setTheme(next);
-    saveTheme(next);
-  }, []);
-  return { settings, setSettings, info, autostart, setAutostart, theme, chooseTheme };
+  return { settings, setSettings, info, autostart, setAutostart, theme };
 }

@@ -1,15 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Square } from 'lucide-react';
 import {
-  agentFree, ask, chooseRuntime, FILL_MY_LIBRARY, markNoticeSeen, refreshAgentStatus,
+  agentFree, ask, chooseRuntime, FILL_MY_LIBRARY, markNoticeSeen,
   stopAsking, useAgentBusy, useBusyElsewhere, useChosenRuntime, useNoticeSeen, useThread,
 } from '../../lib/agent.ts';
-import { api } from '../../lib/api.ts';
-import { useApp, useTask } from '../../lib/context.ts';
 import { native } from '../../lib/native.ts';
 import { appendTopicWord, onboardingTopicsFromCatalog, RUNTIME_FOR_CLI } from '../../lib/onboarding.ts';
-import type { AgentCliReport, AgentStatus, Catalog, Item } from '../../lib/types.ts';
-import { Answers, BusyElsewhere, FirstUseNotice, loginLabel } from '../Ask.tsx';
+import type { AgentStatus, Catalog, Item } from '../../lib/types.ts';
+import { useAgentCliReport } from '../AgentProviders.tsx';
+import { Answers, BusyElsewhere, FirstUseNotice, loginLabel, runtimeChoices } from '../Ask.tsx';
 import { WizardIcon } from './WizardIcons.tsx';
 
 const THREAD_KEY = 'onboarding';
@@ -26,58 +25,24 @@ export function HelperStep({
   onOpenItem(item: Item): void;
   onChanged(): Promise<void>;
 }) {
-  const { epoch, server } = useApp();
   const { runtime, ready } = useChosenRuntime(agentStatus);
   const busy = useAgentBusy();
   const busyElsewhere = useBusyElsewhere();
   const thread = useThread(THREAD_KEY);
   const seen = useNoticeSeen(runtime?.id ?? '');
 
-  const [report, setReport] = useState<AgentCliReport | null>(null);
-  const [checking, check] = useTask();
+  const { report, checking, refresh: refreshFull } = useAgentCliReport();
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState(FILL_MY_LIBRARY);
   const [picked, setPicked] = useState<string[]>([]);
-  const reportRef = useRef<AgentCliReport | null>(null);
-  const reprobingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  reportRef.current = report;
-
-  // Explicit click checks both local CLI sign-in and npm releases.
-  const refreshFull = useCallback(() => check(async () => {
-    setReport(await api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: {} }));
-    refreshAgentStatus();
-  }), [check]);
-
-  useEffect(() => {
-    if (server.state !== 'running') return;
-    let active = true;
-    void api<AgentCliReport>('/agent-clis')
-      .then(next => { if (active) setReport(next); })
-      .catch(() => {});
-
-    // Silent focus re-probe checks local CLI sign-in only (checkReleases: false never queries npm),
-    // whenever a CLI isn't signed in yet, so returning from Terminal updates automatically.
-    const onFocus = () => {
-      const current = reportRef.current;
-      if (reprobingRef.current || !current?.available) return;
-      if (!current.items.some(tool => !tool.signedIn)) return;
-      reprobingRef.current = true;
-      void api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: { checkReleases: false } })
-        .then(next => { if (active) { setReport(next); refreshAgentStatus(); } })
-        .catch(() => {})
-        .finally(() => { reprobingRef.current = false; });
-    };
-    window.addEventListener('focus', onFocus);
-    return () => { active = false; window.removeEventListener('focus', onFocus); };
-  }, [epoch, server.state]);
 
   const topics = useMemo(() => onboardingTopicsFromCatalog(catalog).slice(0, 10), [catalog]);
   const exchanges = thread?.exchanges ?? [];
 
   const submit = async () => {
     const text = draft.trim();
-    if (!runtime || !seen || !text || busy || busyElsewhere) return;
+    if (!runtime || !runtime.ready || !seen || !text || busy || busyElsewhere) return;
     if (!(await agentFree())) return;
     setDraft('');
     setPicked([]);
@@ -90,19 +55,22 @@ export function HelperStep({
     textareaRef.current?.focus();
   };
 
-  // Ready state: at least one agent CLI is signed in and usable.
-  if (runtime) {
+  // Ready state: at least one agent runtime is ready, or the user's chosen local model is configured.
+  if (runtime && (runtime.ready || ready.length > 0)) {
+    const helperChoices = runtimeChoices(runtime, ready);
     return (
       <div className="wiz-col">
         <span className="wiz-badge"><WizardIcon name="spark" size={26} /></span>
         <h1>Want some suggestions?</h1>
         <p className="wiz-lede">
-          {runtime.name} is set up on this computer. Say what you like, and it will suggest more to follow.
+          {runtime.ready
+            ? `${runtime.name} is set up on this computer. Say what you like, and it will suggest more to follow.`
+            : `${runtime.name} is currently unavailable${runtime.problem ? `: ${runtime.problem}` : '.'} Check your server or pick another helper below.`}
         </p>
 
-        {ready.length > 1 && (
+        {helperChoices.length > 1 && (
           <div className="wiz-chips" role="group" aria-label="Helper">
-            {ready.map(entry => (
+            {helperChoices.map(entry => (
               <button
                 key={entry.id}
                 type="button"
@@ -110,7 +78,7 @@ export function HelperStep({
                 disabled={busy}
                 onClick={() => chooseRuntime(entry.id)}
               >
-                {entry.name}
+                {entry.name}{entry.ready ? '' : ' (unavailable)'}
               </button>
             ))}
           </div>
@@ -118,9 +86,9 @@ export function HelperStep({
 
         {busyElsewhere && <div className="wiz-card"><BusyElsewhere /></div>}
 
-        {!seen ? (
+        {!runtime.ready ? null : !seen ? (
           <div className="wiz-card">
-            <FirstUseNotice runtime={runtime} onDone={() => markNoticeSeen(runtime.id)} />
+            <FirstUseNotice runtime={runtime} choices={helperChoices} onDone={() => markNoticeSeen(runtime.id)} />
           </div>
         ) : exchanges.length === 0 ? (
           <>

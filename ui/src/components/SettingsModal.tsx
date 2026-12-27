@@ -120,19 +120,27 @@ export function SettingsModal({
     const scrollToTarget = (behavior: ScrollBehavior) => {
       const target = container.querySelector<HTMLElement>(selector);
       if (!target) return false;
+      // Expand any ancestor <details> or a single-panel disclosure (such as Local or Tailscale model) so the target control is immediately visible.
+      let ancestor = target.closest('details');
+      while (ancestor) {
+        ancestor.open = true;
+        ancestor = ancestor.parentElement?.closest('details') ?? null;
+      }
+      if (!(target instanceof HTMLDetailsElement)) {
+        const disclosures = target.querySelectorAll<HTMLDetailsElement>(':scope > .form-group > details.form-disclosure');
+        if (disclosures.length === 1) disclosures[0]!.open = true;
+      }
       target.scrollIntoView({ behavior, block: 'start' });
       return true;
     };
-    const foundNow = scrollToTarget('smooth');
+    let found = scrollToTarget('smooth');
     // Async sections (e.g. PodcastLibrarySettings expanding above PodcastToolsSection, or fetched Storage/Backups/Devices)
     // may mount or resize right after opening; re-align until settled unless the user scrolls manually.
     let cancelled = false;
     const cancel = () => { cancelled = true; observer.disconnect(); clearTimeout(timeout); };
     const observer = new MutationObserver(() => {
       if (cancelled) return;
-      if (scrollToTarget(foundNow ? 'auto' : 'smooth') && !foundNow) {
-        // Keep watching briefly for sibling layout shifts, then stop automatically.
-      }
+      if (scrollToTarget(found ? 'auto' : 'smooth')) found = true;
     });
     observer.observe(container, { childList: true, subtree: true });
     container.addEventListener('wheel', cancel, { passive: true, once: true });

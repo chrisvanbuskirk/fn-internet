@@ -102,9 +102,9 @@ const help = {
     'agent sending [--bluesky true|false] [--x true|false] [--mastodon true|false] [--mastodon-server host]',
     'chat list [--archived true|false] [--from chat,item,section,home,program] [--limit NUMBER] [--offset NUMBER]',
     'chat search --query TEXT [--chat ID] [--kind title|message|proposal] [--role user|assistant] [--since DATE] [--until DATE] [--archived true|false] [--sort relevance|newest] [--limit NUMBER] [--offset NUMBER]',
-    'chat new [--title TEXT] [--runtime claude-code|codex|grok-build]',
+    'chat new [--title TEXT] [--runtime claude-code|codex|grok-build|local-model]',
     'chat show ID [--limit NUMBER] [--offset NUMBER]',
-    'chat send --message TEXT|--stdin [--chat ID] [--item ID] [--section NAME] [--new] [--runtime claude-code|codex|grok-build] [--model ID] [--stream]',
+    'chat send --message TEXT|--stdin [--chat ID] [--item ID] [--section NAME] [--new] [--runtime claude-code|codex|grok-build|local-model] [--model ID] [--stream]',
     'chat proposals [--chat ID] [--status open|applied|declined|failed|expired] [--limit NUMBER] [--offset NUMBER]',
     'chat apply PROPOSAL_ID',
     'chat decline PROPOSAL_ID',
@@ -662,9 +662,9 @@ export async function runCli(args: string[]): Promise<unknown> {
         const { agent } = createAgent(service);
         service.podcasts.scans = false;
         const outcome = await agent.decide(id!, { digest: agent.readProposal(id!).digest, decision: operation === 'apply' ? 'apply' : 'decline' });
-        // An approved podcast job starts in this process; finish it before closing the library. Scans of every
-        // download, such as the pauses a "shorten silences" card asks for, are left to the app or a scheduled refresh.
-        await service.podcasts.settled();
+        // An approved podcast job or post-search summarization continuation starts in this process; finish both before closing the library.
+        // Scans of every download, such as the pauses a "shorten silences" card asks for, are left to the app or a scheduled refresh.
+        await Promise.all([service.podcasts.settled(), agent.waitForIdle(10_000)]);
         return { ok: outcome.status === 'applied' || outcome.status === 'declined', ...outcome };
       }
       case 'chat send': {

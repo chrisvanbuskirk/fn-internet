@@ -11,7 +11,7 @@ import { DIRECTORY_SEARCH_EVENT } from './lib/directory-search.ts';
 import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
 import { inApp, native } from './lib/native.ts';
 import { chooseTextSize, stepTextSize, textSize, textSizeKey } from './lib/text-size.ts';
-import { PlaybackProvider, usePodcastPlayback } from './lib/podcast-playback.tsx';
+import { PlaybackProvider } from './lib/podcast-playback.tsx';
 import { SpeechProvider } from './lib/speech.tsx';
 import { NowPlaying } from './components/NowPlaying.tsx';
 import { PodcastBar } from './components/PodcastBar.tsx';
@@ -23,7 +23,7 @@ import { ShortcutsModal } from './components/ShortcutsModal.tsx';
 import { closeAgentReadingList, setUiActionHandler, useAgentReadingList } from './lib/ui-actions.ts';
 import { onTurnEnded } from './lib/live-turn.ts';
 import { libraryMoved, refreshFor, syncMessage, type Seen } from './lib/refresh.ts';
-import type { HomeView, Item, KeysStatus, OnboardingState, OnboardingView, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
+import type { HomeView, KeysStatus, OnboardingState, OnboardingView, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
 import { DeviceSignIn } from './components/DeviceSignIn.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { RefreshPanel } from './components/RefreshPanel.tsx';
@@ -146,6 +146,7 @@ export function App() {
   const [panel, showPanel] = useState<SidePanel | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const statusSeq = useRef(0);
   // What the window last knew of refreshing, when it last reloaded its views for one, and a refresh it asked for and is
   // following because its request was lost, with the section's name for the message.
   const seen = useRef<Seen | null>(null);
@@ -352,10 +353,14 @@ export function App() {
   }, []);
 
   const loadStatus = useCallback(async (): Promise<boolean> => {
+    const seq = ++statusSeq.current;
     clearTimeout(statusTimer.current);
     const next = await api<Status>('/status');
-    const moved = libraryMoved(seen.current, next);
-    seen.current = { syncing: next.syncing, lastSyncedAt: next.lastSyncedAt };
+    // Ignore stale responses if a newer status poll has already started.
+    if (seq !== statusSeq.current) return false;
+    const nextSeen: Seen = { syncing: next.syncing, lastSyncedAt: next.lastSyncedAt, total: next.total, sourceCount: next.sourceCount };
+    const moved = libraryMoved(seen.current, nextSeen);
+    seen.current = nextSeen;
     setStatus(next);
     // What People shows as unread is the core's count of its own list, read whenever the library's counts are.
     void api<{ total: number }>('/people/posts?unread=true&limit=1').then(page => setPeopleUnread(page.total)).catch(() => {});
@@ -376,6 +381,12 @@ export function App() {
     else announce(message.announce);
   }, [announce]);
 
+  const catchUpAfter = useCallback((askedAt: number) => {
+    if (caughtUpAt.current >= askedAt) return;
+    caughtUpAt.current = Date.now();
+    setEpoch(value => value + 1);
+  }, []);
+
   const collect = useCallback(async (body: { section?: string; sourceId?: string }, label?: string) => {
     const askedAt = Date.now();
     setRefreshingLocally(true);
@@ -384,7 +395,7 @@ export function App() {
     try {
       const result = await api<SyncResponse>('/sync', { method: 'POST', body });
       await loadStatus();
-      if (caughtUpAt.current < askedAt) setEpoch(value => value + 1);
+      catchUpAfter(askedAt);
       reportSync(result, label);
     } catch (value) {
       // A long refresh can outlast the window's request, and one can already be running. Either way the server carries
@@ -394,13 +405,18 @@ export function App() {
       if (now?.syncing || ended) {
         followLabel.current = label;
         following.current = askedAt;
-        void loadStatus().catch(() => {});
+        if (ended) {
+          await loadStatus().catch(() => {});
+          catchUpAfter(askedAt);
+        } else {
+          void loadStatus().catch(() => {});
+        }
       } else fail(value);
     } finally {
       clearTimeout(look);
       setRefreshingLocally(false);
     }
-  }, [fail, loadStatus, reportSync]);
+  }, [catchUpAfter, fail, loadStatus, reportSync]);
   const refreshAll = useCallback(() => collect({}), [collect]);
   const refreshSection = useCallback((section: string, label: string) => collect({ section }, label), [collect]);
   const refreshSource = useCallback((sourceId: string, label: string) => collect({ sourceId }, label), [collect]);
@@ -411,11 +427,12 @@ export function App() {
     const askedAt = following.current;
     const label = followLabel.current;
     following.current = null;
+    catchUpAfter(askedAt);
     void api<Page<RefreshRun>>('/refreshes?limit=1').then(async page => {
       const run = refreshFor(page.items, askedAt);
       if (run) reportSync({ ok: run.failed === 0, items: [], failures: [], run: await api<RefreshRunDetail>(`/refreshes/${encodeURIComponent(run.id)}`) }, label);
     }).catch(() => {});
-  }, [reportSync, status]);
+  }, [catchUpAfter, reportSync, status]);
   const refreshRef = useRef(refreshAll);
   refreshRef.current = refreshAll;
 
@@ -496,6 +513,15 @@ export function App() {
     void loadSources().catch(fail);
     void loadKeys().catch(() => {});
   }, [epoch, fail, loadKeys, loadSources, loadStatus, server?.state]);
+
+  // Quietly poll /status while the window is visible so scheduled or external refreshes update open views automatically.
+  useEffect(() => {
+    if (server?.state !== 'running') return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void loadStatus().catch(() => {});
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [loadStatus, server?.state]);
 
   // The app opens to Home once someone has chosen a page, unless the address says otherwise, as it does when the window
   // is replaced to get away from a frozen page. A page that never finished drawing, or was refused, opens as Today.

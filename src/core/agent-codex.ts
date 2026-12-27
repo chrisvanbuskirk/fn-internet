@@ -1,5 +1,5 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { AgentModel, AgentRuntime, RuntimeEvent, RuntimeStatus, TurnInput } from './agent.js';
 import type { AgentCliDetector } from './agent-clis.js';
@@ -35,6 +35,8 @@ export const CODEX_FEATURES_OFF: readonly string[] = [
   'command_sessions_world_state', 'concurrent_reasoning_summaries', 'daemon_updates', 'external_agent_memory_import',
   'gateway_setup_wizard', 'gcp_setup_wizard', 'mcp_connection_sharing', 'mcp_shared_repl_cwd', 'model_catalog_in_context',
   'omit_skill_descriptions', 'tui_extensions_statusline', 'tui_multi_backend',
+  // 0.180.0 turns these on by default; keep them explicitly off so Codex stays within the reviewed surface.
+  'statsig_gates', 'incremental_exec_tools',
 ];
 
 /** Features reviewed as harmless here. A feature that is on and not listed stops the session, because Codex updates itself. */
@@ -54,9 +56,18 @@ const REVIEWED_FEATURES: ReadonlySet<string> = new Set([
 export type CodexWebSearch = 'disabled' | 'cached';
 export const SEARCH_WEB_MODE: CodexWebSearch = 'cached';
 
-const baseSettings = (webSearch: CodexWebSearch) => [
-  ...CODEX_FEATURES_OFF.map(name => `features.${name}=false`),
-  `web_search="${webSearch}"`, 'project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
+const baseSettings = (webSearch: CodexWebSearch, knownFeatures?: ReadonlySet<string> | null) => {
+  const featuresOff = knownFeatures && knownFeatures.size > 0
+    ? CODEX_FEATURES_OFF.filter(name => knownFeatures.has(name))
+    : CODEX_FEATURES_OFF;
+  return [
+    ...featuresOff.map(name => `features.${name}=false`),
+    `web_search="${webSearch}"`, 'project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
+  ];
+};
+
+const minimalProbeSettings = () => [
+  'web_search="disabled"', 'project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
 ];
 
 /** Item types a turn may contain. Anything else, such as a command or a file change, stops it. */
@@ -77,7 +88,7 @@ const DECLINED: Record<string, unknown> = {
   execCommandApproval: { decision: 'denied' },
 };
 
-export const codexArguments = (serverNames: readonly string[] = [], webSearch: CodexWebSearch = 'disabled') => ['app-server', ...[...baseSettings(webSearch), ...serverNames.map(name => `mcp_servers.${name}.enabled=false`)].flatMap(setting => ['-c', setting])];
+export const codexArguments = (serverNames: readonly string[] = [], webSearch: CodexWebSearch = 'disabled', knownFeatures?: ReadonlySet<string> | null) => ['app-server', ...[...baseSettings(webSearch, knownFeatures), ...serverNames.map(name => `mcp_servers.${name}.enabled=false`)].flatMap(setting => ['-c', setting])];
 
 function samePath(a: unknown, b: string): boolean {
   if (typeof a !== 'string') return false;
@@ -104,11 +115,19 @@ export function checkCodexConfig(config: Record<string, unknown>, features: { na
  * Why a web search item stops a search session, or null. Only a search, for words the request allows, as many times as it
  * allows. Opening or searching within a page stops it, and so does an action this app doesn't know.
  */
-export function codexSearchRefusal(item: Record<string, any>, request: Pick<NativeSearch, 'allows'>): string | null { // eslint-disable-line @typescript-eslint/no-explicit-any
+export function codexSearchRefusal(item: Record<string, any>, request: Pick<NativeSearch, 'allows'>, phase: 'started' | 'completed' = 'started'): string | null { // eslint-disable-line @typescript-eslint/no-explicit-any
   const action = item.action;
-  if (action === null || action === undefined) return null;
+  const topQuery = typeof item.query === 'string' && item.query.trim() ? item.query : null;
+  if (action === null || action === undefined) {
+    if (phase === 'completed') {
+      if (!topQuery) return 'it did not report what it searched for';
+      return request.allows(topQuery) ? null : 'it searched for words it was not given';
+    }
+    return topQuery && !request.allows(topQuery) ? 'it searched for words it was not given' : null;
+  }
   if (action.type !== 'search') return 'it tried to open a page';
-  const asked = [action.query, ...(Array.isArray(action.queries) ? action.queries : [])].filter(entry => entry !== null && entry !== undefined && entry !== '');
+  const asked = [topQuery, action.query, ...(Array.isArray(action.queries) ? action.queries : [])].filter(entry => entry !== null && entry !== undefined && entry !== '');
+  if (phase === 'completed' && asked.length === 0) return 'it did not report what it searched for';
   if (asked.some(entry => !request.allows(entry))) return 'it searched for words it was not given';
   return null;
 }
@@ -209,7 +228,7 @@ function failureOf(error: Record<string, unknown> | null | undefined): RuntimeEv
 export class CodexRuntime implements AgentRuntime {
   readonly id = 'codex';
   readonly name = 'Codex';
-  private readonly detector: Pick<AgentCliDetector, 'status' | 'launch'>;
+  private readonly detector: Pick<AgentCliDetector, 'status' | 'launch'> & { refresh?(force?: boolean): Promise<Awaited<ReturnType<AgentCliDetector['status']>>> };
   private readonly workDirectory: string;
   private readonly version: string;
   private readonly spawn: CodexSpawn;
@@ -218,8 +237,10 @@ export class CodexRuntime implements AgentRuntime {
   /** The efforts and image support each model takes, because not all of them share the same capabilities. */
   private readonly efforts = new Map<string, { supported: string[]; standard: string; imageSupported: boolean }>();
   private defaultModel: string | null = null;
+  /** Feature names supported by the installed Codex binary, populated only if a newer Codex rejects a retired `-c features.<name>=false` flag. */
+  private knownFeatures: { path: string; stamp: string; names: ReadonlySet<string> } | null = null;
 
-  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'>; workDirectory: string; appVersion?: string; spawn?: CodexSpawn }) {
+  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'> & { refresh?(force?: boolean): Promise<Awaited<ReturnType<AgentCliDetector['status']>>> }; workDirectory: string; appVersion?: string; spawn?: CodexSpawn }) {
     this.detector = options.detector;
     this.workDirectory = options.workDirectory;
     this.version = options.appVersion ?? 'dev';
@@ -227,7 +248,16 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   async status(): Promise<RuntimeStatus> {
-    const cli = (await this.detector.status()).items.find(item => item.id === 'codex');
+    return this.readStatus(false);
+  }
+
+  async refreshStatus(): Promise<RuntimeStatus> {
+    return this.readStatus(true);
+  }
+
+  private async readStatus(force: boolean): Promise<RuntimeStatus> {
+    const report = force && this.detector.refresh ? await this.detector.refresh(true) : await this.detector.status();
+    const cli = report.items.find(item => item.id === 'codex');
     const version = cli?.version ?? null;
     const known = cliVersionState('codex', version);
     const problem = !cli?.installed ? 'Codex is not installed. Set it up in Settings → Agent.'
@@ -245,8 +275,21 @@ export class CodexRuntime implements AgentRuntime {
     };
   }
 
-  private open(launch: { path: string; environment: NodeJS.ProcessEnv }, serverNames: readonly string[], onMessage: (message: Record<string, any>) => void, onExit: () => void, webSearch: CodexWebSearch = 'disabled'): CodexClient { // eslint-disable-line @typescript-eslint/no-explicit-any
-    const child = this.spawn(launch.path, codexArguments(serverNames, webSearch), { cwd: this.workDirectory, env: launch.environment, stdio: ['pipe', 'pipe', 'ignore'] });
+  private binaryStamp(path: string): string {
+    try {
+      const info = statSync(path);
+      return `${info.mtimeMs}:${info.size}`;
+    } catch { return ''; }
+  }
+
+  private featuresFor(path: string): ReadonlySet<string> | null {
+    if (!this.knownFeatures || this.knownFeatures.path !== path) return null;
+    const stamp = this.binaryStamp(path);
+    return stamp === this.knownFeatures.stamp ? this.knownFeatures.names : null;
+  }
+
+  private open(launch: { path: string; environment: NodeJS.ProcessEnv }, serverNames: readonly string[], onMessage: (message: Record<string, any>) => void, onExit: () => void, webSearch: CodexWebSearch = 'disabled', args?: readonly string[]): CodexClient { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const child = this.spawn(launch.path, [...(args ?? codexArguments(serverNames, webSearch, this.featuresFor(launch.path)))], { cwd: this.workDirectory, env: launch.environment, stdio: ['pipe', 'pipe', 'ignore'] });
     return new CodexClient(child, onMessage, onExit);
   }
 
@@ -258,17 +301,80 @@ export class CodexRuntime implements AgentRuntime {
   /**
    * MCP servers can only be turned off by name, and an empty list does not remove them. So the first
    * start reads their names, and only the second, with each one off, is used. Neither starts them.
+   * Newer Codex releases (such as 0.180.0) also reject `-c features.<name>=false` for retired flags; if
+   * the initial start exits before `initialize`, a read-only probe reads the binary's feature catalog
+   * and MCP server names without starting a thread so only supported off-flags are passed.
    */
+  private async listExperimentalFeatures(client: CodexClient): Promise<{ name: string; stage: string; enabled: boolean }[]> {
+    const all: { name: string; stage: string; enabled: boolean }[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 10; page += 1) {
+      const response = await client.request('experimentalFeature/list', { limit: 500, ...(cursor ? { cursor } : {}) });
+      const rows = Array.isArray(response?.data) ? response.data : [];
+      for (const row of rows) {
+        if (row && typeof row === 'object') {
+          const rec = row as Record<string, unknown>;
+          if (typeof rec.name === 'string') {
+            all.push({
+              name: rec.name,
+              stage: typeof rec.stage === 'string' ? rec.stage : '',
+              enabled: Boolean(rec.enabled),
+            });
+          }
+        }
+      }
+      cursor = typeof response?.nextCursor === 'string' && response.nextCursor ? response.nextCursor : null;
+      if (!cursor) return all;
+    }
+    throw new Refused('its feature list was too long to verify');
+  }
+
+  private requiresStructuredResults(version: string | null): boolean {
+    if (!version) return false;
+    const match = /^(\d+)\.(\d+)/.exec(version.trim());
+    if (!match) return false;
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    return major > 0 || minor >= 180;
+  }
+
+  private extractMcpServerNames(config: Record<string, unknown> | undefined): string[] {
+    const names = Object.keys((config?.mcp_servers ?? {}) as Record<string, unknown>);
+    // A name with other characters could not be written as a setting, so it could not be turned off.
+    if (names.some(name => !/^[A-Za-z0-9_-]{1,128}$/.test(name))) throw new Refused('it has an MCP server whose name cannot be turned off');
+    return names;
+  }
+
   private async serverNames(launch: { path: string; environment: NodeJS.ProcessEnv }): Promise<string[]> {
-    const client = this.open(launch, [], () => {}, () => {});
+    const primary = this.open(launch, [], () => {}, () => {});
+    let initialized = false;
     try {
-      await this.initialize(client);
-      const { config } = await client.request('config/read', { cwd: this.workDirectory });
-      const names = Object.keys((config?.mcp_servers ?? {}) as Record<string, unknown>);
-      // A name with other characters could not be written as a setting, so it could not be turned off.
-      if (names.some(name => !/^[A-Za-z0-9_-]{1,128}$/.test(name))) throw new Refused('it has an MCP server whose name cannot be turned off');
-      return names;
-    } finally { client.close(); }
+      await this.initialize(primary);
+      initialized = true;
+      const { config } = await primary.request('config/read', { cwd: this.workDirectory });
+      return this.extractMcpServerNames(config);
+    } catch (error) {
+      if (error instanceof Refused || initialized) throw error;
+      const reason = error instanceof Error ? error.message : '';
+      if (/timed out|did not answer in time/i.test(reason)) throw error;
+      primary.close();
+      // Retry once with minimal read-only settings when the binary rejected a retired `-c features.*` flag on startup.
+      const probeArgs = ['app-server', ...minimalProbeSettings().flatMap(setting => ['-c', setting])];
+      const probe = this.open(launch, [], () => {}, () => {}, 'disabled', probeArgs);
+      try {
+        await this.initialize(probe);
+        const { config } = await probe.request('config/read', { cwd: this.workDirectory });
+        const features = await this.listExperimentalFeatures(probe);
+        const namesFound = new Set<string>();
+        for (const entry of features) {
+          if (typeof entry.name === 'string' && entry.name) namesFound.add(entry.name);
+        }
+        if (namesFound.size > 0) {
+          this.knownFeatures = { path: launch.path, stamp: this.binaryStamp(launch.path), names: namesFound };
+        }
+        return this.extractMcpServerNames(config);
+      } finally { probe.close(); }
+    } finally { primary.close(); }
   }
 
   /** Asks the app server what this login can run. It starts no thread, so no model is asked anything. */
@@ -318,8 +424,6 @@ export class CodexRuntime implements AgentRuntime {
   async search(request: NativeSearch, signal: AbortSignal): Promise<NativeSearchAnswer> {
     const launch = this.detector.launch('codex');
     if (!launch) throw new Error('Codex could not be found.');
-    const status = await this.status();
-    if (!status.ready) throw new Error(status.problem ?? GENERIC);
     const queue: Record<string, any>[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
     let wake: (() => void) | null = null;
     let ended = false;
@@ -330,14 +434,21 @@ export class CodexRuntime implements AgentRuntime {
     const stopped = (why: string) => new Refused(`Codex's search was stopped, because ${why}.`);
     try {
       if (signal.aborted) throw new Error('Stopped.');
+      const cliStatus = await this.refreshStatus();
+      if (!cliStatus.ready) throw new Refused(cliStatus.problem ?? GENERIC);
+      const strictProvenance = this.requiresStructuredResults(cliStatus.version);
       const names = await this.serverNames(launch);
       if (signal.aborted) throw new Error('Stopped.');
       client = this.open(launch, names, message => { queue.push(message); push(); }, () => { ended = true; push(); }, SEARCH_WEB_MODE);
       await this.initialize(client);
       const { config } = await client.request('config/read', { cwd: this.workDirectory });
-      const { data: features } = await client.request('experimentalFeature/list', { limit: 500 });
-      const configProblem = checkCodexConfig(config ?? {}, features ?? [], SEARCH_WEB_MODE);
+      const features = await this.listExperimentalFeatures(client);
+      const configProblem = checkCodexConfig(config ?? {}, features, SEARCH_WEB_MODE);
       if (configProblem) throw new Refused(`Codex's search was stopped before it ran, because ${configProblem}.`);
+      const accountInfo = await client.request('account/read', { refreshToken: false }, PLAN_TIMEOUT_MS).catch(() => null);
+      if (accountInfo?.account?.type === 'apiKey') {
+        throw new Refused('Codex is signed in with an API key, and the agent only runs Codex on a ChatGPT plan, because Codex has no spending limit to set.');
+      }
       await this.listModels(client);
       const model = this.defaultModel;
       const thread = await client.request('thread/start', { cwd: this.workDirectory, sandbox: 'read-only', approvalPolicy: 'untrusted', ephemeral: true, developerInstructions: request.system, ...(model ? { model } : {}) });
@@ -350,6 +461,8 @@ export class CodexRuntime implements AgentRuntime {
 
       const searches = new Set<string>();
       let answer = '';
+      let toolResults: unknown[] = [];
+      let sawStructuredResults = false;
       let searched = false;
       for (;;) {
         const message = queue.shift();
@@ -371,11 +484,30 @@ export class CodexRuntime implements AgentRuntime {
           const item = params?.item ?? {};
           if (!SEARCH_ITEMS.has(item.type)) throw stopped(`it tried to use ${String(item.tool ?? item.type)}`);
           if (item.type === 'webSearch') {
-            const problem = codexSearchRefusal(item, request);
+            const phase = method === 'item/completed' ? 'completed' : 'started';
+            const problem = codexSearchRefusal(item, request, phase);
             if (problem) throw stopped(problem);
             searches.add(String(item.id));
             if (searches.size > request.maxSearches) throw stopped('it searched more than once');
-            if (method === 'item/completed') searched = true;
+            if (method === 'item/completed') {
+              searched = true;
+              if ('results' in item && item.results !== undefined && item.results !== null) {
+                if (!Array.isArray(item.results)) throw stopped('it returned invalid search results');
+                sawStructuredResults = true;
+                toolResults = item.results.filter(
+                  (entry: unknown) => Boolean(entry && typeof entry === 'object' && typeof (entry as { url?: unknown }).url === 'string'),
+                );
+                // When Codex returns structured results directly on the webSearch item (0.180.0+),
+                // stop right away so results come strictly from the search tool (even when empty) and never from assistant text.
+                break;
+              }
+              if (strictProvenance) {
+                // Codex 0.180.0+ must return structured results directly; null or omitted results never fall back to assistant JSON.
+                sawStructuredResults = true;
+                toolResults = [];
+                break;
+              }
+            }
           }
           if (item.type === 'agentMessage' && method === 'item/completed' && typeof item.text === 'string') answer = item.text;
         } else if (method === 'error' && !params?.willRetry) {
@@ -388,7 +520,8 @@ export class CodexRuntime implements AgentRuntime {
       }
       if (signal.aborted) throw new Error('Codex did not finish searching in time.');
       if (!searched) throw new Error('Codex did not search the web. Try asking again.');
-      return { results: codexSearchResults(answer), cost: 'No charge per search. It uses some of your ChatGPT plan\'s Codex usage.' };
+      const results = sawStructuredResults ? toolResults : codexSearchResults(answer);
+      return { results, cost: 'No charge per search. It uses some of your ChatGPT plan\'s Codex usage.' };
     } catch (error) {
       if (error instanceof Refused) throw new Error(error.message);
       if (error instanceof Error && error.message.startsWith('Codex did not')) throw error;
@@ -422,10 +555,15 @@ export class CodexRuntime implements AgentRuntime {
       if (signal.aborted) return;
       client = this.open(launch, names, message => { queue.push(message); push(); }, () => { ended = true; push(); });
       await this.initialize(client);
+      const accountPromise = client.request('account/read', { refreshToken: false }, 250).catch(() => null);
       const { config } = await client.request('config/read', { cwd: this.workDirectory });
-      const { data: features } = await client.request('experimentalFeature/list', { limit: 500 });
-      const configProblem = checkCodexConfig(config ?? {}, features ?? []);
+      const features = await this.listExperimentalFeatures(client);
+      const configProblem = checkCodexConfig(config ?? {}, features);
       if (configProblem) throw new Refused(configProblem);
+      const accountInfo = await accountPromise;
+      if (accountInfo?.account?.type === 'apiKey') {
+        throw new Refused('Codex is signed in with an API key, and the agent only runs Codex on a ChatGPT plan, because Codex has no spending limit to set.');
+      }
       if (!input.model || !this.efforts.has(input.model)) await this.listModels(client);
       const model = input.model || this.defaultModel;
       if (input.images?.length) {

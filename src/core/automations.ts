@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidModelId } from './types.js';
 import { MAX_DIGEST_SHOWS } from './podcast-digest.js';
 
 const automationFolderName = z.string().trim().min(1).max(60);
@@ -88,7 +89,7 @@ const hourList = z.array(z.number().int().min(0).max(23)).min(1).max(24)
 const dayList = z.array(z.number().int().min(0).max(6)).min(1).max(7)
   .refine(values => new Set(values).size === values.length, 'Days must not repeat.')
   .transform(values => [...values].sort((a, b) => a - b));
-const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/);
+const modelId = z.string().refine(isValidModelId, 'Model ID contains unsupported characters.');
 export const automationScopeSchema = z.strictObject({
   folders: z.array(automationFolderName).min(1).max(20).optional(),
   sourceIds: z.array(z.string().min(1).max(200)).min(1).max(50).optional(),
