@@ -26862,6 +26862,22 @@
             "type": "object",
             "required": [
               "type",
+              "text"
+            ],
+            "description": "Live human-readable status written by the core as tools start and finish during a turn.",
+            "properties": {
+              "type": {
+                "const": "progress"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
               "name",
               "status"
             ],

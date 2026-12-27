@@ -5,7 +5,7 @@ import { openPage } from '../lib/browser.ts';
 import type { CopyMessage } from '../lib/chat-copy.ts';
 import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
-import { settledMessages } from '../lib/live-turn.ts';
+import { settledMessages, storedWorkingLabel } from '../lib/live-turn.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
 import { AnswerActions, AnswerText, ChangeMade, ProposalCard, Question, SearchFeeds, SearchLinks, SuggestedShows, Working } from './Ask.tsx';
 
@@ -67,13 +67,13 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
   if (message.role === 'user') return <Question ref={ref} text={message.text} found={found} />;
   return (
     <div ref={ref} className={`answer${found ? ' is-found' : ''}`}>
-      {message.text && <AnswerText text={message.text} running={false} cited={message.citations} links={message.links} onOpen={open} />}
-      {message.feeds && message.feeds.length > 0 && <SearchFeeds feeds={message.feeds} chatId={chatId} messageId={message.id} />}
-      {message.links && message.links.length > 0 && <SearchLinks links={message.links} feeds={message.feeds} />}
-      {message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} />}
+      {message.text && <AnswerText text={message.text} running={!message.complete} cited={message.citations} links={message.links} onOpen={open} />}
+      {message.complete && message.feeds && message.feeds.length > 0 && <SearchFeeds feeds={message.feeds} chatId={chatId} messageId={message.id} />}
+      {message.complete && message.links && message.links.length > 0 && <SearchLinks links={message.links} feeds={message.feeds} text={message.text} />}
+      {message.complete && message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} label="Follow in your library" />}
       {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} onDecided={onDecided} />)}
-      {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} />}
+      {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(message)} />}
       {message.error && <p className="error-text answer-error" role="alert">{message.error}</p>}
       {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} speechId={`chat:${message.id}`} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
     </div>

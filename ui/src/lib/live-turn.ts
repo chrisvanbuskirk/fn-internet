@@ -1,4 +1,8 @@
+import { safeLink } from './links.ts';
+
 const READS_LIBRARY = new Set(['items_list', 'item_read', 'today_read', 'edition', 'sources_list', 'sources_find', 'catalog_search', 'chat_list', 'chat_read', 'chat_search', 'notes_list', 'note_read', 'library_status', 'collection_log', 'schedule_read', 'retention_read', 'app_settings_read', 'x_feed_status']);
+const BARE_URL_TOKEN = /https?:\/\/[^\s<>()[\]"']+/g;
+const MARKDOWN_LINK_TARGET = /\]\((https?:\/\/[^\s)\n]+)\)/g;
 
 /** What the agent is doing, from the last tool it used. A model writing a page streams nothing for a minute, so this is all there is to go on. */
 export function workingLabel(tool: string | null): string {
@@ -12,6 +16,7 @@ export function workingLabel(tool: string | null): string {
   if (tool === 'page_read' || tool === 'item_article' || tool === 'firecrawl_read') return 'Reading a page';
   if (tool === 'web_search') return 'Searching the web';
   if (tool === 'youtube_search') return 'Searching YouTube';
+  if (tool === 'suggest_sources') return 'Preparing source suggestions';
   if (tool === 'people_list' || tool === 'people_set' || tool === 'x_words') return 'Checking people';
   if (tool.startsWith('channel_')) return 'Checking your account';
   if (tool.startsWith('ui_')) return 'Opening in the app';
@@ -21,6 +26,77 @@ export function workingLabel(tool: string | null): string {
   if (tool === 'sources_update') return 'Updating a source';
   if (READS_LIBRARY.has(tool)) return 'Reading your library';
   return 'Working';
+}
+
+/**
+ * Accurate progress label for an in-progress stored message (such as a post-approval web search continuation
+ * or a reloaded turn). Never shows "Searching the web" after web_search has already succeeded.
+ */
+export function storedWorkingLabel(message: {
+  text: string;
+  tools?: readonly { name: string; status: string }[] | undefined;
+  links?: readonly { url: string }[] | undefined;
+}): string {
+  const tools = message.tools ?? [];
+  const searched = tools.some(tool => tool.name === 'web_search' && tool.status === 'ok');
+  if (message.text.trim().length > 0) {
+    return searched ? 'Writing summary' : 'Writing answer';
+  }
+  const last = tools.at(-1);
+  if (searched) {
+    if (last?.name === 'suggest_sources') return 'Preparing source suggestions';
+    const count = message.links?.length ?? 0;
+    return count > 0
+      ? `Found ${count} ${count === 1 ? 'result' : 'results'}, summarizing`
+      : 'Summarizing search results';
+  }
+  return workingLabel(last?.name ?? null);
+}
+
+/**
+ * Returns only verified web search links that are not already shown as feed rows or linked inline
+ * inside the answer text (matching AnswerText's exact safeLink normalization), so every result is
+ * clickable once and never duplicated in a wall below an already-linked summary.
+ */
+export function unlinkedSearchLinks<Link extends { title: string; url: string }>(
+  links: readonly Link[],
+  feeds: readonly { url: string }[] | undefined,
+  text: string | undefined,
+): { items: Link[]; inlineCount: number } {
+  const feedUrls = new Set<string>();
+  for (const feed of feeds ?? []) {
+    const safe = safeLink(feed.url);
+    if (safe) feedUrls.add(safe);
+    feedUrls.add(feed.url);
+  }
+  const citedInText = new Set<string>();
+  if (text && text.includes('http')) {
+    // Strip fenced and inline code spans since AnswerText renders code verbatim rather than as clickable links.
+    const prose = text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]+`/g, ' ');
+    for (const match of prose.matchAll(MARKDOWN_LINK_TARGET)) {
+      const safe = safeLink(match[1]?.trim());
+      if (safe) citedInText.add(safe);
+    }
+    for (const match of prose.matchAll(BARE_URL_TOKEN)) {
+      const trimmed = match[0].replace(/[.,;:!?)]+$/, '');
+      const safe = safeLink(trimmed);
+      if (safe) citedInText.add(safe);
+    }
+  }
+  const seen = new Set<string>();
+  const items: Link[] = [];
+  let inlineCount = 0;
+  for (const link of links) {
+    const safe = safeLink(link.url);
+    if (!safe || seen.has(safe) || feedUrls.has(safe) || feedUrls.has(link.url)) continue;
+    seen.add(safe);
+    if (citedInText.has(safe)) {
+      inlineCount += 1;
+      continue;
+    }
+    items.push(link);
+  }
+  return { items, inlineCount };
 }
 
 export interface LiveTurn { question: string; running: boolean; started: boolean }

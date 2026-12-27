@@ -85,7 +85,7 @@ export interface ToolContext {
 /** What the gate knows about a turn, for a tool that sometimes needs no card. */
 /** `said` is everything the person sent in the chat, replies they clicked included. */
 /** What the agent tells the gate about the turn a tool call belongs to. */
-interface AgentTurn { said: string; latest?: string; readStrangers: boolean; article?: string | null; scopeItemId?: string | null; program?: boolean; scheduled?: boolean; fromHome?: boolean; onThisComputer?: boolean; chatId?: string; runtime?: string; cliSearchProviders?: readonly CliSearchProvider[] }
+interface AgentTurn { said: string; latest?: string; readStrangers: boolean; article?: string | null; scopeItemId?: string | null; program?: boolean; scheduled?: boolean; fromHome?: boolean; onThisComputer?: boolean; chatId?: string; runtime?: string; cliSearchProviders?: readonly CliSearchProvider[]; onStart?: (tool: string, input: unknown) => void }
 
 /** `scheduled` is an automation's run: the person's own saved words, with `program` set because nobody may be there. */
 interface TurnFacts { readStrangers: boolean; latest: string; program: boolean; scheduled: boolean; fromHome: boolean; said: string; onThisComputer: boolean; scopeItemId?: string | null; cliSearchProviders?: readonly CliSearchProvider[] }
@@ -4069,7 +4069,7 @@ export class AgentToolGate {
         catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
         if (refusal) return { status: 'refused', reason: refusal };
       }
-      return this.execute(settled.tool, settled.input, undefined, turn.chatId, turn.runtime);
+      return this.execute(settled.tool, settled.input, undefined, turn.chatId, turn.runtime, undefined, turn.onStart);
     }
     let activeDecision = decision;
     if (agent.prepareTurn) {
@@ -4115,7 +4115,7 @@ export class AgentToolGate {
       try { answer = agent.atOnce(turnContext, settled.input as never, facts()); }
       catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
       if (typeof answer === 'string') return { status: 'refused', reason: answer };
-      if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers, turn.chatId, turn.runtime, true);
+      if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers, turn.chatId, turn.runtime, true, turn.onStart);
     }
     return { status: 'pending', level: settled.level, tool: settled.tool, input: settled.input };
   }
@@ -4141,9 +4141,12 @@ export class AgentToolGate {
     return this.execute(decision.tool, decision.input, afterReading, chatId, runtime);
   }
 
-  private async execute(name: string, input: unknown, afterReading?: boolean, chatId?: string, runtime?: string, quick?: boolean): Promise<AgentToolResult> {
+  private async execute(name: string, input: unknown, afterReading?: boolean, chatId?: string, runtime?: string, quick?: boolean, onStart?: (tool: string, input: unknown) => void): Promise<AgentToolResult> {
     try {
       const entry = this.offered.get(name)!;
+      if (onStart) {
+        try { onStart(name, input); } catch { /* Progress reporting must never block tool execution. */ }
+      }
       const context = afterReading === undefined && chatId === undefined && runtime === undefined && quick === undefined ? this.context
         : Object.create(this.context, {
           ...(afterReading === undefined ? {} : { afterReading: { value: afterReading } }),

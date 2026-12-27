@@ -124,3 +124,22 @@ test('preserves starting index on blank-line-separated numbered lists', () => {
     { type: 'ol', start: 3, items: ['Third result'] },
   ]);
 });
+
+test('keeps indented sub-bullets inside unordered lists instead of literal asterisk paragraphs', () => {
+  const md = [
+    '* **AP News**: Headline one',
+    '    * Detail under item one',
+    '* **Axios**: Headline two',
+  ].join('\n');
+
+  assert.deepEqual(parseAnswerBlocks(md), [
+    {
+      type: 'ul',
+      items: [
+        '**AP News**: Headline one',
+        'Detail under item one',
+        '**Axios**: Headline two',
+      ],
+    },
+  ]);
+});

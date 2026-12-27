@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { onTurnEnded, settledMessages, turnEnded, workingLabel } from '../ui/src/lib/live-turn.ts';
+import { onTurnEnded, settledMessages, storedWorkingLabel, turnEnded, unlinkedSearchLinks, workingLabel } from '../ui/src/lib/live-turn.ts';
 
 test('each listener hears a turn end until it stops, and one that throws stops none of the others', () => {
   const heard = [];
@@ -52,5 +52,75 @@ test('it says what the agent is doing, in plain words', () => {
   assert.equal(workingLabel('home_publish'), 'Changing the page');
   assert.equal(workingLabel('item_read'), 'Reading your library');
   assert.equal(workingLabel('page_read'), 'Reading a page');
+  assert.equal(workingLabel('suggest_sources'), 'Preparing source suggestions');
   assert.equal(workingLabel('unknown'), 'Working');
+});
+
+test('storedWorkingLabel reports summarizing progress instead of stale search labels', () => {
+  assert.equal(
+    storedWorkingLabel({
+      text: '',
+      tools: [{ name: 'web_search', status: 'ok' }],
+      links: [{ url: 'https://a.example/1' }, { url: 'https://b.example/2' }],
+    }),
+    'Found 2 results, summarizing',
+  );
+  assert.equal(
+    storedWorkingLabel({
+      text: '',
+      tools: [{ name: 'web_search', status: 'ok' }],
+      links: [],
+    }),
+    'Summarizing search results',
+  );
+  assert.equal(
+    storedWorkingLabel({
+      text: 'Summary in progress',
+      tools: [{ name: 'web_search', status: 'ok' }],
+      links: [{ url: 'https://a.example/1' }],
+    }),
+    'Writing summary',
+  );
+  assert.equal(
+    storedWorkingLabel({
+      text: '',
+      tools: [{ name: 'web_search', status: 'ok' }, { name: 'suggest_sources', status: 'ok' }],
+      links: [{ url: 'https://a.example/1' }],
+    }),
+    'Preparing source suggestions',
+  );
+  assert.equal(
+    storedWorkingLabel({
+      text: 'Partial reply',
+      tools: [{ name: 'item_read', status: 'ok' }],
+    }),
+    'Writing answer',
+  );
+});
+
+test('unlinkedSearchLinks excludes feed rows and links already cited inline while keeping unlinked results', () => {
+  const links = [
+    { title: 'AP Story', url: 'https://apnews.com/article/1' },
+    { title: 'Axios Report', url: 'https://www.axios.com/2026/12/26/story' },
+    { title: 'Unmentioned Piece', url: 'https://example.org/other' },
+    { title: 'Feed Link', url: 'https://example.org/feed.xml' },
+  ];
+  const feeds = [{ title: 'Example Feed', url: 'https://example.org/feed.xml' }];
+  const text = [
+    '- [AP Story](https://apnews.com/article/1)',
+    '- See also https://www.axios.com/2026/12/26/story.',
+    '- Inside code: `https://example.org/other`',
+  ].join('\n');
+
+  const result = unlinkedSearchLinks(links, feeds, text);
+  assert.equal(result.inlineCount, 2);
+  assert.deepEqual(result.items, [{ title: 'Unmentioned Piece', url: 'https://example.org/other' }]);
+
+  const allLinked = unlinkedSearchLinks(links.slice(0, 2), undefined, text);
+  assert.equal(allLinked.inlineCount, 2);
+  assert.deepEqual(allLinked.items, []);
+
+  const noneLinked = unlinkedSearchLinks(links.slice(0, 2), undefined, 'Plain narrative summary with no URLs.');
+  assert.equal(noneLinked.inlineCount, 0);
+  assert.deepEqual(noneLinked.items, links.slice(0, 2));
 });

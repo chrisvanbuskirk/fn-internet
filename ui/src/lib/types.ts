@@ -272,6 +272,7 @@ export interface QuickChange { id: string; text: string; undone?: boolean; probl
 export type AgentEvent =
   | { type: 'started'; chatId: string; messageId: string; runtime: string }
   | { type: 'text'; text: string }
+  | { type: 'progress'; text: string }
   | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean }
   | { type: 'search'; search: DirectorySearchChange }
   | { type: 'ui'; action: UiWindowAction }

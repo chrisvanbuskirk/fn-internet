@@ -17,7 +17,7 @@ import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { audioTime } from '../lib/podcasts.ts';
 import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
 import { SECTION_NAMES } from '../lib/refresh.ts';
-import { workingLabel } from '../lib/live-turn.ts';
+import { storedWorkingLabel, unlinkedSearchLinks, workingLabel } from '../lib/live-turn.ts';
 import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { useMentions } from './Mentions.tsx';
@@ -470,6 +470,7 @@ export function ProposalCard({ card, state, message, audioNoteId, queueChanged, 
   const open = state === 'open' || state === 'working';
   const level = LEVEL_LABEL[card.level];
   const isAudioCost = card.level === 'cost' && /audio/i.test(card.title);
+  const isWebSearch = /^Search\b/i.test(card.title) && card.changes.some(change => change.startsWith('Query:'));
   const removeAudio = async () => {
     if (!audioNoteId || removingAudio) return;
     setRemovingAudio(true);
@@ -491,12 +492,13 @@ export function ProposalCard({ card, state, message, audioNoteId, queueChanged, 
           <div className="actions">
             <button type="button" className="reply reply-yes" disabled={state === 'working'} onClick={() => choose('apply')}>
               {state === 'working'
-                ? <><RefreshCw size={13} className="spinning" aria-hidden="true" /> {isAudioCost ? 'Generating audio…' : 'Working…'}</>
+                ? <><RefreshCw size={13} className="spinning" aria-hidden="true" /> {isAudioCost ? 'Generating audio…' : isWebSearch ? 'Searching…' : 'Working…'}</>
                 : card.level === 'cost' ? 'Yes, approve the cost' : card.level === 'send' ? 'Yes, send it' : card.level === 'removes' ? 'Yes, remove them' : 'Yes'}
             </button>
             <button type="button" className="reply" disabled={state === 'working'} onClick={() => choose('decline')}>No</button>
           </div>
           {state === 'working' && isAudioCost && <p className="hint" role="status">Synthesizing speech and saving MP3…</p>}
+          {state === 'working' && isWebSearch && <p className="hint" role="status">Running web search…</p>}
         </>
       ) : state === 'failed' ? <p className="error-text" role="alert">{message}</p> : <p className="proposal-outcome">{message ?? SETTLED[state]}</p>}
       {state === 'applied' && audioNoteId && (
@@ -524,8 +526,8 @@ export function ProposalCard({ card, state, message, audioNoteId, queueChanged, 
 
 /** The conversation for one item or section, shown in the same type as what it is about. */
 /** Shows the agent is working, and on what. A model can go quiet for a minute, and a Stop button alone doesn't say so. */
-export function Working({ tool, className = 'working', size = 26 }: { tool: string | null; className?: string; size?: number }) {
-  return <p className={className} role="status"><Orbit size={size} /><span>{workingLabel(tool)}…</span></p>;
+export function Working({ tool, label, className = 'working', size = 26 }: { tool: string | null; label?: string | undefined; className?: string; size?: number }) {
+  return <p className={className} role="status"><Orbit size={size} /><span>{label ?? workingLabel(tool)}…</span></p>;
 }
 
 /** The replies the agent offered, as buttons, and a way to type your own. A click sends that reply as the person's answer. */
@@ -583,7 +585,7 @@ function SearchFeedRow({ feed, chatId, messageId }: { feed: SearchFeed; chatId: 
  * Add all first lists every name and address it will add, then presses each row's own button in turn, so each is looked up
  * exactly as a click on it would be, one at a time. One that needs a choice stops there and shows its choices.
  */
-export function SuggestedShows({ shows }: { shows: SuggestedShow[] }) {
+export function SuggestedShows({ shows, label }: { shows: SuggestedShow[]; label?: string | undefined }) {
   const presses = useRef(new Map<string, () => Promise<boolean>>());
   const [confirming, setConfirming] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -602,6 +604,7 @@ export function SuggestedShows({ shows }: { shows: SuggestedShow[] }) {
   };
   return (
     <div className="suggested-shows">
+      {label && <p className="answer-list-label">{label}</p>}
       <ul className="found-feeds" aria-label="Sources to add">{shows.map(show => <ShowRow key={keyOf(show)} show={show} adding={adding} onAdded={() => setDone(previous => new Set([...previous, keyOf(show)]))} press={press => { if (press) presses.current.set(keyOf(show), press); else presses.current.delete(keyOf(show)); }} />)}</ul>
       {(left.length > 1 || adding) && !confirming && <div className="add-all"><button type="button" className="btn btn-small" disabled={adding} onClick={() => setConfirming(true)}>{adding ? <><RefreshCw size={14} className="spinning" />Adding…</> : <><Plus size={14} />Add all {left.length}</>}</button></div>}
       {confirming && left.length > 0 && <div className="add-all-confirm" role="group" aria-label="Add all">
@@ -720,36 +723,43 @@ function ShowRow({ show, adding, press, onAdded }: { show: SuggestedShow; adding
 
 /** Feeds an answer's web searches found, each with an add button. */
 export function SearchFeeds({ feeds, chatId, messageId }: { feeds: SearchFeed[]; chatId: string | null; messageId: string | undefined }) {
-  return <ul className="found-feeds" aria-label="Feeds the search found">{feeds.map(feed => <SearchFeedRow key={feed.url} feed={feed} chatId={chatId} messageId={messageId} />)}</ul>;
+  return (
+    <div className="answer-card-group">
+      <p className="answer-list-label">Feeds found</p>
+      <ul className="found-feeds" aria-label="Feeds the search found">{feeds.map(feed => <SearchFeedRow key={feed.url} feed={feed} chatId={chatId} messageId={messageId} />)}</ul>
+    </div>
+  );
 }
 
-/** Verified web search results returned directly by the core's web_search tool, opening safely in the sandboxed browser pane. */
-export function SearchLinks({ links, feeds }: { links: SearchLink[]; feeds?: SearchFeed[] | undefined }) {
+/** Verified web search results returned directly by the core's web_search tool, excluding any already linked inline in the answer. */
+export function SearchLinks({ links, feeds, text }: { links: SearchLink[]; feeds?: SearchFeed[] | undefined; text?: string | undefined }) {
   const { fail } = useApp();
-  const feedUrls = new Set((feeds ?? []).map(feed => feed.url));
-  const shown = links.filter(link => !feedUrls.has(link.url) && Boolean(safeLink(link.url)));
+  const { items: shown, inlineCount } = unlinkedSearchLinks(links, feeds, text);
   if (!shown.length) return null;
   return (
-    <ul className="found-feeds" aria-label="Web search results">
-      {shown.map(link => {
-        const safe = safeLink(link.url)!;
-        const open = () => { void openPage(safe).catch(fail); };
-        return (
-          <li key={safe} className="dir-row">
-            <span className="tile" aria-hidden="true"><Globe size={16} /></span>
-            <div className="dir-copy">
-              <strong title={link.title}>{link.title}</strong>
-              <span title={safe}>{hostOf(safe)}</span>
-            </div>
-            <div className="dir-trailing">
-              <button type="button" className="icon-btn icon-btn-large" aria-label={`Open ${link.title}`} title={`Open ${safe}`} onClick={open}>
-                <ArrowUpRight size={17} />
-              </button>
-            </div>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="answer-card-group">
+      <p className="answer-list-label">{inlineCount > 0 ? 'More results' : 'Search results'}</p>
+      <ul className="found-feeds" aria-label="Web search results">
+        {shown.map(link => {
+          const safe = safeLink(link.url)!;
+          const open = () => { void openPage(safe).catch(fail); };
+          return (
+            <li key={safe} className="dir-row">
+              <span className="tile" aria-hidden="true"><Globe size={16} /></span>
+              <div className="dir-copy">
+                <strong title={link.title}>{link.title}</strong>
+                <span title={safe}>{hostOf(safe)}</span>
+              </div>
+              <div className="dir-trailing">
+                <button type="button" className="icon-btn icon-btn-large" aria-label={`Open ${link.title}`} title={`Open ${safe}`} onClick={open}>
+                  <ArrowUpRight size={17} />
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
@@ -778,16 +788,16 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
   const latest = thread?.exchanges.at(-1);
   const proposalCount = latest?.proposals.length ?? 0;
   const hasReplies = Boolean(thread?.replies?.replies.length);
-  // Keep the latest question, streaming answer, tool indicator, cards, and replies scrolled into view.
+  // Keep the latest question, streaming answer, tool indicator, cards, continuation, and replies scrolled into view.
   useEffect(() => {
-    if (!latest?.running && proposalCount === 0 && !latest?.text && !latest?.error && !hasReplies) return;
+    if (!latest?.running && !latest?.continuation && proposalCount === 0 && !latest?.text && !latest?.error && !hasReplies) return;
     const frame = requestAnimationFrame(() => {
       const scroller = last.current?.closest('.detail-scroll');
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
       else last.current?.scrollIntoView({ block: 'end' });
     });
     return () => cancelAnimationFrame(frame);
-  }, [count, latest?.running, latest?.text, latest?.tool, latest?.error, proposalCount, hasReplies]);
+  }, [count, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, latest?.continuation?.text, latest?.continuation?.complete, proposalCount, hasReplies]);
   if (!count) return thread?.replies ? <Replies threadKey={threadKey} /> : null;
   return (
     <section className="answers" aria-label="Answers" aria-live="polite">
@@ -796,20 +806,20 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
           <Question text={exchange.question} />
           <div className="answer">
             {exchange.text && <AnswerText text={exchange.text} running={exchange.running} cited={exchange.citations} links={exchange.links} onOpen={onOpen} />}
-            {exchange.feeds && exchange.feeds.length > 0 && <SearchFeeds feeds={exchange.feeds} chatId={thread!.threadId} messageId={exchange.messageId} />}
-            {exchange.links && exchange.links.length > 0 && <SearchLinks links={exchange.links} feeds={exchange.feeds} />}
-            {exchange.shows && exchange.shows.length > 0 && !exchange.running && <SuggestedShows shows={exchange.shows} />}
+            {!exchange.running && exchange.feeds && exchange.feeds.length > 0 && <SearchFeeds feeds={exchange.feeds} chatId={thread!.threadId} messageId={exchange.messageId} />}
+            {!exchange.running && exchange.links && exchange.links.length > 0 && <SearchLinks links={exchange.links} feeds={exchange.feeds} text={exchange.text} />}
+            {!exchange.running && exchange.shows && exchange.shows.length > 0 && <SuggestedShows shows={exchange.shows} label="Follow in your library" />}
             {exchange.changes?.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoChange(threadKey, exchange.id, change.id)} />)}
             {exchange.proposals.map(({ card, state, message, audioNoteId, queueChanged }) => <ProposalCard key={card.id} card={card} state={state} message={message} audioNoteId={audioNoteId} queueChanged={queueChanged} onChoose={decision => void decide(threadKey, exchange.id, card, decision).then(outcome => { if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed); })} />)}
-            {exchange.running && <Working tool={exchange.tool ?? null} />}
+            {exchange.running && <Working tool={exchange.tool ?? null} label={exchange.status} />}
             {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
             {exchange.continuation && (
               <div className="answer answer-continuation">
                 {exchange.continuation.text && <AnswerText text={exchange.continuation.text} running={!exchange.continuation.complete} cited={exchange.continuation.citations} links={exchange.continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
-                {exchange.continuation.feeds && exchange.continuation.feeds.length > 0 && <SearchFeeds feeds={exchange.continuation.feeds} chatId={thread!.threadId} messageId={exchange.continuation.id} />}
-                {exchange.continuation.links && exchange.continuation.links.length > 0 && <SearchLinks links={exchange.continuation.links} feeds={exchange.continuation.feeds} />}
-                {exchange.continuation.shows && exchange.continuation.shows.length > 0 && exchange.continuation.complete && <SuggestedShows shows={exchange.continuation.shows} />}
-                {!exchange.continuation.complete && !exchange.continuation.error && <Working tool={exchange.continuation.tools?.at(-1)?.name ?? null} />}
+                {exchange.continuation.complete && exchange.continuation.feeds && exchange.continuation.feeds.length > 0 && <SearchFeeds feeds={exchange.continuation.feeds} chatId={thread!.threadId} messageId={exchange.continuation.id} />}
+                {exchange.continuation.complete && exchange.continuation.links && exchange.continuation.links.length > 0 && <SearchLinks links={exchange.continuation.links} feeds={exchange.continuation.feeds} text={exchange.continuation.text} />}
+                {exchange.continuation.complete && exchange.continuation.shows && exchange.continuation.shows.length > 0 && <SuggestedShows shows={exchange.continuation.shows} label="Follow in your library" />}
+                {!exchange.continuation.complete && !exchange.continuation.error && <Working tool={exchange.continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(exchange.continuation)} />}
                 {exchange.continuation.error && <p className="error-text answer-error" role="alert">{exchange.continuation.error}</p>}
                 {exchange.continuation.complete && exchange.continuation.text && (
                   <AnswerActions message={{ role: 'assistant', text: exchange.continuation.text, error: exchange.continuation.error, citations: exchange.continuation.citations, cards: [] }} rawText={exchange.continuation.text} noteTitle={exchange.question} speechId={`chat:${exchange.continuation.id}`} />

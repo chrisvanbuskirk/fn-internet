@@ -735,7 +735,9 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .proposal-outcome { display: flex; gap: 6px; margin-top: 2px; color: var(--text-2); font-size: 12px; line-height: 1.45 }
 .proposal.is-applied .proposal-outcome::before { content: "✓"; color: var(--ok); font-weight: 700 }
 .proposal.is-declined .proposal-outcome::before, .proposal.is-expired .proposal-outcome::before { content: "–"; color: var(--text-3); font-weight: 700 }
-/* Feeds a web search found, each with an add button. */
+/* Feeds and links a web search found, and sources suggested to follow. */
+.answer-card-group { display: grid; gap: 6px }
+.answer-list-label { margin: 2px 2px 0; color: var(--text-3); font-size: 11.5px; font-weight: 600 }
 .found-feeds { display: grid; margin: 0; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; list-style: none }
 .found-feeds .dir-row { min-height: 56px; padding: 8px 0 }
 .found-feeds .dir-row + .dir-row { border-top: 1px solid var(--line) }

@@ -565,3 +565,32 @@ test('Codex 0.180.0+ structured webSearch item.results are read directly and sto
   const answer = await runtime.search(nativeSearchRequest('AI chatbots medical advice'), new AbortController().signal);
   assert.deepEqual(answer.results, structured);
 });
+
+test('live progress events report search start and summary transition across Claude, Codex, and local models without flashing on pending cards', async t => {
+  const { service } = library(t);
+  const claude = new SearchingRuntime(
+    [[{ call: nativeSearch('lamps') }, { say: 'Found [Lamp Notes](https://lamps.synthetic-host.org/).' }]],
+    HITS,
+    { id: 'claude-code', name: 'Claude Code' },
+  );
+  const { events: claudeEvents } = await ask(service, claude, 'Search the web for lamps');
+  const claudeProgress = claudeEvents.filter(event => event.type === 'progress').map(event => event.text);
+  assert.deepEqual(claudeProgress, [
+    'Searching with Claude',
+    'Found 2 results, writing summary',
+  ]);
+  const startIdx = claudeEvents.findIndex(event => event.type === 'progress' && event.text === 'Searching with Claude');
+  const linksIdx = claudeEvents.findIndex(event => event.type === 'links');
+  const doneIdx = claudeEvents.findIndex(event => event.type === 'progress' && event.text === 'Found 2 results, writing summary');
+  const textIdx = claudeEvents.findIndex(event => event.type === 'text');
+  assert.ok(startIdx >= 0 && startIdx < linksIdx && linksIdx < doneIdx && doneIdx < textIdx, 'progress events bracket web_search before summary text streams');
+
+  const codexPending = new SearchingRuntime(
+    [[{ call: nativeSearch('unrelated topic') }, { say: 'Approve the card to search.' }]],
+    HITS,
+    { id: 'codex', name: 'Codex' },
+  );
+  const { events: pendingEvents } = await ask(service, codexPending, 'Search the web about this');
+  const pendingProgress = pendingEvents.filter(event => event.type === 'progress').map(event => event.text);
+  assert.deepEqual(pendingProgress, [], 'pending confirmation cards never flash a false Searching progress event');
+});

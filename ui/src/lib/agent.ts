@@ -26,6 +26,8 @@ export interface Exchange {
   started: boolean;
   /** The last tool it used, to say what it's doing. */
   tool?: string;
+  /** Live human-readable status from the core while the turn is running. */
+  status?: string | undefined;
   /** The stored answer this is, once the server has started it. */
   messageId?: string;
   /** Results its web searches found that look like feeds, each with an add button. They're stored with the answer too. */
@@ -391,7 +393,8 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       started = true;
       update(exchange => ({ ...exchange, started: true, messageId: event.messageId }));
     }
-    else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name, ...(event.readUntrusted ? { readUntrusted: true } : {}) }));
+    else if (event.type === 'progress') update(exchange => ({ ...exchange, status: event.text }));
+    else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name, ...(event.status === 'pending' ? { status: undefined } : {}), ...(event.readUntrusted ? { readUntrusted: true } : {}) }));
     // The person named it in what they just asked, so it runs now, in Connections, where they choose what to add.
     else if (event.type === 'search') openDirectorySearch(event.search);
     else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
@@ -405,7 +408,11 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     }
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
     else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope: replyScope, runtime, model } }));
-    else if (event.type === 'text') update(exchange => ({ ...exchange, text: exchange.text + event.text }));
+    else if (event.type === 'text') update(exchange => ({
+      ...exchange,
+      text: exchange.text + event.text,
+      ...(event.text.trim() ? { status: (exchange.links?.length || exchange.tool === 'web_search') ? 'Writing summary' : 'Writing answer' } : {}),
+    }));
     else if (event.type === 'proposal') update(exchange => ({ ...exchange, proposals: [...exchange.proposals, { card: event.proposal, state: 'open', message: null }] }));
     else if (event.type === 'citations') update(exchange => ({
       ...exchange,
