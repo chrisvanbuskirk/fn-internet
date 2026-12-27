@@ -165,6 +165,11 @@ test('selectLocalTools, compactLocalSystem, compactSchemaNode, and model list hy
   assert.equal(general.includes('home_publish'), false);
   assert.equal(general.includes('library_backup'), false);
 
+  // browser_open is always included in core local tools so plain requests like "Open up the New York Times" or "open his wiki page" work.
+  const withBrowser = [...allTools, { name: 'browser_open' }];
+  assert.equal(selectLocalTools(withBrowser, { scopeKind: null, userText: 'Open up the New York Times' }).some(tool => tool.name === 'browser_open'), true);
+  assert.equal(selectLocalTools(withBrowser, { scopeKind: 'item', itemConnectorId: 'rss', userText: 'open his wiki page' }).some(tool => tool.name === 'browser_open'), true);
+
   // Domain coverage for structured hints and common user phrasings.
   assert.equal(selectLocalTools(allTools, { scopeKind: null, userText: 'Rebuild Today' }).some(tool => tool.name === 'today_rebuild'), true);
   assert.equal(selectLocalTools(allTools, { scopeKind: null, userText: 'What is my schedule?' }).some(tool => tool.name === 'schedule_read'), true);

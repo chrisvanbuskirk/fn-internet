@@ -107,7 +107,7 @@ interface AgentOffer<Input> {
    * Arguments that hold an address or handle. Each has to be one a person wrote, whole, or something the app read. The gate then
    * puts their spelling, or the app's own, in place of the model's, so nothing can ride along in how a model spells it.
    */
-  named?(context: ToolContext, input: Input, readStrangers: boolean): readonly NamedField[];
+  named?(context: ToolContext, input: Input, readStrangers: boolean, facts?: TurnFacts): readonly NamedField[];
   /** What goes out, in one spelling, so that a send is known again however it's written. Anything on a channel needs it. */
   outgoing?(context: ToolContext, input: Input): string;
   /** What this returns is private to the person, so only their own message can ask for it. */
@@ -610,6 +610,45 @@ const HIDDEN_PAGE = 'That site\'s text is not shared with the agent. The person 
 function pageRefusal(address: string): string | null {
   if (INVISIBLE.test(address)) return 'That address holds characters that cannot be shown.';
   try { parsePageUrl(address); return null; } catch { return 'Only a public web address can be opened.'; }
+}
+
+const NEGATED_BROWSER_OPEN = /(?:^|[^\p{L}\p{N}])(?:do\s+not|don['’]t|never|stop)\s+(?:open(?:ing)?|load(?:ing)?|visit(?:ing)?|go(?:ing)?\s+to|pull(?:ing)?\s+up|bring(?:ing)?\s+up|navigat(?:e|ing)\s+to)\b/iu;
+const ASKS_BROWSER_OPEN = /(?:^|[^\p{L}\p{N}])(?:open(?:\s+up)?|pull\s+up|bring\s+up|visit|go\s+to|load|launch|navigate\s+to|browse(?:\s+to)?|show(?:\s+me)?)\b/iu;
+const WEB_OPEN_CUE = /\b(?:browser|web|website|site|homepage|home\s+page|wiki|wikipedia|url|link|page)\b|https?:\/\/|\b[a-z0-9-]+\.(?:com|org|net|gov|edu|io|co\.uk|news|ai|dev|app)\b/i;
+const INTERNAL_APP_OPEN_ONLY = /\b(?:my\s+(?:library|saved|notes?|chats?|feeds?|podcasts?|sources?|settings?|today|everything|people|home|automations?)|stored\s+article|that\s+(?:article|story|note|episode|item|post)|this\s+(?:article|story|note|episode|item|post)|in\s+(?:my|the)\s+library|settings|connections|automations|saved\s+items?)\b/i;
+const CLEAN_BROWSER_SEGMENT = /^[A-Za-z0-9._~%\-(),':]+$/;
+const OPAQUE_HEX_RUN = /[0-9a-f]{20,}/i;
+const OPAQUE_MIXED_TOKEN = /(?=[A-Za-z0-9]{24,})(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]{24,}/;
+
+/** Whether the person's latest message explicitly asks to open a website or web page in the browser. */
+export function asksToOpenBrowser(latest: string): boolean {
+  const normalized = latest.normalize('NFKC').trim();
+  if (!normalized) return false;
+  if (NEGATED_BROWSER_OPEN.test(normalized)) return false;
+  if (!ASKS_BROWSER_OPEN.test(normalized)) return false;
+  if (WEB_OPEN_CUE.test(normalized)) return true;
+  return !INTERNAL_APP_OPEN_ONLY.test(normalized);
+}
+
+/**
+ * Clean public HTTPS URL eligible for a confirmation card when the person explicitly asks to open a site or page
+ * after reading: rejects query strings, fragments, non-default ports, deep paths, and opaque token-like segments.
+ */
+export function isCleanRequestedBrowserUrl(address: string): boolean {
+  let url: URL;
+  try { url = parsePageUrl(address); } catch { return false; }
+  if (url.protocol !== 'https:') return false;
+  if (url.search || url.hash || url.port || url.username || url.password) return false;
+  if (url.pathname === '/') return true;
+  if (url.pathname.length > 120) return false;
+  const segments = url.pathname.split('/').filter(Boolean);
+  if (segments.length === 0 || segments.length > 3) return false;
+  for (const segment of segments) {
+    if (segment.length > 80) return false;
+    if (!CLEAN_BROWSER_SEGMENT.test(segment)) return false;
+    if (OPAQUE_HEX_RUN.test(segment) || OPAQUE_MIXED_TOKEN.test(segment)) return false;
+  }
+  return true;
 }
 
 const ACTION_WORDS: Record<ChannelAction, { title: string; done: string; note?: string }> = {
@@ -3189,12 +3228,19 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'browser_open',
-    description: 'Propose opening a public web page in the app\'s browser, for the person to read. Use a link from the library or an address the person gave you. Once this chat has read anything, an address from anywhere else is refused. Nothing loads until the person confirms it in the app, and you cannot see the page.',
+    description: 'Propose opening a public web page in the app\'s browser, for the person to read. Use a link from the library, a verified web_search result, an address the person gave you, or (when their latest message explicitly asks to open a site or page, such as Wikipedia or a publication) its clean public HTTPS address with no query string. Nothing loads until the person confirms the card in the app, and you cannot see the page.',
     inputSchema: z.strictObject({ address: z.string().trim().min(3).max(2048) }),
     annotations: { ...update, openWorldHint: true }, effect: 'outbound', mcp: false,
     agent: {
       offered: true, confirm: 'outbound',
-      named: ({ service }, { address }, readStrangers) => readStrangers && !service.itemUrlKnown(address) ? [{ field: 'address' }] : [],
+      named: ({ service }, { address }, readStrangers, facts) => {
+        if (!readStrangers) return [];
+        // When the person wrote this address in the chat, enforce their exact spelling so a model cannot alter casing.
+        if (facts && personSpelling(facts.said, address) !== null) return [{ field: 'address' }];
+        if (service.itemUrlKnown(address) || service.foundPageUrlKnown(address) || service.sourceSiteKnown(address)) return [];
+        if (facts && !facts.program && !facts.scheduled && asksToOpenBrowser(facts.latest) && isCleanRequestedBrowserUrl(address)) return [];
+        return [{ field: 'address' }];
+      },
       check: (_context, { address }) => pageRefusal(address),
       card: (_context, { address }) => {
         const { host, href } = parsePageUrl(address);
@@ -4087,7 +4133,7 @@ export class AgentToolGate {
     const turnContext = turn.runtime ? this.contextWith({ runtime: turn.runtime }) : this.context;
     if (decision.action === 'run') {
       if (agent.clickedItem && (decision.input as { id: string }).id !== turn.article) return { status: 'refused', reason: 'That only works for the item the person just asked you to read in full, beside the Ask field.' };
-      const input = this.spelled(agent, decision.input, turn.said, turn.readStrangers);
+      const input = this.spelled(agent, decision.input, turn.said, turn.readStrangers, facts());
       if (input === null) return { status: 'refused', reason: 'Ask the person for that address or handle, because you can\'t choose one yourself.' };
       const settled = this.decide(decision.tool, input, turn.runtime);
       if (settled.action !== 'run') return { status: 'refused', reason: settled.action === 'refuse' ? settled.reason : NOT_AVAILABLE };
@@ -4121,7 +4167,8 @@ export class AgentToolGate {
     // A program sent this message, or it was imported, so no person has just said anything.
     if (strict && !turn.latest) return { status: 'refused', reason: AFTER_READING };
     const needed = [agent.spoken?.(activeDecision.input as never, this.context) ?? []].flat();
-    const namedFields = agent.named?.(this.context, activeDecision.input as never, turn.readStrangers) ?? [];
+    const turnFacts = facts();
+    const namedFields = agent.named?.(this.context, activeDecision.input as never, turn.readStrangers, turnFacts) ?? [];
     const latestOnly = strict || (turn.readStrangers && agent.latestAfterReading === true && (needed.length > 0 || namedFields.length > 0));
     if (latestOnly && !turn.latest) return { status: 'refused', reason: AFTER_READING };
     const said = latestOnly ? turn.latest ?? '' : turn.said;
@@ -4133,7 +4180,7 @@ export class AgentToolGate {
     if (either && !either.some(entry => personMentioned(said, entry))) return { status: 'refused', reason: agent.nameRefusal ?? NOT_THEIR_ADDRESS };
     const chosen = turn.readStrangers ? agent.spokenAfterReading?.(this.context, activeDecision.input as never) : null;
     if (chosen && !personMentioned(said, chosen)) return { status: 'refused', reason: agent.nameRefusal ?? NOT_THEIR_ADDRESS };
-    const input = this.spelled(agent, activeDecision.input, said, turn.readStrangers);
+    const input = this.spelled(agent, activeDecision.input, said, turn.readStrangers, turnFacts);
     if (input === null) return { status: 'refused', reason: agent.nameRefusal ?? (strict ? NOT_THEIR_LATEST_NAME : NOT_THEIR_ADDRESS) };
     // Decided again, because a card and its price have to be about what will really happen.
     const settled = this.decide(activeDecision.tool, input, turn.runtime);
@@ -4151,8 +4198,8 @@ export class AgentToolGate {
   }
 
   /** The arguments with the person's spelling, or the app's own, in place of the model's. Null if something wasn't named. */
-  private spelled(agent: AgentOffer<never>, input: unknown, said: string, readStrangers: boolean): unknown {
-    const fields = agent.named?.(this.context, input as never, readStrangers) ?? [];
+  private spelled(agent: AgentOffer<never>, input: unknown, said: string, readStrangers: boolean, facts?: TurnFacts): unknown {
+    const fields = agent.named?.(this.context, input as never, readStrangers, facts) ?? [];
     if (!fields.length) return input;
     const spelled = { ...(input as Record<string, string>) };
     for (const { field, seen } of fields) {

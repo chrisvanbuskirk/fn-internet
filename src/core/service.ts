@@ -3829,6 +3829,39 @@ export class InternetService {
     return this.store.itemUrlKnown(url);
   }
 
+  /** Whether this address is a clean homepage for a site the person already follows in their library. */
+  sourceSiteKnown(address: string): boolean {
+    let parsed: URL;
+    try { parsed = parsePageUrl(address); } catch { return false; }
+    if (parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.port || parsed.username || parsed.password) return false;
+    const host = siteOf(parsed.href);
+    if (!host) return false;
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page = this.store.sourceList(500, offset);
+      for (const source of page.items) {
+        for (const field of ['url', 'feedUrl', 'siteUrl'] as const) {
+          const value = source.config[field];
+          if (typeof value === 'string' && siteOf(value) === host) return true;
+        }
+      }
+      offset = page.nextOffset;
+    }
+    return this.store.itemSiteKnown(host);
+  }
+
+  /** Whether this exact address was returned by a web search in the last hour. */
+  foundPageUrlKnown(address: string): boolean {
+    let target: string;
+    try { target = parsePageUrl(address).href; } catch { return false; }
+    for (const [, page] of this.foundPages.entries()) {
+      try {
+        if (parsePageUrl(page.url).href === target) return true;
+      } catch { /* Ignore malformed stored entries. */ }
+    }
+    return false;
+  }
+
   /** The text anyone would get from a public page. It is strangers' words, and goes no further than the caller. */
   async pageRead(address: string): Promise<{ url: string } & ReturnType<typeof pageContents>> {
     const url = parsePageUrl(address);

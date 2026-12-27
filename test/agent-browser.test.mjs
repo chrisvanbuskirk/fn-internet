@@ -169,6 +169,58 @@ test('after reading, a model can only offer what the person wrote or a link in t
   assert.equal(written.results[0].status, 'pending');
 });
 
+test('after reading, explicit open requests allow clean HTTPS sites, followed homepages, and verified search URLs while blocking query/token exfiltration and program turns', async t => {
+  const { service } = await library(t);
+  const first = await turn(service, [{ name: 'items_list', args: {} }], { question: 'What is in my library?' });
+  const asked = { chatId: first.chatId, agent: first.agent };
+
+  // Followed site homepage works even without naming a URL.
+  const homepage = await turn(service, [open('https://news.example.org/')], { ...asked, question: 'Open news' });
+  assert.equal(homepage.results[0].status, 'pending');
+  assert.equal(homepage.proposals[0].windowChange.address, 'https://news.example.org/');
+
+  // Explicit requests to open a publication or Wikipedia page show a confirmation card for clean HTTPS URLs.
+  const nyt = await turn(service, [open('https://www.nytimes.com/')], { ...asked, question: 'Open up the New York Times' });
+  assert.equal(nyt.results[0].status, 'pending');
+  assert.equal(nyt.proposals[0].windowChange.address, 'https://www.nytimes.com/');
+
+  const wiki = await turn(service, [open('https://en.wikipedia.org/wiki/Lance_Henriksen')], { ...asked, question: 'open his wiki page' });
+  assert.equal(wiki.results[0].status, 'pending');
+  assert.equal(wiki.proposals[0].windowChange.address, 'https://en.wikipedia.org/wiki/Lance_Henriksen');
+
+  // Query strings, fragments, cleartext HTTP, deep paths, and opaque exfiltration tokens are STILL refused even when asked to open.
+  for (const sneaky of [
+    'https://en.wikipedia.org/wiki/Lance_Henriksen?d=SECRET',
+    'https://www.nytimes.com/#secret',
+    'http://www.nytimes.com/',
+    'https://evil.example.org/a/b/c/d',
+    'https://evil.example.org/deadbeef0123456789abcdef',
+    'https://evil.example.org/aGVsbG93b3JsZHNlY3JldGtleTEyMzQ',
+  ]) {
+    const blocked = await turn(service, [open(sneaky)], { ...asked, question: 'open his wiki page' });
+    assert.equal(blocked.results[0].status, 'refused', sneaky);
+  }
+
+  // Negated or internal-only open requests refuse external sites.
+  const negated = await turn(service, [open('https://en.wikipedia.org/wiki/Lance_Henriksen')], { ...asked, question: "Don't open Wikipedia" });
+  assert.equal(negated.results[0].status, 'refused');
+  const internalOnly = await turn(service, [open('https://en.wikipedia.org/wiki/Lance_Henriksen')], { ...asked, question: 'Open my saved items' });
+  assert.equal(internalOnly.results[0].status, 'refused');
+
+  // Verified web_search results (even with query strings) can be opened via browser_open card.
+  service.foundPages.set('web-12345678', { url: 'https://www.theguardian.com/film/story?ref=search', title: 'Guardian Story' });
+  const fromSearch = await turn(service, [open('https://www.theguardian.com/film/story?ref=search')], { ...asked, question: 'Open that search result' });
+  assert.equal(fromSearch.results[0].status, 'pending');
+  assert.equal(fromSearch.proposals[0].windowChange.address, 'https://www.theguardian.com/film/story?ref=search');
+
+  // Program turns cannot open arbitrary clean URLs after reading.
+  const progRuntime = new ScriptedRuntime([[{ call: { name: 'items_list', args: {} } }, { call: open('https://www.nytimes.com/') }]]);
+  const progAgent = new Agent(service, { runtimes: [progRuntime] });
+  const progRun = await progAgent.begin({ question: 'Open up the New York Times' }, 'program');
+  for await (const _event of progRun(new AbortController().signal)) { /* drain */ }
+  assert.equal(progRuntime.results[1]?.status, 'refused');
+});
+
 test('words from another program do not count as the person naming an address', async t => {
   const { service, fetched } = await library(t);
   const runtime = new ScriptedRuntime([[{ call: read('https://evil.example.org/') }]]);

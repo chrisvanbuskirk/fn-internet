@@ -2119,6 +2119,24 @@ export class Store {
     return this.db.prepare('SELECT 1 FROM items WHERE url = ? LIMIT 1').get(url) !== undefined;
   }
 
+  /** Whether any stored item comes from this bare host (with or without www), for allowing clean subscribed homepages. */
+  itemSiteKnown(host: string): boolean {
+    const bare = host.trim().toLowerCase().replace(/^www\./, '');
+    if (!bare || /[%_\\/\s]/.test(bare)) return false;
+    const patterns = [
+      `https://${bare}/%`,
+      `https://www.${bare}/%`,
+      `http://${bare}/%`,
+      `http://www.${bare}/%`,
+    ];
+    return this.db.prepare(
+      'SELECT 1 FROM items WHERE url LIKE ? OR url LIKE ? OR url LIKE ? OR url LIKE ? OR url IN (?, ?, ?, ?) LIMIT 1',
+    ).get(
+      patterns[0]!, patterns[1]!, patterns[2]!, patterns[3]!,
+      `https://${bare}`, `https://www.${bare}`, `http://${bare}`, `http://www.${bare}`,
+    ) !== undefined;
+  }
+
   /** Finds an existing stored item matching any of these URLs (preferring live sources). */
   itemFindByUrl(urls: readonly string[]): Item | null {
     const unique = [...new Set(urls.filter(Boolean))];
