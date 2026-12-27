@@ -3228,7 +3228,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'browser_open',
-    description: 'Propose opening a public web page in the app\'s browser, for the person to read. Use a link from the library, a verified web_search result, an address the person gave you, or (when their latest message explicitly asks to open a site or page, such as Wikipedia or a publication) its clean public HTTPS address with no query string. Nothing loads until the person confirms the card in the app, and you cannot see the page.',
+    description: 'Open or propose opening a public web page in the app\'s browser, for the person to read. Use a link from the library, a verified web_search result, an address the person gave you, or (when their latest message explicitly asks to open a site or page, such as Wikipedia or a publication) its clean public HTTPS address with no query string. By default nothing loads until the person confirms the card in the app; if they turned off browser open confirmations on this computer, explicit requests open at once. You cannot see the page.',
     inputSchema: z.strictObject({ address: z.string().trim().min(3).max(2048) }),
     annotations: { ...update, openWorldHint: true }, effect: 'outbound', mcp: false,
     agent: {
@@ -3241,6 +3241,14 @@ export const TOOLS: readonly ToolDefinition[] = [
         if (facts && !facts.program && !facts.scheduled && asksToOpenBrowser(facts.latest) && isCleanRequestedBrowserUrl(address)) return [];
         return [{ field: 'address' }];
       },
+      atOnce: ({ service }, { address }, { program, scheduled, onThisComputer, latest, readStrangers, said }) => {
+        if (program || scheduled || !onThisComputer) return false;
+        if (!service.webSearchSettings().skipBrowserConfirmation) return false;
+        if (!asksToOpenBrowser(latest)) return false;
+        if (personSpelling(said, address) !== null) return true;
+        if (service.itemUrlKnown(address) || service.foundPageUrlKnown(address) || service.sourceSiteKnown(address)) return true;
+        return !readStrangers ? true : isCleanRequestedBrowserUrl(address);
+      },
       check: (_context, { address }) => pageRefusal(address),
       card: (_context, { address }) => {
         const { host, href } = parsePageUrl(address);
@@ -3248,8 +3256,8 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       done: () => 'Opened in the browser.',
     },
-    // The window opens it, once the card has been claimed.
-    run: () => ({ opened: true }),
+    // The window opens it, once the card has been claimed or when immediate browser opens are enabled on this computer.
+    run: (_context, { address }) => ({ opened: true, address: parsePageUrl(address).href }),
   }),
   tool({
     name: 'directory_search_open',

@@ -13,7 +13,7 @@ import type { TranscriptSegment } from './podcast-types.js';
 import { automationChange, automationDue, automationInput, automationWindowSince, lastAutomationSlot, MAX_AUTOMATIONS, nextAutomationSlot, type Automation, type AutomationView } from './automations.js';
 import { CLI_SEARCH_INFO, CLI_SEARCH_PROVIDERS, isCliSearchProvider, isDelegatedSearchProvider, keyProvider, searchProviderInfo, type CliSearchProvider, type DelegatedSearchProvider, type NativeSearch, type NativeSearchAnswer, type NativeSearcher, type WebResult, type WebSearchProvider, type WebSearchResult } from './web-search.js';
 import { AGENT_IMAGE_SLOTS, type AgentImageSlot } from './posts.js';
-import type { AgentChat, ChatOrigin, AutomationRun, AgentCitation, CitedItem, AgentMessage, AgentProposal, AgentSearchHit, BackupFile, DirectorySearchChange, Item, Page, SearchFeed, SearchLink, Source, SuggestedShow, TurnImage, UiWindowAction } from './types.js';
+import type { AgentChat, ChatOrigin, AutomationRun, AgentCitation, CitedItem, AgentMessage, AgentProposal, AgentSearchHit, BackupFile, DirectorySearchChange, Item, OpenPageChange, Page, SearchFeed, SearchLink, Source, SuggestedShow, TurnImage, UiWindowAction } from './types.js';
 import { errorCodeFor, isValidModelId, type ErrorCode } from './types.js';
 import { citationKey, citationParts, normalizeShortCitations, resolveShortId } from './citations.js';
 import { afterField } from './item-position.js';
@@ -106,6 +106,8 @@ export type AgentEvent =
   | { type: 'shows'; shows: SuggestedShow[] }
   /** A search the person named in what they just sent, for the window to run. Its results never reach a model. */
   | { type: 'search'; search: DirectorySearchChange }
+  /** A public page the person asked to open when browser confirmations are turned off on this computer. */
+  | { type: 'page'; page: OpenPageChange }
   /** A local navigation, reading-list, or appearance action for the desktop window to perform immediately. */
   | { type: 'ui'; action: UiWindowAction }
   /** Web search results that look like feeds, straight from the search, for the window to show with an add button. They're stored with the answer. */
@@ -2442,6 +2444,9 @@ export class Agent {
       if (result.status === 'ok' && name === 'directory_search_open') {
         const decided = gate.decide(name, args);
         if (decided.action !== 'refuse') queue.push({ type: 'search', search: decided.input as DirectorySearchChange });
+      }
+      if (result.status === 'ok' && name === 'browser_open' && result.data && typeof (result.data as { address?: unknown }).address === 'string') {
+        queue.push({ type: 'page', page: { address: (result.data as { address: string }).address } });
       }
       if (result.status === 'ok' && typeof name === 'string' && (name.startsWith('ui_') || name === 'app_settings')) {
         const decided = gate.decide(name, effectiveArgs);

@@ -455,6 +455,8 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     }));
     // The person named it in what they just asked, so it runs now, in Connections, where they choose what to add.
     else if (event.type === 'search') openDirectorySearch(event.search);
+    // The person asked to open a page on this computer with browser confirmations turned off.
+    else if (event.type === 'page') void openPage(event.page.address).catch(() => {});
     else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
     else if (event.type === 'links') update(exchange => ({ ...exchange, links: [...(exchange.links ?? []), ...event.links.filter(link => !exchange.links?.some(shown => shown.url === link.url))] }));

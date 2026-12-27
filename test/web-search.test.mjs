@@ -970,7 +970,7 @@ test('Round 2 hardening: strict provider/negation/operator rules, pinned default
 
 test('skipConfirmation opt-out lets explicitly requested article and local-model web searches run immediately while keeping refusals intact', async t => {
   const { service } = library(t);
-  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: false }, 'confirmations are on by default');
+  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: false, skipBrowserConfirmation: false }, 'confirmations are on by default');
 
   let braveCalls = 0;
   service.keyedFetcher = async () => {
@@ -987,8 +987,8 @@ test('skipConfirmation opt-out lets explicitly requested article and local-model
   await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
 
   // Turn on the host-only opt-out.
-  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: true }), { skipConfirmation: true });
-  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: true });
+  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: true }), { skipConfirmation: true, skipBrowserConfirmation: false });
+  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: true, skipBrowserConfirmation: false });
 
   // 1. Model-composed query on a local model's default provider runs immediately with verified links and readUntrusted set.
   const rt = new ScriptedRuntime([
@@ -1047,7 +1047,7 @@ test('skipConfirmation opt-out lets explicitly requested article and local-model
   assert.equal(urlDecision.action, 'refuse', 'search operators stay refused even when skipConfirmation is true');
 
   // Turning it back off restores default confirmation cards.
-  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: false }), { skipConfirmation: false });
+  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: false }), { skipConfirmation: false, skipBrowserConfirmation: false });
   const backOn = webSearchDecision('Find more articles about this', 'native', 'orbital booster', 'Find more articles about this', {
     nativeAvailable: true,
     skipConfirmation: false,

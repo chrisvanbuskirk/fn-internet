@@ -13019,8 +13019,8 @@
     "/agent/web-search": {
       "get": {
         "operationId": "readAgentWebSearchSettings",
-        "summary": "Read host-only web search confirmation settings",
-        "description": "Returns whether explicitly requested web searches may run without a confirmation card. Host computer only.",
+        "summary": "Read host-only web search and browser confirmation settings",
+        "description": "Returns whether explicitly requested web searches or browser opens may run without a confirmation card. Host computer only.",
         "parameters": [
           {
             "name": "X-Fn-Internet-Agent",
@@ -29005,6 +29005,10 @@
           "skipConfirmation": {
             "type": "boolean",
             "description": "When true, explicitly requested web searches run immediately without a confirmation card. Off by default."
+          },
+          "skipBrowserConfirmation": {
+            "type": "boolean",
+            "description": "When true, explicitly requested built-in browser opens on this computer open immediately without a confirmation card. Off by default."
           }
         }
       },

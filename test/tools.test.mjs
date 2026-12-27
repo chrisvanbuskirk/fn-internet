@@ -154,7 +154,7 @@ test('what a tool can do limits how it may be offered', () => {
     // owner chose, and favorites, quieting, and X's words for people and words the person just named. Nothing else runs
     // without a card, and each of these is a card for a program.
     if (tool.agent.atOnce) {
-      assert.ok(tool.effect === 'changes_home' || ['directory_search_open', 'podcast_search', 'podcast_top', 'bluesky_starter_packs', 'bluesky_starter_pack', 'podcast_subscribe', 'youtube_search', 'youtube_subscribe', 'source_add_found', 'source_add_address', 'catalog_add', 'schedule_set', 'podcast_configure', 'podcast_download', 'podcast_queue_change', 'podcast_playback', 'sync', 'people_set', 'x_words', 'items_update', 'note_save', 'app_settings', 'ui_open_item', 'ui_show_items', 'ui_open_note', 'ui_open_view'].includes(tool.name), tool.name);
+      assert.ok(tool.effect === 'changes_home' || ['browser_open', 'directory_search_open', 'podcast_search', 'podcast_top', 'bluesky_starter_packs', 'bluesky_starter_pack', 'podcast_subscribe', 'youtube_search', 'youtube_subscribe', 'source_add_found', 'source_add_address', 'catalog_add', 'schedule_set', 'podcast_configure', 'podcast_download', 'podcast_queue_change', 'podcast_playback', 'sync', 'people_set', 'x_words', 'items_update', 'note_save', 'app_settings', 'ui_open_item', 'ui_show_items', 'ui_open_note', 'ui_open_view'].includes(tool.name), tool.name);
       if (tool.effect === 'changes_home') { assert.equal(tool.mcp, false, tool.name); assert.ok(tool.agent.personApplies, tool.name); }
     }
     if (tool.effect === 'changes_home') assert.ok(tool.agent.atOnce, `${tool.name} needs its rule for when it needs a card`);

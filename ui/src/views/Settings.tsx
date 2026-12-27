@@ -428,8 +428,8 @@ function AgentWebSearchSection() {
   return (
     <Section
       id="settings-agent-web-search"
-      title="Web search"
-      footer={<p>Trade-off: if you ask the agent to search the web while reading an article, untrusted text in that article could try to influence the search keywords without you reviewing them first, and saved search API keys (Brave, Perplexity, Firecrawl) will charge per search without a prompt. Automations and messages that do not ask to search are still blocked.</p>}
+      title="Web search & browser"
+      footer={<p>Trade-off: if you ask the agent to search the web or open a page while reading an article, untrusted text in that article could try to influence the search keywords or destination without you reviewing them first, and saved search API keys (Brave, Perplexity, Firecrawl) will charge per search without a prompt. Automations, paired devices, query-string URLs after reading, and messages that do not ask to search or open a page still require a card or are blocked.</p>}
     >
       <Switch
         icon={ShieldCheck}
@@ -438,9 +438,21 @@ function AgentWebSearchSection() {
         checked={settings.skipConfirmation}
         disabled={busy}
         onChange={next => void run(async () => {
-          const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: next } });
+          const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: next, skipBrowserConfirmation: Boolean(settings.skipBrowserConfirmation) } });
           setSettings(saved);
           announce(next ? 'Web search confirmations turned off.' : 'Web search confirmations turned on.');
+        })}
+      />
+      <Switch
+        icon={Globe}
+        label="Skip browser open confirmations"
+        hint="Off by default. When on, explicit requests on this computer to open a site or page (such as Wikipedia or a publication) open straight in the built-in browser without a confirmation card."
+        checked={Boolean(settings.skipBrowserConfirmation)}
+        disabled={busy}
+        onChange={next => void run(async () => {
+          const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: settings.skipConfirmation, skipBrowserConfirmation: next } });
+          setSettings(saved);
+          announce(next ? 'Browser open confirmations turned off.' : 'Browser open confirmations turned on.');
         })}
       />
     </Section>

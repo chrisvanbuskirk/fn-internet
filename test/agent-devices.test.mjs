@@ -455,20 +455,24 @@ test('web search confirmation setting can only be read or changed on this comput
   const { call } = await server(t, service);
   const approving = await pair(call, { canApprove: true }, 'Phone');
 
-  assert.deepEqual((await call('/agent/web-search')).json, { skipConfirmation: false });
+  assert.deepEqual((await call('/agent/web-search')).json, { skipConfirmation: false, skipBrowserConfirmation: false });
   assert.equal((await call('/agent/web-search', { as: approving.token })).status, 403);
   assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: true }, as: approving.token })).status, 403);
+  assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipBrowserConfirmation: true }, as: approving.token })).status, 403);
 
   const enabled = await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: true } });
   assert.equal(enabled.status, 200);
-  assert.deepEqual(enabled.json, { skipConfirmation: true });
-  assert.deepEqual((await call('/agent/web-search')).json, { skipConfirmation: true });
+  assert.deepEqual(enabled.json, { skipConfirmation: true, skipBrowserConfirmation: false });
+  assert.deepEqual((await call('/agent/web-search')).json, { skipConfirmation: true, skipBrowserConfirmation: false });
+  const browserEnabled = await call('/agent/web-search', { method: 'PATCH', body: { skipBrowserConfirmation: true } });
+  assert.equal(browserEnabled.status, 200);
+  assert.deepEqual(browserEnabled.json, { skipConfirmation: true, skipBrowserConfirmation: true });
   assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: 'yes' } })).status, 400);
   assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: false, extra: 1 } })).status, 400);
 
-  const disabled = await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: false } });
+  const disabled = await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: false, skipBrowserConfirmation: false } });
   assert.equal(disabled.status, 200);
-  assert.deepEqual(disabled.json, { skipConfirmation: false });
+  assert.deepEqual(disabled.json, { skipConfirmation: false, skipBrowserConfirmation: false });
 });
 
 test('the CLI pairs, lists, changes, and removes devices', async t => {

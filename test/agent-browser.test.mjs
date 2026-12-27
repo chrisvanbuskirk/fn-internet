@@ -221,6 +221,52 @@ test('after reading, explicit open requests allow clean HTTPS sites, followed ho
   assert.equal(progRuntime.results[1]?.status, 'refused');
 });
 
+test('skipBrowserConfirmation opens explicit browser requests immediately on this computer while keeping guards intact', async t => {
+  const { service } = await library(t);
+  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: false, skipBrowserConfirmation: false });
+
+  // Updating either switch preserves the other.
+  service.webSearchSettingsUpdate({ skipConfirmation: true });
+  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: true, skipBrowserConfirmation: false });
+  service.webSearchSettingsUpdate({ skipBrowserConfirmation: true });
+  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: true, skipBrowserConfirmation: true });
+
+  // Fresh chat: explicit open runs immediately and emits a `page` event with no proposal card.
+  const fresh = await turn(service, [open('https://www.nytimes.com/')], { question: 'Open up the New York Times' });
+  assert.equal(fresh.results[0].status, 'ok');
+  assert.equal(fresh.proposals.length, 0);
+  assert.deepEqual(fresh.events.filter(event => event.type === 'page').map(event => event.page), [{ address: 'https://www.nytimes.com/' }]);
+
+  // After reading: explicit open for clean Wikipedia URL runs immediately and emits `page`.
+  const readFirst = await turn(service, [{ name: 'items_list', args: {} }], { question: 'What is in my library?' });
+  const asked = { chatId: readFirst.chatId, agent: readFirst.agent };
+  const wiki = await turn(service, [open('https://en.wikipedia.org/wiki/Lance_Henriksen')], { ...asked, question: 'open his wiki page' });
+  assert.equal(wiki.results[0].status, 'ok');
+  assert.equal(wiki.proposals.length, 0);
+  assert.deepEqual(wiki.events.filter(event => event.type === 'page').map(event => event.page), [{ address: 'https://en.wikipedia.org/wiki/Lance_Henriksen' }]);
+
+  // User-typed URL preserves exact user spelling even when skipping confirmation.
+  const spelled = await turn(service, [open('https://blog.example.org/sToRy')], { ...asked, question: 'Open https://blog.example.org/Story' });
+  assert.equal(spelled.results[0].status, 'ok');
+  assert.deepEqual(spelled.events.filter(event => event.type === 'page').map(event => event.page), [{ address: 'https://blog.example.org/Story' }]);
+
+  // Unprompted opens STILL require a card (even for a known library URL) and sneaky query URLs are STILL refused.
+  const unprompted = await turn(service, [open(ITEM_URL)], { ...asked, question: 'Summarize this' });
+  assert.equal(unprompted.results[0].status, 'pending');
+  assert.equal(unprompted.events.filter(event => event.type === 'page').length, 0);
+  const sneaky = await turn(service, [open('https://en.wikipedia.org/wiki/Lance_Henriksen?d=SECRET')], { ...asked, question: 'open his wiki page' });
+  assert.equal(sneaky.results[0].status, 'refused');
+
+  // Paired-device turns (onThisComputer: false) NEVER auto-open the Mac browser — they still return a card.
+  const remoteRuntime = new ScriptedRuntime([[{ call: open('https://www.nytimes.com/') }]]);
+  const remoteAgent = new Agent(service, { runtimes: [remoteRuntime] });
+  const remoteRun = await remoteAgent.begin({ question: 'Open up the New York Times' }, 'person', { onThisComputer: false });
+  const remoteEvents = [];
+  for await (const event of remoteRun(new AbortController().signal)) remoteEvents.push(event);
+  assert.equal(remoteRuntime.results[0].status, 'pending');
+  assert.equal(remoteEvents.filter(event => event.type === 'page').length, 0);
+});
+
 test('words from another program do not count as the person naming an address', async t => {
   const { service, fetched } = await library(t);
   const runtime = new ScriptedRuntime([[{ call: read('https://evil.example.org/') }]]);
