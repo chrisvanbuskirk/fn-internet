@@ -190,7 +190,7 @@ const KEYED: Record<KeyedProvider, { host: string; paths: Readonly<Record<string
   brave: { host: 'api.search.brave.com', paths: { '/res/v1/web/search': 'GET' }, header: key => ({ 'X-Subscription-Token': key }) },
   firecrawl: { host: 'api.firecrawl.dev', paths: { '/v2/search': 'POST', '/v2/scrape': 'POST', '/v2/team/credit-usage': 'GET' }, header: key => ({ Authorization: `Bearer ${key}` }) },
   perplexity: { host: 'api.perplexity.ai', paths: { '/search': 'POST', '/v1/models': 'GET' }, header: key => ({ Authorization: `Bearer ${key}` }) },
-  elevenlabs: { host: 'api.elevenlabs.io', paths: { '/v1/user/subscription': 'GET', '/v1/voices': 'GET' }, header: key => ({ 'xi-api-key': key }) },
+  elevenlabs: { host: 'api.elevenlabs.io', paths: { '/v1/user/subscription': 'GET', '/v1/voices': 'GET', '/v1/models': 'GET' }, header: key => ({ 'xi-api-key': key }) },
   openai: { host: 'api.openai.com', paths: { '/v1/models': 'GET' }, header: key => ({ Authorization: `Bearer ${key}` }) },
   xai: { host: 'api.x.ai', paths: { '/v1/api-key': 'GET' }, header: key => ({ Authorization: `Bearer ${key}` }) },
 };
@@ -549,12 +549,35 @@ async function requestJson(url: URL, parentSignal: AbortSignal, extraHeaders: Re
 export type SpeechProvider = 'openai' | 'elevenlabs';
 export type SpeechAudioMime = 'audio/mpeg' | 'audio/wav';
 export const ELEVENLABS_DEFAULT_VOICE = '21m00Tcm4TlvDq8ikWAM';
+export const ELEVENLABS_DEFAULT_MODEL = 'eleven_flash_v2_5';
+export const ELEVENLABS_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;
 
 export interface SpeechVoiceOption {
   id: string;
   name: string;
   detail?: string;
   category?: string;
+}
+
+export interface SpeechModelOption {
+  id: string;
+  name: string;
+  detail?: string;
+  costMultiplier: number;
+  maxChars?: number;
+}
+
+export const ELEVENLABS_PRESET_MODELS: readonly SpeechModelOption[] = [
+  { id: 'eleven_flash_v2_5', name: 'Eleven Flash v2.5', detail: 'Fast, 0.5× credits (default)', costMultiplier: 0.5, maxChars: 40_000 },
+  { id: 'eleven_turbo_v2_5', name: 'Eleven Turbo v2.5', detail: 'Low latency, 0.5× credits', costMultiplier: 0.5, maxChars: 40_000 },
+  { id: 'eleven_multilingual_v2', name: 'Eleven Multilingual v2', detail: 'Rich, expressive, 1× credits', costMultiplier: 1, maxChars: 10_000 },
+  { id: 'eleven_v3', name: 'Eleven v3', detail: 'Expressive flagship, 1× credits', costMultiplier: 1, maxChars: 5_000 },
+];
+
+export function defaultElevenLabsCostMultiplier(modelId: string): number {
+  const preset = ELEVENLABS_PRESET_MODELS.find(entry => entry.id === modelId);
+  if (preset) return preset.costMultiplier;
+  return /(?:flash|turbo|conversational)/i.test(modelId) ? 0.5 : 1;
 }
 
 export const OPENAI_TTS_VOICE_LIST: readonly SpeechVoiceOption[] = [
@@ -582,6 +605,7 @@ export const ELEVENLABS_PRESET_VOICES: readonly SpeechVoiceOption[] = [
 ];
 
 export type ElevenLabsVoicesFetcher = (options: { apiKey: string; signal: AbortSignal }) => Promise<SpeechVoiceOption[]>;
+export type ElevenLabsModelsFetcher = (options: { apiKey: string; signal: AbortSignal }) => Promise<SpeechModelOption[]>;
 
 const ELEVENLABS_VOICE_ID = /^[A-Za-z0-9]{10,40}$/;
 
@@ -622,11 +646,65 @@ export const listElevenLabsVoices: ElevenLabsVoicesFetcher = async ({ apiKey, si
   return parsed;
 };
 
+function validCostMultiplier(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.1 || value > 4) return null;
+  return Math.round(value * 100) / 100;
+}
+
+/** Parses and validates ElevenLabs GET /v1/models payloads into sorted plain-text TTS model options. */
+export function parseElevenLabsModels(payload: unknown): SpeechModelOption[] {
+  if (!Array.isArray(payload)) throw new ApiRequestError('ElevenLabs returned an unexpected models response.');
+  const seen = new Set<string>();
+  const parsed: SpeechModelOption[] = [];
+  for (const entry of payload) {
+    if (!entry || typeof entry !== 'object') continue;
+    const model = entry as {
+      model_id?: unknown;
+      name?: unknown;
+      description?: unknown;
+      can_do_text_to_speech?: unknown;
+      token_cost_factor?: unknown;
+      model_rates?: { character_cost_multiplier?: unknown };
+      max_characters_request_subscribed_user?: unknown;
+      maximum_text_length_per_request?: unknown;
+    };
+    if (model.can_do_text_to_speech !== true) continue;
+    const id = typeof model.model_id === 'string' ? model.model_id.trim() : '';
+    const name = cleanVoiceText(model.name, 80);
+    if (!ELEVENLABS_MODEL_PATTERN.test(id) || !name || seen.has(id)) continue;
+    seen.add(id);
+    const rate = validCostMultiplier(model.model_rates?.character_cost_multiplier)
+      ?? validCostMultiplier(model.token_cost_factor)
+      ?? defaultElevenLabsCostMultiplier(id);
+    const maxRaw = typeof model.max_characters_request_subscribed_user === 'number' && Number.isFinite(model.max_characters_request_subscribed_user)
+      ? model.max_characters_request_subscribed_user
+      : typeof model.maximum_text_length_per_request === 'number' && Number.isFinite(model.maximum_text_length_per_request)
+        ? model.maximum_text_length_per_request
+        : undefined;
+    const maxChars = maxRaw && maxRaw >= 100 && maxRaw <= 500_000 ? Math.floor(maxRaw) : undefined;
+    const detail = cleanVoiceText(model.description, 100);
+    parsed.push({ id, name, ...(detail ? { detail } : {}), costMultiplier: rate, ...(maxChars ? { maxChars } : {}) });
+    if (parsed.length >= 50) break;
+  }
+  parsed.sort((a, b) => {
+    if (a.id === ELEVENLABS_DEFAULT_MODEL) return -1;
+    if (b.id === ELEVENLABS_DEFAULT_MODEL) return 1;
+    return a.costMultiplier - b.costMultiplier || a.name.localeCompare(b.name);
+  });
+  return parsed;
+}
+
+/** Reads the user's ElevenLabs TTS models via the free GET /v1/models endpoint, returning validated plain-text options. */
+export const listElevenLabsModels: ElevenLabsModelsFetcher = async ({ apiKey, signal }) => (
+  parseElevenLabsModels(await fetchKeyedJson('elevenlabs', 'https://api.elevenlabs.io/v1/models', { apiKey, signal }))
+);
+
 export interface SpeechSynthesisOptions {
   provider: SpeechProvider;
   apiKey: string;
   text: string;
   voice?: string;
+  model?: string;
   signal: AbortSignal;
 }
 export type SpeechSynthesizer = (options: SpeechSynthesisOptions) => Promise<{ bytes: Buffer; mime: SpeechAudioMime }>;
@@ -665,11 +743,14 @@ export function openaiSpeechRequest(options: { apiKey: string; text: string; voi
 }
 
 /** What an ElevenLabs TTS request sends and where. Exported so tests can verify it without a network. */
-export function elevenLabsSpeechRequest(options: { apiKey: string; text: string; voice?: string }) {
+export function elevenLabsSpeechRequest(options: { apiKey: string; text: string; voice?: string; model?: string }) {
   const { apiKey, text } = options;
   if (!apiKey || apiKey.length > 8_192 || /[\r\n\x00]/.test(apiKey)) throw new ApiRequestError('Invalid provider credential.');
+  const model = (options.model ?? ELEVENLABS_DEFAULT_MODEL).trim();
+  if (!ELEVENLABS_MODEL_PATTERN.test(model)) throw new ApiRequestError('Unsupported ElevenLabs model ID.');
+  const maxChars = /^eleven_v3\b/i.test(model) ? 5_000 : ELEVENLABS_TTS_MAX_CHARS;
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > ELEVENLABS_TTS_MAX_CHARS) throw new ApiRequestError(`ElevenLabs speech text must be between 1 and ${ELEVENLABS_TTS_MAX_CHARS.toLocaleString('en-US')} characters.`);
+  if (!trimmed || trimmed.length > maxChars) throw new ApiRequestError(`ElevenLabs speech text must be between 1 and ${maxChars.toLocaleString('en-US')} characters.`);
   if (trimmed.includes(apiKey)) throw new ApiRequestError('A key cannot be sent as part of a request.');
   const voice = options.voice ?? ELEVENLABS_DEFAULT_VOICE;
   if (!/^[A-Za-z0-9]{10,40}$/.test(voice)) throw new ApiRequestError('Unsupported ElevenLabs voice ID.');
@@ -678,8 +759,9 @@ export function elevenLabsSpeechRequest(options: { apiKey: string; text: string;
   return {
     url,
     voice,
+    model,
     headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-    body: JSON.stringify({ text: trimmed, model_id: 'eleven_multilingual_v2' }),
+    body: JSON.stringify({ text: trimmed, model_id: model }),
   };
 }
 

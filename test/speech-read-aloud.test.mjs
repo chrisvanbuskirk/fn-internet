@@ -4,7 +4,7 @@ import http from 'node:http';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ELEVENLABS_DEFAULT_VOICE, ProviderUnavailableError } from '../dist/connectors/api-http.js';
+import { ELEVENLABS_DEFAULT_MODEL, ELEVENLABS_DEFAULT_VOICE, parseElevenLabsModels, ProviderUnavailableError } from '../dist/connectors/api-http.js';
 import { Agent } from '../dist/core/agent.js';
 import { noteToSpokenText } from '../dist/core/briefing-audio.js';
 import { InternetService } from '../dist/core/service.js';
@@ -74,11 +74,16 @@ test('speech settings default to free system voice, persist updates, and drive n
   assert.equal(initial.data.openaiVoice, 'marin');
   assert.equal(initial.data.elevenlabsVoice, ELEVENLABS_DEFAULT_VOICE);
   assert.equal(initial.data.elevenlabsVoiceName, 'Rachel');
+  assert.equal(initial.data.elevenlabsModel, ELEVENLABS_DEFAULT_MODEL);
+  assert.equal(initial.data.elevenlabsModelCostMultiplier, 0.5);
   assert.equal(initial.data.speed, 1);
+  assert.equal(initial.data.skipConfirmation, false);
   assert.deepEqual(initial.data.providers, []);
   assert.equal(initial.data.openaiVoices.length, 10);
   assert.ok(initial.data.elevenlabsPresets.length >= 6);
+  assert.ok(initial.data.elevenlabsModelPresets.some(m => m.id === 'eleven_flash_v2_5' && m.costMultiplier === 0.5));
   assert.match(initial.data.pricing.openai, /gpt-realtime-2\.1-mini/);
+  assert.match(initial.data.pricing.elevenlabs, /\$0\.15.*0\.5× credits/);
 
   // Legacy retired tts-1 voice stored on disk cleanly falls back to the Realtime default voice.
   service.store.settingSet('speech.settings', { provider: 'openai', openaiVoice: 'nova', speed: 1 });
@@ -92,7 +97,10 @@ test('speech settings default to free system voice, persist updates, and drive n
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { openaiVoice: 'not-a-voice' } })).status, 400);
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { openaiVoice: 'nova' } })).status, 400);
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { elevenlabsVoice: '../bad' } })).status, 400);
+  assert.equal((await call('/speech/settings', { method: 'PATCH', json: { elevenlabsModel: '../bad' } })).status, 400);
+  assert.equal((await call('/speech/settings', { method: 'PATCH', json: { elevenlabsModelCostMultiplier: 9 } })).status, 400);
   assert.equal((await call('/speech/settings', { method: 'PATCH', json: { speed: 4 } })).status, 400);
+  assert.equal((await call('/speech/settings', { method: 'PATCH', json: { skipConfirmation: 'yes' } })).status, 400);
 
   const updated = await call('/speech/settings', {
     method: 'PATCH',
@@ -101,7 +109,9 @@ test('speech settings default to free system voice, persist updates, and drive n
       openaiVoice: 'cedar',
       elevenlabsVoice: 'pNInz6obpgDQGcFmaJgB',
       elevenlabsVoiceName: 'Adam',
+      elevenlabsModel: 'eleven_multilingual_v2',
       speed: 1.5,
+      skipConfirmation: true,
     },
   });
   assert.equal(updated.status, 200);
@@ -109,7 +119,15 @@ test('speech settings default to free system voice, persist updates, and drive n
   assert.equal(updated.data.openaiVoice, 'cedar');
   assert.equal(updated.data.elevenlabsVoice, 'pNInz6obpgDQGcFmaJgB');
   assert.equal(updated.data.elevenlabsVoiceName, 'Adam');
+  assert.equal(updated.data.elevenlabsModel, 'eleven_multilingual_v2');
+  assert.equal(updated.data.elevenlabsModelCostMultiplier, 1);
+  assert.match(updated.data.pricing.elevenlabs, /\$0\.30.*1× credits/);
   assert.equal(updated.data.speed, 1.5);
+  assert.equal(updated.data.skipConfirmation, true);
+
+  const restored = await call('/speech/settings', { method: 'PATCH', json: { skipConfirmation: false } });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.data.skipConfirmation, false);
 
   // Note audio preview and /notes/{id}/audio/meta inherit the saved voice preferences.
   service.credentialSet('openai.apiKey', 'synthetic-openai-key-123456');
@@ -162,6 +180,91 @@ test('POST /speech/voices lists built-in OpenAI voices and fetches ElevenLabs vo
   assert.deepEqual(el.data.voices.map(v => v.id), ['CustomVoice123456', ELEVENLABS_DEFAULT_VOICE]);
 });
 
+test('POST /speech/models and parseElevenLabsModels dynamically load TTS models and scale ElevenLabs cost ceilings', async t => {
+  const { service, call } = await fixture(t);
+
+  // parseElevenLabsModels keeps only TTS models, reads multipliers, strips control chars, and puts Flash v2.5 first.
+  const parsed = parseElevenLabsModels([
+    { model_id: 'scribe_v3', name: 'Scribe v3', can_do_text_to_speech: false },
+    { model_id: 'eleven_multilingual_v2', name: 'Multilingual v2', can_do_text_to_speech: true, model_rates: { character_cost_multiplier: 1 }, max_characters_request_subscribed_user: 10000 },
+    { model_id: 'eleven_flash_v2_5', name: 'Eleven Flash v2.5\nFast', description: 'Ultra low latency\tTTS', can_do_text_to_speech: true, model_rates: { character_cost_multiplier: 0.5 }, max_characters_request_subscribed_user: 40000 },
+    { model_id: 'eleven_turbo_v2_5', name: 'Eleven Turbo v2.5', can_do_text_to_speech: true, token_cost_factor: 0.5, maximum_text_length_per_request: 40000 },
+    { model_id: '../invalid', name: 'Bad', can_do_text_to_speech: true },
+  ]);
+  assert.deepEqual(parsed.map(m => [m.id, m.costMultiplier]), [
+    ['eleven_flash_v2_5', 0.5],
+    ['eleven_turbo_v2_5', 0.5],
+    ['eleven_multilingual_v2', 1],
+  ]);
+  assert.equal(parsed[0].name, 'Eleven Flash v2.5 Fast');
+  assert.equal(parsed[0].detail, 'Ultra low latency TTS');
+  assert.equal(parsed[0].maxChars, 40000);
+
+  // Host app token is required on POST /speech/models.
+  assert.equal((await call('/speech/models', { method: 'POST', json: { provider: 'openai' }, omitAgentToken: true })).status, 403);
+  assert.equal((await call('/speech/models', { method: 'POST', json: { provider: 'openai' }, headers: TAILNET })).status, 403);
+
+  const oa = await call('/speech/models', { method: 'POST', json: { provider: 'openai' } });
+  assert.equal(oa.status, 200);
+  assert.equal(oa.data.fetchedFromAccount, false);
+  assert.equal(oa.data.models[0].id, 'gpt-realtime-2.1-mini');
+
+  assert.equal((await call('/speech/models', { method: 'POST', json: { provider: 'elevenlabs' } })).status, 409);
+
+  service.credentialSet('elevenlabs.apiKey', 'synthetic-elevenlabs-key-123456');
+  let fetchedKey = null;
+  service.speechModelsFetcher = async ({ apiKey }) => {
+    fetchedKey = apiKey;
+    return parsed;
+  };
+  const el = await call('/speech/models', { method: 'POST', json: { provider: 'elevenlabs' } });
+  assert.equal(el.status, 200);
+  assert.equal(fetchedKey, 'synthetic-elevenlabs-key-123456');
+  assert.equal(el.data.fetchedFromAccount, true);
+  assert.deepEqual(el.data.models.map(m => m.id), ['eleven_flash_v2_5', 'eleven_turbo_v2_5', 'eleven_multilingual_v2']);
+
+  // Flash v2.5 (0.5x) shows half the cost ceiling of Multilingual v2 (1x), and changing model invalidates digest.
+  const text = 'x'.repeat(2000);
+  const flashPreview = await call('/speech/preview', { method: 'POST', json: { provider: 'elevenlabs', text } });
+  assert.equal(flashPreview.status, 200);
+  assert.equal(flashPreview.data.model, 'eleven_flash_v2_5');
+  assert.match(flashPreview.data.cost, /at most \$0\.30 \(2,000 characters, 0\.5× credits\)/);
+
+  const multiPreview = await call('/speech/preview', { method: 'POST', json: { provider: 'elevenlabs', text, model: 'eleven_multilingual_v2' } });
+  assert.equal(multiPreview.status, 200);
+  assert.equal(multiPreview.data.model, 'eleven_multilingual_v2');
+  assert.match(multiPreview.data.cost, /at most \$0\.60 \(2,000 characters, 1× credits\)/);
+  assert.notEqual(flashPreview.data.digest, multiPreview.data.digest);
+
+  // eleven_v3 enforces its 5,000 character request cap cleanly at preview time.
+  const v3Preview = await call('/speech/preview', { method: 'POST', json: { provider: 'elevenlabs', text: 'a'.repeat(7000), model: 'eleven_v3' } });
+  assert.equal(v3Preview.status, 200);
+  assert.equal(v3Preview.data.chars, 5000);
+  assert.equal(v3Preview.data.maxChars, 5000);
+  assert.equal(v3Preview.data.truncated, true);
+
+  let synthModel = null;
+  service.speechSynthesizer = async opts => {
+    synthModel = opts.model;
+    return { bytes: FAKE_MP3, mime: 'audio/mpeg' };
+  };
+  // Using Flash's digest with Multilingual's model is rejected.
+  const mismatch = await call('/speech/synthesize', {
+    method: 'POST',
+    json: { provider: 'elevenlabs', text, model: 'eleven_multilingual_v2', digest: flashPreview.data.digest },
+  });
+  assert.equal(mismatch.status, 400);
+  assert.equal(synthModel, null);
+
+  const ok = await call('/speech/synthesize', {
+    method: 'POST',
+    json: { provider: 'elevenlabs', text, model: 'eleven_flash_v2_5', digest: flashPreview.data.digest },
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers['x-speech-model'], 'eleven_flash_v2_5');
+  assert.equal(synthModel, 'eleven_flash_v2_5');
+});
+
 test('POST /speech/preview and /speech/synthesize enforce host app token, digest cache, timeout mapping, and concurrency lock', async t => {
   const { service, call, clock } = await fixture(t);
   service.credentialSet('openai.apiKey', 'synthetic-openai-key-123456');
@@ -198,17 +301,42 @@ test('POST /speech/preview and /speech/synthesize enforce host app token, digest
   assert.match(preview.data.digest, /^[a-f0-9]{64}$/);
   assert.equal(synthCalls, 0);
 
-  // Tailnet and localhost without app token cannot preview or synthesize.
-  assert.equal((await call('/speech/preview', { method: 'POST', json: { provider: 'openai', text: 'Hello' }, headers: TAILNET })).status, 403);
-  assert.equal((await call('/speech/synthesize', {
+  // Localhost without app token cannot preview or synthesize, and paired devices without agent.approve get 403 scope_missing.
+  const noApprove = await otherDevice(service, ['library.read', 'library.write', 'agent']);
+  const noApprovePreview = await call('/speech/preview', {
+    method: 'POST',
+    json: { provider: 'openai', text: 'Hello' },
+    headers: { 'x-forwarded-for': '100.64.0.1', ...noApprove },
+  });
+  assert.equal(noApprovePreview.status, 403);
+  assert.equal(noApprovePreview.data.code, 'scope_missing');
+  const noApproveSynth = await call('/speech/synthesize', {
     method: 'POST',
     json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage', digest: preview.data.digest },
-    headers: TAILNET,
-  })).status, 403);
+    headers: { 'x-forwarded-for': '100.64.0.1', ...noApprove },
+  });
+  assert.equal(noApproveSynth.status, 403);
+  assert.equal(noApproveSynth.data.code, 'scope_missing');
   assert.equal((await call('/speech/synthesize', {
     method: 'POST',
     json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage', digest: preview.data.digest },
     omitAgentToken: true,
+  })).status, 403);
+
+  // Paired device with library.write + agent.approve CAN preview from the tailnet (with X-Fn-Internet: 1).
+  const remotePreview = await call('/speech/preview', {
+    method: 'POST',
+    json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage' },
+    headers: TAILNET,
+  });
+  assert.equal(remotePreview.status, 200);
+  assert.equal(remotePreview.data.digest, preview.data.digest);
+  // Missing X-Fn-Internet marker is still refused for remote paired devices.
+  assert.equal((await call('/speech/preview', {
+    method: 'POST',
+    json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage' },
+    headers: TAILNET,
+    omitMarker: true,
   })).status, 403);
 
   // Wrong digest is rejected with 400 and never calls synthesizer.
@@ -258,10 +386,11 @@ test('POST /speech/preview and /speech/synthesize enforce host app token, digest
   assert.deepEqual(first.buffer, FAKE_WAV);
   assert.equal(synthCalls, 1);
 
-  // Re-requesting the exact same confirmed digest within TTL serves cached bytes without billing again.
+  // Re-requesting the exact same confirmed digest from an approved paired tailnet device serves cached WAV without billing again.
   const replayed = await call('/speech/synthesize', {
     method: 'POST',
     json: { provider: 'openai', title: 'Long Article', text: longText, voice: 'sage', digest: preview.data.digest },
+    headers: TAILNET,
   });
   assert.equal(replayed.status, 200);
   assert.equal(replayed.headers['content-type'], 'audio/wav');

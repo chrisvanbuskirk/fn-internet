@@ -5,7 +5,7 @@ import { useApp } from './context.ts';
 import { native } from './native.ts';
 import { usePodcastPlayback } from './podcast-playback.tsx';
 import { chooseBestSystemVoice, chunksForArticle, chunksForChat, sortSystemVoices, SPEECH_SPEEDS, type SystemVoiceCandidate } from './speech-text.ts';
-import type { CloudSpeechProvider, ReadAloudProvider, SpeechPreview, SpeechSettingsView, SpeechVoiceOption, SpeechVoicesResult } from './types.ts';
+import type { CloudSpeechProvider, ReadAloudProvider, SpeechModelOption, SpeechModelsResult, SpeechPreview, SpeechSettingsView, SpeechVoiceOption, SpeechVoicesResult } from './types.ts';
 
 const SYSTEM_VOICE_STORAGE_KEY = 'fn-speech-system-voice';
 const MAX_CACHED_CLIPS = 6;
@@ -104,6 +104,9 @@ function useSpeechController() {
   const [elevenlabsVoices, setElevenlabsVoices] = useState<SpeechVoiceOption[]>([]);
   const [elevenlabsLoadedFromAccount, setElevenlabsLoadedFromAccount] = useState(false);
   const [loadingElevenLabsVoices, setLoadingElevenLabsVoices] = useState(false);
+  const [elevenlabsModels, setElevenlabsModels] = useState<SpeechModelOption[]>([]);
+  const [elevenlabsModelsLoadedFromAccount, setElevenlabsModelsLoadedFromAccount] = useState(false);
+  const [loadingElevenLabsModels, setLoadingElevenLabsModels] = useState(false);
 
   const [session, setSession] = useState<SpeechSession | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<SpeechPendingConfirm | null>(null);
@@ -169,8 +172,11 @@ function useSpeechController() {
       if (!next.providers.includes('elevenlabs')) {
         setElevenlabsLoadedFromAccount(false);
         setElevenlabsVoices(next.elevenlabsPresets);
+        setElevenlabsModelsLoadedFromAccount(false);
+        setElevenlabsModels(next.elevenlabsModelPresets);
       } else {
         setElevenlabsVoices(current => (current.length > 0 ? current : next.elevenlabsPresets));
+        setElevenlabsModels(current => (current.length > 0 ? current : next.elevenlabsModelPresets));
       }
     } catch { /* Non-fatal if server is restarting. */ }
   }, [server.state]);
@@ -285,7 +291,10 @@ function useSpeechController() {
     openaiVoice?: string;
     elevenlabsVoice?: string;
     elevenlabsVoiceName?: string | null;
+    elevenlabsModel?: string;
+    elevenlabsModelCostMultiplier?: number;
     speed?: number;
+    skipConfirmation?: boolean;
   }): Promise<SpeechSettingsView> => {
     const next = await api<SpeechSettingsView>('/speech/settings', { method: 'PATCH', body: patch });
     setSettings(next);
@@ -306,6 +315,18 @@ function useSpeechController() {
       return result.voices;
     } finally {
       setLoadingElevenLabsVoices(false);
+    }
+  }, []);
+
+  const loadElevenLabsModels = useCallback(async (): Promise<SpeechModelOption[]> => {
+    setLoadingElevenLabsModels(true);
+    try {
+      const result = await agentApi<SpeechModelsResult>('/speech/models', { method: 'POST', body: { provider: 'elevenlabs' } });
+      setElevenlabsModels(result.models);
+      setElevenlabsModelsLoadedFromAccount(result.fetchedFromAccount);
+      return result.models;
+    } finally {
+      setLoadingElevenLabsModels(false);
     }
   }, []);
 
@@ -486,6 +507,24 @@ function useSpeechController() {
     });
   }, [fail, podcast, resetAudio, stop]);
 
+  const cacheClipUrl = useCallback((digest: string, blob: Blob): string => {
+    const url = URL.createObjectURL(blob);
+    const cache = clipCacheRef.current;
+    if (cache.has(digest)) {
+      URL.revokeObjectURL(cache.get(digest)!);
+      cache.delete(digest);
+    }
+    cache.set(digest, url);
+    while (cache.size > MAX_CACHED_CLIPS) {
+      const oldestKey = cache.keys().next().value;
+      if (!oldestKey) break;
+      const oldestUrl = cache.get(oldestKey);
+      if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+      cache.delete(oldestKey);
+    }
+    return url;
+  }, []);
+
   const requestListen = useCallback(async (target: SpeechTarget, chosenProvider?: ReadAloudProvider) => {
     const currentSettings = settingsRef.current;
     const provider: ReadAloudProvider = chosenProvider ?? currentSettings?.provider ?? 'system';
@@ -515,12 +554,31 @@ function useSpeechController() {
           ...(target.kind === 'article' ? { title: target.title } : {}),
           text: trimSpeechInput(target.text),
           voice,
+          ...(provider === 'elevenlabs' ? { model: currentSettings.elevenlabsModel } : {}),
         },
       });
       if (reqId !== previewReqRef.current || playbackGen !== generationRef.current) return;
       const cachedUrl = clipCacheRef.current.get(preview.digest);
       if (cachedUrl) {
         playCloudAudio(target, preview, cachedUrl);
+        return;
+      }
+      if (currentSettings.skipConfirmation) {
+        setPendingConfirm(null);
+        const blob = await agentAudioBlob('/speech/synthesize', {
+          body: {
+            provider: preview.provider,
+            ...(target.kind === 'article' ? { title: target.title } : {}),
+            text: trimSpeechInput(target.text),
+            voice: preview.voice,
+            ...(preview.model ? { model: preview.model } : {}),
+            digest: preview.digest,
+          },
+        });
+        const url = cacheClipUrl(preview.digest, blob);
+        // If the user started something else or stopped playback while synthesis ran, cache the paid clip without hijacking playback.
+        if (playbackGen !== generationRef.current) return;
+        playCloudAudio(target, preview, url);
         return;
       }
       setPendingConfirm({
@@ -535,7 +593,7 @@ function useSpeechController() {
     } finally {
       if (reqId === previewReqRef.current) setPreviewingTargetId(null);
     }
-  }, [announce, fail, playCloudAudio, startSystemSpeech, systemAvailable]);
+  }, [announce, cacheClipUrl, fail, playCloudAudio, startSystemSpeech, systemAvailable]);
 
   const confirmCloudListen = useCallback(async () => {
     const current = pendingConfirm;
@@ -550,23 +608,11 @@ function useSpeechController() {
           ...(current.target.kind === 'article' ? { title: current.target.title } : {}),
           text: trimSpeechInput(current.target.text),
           voice: current.preview.voice,
+          ...(current.preview.model ? { model: current.preview.model } : {}),
           digest: confirmDigest,
         },
       });
-      const url = URL.createObjectURL(blob);
-      const cache = clipCacheRef.current;
-      if (cache.has(confirmDigest)) {
-        URL.revokeObjectURL(cache.get(confirmDigest)!);
-        cache.delete(confirmDigest);
-      }
-      cache.set(confirmDigest, url);
-      while (cache.size > MAX_CACHED_CLIPS) {
-        const oldestKey = cache.keys().next().value;
-        if (!oldestKey) break;
-        const oldestUrl = cache.get(oldestKey);
-        if (oldestUrl) URL.revokeObjectURL(oldestUrl);
-        cache.delete(oldestKey);
-      }
+      const url = cacheClipUrl(confirmDigest, blob);
       // If the user started something else or stopped playback while synthesis ran, cache the paid clip without hijacking playback.
       if (playbackGen !== generationRef.current) {
         setPendingConfirm(prev => prev && prev.preview.digest === confirmDigest ? null : prev);
@@ -580,7 +626,7 @@ function useSpeechController() {
           : prev
       ));
     }
-  }, [pendingConfirm, playCloudAudio]);
+  }, [cacheClipUrl, pendingConfirm, playCloudAudio]);
 
   const cancelConfirm = useCallback(() => {
     setPendingConfirm(null);
@@ -752,6 +798,10 @@ function useSpeechController() {
     elevenlabsLoadedFromAccount,
     loadingElevenLabsVoices,
     loadElevenLabsVoices,
+    elevenlabsModels,
+    elevenlabsModelsLoadedFromAccount,
+    loadingElevenLabsModels,
+    loadElevenLabsModels,
     session,
     pendingConfirm,
     previewingTargetId,
