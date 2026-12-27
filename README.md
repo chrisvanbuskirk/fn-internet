@@ -10,12 +10,12 @@ with your own AI agent working beside you.
 </p>
 
 <p>
-  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.5" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.5-2563eb?style=flat-square"></a>
+  <a href="https://github.com/chrisvanbuskirk/fn-internet/releases"><img alt="Public Beta v0.4.0-beta.6" src="https://img.shields.io/badge/Public_Beta-v0.4.0--beta.6-2563eb?style=flat-square"></a>
   <a href="#install"><img alt="macOS: Beta" src="https://img.shields.io/badge/macOS-Beta-16a34a?style=flat-square"></a>
   <a href="#install"><img alt="Windows and Linux: Preview" src="https://img.shields.io/badge/Windows_%26_Linux-Preview-d97706?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-475569?style=flat-square"></a>
   <a href="#build-from-source"><img alt="Node.js 24 or newer" src="https://img.shields.io/badge/Node.js-24%2B-3c873a?style=flat-square"></a>
-  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.81.0" src="https://img.shields.io/badge/OpenAPI-1.81.0-0f766e?style=flat-square"></a>
+  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.82.0" src="https://img.shields.io/badge/OpenAPI-1.82.0-0f766e?style=flat-square"></a>
 </p>
 
 <p>
@@ -41,7 +41,7 @@ with your own AI agent working beside you.
 <br>
 
 > [!IMPORTANT]
-> **fn internet is in Public Beta (v0.4.0-beta.5).** macOS is the Beta platform. Windows and Linux builds are a Preview.
+> **fn internet is in Public Beta (v0.4.0-beta.6).** macOS is the Beta platform. Windows and Linux builds are a Preview.
 >
 > - **Bug reports are open.** Please file them in [GitHub Issues](https://github.com/chrisvanbuskirk/fn-internet/issues). External pull requests remain closed during solo maintenance before 1.0.
 > - **The contracts are not frozen yet.** Until a 1.0 contract freeze, breaking changes to the API, MCP tools, and client conformance are possible.
@@ -114,14 +114,14 @@ Reading one article or listening to one podcast now means fighting through pop-u
 </picture>
 </details>
 
-## What's new in v0.4.0-beta.5
+## What's new in v0.4.0-beta.6
 
 | | |
 | --- | --- |
-| **Automatic and on-demand full articles for public feeds** | Public website feeds that carry only short excerpts now politely fetch clean full articles over plain HTTPS during sync, automatically skip and pause paywalled or blocked sites, and include per-website **Full articles** settings plus a one-click **Fetch full article** button in the reader. |
-| **Native macOS Enhanced and Premium Read Aloud voices** | Desktop Read Aloud on macOS now connects directly to Apple's `AVSpeechSynthesizer` so downloaded Enhanced and Premium voices like Zoe appear alongside system, OpenAI, and ElevenLabs voices in Settings. |
-| **Leaner desktop app** | Removed unused Playwright browser-scraping scaffolding and pre-1.0 site routes, shrinking the packaged server by 7 MiB while keeping the reader focused on open feeds and plain-HTTP articles. |
-| **Read aloud, image lightbox, and earlier Beta highlights** | Includes Read Aloud cloud providers, zoomable image galleries with sandboxed agent image review, custom X budgets, unified 24-hour schedule pickers, Create automations with chat, Podcast Recently Played recall, broadcast tower icon, right-click menus, and automatic backups from earlier `v0.4.0` betas. |
+| **Local and Tailscale models with web search** | Connect self-hosted OpenAI-compatible model servers (LM Studio, Ollama, llama.cpp, vLLM, or MLX) over DNS-pinned loopback or private Tailscale HTTPS, pick a default web search provider (Brave, Perplexity, Firecrawl, Claude Code, or Codex) with one-click confirmation cards and automatic summaries, and optionally opt out of confirmation prompts for explicit web searches or opening pages in the built-in browser. |
+| **OpenAI Realtime speech, ElevenLabs models, and mobile cloud Read Aloud** | Upgraded OpenAI Read Aloud and note audio briefings to OpenAI Realtime (`gpt-realtime-2.1-mini`), defaulted ElevenLabs to 0.5x-credit Flash v2.5 with live account model and voice loading, added a host-only toggle to skip direct cloud audio confirmations, and enabled server-encoded cloud Read Aloud streaming to approved iPhone, iPad, and Android devices over Tailscale. |
+| **Live library search in `⌘K` and smoother reading and chat** | Search library items and chats live right from `⌘K` alongside instant search-as-you-type in Everything, People, and Transcripts, ask the agent to open sites in the built-in browser, and switch agent models directly inside article chats with automatic scroll-to-bottom on new turns. |
+| **Full articles, native voices, and earlier Beta highlights** | Builds on automatic and on-demand full articles for public feeds, native macOS Enhanced and Premium Read Aloud voices, zoomable image galleries with sandboxed agent image review, custom X daily budgets, Create automations with chat, Podcast Recently Played recall, right-click menus, and automatic backups from earlier `v0.4.0` betas. |
 
 [All releases and downloads](https://github.com/chrisvanbuskirk/fn-internet/releases)
 
@@ -202,7 +202,7 @@ Google can take a few minutes to email a Takeout link, and it defaults to your b
 <details>
 <summary><strong>Private API, devices, and updates</strong></summary>
 
-- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.81.0`
+- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.82.0`
 - Private **Tailscale Serve** sharing, never public Funnel
 - OAuth 2.0 with PKCE device sign-in and QR pairing, approved on the host
 - Incremental sync for clients through `/changes`
