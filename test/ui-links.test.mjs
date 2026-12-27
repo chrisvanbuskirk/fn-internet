@@ -37,6 +37,8 @@ test('addresses open the right page, and anything odd opens one that exists', ()
   assert.deepEqual(routeFromHash(''), { view: 'today', sourceId: null });
   assert.deepEqual(routeFromHash('#nonsense'), { view: 'today', sourceId: null });
   assert.deepEqual(routeFromHash('#source/a%20b'), { view: 'source', sourceId: 'a b' });
+  assert.deepEqual(routeFromHash('#everything?q=lance%20henriksen'), { view: 'everything', sourceId: null, searchQuery: 'lance henriksen' });
+  assert.deepEqual(routeFromHash('#everything?q='), { view: 'everything', sourceId: null });
   assert.deepEqual(routeFromHash('#agent/chat-1'), { view: 'agent', sourceId: null, chatId: 'chat-1' });
   assert.deepEqual(routeFromHash('#connections'), { view: 'connections', sourceId: null });
   for (const id of ['x', 'youtube', 'bluesky', 'mastodon', 'podcasts', 'websites']) assert.deepEqual(routeFromHash(`#connection/${id}`), { view: 'connection', sourceId: null, connectionId: id });

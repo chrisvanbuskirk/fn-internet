@@ -970,7 +970,7 @@ test('Round 2 hardening: strict provider/negation/operator rules, pinned default
 
 test('skipConfirmation opt-out lets explicitly requested article and local-model web searches run immediately while keeping refusals intact', async t => {
   const { service } = library(t);
-  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: false }, 'confirmations are on by default');
+  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: false, skipBrowserConfirmation: false }, 'confirmations are on by default');
 
   let braveCalls = 0;
   service.keyedFetcher = async () => {
@@ -987,8 +987,8 @@ test('skipConfirmation opt-out lets explicitly requested article and local-model
   await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
 
   // Turn on the host-only opt-out.
-  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: true }), { skipConfirmation: true });
-  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: true });
+  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: true }), { skipConfirmation: true, skipBrowserConfirmation: false });
+  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: true, skipBrowserConfirmation: false });
 
   // 1. Model-composed query on a local model's default provider runs immediately with verified links and readUntrusted set.
   const rt = new ScriptedRuntime([
@@ -1047,10 +1047,136 @@ test('skipConfirmation opt-out lets explicitly requested article and local-model
   assert.equal(urlDecision.action, 'refuse', 'search operators stay refused even when skipConfirmation is true');
 
   // Turning it back off restores default confirmation cards.
-  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: false }), { skipConfirmation: false });
+  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: false }), { skipConfirmation: false, skipBrowserConfirmation: false });
   const backOn = webSearchDecision('Find more articles about this', 'native', 'orbital booster', 'Find more articles about this', {
     nativeAvailable: true,
     skipConfirmation: false,
   });
   assert.equal(backOn.action, 'confirm');
+});
+
+test('refused concurrent web searches do not consume paid-read budget and program calls keep person-only refusal order', async t => {
+  const { service, calls } = library(t);
+
+  // 1. Five refused web searches followed by four valid Firecrawl reads must allow all four Firecrawl reads.
+  const rt = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({
+      id: 'local-model', name: 'Local model', provider: '127.0.0.1', dataUrl: 'https://fninter.net/docs/architecture.html',
+      ready: true, version: null, method: 'other', plan: 'self-hosted', versionChecked: true, problem: null,
+    }),
+    results: [],
+    async *turn(input) {
+      const refused = await Promise.all(
+        [1, 2, 3, 4, 5].map(i => input.callTool('web_search', { provider: 'brave', query: `unasked ${i}` })),
+      );
+      this.results.push(...refused);
+      for (const u of [
+        'https://lamps.synthetic-host.org/a',
+        'https://lamps.synthetic-host.org/b',
+        'https://lamps.synthetic-host.org/c',
+        'https://lamps.synthetic-host.org/d',
+      ]) {
+        this.results.push(await input.callTool('firecrawl_read', { address: u }));
+      }
+      yield { type: 'text', text: 'Done.' };
+    },
+  };
+  const agent = new Agent(service, { runtimes: [rt] });
+  const run = await agent.begin({
+    question: 'Use Firecrawl to read https://lamps.synthetic-host.org/a https://lamps.synthetic-host.org/b https://lamps.synthetic-host.org/c https://lamps.synthetic-host.org/d',
+    runtime: 'local-model',
+  });
+  for await (const _e of run(new AbortController().signal)) { /* drain */ }
+  assert.equal(rt.results.slice(0, 5).every(r => r.status === 'refused'), true);
+  assert.equal(rt.results.slice(5).every(r => r.status === 'ok'), true, 'all 4 valid Firecrawl reads succeed after 5 refused searches');
+  assert.equal(calls.filter(c => c.provider === 'firecrawl').length, 4);
+
+  // 2. Program-sent malformed web_search still gets the person-only refusal before argument validation.
+  const progResults = [];
+  const progRt = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({
+      id: 'local-model', name: 'Local model', provider: '127.0.0.1', dataUrl: 'https://fninter.net/docs/architecture.html',
+      ready: true, version: null, method: 'other', plan: 'self-hosted', versionChecked: true, problem: null,
+    }),
+    async *turn(input) {
+      progResults.push(await input.callTool('web_search', { provider: 'not-a-provider', query: 123 }));
+      yield { type: 'text', text: 'Stopped.' };
+    },
+  };
+  const progAgent = new Agent(service, { runtimes: [progRt] });
+  const progRun = await progAgent.begin({ question: 'Search the web for news', runtime: 'local-model' }, 'program');
+  for await (const _e of progRun(new AbortController().signal)) { /* drain */ }
+  assert.equal(progResults[0]?.status, 'refused');
+  assert.equal(progResults[0]?.reason, 'Only a person can run web searches, and a program sent this message.');
+
+  // 3. Duplicate and proposal-cap-refused web_search cards refund both webSearchTotal and paidReads.
+  const dupResults = [];
+  const dupRt = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({
+      id: 'local-model', name: 'Local model', provider: '127.0.0.1', dataUrl: 'https://fninter.net/docs/architecture.html',
+      ready: true, version: null, method: 'other', plan: 'self-hosted', versionChecked: true, problem: null,
+    }),
+    async *turn(input) {
+      for (const q of ['one', 'one', 'two', 'three', 'four', 'alpha']) {
+        dupResults.push(await input.callTool('web_search', { provider: 'brave', query: q }));
+      }
+      yield { type: 'text', text: 'Proposed.' };
+    },
+  };
+  const dupAgent = new Agent(service, { runtimes: [dupRt] });
+  const dupRun = await dupAgent.begin({ question: 'Use Brave to search the web for more coverage on alpha', runtime: 'local-model' });
+  for await (const _e of dupRun(new AbortController().signal)) { /* drain */ }
+  assert.deepEqual(
+    dupResults.map(r => r.status),
+    ['pending', 'pending', 'pending', 'pending', 'refused', 'ok'],
+    'duplicate and cap-refused proposals refund webSearchTotal and paidReads so the 4th direct search still runs',
+  );
+});
+
+test('directed provider follow-up replies (including parenthetical labels and natural choices) authorize web_search while topic mentions stay blocked', () => {
+  const cases = [
+    ['Use Claude', ['claude']],
+    ['Use claude (Claude)', ['claude']],
+    ['Use Claude (Claude Code)', ['claude']],
+    ['Yes, use Claude', ['claude']],
+    ['Sure, go with Brave', ['brave']],
+    ['Let\'s use Codex', ['codex']],
+    ['Pick Brave', ['brave']],
+    ['Choose codex (OpenAI)', ['codex']],
+    ['Use Claude for Russia war costs', ['claude']],
+    ['Try Brave for chip export controls', ['brave']],
+    ['Use Claude, please', ['claude']],
+  ];
+  for (const [text, expected] of cases) {
+    assert.deepEqual(analyzeSearchIntent(text).namedProviders, expected, text);
+  }
+
+  for (const blocked of [
+    'Do not use claude (Claude)',
+    "Don't pick Brave",
+    "Don't go with Codex",
+    'Explain Claude (Anthropic)',
+    'How do I use Codex (the CLI)?',
+    'Search the web for problems with Claude (Anthropic)',
+  ]) {
+    assert.deepEqual(analyzeSearchIntent(blocked).namedProviders, [], blocked);
+  }
+
+  const said = 'Are there other articles about the costs in Russia from the war on the web?\n\u0000\nUse claude (Claude)';
+  const opts = { nativeAvailable: false, configuredProviders: ['brave', 'claude', 'codex'], defaultProvider: null };
+  assert.deepEqual(
+    webSearchDecision('Use claude (Claude)', 'claude', 'Russia war economic costs', said, { ...opts, skipConfirmation: true }),
+    { action: 'run', provider: 'claude' },
+  );
+  assert.deepEqual(
+    webSearchDecision('Use claude (Claude)', 'claude', 'Russia war economic costs', said, { ...opts, skipConfirmation: false }),
+    { action: 'confirm', provider: 'claude' },
+  );
+  assert.deepEqual(
+    webSearchDecision('Use Claude', 'claude', 'costs Russia war', said, { ...opts, skipConfirmation: false }),
+    { action: 'run', provider: 'claude' },
+  );
 });

@@ -1,15 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Square } from 'lucide-react';
 import {
-  agentFree, ask, chooseRuntime, FILL_MY_LIBRARY, markNoticeSeen, refreshAgentStatus,
+  agentFree, ask, chooseRuntime, FILL_MY_LIBRARY, markNoticeSeen,
   stopAsking, useAgentBusy, useBusyElsewhere, useChosenRuntime, useNoticeSeen, useThread,
 } from '../../lib/agent.ts';
-import { api } from '../../lib/api.ts';
-import { useApp, useTask } from '../../lib/context.ts';
 import { native } from '../../lib/native.ts';
 import { appendTopicWord, onboardingTopicsFromCatalog, RUNTIME_FOR_CLI } from '../../lib/onboarding.ts';
-import type { AgentCliReport, AgentStatus, Catalog, Item } from '../../lib/types.ts';
-import { Answers, BusyElsewhere, FirstUseNotice, loginLabel } from '../Ask.tsx';
+import type { AgentStatus, Catalog, Item } from '../../lib/types.ts';
+import { useAgentCliReport } from '../AgentProviders.tsx';
+import { Answers, BusyElsewhere, FirstUseNotice, loginLabel, runtimeChoices } from '../Ask.tsx';
 import { WizardIcon } from './WizardIcons.tsx';
 
 const THREAD_KEY = 'onboarding';
@@ -26,51 +25,17 @@ export function HelperStep({
   onOpenItem(item: Item): void;
   onChanged(): Promise<void>;
 }) {
-  const { epoch, server } = useApp();
   const { runtime, ready } = useChosenRuntime(agentStatus);
   const busy = useAgentBusy();
   const busyElsewhere = useBusyElsewhere();
   const thread = useThread(THREAD_KEY);
   const seen = useNoticeSeen(runtime?.id ?? '');
 
-  const [report, setReport] = useState<AgentCliReport | null>(null);
-  const [checking, check] = useTask();
+  const { report, checking, refresh: refreshFull } = useAgentCliReport();
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState(FILL_MY_LIBRARY);
   const [picked, setPicked] = useState<string[]>([]);
-  const reportRef = useRef<AgentCliReport | null>(null);
-  const reprobingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  reportRef.current = report;
-
-  // Explicit click checks both local CLI sign-in and npm releases.
-  const refreshFull = useCallback(() => check(async () => {
-    setReport(await api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: {} }));
-    refreshAgentStatus();
-  }), [check]);
-
-  useEffect(() => {
-    if (server.state !== 'running') return;
-    let active = true;
-    void api<AgentCliReport>('/agent-clis')
-      .then(next => { if (active) setReport(next); })
-      .catch(() => {});
-
-    // Silent focus re-probe checks local CLI sign-in only (checkReleases: false never queries npm),
-    // whenever a CLI isn't signed in yet, so returning from Terminal updates automatically.
-    const onFocus = () => {
-      const current = reportRef.current;
-      if (reprobingRef.current || !current?.available) return;
-      if (!current.items.some(tool => !tool.signedIn)) return;
-      reprobingRef.current = true;
-      void api<AgentCliReport>('/agent-clis/refresh', { method: 'POST', body: { checkReleases: false } })
-        .then(next => { if (active) { setReport(next); refreshAgentStatus(); } })
-        .catch(() => {})
-        .finally(() => { reprobingRef.current = false; });
-    };
-    window.addEventListener('focus', onFocus);
-    return () => { active = false; window.removeEventListener('focus', onFocus); };
-  }, [epoch, server.state]);
 
   const topics = useMemo(() => onboardingTopicsFromCatalog(catalog).slice(0, 10), [catalog]);
   const exchanges = thread?.exchanges ?? [];
@@ -92,7 +57,7 @@ export function HelperStep({
 
   // Ready state: at least one agent runtime is ready, or the user's chosen local model is configured.
   if (runtime && (runtime.ready || ready.length > 0)) {
-    const helperChoices = ready.some(entry => entry.id === runtime.id) ? ready : [runtime, ...ready];
+    const helperChoices = runtimeChoices(runtime, ready);
     return (
       <div className="wiz-col">
         <span className="wiz-badge"><WizardIcon name="spark" size={26} /></span>

@@ -2,9 +2,10 @@
  * Text-only Markdown parser for on-board agent answers.
  *
  * Security boundary: answers never produce raw HTML, clickable arbitrary links, or images.
- * Only core-verified citations (handled by the caller on leaf text nodes) become interactive.
- * Parsing is strictly linear-time with bounded inline nesting so hostile model output cannot
- * stall the window or create remote requests.
+ * Only core-verified library citations and web_search links matched via ParseInlineOptions
+ * (plus citations handled by the caller on leaf text nodes) become interactive; unverified
+ * targets stay literal text. Parsing is strictly linear-time with bounded inline nesting so
+ * hostile model output cannot stall the window or create remote requests.
  */
 
 export type AnswerBlock =
@@ -243,25 +244,18 @@ function scanMarkdownLink(text: string, start: number, allowImage = false): { la
     } else if (ch === ')') {
       parenDepth -= 1;
       if (parenDepth === 0) {
-        const label = text.slice(start + 1, j);
-        const rawTarget = text.slice(j + 2, k).trim();
-        if (!rawTarget) return null;
-        // Support optional Markdown link title: `[Title](https://example.org "Optional Title")` or `'Optional Title'`.
-        const titled = /^(\S+)\s+(?:"[^"\n]*"|'[^'\n]*')$/.exec(rawTarget);
-        const target = titled ? titled[1]! : rawTarget;
-        if (!target || /\s/.test(target)) return null;
-        return { label, target, end: k + 1 };
+        const target = text.slice(j + 2, k);
+        if (!target) return null;
+        return { label: text.slice(start + 1, j), target, end: k + 1 };
       }
     } else if (/\s/.test(ch)) {
       // Allow whitespace inside an optional quoted title at the end of `(... "title")`.
       const tail = text.slice(k);
       const titleMatch = /^\s+(?:"[^"\n]*"|'[^'\n]*')\s*\)/.exec(tail);
       if (titleMatch && parenDepth === 1) {
-        const closeAt = k + titleMatch[0].length - 1;
-        const label = text.slice(start + 1, j);
-        const target = text.slice(j + 2, k).trim();
-        if (!target || /\s/.test(target)) return null;
-        return { label, target, end: closeAt + 1 };
+        const target = text.slice(j + 2, k);
+        if (!target) return null;
+        return { label: text.slice(start + 1, j), target, end: k + titleMatch[0].length };
       }
       return null;
     }
@@ -444,6 +438,33 @@ export function parseAnswerInline(text: string, depth = 0, options?: ParseInline
 }
 
 /**
+ * Builds ParseInlineOptions that accept only core-verified citation targets (when `matchCitationTarget`
+ * matches) or normalized URLs present in `verifiedUrls`, leaving every other target literal text.
+ */
+export function verifiedInlineOptions(
+  verifiedUrls: { readonly size: number; has(url: string): boolean },
+  normalizeUrl: (raw: string) => string | null,
+  matchCitationTarget?: (target: string) => string | null,
+): ParseInlineOptions {
+  return {
+    matchLinkTarget: target => {
+      if (matchCitationTarget) {
+        const cited = matchCitationTarget(target);
+        if (cited) return { kind: 'citation', target: cited };
+      }
+      if (!verifiedUrls.size) return null;
+      const safe = normalizeUrl(target);
+      return safe && verifiedUrls.has(safe) ? { kind: 'web', target: safe } : null;
+    },
+    matchBareUrl: candidate => {
+      if (!verifiedUrls.size) return null;
+      const safe = normalizeUrl(candidate);
+      return safe && verifiedUrls.has(safe) ? safe : null;
+    },
+  };
+}
+
+/**
  * Collects every normalized verified URL that AnswerText will render as an interactive inline link,
  * using the exact same block and inline parser as AnswerText so inline rendering and SearchLinks
  * deduplication can never disagree.
@@ -456,20 +477,7 @@ export function collectRenderedVerifiedUrls(
 ): Set<string> {
   const rendered = new Set<string>();
   if (!raw || !verifiedUrls.size || !/https?:\/\//i.test(raw)) return rendered;
-  const options: ParseInlineOptions = {
-    matchLinkTarget: target => {
-      if (matchCitationTarget) {
-        const cited = matchCitationTarget(target);
-        if (cited) return { kind: 'citation', target: cited };
-      }
-      const safe = normalizeUrl(target);
-      return safe && verifiedUrls.has(safe) ? { kind: 'web', target: safe } : null;
-    },
-    matchBareUrl: candidate => {
-      const safe = normalizeUrl(candidate);
-      return safe && verifiedUrls.has(safe) ? safe : null;
-    },
-  };
+  const options = verifiedInlineOptions(verifiedUrls, normalizeUrl, matchCitationTarget);
   const visit = (nodes: readonly AnswerInline[]) => {
     for (const node of nodes) {
       if (node.type === 'link' && node.kind === 'web') rendered.add(node.target);

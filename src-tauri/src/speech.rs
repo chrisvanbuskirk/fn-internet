@@ -150,20 +150,28 @@ mod macos {
         impl SpeechDelegate {
             #[unsafe(method(speechSynthesizer:didStartSpeechUtterance:))]
             unsafe fn did_start(&self, _synthesizer: *mut AnyObject, utterance: *mut AnyObject) {
-                self.emit_if_active(utterance as usize, "start");
+                self.emit_matching(utterance as usize, "start", false);
             }
 
             #[unsafe(method(speechSynthesizer:didFinishSpeechUtterance:))]
             unsafe fn did_finish(&self, _synthesizer: *mut AnyObject, utterance: *mut AnyObject) {
-                self.finish_matching(utterance as usize, "end");
+                self.emit_matching(utterance as usize, "end", true);
             }
 
             #[unsafe(method(speechSynthesizer:didCancelSpeechUtterance:))]
             unsafe fn did_cancel(&self, _synthesizer: *mut AnyObject, utterance: *mut AnyObject) {
-                self.finish_matching(utterance as usize, "cancel");
+                self.emit_matching(utterance as usize, "cancel", true);
             }
         }
     );
+
+    fn emit_speech_event(app: &AppHandle, id: u64, kind: &'static str) {
+        let _ = app.emit_to(
+            EventTarget::webview(APP_WEBVIEW),
+            EVENT_NAME,
+            NativeSpeechEvent { id, kind },
+        );
+    }
 
     impl SpeechDelegate {
         fn new(app: AppHandle, mtm: MainThreadMarker) -> Retained<Self> {
@@ -180,40 +188,21 @@ mod macos {
             }
         }
 
-        fn emit_if_active(&self, ptr: usize, kind: &'static str) {
-            let matched = {
-                let Ok(guard) = self.ivars().active.lock() else { return };
-                match *guard {
-                    Some(current) if current.ptr == ptr => Some(current.id),
-                    _ => None,
-                }
-            };
-            if let Some(id) = matched {
-                let _ = self.ivars().app.emit_to(
-                    EventTarget::webview(APP_WEBVIEW),
-                    EVENT_NAME,
-                    NativeSpeechEvent { id, kind },
-                );
-            }
-        }
-
-        fn finish_matching(&self, ptr: usize, kind: &'static str) {
+        fn emit_matching(&self, ptr: usize, kind: &'static str, clear: bool) {
             let matched = {
                 let Ok(mut guard) = self.ivars().active.lock() else { return };
                 match *guard {
                     Some(current) if current.ptr == ptr => {
-                        *guard = None;
+                        if clear {
+                            *guard = None;
+                        }
                         Some(current.id)
                     }
                     _ => None,
                 }
             };
             if let Some(id) = matched {
-                let _ = self.ivars().app.emit_to(
-                    EventTarget::webview(APP_WEBVIEW),
-                    EVENT_NAME,
-                    NativeSpeechEvent { id, kind },
-                );
+                emit_speech_event(&self.ivars().app, id, kind);
             }
         }
     }
@@ -293,24 +282,25 @@ mod macos {
         })
     }
 
-    fn stop_on_main() {
-        CONTROLLER.with(|cell| {
-            let mut ctrl = cell.borrow_mut();
-            if let Some(delegate) = ctrl.delegate.as_ref() {
-                delegate.set_active(None);
-            }
-            if let Some(synth) = ctrl.synthesizer.take() {
-                unsafe {
-                    let _: () = msg_send![&*synth, setDelegate: std::ptr::null::<AnyObject>()];
-                    let speaking: bool = msg_send![&*synth, isSpeaking];
-                    let paused: bool = msg_send![&*synth, isPaused];
-                    if speaking || paused {
-                        let _: bool = msg_send![&*synth, stopSpeakingAtBoundary: AV_SPEECH_BOUNDARY_IMMEDIATE];
-                    }
+    fn teardown_controller(ctrl: &mut Controller) {
+        if let Some(delegate) = ctrl.delegate.as_ref() {
+            delegate.set_active(None);
+        }
+        if let Some(synth) = ctrl.synthesizer.take() {
+            unsafe {
+                let _: () = msg_send![&*synth, setDelegate: std::ptr::null::<AnyObject>()];
+                let speaking: bool = msg_send![&*synth, isSpeaking];
+                let paused: bool = msg_send![&*synth, isPaused];
+                if speaking || paused {
+                    let _: bool = msg_send![&*synth, stopSpeakingAtBoundary: AV_SPEECH_BOUNDARY_IMMEDIATE];
                 }
             }
-            ctrl.delegate = None;
-        });
+        }
+        ctrl.delegate = None;
+    }
+
+    fn stop_on_main() {
+        CONTROLLER.with(|cell| teardown_controller(&mut cell.borrow_mut()));
     }
 
     /// Resolves an AVSpeechSynthesisVoice by identifier, falling back to scanning installed
@@ -355,11 +345,7 @@ mod macos {
                     AnyClass::get(c"AVSpeechUtterance"),
                     AnyClass::get(c"AVSpeechSynthesisVoice"),
                 ) else {
-                    let _ = handle.emit_to(
-                        EventTarget::webview(APP_WEBVIEW),
-                        EVENT_NAME,
-                        NativeSpeechEvent { id, kind: "error" },
-                    );
+                    emit_speech_event(&handle, id, "error");
                     return;
                 };
 
@@ -378,19 +364,7 @@ mod macos {
                     };
 
                     if needs_fresh {
-                        if let Some(delegate) = ctrl.delegate.as_ref() {
-                            delegate.set_active(None);
-                        }
-                        if let Some(old) = ctrl.synthesizer.take() {
-                            unsafe {
-                                let _: () = msg_send![&*old, setDelegate: std::ptr::null::<AnyObject>()];
-                                let speaking: bool = msg_send![&*old, isSpeaking];
-                                let paused: bool = msg_send![&*old, isPaused];
-                                if speaking || paused {
-                                    let _: bool = msg_send![&*old, stopSpeakingAtBoundary: AV_SPEECH_BOUNDARY_IMMEDIATE];
-                                }
-                            }
-                        }
+                        teardown_controller(&mut ctrl);
                         let delegate = SpeechDelegate::new(handle.clone(), mtm);
                         let synth: Option<Retained<AnyObject>> = unsafe {
                             let alloc: *mut AnyObject = msg_send![synth_cls, alloc];
@@ -412,11 +386,7 @@ mod macos {
                     }
 
                     let (Some(synth), Some(delegate)) = (ctrl.synthesizer.as_ref(), ctrl.delegate.as_ref()) else {
-                        let _ = handle.emit_to(
-                            EventTarget::webview(APP_WEBVIEW),
-                            EVENT_NAME,
-                            NativeSpeechEvent { id, kind: "error" },
-                        );
+                        emit_speech_event(&handle, id, "error");
                         return;
                     };
 
@@ -425,11 +395,7 @@ mod macos {
                             let voice = resolve_voice(voice_cls, uri);
                             if voice.is_null() {
                                 // Never silently fall back to compact Samantha when an explicit voice ID is unavailable.
-                                let _ = handle.emit_to(
-                                    EventTarget::webview(APP_WEBVIEW),
-                                    EVENT_NAME,
-                                    NativeSpeechEvent { id, kind: "error" },
-                                );
+                                emit_speech_event(&handle, id, "error");
                                 return;
                             }
                             voice
@@ -440,11 +406,7 @@ mod macos {
                         let ns_text = NSString::from_str(&text);
                         let utterance: Option<Retained<AnyObject>> = msg_send![utter_cls, speechUtteranceWithString: &*ns_text];
                         let Some(utterance) = utterance else {
-                            let _ = handle.emit_to(
-                                EventTarget::webview(APP_WEBVIEW),
-                                EVENT_NAME,
-                                NativeSpeechEvent { id, kind: "error" },
-                            );
+                            emit_speech_event(&handle, id, "error");
                             return;
                         };
 

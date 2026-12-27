@@ -16,7 +16,7 @@
 <h2 id="how-it-fits-together">How it fits together</h2>
 <p>Your Mac holds the library and runs the agent. Content comes in on one side, and your other devices read it on the other.</p>
 <div class="diagram" style="--min:860px">
-<svg viewBox="0 0 1080 430" role="img" aria-label="Content comes from feeds, people, and, in version 2, sites you sign in to. It's collected on your hours into your Mac, which holds the library, the on-board agent, the Mac app, and the server and API, with an installer anyone can run in version 1 and search by meaning in version 2. Your other devices reach the Mac over your tailnet: the iPhone and iPad app are version 1, and Android and another Mac wait for version 2.">
+<svg viewBox="0 0 1080 430" role="img" aria-label="Content comes from feeds, public full articles, and people. It's collected on your hours into your Mac, which holds the library, the on-board agent, the Mac app, a signed installer with automatic updates, and the server and API, with search by meaning in version 2. Your other devices reach the Mac over your tailnet: the iPhone, iPad, and Android companion apps are built, and another Mac as a client waits for version 2.">
 <defs>
 <marker id="roadmap-arrow" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path class="d-head" d="M0 0.5 L8 4 L0 7.5 Z"/></marker>
 </defs>
@@ -38,8 +38,8 @@
 <text class="d-title" x="44" y="143">People</text>
 <text class="d-sub" x="44" y="161">X, Bluesky, Mastodon</text>
 <rect class="d-box d-future" x="30" y="188" width="248" height="56" rx="8"/>
-<text class="d-title" x="44" y="211">Sites you sign in to (v2)</text>
-<text class="d-sub" x="44" y="229">Whole articles from chosen sections</text>
+<text class="d-title" x="44" y="211">Private feeds &amp; mail (v2)</text>
+<text class="d-sub" x="44" y="229">Non-scraping paid reading options</text>
 <rect class="d-box" x="408" y="48" width="264" height="52" rx="8"/>
 <text class="d-title" x="422" y="69">Library</text>
 <text class="d-sub" x="422" y="86">Items, articles, transcripts, chats, notes</text>
@@ -48,65 +48,60 @@
 <text class="d-sub" x="422" y="146">Made by a small model on the Mac</text>
 <rect class="d-box" x="408" y="168" width="264" height="52" rx="8"/>
 <text class="d-title" x="422" y="189">On-board agent</text>
-<text class="d-sub" x="422" y="206">Claude Code, Codex, or Grok</text>
+<text class="d-sub" x="422" y="206">Claude, Codex, Grok, or Local</text>
 <rect class="d-box" x="408" y="228" width="264" height="52" rx="8"/>
 <text class="d-title" x="422" y="249">Mac app</text>
 <text class="d-sub" x="422" y="266">Home, the reader, podcasts, Ask</text>
 <rect class="d-box" x="408" y="288" width="264" height="52" rx="8"/>
 <text class="d-title" x="422" y="309">Server and API</text>
 <text class="d-sub" x="422" y="326">This computer and your tailnet only</text>
-<rect class="d-box d-future" x="408" y="348" width="264" height="52" rx="8"/>
+<rect class="d-box" x="408" y="348" width="264" height="52" rx="8"/>
 <text class="d-title" x="422" y="369">An installer anyone can run</text>
 <text class="d-sub" x="422" y="386">Signed, no terminal, updates itself</text>
 <rect class="d-box" x="802" y="52" width="248" height="56" rx="8"/>
 <text class="d-title" x="816" y="75">iPhone (v1)</text>
-<text class="d-sub" x="816" y="93">Offline copy, podcasts, reading</text>
-<rect class="d-box d-future" x="802" y="120" width="248" height="56" rx="8"/>
+<text class="d-sub" x="816" y="93">Offline copy, podcasts, reading, Ask</text>
+<rect class="d-box" x="802" y="120" width="248" height="56" rx="8"/>
 <text class="d-title" x="816" y="143">iPad (v1)</text>
 <text class="d-sub" x="816" y="161">The same app on a wide screen</text>
-<rect class="d-box d-future" x="802" y="188" width="248" height="56" rx="8"/>
-<text class="d-title" x="816" y="211">Android (v2)</text>
-<text class="d-sub" x="816" y="229">A second app on the same API</text>
+<rect class="d-box" x="802" y="188" width="248" height="56" rx="8"/>
+<text class="d-title" x="816" y="211">Android (clients repo)</text>
+<text class="d-sub" x="816" y="229">Companion app on the same API</text>
 <rect class="d-box d-future" x="802" y="256" width="248" height="56" rx="8"/>
 <text class="d-title" x="816" y="279">Another Mac (v2)</text>
 <text class="d-sub" x="816" y="297">The Mac app reading this library</text>
 </svg>
 </div>
-<p>Dashed boxes aren't built yet; boxes marked v2 wait for version 2. The rest is built, and the iPhone app has started: it reads whole articles and marks things read and saved. A client talks only to your Mac. It never reaches a publisher or a model company itself, and every device you approve shares the one library.</p>
+<p>Dashed boxes aren't built yet; boxes marked v2 wait for version 2. The rest is built, including signed macOS installers with in-app updates, and the iPhone, iPad, and Android companion apps. A client talks only to your Mac. It never reaches a publisher or a model company itself, and every device you approve shares the one library.</p>
 
 <h2 id="version-1">Version 1</h2>
 <p>Four focused areas, in the order to work on them. The iPhone and iPad client and the Mac/core work can proceed in parallel. Each area's working items are in the <a href="todo.html#version-1">to-do</a>.</p>
 <div class="scroll"><table>
 <thead><tr><th></th><th>Focus</th><th>Where it stands</th><th>Next step</th><th>Waits on</th></tr></thead>
 <tbody>
-<tr><td>1</td><td><a href="#clients">iPhone and iPad client</a></td><td>Online-only iPhone reader that shows whole articles and marks read and saved, with no images or audio</td><td>Offline copy on the phone, podcast playback, and daily reader polish</td><td>Pricing decision for App Store</td></tr>
-<tr><td>2</td><td><a href="#v1-reading">Everyday reading basics</a></td><td>All core and Mac pieces are built (mark all read, FTS5 item search, save-any-URL, fairer Today shares, and source folders)</td><td>iOS Share Sheet under iPhone client</td><td>Nothing</td></tr>
-<tr><td>3</td><td><a href="#fixes-and-cleanup">Fixes and surface cleanup</a></td><td>X channel rules, Mastodon length counting, MCP trim (64 to 18 tools), embedded-only sponsor skipping, and macOS Browser error pages are done</td><td>Podcast sign-off, freeze CLI/Grok</td><td>Podcast behavior choices</td></tr>
-<tr><td>4</td><td><a href="#ready-for-someone-else">Ready for someone else</a></td><td>Signed for the owner's own Macs only; setup needs a terminal; real-model checks unfinished</td><td>Developer ID signing, no-terminal first run, Claude/Codex QA</td><td>Developer ID cert &amp; X app decision</td></tr>
+<tr><td>1</td><td><a href="#clients">iPhone and iPad client</a></td><td>Built for iPhone, iPad, and Mac Catalyst with offline sync, podcast playback, Share Sheet, Read Aloud, image viewer, and Agent chat (plus companion Android app in the separate clients repo)</td><td>TestFlight and App Store / Google Play distribution</td><td>Pricing decision for App Store</td></tr>
+<tr><td>2</td><td><a href="#v1-reading">Everyday reading basics</a></td><td>All core, Mac, and mobile pieces are built (mark all read, FTS5 item search, save-any-URL + Share Sheet, plain-HTTP public full-article fetching, fairer Today shares, and source folders)</td><td>Done</td><td>Nothing</td></tr>
+<tr><td>3</td><td><a href="#fixes-and-cleanup">Fixes and surface cleanup</a></td><td>X channel rules, Mastodon length counting, MCP trim (64 to 18 tools), embedded-only sponsor skipping, Playwright removal, and macOS Browser error pages are done</td><td>Podcast sign-off, freeze CLI/Grok</td><td>Podcast behavior choices</td></tr>
+<tr><td>4</td><td><a href="#ready-for-someone-else">Ready for someone else</a></td><td>Developer ID signing/notarization, setup wizard, signed in-app updates, and live Claude <code>2.1.354</code> / Codex <code>0.179.0</code> checks are done</td><td>Codex <code>0.180.0</code> live check, real social checks, CLI settings check, accessibility pass</td><td>X app decision</td></tr>
 </tbody>
 </table></div>
 
 <h3 id="clients">iPhone and iPad client</h3>
-<p>The Mac app is free, and the phone and tablet app is what people pay for. Right now the iPhone app is only ~1,300 lines of Swift and does too little to stand on its own. Version 1 isn't done until the library is genuinely good to read and listen to away from the Mac.</p>
+<p>The Mac app is free, and the phone and tablet companion apps bring your library everywhere over Tailscale. Core reading, offline caching, podcast playback, Read Aloud, image viewer, Share Sheet, iPad layout, and Agent chat are now built.</p>
 <h4 id="clients-built">Built</h4>
 <ul>
 <li><a href="client-login-plan.html">Sign-in for a device</a>, approved on the Mac, with no passwords.</li>
 <li>An API made for clients: <a href="api.html#versions">versions</a>, <a href="api.html#keeping-a-copy-in-step">changes since a cursor</a>, <a href="api.html#errors">error codes that never change meaning</a>, <a href="api.html#sending-a-change-again">a change sent again answering once</a>, and <a href="api.html#pages-that-hold-still">lists that hold still</a> while they're paged.</li>
 <li><a href="api.html#playing-on-a-phone">Audio a phone's player can open, and pictures it can keep</a>, and <a href="api.html#whole-text">one article's whole text</a>.</li>
-<li>An <a href="api.html#iphone-reader">iPhone reader</a> that finds the Mac on your tailnet, signs in, and lists Today, each section, Saved, Everything, and Up Next.</li>
-<li><strong>Read.</strong> <a href="api.html#iphone-reader-text">Whole articles on the phone</a>, saying whether it's the whole article or an excerpt.</li>
-<li><strong>Change.</strong> <a href="api.html#iphone-reader-changes">Mark read and save from the phone</a>, when the Mac allowed changes at sign-in.</li>
+<li>In-repo reference Apple client (<code>clients/iphone/</code>) covering tailnet discovery, OAuth + PKCE sign-in, offline library cache and <code>/changes</code> sync with <code>at</code> timestamps, background podcast playback with Lock Screen controls and offline episode caching, Share Sheet ("Save to fn internet"), and basic Agent chat.</li>
+<li>Full companion Apple (iPhone, iPad, Mac Catalyst) and Android apps in the separate clients repository, adding QR pairing, Read Aloud with in-app voice pickers, zoomable image galleries with Ask agent image attachment staging, Recently Played recall, WAV/MP3 Notes audio caching, automatic web search continuation summaries, and paired-device Stop.</li>
 <li><strong>Build in CI.</strong> Compiles and tests <code>clients/iphone</code> on GitHub Actions' macOS runner whenever iPhone files change.</li>
 </ul>
-<h4 id="clients-left">Left to build for version 1, in order</h4>
+<h4 id="clients-left">Left to build for version 1</h4>
 <ol>
-<li><strong>Keep.</strong> A local copy on the phone, so it opens when the Mac is asleep or out of reach, with offline read/save synced via <code>at</code>.</li>
-<li><strong>Listen.</strong> Real podcast playback (background audio, lock-screen controls, Up Next and position synced with the Mac, offline episode copies from the Mac).</li>
-<li><strong>Use every day.</strong> Thumbnails and avatars, unread filter, local search, mark all read, and an iOS Share Sheet ("Save to fn internet").</li>
-<li><strong>iPad.</strong> The same app, laid out for a wide screen.</li>
-<li><strong>Distribute.</strong> App Store or TestFlight distribution under an Apple developer account. Decision 4.</li>
+<li><strong>Distribute.</strong> App Store / TestFlight distribution under an Apple developer account (and Google Play distribution for the companion Android app). Decision 4.</li>
 </ol>
-<p>Agent chat on the phone, Android, and another Mac connecting as a client move to <a href="#version-2">version 2</a> so the iPhone and iPad reading and listening experience ships first.</p>
+<p>Another Mac connecting as a desktop client moves to <a href="#version-2">version 2</a>.</p>
 
 <h3 id="v1-reading">Everyday reading basics</h3>
 <p>Small-to-medium reader fundamentals pulled up from version 2 because new users notice them immediately. All core and Mac pieces are built: mark all read, full-text item search via the library's FTS5 index, saving any public URL to read later (<code>POST /items/save-url</code>), fairer Today shares (per-section candidate pools, kind-aware freshness, balanced section turns, and plain-word reasons), and source folders for the sidebar and OPML. The iOS Share Sheet wires up to <code>POST /items/save-url</code> under the iPhone client track above.</p>
@@ -122,17 +117,13 @@
 <p>Everything so far has run for one person on one Mac. A paid client needs a Mac app that a person who isn't a developer can install, trust, and keep current.</p>
 <h4 id="release-stands">Where it stands</h4>
 <ul>
-<li>The Mac app is <a href="desktop.html#signed-builds-for-your-own-macs">signed with a development certificate</a>, which works on the owner's own Macs and nowhere else. It isn't notarized.</li>
-<li>Setup means a terminal: installing an agent CLI, signing in to it, keys, and Tailscale for phones.</li>
-<li>Installing a new version is a build and a copy by hand.</li>
-<li>The agent's limits are enforced in code and tested with scripted models. Real models have had a few checks by hand.</li>
+<li>The Mac app is <strong>Developer ID signed, notarized, and stapled</strong> in CI for Apple Silicon and Intel, with <code>SHA256SUMS.txt</code> and Ed25519-signed in-app updates via GitHub Releases (<code>latest.json</code>).</li>
+<li>The full-window first-run setup wizard handles content kinds, starter tiles, OPML/Takeout import, Bluesky/Mastodon setup, and optional agent discovery; installing or signing into a cloud agent CLI still uses a terminal if the person wants one (or they can point at a local/Tailscale OpenAI-compatible server in Settings).</li>
+<li>Live real-model checks passed for Claude Code <code>2.1.354</code> and Codex <code>0.179.0</code>; Codex <code>0.180.0</code> passed review and awaits a live check.</li>
 </ul>
 <h4 id="release-left">Left to build, in order</h4>
 <ol>
-<li><strong>Developer ID signing and notarization</strong> for the Mac app. It needs a certificate only the owner can create.</li>
-<li><strong>A first run with no terminal.</strong> The guided setup flow (agent CLI probe, Websites/Podcasts OPML, YouTube Takeout CSV, branched social setup, optional agent discovery chat, and Home theme picker) is built; installing or signing into an agent CLI still uses a terminal if the person wants an agent.</li>
-<li><strong>Automatic updates</strong>, from signed installers built in CI.</li>
-<li><strong>Real checks of the agent</strong>, which are the owner's to run because they use real plans and test accounts: Claude Code and Codex against real models, more injection attempts, and real posts on Bluesky and Mastodon.</li>
+<li><strong>Remaining real checks of the agent and social channels</strong>, which are the owner's to run because they use real plans and test accounts: Codex <code>0.180.0</code> live check, more injection attempts, and real posts on Bluesky and Mastodon.</li>
 <li><strong>The settings check for agent CLIs</strong>, so an update that adds a setting is caught before it runs. See the <a href="cli-upkeep-plan.html">CLI upkeep plan</a>.</li>
 <li><strong>Home with a keyboard, VoiceOver, and non-Latin text.</strong></li>
 <li><strong>X for other people.</strong> Decision 6.</li>
@@ -140,15 +131,15 @@
 <p>Windows and Linux aren't in version 1. The server and the shell are tested on both, and the app's window has never run on either. Version 1 is the Mac, the iPhone, and the iPad.</p>
 
 <h2 id="decisions">Decisions</h2>
-<p>Seven product decisions were tracked for version 1. Four are now settled, two remain open for version 1 (plus creating the Developer ID certificate), and one moved to version 2.</p>
+<p>Seven product decisions were tracked for version 1. Five are now settled or superseded, and two remain open for version 1.</p>
 <div class="scroll"><table>
 <thead><tr><th></th><th>Decision</th><th>Status / Recommended</th><th>Holds</th></tr></thead>
 <tbody>
-<tr><td>1</td><td>May the agent find its own way around a site you accepted?</td><td><strong>Decided on November 28, 2026: B.</strong> It learns a site once, and you accept what it found. Scheduled collection stays free of any model. See <a href="#the-standing-question">the three answers</a></td><td>Sites (v2)</td></tr>
-<tr><td>2</td><td>Which browser collects sites?</td><td><strong>Decided on November 28, 2026: the app's own Chrome profile</strong>, moved by code. It can run at 07:00 with your Chrome closed</td><td>Sites (v2)</td></tr>
-<tr><td>3</td><td>Does the phone get the agent in version 1?</td><td><strong>Decided on December 6, 2026: no.</strong> Ship a strong offline reader and podcast player first; add iPhone agent chat in version 2</td><td>Later clients (v2)</td></tr>
+<tr><td>1</td><td>May the agent find its own way around a site you accepted?</td><td><strong>Superseded on December 24, 2026: retired.</strong> Originally decided B on November 28, 2026; automated browser scraping was later retired in favor of plain-HTTP public full-article fetching</td><td>None (retired)</td></tr>
+<tr><td>2</td><td>Which browser collects sites?</td><td><strong>Superseded on December 24, 2026: retired.</strong> Originally decided on the app's own Chrome profile; Playwright/Chrome collection was retired after live anti-bot testing</td><td>None (retired)</td></tr>
+<tr><td>3</td><td>Does the phone get the agent in version 1?</td><td><strong>Decided on December 6, 2026 (not a 1.0 blocker), and later built ahead of schedule</strong> in both the reference client and the companion Apple and Android apps</td><td>Done</td></tr>
 <tr><td>4</td><td>How is the phone app paid for?</td><td><strong>Open.</strong> One price up front is the least to build, because nothing has to check a subscription</td><td>iPhone/iPad App Store (v1)</td></tr>
-<tr><td>5</td><td>Does version 1 wait for Android?</td><td><strong>Decided on December 6, 2026: no.</strong> Release with Mac, iPhone, and iPad; let Android follow on the same API in version 2</td><td>Later clients (v2)</td></tr>
+<tr><td>5</td><td>Does version 1 wait for Android?</td><td><strong>Decided on December 6, 2026: no (not a 1.0 blocker).</strong> A companion Android app is already built in the separate clients repository on the same API; Google Play distribution can follow</td><td>Play Store (v2)</td></tr>
 <tr><td>6</td><td>Who pays for X when someone else uses the built-in X app?</td><td><strong>Open.</strong> X bills the app's owner, so it's limited to the owner today. Other people bring their own X app, or X stays off for them in version 1</td><td>Ready for someone else (v1)</td></tr>
 <tr><td>7</td><td>Which model makes the meaning index, and does the app download it?</td><td><strong>Deferred to version 2.</strong> The <a href="semantic-search-plan.html">plan</a> compares them when search by meaning starts</td><td>Search by meaning (v2)</td></tr>
 </tbody>
@@ -157,50 +148,28 @@
 <h2 id="version-2">Version 2</h2>
 <p>Moved out of version 1 to keep 1.0 shippable, plus smaller things by area in <a href="todo.html#version-2">the to-do</a>. None of them holds version 1.</p>
 <ul>
-<li><strong>Later clients:</strong> agent chat on iPhone/iPad, the Android app, and another Mac connecting as a client.</li>
-<li><strong><a href="#sites-you-pay-for">Sites you pay for</a></strong> and <strong><a href="#search-by-meaning">Search by meaning</a></strong>, detailed below.</li>
+<li><strong>Later clients:</strong> another Mac connecting as a desktop client, plus App Store / Google Play distribution polish for the already-built companion apps.</li>
+<li><strong><a href="#sites-you-pay-for">Sites you pay for</a></strong> (post-1.0 non-scraping alternatives such as private subscriber feeds and newsletters) and <strong><a href="#search-by-meaning">Search by meaning</a></strong>, detailed below.</li>
 <li><strong><a href="todo.html#windows-and-linux">Windows and Linux</a></strong> desktop window testing, Home frame checks, and Windows signing.</li>
 <li><strong>Posting, podcasts, Home, and server refactors:</strong> the rest of the <a href="posting-plan.html">posting plan</a> (composer, images, threads, scheduling), Grok Build certification, podcast translation/dubbing, Home taste &amp; charts, and splitting <code>service.ts</code> / <code>web.ts</code>.</li>
 </ul>
 
-<h3 id="sites-you-pay-for">Sites you pay for, collected for you (version 2)</h3>
-<p>The owner asked for this on November 25, 2026: read the stories you pay for, have the agent put them in your library, and read them when you like. Each paid site becomes a source you sign in to once. The <a href="subscription-reading-plan.html">subscription reading plan</a> has the phases and the rules. Deferred to version 2 on December 6, 2026; in version 1, RSS whole-text and Save any URL cover one-off articles without the maintenance weight of browser automation.</p>
+<h3 id="sites-you-pay-for">Sites you pay for (browser scraping retired)</h3>
+<p>On December 24, 2026, Phase 2a Playwright/Chrome signed-in browser scraping and the <code>/sites</code> routes were retired after live testing showed major subscription sites immediately challenge automated browsers. fn internet does not use stealth workarounds or challenge solvers. Instead, it keeps <a href="connectors.html#whole-text">whole articles</a> from feeds, automatically and on-demand fetches clean full-article plain text over plain HTTPS for public excerpt feeds (<a href="connectors.html#public-article-fetch">public full-article fetching</a>, skipping paywalls cleanly), and keeps subscription sites open-in-browser only.</p>
 <h4 id="sites-built">Built</h4>
 <ul>
-<li>The library <a href="connectors.html#whole-text">keeps whole articles</a>, shows them, searches them, and lets the agent read them with no fetch.</li>
+<li>The library <a href="connectors.html#whole-text">keeps whole articles</a> from feeds, shows them, searches them, and lets the agent read them with no fetch.</li>
 <li>One rule for telling a whole article from an excerpt.</li>
+<li><a href="connectors.html#public-article-fetch">Automatic and on-demand plain-HTTP public full-article fetching</a> (<code>items.fetch-text</code>) with automatic paywall/block detection and per-website settings.</li>
 <li><a href="subscription-reading-plan.html#the-collection-log">Collection history</a> for 30 days, so the agent can say why a source added nothing.</li>
-<li><a href="connectors.html#sites">The browser</a>: the app's own Chrome profile, moved by code, and one site collected when you ask, from the command line or the API on this computer. No schedule yet. Its guard has run in real Chrome against a synthetic site, and passed. No real site has been signed in to or read.</li>
 </ul>
-<h4 id="sites-left">Left to build, in order</h4>
+<h4 id="sites-left">Possible post-1.0 alternatives</h4>
 <ol>
-<li><strong>MCP chat leak guard &amp; Sites in Connections.</strong> Keep paid-article chats away from MCP <code>chat_read</code>, then add sign-in, sections, hours, terms notice, site removal/sign-out, and per-site agent sharing in Connections.</li>
-<li><strong>Learning a site.</strong> For a site the general recipe misses, a model marks which links are articles, once, and you accept what it found. Decided on November 28, 2026.</li>
-<li><strong>A real test.</strong> One run on the owner's own Times account, with the owner's agreement, since a failure counts against the account.</li>
-<li><strong>On demand.</strong> The agent asks for a site's refresh, opens one more article, or searches the site with your words.</li>
+<li><strong>Private subscriber feeds and newsletters:</strong> support private feed URLs stored as credentials and optional dedicated-mailbox newsletter ingestion (<a href="subscription-reading-plan.html#phase-4">phase 4</a>) without browser automation.</li>
 </ol>
 
-<h4 id="the-standing-question">The standing question</h4>
-<blockquote class="finding">
-<p>May the agent find its own way around a site you accepted?</p>
-</blockquote>
-<p><strong>Decided on November 28, 2026: B.</strong> The agent learns a site once.</p>
-<p>On November 25, 2026 the owner decided that no model drives the browser: code follows a fixed recipe, and the agent only reads what was stored. The reason is that a signed-in browser can cancel a subscription or change an email address, pages carry words the publisher doesn't control, and the same agent holds your library, notes, and accounts. The cost of that rule is reach. A site the general recipe misses waits for someone to write code for it, which isn't any site you pay for. The owner reopened the question on November 28, 2026, and chose from these three answers.</p>
-<div class="scroll"><table>
-<thead><tr><th></th><th>Answer</th><th>What happens</th><th>What it costs</th></tr></thead>
-<tbody>
-<tr><td>A</td><td>Keep the rule. Code only</td><td>A recipe ships with the app for each site that needs one</td><td>Safest. A new site waits for a pull request</td></tr>
-<tr><td>B</td><td><strong>The agent learns a site once.</strong> Chosen</td><td>When you add a site, or its recipe stops finding articles, a model looks at that section page's links and marks which are articles. You see the titles it found and accept. After that, collection runs on the saved pattern with no model</td><td>Any site works. Nothing runs on your plan on a schedule</td></tr>
-<tr><td>C</td><td>The agent chooses on every run. Code moves</td><td>Each run, a model picks from a numbered list of links on that site, and code opens them and takes the text</td><td>Most reach. It uses your plan two or three times a day for each site, with nobody watching, and a page can waste a run by steering it to junk</td></tr>
-</tbody>
-</table></div>
-<p><strong>What keeps it safe.</strong> The model doing this isn't the chat agent. It runs in a session that holds nothing: no library, no notes, no accounts, and none of the app's tools. That's how the agent's <a href="prompt-injection.html">web search</a> already works. The plan has <a href="subscription-reading-plan.html#learning-a-site">each step and what keeps it safe</a>.</p>
-<ul>
-<li>It runs only on your click on this computer, never on a schedule, and the click says a model request will be made on your plan.</li>
-<li>It marks links by their numbers. It never clicks, types, runs script, or writes an address or a pattern, so it can't carry anything out in one.</li>
-<li>Code works out the pattern and opens the links, only on the site you added, and refuses account, billing, sign-out, and query addresses.</li>
-<li>Code takes the article's text. The model's own words never go in your library.</li>
-<li>So the worst a hostile page can do is get the wrong links marked on that same site, and you see what it found before anything is kept.</li>
+<h4 id="the-standing-question">Historical decision (retired on December 24, 2026)</h4>
+<p>Earlier in development, fn internet evaluated letting an isolated model learn article links on a signed-in site once while code collected on a schedule. That browser-collection direction was retired on December 24, 2026 along with Playwright/Chrome site collection; see the <a href="subscription-reading-plan.html">subscription reading plan</a> for the archived design notes.</p>
 </ul>
 <p><strong>What's still a risk.</strong> A link that changes something just by being opened, such as a one-click unsubscribe. The refused addresses cover the known kinds, not every kind. That risk is the same under A.</p>
 <p><strong>What stays forbidden under every answer.</strong> A model clicking or typing in a page, seeing a cookie or a password, or going to a site you didn't add on this computer. The chat agent never touches the browser.</p>
@@ -245,9 +214,11 @@
 
 <h2 id="implemented">Implemented</h2>
 <ul>
-<li>The on-board agent, run through the person's own Claude Code, Codex, or Grok Build, held to the app's tools, with confirmation cards, chats kept in the library, and automations. See <a href="agent-workflows.html">Agent workflows</a> and <a href="prompt-injection.html">Prompt injection</a>.</li>
-<li>Podcasts with downloads, publisher and local transcripts, transcript search, chapters, Up Next, and a persistent player. See <a href="connectors.html#podcast-downloads">podcast downloads</a>.</li>
-<li>Whole articles kept from feeds that carry them, shown, searched, and read by the agent. See <a href="connectors.html#whole-text">whole text</a>.</li>
+<li>The on-board agent, run through the person's own Claude Code, Codex, or Grok Build CLI, or a self-hosted <strong>Local or Tailscale OpenAI-compatible model server</strong> (<code>agent-local.ts</code>), held to the app's tools, with confirmation cards, delegated web search and automatic continuation summaries (plus host-only <strong>Skip web search confirmations</strong> toggle), chats kept in the library, and scoped automations with Create with chat and living dossiers. See <a href="agent-workflows.html">Agent workflows</a> and <a href="prompt-injection.html">Prompt injection</a>.</li>
+<li><strong>Read aloud &amp; audio briefings:</strong> free on-device Read Aloud (including native macOS <code>AVSpeechSynthesizer</code> Enhanced/Premium voices and in-app iOS/Android voice pickers), host-confirmed cloud Read Aloud and saved note audio briefings with OpenAI Realtime (<code>gpt-realtime-2.1-mini</code> WAV) and ElevenLabs (MP3), plus podcasts with downloads, Recently Played recall, publisher/local Whisper/manual ElevenLabs Scribe v3 transcripts, transcript search, chapters, Up Next, and a persistent player. See <a href="audio.html">Read aloud &amp; audio</a> and <a href="connectors.html#podcast-downloads">podcast downloads</a>.</li>
+<li><strong>Whole articles &amp; plain-HTTP public fetching:</strong> whole articles kept from feeds that carry them, plus automatic and on-demand plain-HTTP public full-article fetching (<code>items.fetch-text</code>) with automatic paywall skipping and per-site controls. See <a href="connectors.html#whole-text">whole text</a> and <a href="connectors.html#public-article-fetch">public full-article fetching</a>.</li>
+<li><strong>Image lightbox &amp; agent image review:</strong> full-screen zoomable multi-image viewer across desktop and mobile with one-click sandboxed <strong>Ask agent</strong> image review (<code>agent.image-review</code>).</li>
+<li><strong>Developer ID signing, notarization, setup wizard &amp; automatic backups:</strong> signed and notarized macOS DMGs (Apple Silicon and Intel), Ed25519-signed in-app updates, full-window first-run setup wizard, and automatic daily/weekly library backups with retention and optional mirror folder.</li>
 <li>Mastodon collection through the person's own server, conversations on Bluesky and Mastodon, People across networks, and a mentions inbox.</li>
 <li>Posting to the person's own X, Bluesky, and Mastodon accounts, through the agent's cards. See <a href="channels.html">Your accounts</a>.</li>
 <li>Device sign-in and a first <a href="api.html#iphone-reader">iPhone reader</a>.</li>

@@ -6,7 +6,7 @@ import { useApp, useTask } from '../lib/context.ts';
 import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
-import { chooseTheme as saveTheme, onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
+import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
 import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
 import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
@@ -43,7 +43,6 @@ export interface HostState {
   autostart: boolean;
   setAutostart(next: boolean): void;
   theme: Theme;
-  chooseTheme(next: Theme): void;
 }
 
 export function GeneralPane({ host }: { host: HostState }) {
@@ -414,7 +413,7 @@ const CONNECTION_ICONS: Record<string, RowIcon> = {
 };
 
 function AgentWebSearchSection() {
-  const { announce, epoch, fail, server } = useApp();
+  const { announce, epoch, server } = useApp();
   const [settings, setSettings] = useState<AgentWebSearchSettings | null>(null);
   const [busy, run] = useTask();
   useEffect(() => {
@@ -429,8 +428,8 @@ function AgentWebSearchSection() {
   return (
     <Section
       id="settings-agent-web-search"
-      title="Web search"
-      footer={<p>Trade-off: if you ask the agent to search the web while reading an article, untrusted text in that article could try to influence the search keywords without you reviewing them first, and saved search API keys (Brave, Perplexity, Firecrawl) will charge per search without a prompt. Automations and messages that do not ask to search are still blocked.</p>}
+      title="Web search & browser"
+      footer={<p>Trade-off: if you ask the agent to search the web or open a page while reading an article, untrusted text in that article could try to influence the search keywords or destination without you reviewing them first, and saved search API keys (Brave, Perplexity, Firecrawl) will charge per search without a prompt. Automations, paired devices, query-string URLs after reading, and messages that do not ask to search or open a page still require a card or are blocked.</p>}
     >
       <Switch
         icon={ShieldCheck}
@@ -439,13 +438,21 @@ function AgentWebSearchSection() {
         checked={settings.skipConfirmation}
         disabled={busy}
         onChange={next => void run(async () => {
-          try {
-            const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: next } });
-            setSettings(saved);
-            announce(next ? 'Web search confirmations turned off.' : 'Web search confirmations turned on.');
-          } catch (error) {
-            fail(error);
-          }
+          const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: next, skipBrowserConfirmation: Boolean(settings.skipBrowserConfirmation) } });
+          setSettings(saved);
+          announce(next ? 'Web search confirmations turned off.' : 'Web search confirmations turned on.');
+        })}
+      />
+      <Switch
+        icon={Globe}
+        label="Skip browser open confirmations"
+        hint="Off by default. When on, explicit requests on this computer to open a site or page (such as Wikipedia or a publication) open straight in the built-in browser without a confirmation card."
+        checked={Boolean(settings.skipBrowserConfirmation)}
+        disabled={busy}
+        onChange={next => void run(async () => {
+          const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: settings.skipConfirmation, skipBrowserConfirmation: next } });
+          setSettings(saved);
+          announce(next ? 'Browser open confirmations turned off.' : 'Browser open confirmations turned on.');
         })}
       />
     </Section>
@@ -874,9 +881,5 @@ export function useHostState(): HostState {
   useEffect(() => {
     if (server.state === 'running') void api<ServerInfo>('/server').then(setInfo).catch(fail);
   }, [epoch, fail, server.state, settings]);
-  const chooseTheme = useCallback((next: Theme) => {
-    setTheme(next);
-    saveTheme(next);
-  }, []);
-  return { settings, setSettings, info, autostart, setAutostart, theme, chooseTheme };
+  return { settings, setSettings, info, autostart, setAutostart, theme };
 }

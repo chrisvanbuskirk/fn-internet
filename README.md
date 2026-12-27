@@ -15,7 +15,7 @@ with your own AI agent working beside you.
   <a href="#install"><img alt="Windows and Linux: Preview" src="https://img.shields.io/badge/Windows_%26_Linux-Preview-d97706?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-475569?style=flat-square"></a>
   <a href="#build-from-source"><img alt="Node.js 24 or newer" src="https://img.shields.io/badge/Node.js-24%2B-3c873a?style=flat-square"></a>
-  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.78.0" src="https://img.shields.io/badge/OpenAPI-1.78.0-0f766e?style=flat-square"></a>
+  <a href="server-assets/openapi.json"><img alt="OpenAPI contract 1.81.0" src="https://img.shields.io/badge/OpenAPI-1.81.0-0f766e?style=flat-square"></a>
 </p>
 
 <p>
@@ -57,7 +57,7 @@ Reading one article or listening to one podcast now means fighting through pop-u
 | **Yours** | One local SQLite library on your own computer. No hosted service in the middle and no tracking. |
 | **Finite** | A daily selection that ends, with a plain reason for each pick. |
 | **Private** | Your other devices connect over your own Tailscale network, never the public internet. |
-| **Agent optional** | Bring your own **Claude Code**, **Codex**, or **Grok Build** CLI, or use the app with no agent at all. |
+| **Agent optional** | Bring your own **Claude Code**, **Codex**, or **Grok Build** CLI, connect a self-hosted **Local or Tailscale** OpenAI-compatible model server, or use the app with no agent at all. |
 
 ## Inside the app
 
@@ -131,7 +131,7 @@ Reading one article or listening to one podcast now means fighting through pop-u
 - **Android sign-in support and approval banner (0.3.1):** Android phones can sign in through Chrome Custom Tabs, and incoming device requests appear at the top of the desktop window.
 - **Persistent story chats (0.3.0):** Pick up the same conversation about a story across restarts, mention people with `@` and sources, folders, or notes with `#`, and undo everyday edits with one click.
 - **Scoped automations and story links (0.3.0):** Limit automations to chosen sections, folders, or sources, append dated updates to a living dossier note, and browse **Referenced in** backlinks.
-- **Podcast queues, source tuning, and audio briefings (0.3.0):** Plan time-budgeted queues, audit noisy or stale sources, jump to YouTube chapters, and turn a note into a private MP3 briefing.
+- **Podcast queues, source tuning, and audio briefings (0.3.0):** Plan time-budgeted queues, audit noisy or stale sources, jump to YouTube chapters, and turn a note into a private audio briefing.
 
 </details>
 
@@ -170,7 +170,7 @@ Google can take a few minutes to email a Takeout link, and it defaults to your b
 - Clickable YouTube chapters
 - Command Palette (`⌘K`), keyboard shortcuts cheat sheet (`?`), and reading keys (`J`/`K`, `M`, `S`, `O`, `V`, `C`, `A`, `Space`, `⌘R`)
 - Configurable retention limits, keeping everything by default
-- Early support for sites you sign in to, collected on request from this computer through the CLI or local API
+- Automatic and on-demand plain-HTTP full-article fetching for public website feeds (automatically skipping paywalled or blocked sites)
 
 </details>
 
@@ -189,20 +189,20 @@ Google can take a few minutes to email a Takeout link, and it defaults to your b
 <details>
 <summary><strong>Agent, notes, Home, and automations</strong></summary>
 
-- **Your CLI:** The app runs the **Claude Code**, **Codex**, or **Grok Build** CLI you installed and signed in to.
+- **Your CLI or local model:** Run the **Claude Code**, **Codex**, or **Grok Build** CLI you installed and signed in to, or connect a self-hosted Local or Tailscale OpenAI-compatible model server (LM Studio, Ollama, llama.cpp, vLLM, MLX) over DNS-pinned loopback or private HTTPS networking.
 - **Chats that last:** Each story keeps its own chat across restarts, with clickable citations and Markdown tables that link to your sources.
 - **Clear control:** Everyday changes you explicitly ask for can apply with one-click Undo. Others wait on a confirmation card.
 - **Library Gardener:** Ask the agent to audit stale or noisy sources and tune weights, folders, or pauses.
 - **Home:** Choose from 10 themes, schedule changes through the day, embed notes, folders, or searches, or describe the page you want. Home is available on macOS.
 - **Automations:** Write recurring briefings, update Home, or append dated sections to a living dossier note.
-- **Audio briefings:** Turn a note into a private MP3 with OpenAI or ElevenLabs, always after explicit confirmation.
+- **Audio briefings:** Turn a note into a private WAV (OpenAI Realtime) or MP3 (ElevenLabs) audio briefing, always after explicit confirmation.
 
 </details>
 
 <details>
 <summary><strong>Private API, devices, and updates</strong></summary>
 
-- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.78.0`
+- Versioned `/api/v1` HTTP API with an OpenAPI 3.1 contract, version `1.81.0`
 - Private **Tailscale Serve** sharing, never public Funnel
 - OAuth 2.0 with PKCE device sign-in and QR pairing, approved on the host
 - Incremental sync for clients through `/changes`
@@ -240,7 +240,7 @@ This starts the app with an isolated development library in `.data/dev`. It neve
 <summary><strong>Optional tools</strong></summary>
 
 - [Tailscale](https://tailscale.com/) for private access from your other devices
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex), or Grok Build for the on-board agent, installed and authenticated by you
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex), or Grok Build for the on-board agent, installed and authenticated by you, or a self-hosted Local or Tailscale OpenAI-compatible model server (LM Studio, Ollama, llama.cpp, vLLM, MLX)
 - Xcode on macOS for the Apple client in [`clients/iphone/`](clients/iphone/)
 
 </details>
@@ -389,8 +389,8 @@ You will need to add keys and sign in to accounts again. See the [Operations run
 
 `fn internet` is independent open-source software. It is **not affiliated with, endorsed by, or sponsored by** Anthropic, OpenAI, xAI, X, Bluesky, Mastodon, Google/YouTube, Tailscale, Brave, Firecrawl, Perplexity, ElevenLabs, or any website or publisher you connect.
 
-- **Bring your own agent CLIs and keys:** `fn internet` does not bundle, modify, proxy, or resell any AI model or agent binary. When you enable the on-board agent, `fn internet` invokes the unmodified **Claude Code**, **Codex**, or **Grok Build** CLI that you installed and authenticated yourself. You are solely responsible for reviewing and complying with each provider's Terms of Service, acceptable-use policies, plan restrictions (including using an API key rather than a consumer subscription where a provider restricts automated or unattended runs), rate limits, and billing.
-- **Connected social accounts, APIs, and signed-in websites:** Connecting X, Bluesky, Mastodon, YouTube, search/reading APIs, or browser-authenticated websites runs locally from your machine using your own credentials and browser session. You are solely responsible for your collection schedules, spending caps, agent channel permissions, posted content, and compliance with every connected service's terms and policies.
+- **Bring your own agent CLIs, local model servers, and keys:** `fn internet` does not bundle, modify, proxy, or resell any AI model or agent binary. When you enable the on-board agent, `fn internet` invokes the unmodified **Claude Code**, **Codex**, or **Grok Build** CLI that you installed and authenticated yourself, or talks to the self-hosted Local or Tailscale OpenAI-compatible model server you configured. You are solely responsible for reviewing and complying with each provider's Terms of Service, acceptable-use policies, plan restrictions (including using an API key rather than a consumer subscription where a provider restricts automated or unattended runs), rate limits, and billing.
+- **Connected social accounts and APIs:** Connecting X, Bluesky, Mastodon, YouTube, or search and speech APIs runs locally from your machine using your own credentials. You are solely responsible for your collection schedules, spending caps, agent channel permissions, posted content, and compliance with every connected service's terms and policies.
 - **Untrusted content and prompt injection:** Feeds, articles, transcripts, and social posts come from third parties and are treated as untrusted input. While `fn internet` enforces tool allowlists, per-section sharing controls, explicit confirmation cards, and a locked network-free Home frame to reduce risk, no technical control eliminates prompt-injection or model-error risk entirely. Always review confirmation cards and proposed actions before approving them.
 - **Provided "as is":** As set out in the [MIT License](LICENSE), this software is provided **as is**, without warranty of any kind. The author and contributors are not responsible for account restrictions, suspensions, or terminations, third-party API or subscription charges, data loss, or other damages arising from use of the software or connected third-party services. Keep regular backups of your library and set provider spending limits.
 
@@ -430,18 +430,19 @@ flowchart LR
 
 ## Documentation
 
-Read the **10 user guides** at **[fninter.net/docs](https://fninter.net/docs/)**.
+Read the **10 user guides** (11 pages with the index) at **[fninter.net/docs](https://fninter.net/docs/)**.
 
 | Start here | Accounts and sources |
 | --- | --- |
 | [Getting started](https://fninter.net/docs/overview) | [Connect X, YouTube & agents](https://fninter.net/docs/account-setup) |
 | [Using the desktop app](https://fninter.net/docs/desktop) | [Your X feed](https://fninter.net/docs/x-feed), [Bluesky](https://fninter.net/docs/bluesky), and [Mastodon](https://fninter.net/docs/mastodon) |
-| [Phone & iPad (Tailscale)](https://fninter.net/docs/tailscale) | [Your accounts](https://fninter.net/docs/channels) and [YouTube Music](https://fninter.net/docs/youtube-music) |
+| [Read aloud & audio](https://fninter.net/docs/audio) | [Your accounts](https://fninter.net/docs/channels) and [YouTube Music](https://fninter.net/docs/youtube-music) |
+| [Phone & iPad (Tailscale)](https://fninter.net/docs/tailscale) | |
 
 <details>
 <summary><strong>Developer and project guides</strong></summary>
 
-All **37 guides** work offline from a checkout. GitHub shows `.html` files as source code, so open [`docs/index.html`](docs/index.html) locally in any browser. On macOS:
+All **38 guides** work offline from a checkout. GitHub shows `.html` files as source code, so open [`docs/index.html`](docs/index.html) locally in any browser. On macOS:
 
 ```bash
 open docs/index.html

@@ -19,7 +19,7 @@ import { clockLabel, HOME_TIMES_MAX, parseClock, SCHEDULE_SECTIONS, type Schedul
 import { modelPost, shortModelPost } from './posts.js';
 import { FOLLOW_COST_MICROS, MAX_DAILY_BUDGET_CENTS, OWNED_FOLLOW_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK } from './x-feed.js';
 import { checkPage, HomeChoiceError, HomeRefused, MAX_PAGE_BYTES } from './home.js';
-import { analyzeSearchIntent, CLI_SEARCH_INFO, DELEGATED_SEARCH_PROVIDERS, isCliSearchProvider, keyProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type CliSearchProvider, type DelegatedSearchProvider, type WebSearchResult } from './web-search.js';
+import { analyzeSearchIntent, CLI_SEARCH_INFO, isCliSearchProvider, keyProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type CliSearchProvider, type WebSearchPolicyOptions, type WebSearchProvider, type WebSearchResult } from './web-search.js';
 import { HOME_BRIEF, HOME_FORMAT } from './home-guide.js';
 import { HOME_STARTERS } from './home-starters.js';
 import { AUTOMATION_CONNECTORS, AUTOMATION_WINDOWS, MAX_AUTOMATION_NAME, MAX_AUTOMATIONS, type AutomationScope } from './automations.js';
@@ -107,7 +107,7 @@ interface AgentOffer<Input> {
    * Arguments that hold an address or handle. Each has to be one a person wrote, whole, or something the app read. The gate then
    * puts their spelling, or the app's own, in place of the model's, so nothing can ride along in how a model spells it.
    */
-  named?(context: ToolContext, input: Input, readStrangers: boolean): readonly NamedField[];
+  named?(context: ToolContext, input: Input, readStrangers: boolean, facts?: TurnFacts): readonly NamedField[];
   /** What goes out, in one spelling, so that a send is known again however it's written. Anything on a channel needs it. */
   outgoing?(context: ToolContext, input: Input): string;
   /** What this returns is private to the person, so only their own message can ask for it. */
@@ -269,6 +269,33 @@ const TODAY_SUMMARY_CHARS = 600;
 function foundPageId(service: InternetService, input: { id?: string | undefined; address?: string | undefined }): string | null {
   if (input.id !== undefined) return service.foundPage(input.id) ? input.id : null;
   return input.address !== undefined ? service.foundPageAt(input.address) : null;
+}
+
+function effectiveCliSearchProvider(provider: WebSearchProvider, runtime?: string): CliSearchProvider | null {
+  if (provider === 'native') {
+    if (runtime === 'claude-code') return 'claude';
+    if (runtime === 'codex') return 'codex';
+    return null;
+  }
+  return isCliSearchProvider(provider) ? provider : null;
+}
+
+function webSearchPolicyOptions(
+  service: InternetService,
+  agent: Agent | undefined,
+  runtime: string | undefined,
+  cliSearchProviders: readonly CliSearchProvider[] | undefined,
+  skipConfirmation?: boolean,
+): WebSearchPolicyOptions {
+  const cli = cliSearchProviders ?? [];
+  return {
+    nativeAvailable: agent ? Boolean(agent.searcher(runtime)) : true,
+    ...(runtime ? { activeRuntime: runtime } : {}),
+    configuredProviders: [...service.configuredSearchProviders(), ...cli],
+    defaultProvider: service.localModelEffectiveSearchProvider(cli),
+    pinnedDefaultProvider: service.localModelPinnedSearchProvider(),
+    ...(skipConfirmation !== undefined ? { skipConfirmation } : {}),
+  };
 }
 
 /** The found show or channel an id or a name points at, or null. */
@@ -583,6 +610,45 @@ const HIDDEN_PAGE = 'That site\'s text is not shared with the agent. The person 
 function pageRefusal(address: string): string | null {
   if (INVISIBLE.test(address)) return 'That address holds characters that cannot be shown.';
   try { parsePageUrl(address); return null; } catch { return 'Only a public web address can be opened.'; }
+}
+
+const NEGATED_BROWSER_OPEN = /(?:^|[^\p{L}\p{N}])(?:do\s+not|don['’]t|never|stop)\s+(?:open(?:ing)?|load(?:ing)?|visit(?:ing)?|go(?:ing)?\s+to|pull(?:ing)?\s+up|bring(?:ing)?\s+up|navigat(?:e|ing)\s+to)\b/iu;
+const ASKS_BROWSER_OPEN = /(?:^|[^\p{L}\p{N}])(?:open(?:\s+up)?|pull\s+up|bring\s+up|visit|go\s+to|load|launch|navigate\s+to|browse(?:\s+to)?|show(?:\s+me)?)\b/iu;
+const WEB_OPEN_CUE = /\b(?:browser|web|website|site|homepage|home\s+page|wiki|wikipedia|url|link|page)\b|https?:\/\/|\b[a-z0-9-]+\.(?:com|org|net|gov|edu|io|co\.uk|news|ai|dev|app)\b/i;
+const INTERNAL_APP_OPEN_ONLY = /\b(?:my\s+(?:library|saved|notes?|chats?|feeds?|podcasts?|sources?|settings?|today|everything|people|home|automations?)|stored\s+article|that\s+(?:article|story|note|episode|item|post)|this\s+(?:article|story|note|episode|item|post)|in\s+(?:my|the)\s+library|settings|connections|automations|saved\s+items?)\b/i;
+const CLEAN_BROWSER_SEGMENT = /^[A-Za-z0-9._~%\-(),':]+$/;
+const OPAQUE_HEX_RUN = /[0-9a-f]{20,}/i;
+const OPAQUE_MIXED_TOKEN = /(?=[A-Za-z0-9]{24,})(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]{24,}/;
+
+/** Whether the person's latest message explicitly asks to open a website or web page in the browser. */
+export function asksToOpenBrowser(latest: string): boolean {
+  const normalized = latest.normalize('NFKC').trim();
+  if (!normalized) return false;
+  if (NEGATED_BROWSER_OPEN.test(normalized)) return false;
+  if (!ASKS_BROWSER_OPEN.test(normalized)) return false;
+  if (WEB_OPEN_CUE.test(normalized)) return true;
+  return !INTERNAL_APP_OPEN_ONLY.test(normalized);
+}
+
+/**
+ * Clean public HTTPS URL eligible for a confirmation card when the person explicitly asks to open a site or page
+ * after reading: rejects query strings, fragments, non-default ports, deep paths, and opaque token-like segments.
+ */
+export function isCleanRequestedBrowserUrl(address: string): boolean {
+  let url: URL;
+  try { url = parsePageUrl(address); } catch { return false; }
+  if (url.protocol !== 'https:') return false;
+  if (url.search || url.hash || url.port || url.username || url.password) return false;
+  if (url.pathname === '/') return true;
+  if (url.pathname.length > 120) return false;
+  const segments = url.pathname.split('/').filter(Boolean);
+  if (segments.length === 0 || segments.length > 3) return false;
+  for (const segment of segments) {
+    if (segment.length > 80) return false;
+    if (!CLEAN_BROWSER_SEGMENT.test(segment)) return false;
+    if (OPAQUE_HEX_RUN.test(segment) || OPAQUE_MIXED_TOKEN.test(segment)) return false;
+  }
+  return true;
 }
 
 const ACTION_WORDS: Record<ChannelAction, { title: string; done: string; note?: string }> = {
@@ -2564,7 +2630,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'note_to_audio',
-    description: 'Propose generating a local MP3 audio briefing for an existing note using the person’s configured OpenAI or ElevenLabs API key on this computer. Use notes_find (not notes_list) first in a clean chat to get the note id without tainting the chat. Sends the note’s plain text (up to 4,000 characters on OpenAI or 10,000 on ElevenLabs) to that provider and charges that account; waits for a cost confirmation card and is refused after reading strangers’ text.',
+    description: 'Propose generating a local audio briefing (WAV from OpenAI or MP3 from ElevenLabs) for an existing note using the person’s configured OpenAI or ElevenLabs API key on this computer. Use notes_find (not notes_list) first in a clean chat to get the note id without tainting the chat. Sends the note’s plain text (up to 4,000 characters on OpenAI or 10,000 on ElevenLabs) to that provider and charges that account; waits for a cost confirmation card and is refused after reading strangers’ text.',
     inputSchema: z.strictObject({
       id: identifier,
       provider: z.enum(['openai', 'elevenlabs']).optional(),
@@ -2600,7 +2666,7 @@ export const TOOLS: readonly ToolDefinition[] = [
           changes: [
             `Sends ${preview.spoken.length.toLocaleString('en-US')} characters of this note’s plain text to ${company} (voice: ${preview.voice}).${preview.truncated ? ` Long note trimmed to ${preview.maxChars.toLocaleString('en-US')} characters for ${company}.` : ''}`,
             `Estimated cost: ${estimateSpeechCost(preview.provider, preview.spoken.length)} on your ${company} account.`,
-            'Saves the MP3 privately on this computer so you can play it from Notes.',
+            `Saves the ${preview.provider === 'openai' ? 'WAV' : 'MP3'} audio privately on this computer so you can play it from Notes.`,
           ],
         };
       },
@@ -2614,7 +2680,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'note_audio_delete',
-    description: 'Propose removing the saved local MP3 audio briefing for an existing note on this computer. Keeps the note text untouched; only removes the generated audio file.',
+    description: 'Propose removing the saved local audio briefing for an existing note on this computer. Keeps the note text untouched; only removes the generated audio file.',
     inputSchema: z.strictObject({ id: identifier }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     effect: 'local_change', mcp: false,
@@ -2632,7 +2698,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         const note = service.noteRead(id);
         return {
           title: `Remove audio briefing for ${quoted(note.title, 70)}`,
-          changes: ['Deletes the saved MP3 audio file on this computer. The note text stays in your library.'],
+          changes: ['Deletes the saved audio file on this computer. The note text stays in your library.'],
         };
       },
       done: () => 'Audio briefing removed.',
@@ -3044,12 +3110,9 @@ export const TOOLS: readonly ToolDefinition[] = [
     agent: {
       offered: true, confirm: 'cost', personOnly: true,
       level: ({ agent, runtime }, { provider }) => {
-        if (provider === 'native') {
-          if (runtime === 'claude-code' && agent?.runtimeUsesApiKey('claude-code')) return 'cost';
-          return 'outbound';
-        }
-        if (isCliSearchProvider(provider)) return agent?.cliSearchUsesApiKey(provider) ? 'cost' : 'outbound';
-        return 'cost';
+        const cli = effectiveCliSearchProvider(provider, runtime);
+        if (cli) return agent?.cliSearchUsesApiKey(cli) ? 'cost' : 'outbound';
+        return provider === 'native' ? 'outbound' : 'cost';
       },
       personOnlyReason: {
         scheduled: 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.',
@@ -3058,16 +3121,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       // A search on the person's plan uses it up, and one on a key costs money, so either counts toward the turn's paid reads.
       spends: () => true,
       prepareTurn: ({ service, agent, runtime }, input, { latest, cliSearchProviders }) => {
-        const cli = cliSearchProviders ?? [];
-        const configured: DelegatedSearchProvider[] = [...service.configuredSearchProviders(), ...cli];
-        const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
-        const resolved = resolveLocalSearchProvider(latest, input.provider, {
-          nativeAvailable,
-          ...(runtime ? { activeRuntime: runtime } : {}),
-          configuredProviders: configured,
-          defaultProvider: service.localModelEffectiveSearchProvider(cli),
-          pinnedDefaultProvider: service.localModelPinnedSearchProvider(),
-        });
+        const resolved = resolveLocalSearchProvider(latest, input.provider, webSearchPolicyOptions(service, agent, runtime, cliSearchProviders));
         return resolved === input.provider ? input : { ...input, provider: resolved };
       },
       allowedAfterReading: (_context, _input, { program, latest }) => {
@@ -3075,71 +3129,42 @@ export const TOOLS: readonly ToolDefinition[] = [
         const intent = analyzeSearchIntent(latest);
         return !intent.negated && !intent.libraryOnly && (intent.asks || intent.namedProviders.length > 0);
       },
-      atOnce: ({ service, agent, runtime }, { provider, query }, { latest, said, program, scheduled, cliSearchProviders }) => {
-        if (program || !latest) {
-          return scheduled
-            ? 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.'
-            : 'Only a person can ask for a web search, in the message they send.';
-        }
-        const cli = cliSearchProviders ?? [];
-        const configured: DelegatedSearchProvider[] = [...service.configuredSearchProviders(), ...cli];
-        const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
-        const decision = webSearchDecision(latest, provider, query, said, {
-          nativeAvailable,
-          ...(runtime ? { activeRuntime: runtime } : {}),
-          configuredProviders: configured,
-          defaultProvider: service.localModelEffectiveSearchProvider(cli),
-          pinnedDefaultProvider: service.localModelPinnedSearchProvider(),
-          skipConfirmation: service.webSearchSettings().skipConfirmation,
-        });
+      atOnce: ({ service, agent, runtime }, { provider, query }, { latest, said, program, cliSearchProviders }) => {
+        if (program || !latest) return 'Only a person can ask for a web search, in the message they send.';
+        const decision = webSearchDecision(
+          latest,
+          provider,
+          query,
+          said,
+          webSearchPolicyOptions(service, agent, runtime, cliSearchProviders, service.webSearchSettings().skipConfirmation),
+        );
         if (decision.action === 'run') return true;
         if (decision.action === 'confirm') return false;
         return decision.reason;
       },
       card: ({ agent, runtime }, { provider, query }) => {
-        if (provider === 'native') {
-          if (runtime === 'claude-code') {
-            const apiKeyBilling = Boolean(agent?.runtimeUsesApiKey('claude-code'));
-            return {
-              title: `Search with Claude Code for ${quoted(query, 80)}`,
-              changes: [
-                `Query: ${query}`,
-                apiKeyBilling
-                  ? 'Isolated search session through Anthropic using your API key (about $0.01 plus tokens, capped at $0.25). Only these words are sent.'
-                  : 'Isolated search session through Anthropic using your Claude subscription (no per-search charge). Only these words are sent.',
-              ],
-            };
-          }
-          if (runtime === 'codex') {
-            return {
-              title: `Search with Codex for ${quoted(query, 80)}`,
-              changes: [
-                `Query: ${query}`,
-                'Isolated search session through OpenAI using your ChatGPT login (no per-search charge). Only these words are sent.',
-              ],
-            };
-          }
-          return {
-            title: `Search the web for ${quoted(query, 80)}`,
-            changes: [
-              `Query: ${query}`,
-              'Isolated web search using your active agent. Only these words are sent.',
-            ],
-          };
-        }
-        if (isCliSearchProvider(provider)) {
-          const info = CLI_SEARCH_INFO[provider];
-          const apiKeyBilling = Boolean(agent?.cliSearchUsesApiKey(provider));
-          const detail = provider === 'claude'
+        const cliCard = (cli: CliSearchProvider) => {
+          const info = CLI_SEARCH_INFO[cli];
+          const apiKeyBilling = cli === 'claude' && Boolean(agent?.cliSearchUsesApiKey(cli));
+          const detail = cli === 'claude'
             ? (apiKeyBilling
               ? `Isolated search session through ${info.providerCompany} using your API key (about $0.01 plus tokens, capped at $0.25). Only these words are sent.`
               : `Isolated search session through ${info.providerCompany} using your Claude subscription (no per-search charge). Only these words are sent.`)
             : `Isolated search session through ${info.providerCompany} using your ChatGPT login (no per-search charge). Only these words are sent.`;
           return {
             title: `Search with ${info.name} for ${quoted(query, 80)}`,
+            changes: [`Query: ${query}`, detail],
+          };
+        };
+        if (isCliSearchProvider(provider)) return cliCard(provider);
+        if (provider === 'native') {
+          const cli = effectiveCliSearchProvider(provider, runtime);
+          if (cli) return cliCard(cli);
+          return {
+            title: `Search the web for ${quoted(query, 80)}`,
             changes: [
               `Query: ${query}`,
-              detail,
+              'Isolated web search using your active agent. Only these words are sent.',
             ],
           };
         }
@@ -3203,12 +3228,27 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'browser_open',
-    description: 'Propose opening a public web page in the app\'s browser, for the person to read. Use a link from the library or an address the person gave you. Once this chat has read anything, an address from anywhere else is refused. Nothing loads until the person confirms it in the app, and you cannot see the page.',
+    description: 'Open or propose opening a public web page in the app\'s browser, for the person to read. Use a link from the library, a verified web_search result, an address the person gave you, or (when their latest message explicitly asks to open a site or page, such as Wikipedia or a publication) its clean public HTTPS address with no query string. By default nothing loads until the person confirms the card in the app; if they turned off browser open confirmations on this computer, explicit requests open at once. You cannot see the page.',
     inputSchema: z.strictObject({ address: z.string().trim().min(3).max(2048) }),
     annotations: { ...update, openWorldHint: true }, effect: 'outbound', mcp: false,
     agent: {
       offered: true, confirm: 'outbound',
-      named: ({ service }, { address }, readStrangers) => readStrangers && !service.itemUrlKnown(address) ? [{ field: 'address' }] : [],
+      named: ({ service }, { address }, readStrangers, facts) => {
+        if (!readStrangers) return [];
+        // When the person wrote this address in the chat, enforce their exact spelling so a model cannot alter casing.
+        if (facts && personSpelling(facts.said, address) !== null) return [{ field: 'address' }];
+        if (service.itemUrlKnown(address) || service.foundPageUrlKnown(address) || service.sourceSiteKnown(address)) return [];
+        if (facts && !facts.program && !facts.scheduled && asksToOpenBrowser(facts.latest) && isCleanRequestedBrowserUrl(address)) return [];
+        return [{ field: 'address' }];
+      },
+      atOnce: ({ service }, { address }, { program, scheduled, onThisComputer, latest, readStrangers, said }) => {
+        if (program || scheduled || !onThisComputer) return false;
+        if (!service.webSearchSettings().skipBrowserConfirmation) return false;
+        if (!asksToOpenBrowser(latest)) return false;
+        if (personSpelling(said, address) !== null) return true;
+        if (service.itemUrlKnown(address) || service.foundPageUrlKnown(address) || service.sourceSiteKnown(address)) return true;
+        return !readStrangers ? true : isCleanRequestedBrowserUrl(address);
+      },
       check: (_context, { address }) => pageRefusal(address),
       card: (_context, { address }) => {
         const { host, href } = parsePageUrl(address);
@@ -3216,8 +3256,8 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       done: () => 'Opened in the browser.',
     },
-    // The window opens it, once the card has been claimed.
-    run: () => ({ opened: true }),
+    // The window opens it, once the card has been claimed or when immediate browser opens are enabled on this computer.
+    run: (_context, { address }) => ({ opened: true, address: parsePageUrl(address).href }),
   }),
   tool({
     name: 'directory_search_open',
@@ -4101,7 +4141,7 @@ export class AgentToolGate {
     const turnContext = turn.runtime ? this.contextWith({ runtime: turn.runtime }) : this.context;
     if (decision.action === 'run') {
       if (agent.clickedItem && (decision.input as { id: string }).id !== turn.article) return { status: 'refused', reason: 'That only works for the item the person just asked you to read in full, beside the Ask field.' };
-      const input = this.spelled(agent, decision.input, turn.said, turn.readStrangers);
+      const input = this.spelled(agent, decision.input, turn.said, turn.readStrangers, facts());
       if (input === null) return { status: 'refused', reason: 'Ask the person for that address or handle, because you can\'t choose one yourself.' };
       const settled = this.decide(decision.tool, input, turn.runtime);
       if (settled.action !== 'run') return { status: 'refused', reason: settled.action === 'refuse' ? settled.reason : NOT_AVAILABLE };
@@ -4135,7 +4175,8 @@ export class AgentToolGate {
     // A program sent this message, or it was imported, so no person has just said anything.
     if (strict && !turn.latest) return { status: 'refused', reason: AFTER_READING };
     const needed = [agent.spoken?.(activeDecision.input as never, this.context) ?? []].flat();
-    const namedFields = agent.named?.(this.context, activeDecision.input as never, turn.readStrangers) ?? [];
+    const turnFacts = facts();
+    const namedFields = agent.named?.(this.context, activeDecision.input as never, turn.readStrangers, turnFacts) ?? [];
     const latestOnly = strict || (turn.readStrangers && agent.latestAfterReading === true && (needed.length > 0 || namedFields.length > 0));
     if (latestOnly && !turn.latest) return { status: 'refused', reason: AFTER_READING };
     const said = latestOnly ? turn.latest ?? '' : turn.said;
@@ -4147,7 +4188,7 @@ export class AgentToolGate {
     if (either && !either.some(entry => personMentioned(said, entry))) return { status: 'refused', reason: agent.nameRefusal ?? NOT_THEIR_ADDRESS };
     const chosen = turn.readStrangers ? agent.spokenAfterReading?.(this.context, activeDecision.input as never) : null;
     if (chosen && !personMentioned(said, chosen)) return { status: 'refused', reason: agent.nameRefusal ?? NOT_THEIR_ADDRESS };
-    const input = this.spelled(agent, activeDecision.input, said, turn.readStrangers);
+    const input = this.spelled(agent, activeDecision.input, said, turn.readStrangers, turnFacts);
     if (input === null) return { status: 'refused', reason: agent.nameRefusal ?? (strict ? NOT_THEIR_LATEST_NAME : NOT_THEIR_ADDRESS) };
     // Decided again, because a card and its price have to be about what will really happen.
     const settled = this.decide(activeDecision.tool, input, turn.runtime);
@@ -4165,8 +4206,8 @@ export class AgentToolGate {
   }
 
   /** The arguments with the person's spelling, or the app's own, in place of the model's. Null if something wasn't named. */
-  private spelled(agent: AgentOffer<never>, input: unknown, said: string, readStrangers: boolean): unknown {
-    const fields = agent.named?.(this.context, input as never, readStrangers) ?? [];
+  private spelled(agent: AgentOffer<never>, input: unknown, said: string, readStrangers: boolean, facts?: TurnFacts): unknown {
+    const fields = agent.named?.(this.context, input as never, readStrangers, facts) ?? [];
     if (!fields.length) return input;
     const spelled = { ...(input as Record<string, string>) };
     for (const { field, seen } of fields) {

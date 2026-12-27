@@ -7,11 +7,17 @@ import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
 import { settledMessages, storedWorkingLabel } from '../lib/live-turn.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
-import { AnswerActions, AnswerText, ChangeMade, ProposalCard, Question, SearchFeeds, SearchLinks, SuggestedShows, useStickToBottom, Working } from './Ask.tsx';
+import { AnswerActions, AnswerAttachments, AnswerText, ChangeMade, ProposalCard, Question, scheduleScrollToBottom, useStickToBottom, Working } from './Ask.tsx';
 
 const MAX_MESSAGES = 2000;
+const POLL_DELAY_MS = 800;
+const POLL_MAX_BACKOFF_MS = 2_500;
+const POLL_MAX_ERRORS = 8;
 
-export const storedState = (card: ConfirmationCard): Proposal['state'] => {
+const isChatMissing = (error: unknown): boolean =>
+  isNotFound(error) || (error instanceof Error && error.message === 'Chat not found.');
+
+const storedState = (card: ConfirmationCard): Proposal['state'] => {
   if (card.status === 'applied' || card.status === 'declined' || card.status === 'failed') return card.status;
   return card.status === 'expired' ? 'expired' : card.status === 'working' ? 'working' : 'open';
 };
@@ -19,25 +25,127 @@ export const storedState = (card: ConfirmationCard): Proposal['state'] => {
 /** A whole chat from the stored record, keeping the latest MAX_MESSAGES window so very long chats never drop new continuations. */
 export async function loadChat(chatId: string): Promise<{ chat: AgentChat | null; messages: ChatMessage[] }> {
   const first: { chat: AgentChat; messages: Page<ChatMessage> } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=0`);
-  const chat = first.chat;
-  if (first.messages.total <= MAX_MESSAGES) {
-    const messages = [...first.messages.items];
-    let offset = first.messages.nextOffset;
-    while (offset !== null && messages.length < MAX_MESSAGES) {
-      const page: { chat: AgentChat; messages: Page<ChatMessage> } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=${offset}`);
-      messages.push(...page.messages.items);
-      offset = page.messages.nextOffset;
-    }
-    return { chat, messages };
-  }
-  const messages: ChatMessage[] = [];
-  let offset: number | null = Math.max(0, first.messages.total - MAX_MESSAGES);
+  const fromTail = first.messages.total > MAX_MESSAGES;
+  const messages = fromTail ? [] : [...first.messages.items];
+  let offset = fromTail ? Math.max(0, first.messages.total - MAX_MESSAGES) : first.messages.nextOffset;
   while (offset !== null && messages.length < MAX_MESSAGES) {
     const page: { chat: AgentChat; messages: Page<ChatMessage> } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=${offset}`);
     messages.push(...page.messages.items);
     offset = page.messages.nextOffset;
   }
-  return { chat, messages };
+  return { chat: first.chat, messages };
+}
+
+export interface StoredChatPollOptions {
+  chatId: string | null;
+  /** Optional threadKey filter on `fn:chat-continued` events (used by ChatSoFar). */
+  eventThreadKey?: string;
+  running: boolean;
+  /** Extra dependencies (such as `epoch`, `reload`, `lastSettledLiveId`) that restart polling. */
+  deps: readonly unknown[];
+  /** Applies the loaded chat and messages; return `false` to skip continuation polling. */
+  onLoaded(found: { chat: AgentChat | null; messages: ChatMessage[] }): boolean | void;
+  /** Called when `chatId` is null or the server reports the chat missing. */
+  onMissing(): void;
+  /** Called once on the initial fetch error when not recovering from an active continuation. */
+  onInitialError?(error: unknown): void;
+  /** Called after an active continuation or working proposal settles. */
+  onSettled?(): void;
+}
+
+/**
+ * Loads a stored chat and polls at 800 ms while any message is incomplete or a proposal is working,
+ * with capped 2.5 s backoff up to 8 consecutive errors, restarting on `fn:chat-continued` events.
+ */
+export function useStoredChatPoll({
+  chatId,
+  eventThreadKey,
+  running,
+  deps,
+  onLoaded,
+  onMissing,
+  onInitialError,
+  onSettled,
+}: StoredChatPollOptions): { pollTick: number; triggerPoll: () => void } {
+  const [pollTick, setPollTick] = useState(0);
+  const triggerPoll = useCallback(() => setPollTick(tick => tick + 1), []);
+  const hadActiveRef = useRef(false);
+  const prevChatIdRef = useRef(chatId);
+  if (prevChatIdRef.current !== chatId) {
+    prevChatIdRef.current = chatId;
+    hadActiveRef.current = false;
+  }
+  const callbacksRef = useRef({ onLoaded, onMissing, onInitialError, onSettled });
+  callbacksRef.current = { onLoaded, onMissing, onInitialError, onSettled };
+
+  useEffect(() => {
+    if (!chatId) return;
+    const onContinued = (event: Event) => {
+      const detail = (event as CustomEvent<{ chatId?: string; threadKey?: string }>).detail;
+      if (detail?.chatId && detail.chatId !== chatId) return;
+      if (eventThreadKey && detail?.threadKey && detail.threadKey !== eventThreadKey) return;
+      setPollTick(tick => tick + 1);
+    };
+    const onRefresh = () => {
+      if (!running) setPollTick(tick => tick + 1);
+    };
+    window.addEventListener('fn:chat-continued', onContinued);
+    window.addEventListener('fn:chats-changed', onRefresh);
+    window.addEventListener('fn:agent-turn-done', onRefresh);
+    window.addEventListener('focus', onRefresh);
+    return () => {
+      window.removeEventListener('fn:chat-continued', onContinued);
+      window.removeEventListener('fn:chats-changed', onRefresh);
+      window.removeEventListener('fn:agent-turn-done', onRefresh);
+      window.removeEventListener('focus', onRefresh);
+    };
+  }, [chatId, eventThreadKey, running]);
+
+  useEffect(() => {
+    if (!chatId) {
+      callbacksRef.current.onMissing();
+      return;
+    }
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutiveErrors = 0;
+    const poll = (initial: boolean) => {
+      void loadChat(chatId).then(found => {
+        if (!active) return;
+        consecutiveErrors = 0;
+        const shouldContinue = callbacksRef.current.onLoaded(found);
+        if (shouldContinue === false || !found.chat || running) return;
+        const incomplete = found.messages.some(message => !message.complete);
+        const workingProposal = found.messages.some(message => message.proposals.some(card => card.status === 'working'));
+        if (incomplete || workingProposal) {
+          hadActiveRef.current = true;
+          timer = setTimeout(() => poll(false), POLL_DELAY_MS);
+        } else if (hadActiveRef.current) {
+          hadActiveRef.current = false;
+          clearBusyElsewhere();
+          callbacksRef.current.onSettled?.();
+        }
+      }).catch(error => {
+        if (!active) return;
+        if (isChatMissing(error)) {
+          callbacksRef.current.onMissing();
+          return;
+        }
+        consecutiveErrors += 1;
+        if (initial && consecutiveErrors === 1 && !hadActiveRef.current) {
+          callbacksRef.current.onInitialError?.(error);
+        }
+        if (consecutiveErrors < POLL_MAX_ERRORS) {
+          timer = setTimeout(() => poll(false), Math.min(POLL_MAX_BACKOFF_MS, POLL_DELAY_MS * consecutiveErrors));
+        }
+      });
+    };
+    poll(true);
+    return () => { active = false; clearTimeout(timer); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId, pollTick, running, ...deps]);
+
+  return { pollTick, triggerPoll };
 }
 
 /** A stored message as words to copy: what the window shows, and nothing a card would run. */
@@ -103,9 +211,7 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
   return (
     <div ref={ref} className={`answer${found ? ' is-found' : ''}`}>
       {message.text && <AnswerText text={message.text} running={!message.complete} cited={message.citations} links={message.links} onOpen={open} />}
-      {message.complete && message.feeds && message.feeds.length > 0 && <SearchFeeds feeds={message.feeds} chatId={chatId} messageId={message.id} />}
-      {message.complete && message.links && message.links.length > 0 && <SearchLinks links={message.links} feeds={message.feeds} text={message.text} cited={message.citations} />}
-      {message.complete && message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} label="Follow in your library" />}
+      <AnswerAttachments ready={message.complete} feeds={message.feeds} links={message.links} shows={message.shows} text={message.text} cited={message.citations} chatId={chatId} messageId={message.id} />
       {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} chatId={chatId} onDecided={onDecided} />)}
       {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(message)} onStop={() => void stopChat(chatId).catch(fail)} />}
@@ -127,12 +233,10 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
   const lastSettledLiveId = !running ? thread?.exchanges.at(-1)?.messageId : undefined;
   const [stored, setStored] = useState<{ chatId: string; messages: ChatMessage[] } | null>(null);
-  const [pollTick, setPollTick] = useState(0);
   const sectionRef = useRef<HTMLElement>(null);
   const initialScrolledChat = useRef<string | null>(null);
   const chatIdRef = useRef(chatId);
   chatIdRef.current = chatId;
-  const hadActiveRef = useRef(false);
   const load = useCallback(async (id: string) => {
     const found = await loadChat(id);
     if (chatIdRef.current === id) {
@@ -140,83 +244,45 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
     }
     return found;
   }, []);
-  useEffect(() => {
-    if (!chatId) return;
-    const onContinued = (event: Event) => {
-      const detail = (event as CustomEvent<{ chatId?: string; threadKey?: string }>).detail;
-      if (detail?.chatId && detail.chatId !== chatId) return;
-      if (detail?.threadKey && detail.threadKey !== threadKey) return;
-      setPollTick(tick => tick + 1);
-    };
-    window.addEventListener('fn:chat-continued', onContinued);
-    return () => window.removeEventListener('fn:chat-continued', onContinued);
-  }, [chatId, threadKey]);
-  useEffect(() => {
-    if (!chatId) { setStored(null); return; }
-    let current = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let consecutiveErrors = 0;
-    const poll = () => {
-      void loadChat(chatId).then(found => {
-        if (!current) return;
-        consecutiveErrors = 0;
-        setStored(found.chat ? { chatId, messages: found.messages } : null);
-        if (!found.chat) return;
-        const incomplete = found.messages.some(message => !message.complete);
-        const workingProposal = found.messages.some(message => message.proposals.some(card => card.status === 'working'));
-        // Hand display over to the stored log when a continuation is running or when newer stored messages exist beyond a settled live turn.
-        const hasNewerStored = Boolean(
-          lastSettledLiveId
-          && found.messages.some(message => message.id === lastSettledLiveId)
-          && found.messages.at(-1)?.id !== lastSettledLiveId,
-        );
-        if ((incomplete || hasNewerStored) && !running) {
-          clearExchanges(threadKey);
-        }
-        if ((incomplete || workingProposal) && !running) {
-          hadActiveRef.current = true;
-          timer = setTimeout(poll, 800);
-        } else if (hadActiveRef.current) {
-          hadActiveRef.current = false;
-          clearBusyElsewhere();
-        }
-      }).catch(error => {
-        if (!current) return;
-        if (isNotFound(error) || (error instanceof Error && error.message === 'Chat not found.')) {
-          setStored(null);
-          return;
-        }
-        // Keep existing stored history on transient local errors and retry briefly with capped backoff.
-        consecutiveErrors += 1;
-        if (consecutiveErrors < 8) {
-          timer = setTimeout(poll, Math.min(2_500, 800 * consecutiveErrors));
-        }
-      });
-    };
-    poll();
-    return () => { current = false; clearTimeout(timer); };
-  }, [chatId, epoch, pollTick, running, threadKey, lastSettledLiveId]);
+  const { pollTick, triggerPoll } = useStoredChatPoll({
+    chatId,
+    eventThreadKey: threadKey,
+    running,
+    deps: [epoch, threadKey, lastSettledLiveId],
+    onLoaded: found => {
+      setStored(found.chat ? { chatId: chatId!, messages: found.messages } : null);
+      if (!found.chat) return false;
+      const incomplete = found.messages.some(message => !message.complete);
+      // Hand display over to the stored log when a continuation is running or when newer stored messages exist beyond a settled live turn.
+      const hasNewerStored = Boolean(
+        lastSettledLiveId
+        && found.messages.some(message => message.id === lastSettledLiveId)
+        && found.messages.at(-1)?.id !== lastSettledLiveId,
+      );
+      if ((incomplete || hasNewerStored) && !running) {
+        clearExchanges(threadKey);
+      }
+    },
+    onMissing: () => setStored(null),
+  });
   const earlier = stored && stored.chatId === chatId ? settledMessages(stored.messages, thread?.exchanges ?? []) : [];
   const hasLiveExchange = Boolean(thread && thread.exchanges.length > 0);
   const hasIncomplete = earlier.some(message => !message.complete);
+  const lastEarlierId = earlier.at(-1)?.id ?? '';
   const lastEarlierTextLen = earlier.at(-1)?.text.length ?? 0;
   const nearBottomRef = useStickToBottom(sectionRef, `${chatId ?? ''}:${earlier.length > 0 ? 1 : 0}`);
-  // Scroll to bottom on initial load when requested, or during streaming only if the reader was at the bottom before commit.
+  // Scroll to bottom on initial load when requested, or when fresh messages arrive while the reader was at the bottom.
   useEffect(() => {
     if (!earlier.length) return;
     const firstLoad = Boolean(chatId && initialScrolledChat.current !== chatId && (scrollToEnd || hasLiveExchange));
-    if (firstLoad) initialScrolledChat.current = chatId;
+    if (firstLoad) {
+      initialScrolledChat.current = chatId;
+      nearBottomRef.current = true;
+    }
     if (!firstLoad && !hasIncomplete && pollTick === 0) return;
     if (!firstLoad && !nearBottomRef.current) return;
-    const frame = requestAnimationFrame(() => {
-      const scroller = sectionRef.current?.closest('.detail-scroll');
-      if (scroller) {
-        scroller.scrollTop = scroller.scrollHeight;
-        nearBottomRef.current = true;
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [chatId, earlier.length, scrollToEnd, hasLiveExchange, hasIncomplete, lastEarlierTextLen, pollTick, nearBottomRef]);
+    return scheduleScrollToBottom(sectionRef, nearBottomRef, { selector: '.detail-scroll' });
+  }, [chatId, earlier.length, scrollToEnd, hasLiveExchange, hasIncomplete, lastEarlierId, lastEarlierTextLen, pollTick, nearBottomRef]);
   if (!stored || stored.chatId !== chatId || !earlier.length) return null;
   // A cited story opens here in the reader. One that has left the library (404) opens as its page.
   const cited = (item: ChatMessage['citations'][number]) => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen, error => {
@@ -227,7 +293,7 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   });
   const decided = (outcome: ConfirmationOutcome) => {
     void load(stored.chatId).catch(() => {});
-    if (outcome.status === 'applied' && outcome.continuationMessageId) setPollTick(tick => tick + 1);
+    if (outcome.status === 'applied' && outcome.continuationMessageId) triggerPoll();
     if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed);
   };
   return (

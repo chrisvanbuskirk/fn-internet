@@ -17,7 +17,7 @@ import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { audioTime } from '../lib/podcasts.ts';
 import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
 import { SECTION_NAMES } from '../lib/refresh.ts';
-import { storedWorkingLabel, unlinkedSearchLinks, workingLabel } from '../lib/live-turn.ts';
+import { singleCitationKey, storedWorkingLabel, unlinkedSearchLinks, verifiedAnswerInlineOptions, workingLabel } from '../lib/live-turn.ts';
 import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { useMentions } from './Mentions.tsx';
@@ -61,7 +61,7 @@ function inlinePlainText(nodes: readonly AnswerInline[]): string {
 const LEADING_PAREN_CITE = /^([ \t]*)\([ \t]*(item:[A-Za-z0-9-]+(?:@\d{1,6}(?:\.\d{1,17})?)?)[ \t]*\)/;
 const NEAR_BOTTOM_PX = 140;
 const SCROLL_CONTAINER_SELECTOR = '.detail-scroll, .home-answers, .single-scroll, .wiz-helper-thread';
-export const isNearBottom = (el: Element): boolean => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
+const isNearBottom = (el: Element): boolean => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
 const isWebSearchCard = (card: ConfirmationCard): boolean => /^Search\b/i.test(card.title) && card.changes.some(change => change.startsWith('Query:'));
 
 /**
@@ -73,12 +73,49 @@ export function useStickToBottom(anchorRef: RefObject<HTMLElement | null>, bindK
   useEffect(() => {
     const scroller = anchorRef.current?.closest(SCROLL_CONTAINER_SELECTOR);
     if (!scroller) return;
-    const onScroll = () => { nearBottomRef.current = isNearBottom(scroller); };
-    onScroll();
+    let lastTop = scroller.scrollTop;
+    const onScroll = () => {
+      const top = scroller.scrollTop;
+      if (isNearBottom(scroller)) {
+        nearBottomRef.current = true;
+      } else if (top < lastTop - 2) {
+        // Only unpin when the reader actually scrolled up, not when tall cards, attachments, or reply buttons mount below.
+        nearBottomRef.current = false;
+      }
+      lastTop = top;
+    };
+    nearBottomRef.current = isNearBottom(scroller);
     scroller.addEventListener('scroll', onScroll, { passive: true });
     return () => scroller.removeEventListener('scroll', onScroll);
   }, [anchorRef, bindKey]);
   return nearBottomRef;
+}
+
+/** Scrolls the nearest matching scroll container to the bottom across two animation frames so late-wrapping replies and cards stay in view. */
+export function scheduleScrollToBottom(
+  anchorRef: RefObject<HTMLElement | null>,
+  nearBottomRef: { current: boolean },
+  options: { selector?: string; fallbackIntoView?: boolean } = {},
+): () => void {
+  const { selector = SCROLL_CONTAINER_SELECTOR, fallbackIntoView = false } = options;
+  let frame2 = 0;
+  const snap = () => {
+    const scroller = anchorRef.current?.closest(selector);
+    if (scroller) {
+      scroller.scrollTop = scroller.scrollHeight;
+      nearBottomRef.current = true;
+    } else if (fallbackIntoView) {
+      anchorRef.current?.scrollIntoView({ block: 'end' });
+    }
+  };
+  const frame1 = requestAnimationFrame(() => {
+    snap();
+    frame2 = requestAnimationFrame(snap);
+  });
+  return () => {
+    cancelAnimationFrame(frame1);
+    if (frame2) cancelAnimationFrame(frame2);
+  };
 }
 
 /**
@@ -109,27 +146,14 @@ export function AnswerText<T extends CitationRef & { title: string; sourceName: 
   }, [sources]);
 
   const singleCitation = useCallback((value: string): T | undefined => {
-    const nonEmpty = citationParts(value.trim()).filter(part => part !== '');
-    const first = nonEmpty.length === 1 ? nonEmpty[0] : undefined;
-    return first && typeof first !== 'string' ? known.get(citationKey(first)) : undefined;
+    const key = singleCitationKey(value);
+    return key ? known.get(key) : undefined;
   }, [known]);
 
-  const inlineOptions = useMemo<ParseInlineOptions>(() => ({
-    matchLinkTarget: target => {
-      const citedItem = singleCitation(target);
-      if (citedItem) return { kind: 'citation', target: citationKey(citedItem) };
-      if (verifiedLinks.size) {
-        const safe = safeLink(target);
-        if (safe && verifiedLinks.has(safe)) return { kind: 'web', target: safe };
-      }
-      return null;
-    },
-    matchBareUrl: candidate => {
-      if (!verifiedLinks.size) return null;
-      const safe = safeLink(candidate);
-      return safe && verifiedLinks.has(safe) ? safe : null;
-    },
-  }), [singleCitation, verifiedLinks]);
+  const inlineOptions = useMemo<ParseInlineOptions>(
+    () => verifiedAnswerInlineOptions(verifiedLinks, known),
+    [verifiedLinks, known],
+  );
 
   const renderCitationNode = (item: T, key: string, customLabel?: ReactNode): ReactNode => {
     const label = customLabel ?? (citedTitle(item.title) + (item.seconds === undefined ? '' : ` · ${audioTime(item.seconds)}`));
@@ -328,7 +352,7 @@ export function useCopy(): (words: string | Promise<string>, done?: string) => P
 }
 
 /** A small copy button under a message. It shows a check for a moment once the words are on the clipboard. */
-export function CopyButton({ label, done, words }: { label: string; done: string; words(): string }) {
+function CopyButton({ label, done, words }: { label: string; done: string; words(): string }) {
   const copy = useCopy();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -463,7 +487,7 @@ export function AnswerActions({ message, rawText, noteTitle, speechId, openInAge
 }
 
 /** An answer still showing from the stream, as words to copy. */
-export const exchangeCopy = (exchange: Exchange): CopyMessage => ({
+const exchangeCopy = (exchange: Exchange): CopyMessage => ({
   role: 'assistant', text: exchange.text, error: exchange.error,
   citations: exchange.citations,
   cards: exchange.proposals.map(({ card, state, message }) => ({ title: card.title, changes: card.changes, state, outcome: message })),
@@ -471,18 +495,16 @@ export const exchangeCopy = (exchange: Exchange): CopyMessage => ({
 
 const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', declined: 'Not changed.', expired: 'This ran out without being applied.' };
 
-/** A proposed change, written by the core from stored names. Nothing happens until someone clicks Apply. */
+const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbound: 'Uses the web', cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
+
 /**
  * What the agent wants to do, put to the person as a choice. The words are the app's own account of what happens, never
  * the model's, so a misled model can't misdescribe what a click does.
  */
-const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbound: 'Uses the web', cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
-
 export function ProposalCard({ card, state, decision, message, notice, applyDisabled = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; applyDisabled?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
   const { announce, fail, navigate } = useApp();
   const [audioRemoved, setAudioRemoved] = useState(false);
   const [removingAudio, setRemovingAudio] = useState(false);
-  const choose = onChoose;
   const open = state === 'open' || state === 'working';
   const isWebSearch = isWebSearchCard(card);
   const level = isWebSearch && card.level === 'outbound' ? 'Web search' : LEVEL_LABEL[card.level];
@@ -515,13 +537,13 @@ export function ProposalCard({ card, state, decision, message, notice, applyDisa
               className="reply reply-yes"
               disabled={state === 'working' || applyDisabled}
               title={applyDisabled ? 'Waiting for the current answer to finish…' : undefined}
-              onClick={() => choose('apply')}
+              onClick={() => onChoose('apply')}
             >
               {applying
                 ? <><RefreshCw size={13} className="spinning" aria-hidden="true" /> {isAudioCost ? 'Generating audio…' : isWebSearch ? 'Searching…' : 'Working…'}</>
                 : card.level === 'cost' ? 'Yes, approve the cost' : card.level === 'send' ? 'Yes, send it' : card.level === 'removes' ? 'Yes, remove them' : 'Yes'}
             </button>
-            <button type="button" className="reply" disabled={state === 'working'} onClick={() => choose('decline')}>
+            <button type="button" className="reply" disabled={state === 'working'} onClick={() => onChoose('decline')}>
               {declining ? 'Declining…' : 'No'}
             </button>
           </div>
@@ -558,7 +580,6 @@ export function ProposalCard({ card, state, decision, message, notice, applyDisa
   );
 }
 
-/** The conversation for one item or section, shown in the same type as what it is about. */
 /** Shows the agent is working, and on what. A model can go quiet for a minute, and a Stop button alone doesn't say so. */
 export function Working({ tool, label, onStop, className = 'working', size = 26 }: { tool: string | null; label?: string | undefined; onStop?: (() => void) | undefined; className?: string; size?: number }) {
   return (
@@ -762,7 +783,7 @@ function ShowRow({ show, adding, press, onAdded }: { show: SuggestedShow; adding
 }
 
 /** Feeds an answer's web searches found, each with an add button. */
-export function SearchFeeds({ feeds, chatId, messageId }: { feeds: SearchFeed[]; chatId: string | null; messageId: string | undefined }) {
+function SearchFeeds({ feeds, chatId, messageId }: { feeds: SearchFeed[]; chatId: string | null; messageId: string | undefined }) {
   return (
     <div className="answer-card-group">
       <p className="answer-list-label">Feeds found</p>
@@ -772,7 +793,7 @@ export function SearchFeeds({ feeds, chatId, messageId }: { feeds: SearchFeed[];
 }
 
 /** Verified web search results returned directly by the core's web_search tool, excluding any already linked inline in the answer. */
-export function SearchLinks({ links, feeds, text, cited }: { links: SearchLink[]; feeds?: SearchFeed[] | undefined; text?: string | undefined; cited?: readonly CitationRef[] | undefined }) {
+function SearchLinks({ links, feeds, text, cited }: { links: SearchLink[]; feeds?: SearchFeed[] | undefined; text?: string | undefined; cited?: readonly CitationRef[] | undefined }) {
   const { fail } = useApp();
   const { items: shown, inlineCount } = unlinkedSearchLinks(links, feeds, text, cited);
   if (!shown.length) return null;
@@ -800,6 +821,46 @@ export function SearchLinks({ links, feeds, text, cited }: { links: SearchLink[]
         })}
       </ul>
     </div>
+  );
+}
+
+/** Renders an answer's discovered feeds, unlinked verified web search results, and suggested shows once complete. */
+export function AnswerAttachments({ ready, feeds, links, shows, text, cited, chatId, messageId }: {
+  ready: boolean;
+  feeds?: SearchFeed[] | undefined;
+  links?: SearchLink[] | undefined;
+  shows?: SuggestedShow[] | undefined;
+  text?: string | undefined;
+  cited?: readonly CitationRef[] | undefined;
+  chatId: string | null;
+  messageId: string | undefined;
+}) {
+  if (!ready) return null;
+  return (
+    <>
+      {feeds && feeds.length > 0 && <SearchFeeds feeds={feeds} chatId={chatId} messageId={messageId} />}
+      {links && links.length > 0 && <SearchLinks links={links} feeds={feeds} text={text} cited={cited} />}
+      {shows && shows.length > 0 && <SuggestedShows shows={shows} label="Follow in your library" />}
+    </>
+  );
+}
+
+/** Ensures the active runtime appears in the switcher list even while temporarily unavailable. */
+export function runtimeChoices(runtime: AgentRuntimeStatus, choices?: readonly AgentRuntimeStatus[]): AgentRuntimeStatus[] {
+  if (!choices?.length) return [];
+  return choices.some(entry => entry.id === runtime.id) ? [...choices] : [runtime, ...choices];
+}
+
+/** Agent runtime switcher `<select>` shared across FirstUseNotice, AskField, and Agent Composer. */
+export function RuntimeSelect({ runtime, choices, disabled }: {
+  runtime: AgentRuntimeStatus;
+  choices: readonly AgentRuntimeStatus[];
+  disabled?: boolean;
+}) {
+  return (
+    <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={disabled} onChange={event => chooseRuntime(event.currentTarget.value)}>
+      {choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}
+    </select>
   );
 }
 
@@ -852,36 +913,30 @@ function LiveProposalCard({ threadKey, chatId, exchangeId, exchangeRunning, prop
   );
 }
 
+/** The conversation for one item or section, shown in the same type as what it is about. */
 export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
   const { fail } = useApp();
   const thread = useThread(threadKey);
+  const busy = useAgentBusy();
   const last = useRef<HTMLDivElement>(null);
   const prevCount = useRef(0);
   const count = thread?.exchanges.length ?? 0;
   const latest = thread?.exchanges.at(-1);
   const proposalCount = latest?.proposals.length ?? 0;
   const continuationSig = latest?.continuations?.map(entry => `${entry.id}:${entry.text.length}:${entry.complete ? 1 : 0}:${entry.error ? 1 : 0}`).join('|') ?? '';
-  const hasReplies = Boolean(thread?.replies?.replies.length);
-  const nearBottomRef = useStickToBottom(last, `${threadKey}:${count > 0 ? 1 : 0}`);
-  // Keep new questions in view, and keep streaming content/cards scrolled when the reader was at the bottom before commit.
+  const repliesSig = !busy && !latest?.running && thread?.replies?.replies.length ? thread.replies.replies.join('\n') : '';
+  const attachSig = !latest?.running ? `${latest?.feeds?.length ?? 0}:${latest?.links?.length ?? 0}:${latest?.shows?.length ?? 0}` : '';
+  const nearBottomRef = useStickToBottom(last, `${threadKey}:${count > 0 || Boolean(repliesSig) ? 1 : 0}`);
+  // Keep new questions in view, and keep streaming content, cards, attachments, and reply buttons scrolled when the reader was at the bottom.
   useEffect(() => {
     const newTurn = count > prevCount.current;
     prevCount.current = count;
-    if (!newTurn && !latest?.running && !continuationSig && proposalCount === 0 && !latest?.text && !latest?.error && !hasReplies) return;
-    const shouldFollow = newTurn || nearBottomRef.current;
-    if (!shouldFollow) return;
-    const frame = requestAnimationFrame(() => {
-      const scroller = last.current?.closest(SCROLL_CONTAINER_SELECTOR);
-      if (scroller) {
-        scroller.scrollTop = scroller.scrollHeight;
-        nearBottomRef.current = true;
-      } else if (newTurn) {
-        last.current?.scrollIntoView({ block: 'end' });
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [count, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, hasReplies, nearBottomRef]);
-  if (!count) return thread?.replies ? <Replies threadKey={threadKey} /> : null;
+    if (newTurn) nearBottomRef.current = true;
+    if (!newTurn && !latest?.running && !continuationSig && proposalCount === 0 && !latest?.text && !latest?.error && !repliesSig && !attachSig) return;
+    if (!newTurn && !nearBottomRef.current) return;
+    return scheduleScrollToBottom(last, nearBottomRef, { fallbackIntoView: newTurn });
+  }, [count, busy, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, repliesSig, attachSig, nearBottomRef]);
+  if (!count) return repliesSig ? <div ref={last}><Replies threadKey={threadKey} /></div> : null;
   return (
     <section className="answers" aria-label="Answers" aria-live="polite">
       {thread!.exchanges.map((exchange, index) => (
@@ -889,9 +944,7 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
           <Question text={exchange.question} />
           <div className="answer">
             {exchange.text && <AnswerText text={exchange.text} running={exchange.running} cited={exchange.citations} links={exchange.links} onOpen={onOpen} />}
-            {!exchange.running && exchange.feeds && exchange.feeds.length > 0 && <SearchFeeds feeds={exchange.feeds} chatId={thread!.threadId} messageId={exchange.messageId} />}
-            {!exchange.running && exchange.links && exchange.links.length > 0 && <SearchLinks links={exchange.links} feeds={exchange.feeds} text={exchange.text} cited={exchange.citations} />}
-            {!exchange.running && exchange.shows && exchange.shows.length > 0 && <SuggestedShows shows={exchange.shows} label="Follow in your library" />}
+            <AnswerAttachments ready={!exchange.running} feeds={exchange.feeds} links={exchange.links} shows={exchange.shows} text={exchange.text} cited={exchange.citations} chatId={thread!.threadId} messageId={exchange.messageId} />
             {exchange.changes?.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoChange(threadKey, exchange.id, change.id)} />)}
             {exchange.proposals.map(proposal => (
               <LiveProposalCard key={proposal.card.id} threadKey={threadKey} chatId={thread!.threadId} exchangeId={exchange.id} exchangeRunning={exchange.running} proposal={proposal} onChanged={onChanged} />
@@ -901,9 +954,7 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
             {exchange.continuations?.map(continuation => (
               <div key={continuation.id} className="answer answer-continuation">
                 {continuation.text && <AnswerText text={continuation.text} running={!continuation.complete} cited={continuation.citations} links={continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
-                {continuation.complete && continuation.feeds && continuation.feeds.length > 0 && <SearchFeeds feeds={continuation.feeds} chatId={thread!.threadId} messageId={continuation.id} />}
-                {continuation.complete && continuation.links && continuation.links.length > 0 && <SearchLinks links={continuation.links} feeds={continuation.feeds} text={continuation.text} cited={continuation.citations} />}
-                {continuation.complete && continuation.shows && continuation.shows.length > 0 && <SuggestedShows shows={continuation.shows} label="Follow in your library" />}
+                <AnswerAttachments ready={continuation.complete} feeds={continuation.feeds} links={continuation.links} shows={continuation.shows} text={continuation.text} cited={continuation.citations} chatId={thread!.threadId} messageId={continuation.id} />
                 {!continuation.complete && !continuation.error && <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />}
                 {continuation.error && <p className="error-text answer-error" role="alert">{continuation.error}</p>}
                 {continuation.complete && continuation.text && (
@@ -928,18 +979,12 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
 
 export function FirstUseNotice({ runtime, choices, onDone }: { runtime: AgentRuntimeStatus; choices?: AgentRuntimeStatus[] | undefined; onDone(): void }) {
   const { fail } = useApp();
-  const switcherChoices = choices && choices.length > 0
-    ? (choices.some(entry => entry.id === runtime.id) ? choices : [runtime, ...choices])
-    : [];
+  const switcherChoices = runtimeChoices(runtime, choices);
   return (
     <div className="ask-notice">
       <p>Your questions, and the titles, summaries, authors, source names, links, stored podcast transcript passages, and any library images you attach, go to {runtime.provider} through your own login. That account's data settings apply, and questions count against its plan limits or usage credits.</p>
       <div className="actions">
-        {switcherChoices.length > 1 && (
-          <select className="ask-runtime" aria-label="Agent" value={runtime.id} onChange={event => chooseRuntime(event.currentTarget.value)}>
-            {switcherChoices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}
-          </select>
-        )}
+        {switcherChoices.length > 1 && <RuntimeSelect runtime={runtime} choices={switcherChoices} />}
         <button type="button" className="btn btn-small" onClick={() => void native.openExternal(runtime.dataUrl).catch(fail)}>How {runtime.provider} uses data</button>
         <button type="button" className="btn btn-small btn-primary" onClick={onDone}>OK</button>
       </div>
@@ -1037,7 +1082,7 @@ export const AskField = forwardRef<HTMLInputElement, {
   // The notice shows once, beside the item. The list's field waits for it.
   if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that is not ready here. {newChat}</p>;
   if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} choices={!kept ? choices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
-  const switcherChoices = choices.some(entry => entry.id === runtime.id) ? choices : [runtime, ...choices];
+  const switcherChoices = runtimeChoices(runtime, choices);
   const submit = () => {
     const question = draft.trim();
     if (!question || busy || !runtime.ready) return;
@@ -1121,7 +1166,7 @@ export const AskField = forwardRef<HTMLInputElement, {
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
       <p className="ask-state">
         {switcherChoices.length > 1 && !kept
-          ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{switcherChoices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}</select>
+          ? <RuntimeSelect runtime={runtime} choices={switcherChoices} disabled={busy} />
           : runtime.name}{runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />} · {loginLabel(runtime)}
         {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
         {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}

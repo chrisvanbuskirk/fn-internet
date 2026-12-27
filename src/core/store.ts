@@ -1210,15 +1210,14 @@ export class Store {
     const { proposalId, detail, chatId, token, extendUntil, message, now } = params;
     let applied = false;
     this.atomically(() => {
-      const owned = this.db.prepare('SELECT 1 FROM agent_chats WHERE id = ? AND turn_token = ?').get(chatId, token);
-      if (!owned) return;
+      if (!this.chatTurnOwned(chatId, token)) return;
       const changed = Number(
         this.db.prepare("UPDATE agent_proposals SET status = 'applied', outcome = ?, decided_at = ? WHERE id = ? AND chat_id = ? AND status = 'working'")
           .run(detail, now, proposalId, chatId).changes,
       );
       if (changed !== 1) return;
       if (extendUntil) {
-        this.db.prepare('UPDATE agent_chats SET turn_until = ? WHERE id = ? AND turn_token = ?').run(extendUntil, chatId, token);
+        this.chatTurnExtend(chatId, token, extendUntil);
       }
       this.messageAdd(message);
       applied = true;
@@ -1239,20 +1238,15 @@ export class Store {
    * Marks proposals left in `working` after a process crash/quit (where the chat no longer holds an active lease)
    * as interrupted so cards never hang forever in a spinner state, and bumps chat updated_at for sync clients.
    */
-  proposalRecoverAbandoned(now: string, tool?: string): void {
-    const toolClause = tool ? ' AND tool = ?' : '';
-    const params = tool ? [tool, now] : [now];
+  proposalRecoverAbandoned(now: string, tool: string): void {
     this.atomically(() => {
-      const affected = this.db.prepare(`SELECT DISTINCT chat_id FROM agent_proposals
-        WHERE status = 'working'${toolClause}
-        AND NOT EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = agent_proposals.chat_id AND c.turn_until IS NOT NULL AND c.turn_until > ?)`).all(...params) as { chat_id: string }[];
-      if (!affected.length) return;
-      const updateParams = tool ? [now, tool, now] : [now, now];
-      this.db.prepare(`UPDATE agent_proposals SET status = 'failed', outcome = COALESCE(outcome, 'Interrupted when fn internet closed.'), decided_at = ?
-        WHERE status = 'working'${toolClause}
-        AND NOT EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = agent_proposals.chat_id AND c.turn_until IS NOT NULL AND c.turn_until > ?)`).run(...updateParams);
+      const rows = this.db.prepare(`UPDATE agent_proposals SET status = 'failed', outcome = COALESCE(outcome, 'Interrupted when fn internet closed.'), decided_at = ?
+        WHERE status = 'working' AND tool = ?
+        AND NOT EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = agent_proposals.chat_id AND c.turn_until IS NOT NULL AND c.turn_until > ?)
+        RETURNING chat_id`).all(now, tool, now) as { chat_id: string }[];
+      if (!rows.length) return;
       const touch = this.db.prepare('UPDATE agent_chats SET updated_at = ? WHERE id = ?');
-      for (const row of affected) touch.run(now, row.chat_id);
+      for (const chatId of new Set(rows.map(row => row.chat_id))) touch.run(now, chatId);
     });
   }
 
@@ -2123,6 +2117,24 @@ export class Store {
 
   itemUrlKnown(url: string): boolean {
     return this.db.prepare('SELECT 1 FROM items WHERE url = ? LIMIT 1').get(url) !== undefined;
+  }
+
+  /** Whether any stored item comes from this bare host (with or without www), for allowing clean subscribed homepages. */
+  itemSiteKnown(host: string): boolean {
+    const bare = host.trim().toLowerCase().replace(/^www\./, '');
+    if (!bare || /[%_\\/\s]/.test(bare)) return false;
+    const patterns = [
+      `https://${bare}/%`,
+      `https://www.${bare}/%`,
+      `http://${bare}/%`,
+      `http://www.${bare}/%`,
+    ];
+    return this.db.prepare(
+      'SELECT 1 FROM items WHERE url LIKE ? OR url LIKE ? OR url LIKE ? OR url LIKE ? OR url IN (?, ?, ?, ?) LIMIT 1',
+    ).get(
+      patterns[0]!, patterns[1]!, patterns[2]!, patterns[3]!,
+      `https://${bare}`, `https://www.${bare}`, `http://${bare}`, `http://www.${bare}`,
+    ) !== undefined;
   }
 
   /** Finds an existing stored item matching any of these URLs (preferring live sources). */

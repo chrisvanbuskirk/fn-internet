@@ -11,10 +11,8 @@ import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION
 export { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent };
 import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, SearchLink, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
 
-export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: true | undefined }
-
-export interface ProposalOverlay {
-  state: Proposal['state'];
+interface ProposalOverlay {
+  state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired';
   decision?: 'apply' | 'decline' | undefined;
   message: string | null;
   notice?: string | null | undefined;
@@ -23,6 +21,8 @@ export interface ProposalOverlay {
   /** True when the server marked the card applied but the local desktop window action (e.g. host settings) failed. */
   localFailure?: true | undefined;
 }
+
+export type Proposal = ProposalOverlay & { card: ConfirmationCard };
 
 export interface Exchange {
   id: number;
@@ -79,10 +79,7 @@ function notify(): void {
 }
 
 export function useMessageChanges(messageId: string): QuickChange[] {
-  return useSyncExternalStore(
-    listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    () => messageChanges.get(messageId) ?? EMPTY_CHANGES,
-  );
+  return useSyncExternalStore(subscribe, () => messageChanges.get(messageId) ?? EMPTY_CHANGES);
 }
 
 export function useProposalOverlay(cardId: string): ProposalOverlay | undefined {
@@ -145,7 +142,7 @@ export function clearPendingAutomationDraft(): void {
 
 function publish(key: string, change: (thread: AgentThread) => AgentThread): void {
   threads = new Map(threads).set(key, change(threads.get(key) ?? { threadId: null, runtime: null, exchanges: [] }));
-  for (const listener of listeners) listener();
+  notify();
 }
 
 function subscribe(listener: () => void) {
@@ -185,6 +182,13 @@ export function agentStatusChecked(status: AgentStatus): boolean {
 }
 const AGENT_STATUS_EVENT = 'fn-agent-status-changed';
 
+/** Subscribes to agent CLI, local model, or sharing updates triggered from Settings. */
+export function onAgentStatusChanged(listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(AGENT_STATUS_EVENT, listener);
+  return () => window.removeEventListener(AGENT_STATUS_EVENT, listener);
+}
+
 /** Notifies mounted views that agent CLIs, local model settings, or agent sharing changed inside Settings. */
 export function refreshAgentStatus(): void {
   modelLists.clear();
@@ -206,11 +210,11 @@ export function useAgentStatus(): AgentStatus {
     };
     void load();
     window.addEventListener('focus', load);
-    window.addEventListener(AGENT_STATUS_EVENT, load);
+    const stopStatus = onAgentStatusChanged(() => { void load(); });
     return () => {
       current = false;
       window.removeEventListener('focus', load);
-      window.removeEventListener(AGENT_STATUS_EVENT, load);
+      stopStatus();
     };
   }, []);
   return status;
@@ -236,11 +240,7 @@ function modelsOf(runtime: string): Promise<AgentModel[]> {
 export function useModels(runtime: string | undefined): AgentModel[] {
   const [models, setModels] = useState<AgentModel[]>([]);
   const [version, setVersion] = useState(0);
-  useEffect(() => {
-    const onRefresh = () => setVersion(v => v + 1);
-    window.addEventListener(AGENT_STATUS_EVENT, onRefresh);
-    return () => window.removeEventListener(AGENT_STATUS_EVENT, onRefresh);
-  }, []);
+  useEffect(() => onAgentStatusChanged(() => setVersion(v => v + 1)), []);
   useEffect(() => {
     let current = true;
     setModels([]);
@@ -255,7 +255,7 @@ let busyElsewhere = false;
 function setBusyElsewhere(value: boolean): void {
   if (busyElsewhere === value) return;
   busyElsewhere = value;
-  for (const listener of listeners) listener();
+  notify();
 }
 
 export function useBusyElsewhere(): boolean {
@@ -350,10 +350,6 @@ export function clearExchanges(key: string): void {
   publish(key, current => ({ ...current, exchanges: current.exchanges.filter(exchange => exchange.running || !exchange.started) }));
 }
 
-/**
- * Sends a message. With no chat named, the server finds the story's or section's chat or makes a new one, and only once
- * it has taken the message, so a refused one leaves no empty chat behind. `fresh` asks for a new chat whatever is there.
- */
 /** Starts this place over: the next message begins a new chat, with any agent. What was said stays in the Agent view. */
 export function startNewChat(key: string): void {
   publish(key, thread => ({ ...thread, threadId: null, runtime: null, model: null, replies: null, fresh: true, exchanges: thread.exchanges.filter(exchange => exchange.running) }));
@@ -380,14 +376,25 @@ export function usePlaceChat(key: string, place: ChatPlace | null, epoch = 0): v
   useEffect(() => {
     if (!query) return;
     let current = true;
-    void agentApi<{ chat: AgentChat | null }>(`/agent/chats/current?${query}`).then(({ chat }) => {
-      const now = threads.get(key);
-      if (!current || now?.fresh || now?.exchanges.some(exchange => exchange.running)) return;
-      if ((now?.threadId ?? null) === (chat?.id ?? null)) return;
-      // What showed for another chat goes with it. Its record is in the Agent view.
-      publish(key, thread => ({ ...thread, threadId: chat?.id ?? null, runtime: chat?.runtime ?? null, model: chat?.model ?? null, replies: null, exchanges: thread.exchanges.filter(exchange => !exchange.started) }));
-    }).catch(() => { /* The first question finds it, or starts one. */ });
-    return () => { current = false; };
+    const check = () => {
+      void agentApi<{ chat: AgentChat | null }>(`/agent/chats/current?${query}`).then(({ chat }) => {
+        const now = threads.get(key);
+        if (!current || now?.fresh || now?.exchanges.some(exchange => exchange.running)) return;
+        if ((now?.threadId ?? null) === (chat?.id ?? null)) return;
+        // What showed for another chat goes with it. Its record is in the Agent view.
+        publish(key, thread => ({ ...thread, threadId: chat?.id ?? null, runtime: chat?.runtime ?? null, model: chat?.model ?? null, replies: null, exchanges: thread.exchanges.filter(exchange => !exchange.started) }));
+      }).catch(() => { /* The first question finds it, or starts one. */ });
+    };
+    check();
+    window.addEventListener('focus', check);
+    window.addEventListener('fn:chats-changed', check);
+    window.addEventListener('fn:agent-turn-done', check);
+    return () => {
+      current = false;
+      window.removeEventListener('focus', check);
+      window.removeEventListener('fn:chats-changed', check);
+      window.removeEventListener('fn:agent-turn-done', check);
+    };
   }, [key, query, epoch]);
 }
 
@@ -404,9 +411,11 @@ async function startTurn(scope: AgentScope | null, question: string, runtime: st
 }
 
 /**
- * `suggested` says the person clicked one of the agent's replies rather than typing it. `onStarted` gives the key the
- * conversation goes by once the server has made its chat, for a message that began with no chat to name.
- * Returns true once the server has started the turn, or false if the request was refused before starting.
+ * Sends a message. With no chat named, the server finds the story's or section's chat or makes a new one, and only once
+ * it has taken the message, so a refused one leaves no empty chat behind. `suggested` says the person clicked one of the
+ * agent's replies rather than typing it. `onStarted` gives the key the conversation goes by once the server has made its
+ * chat, for a message that began with no chat to name. Returns true once the server has started the turn, or false if the
+ * request was refused before starting.
  */
 export async function ask(key: string, scope: AgentScope | null, question: string, runtime: string, model?: string | null, suggested = false, onStarted?: (chatId: string) => string): Promise<boolean> {
   if (active) return false;
@@ -446,6 +455,8 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     }));
     // The person named it in what they just asked, so it runs now, in Connections, where they choose what to add.
     else if (event.type === 'search') openDirectorySearch(event.search);
+    // The person asked to open a page on this computer with browser confirmations turned off.
+    else if (event.type === 'page') void openPage(event.page.address).catch(() => {});
     else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
     else if (event.type === 'links') update(exchange => ({ ...exchange, links: [...(exchange.links ?? []), ...event.links.filter(link => !exchange.links?.some(shown => shown.url === link.url))] }));
@@ -514,7 +525,6 @@ export function openAgentDraft(text: string, navigate: (hash: string) => void, i
   navigate('agent');
 }
 
-/** The person's click. Only this window has the token that can apply a proposal. */
 /** Only these settings and local actions can come from a card, whatever a proposal holds. Paths, ports, and sharing are never among them. */
 async function applyInWindow(windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction): Promise<void> {
   if ('ui' in windowChange) return dispatchUiAction(windowChange);
@@ -540,8 +550,8 @@ async function serverReady(): Promise<void> {
   }
 }
 
-/** Carries out a person's decision. The server claims the card first, so one that ran out or was used changes nothing here. */
-export async function decideCard(
+/** Carries out a person's decision. Only this window has the token that can apply a proposal, and the server claims the card first so one that ran out or was used changes nothing here. */
+async function decideCard(
   card: ConfirmationCard,
   decision: 'apply' | 'decline',
   context?: { chatId?: string; threadKey?: string },
@@ -590,7 +600,7 @@ async function pollExchangeContinuation(key: string, exchangeId: number, chatId:
         const first: { messages: { items: ChatMessage[]; total: number; nextOffset: number | null } } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=0`);
         found = first.messages.items.find(message => message.id === messageId);
         if (!found && first.messages.total > 100) {
-          // Check the trailing page first so very long chats find the newly appended continuation in one request.
+          // Read the first page, then the tail page if needed, so very long chats find the newly appended continuation without paging through the whole chat.
           const tailOffset = Math.max(100, first.messages.total - 100);
           const tail: { messages: { items: ChatMessage[]; nextOffset: number | null } } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=${tailOffset}`);
           found = tail.messages.items.find(message => message.id === messageId);
@@ -734,14 +744,14 @@ export function useChosenRuntime(status: AgentStatus): { runtime: AgentRuntimeSt
 export function chooseRuntime(id: string): void {
   chosenRuntime = id;
   try { localStorage.setItem(RUNTIME_KEY, id); } catch { /* It lasts until the app closes. */ }
-  for (const listener of listeners) listener();
+  notify();
 }
 
 export function clearChosenRuntime(onlyIfId?: string): void {
   if (onlyIfId && chosenRuntime !== onlyIfId) return;
   chosenRuntime = null;
   try { localStorage.removeItem(RUNTIME_KEY); } catch { /* It lasts until the app closes. */ }
-  for (const listener of listeners) listener();
+  notify();
 }
 
 const NOTICE_KEY = 'fn-internet.agent-notice';
@@ -756,5 +766,5 @@ export function useNoticeSeen(runtime: string): boolean {
 export function markNoticeSeen(runtime: string): void {
   noticeSeen.add(runtime);
   try { localStorage.setItem(NOTICE_KEY, [...noticeSeen].join(',')); } catch { /* It shows again next time. */ }
-  for (const listener of listeners) listener();
+  notify();
 }

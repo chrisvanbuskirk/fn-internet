@@ -1,4 +1,4 @@
-export type { CitedItem, FullTextMode, FullTextPauseReason, InboxEvent, InboxPage, InboxRefresh, ItemFetchTextResult, Person, PeoplePage, SearchLink, SourceFetchTextResult, SourceFullTextStatus, ThreadNode, ThreadView, PostDetails, PostLink, PostMedia, PostPerson, Item, ItemText, ItemPage, EditionItem, DailyEdition, Page, SyncResult, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, RefreshStep, AccountReconcileResult, KeysStatus, HomeDesignList, HomePageNode, HomeSchedule, HomeMore, HomeVersion, HomeView, OnboardingKind, OnboardingState, OnboardingStepId, OnboardingView } from '../../../src/core/types.ts';
+export type { CitedItem, FullTextMode, InboxEvent, InboxPage, InboxRefresh, ItemFetchTextResult, Person, PeoplePage, SearchLink, SourceFetchTextResult, ThreadNode, ThreadView, PostDetails, PostLink, PostMedia, PostPerson, Item, ItemText, ItemPage, EditionItem, DailyEdition, Page, SyncResult, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, RefreshStep, AccountReconcileResult, KeysStatus, HomeDesignList, HomePageNode, HomeSchedule, HomeMore, HomeVersion, HomeView, OnboardingKind, OnboardingState, OnboardingStepId, OnboardingView } from '../../../src/core/types.ts';
 import type { AccountReconciliationStatus, AccountStatus, EditionItem, CitedItem, Item, Page, RefreshRunDetail, SearchLink, SyncResult } from '../../../src/core/types.ts';
 
 export type PublicSource = import('../../../src/core/types.ts').SourceView;
@@ -257,7 +257,7 @@ export interface AgentSending {
   mastodon: { allowed: boolean; accessToken: boolean; connected: boolean; username?: string; instance?: string; attemptedToday: number; dailyLimit: number };
 }
 export interface AgentSharing { items: { id: string; name: string; shared: boolean }[] }
-export interface AgentWebSearchSettings { skipConfirmation: boolean }
+export interface AgentWebSearchSettings { skipConfirmation: boolean; skipBrowserConfirmation?: boolean }
 
 export type ConfirmationOutcome =
   | { status: 'applied'; title: string; detail?: string; continuationMessageId?: string; podcastsChanged?: true; queueChanged?: true; audioNoteId?: string; notesChanged?: true; item?: Item; removed?: { itemId?: string; sourceId?: string } }
@@ -277,6 +277,7 @@ export type AgentEvent =
   | { type: 'progress'; text: string }
   | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean }
   | { type: 'search'; search: DirectorySearchChange }
+  | { type: 'page'; page: OpenPageChange }
   | { type: 'ui'; action: UiWindowAction }
   | { type: 'feeds'; feeds: SearchFeed[] }
   | { type: 'links'; links: SearchLink[] }

@@ -232,7 +232,7 @@ export function Sidebar({
         {/* It starts a refresh and opens the panel that follows it, or, while one runs, opens and closes that. */}
         <div className="side-actions">
           {onOpenPalette && (
-            <button type="button" className="icon-btn" title="Quick jump or ask (⌘K)" aria-label="Quick jump or ask" onClick={onOpenPalette}>
+            <button type="button" className="icon-btn" title="Search library or jump (⌘K)" aria-label="Search library or jump" onClick={onOpenPalette}>
               <Search size={15} />
             </button>
           )}

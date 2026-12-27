@@ -165,6 +165,11 @@ test('selectLocalTools, compactLocalSystem, compactSchemaNode, and model list hy
   assert.equal(general.includes('home_publish'), false);
   assert.equal(general.includes('library_backup'), false);
 
+  // browser_open is always included in core local tools so plain requests like "Open up the New York Times" or "open his wiki page" work.
+  const withBrowser = [...allTools, { name: 'browser_open' }];
+  assert.equal(selectLocalTools(withBrowser, { scopeKind: null, userText: 'Open up the New York Times' }).some(tool => tool.name === 'browser_open'), true);
+  assert.equal(selectLocalTools(withBrowser, { scopeKind: 'item', itemConnectorId: 'rss', userText: 'open his wiki page' }).some(tool => tool.name === 'browser_open'), true);
+
   // Domain coverage for structured hints and common user phrasings.
   assert.equal(selectLocalTools(allTools, { scopeKind: null, userText: 'Rebuild Today' }).some(tool => tool.name === 'today_rebuild'), true);
   assert.equal(selectLocalTools(allTools, { scopeKind: null, userText: 'What is my schedule?' }).some(tool => tool.name === 'schedule_read'), true);
@@ -811,8 +816,9 @@ test('compactLocalSystem, selectLocalTools, and specializeLocalTool adapt web se
   assert.equal(selectedWithBrave.some(tool => tool.name === 'firecrawl_read'), false);
   const promptWithBrave = compactLocalSystem(longSystem, selectedWithBrave.map(tool => tool.name), braveHint);
   assert.match(promptWithBrave, /WEB SEARCH: Local models have no built-in web search/);
-  assert.match(promptWithBrave, /brave \(Brave\)/);
-  assert.match(promptWithBrave, /Default search provider: brave/);
+  assert.match(promptWithBrave, /Available search providers: Brave/);
+  assert.match(promptWithBrave, /Default search provider: Brave \(provider "brave"\)/);
+  assert.doesNotMatch(promptWithBrave, /brave \(Brave\)/);
   assert.doesNotMatch(promptWithBrave, /Connections -> Providers/);
 
   const specialized = specializeLocalTool({
@@ -921,7 +927,7 @@ test('LocalModelRuntime loop breaker removes web_search after pending and any to
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
-      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: 'brave', endpointId: 'ep', generation: 1 }),
+      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: 'brave', endpointId: 'ep' }),
       apiKey: () => ({ value: undefined, configured: false, locked: false, unreadable: false }),
       generation: () => 1,
     },
@@ -1001,7 +1007,7 @@ test('LocalModelRuntime stops after terminal suggest_replies with text, suppress
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
-      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: null, endpointId: 'ep', generation: 1 }),
+      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: null, endpointId: 'ep' }),
       apiKey: () => ({ value: undefined, configured: false, locked: false, unreadable: false }),
       generation: () => 1,
     },
@@ -1242,7 +1248,7 @@ test('LocalModelRuntime preserves thinking-off answers, real short answers, part
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
-      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: 'brave', endpointId: 'ep', generation: 1 }),
+      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: 'brave', endpointId: 'ep' }),
       apiKey: () => ({ value: undefined, configured: false, locked: false, unreadable: false }),
       generation: () => 1,
     },
@@ -1568,4 +1574,220 @@ test('Round 2 local-model fixes: truncated prefilled reasoning never leaks, step
   }, AbortSignal.timeout(5_000))) evStep.push(e);
   assert.deepEqual(executed, [], 'unoffered tool from full catalog must be refused by stepAllowed');
   assert.match(evStep.filter(e => e.type === 'text').map(e => e.text).join(''), /Answered without unoffered tool/);
+});
+
+test('saving identical local-model settings (same API key or null when unset) does not abort an active turn', async t => {
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-local-noop-save-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const service = new InternetService(dir, []);
+  t.after(() => service.close());
+
+  const base = { baseUrl: 'http://127.0.0.1:1234/v1', defaultModel: 'qwen3.6-35b-a3b' };
+  const fakeRuntime = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({
+      id: 'local-model', name: 'Local model', provider: '127.0.0.1', dataUrl: 'https://fninter.net/docs/architecture.html',
+      ready: true, version: null, method: 'other', plan: 'self-hosted', versionChecked: true, problem: null,
+    }),
+    async *turn(_input, signal) {
+      await agent.updateLocalModelConfig(currentUpdate);
+      assert.equal(signal.aborted, false, 'unchanged local-model settings must not abort an active turn');
+      yield { type: 'text', text: 'Completed cleanly.' };
+    },
+  };
+  const agent = new Agent(service, { runtimes: [fakeRuntime] });
+
+  // Case 1: no API key saved, saving again with apiKey: null must not abort.
+  await agent.updateLocalModelConfig(base);
+  let currentUpdate = { ...base, apiKey: null };
+  const run1 = await agent.begin({ question: 'Hello', runtime: 'local-model' });
+  const ev1 = [];
+  for await (const e of run1(new AbortController().signal)) ev1.push(e);
+  assert.equal(ev1.some(e => e.type === 'error'), false);
+  assert.equal(ev1.filter(e => e.type === 'text').map(e => e.text).join(''), 'Completed cleanly.');
+
+  // Case 2: API key saved, saving again with the exact same API key must not abort.
+  const secret = 'sk-local-unchanged-123456';
+  await agent.updateLocalModelConfig({ ...base, apiKey: secret });
+  currentUpdate = { ...base, apiKey: secret };
+  const run2 = await agent.begin({ question: 'Hello again', runtime: 'local-model' });
+  const ev2 = [];
+  for await (const e of run2(new AbortController().signal)) ev2.push(e);
+  assert.equal(ev2.some(e => e.type === 'error'), false);
+  assert.equal(ev2.filter(e => e.type === 'text').map(e => e.text).join(''), 'Completed cleanly.');
+});
+
+test('turnPrompt includes today’s current date and Ask-each-time refusal instructs explicit provider prompt', async t => {
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-today-prompt-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const service = new InternetService(dir, []);
+  t.after(() => service.close());
+  service.credentialSet('brave.apiKey', 'brave-test-key-123456');
+  service.credentialSet('perplexity.apiKey', 'pplx-test-key-123456');
+
+  let seenPrompt = '';
+  let refusalReason = '';
+  const fakeRuntime = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({
+      id: 'local-model', name: 'Local model', provider: '127.0.0.1', dataUrl: 'https://fninter.net/docs/architecture.html',
+      ready: true, version: null, method: 'other', plan: 'self-hosted', versionChecked: true, problem: null,
+    }),
+    async *turn(input) {
+      seenPrompt = input.prompt;
+      const res = await input.callTool('web_search', { provider: 'brave', query: 'chip controls' });
+      refusalReason = res.reason ?? '';
+      yield { type: 'text', text: 'Which search provider would you like me to use?' };
+    },
+  };
+  const agent = new Agent(service, { runtimes: [fakeRuntime], now: () => Date.parse('2026-12-27T17:00:00.000Z') });
+  const run = await agent.begin({ question: 'Find more articles about this on the web', runtime: 'local-model' });
+  for await (const _e of run(new AbortController().signal)) { /* drain */ }
+  assert.match(seenPrompt, /^Today is .*2026 \(2026-12-27\)\./);
+  assert.match(refusalReason, /Explicitly ask the person in your reply which provider to use/);
+  assert.match(refusalReason, /suggest_replies/);
+});
+
+test('Ask-each-time local search prompt uses clean provider names and Turn 2 provider selection runs delegated search end-to-end', async t => {
+  const service = makeService(t);
+  service.credentialSet('brave.apiKey', 'brave-test-key-123456');
+  service.webSearchSettingsUpdate({ skipConfirmation: true });
+
+  // 1. Unit-check selectLocalTools + compactLocalSystem across clean and parenthetical follow-ups.
+  const fullCatalog = new AgentToolGate(service).list();
+  const baseSystem = "You work only on the person's existing fn internet app. ".repeat(80);
+  const turn1Hint = {
+    scopeKind: 'item',
+    section: null,
+    itemConnectorId: 'rss',
+    userText: 'Are there other articles about the costs in Russia from the war on the web?',
+    configuredSearchProviders: ['brave', 'claude', 'codex'],
+    defaultSearchProvider: null,
+  };
+  const turn1Tools = selectLocalTools(fullCatalog, turn1Hint);
+  assert.equal(turn1Tools.some(tool => tool.name === 'web_search'), true);
+  const turn1System = compactLocalSystem(baseSystem, turn1Tools.map(tool => tool.name), turn1Hint);
+  assert.match(turn1System, /Brave, Claude, or Codex/);
+  assert.match(turn1System, /"Use Brave", "Use Claude", "Use Codex"/);
+  assert.doesNotMatch(turn1System, /claude \(Claude\)|brave \(Brave\)|codex \(Codex\)/);
+
+  for (const followUp of ['Use Claude', 'Use claude (Claude)', 'Go with Brave', 'Yes, use Codex']) {
+    const turn2Hint = { ...turn1Hint, userText: followUp, previousUserText: turn1Hint.userText };
+    const turn2Tools = selectLocalTools(fullCatalog, turn2Hint);
+    assert.equal(turn2Tools.some(tool => tool.name === 'web_search'), true, `web_search must stay offered for "${followUp}"`);
+    const turn2System = compactLocalSystem(baseSystem, turn2Tools.map(tool => tool.name), turn2Hint);
+    assert.match(turn2System, /WEB SEARCH:/, `WEB SEARCH rule must stay present for "${followUp}"`);
+  }
+
+  // 2. Full 2-turn Agent + real LocalModelRuntime flow: Turn 1 asks provider, Turn 2 ("Use claude (Claude)") executes Claude search!
+  const seenToolLists = [];
+  let claudeQueries = [];
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'qwen3.6-35b-a3b' }] }));
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const toolNames = (body.tools ?? []).map(entry => entry.function?.name);
+    seenToolLists.push(toolNames);
+    const lastMsg = body.messages.at(-1);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (lastMsg?.role === 'tool') {
+      res.end(JSON.stringify({
+        choices: [{
+          finish_reason: 'stop',
+          message: {
+            role: 'assistant',
+            content: 'Here is coverage on the war costs: [War Economic Impact](https://news.synthetic-host.org/russia-war-costs).',
+          },
+        }],
+      }));
+      return;
+    }
+    const promptText = typeof lastMsg?.content === 'string' ? lastMsg.content : '';
+    if (/Their question:\s*Use claude/i.test(promptText)) {
+      res.end(JSON.stringify({
+        choices: [{
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [{
+              id: 'call_claude_search',
+              type: 'function',
+              function: {
+                name: 'web_search',
+                arguments: JSON.stringify({ provider: 'claude', query: 'Russia war economic costs' }),
+              },
+            }],
+          },
+        }],
+      }));
+      return;
+    }
+    res.end(JSON.stringify({
+      choices: [{
+        finish_reason: 'tool_calls',
+        message: {
+          role: 'assistant',
+          content: 'Which search provider would you like me to use: Brave or Claude?',
+          tool_calls: [{
+            id: 'call_replies',
+            type: 'function',
+            function: {
+              name: 'suggest_replies',
+              arguments: JSON.stringify({ replies: ['Use Brave', 'Use Claude'] }),
+            },
+          }],
+        },
+      }],
+    }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+
+  await service.localModelConfigUpdate({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: null });
+  const localRuntime = new LocalModelRuntime({
+    source: {
+      config: () => service.localModelSettings(),
+      apiKey: () => service.localModelApiKeyStatus(),
+      generation: () => service.localModelGeneration(),
+    },
+  });
+  const claudeRuntime = {
+    id: 'claude-code',
+    name: 'Claude',
+    status: async () => ({
+      id: 'claude-code', name: 'Claude', provider: 'Anthropic', dataUrl: 'https://code.claude.com/docs/en/data-usage',
+      ready: true, version: '2.1.100', method: 'subscription', plan: 'max', versionChecked: true, problem: null,
+    }),
+    search: async request => {
+      claudeQueries.push(request.query);
+      return {
+        results: [{ title: 'War Economic Impact', url: 'https://news.synthetic-host.org/russia-war-costs', snippet: 'Economic costs of the war in Russia.' }],
+        cost: 'Uses your Claude subscription.',
+      };
+    },
+    async *turn() { yield { type: 'text', text: 'unused' }; },
+  };
+  const agent = new Agent(service, { runtimes: [claudeRuntime, localRuntime] });
+
+  const run1 = await agent.begin({ question: 'Are there other articles about the costs in Russia from the war on the web?', runtime: 'local-model' });
+  const ev1 = [];
+  for await (const e of run1(new AbortController().signal)) ev1.push(e);
+  const chatId = ev1.find(e => e.type === 'started').chatId;
+  assert.deepEqual(ev1.find(e => e.type === 'replies')?.replies, ['Use Brave', 'Use Claude']);
+
+  const run2 = await agent.begin({ chatId, question: 'Use claude (Claude)', runtime: 'local-model', suggested: true });
+  const ev2 = [];
+  for await (const e of run2(new AbortController().signal)) ev2.push(e);
+  assert.equal(ev2.some(e => e.type === 'error'), false);
+  assert.equal(seenToolLists.at(-2)?.includes('web_search'), true, 'Turn 2 must offer web_search to the local model');
+  assert.deepEqual(claudeQueries, ['Russia war economic costs']);
+  assert.match(ev2.filter(e => e.type === 'text').map(e => e.text).join(''), /War Economic Impact/);
+  assert.equal(ev2.find(e => e.type === 'links')?.links?.[0]?.url, 'https://news.synthetic-host.org/russia-war-costs');
 });

@@ -338,35 +338,21 @@ export class CodexRuntime implements AgentRuntime {
     return major > 0 || minor >= 180;
   }
 
-  private async serverNames(launch: { path: string; environment: NodeJS.ProcessEnv }): Promise<string[]> {
-    const readNames = async (client: CodexClient, discoverFeatures: boolean): Promise<string[]> => {
-      await this.initialize(client);
-      const { config } = await client.request('config/read', { cwd: this.workDirectory });
-      if (discoverFeatures) {
-        const features = await this.listExperimentalFeatures(client);
-        const namesFound = new Set<string>();
-        for (const entry of features) {
-          if (typeof entry.name === 'string' && entry.name) namesFound.add(entry.name);
-        }
-        if (namesFound.size > 0) {
-          this.knownFeatures = { path: launch.path, stamp: this.binaryStamp(launch.path), names: namesFound };
-        }
-      }
-      const names = Object.keys((config?.mcp_servers ?? {}) as Record<string, unknown>);
-      // A name with other characters could not be written as a setting, so it could not be turned off.
-      if (names.some(name => !/^[A-Za-z0-9_-]{1,128}$/.test(name))) throw new Refused('it has an MCP server whose name cannot be turned off');
-      return names;
-    };
+  private extractMcpServerNames(config: Record<string, unknown> | undefined): string[] {
+    const names = Object.keys((config?.mcp_servers ?? {}) as Record<string, unknown>);
+    // A name with other characters could not be written as a setting, so it could not be turned off.
+    if (names.some(name => !/^[A-Za-z0-9_-]{1,128}$/.test(name))) throw new Refused('it has an MCP server whose name cannot be turned off');
+    return names;
+  }
 
+  private async serverNames(launch: { path: string; environment: NodeJS.ProcessEnv }): Promise<string[]> {
     const primary = this.open(launch, [], () => {}, () => {});
     let initialized = false;
     try {
       await this.initialize(primary);
       initialized = true;
       const { config } = await primary.request('config/read', { cwd: this.workDirectory });
-      const names = Object.keys((config?.mcp_servers ?? {}) as Record<string, unknown>);
-      if (names.some(name => !/^[A-Za-z0-9_-]{1,128}$/.test(name))) throw new Refused('it has an MCP server whose name cannot be turned off');
-      return names;
+      return this.extractMcpServerNames(config);
     } catch (error) {
       if (error instanceof Refused || initialized) throw error;
       const reason = error instanceof Error ? error.message : '';
@@ -376,7 +362,17 @@ export class CodexRuntime implements AgentRuntime {
       const probeArgs = ['app-server', ...minimalProbeSettings().flatMap(setting => ['-c', setting])];
       const probe = this.open(launch, [], () => {}, () => {}, 'disabled', probeArgs);
       try {
-        return await readNames(probe, true);
+        await this.initialize(probe);
+        const { config } = await probe.request('config/read', { cwd: this.workDirectory });
+        const features = await this.listExperimentalFeatures(probe);
+        const namesFound = new Set<string>();
+        for (const entry of features) {
+          if (typeof entry.name === 'string' && entry.name) namesFound.add(entry.name);
+        }
+        if (namesFound.size > 0) {
+          this.knownFeatures = { path: launch.path, stamp: this.binaryStamp(launch.path), names: namesFound };
+        }
+        return this.extractMcpServerNames(config);
       } finally { probe.close(); }
     } finally { primary.close(); }
   }
@@ -428,8 +424,6 @@ export class CodexRuntime implements AgentRuntime {
   async search(request: NativeSearch, signal: AbortSignal): Promise<NativeSearchAnswer> {
     const launch = this.detector.launch('codex');
     if (!launch) throw new Error('Codex could not be found.');
-    const status = await this.status();
-    if (!status.ready) throw new Error(status.problem ?? GENERIC);
     const queue: Record<string, any>[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
     let wake: (() => void) | null = null;
     let ended = false;
@@ -441,7 +435,7 @@ export class CodexRuntime implements AgentRuntime {
     try {
       if (signal.aborted) throw new Error('Stopped.');
       const cliStatus = await this.refreshStatus();
-      if (!cliStatus.ready) throw new Refused(cliStatus.problem ?? 'Codex is not ready.');
+      if (!cliStatus.ready) throw new Refused(cliStatus.problem ?? GENERIC);
       const strictProvenance = this.requiresStructuredResults(cliStatus.version);
       const names = await this.serverNames(launch);
       if (signal.aborted) throw new Error('Stopped.');
