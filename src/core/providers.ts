@@ -14,11 +14,11 @@ export interface KeyProvider {
   price: string;
 }
 
-const searchUse = (company: string) => `The agent uses it only when you name ${company} in a message, and only for words in that message.`;
+const searchUse = (company: string) => `Runs at once when you name ${company} in a message with your own search words, or after you approve a confirmation card showing the exact query and price by default (unless you turn off web search confirmation in Settings).`;
 // Saved for speech that's planned in the to-do. Only a person's test sends one, to its company's free account read, and nothing else may until a feature that does is reviewed.
 const SPEECH_USE = 'Nothing uses this key yet but Test key. Reading articles aloud and podcasts in other languages are planned.';
 
-/** Services connected with the person's own API key. The search ones are used only when the person names one in what they just sent. */
+/** Services connected with the person's own API key. Search providers require a confirmation card by default unless named with the person's own words or the host skips web search confirmation. */
 export const KEY_PROVIDERS: readonly KeyProvider[] = [
   // Anthropic API key passed only to the user's local Claude Code CLI (ANTHROPIC_API_KEY) and the free models check.
   { id: 'anthropic', name: 'Anthropic', company: 'Anthropic', description: 'Claude API key for Claude Code', use: 'Passed to your installed Claude Code as ANTHROPIC_API_KEY instead of your Claude account login, with a $0.50 limit per turn ($0.25 per search). Required for scheduled Claude automations.', credentialId: 'anthropic.apiKey', setupUrl: 'https://console.anthropic.com/settings/keys', price: 'Billed to your Anthropic Console account at API rates, capped at $0.50 per turn and $0.25 per web search.' },

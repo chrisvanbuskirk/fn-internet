@@ -31,13 +31,6 @@ const NUMBER_WORDS = [
   'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty',
 ] as const;
 
-export interface RealtimeAudioUsage {
-  inputTextTokens: number;
-  cachedTextTokens: number;
-  outputTextTokens: number;
-  outputAudioTokens: number;
-}
-
 export interface RealtimeTranscriptCheck {
   sourceWords: number;
   transcriptWords: number;
@@ -52,8 +45,6 @@ export class RealtimeSpeechError extends Error {
     message: string,
     readonly kind: RealtimeSpeechErrorKind = 'unavailable',
     readonly status?: number,
-    readonly usage: RealtimeAudioUsage | null = null,
-    readonly transcriptCheck: RealtimeTranscriptCheck | null = null,
   ) {
     super(message);
     this.name = 'RealtimeSpeechError';
@@ -64,10 +55,6 @@ function asObject(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
-}
-
-function isTokenCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000;
 }
 
 export function validateRealtimeSpeechText(text: string): string {
@@ -81,47 +68,6 @@ export function validateRealtimeSpeechText(text: string): string {
     );
   }
   return trimmed;
-}
-
-export function parseRealtimeAudioUsage(value: unknown): RealtimeAudioUsage | null {
-  const usage = asObject(value);
-  const input = asObject(usage?.input_token_details);
-  const output = asObject(usage?.output_token_details);
-  if (!usage || !input || !output) return null;
-  const textIn = input.text_tokens;
-  const textOut = output.text_tokens;
-  const audioOut = output.audio_tokens;
-  const inputTotal = usage.input_tokens;
-  const outputTotal = usage.output_tokens;
-  const total = usage.total_tokens;
-  const cachedTotal = input.cached_tokens;
-  if (![textIn, textOut, audioOut, inputTotal, outputTotal, total, cachedTotal].every(isTokenCount)) return null;
-  if (
-    input.audio_tokens !== 0
-    || (input.image_tokens ?? 0) !== 0
-    || inputTotal !== textIn
-    || outputTotal !== (textOut as number) + (audioOut as number)
-    || total !== (inputTotal as number) + (outputTotal as number)
-  ) {
-    return null;
-  }
-  const cached = asObject(input.cached_tokens_details);
-  const textCached = cached?.text_tokens ?? (cachedTotal === 0 ? 0 : null);
-  if (
-    !isTokenCount(textCached)
-    || textCached !== cachedTotal
-    || textCached > (textIn as number)
-    || (cached?.audio_tokens ?? 0) !== 0
-    || (cached?.image_tokens ?? 0) !== 0
-  ) {
-    return null;
-  }
-  return {
-    inputTextTokens: textIn as number,
-    cachedTextTokens: textCached,
-    outputTextTokens: textOut as number,
-    outputAudioTokens: audioOut as number,
-  };
 }
 
 export function transcriptWords(text: string): string[] {
@@ -196,7 +142,7 @@ export function looksLikeWav(buffer: Buffer): boolean {
     && buffer.subarray(8, 12).toString('ascii') === 'WAVE';
 }
 
-export function realtimeSessionUpdateEvent(voice: OpenAiTtsVoice): string {
+function realtimeSessionUpdateEvent(voice: OpenAiTtsVoice): string {
   return JSON.stringify({
     type: 'session.update',
     session: {
@@ -214,7 +160,7 @@ export function realtimeSessionUpdateEvent(voice: OpenAiTtsVoice): string {
   });
 }
 
-export function realtimeResponseCreateEvent(text: string): string {
+function realtimeResponseCreateEvent(text: string): string {
   return JSON.stringify({
     type: 'response.create',
     response: {
@@ -261,8 +207,6 @@ export class RealtimeSpeechAccumulator {
   private audioBytes = 0;
   private audioDone = false;
   private transcript?: string;
-  usage: RealtimeAudioUsage | null = null;
-  transcriptCheck: RealtimeTranscriptCheck | null = null;
 
   constructor(private readonly voice: OpenAiTtsVoice = OPENAI_DEFAULT_VOICE) {}
 
@@ -375,7 +319,6 @@ export class RealtimeSpeechAccumulator {
       if (this.phase !== 3 || !response || response.id !== this.responseId) {
         throw this.failure('OpenAI returned an unexpected Realtime completion.');
       }
-      this.usage = parseRealtimeAudioUsage(response.usage);
       if (response.status !== 'completed') {
         throw this.failure('OpenAI Realtime speech stopped before completing the reading.');
       }
@@ -397,9 +340,7 @@ export class RealtimeSpeechAccumulator {
       ) {
         throw this.failure('OpenAI Realtime returned an unexpected speech output structure.');
       }
-      const { matches, ...check } = checkRealtimeTranscript(sourceText, content.transcript);
-      this.transcriptCheck = check;
-      if (!matches) {
+      if (!checkRealtimeTranscript(sourceText, content.transcript).matches) {
         throw this.failure('OpenAI Realtime audio did not match the requested text, so it was discarded.');
       }
       this.phase = 4;
@@ -409,23 +350,20 @@ export class RealtimeSpeechAccumulator {
     return null;
   }
 
-  result(): { wav: Buffer; durationSeconds: number; usage: RealtimeAudioUsage | null; transcriptCheck: RealtimeTranscriptCheck | null } {
+  result(): { wav: Buffer } {
     if (this.phase !== 4) throw this.failure('OpenAI Realtime speech did not complete.');
     return {
       wav: pcm24kToWav(Buffer.concat(this.chunks)),
-      durationSeconds: this.audioBytes / (OPENAI_REALTIME_SAMPLE_RATE * 2),
-      usage: this.usage,
-      transcriptCheck: this.transcriptCheck,
     };
   }
 
   private failure(message: string): RealtimeSpeechError {
-    return new RealtimeSpeechError(message, 'unavailable', undefined, this.usage, this.transcriptCheck);
+    return new RealtimeSpeechError(message, 'unavailable');
   }
 }
 
 /** Encodes a single RFC 6455 masked client->server WebSocket frame. */
-export function encodeMaskedClientFrame(opcode: number, payload: Buffer): Buffer {
+function encodeMaskedClientFrame(opcode: number, payload: Buffer): Buffer {
   const len = payload.length;
   let headerLen = 6;
   if (len >= 126 && len <= 0xffff) headerLen = 8;
@@ -489,7 +427,7 @@ function parseHandshakeResponse(headerBlock: string, expectedAccept: string): vo
   }
 }
 
-export interface RealtimeSocketOptions {
+interface RealtimeSocketOptions {
   socket: Duplex;
   url: URL;
   apiKey: string;

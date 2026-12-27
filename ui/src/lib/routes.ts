@@ -37,6 +37,10 @@ export function routeFromHash(value: string): Route {
     const connectionId = hash.slice(11);
     return CONNECTIONS.has(connectionId) ? { view: 'connection', sourceId: null, connectionId } : { view: 'connections', sourceId: null };
   }
+  if (lower.startsWith('everything?')) {
+    const q = new URLSearchParams(hash.slice('everything?'.length)).get('q')?.trim() || null;
+    return { view: 'everything', sourceId: null, ...(q ? { searchQuery: q } : {}) };
+  }
   // People is one section. A network's name is still an address, for its posts within People, so older links keep working.
   const people = peoplePlace(hash);
   if (people) return { view: 'people', sourceId: people.personId, network: people.network, everyone: people.everyone };

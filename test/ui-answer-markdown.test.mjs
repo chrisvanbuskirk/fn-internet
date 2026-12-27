@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseAnswerBlocks, parseAnswerInline } from '../ui/src/lib/answer-markdown.ts';
+import { collectRenderedVerifiedUrls, parseAnswerBlocks, parseAnswerInline } from '../ui/src/lib/answer-markdown.ts';
+import { safeLink } from '../ui/src/lib/links.ts';
 
 test('parses paragraphs, headings, lists, blockquotes, fenced code, and rules', () => {
   const md = [
@@ -33,7 +34,7 @@ test('parses paragraphs, headings, lists, blockquotes, fenced code, and rules', 
         '**NOLA.com Saints**, Times-Picayune coverage',
       ],
     },
-    { type: 'ol', items: ['First step', 'Second step'] },
+    { type: 'ol', start: 1, items: ['First step', 'Second step'] },
     { type: 'quote', lines: ['Quoted line'] },
     { type: 'code', text: '{"ok": true}' },
     { type: 'hr' },
@@ -103,4 +104,113 @@ test('parses GFM pipe tables and leaves non-tables as paragraphs', () => {
   assert.deepEqual(parseAnswerBlocks('| Not a table |\njust text'), [
     { type: 'paragraph', text: '| Not a table |\njust text' },
   ]);
+});
+
+test('preserves starting index on blank-line-separated numbered lists', () => {
+  const md = [
+    '1. First result',
+    'https://example.com/1',
+    '',
+    '2. Second result',
+    'https://example.com/2',
+    '',
+    '3. Third result',
+  ].join('\n');
+
+  assert.deepEqual(parseAnswerBlocks(md), [
+    { type: 'ol', start: 1, items: ['First result'] },
+    { type: 'paragraph', text: 'https://example.com/1' },
+    { type: 'ol', start: 2, items: ['Second result'] },
+    { type: 'paragraph', text: 'https://example.com/2' },
+    { type: 'ol', start: 3, items: ['Third result'] },
+  ]);
+});
+
+test('keeps indented sub-bullets inside unordered lists instead of literal asterisk paragraphs', () => {
+  const md = [
+    '* **AP News**: Headline one',
+    '    * Detail under item one',
+    '* **Axios**: Headline two',
+  ].join('\n');
+
+  assert.deepEqual(parseAnswerBlocks(md), [
+    {
+      type: 'ul',
+      items: [
+        '**AP News**: Headline one',
+        'Detail under item one',
+        '**Axios**: Headline two',
+      ],
+    },
+  ]);
+});
+
+test('verified link parsing handles balanced parens, underscores inside URLs, bold labels, and leaves unverified links and images literal', () => {
+  const verified = new Set([
+    'https://en.wikipedia.org/wiki/Kwanzaa_(holiday)',
+    'https://example.org/a/_special_/more',
+    'https://example.org/bold-story',
+  ]);
+  const opts = {
+    matchLinkTarget: target => {
+      const safe = safeLink(target);
+      return safe && verified.has(safe) ? { kind: 'web', target: safe } : null;
+    },
+    matchBareUrl: candidate => {
+      const safe = safeLink(candidate);
+      return safe && verified.has(safe) ? safe : null;
+    },
+  };
+
+  assert.deepEqual(
+    parseAnswerInline('[Wiki](https://en.wikipedia.org/wiki/Kwanzaa_(holiday)) and [**Bold**](https://example.org/bold-story)', 0, opts),
+    [
+      { type: 'link', kind: 'web', target: 'https://en.wikipedia.org/wiki/Kwanzaa_(holiday)', children: [{ type: 'text', text: 'Wiki' }] },
+      { type: 'text', text: ' and ' },
+      { type: 'link', kind: 'web', target: 'https://example.org/bold-story', children: [{ type: 'strong', children: [{ type: 'text', text: 'Bold' }] }] },
+    ],
+  );
+
+  // Underscores inside both verified and unverified URLs never trigger italic emphasis.
+  assert.deepEqual(
+    parseAnswerInline('Verified https://example.org/a/_special_/more and unverified https://evil.example/a/_b_/c.', 0, opts),
+    [
+      { type: 'text', text: 'Verified ' },
+      { type: 'url', url: 'https://example.org/a/_special_/more', text: 'https://example.org/a/_special_/more' },
+      { type: 'text', text: ' and unverified https://evil.example/a/_b_/c.' },
+    ],
+  );
+
+  // Image syntax with a verified URL still stays literal text (never an interactive link).
+  assert.deepEqual(
+    parseAnswerInline('![img](https://example.org/bold-story)', 0, opts),
+    [{ type: 'text', text: '![img](https://example.org/bold-story)' }],
+  );
+
+  const rendered = collectRenderedVerifiedUrls(
+    'See [Wiki](https://en.wikipedia.org/wiki/Kwanzaa_(holiday)) and https://example.org/a/_special_/more.\n```\nhttps://example.org/bold-story',
+    verified,
+    safeLink,
+  );
+  assert.deepEqual([...rendered].sort(), [
+    'https://en.wikipedia.org/wiki/Kwanzaa_(holiday)',
+    'https://example.org/a/_special_/more',
+  ]);
+
+  // Optional Markdown link titles and uppercase bare HTTPS URLs parse and collect cleanly.
+  assert.deepEqual(
+    parseAnswerInline('[Story](https://example.org/bold-story "Optional Title")', 0, opts),
+    [{ type: 'link', kind: 'web', target: 'https://example.org/bold-story', children: [{ type: 'text', text: 'Story' }] }],
+  );
+  const upperCollected = collectRenderedVerifiedUrls('See HTTPS://example.org/bold-story now.', verified, safeLink);
+  assert.deepEqual([...upperCollected], ['https://example.org/bold-story']);
+
+  // A verified URL used only as the label of a citation link is NOT counted as a rendered web link.
+  const citeLabelCollected = collectRenderedVerifiedUrls(
+    'Read [https://example.org/bold-story](item:11111111)',
+    verified,
+    safeLink,
+    target => (target === 'item:11111111' ? '11111111' : null),
+  );
+  assert.deepEqual([...citeLabelCollected], []);
 });

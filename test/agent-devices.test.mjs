@@ -346,6 +346,55 @@ test('this computer can stop an abandoned turn, and removing a device stops its 
   await until(() => runtime.stopped === 2, 'the removed device\'s turn to stop');
 });
 
+test('a paired device can stop its own approved web search continuation, and another device cannot', async t => {
+  const { service } = library(t);
+  service.credentialSet('brave.apiKey', 'brave-test-key-1234567890');
+  service.keyedFetcher = async () => ({
+    web: { results: [{ title: 'AP Coverage', url: 'https://apnews.com/article/1', description: 'Report.' }] },
+  });
+
+  const { call, runtime } = await server(t, service, [
+    [{ call: { name: 'web_search', args: { provider: 'brave', query: 'rocket launch updates' } } }, { say: 'Approve search.' }],
+    [{ say: 'Summarizing' }, { hang: true }],
+    [{ call: { name: 'web_search', args: { provider: 'brave', query: 'second rocket launch' } } }, { say: 'Approve second search.' }],
+    [{ say: 'Summarizing two' }, { hang: true }],
+  ]);
+  const owner = await pair(call, { canApprove: true }, 'Phone');
+  const other = await pair(call, { canApprove: true }, 'Tablet');
+
+  // First search: approving device can stop its own continuation, another device receives 403.
+  const first = await send(call, owner.token, 'Use Brave to search for coverage of the orbital mission');
+  assert.equal(first.proposals.length, 1);
+  const applied = await decide(call, first.proposals[0], owner.token);
+  assert.equal(applied.status, 200);
+  assert.equal(applied.json.status, 'applied');
+  assert.ok(applied.json.continuationMessageId);
+  await until(async () => (await call('/agent/status', { as: owner.token })).json.busy === true, 'continuation running');
+
+  const stoppedBeforeOther = runtime.stopped;
+  assert.equal((await call(`/agent/chats/${first.id}/stop`, { method: 'POST', body: {}, as: other.token })).status, 403, 'another device cannot stop an approved continuation');
+  assert.equal(runtime.stopped, stoppedBeforeOther);
+
+  const stopped = await call(`/agent/chats/${first.id}/stop`, { method: 'POST', body: {}, as: owner.token });
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(stopped.json, { stopped: true });
+  await until(() => runtime.stopped === stoppedBeforeOther + 1, 'owner device stops its continuation');
+  await until(async () => (await call('/agent/status', { as: owner.token })).json.busy === false, 'agent idle after stop');
+
+  // Second search: revoking the device stops its running approved continuation.
+  const second = await send(call, owner.token, 'Use Brave to search for follow-up coverage on the orbital mission');
+  assert.equal(second.proposals.length, 1);
+  const appliedTwo = await decide(call, second.proposals[0], owner.token);
+  assert.equal(appliedTwo.status, 200);
+  assert.equal(appliedTwo.json.status, 'applied');
+  await until(async () => (await call('/agent/status', { as: owner.token })).json.busy === true, 'second continuation running');
+
+  const stoppedBeforeRevoke = runtime.stopped;
+  assert.equal((await call(`/agent/devices/${owner.device.id}`, { method: 'DELETE', headers: { 'x-fn-internet': '1' } })).status, 200);
+  await until(() => runtime.stopped === stoppedBeforeRevoke + 1, 'removing the device stops its approved continuation');
+  await until(async () => (await call('/agent/status')).json.busy === false, 'agent idle after device removal');
+});
+
 test('a stuck lock doesn\'t hold a device up, and a damaged record admits no one and says so', async t => {
   const { dir, service } = library(t);
   const { call } = await server(t, service);
@@ -398,6 +447,32 @@ test('the window still stops its turn when it goes away', async t => {
 
 test('no tool can touch a device, and the agent can\'t pair one', () => {
   assert.equal(TOOLS.some(tool => /device|pair/i.test(tool.name)), false);
+  assert.equal(TOOLS.some(tool => /web_search_settings|skipConfirmation/i.test(tool.name)), false);
+});
+
+test('web search confirmation setting can only be read or changed on this computer', async t => {
+  const { service } = library(t);
+  const { call } = await server(t, service);
+  const approving = await pair(call, { canApprove: true }, 'Phone');
+
+  assert.deepEqual((await call('/agent/web-search')).json, { skipConfirmation: false, skipBrowserConfirmation: false });
+  assert.equal((await call('/agent/web-search', { as: approving.token })).status, 403);
+  assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: true }, as: approving.token })).status, 403);
+  assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipBrowserConfirmation: true }, as: approving.token })).status, 403);
+
+  const enabled = await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: true } });
+  assert.equal(enabled.status, 200);
+  assert.deepEqual(enabled.json, { skipConfirmation: true, skipBrowserConfirmation: false });
+  assert.deepEqual((await call('/agent/web-search')).json, { skipConfirmation: true, skipBrowserConfirmation: false });
+  const browserEnabled = await call('/agent/web-search', { method: 'PATCH', body: { skipBrowserConfirmation: true } });
+  assert.equal(browserEnabled.status, 200);
+  assert.deepEqual(browserEnabled.json, { skipConfirmation: true, skipBrowserConfirmation: true });
+  assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: 'yes' } })).status, 400);
+  assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: false, extra: 1 } })).status, 400);
+
+  const disabled = await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: false, skipBrowserConfirmation: false } });
+  assert.equal(disabled.status, 200);
+  assert.deepEqual(disabled.json, { skipConfirmation: false, skipBrowserConfirmation: false });
 });
 
 test('the CLI pairs, lists, changes, and removes devices', async t => {

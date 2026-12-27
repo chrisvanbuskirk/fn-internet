@@ -84,7 +84,7 @@ tailscale serve --bg --https=8444 http://127.0.0.1:4317
 tailscale serve status
 </code></pre>
 <p>Preserve unrelated Serve routes. Do not reset all Serve configuration to repair one application. Use private <strong>Serve</strong>, with no public Funnel. Tailnet policy must allow only the people/devices that should be able to read and change this whole library.</p>
-<p>Other devices connect Tailscale and call the private HTTPS origin's <code>/api/v1</code>. Local loopback addresses on those devices refer to the device itself, not the host. There is no browser reading interface: opening the address shows only a server identity page. The universal SwiftUI Apple client (iPhone, iPad, and Mac Catalyst, with offline cache/sync, podcast playback, Share Extension, and Agent chat) lives in <code>clients/iphone/</code>; an Android client and App Store distribution remain planned.</p>
+<p>Other devices connect Tailscale and call the private HTTPS origin's <code>/api/v1</code>. Local loopback addresses on those devices refer to the device itself, not the host. There is no browser reading interface: opening the address shows only a server identity page. The universal SwiftUI Apple client (iPhone, iPad, and Mac Catalyst, with offline cache/sync, podcast playback, Share Extension, and Agent chat) lives in <code>clients/iphone/</code>, and companion Apple and Android apps for store distribution are maintained in the separate clients repository.</p>
 <p>Test the layers separately: a successful loopback <code>/status</code> confirms the Node service; a successful HTTPS request confirms the private route from that client. If the host sleeps or the server is stopped, Tailscale reachability alone does not keep the API available.</p>
 
 <h2 id="what-runs-on-which-schedule">What runs on which schedule</h2>
@@ -136,9 +136,9 @@ launchctl bootout "gui/$(id -u)/com.fn-internet.refresh"
 <ul>
 <li>It holds your chats and library in plain text, so store it as privately as the library. It is not encrypted.</li>
 <li>It leaves out <code>credentials/</code>, so restoring one needs keys and account authorization again, or the fuller procedure below.</li>
-<li>It leaves out <code>chrome-profile/</code>, which holds the sign-ins for <a href="#sites-you-sign-in-to">sites you sign in to</a>. A restored library lists every site as needing sign-in, with its switch for the agent off, and what was collected from them is still there to read.</li>
+<li>It leaves out downloaded podcast audio (<code>podcast-media/</code>), generated note audio briefings (<code>audio/briefings/</code>), and people pictures (<code>images/people/</code>) so backups stay small.</li>
 <li>A chat you delete stays in the copies made before you deleted it.</li>
-<li>Nothing makes these on a schedule or removes old ones. The ones made by themselves are before the first time a retention rule removes anything, and before a removal after a month without a clean up, in case the clock is wrong.</li>
+<li>In the desktop app, you can turn on automatic daily or weekly backups (keeping the last 7, 14, or 30 copies, with an optional mirror folder such as iCloud Drive or an external drive) under <strong>Settings → Refresh &amp; Storage</strong> while scheduled refresh is on. Safety backups are also created automatically before the first time a retention rule removes anything, before a removal after a month without a clean up, and before any schema upgrade. Manual backups you create yourself are never removed.</li>
 <li><code>backup restore</code> puts the restored library back to keeping everything, so its first refresh can't remove what you restored it to get back. Choose your limits again when you're ready. A library copied by hand keeps its rules, so its first refresh applies them.</li>
 <li>Items that a retention rule removed stay in the copies made before that.</li>
 </ul>
@@ -202,7 +202,7 @@ PY
 git rev-parse HEAD &gt; "$FN_INTERNET_BACKUP_DIR/code-revision.txt"
 </code></pre>
 <p>Run the final Git command from the runtime checkout. If it has local changes, the commit ID alone does not describe all code; preserve the reviewed patch separately with the backup. A script error means the backup is incomplete: inspect it before treating it as a recovery point. Transient credential locks are intentionally not copied.</p>
-<p>Keep the original library untouched until the backup reports success. Resume the installed jobs after the maintenance work. There is no built-in backup scheduler, retention policy, or encrypted backup service; arrange those separately if required. Copies of OAuth tokens deserve the same access restrictions as the originals, and old backups may contain secrets that have since been rotated.</p>
+<p>Keep the original library untouched until the backup reports success. Resume the installed jobs after the maintenance work. While the desktop app includes scheduled library-only backups in <strong>Settings → Refresh &amp; Storage</strong> (which leave out credentials and remain unencrypted), there is no built-in encrypted full-installation backup service; arrange encrypted off-machine backups separately if required. Copies of OAuth tokens deserve the same access restrictions as the originals, and old backups may contain secrets that have since been rotated.</p>
 
 <h2 id="restore-without-overwriting-the-current-library">Restore without overwriting the current library</h2>
 <p>Restore into a <strong>new private directory</strong> first. Keep the current data directory and selected backup intact so the operation remains reversible. Stop all writers as above, choose the exact known-good backup, and verify its <code>snapshot.json</code>, recorded revision, and database integrity.</p>
@@ -331,7 +331,7 @@ PY
 <p>What the app does keep them from:</p>
 <ul>
 <li>A model. The agent never gets a value, and no tool returns one.</li>
-<li>Other devices. No route returns a value, on this computer or over Tailscale. A tailnet device can replace <code>x.bearerToken</code> or <code>youtube.apiKey</code>. Only this computer can set or remove the Bluesky app password (<code>bluesky.appPassword</code>), the Mastodon token (<code>mastodon.accessToken</code>), and the provider API keys (<code>anthropic.apiKey</code>, <code>brave.apiKey</code>, <code>firecrawl.apiKey</code>, <code>perplexity.apiKey</code>, <code>elevenlabs.apiKey</code>, <code>openai.apiKey</code>, and <code>xai.apiKey</code>).</li>
+<li>Other devices. No route returns a value, on this computer or over Tailscale. A tailnet device can replace <code>x.bearerToken</code> or <code>youtube.apiKey</code>. Only this computer can set or remove the Bluesky app password (<code>bluesky.appPassword</code>), the Mastodon token (<code>mastodon.accessToken</code>), and the provider and local-model API keys (<code>anthropic.apiKey</code>, <code>brave.apiKey</code>, <code>firecrawl.apiKey</code>, <code>perplexity.apiKey</code>, <code>elevenlabs.apiKey</code>, <code>openai.apiKey</code>, <code>xai.apiKey</code>, and <code>localModel.apiKey</code>).</li>
 <li>The database and library backups, which hold none of them, and stored errors, which are redacted first.</li>
 <li>The wrong provider. Each goes only to its own fixed addresses, with no redirects, and Mastodon's goes only to the server it was checked against.</li>
 </ul>
@@ -339,18 +339,8 @@ PY
 
 <h2 id="bluesky-public-connection">Bluesky public connection</h2>
 <p>The public Bluesky connection needs no API key, app password or copied browser session. <code>bluesky connect --actor HANDLE</code> resolves identity; <code>bluesky refresh</code> imports the full public follows and collects enabled Bluesky authors. <code>refresh</code> also checks these follows when due after 24 hours. Preserve source choices and the shared lease; profile/follow failures keep the prior baseline. <a href="bluesky.html">Operations and limits</a>.</p>
-<h2 id="sites-you-sign-in-to">Sites you sign in to</h2>
-<p><a href="connectors.html#sites">Sites you sign in to</a> are collected by the installed Google Chrome, with a profile of the app's own in <code>chrome-profile/</code> inside the data directory. That folder is private to your account, as <code>credentials/</code> is, and holds live sign-ins, so treat it as a secret: don't copy it, sync it, or put it in a backup. Removing the folder signs every site out and loses nothing else.</p>
-<ul>
-<li><strong>Chrome has to be installed</strong>, in its usual place. The app never downloads a browser, and says so when Chrome isn't there.</li>
-<li><strong>The first run may show a Keychain dialog.</strong> Chrome encrypts the profile's cookies with a key in your Keychain, as it does for your own profile, so macOS may ask to let it. The command says so before it starts Chrome.</li>
-<li><strong>It's a person's to run.</strong> <code>sites sign-in</code> and <code>sites collect</code> open Chrome on this computer. Nothing runs them on a schedule, and neither LaunchAgent does.</li>
-<li><strong>One thing at a time.</strong> Chrome locks a profile while it's open, so a second collection, or one while the sign-in window is open, is turned away. Don't open that profile in Chrome yourself.</li>
-</ul>
-<pre><code class="language-sh">node dist/adapters/cli.js --data-dir /path/to/library sites list
-node dist/adapters/cli.js --data-dir /path/to/library sites sign-in SITE_ID
-node dist/adapters/cli.js --data-dir /path/to/library sites collect SITE_ID</code></pre>
-<p>Each collection is in <strong>Automations → Recent refreshes</strong> and in collection history, as fixed codes and counts. <code>node scripts/check-site-browser.mjs --run</code> tries the browser's guard in real Chrome against a synthetic site on this computer, with a temporary profile. It opens Chrome windows and can show the Keychain dialog, so it's yours to run. On November 28, 2026 it ran on a Mac with Chrome 158 and passed all 22 of its cases, after its first run found one fault, since fixed.</p>
+<h2 id="sites-you-sign-in-to">Sites you sign in to (retired)</h2>
+<p>The pre-1.0 Playwright/Chrome signed-in site collector and <code>sites</code> CLI commands were retired on December 24, 2026 in favor of automatic and on-demand plain-HTTP public full-article fetching (see <a href="connectors.html#public-article-fetch">Public full-article fetching</a> and <a href="connectors.html#sites">Connectors</a>). fn internet no longer bundles Playwright or launches Chrome for site collection. If an older data directory still contains a <code>chrome-profile/</code> folder from earlier builds, the app no longer reads it and you can safely delete it.</p>
 
 <h2 id="podcast-files">Podcast files and backup recovery</h2>
 <p>Podcast audio lives in the private <code>podcast-media/</code> folder beside the library. SQLite holds job state, transcript text, chapters, and listening progress. Library backups include that text and state, but do not copy downloaded audio. Keep offline does not turn a cache file into a backup. A restore into a new folder preserves transcripts and progress, clears file references and jobs, and turns off download schedules and audio cleanup rules. Download wanted episodes again explicitly.</p>

@@ -662,9 +662,9 @@ export async function runCli(args: string[]): Promise<unknown> {
         const { agent } = createAgent(service);
         service.podcasts.scans = false;
         const outcome = await agent.decide(id!, { digest: agent.readProposal(id!).digest, decision: operation === 'apply' ? 'apply' : 'decline' });
-        // An approved podcast job starts in this process; finish it before closing the library. Scans of every
-        // download, such as the pauses a "shorten silences" card asks for, are left to the app or a scheduled refresh.
-        await service.podcasts.settled();
+        // An approved podcast job or post-search summarization continuation starts in this process; finish both before closing the library.
+        // Scans of every download, such as the pauses a "shorten silences" card asks for, are left to the app or a scheduled refresh.
+        await Promise.all([service.podcasts.settled(), agent.waitForIdle(10_000)]);
         return { ok: outcome.status === 'applied' || outcome.status === 'declined', ...outcome };
       }
       case 'chat send': {

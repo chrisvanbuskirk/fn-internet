@@ -36,11 +36,17 @@ export function PeopleView() {
     : { network: route.network ?? null, everyone: Boolean(route.everyone), personId: route.sourceId };
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
-  // Posts are searched when asked, as every list of items is. People are found as their name is typed.
+  // Posts and people both search live as you type (200 ms debounce), with Enter applying immediately.
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
   const [name, setName] = useState('');
   const [words, setWords] = useState('');
+  useEffect(() => {
+    const trimmed = draft.trim();
+    if (!trimmed) { setQuery(''); return; }
+    const timer = setTimeout(() => setQuery(trimmed), 200);
+    return () => clearTimeout(timer);
+  }, [draft]);
   useEffect(() => {
     const timer = setTimeout(() => setWords(name.trim()), name ? 200 : 0);
     return () => clearTimeout(timer);

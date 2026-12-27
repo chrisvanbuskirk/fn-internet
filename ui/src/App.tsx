@@ -11,7 +11,7 @@ import { DIRECTORY_SEARCH_EVENT } from './lib/directory-search.ts';
 import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
 import { inApp, native } from './lib/native.ts';
 import { chooseTextSize, stepTextSize, textSize, textSizeKey } from './lib/text-size.ts';
-import { PlaybackProvider, usePodcastPlayback } from './lib/podcast-playback.tsx';
+import { PlaybackProvider } from './lib/podcast-playback.tsx';
 import { SpeechProvider } from './lib/speech.tsx';
 import { NowPlaying } from './components/NowPlaying.tsx';
 import { PodcastBar } from './components/PodcastBar.tsx';
@@ -23,7 +23,7 @@ import { ShortcutsModal } from './components/ShortcutsModal.tsx';
 import { closeAgentReadingList, setUiActionHandler, useAgentReadingList } from './lib/ui-actions.ts';
 import { onTurnEnded } from './lib/live-turn.ts';
 import { libraryMoved, refreshFor, syncMessage, type Seen } from './lib/refresh.ts';
-import type { HomeView, Item, KeysStatus, OnboardingState, OnboardingView, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
+import type { HomeView, KeysStatus, OnboardingState, OnboardingView, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
 import { DeviceSignIn } from './components/DeviceSignIn.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { RefreshPanel } from './components/RefreshPanel.tsx';
@@ -381,6 +381,12 @@ export function App() {
     else announce(message.announce);
   }, [announce]);
 
+  const catchUpAfter = useCallback((askedAt: number) => {
+    if (caughtUpAt.current >= askedAt) return;
+    caughtUpAt.current = Date.now();
+    setEpoch(value => value + 1);
+  }, []);
+
   const collect = useCallback(async (body: { section?: string; sourceId?: string }, label?: string) => {
     const askedAt = Date.now();
     setRefreshingLocally(true);
@@ -389,10 +395,7 @@ export function App() {
     try {
       const result = await api<SyncResponse>('/sync', { method: 'POST', body });
       await loadStatus();
-      if (caughtUpAt.current < askedAt) {
-        caughtUpAt.current = Date.now();
-        setEpoch(value => value + 1);
-      }
+      catchUpAfter(askedAt);
       reportSync(result, label);
     } catch (value) {
       // A long refresh can outlast the window's request, and one can already be running. Either way the server carries
@@ -404,10 +407,7 @@ export function App() {
         following.current = askedAt;
         if (ended) {
           await loadStatus().catch(() => {});
-          if (caughtUpAt.current < askedAt) {
-            caughtUpAt.current = Date.now();
-            setEpoch(value => value + 1);
-          }
+          catchUpAfter(askedAt);
         } else {
           void loadStatus().catch(() => {});
         }
@@ -416,7 +416,7 @@ export function App() {
       clearTimeout(look);
       setRefreshingLocally(false);
     }
-  }, [fail, loadStatus, reportSync]);
+  }, [catchUpAfter, fail, loadStatus, reportSync]);
   const refreshAll = useCallback(() => collect({}), [collect]);
   const refreshSection = useCallback((section: string, label: string) => collect({ section }, label), [collect]);
   const refreshSource = useCallback((sourceId: string, label: string) => collect({ sourceId }, label), [collect]);
@@ -427,15 +427,12 @@ export function App() {
     const askedAt = following.current;
     const label = followLabel.current;
     following.current = null;
-    if (caughtUpAt.current < askedAt) {
-      caughtUpAt.current = Date.now();
-      setEpoch(value => value + 1);
-    }
+    catchUpAfter(askedAt);
     void api<Page<RefreshRun>>('/refreshes?limit=1').then(async page => {
       const run = refreshFor(page.items, askedAt);
       if (run) reportSync({ ok: run.failed === 0, items: [], failures: [], run: await api<RefreshRunDetail>(`/refreshes/${encodeURIComponent(run.id)}`) }, label);
     }).catch(() => {});
-  }, [reportSync, status]);
+  }, [catchUpAfter, reportSync, status]);
   const refreshRef = useRef(refreshAll);
   refreshRef.current = refreshAll;
 

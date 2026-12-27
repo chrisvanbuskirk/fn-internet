@@ -22,7 +22,7 @@ import { Threads } from './threads.js';
 import { Inbox } from './inbox.js';
 import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
 import { imageUrl } from '../connectors/images.js';
-import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, resolvePublic, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
+import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { classifyPublicFetchError, extractPublicArticle, pageContents } from './pages.js';
 import { defaultElevenLabsCostMultiplier, ELEVENLABS_DEFAULT_MODEL, ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_MODEL_PATTERN, ELEVENLABS_PRESET_MODELS, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsModels, listElevenLabsVoices, OPENAI_DEFAULT_VOICE, OPENAI_REALTIME_MODEL, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsModelsFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechAudioMime, type SpeechModelOption, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
@@ -48,14 +48,13 @@ import { planConnection } from './connections.js';
 import { KEY_PROVIDERS } from './providers.js';
 import { LOCAL_MODEL_SETTING, LocalModelConfigError, parseLocalModelUrl, type LocalModelSettings } from './agent-local.js';
 import { checkKey, KeyCheckError, type KeyCheckResult } from './key-check.js';
-import { BRAVE_GAP_MS, KEYED_SEARCH_PROVIDERS, keyProvider, readWebPage, RequestPacer, searchNatively, searchWeb, type KeyedSearchProvider, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
+import { BRAVE_GAP_MS, CLI_SEARCH_INFO, DELEGATED_SEARCH_PROVIDERS, isCliSearchProvider, isDelegatedSearchProvider, KEYED_SEARCH_PROVIDERS, keyProvider, readWebPage, RequestPacer, searchNatively, searchWeb, type CliSearchProvider, type DelegatedSearchProvider, type KeyedSearchProvider, type NativeSearcher, type WebSearchHost, type WebSearchProvider } from './web-search.js';
 import { createRssConnector } from '../connectors/rss.js';
 import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
 import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, FullTextMode, FullTextPauseReason, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemFetchTextResult, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SourceFetchTextResult, SourceFullTextStatus, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
 import { isValidModelId, MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention } from './types.js';
-import { FIRST_COLLECTION } from './store.js';
 
 export { HomeChoiceError } from './home.js';
 const RSS_FULL_TEXT_PREFIX = 'rss.fullText.';
@@ -122,6 +121,10 @@ export interface SpeechSettings {
   speed: number;
   skipConfirmation: boolean;
 }
+export interface WebSearchSettings {
+  skipConfirmation: boolean;
+  skipBrowserConfirmation: boolean;
+}
 export interface SpeechSettingsView extends SpeechSettings {
   providers: SpeechProvider[];
   openaiVoices: readonly SpeechVoiceOption[];
@@ -156,6 +159,14 @@ export interface SpeechPreviewResult {
 
 const ELEVENLABS_VOICE_PATTERN = /^[A-Za-z0-9]{10,40}$/;
 const SPEECH_SETTINGS_KEY = 'speech.settings';
+const WEB_SEARCH_SETTINGS_KEY = 'agent.webSearch';
+const webSearchSettingsInput = z.object({
+  skipConfirmation: z.boolean().optional(),
+  skipBrowserConfirmation: z.boolean().optional(),
+}).strict().refine(
+  value => value.skipConfirmation !== undefined || value.skipBrowserConfirmation !== undefined,
+  'Provide at least one setting.',
+);
 const LOCAL_MODEL_CHAT_ENDPOINTS = 'agent.localModel.chatEndpoints';
 const LOCAL_MODEL_AUTOMATION_ENDPOINTS = 'agent.localModel.automationEndpoints';
 const MAX_CHAT_ENDPOINT_BINDINGS = 200;
@@ -448,7 +459,7 @@ export class InternetService {
   /** Lists the user's ElevenLabs TTS models on explicit request. Replaced in tests so nothing really goes out. */
   speechModelsFetcher: ElevenLabsModelsFetcher = listElevenLabsModels;
   private readonly briefingAudio: BriefingAudioStore;
-  /** Incremented whenever the local model URL, model, or saved API key changes so stale probes/turns invalidate immediately. */
+  /** Incremented whenever the local model endpoint or saved API key changes (not on model-only or search-provider edits) so stale probes/turns invalidate immediately. */
   private localModelGen = 0;
   private synthesizingNoteAudio = false;
   private synthesizingSpeech = false;
@@ -929,7 +940,7 @@ export class InternetService {
     return this.credentials.get('anthropic.apiKey');
   }
 
-  /** Monotonic counter bumped on every local-model URL, default model, or credential change. */
+  /** Monotonic counter bumped when the local-model server URL, credential, or connection changes. */
   localModelGeneration(): number {
     return this.localModelGen;
   }
@@ -938,19 +949,35 @@ export class InternetService {
   localModelSettings(): LocalModelSettings | null {
     const raw = this.store.settingGet(LOCAL_MODEL_SETTING);
     if (!raw || typeof raw !== 'object') return null;
-    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; endpointId?: unknown; generation?: unknown };
+    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; searchProvider?: unknown; endpointId?: unknown };
     const baseUrl = typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '';
     if (!baseUrl) return null;
     const defaultModel = typeof record.defaultModel === 'string' && record.defaultModel.trim()
       ? record.defaultModel.trim()
       : null;
+    const searchProvider = typeof record.searchProvider === 'string'
+      && isDelegatedSearchProvider(record.searchProvider)
+      ? record.searchProvider
+      : null;
     const endpointId = typeof record.endpointId === 'string' && record.endpointId.trim()
       ? record.endpointId.trim()
       : createHash('sha256').update(baseUrl).digest('hex').slice(0, 16);
-    const generation = typeof record.generation === 'number' && Number.isInteger(record.generation) && record.generation >= 1
-      ? record.generation
-      : 1;
-    return { baseUrl, defaultModel, endpointId, generation };
+    return { baseUrl, defaultModel, searchProvider, endpointId };
+  }
+
+  /** Explicitly saved default search provider for local models (even if currently unavailable), or null if set to Ask in chat. */
+  localModelPinnedSearchProvider(): DelegatedSearchProvider | null {
+    return this.localModelSettings()?.searchProvider ?? null;
+  }
+
+  /** Effective default search provider for local models: null if none chosen, if that provider's API key was removed, or if that CLI is no longer ready. */
+  localModelEffectiveSearchProvider(availableCliSearch: readonly CliSearchProvider[] = []): DelegatedSearchProvider | null {
+    const chosen = this.localModelSettings()?.searchProvider ?? null;
+    if (!chosen) return null;
+    if (isCliSearchProvider(chosen)) {
+      return availableCliSearch.includes(chosen) ? chosen : null;
+    }
+    return this.configuredSearchProviders().includes(chosen) ? chosen : null;
   }
 
   /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked or unreadable. */
@@ -974,12 +1001,19 @@ export class InternetService {
   }
 
   /** Updates the local or Tailscale OpenAI-compatible model endpoint and optional encrypted API key on this computer. */
-  async localModelConfigUpdate(input: unknown): Promise<{ baseUrl: string | null; defaultModel: string | null; apiKeyConfigured: boolean; apiKeyUnreadable: boolean }> {
+  async localModelConfigUpdate(
+    input: unknown,
+    options?: { cliSearchProviders?: readonly CliSearchProvider[] },
+  ): Promise<void> {
     const parsed = z.object({
       baseUrl: z.string().max(512).nullable(),
       defaultModel: z.string().max(120).nullable().optional(),
+      searchProvider: z.enum(DELEGATED_SEARCH_PROVIDERS).nullable().optional(),
       apiKey: z.string().max(8192).nullable().optional(),
     }).strict().parse(input);
+    const availableCliSearch = options?.cliSearchProviders ?? [];
+    const searchReady = (id: DelegatedSearchProvider): boolean =>
+      isCliSearchProvider(id) ? availableCliSearch.includes(id) : this.configuredSearchProviders().includes(id);
 
     // Validate every supplied field before mutating any state so a failed update never leaves partial changes.
     let validatedDefault: string | null | undefined = undefined;
@@ -992,6 +1026,26 @@ export class InternetService {
           throw new LocalModelConfigError('Model ID contains unsupported characters.', 'defaultModel');
         }
         validatedDefault = trimmedModel;
+      }
+    }
+
+    let validatedSearchProvider: DelegatedSearchProvider | null | undefined = undefined;
+    if (parsed.searchProvider !== undefined) {
+      if (parsed.searchProvider === null) {
+        validatedSearchProvider = null;
+      } else if (!searchReady(parsed.searchProvider)) {
+        if (isCliSearchProvider(parsed.searchProvider)) {
+          throw new LocalModelConfigError(
+            `Sign in to ${CLI_SEARCH_INFO[parsed.searchProvider].name} in Settings -> Agent -> Agent CLIs before selecting it for web search.`,
+            'searchProvider',
+          );
+        }
+        throw new LocalModelConfigError(
+          `Save a ${keyProvider(parsed.searchProvider).name} API key in Settings -> API Providers before selecting it for web search.`,
+          'searchProvider',
+        );
+      } else {
+        validatedSearchProvider = parsed.searchProvider;
       }
     }
 
@@ -1014,12 +1068,13 @@ export class InternetService {
       if (typeof validatedSecret === 'string') {
         throw new LocalModelConfigError('Enter a server URL before saving an API key.', 'baseUrl');
       }
+      const hadConfigOrKey = Boolean(existing || existingKey.configured || existingKey.unreadable);
       // Always clear any stored bearer key when disconnecting so it cannot be re-sent to a different server later.
       if (existingKey.configured || existingKey.unreadable || validatedSecret === null) {
         this.credentials.remove('localModel.apiKey');
       }
       this.store.settingRemove(LOCAL_MODEL_SETTING);
-      this.localModelGen += 1;
+      if (hadConfigOrKey) this.localModelGen += 1;
     } else {
       const normalized = parseLocalModelUrl(trimmedUrl).href;
       const urlChanged = Boolean(existing && existing.baseUrl !== normalized);
@@ -1032,35 +1087,40 @@ export class InternetService {
       }
 
       // Apply credential changes before updating the endpoint URL so a failed key write never leaves the new URL active with the old key.
+      let keyChanged = false;
       if (validatedSecret === null) {
-        this.credentials.remove('localModel.apiKey');
+        keyChanged = existingKey.configured || existingKey.unreadable;
+        if (keyChanged) this.credentials.remove('localModel.apiKey');
       } else if (typeof validatedSecret === 'string') {
-        await this.prepareCredentials(undefined, { thisComputer: true });
-        this.credentials.set('localModel.apiKey', validatedSecret);
+        const prevSecret = existingKey.configured ? (() => {
+          try { return this.credentials.get('localModel.apiKey'); } catch { return null; }
+        })() : null;
+        keyChanged = existingKey.unreadable || prevSecret !== validatedSecret;
+        if (keyChanged) {
+          await this.prepareCredentials(undefined, { thisComputer: true });
+          this.credentials.set('localModel.apiKey', validatedSecret);
+        }
       }
 
       const nextDefault = validatedDefault !== undefined
         ? validatedDefault
         : (urlChanged ? null : (existing?.defaultModel ?? null));
+      // Preserve an existing searchProvider preference when not explicitly changed so transient CLI unavailability never erases it.
+      const nextSearchProvider = validatedSearchProvider !== undefined
+        ? validatedSearchProvider
+        : (existing?.searchProvider ?? null);
+      const endpointOrAuthChanged = !existing || urlChanged || keyChanged;
       const endpointId = !urlChanged && existing?.endpointId ? existing.endpointId : randomUUID();
-      const generation = (existing?.generation ?? 0) + 1;
       this.store.settingSet(LOCAL_MODEL_SETTING, {
         baseUrl: normalized,
         defaultModel: nextDefault,
+        searchProvider: nextSearchProvider,
         endpointId,
-        generation,
       });
-      this.localModelGen += 1;
+      if (endpointOrAuthChanged) {
+        this.localModelGen += 1;
+      }
     }
-
-    const next = this.localModelSettings();
-    const key = this.localModelApiKeyStatus();
-    return {
-      baseUrl: next?.baseUrl ?? null,
-      defaultModel: next?.defaultModel ?? null,
-      apiKeyConfigured: key.configured,
-      apiKeyUnreadable: key.unreadable,
-    };
   }
 
   /** Endpoint binding helpers so chats and automations stay isolated to the local model server they were created on. */
@@ -1456,21 +1516,22 @@ export class InternetService {
   credentialSet(id: string, secret: string): CredentialStatus {
     const status = this.credentials.set(id, secret);
     if (id === 'mastodon.accessToken') this.channels.forgetMastodon();
-    if (id === 'localModel.apiKey') this.localModelGen += 1;
-    if (id === 'openai.apiKey') this.clearSpeechClipCache('openai');
-    if (id === 'elevenlabs.apiKey') this.clearSpeechClipCache('elevenlabs');
+    this.onCredentialChanged(id);
     return status;
   }
   credentialRemove(id: string): CredentialStatus {
     const status = this.credentials.remove(id);
-    if (id === 'localModel.apiKey') this.localModelGen += 1;
-    if (id === 'openai.apiKey') this.clearSpeechClipCache('openai');
-    if (id === 'elevenlabs.apiKey') this.clearSpeechClipCache('elevenlabs');
+    this.onCredentialChanged(id);
     return status;
   }
 
-  private clearSpeechClipCache(provider?: SpeechProvider) {
-    if (!provider) { this.speechClipCache.clear(); return; }
+  private onCredentialChanged(id: string) {
+    if (id === 'localModel.apiKey') this.localModelGen += 1;
+    if (id === 'openai.apiKey') this.clearSpeechClipCache('openai');
+    if (id === 'elevenlabs.apiKey') this.clearSpeechClipCache('elevenlabs');
+  }
+
+  private clearSpeechClipCache(provider: SpeechProvider) {
     for (const [digest, entry] of this.speechClipCache) {
       if (entry.provider === provider) this.speechClipCache.delete(digest);
     }
@@ -3027,6 +3088,27 @@ export class InternetService {
     return available;
   }
 
+  /** Whether explicitly requested web searches or browser opens may run immediately without a confirmation card (both off by default). */
+  webSearchSettings(): WebSearchSettings {
+    const raw = this.store.settingGet(WEB_SEARCH_SETTINGS_KEY) as Partial<WebSearchSettings> | undefined;
+    return {
+      skipConfirmation: raw?.skipConfirmation === true,
+      skipBrowserConfirmation: raw?.skipBrowserConfirmation === true,
+    };
+  }
+
+  /** Updates the host-only web search and browser confirmation preferences. Never offered to a model or paired device. */
+  webSearchSettingsUpdate(input: unknown): WebSearchSettings {
+    const parsed = webSearchSettingsInput.parse(input);
+    const current = this.webSearchSettings();
+    const next: WebSearchSettings = {
+      skipConfirmation: parsed.skipConfirmation ?? current.skipConfirmation,
+      skipBrowserConfirmation: parsed.skipBrowserConfirmation ?? current.skipBrowserConfirmation,
+    };
+    this.store.settingSet(WEB_SEARCH_SETTINGS_KEY, next);
+    return next;
+  }
+
   /** Speech providers that have an API key saved on this computer (presence check only; never decrypts values). */
   speechProvidersConfigured(): SpeechProvider[] {
     if (this.credentials.locked()) return [];
@@ -3159,6 +3241,17 @@ export class InternetService {
     return { provider: 'elevenlabs', models, fetchedFromAccount: true };
   }
 
+  private resolveSpeechVoice(provider: SpeechProvider, requested?: string, saved = this.speechSettings()): string {
+    const voice = requested ?? (provider === 'openai' ? saved.openaiVoice : saved.elevenlabsVoice);
+    if (provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
+      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
+    }
+    if (provider === 'elevenlabs' && !ELEVENLABS_VOICE_PATTERN.test(voice)) {
+      throw new AccountError('Provide a valid ElevenLabs voice ID.');
+    }
+    return voice;
+  }
+
   private resolveElevenLabsModel(requested: string | undefined, saved: SpeechSettings): { model: string; multiplier: number } {
     const model = requested ?? saved.elevenlabsModel;
     if (!ELEVENLABS_MODEL_PATTERN.test(model)) {
@@ -3176,13 +3269,7 @@ export class InternetService {
       throw new KeyCheckError(`No ${input.provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
     }
     const saved = this.speechSettings();
-    const voice = input.voice ?? (input.provider === 'openai' ? saved.openaiVoice : saved.elevenlabsVoice);
-    if (input.provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
-      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
-    }
-    if (input.provider === 'elevenlabs' && !ELEVENLABS_VOICE_PATTERN.test(voice)) {
-      throw new AccountError('Provide a valid ElevenLabs voice ID.');
-    }
+    const voice = this.resolveSpeechVoice(input.provider, input.voice, saved);
     const resolvedModel = input.provider === 'elevenlabs'
       ? this.resolveElevenLabsModel(input.model, saved)
       : { model: OPENAI_REALTIME_MODEL, multiplier: 1 };
@@ -3285,13 +3372,7 @@ export class InternetService {
     if (!provider) throw new KeyCheckError('Add an OpenAI or ElevenLabs API key in Connections to generate audio briefings.', 'not_set_up');
     if (!configured.includes(provider)) throw new KeyCheckError(`No ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
     const savedSpeech = this.speechSettings();
-    const voice = input.voice ?? (provider === 'openai' ? savedSpeech.openaiVoice : savedSpeech.elevenlabsVoice);
-    if (provider === 'openai' && !(OPENAI_TTS_VOICES as readonly string[]).includes(voice)) {
-      throw new AccountError(`Choose one of OpenAI's voices: ${OPENAI_TTS_VOICES.join(', ')}.`);
-    }
-    if (provider === 'elevenlabs' && !/^[A-Za-z0-9]{10,40}$/.test(voice)) {
-      throw new AccountError('Provide a valid ElevenLabs voice ID.');
-    }
+    const voice = this.resolveSpeechVoice(provider, input.voice, savedSpeech);
     const resolvedModel = provider === 'elevenlabs'
       ? this.resolveElevenLabsModel(input.model, savedSpeech)
       : { model: OPENAI_REALTIME_MODEL, multiplier: 1 };
@@ -3849,6 +3930,39 @@ export class InternetService {
     return this.store.itemUrlKnown(url);
   }
 
+  /** Whether this address is a clean homepage for a site the person already follows in their library. */
+  sourceSiteKnown(address: string): boolean {
+    let parsed: URL;
+    try { parsed = parsePageUrl(address); } catch { return false; }
+    if (parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.port || parsed.username || parsed.password) return false;
+    const host = siteOf(parsed.href);
+    if (!host) return false;
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page = this.store.sourceList(500, offset);
+      for (const source of page.items) {
+        for (const field of ['url', 'feedUrl', 'siteUrl'] as const) {
+          const value = source.config[field];
+          if (typeof value === 'string' && siteOf(value) === host) return true;
+        }
+      }
+      offset = page.nextOffset;
+    }
+    return this.store.itemSiteKnown(host);
+  }
+
+  /** Whether this exact address was returned by a web search in the last hour. */
+  foundPageUrlKnown(address: string): boolean {
+    let target: string;
+    try { target = parsePageUrl(address).href; } catch { return false; }
+    for (const [, page] of this.foundPages.entries()) {
+      try {
+        if (parsePageUrl(page.url).href === target) return true;
+      } catch { /* Ignore malformed stored entries. */ }
+    }
+    return false;
+  }
+
   /** The text anyone would get from a public page. It is strangers' words, and goes no further than the caller. */
   async pageRead(address: string): Promise<{ url: string } & ReturnType<typeof pageContents>> {
     const url = parsePageUrl(address);
@@ -3937,9 +4051,11 @@ export class InternetService {
    * Words the person wrote, to the company they named, with their own key. The results are strangers' words. Each gets an
    * ID, and its address is kept here for an hour, so the agent can add one by its ID and never by an address of its choosing.
    */
-  async webSearch(provider: WebSearchProvider, query: string, native?: NativeSearcher) {
-    // Native is the chat's own CLI, searching in a session that holds only these words.
-    const found = provider === 'native' ? await searchNatively(native, query) : await searchWeb(this.webHost, provider, query);
+  async webSearch(provider: WebSearchProvider, query: string, native?: NativeSearcher, signal?: AbortSignal, forbidApiKey = false) {
+    // Native or delegated CLI search (Claude Code / Codex) runs in an isolated session holding only these words.
+    const found = (provider === 'native' || isCliSearchProvider(provider))
+      ? await searchNatively(native, query, signal, forbidApiKey)
+      : await searchWeb(this.webHost, provider, query, signal);
     const now = Date.now();
     this.foundPages.prune(now);
     const results = found.results.map(result => {

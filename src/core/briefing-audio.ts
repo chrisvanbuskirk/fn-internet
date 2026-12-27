@@ -5,6 +5,7 @@ import type { SpeechAudioMime, SpeechProvider } from '../connectors/api-http.js'
 import { OPENAI_REALTIME_MAX_OUTPUT_TOKENS } from '../connectors/openai-realtime-speech.js';
 import { privateDirectory } from './credentials.js';
 import { openAudioRange } from './podcasts.js';
+import { stripCodeFences, stripMarkdownLinks } from './speech-markdown.js';
 import { truncateUtf16 } from './youtube-chapters.js';
 
 export const OPENAI_MAX_SPEECH_CHARS = 4_000;
@@ -26,63 +27,6 @@ export interface NoteAudioMeta {
   bytes: number;
   chars: number;
   generatedAt: string;
-}
-
-/** Single-pass O(n) replacement of markdown links `[label](url)` -> `label`. Never backtracks quadratically. */
-function stripMarkdownLinks(text: string): string {
-  const out: string[] = [];
-  let i = 0;
-  let cursor = 0;
-  let noParenUntil = -1;
-  const len = text.length;
-  while (i < len) {
-    if (text.charCodeAt(i) === 91) { // '['
-      let j = i + 1;
-      let matched = false;
-      while (j < len) {
-        const ch = text.charCodeAt(j);
-        if (ch === 91) break;
-        if (ch === 93) { // ']'
-          if (j + 1 < len && text.charCodeAt(j + 1) === 40 && j + 2 > noParenUntil) { // '('
-            let k = j + 2;
-            while (k < len && text.charCodeAt(k) !== 41 && text.charCodeAt(k) !== 10) k += 1;
-            if (k < len && text.charCodeAt(k) === 41) {
-              if (i > cursor) out.push(text.slice(cursor, i));
-              out.push(text.slice(i + 1, j));
-              i = k + 1;
-              cursor = i;
-              matched = true;
-            } else {
-              noParenUntil = k;
-            }
-          }
-          break;
-        }
-        j += 1;
-      }
-      if (matched) continue;
-      i = j < len && text.charCodeAt(j) === 91 ? j : j + 1;
-      continue;
-    }
-    i += 1;
-  }
-  if (cursor < len) out.push(text.slice(cursor));
-  return out.join('');
-}
-
-/** Linear-time removal of fenced code blocks ```...```. */
-function stripCodeFences(text: string): string {
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    const start = text.indexOf('```', i);
-    if (start === -1) { out += text.slice(i); break; }
-    out += text.slice(i, start) + ' ';
-    const end = text.indexOf('```', start + 3);
-    if (end === -1) break;
-    i = end + 3;
-  }
-  return out;
 }
 
 /**
@@ -161,7 +105,7 @@ export class BriefingAudioStore {
     return createHash('sha256').update(noteId).digest('hex');
   }
 
-  private audioPath(noteId: string, mime: SpeechAudioMime = 'audio/mpeg'): string {
+  private audioPath(noteId: string, mime: SpeechAudioMime): string {
     return join(this.dir, `${this.key(noteId)}.${mime === 'audio/wav' ? 'wav' : 'mp3'}`);
   }
 

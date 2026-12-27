@@ -20,7 +20,7 @@
 <tr><td><strong>ElevenLabs Read Aloud</strong></td><td>ElevenLabs API (<code>eleven_flash_v2_5</code> default, switchable to Turbo v2.5, Multilingual v2, v3, or live account models), encoded on your host computer</td><td>Flash/Turbo: 0.5× credits (~$0.04/1,000 API, up to ~$0.15 on smaller plans); Multilingual/v3: 1× credits (up to ~$0.30/1,000), confirmed by default</td><td>Desktop, plus iPhone, iPad, Android (approved devices)</td></tr>
 <tr><td><strong>Note audio briefings</strong></td><td>Generated on host computer, saved privately in your library</td><td>OpenAI Realtime or ElevenLabs, confirmed each time</td><td>Desktop, iPhone, iPad, Android</td></tr>
 <tr><td><strong>Podcast playback &amp; local transcripts</strong></td><td>On your computer (FFmpeg + Whisper)</td><td>Free</td><td>Desktop, iPhone, iPad, Android</td></tr>
-<tr><td><strong>ElevenLabs podcast transcription</strong></td><td>ElevenLabs Scribe v3 (manual click only)</td><td>330 credits/min (~$0.22/hr on standard plans)</td><td>Desktop, iPhone, iPad, Android</td></tr>
+<tr><td><strong>ElevenLabs podcast transcription</strong></td><td>ElevenLabs Scribe v3 (manual click on host computer only)</td><td>330 credits/min (~$0.22/hr on standard plans)</td><td>Started on host computer; saved transcripts readable on desktop, iPhone, iPad, Android</td></tr>
 </tbody>
 </table>
 
@@ -40,7 +40,7 @@
 
 <h3 id="iphone-ipad-android-voices">iPhone, iPad, Mac Catalyst &amp; Android</h3>
 <p>On iPhone, iPad, and Mac Catalyst, open <strong>Settings → Read aloud</strong> inside the app to choose your preferred voice and reading speed. To install higher-quality Apple voices, open iOS <strong>Settings → Accessibility → Spoken Content → Voices → English</strong>, download an Enhanced or Premium voice (such as Zoe or Ava), and return to fn internet to select it. Background audio and Lock Screen controls are enabled so playback keeps running when you switch apps or lock your screen.</p>
-<p>On Android, Read Aloud uses Android's built-in text-to-speech service with background playback support. You can pick voices, install additional offline language packs, and tune speech defaults in Android <strong>Settings → Accessibility → Text-to-speech output</strong>.</p>
+<p>On Android, Read Aloud uses Android's built-in text-to-speech engine with background playback (and an ongoing notification when notification permission is granted). Open <strong>Settings → Read Aloud</strong> inside the Android app to leave voice selection on <strong>Automatic</strong> (which picks the highest-quality installed local voice) or tap <strong>Choose voice</strong> and <strong>Test voice</strong> to preview voices right in the app. To install additional offline voice packs or change the system speech engine, open Android <strong>Settings → Accessibility → Text-to-speech output</strong>.</p>
 
 <h2 id="cloud-read-aloud">Cloud Read Aloud (OpenAI Realtime &amp; ElevenLabs)</h2>
 <p>If you prefer neural cloud voices, add an OpenAI or ElevenLabs API key under <strong>Settings → API Providers</strong> on the computer hosting your library. Cloud Read Aloud always encodes audio on your host computer (your API keys never leave it), works in the desktop app and on paired iPhone, iPad, and Android devices granted approval permission over Tailscale, and by default shows you the exact character count, any truncation limit, and the maximum dollar cost before sending a single word out. If you prefer one-click playback for your own clicks, you can turn on <strong>Skip cloud audio confirmations</strong> (off by default) in <strong>Settings → General → Read aloud</strong> or in the OpenAI or ElevenLabs provider settings on your host computer; agent-initiated audio requests still ask for approval first.</p>
@@ -80,7 +80,7 @@
 <ul>
 <li><strong>System voices stay offline:</strong> Automatic voice selection prefers local installed voices over remote network voices.</li>
 <li><strong>Private media proxying:</strong> On iPhone, iPad, and Android, downloaded podcast episodes and note audio briefings stream directly from your own Mac over Tailscale, never exposing your phone to third-party ad trackers.</li>
-<li><strong>No silent spending:</strong> Every cloud speech call, note audio briefing, and ElevenLabs podcast transcription requires an explicit click on the computer running your library and enforces one synthesis at a time. Cost confirmation prompts are enabled by default and can only be skipped for your own direct Listen and note audio clicks via the host-only switch in Settings; agent tool proposals and ElevenLabs podcast transcription always ask first.</li>
+<li><strong>No silent spending:</strong> Every cloud speech call, note audio briefing, and ElevenLabs podcast transcription requires an explicit click (with separate one-at-a-time locks for Read Aloud and note briefings). Cloud Read Aloud and note briefings show a concrete dollar ceiling beforehand by default, and ElevenLabs podcast transcription shows a cost estimate before uploading. Confirmation prompts can only be skipped for your own direct Listen and note audio clicks via the host-only switch in Settings; agent tool proposals and ElevenLabs podcast transcription always ask first.</li>
 </ul>
 </main>
 </body>

@@ -127,7 +127,7 @@ export interface Item extends Omit<IncomingItem, 'text' | 'textTruncated' | 'tex
 export type CredentialId = 'x.bearerToken' | 'youtube.apiKey' | 'bluesky.appPassword' | 'mastodon.accessToken' | 'anthropic.apiKey' | 'brave.apiKey' | 'firecrawl.apiKey' | 'perplexity.apiKey' | 'elevenlabs.apiKey' | 'openai.apiKey' | 'xai.apiKey' | 'localModel.apiKey';
 
 /** Valid agent model identifier shared across chat, automations, and local model discovery (allows org/model and @quant tags, forbids leading '-' and '..'). */
-export const MODEL_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]{0,119}$/;
+const MODEL_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]{0,119}$/;
 export const isValidModelId = (value: unknown): value is string => typeof value === 'string' && MODEL_ID_REGEX.test(value) && !value.includes('..');
 export interface CredentialDefinition {
   id: CredentialId;
@@ -961,6 +961,8 @@ export interface AgentMessage {
   chosen?: boolean;
   /** Results this answer's web searches found that look like RSS or Atom feeds. Each has an add button, and only these addresses can be added from it. */
   feeds?: SearchFeed[];
+  /** Verified web search results (public URLs returned directly by the core's web_search tool, never from model text or imports). */
+  links?: SearchLink[];
   /** Podcasts and channels this answer named, each with an add button. The names are the model's, and nothing is looked up until the person clicks. */
   shows?: SuggestedShow[];
   error: string | null;
@@ -969,6 +971,8 @@ export interface AgentMessage {
 
 /** A web search result that looks like a feed: the search's own title and address, as plain text. */
 export interface SearchFeed { title: string; url: string }
+/** A verified web search result: the search provider's own title and public web address, as plain text. */
+export interface SearchLink { title: string; url: string }
 /**
  * Something the agent named, with an add button. A podcast or channel is looked up by its name in a directory, and a
  * website or a Bluesky person is read at `address`, a site's address or a person's handle, all only once it's clicked.

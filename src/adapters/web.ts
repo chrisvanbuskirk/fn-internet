@@ -44,12 +44,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.80.0';
+export const CONTRACT_VERSION = '1.82.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.proposal-continuation'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -192,7 +192,6 @@ function fail(res: ServerResponse, error: unknown): void {
     status = error.status;
     message = error.message;
     code = error.code ?? errorCodeFor(error.status);
-    if (error instanceof AgentRequestError && error.field) field = error.field;
   } else if (error instanceof LocalModelConfigError) {
     status = 400;
     message = error.message;
@@ -859,7 +858,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 201, await service.devices().pair(await readJson(req)));
           return true;
         }
-        if (!/^\/api\/agent\/(?:status|sharing|local-model(?:\/test)?|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
+        if (!/^\/api\/agent\/(?:status|sharing|web-search|local-model(?:\/test)?|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
           return false;
         }
         // Starts a CLI under someone's own login, so only callers on this computer holding the token, or a device the
@@ -936,6 +935,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             service.podcasts.unlink(deviceId);
             // A device that's gone doesn't get to finish.
             for (const turn of turns.values()) if (turn.deviceId === deviceId) turn.controller.abort('stopped');
+            agent.stopDevice(deviceId);
             json(res, 200, { deleted: true });
           }
         } else if (area === 'sending' && id === 'mastodon') {
@@ -947,6 +947,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (area === 'sharing') {
           method(req, ['GET', 'PATCH']); query(url, []);
           json(res, 200, req.method === 'GET' ? agent.sharing() : agent.updateSharing(await readJson(req)));
+        } else if (area === 'web-search') {
+          method(req, ['GET', 'PATCH']); query(url, []);
+          json(res, 200, req.method === 'GET' ? agent.webSearchSettings() : agent.updateWebSearchSettings(await readJson(req)));
         } else if (area === 'local-model' && id === 'test') {
           method(req, ['POST']); query(url, []);
           z.object({}).strict().parse(await readJson(req));
@@ -955,7 +958,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, await agent.testLocalModel(controller.signal));
         } else if (area === 'local-model') {
           method(req, ['GET', 'PUT']); query(url, []);
-          json(res, 200, req.method === 'GET' ? agent.localModelConfig() : await agent.updateLocalModelConfig(await readJson(req)));
+          json(res, 200, req.method === 'GET' ? await agent.localModelConfig() : await agent.updateLocalModelConfig(await readJson(req)));
         } else if (area === 'automations' && !id) {
           // Each run is a model request on the person's own plan, so automations are made and run only on this computer.
           method(req, ['GET', 'POST']); query(url, []);
@@ -1016,11 +1019,18 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (area === 'chats' && messages === 'stop') {
           method(req, ['POST']); query(url, []);
           z.object({}).strict().parse(await readJson(req));
-          const turn = turns.get(decodeURIComponent(id!));
+          const chatId = decodeURIComponent(id!);
+          const turn = turns.get(chatId);
           // A device can only stop what it started. This computer can stop anything.
           if (device && turn && turn.deviceId !== device.id) throw new HttpError(403, 'That answer was started somewhere else.');
-          turn?.controller.abort('stopped');
-          json(res, 200, { stopped: Boolean(turn) });
+          if (turn) {
+            turn.controller.abort('stopped');
+            json(res, 200, { stopped: true });
+          } else {
+            const stopped = agent.stopChatForCaller(chatId, device?.id ?? null);
+            if (stopped === 'forbidden') throw new HttpError(403, 'That answer was started somewhere else.');
+            json(res, 200, { stopped: stopped === 'stopped' });
+          }
         } else if (area === 'chats' && messages === 'feeds') {
           // A feed's add button. The address has to be one that answer's search returned.
           method(req, ['POST']); query(url, []);
@@ -1045,7 +1055,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, agent.listProposals({ ...paging(values), ...(values.chat ? { chatId: values.chat } : {}), ...(values.status ? { status: values.status } : {}) }));
         } else {
           method(req, ['POST']); query(url, []);
-          json(res, 200, await agent.decide(decodeURIComponent(id), await readJson(req), device ? device.canApprove ? 'device' : 'ask-only' : 'person'));
+          json(res, 200, await agent.decide(decodeURIComponent(id), await readJson(req), device ? device.canApprove ? 'device' : 'ask-only' : 'person', device?.id ?? null));
         }
         return true;
       };
@@ -1054,7 +1064,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         if (error instanceof ProviderBusyError) throw new HttpError(429, error.message, 'rate_limited');
         if (error instanceof ProviderRefusedError) throw new HttpError(error.status === 422 ? 400 : 502, error.message, error.status === 422 ? 'invalid_request' : 'provider_failed');
         if (error instanceof ProviderUnavailableError || error instanceof ApiRequestError) throw new HttpError(502, error.message, 'provider_failed');
-        if (error instanceof Error && (error.message === 'Speech request timed out.' || error.message === 'Provider request timed out.')) throw new HttpError(502, error.message, 'provider_failed');
+        if (error instanceof Error && error.message === 'Provider request timed out.') throw new HttpError(502, error.message, 'provider_failed');
         throw error;
       };
 

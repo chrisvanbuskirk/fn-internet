@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, FileText, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
-import { agentApi, agentFree, ask, chooseRuntime, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
 import { automationStarterPrompts } from '../lib/composer-draft.ts';
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
@@ -14,8 +14,8 @@ import { useOpenItem } from '../lib/open-item.ts';
 import { useSpeech } from '../lib/speech.tsx';
 import { settledMessages } from '../lib/live-turn.ts';
 import type { AgentChat, AgentRuntimeStatus, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
-import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy } from '../components/Ask.tsx';
-import { ChatSoFar, loadChat, Message, messageCopy } from '../components/StoredChat.tsx';
+import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, runtimeChoices, RuntimeSelect, scheduleScrollToBottom, useCopy, useStickToBottom } from '../components/Ask.tsx';
+import { ChatSoFar, loadChat, Message, messageCopy, useStoredChatPoll } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { useMentions } from '../components/Mentions.tsx';
 import { Empty, SearchBox, Segmented } from '../components/ui.tsx';
@@ -111,7 +111,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
   }, [chat, noticed, runtime?.ready]);
   if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? 'Set up an agent in Settings to chat.' : 'The agent is not available here.'}</p>;
   if (chat?.runtime && !runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat uses {runtime.name}, which is not ready. {runtime.problem}</p>;
-  const switcherChoices = ready.some(entry => entry.id === runtime.id) ? ready : [runtime, ...ready];
+  const switcherChoices = runtimeChoices(runtime, ready);
   if (!noticed) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} choices={!chat?.runtime ? switcherChoices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div>;
   const send = () => {
     const question = draft.trim();
@@ -138,7 +138,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
       {!runtime.ready && <p className="ask-state" role="status">{runtime.name} is unavailable{runtime.problem ? `: ${runtime.problem}` : '.'}</p>}
       <p className="ask-state">
         {!chat?.runtime && switcherChoices.length > 1
-          ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{switcherChoices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}</select>
+          ? <RuntimeSelect runtime={runtime} choices={switcherChoices} disabled={busy} />
           : runtime.name}{runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />} · {loginLabel(runtime)}
         {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
       </p>
@@ -207,7 +207,6 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const [chat, setChat] = useState<AgentChat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [automationNoteId, setAutomationNoteId] = useState<string | null>(null);
-  const hadIncomplete = useRef(false);
   const threadKey = `chat:${chatId}`;
   const thread = useThread(threadKey);
   const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
@@ -218,35 +217,20 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
     return found.messages;
   }, [threadKey]);
   const load = useCallback(async () => apply(await loadChat(chatId)), [apply, chatId]);
-  useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = (initial: boolean) => {
-      void loadChat(chatId).then(found => {
-        if (!active) return;
-        const rows = apply(found);
-        // What's on screen is the stored record once a turn has finished.
-        if (running) return;
-        clearExchanges(threadKey);
-        const incomplete = rows.some(message => !message.complete);
-        if (incomplete) {
-          hadIncomplete.current = true;
-          timer = setTimeout(() => poll(false), 800);
-        } else if (hadIncomplete.current) {
-          hadIncomplete.current = false;
-          window.dispatchEvent(new Event('fn:notes-changed'));
-        }
-      }).catch(error => {
-        if (!active) return;
-        if (error instanceof Error && error.message === 'Chat not found.') navigate('agent', { replace: true });
-        else if (initial) fail(error);
-      });
-    };
-    poll(true);
-    return () => { active = false; clearTimeout(timer); };
-  // A running turn reloads when it ends, by way of `reload`.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apply, chatId, epoch, reload, running, threadKey]);
+  const { triggerPoll } = useStoredChatPoll({
+    chatId,
+    running,
+    // A running turn reloads when it ends, by way of `reload`.
+    deps: [epoch, reload, threadKey],
+    onLoaded: found => {
+      apply(found);
+      // What's on screen is the stored record once a turn has finished.
+      if (!running) clearExchanges(threadKey);
+    },
+    onMissing: () => navigate('agent', { replace: true }),
+    onInitialError: fail,
+    onSettled: () => window.dispatchEvent(new Event('fn:notes-changed')),
+  });
   const hasIncomplete = messages.some(message => !message.complete);
   useEffect(() => {
     if (!chat?.automationId) { setAutomationNoteId(null); return; }
@@ -258,24 +242,26 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   }, [chat?.automationId, hasIncomplete, messages.length, reload]);
   const decided = () => {
     onDecided();
+    triggerPoll();
     void load().catch(fail);
     void loadStatus().catch(() => {});
     void loadSources().catch(() => {});
   };
   const last = useRef<HTMLDivElement>(null);
-  const exchangeCount = thread?.exchanges.length ?? 0;
-  const latest = thread?.exchanges.at(-1);
-  const latestProposals = latest?.proposals.length ?? 0;
+  const initialScrolledChat = useRef<string | null>(null);
+  const lastStoredId = messages.at(-1)?.id ?? '';
+  const lastStoredTextLen = messages.at(-1)?.text.length ?? 0;
+  const nearBottomRef = useStickToBottom(last, chatId);
   useEffect(() => {
-    if (!latest?.running && latestProposals === 0 && !latest?.error && exchangeCount === 0) return;
-    const frame = requestAnimationFrame(() => { last.current?.scrollIntoView({ block: 'end' }); });
-    return () => cancelAnimationFrame(frame);
-  }, [exchangeCount, latest?.running, latest?.text, latest?.tool, latest?.error, latestProposals]);
-  useEffect(() => {
-    if (foundMessage) return;
-    const frame = requestAnimationFrame(() => { last.current?.scrollIntoView({ block: 'end' }); });
-    return () => cancelAnimationFrame(frame);
-  }, [foundMessage, messages.length]);
+    if (foundMessage || !messages.length) return;
+    const firstForChat = initialScrolledChat.current !== chatId;
+    if (firstForChat) {
+      initialScrolledChat.current = chatId;
+      nearBottomRef.current = true;
+    }
+    if (!firstForChat && !nearBottomRef.current) return;
+    return scheduleScrollToBottom(last, nearBottomRef, { selector: '.detail-scroll', fallbackIntoView: true });
+  }, [chatId, foundMessage, messages.length, lastStoredId, lastStoredTextLen, nearBottomRef]);
   return (
     <section className="detail-pane" aria-label="Chat">
       {chat && <ChatBar chat={chat} automationNoteId={automationNoteId} editing={editing} actions={actions} onMenu={place => onMenu(chat, place)} />}
@@ -655,9 +641,13 @@ export function AgentView() {
     const refresh = () => setReload(value => value + 1);
     window.addEventListener('fn:notes-changed', refresh);
     window.addEventListener('fn:chats-changed', refresh);
+    window.addEventListener('fn:agent-turn-done', refresh);
+    window.addEventListener('focus', refresh);
     return () => {
       window.removeEventListener('fn:notes-changed', refresh);
       window.removeEventListener('fn:chats-changed', refresh);
+      window.removeEventListener('fn:agent-turn-done', refresh);
+      window.removeEventListener('focus', refresh);
     };
   }, []);
   const unsent = useThread(chatId ? null : NEW_CHAT);

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CheckCheck, ListMusic, SlidersHorizontal } from 'lucide-react';
 import { useAgentStatus } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
@@ -29,9 +29,20 @@ export function Archive() {
   const [saveAddress, setSaveAddress] = useState('');
   const view = route.view;
   const folder = view === 'folder' ? route.folder ?? null : null;
-  const [draft, setDraft] = useState('');
-  const [query, setQuery] = useState('');
+  const routeSearch = route.searchQuery ?? '';
+  const [draft, setDraft] = useState(routeSearch);
+  const [query, setQuery] = useState(routeSearch);
   const [filter, setFilter] = useState<Show>('all');
+  useEffect(() => {
+    setDraft(routeSearch);
+    setQuery(routeSearch);
+  }, [view, route.sourceId, folder, routeSearch]);
+  useEffect(() => {
+    const trimmed = draft.trim();
+    if (!trimmed) { setQuery(''); return; }
+    const timer = setTimeout(() => setQuery(trimmed), 200);
+    return () => clearTimeout(timer);
+  }, [draft]);
   const unreadOnly = filter === 'unread';
   const saved = view === 'saved';
   const section = SECTIONS[view];
