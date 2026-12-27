@@ -431,3 +431,136 @@ test('a paired device that can approve still cannot apply a card that reads X fo
   assert.equal((await here.agent.decide(here.proposal.id, { digest: here.proposal.digest, decision: 'apply' })).status, 'applied');
   assert.deepEqual(state.paid, ['/2/users/123/following']);
 });
+
+test('X conversations require explicit confirmation, respect daily allowance, refund unused reservation, and keep reservation on outage', async t => {
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'li-x-thread-spend-')));
+  let now = Date.parse('2026-11-04T12:00:00Z');
+  let failX = false;
+  const paid = [];
+  const api = async value => {
+    const url = new URL(value);
+    if (url.pathname === '/2/users/me') return { data: { id: '123', username: 'owner', name: 'Owner' } };
+    paid.push(url.pathname);
+    if (failX) throw new Error('network error');
+    if (url.pathname === '/2/tweets/9001') {
+      return {
+        data: {
+          id: '9001',
+          author_id: '456',
+          conversation_id: '9001',
+          text: 'Quoting this https://t.co/q',
+          created_at: '2026-11-04T11:00:00Z',
+          referenced_tweets: [{ type: 'quoted', id: '9000' }],
+          entities: { urls: [{ start: 13, end: 27, url: 'https://t.co/q', expanded_url: 'https://x.com/qauthor/status/9000' }] },
+        },
+        includes: {
+          users: [
+            { id: '456', name: 'Person', username: 'person' },
+            { id: '789', name: 'Quoted Author', username: 'qauthor' },
+          ],
+          tweets: [
+            { id: '9000', author_id: '789', text: 'Original quoted post', created_at: '2026-11-04T10:00:00Z' },
+          ],
+        },
+      };
+    }
+    if (url.pathname === '/2/tweets/search/recent') {
+      return {
+        data: [
+          { id: '9002', author_id: '999', conversation_id: '9001', text: 'Reply here', created_at: '2026-11-04T11:10:00Z', referenced_tweets: [{ type: 'replied_to', id: '9001' }] },
+        ],
+        includes: {
+          users: [{ id: '999', name: 'Replier', username: 'replier' }],
+        },
+      };
+    }
+    throw new Error(`Unexpected X call: ${url.pathname}`);
+  };
+  const xConn = createXConnector(api);
+  const sync = async () => ({
+    items: [{
+      externalId: '9001',
+      url: 'https://x.com/person/status/9001',
+      title: 'Quoting this',
+      summary: 'Quoting this',
+      kind: 'post',
+      publishedAt: '2026-11-04T11:00:00Z',
+      post: { author: { name: 'Person', handle: 'person' }, text: 'Quoting this', links: [], media: [], quotesUrl: 'https://x.com/qauthor/status/9000' },
+    }],
+  });
+  const service = new InternetService(dir, [{ ...xConn, sync }], {
+    now: () => now,
+    apiFetcher: api,
+    tokenFetcher: async () => ({ token_type: 'bearer', access_token: 'private-x-access', refresh_token: 'private-x-refresh', expires_in: 360_000, scope: scopes.x }),
+  });
+  const server = createWebServer(service, { tailscaleOrigin: `https://${TAIL_HOST}` });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await closeWebServer(server);
+    service.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  service.accountConfigure('x', client);
+  const start = service.accountAuthorize('x', redirect('x'));
+  await service.accountCallback('x', { state: start.state, code: 'fixture-code' }, redirect('x'));
+  const source = service.sourceAdd({ connectorId: 'x', name: '@person', config: { username: 'person', limit: 10 } });
+  await service.sync(source.id);
+  const [item] = service.itemList({ sourceId: source.id }).items;
+  paid.length = 0;
+
+  const call = (path, { method = 'POST', body = {} } = {}) => new Promise((resolve, reject) => {
+    const request = http.request({
+      hostname: '127.0.0.1',
+      port: server.address().port,
+      path: `/api/v1${path}`,
+      method,
+      headers: method === 'GET' ? {} : { 'content-type': 'application/json', 'x-fn-internet': '1' },
+    }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => resolve({ status: response.statusCode, data: JSON.parse(Buffer.concat(chunks).toString()) }));
+    });
+    request.on('error', reject);
+    request.end(method === 'GET' ? undefined : JSON.stringify(body));
+  });
+
+  const threadPath = `/items/${encodeURIComponent(item.id)}/thread`;
+
+  // Reading the view and unconfirmed/watch calls never contact X or spend allowance.
+  assert.equal((await call(threadPath, { method: 'GET' })).status, 200);
+  assert.equal((await call(threadPath, { body: {} })).status, 400);
+  assert.equal((await call(`${threadPath}/watch`, { body: {} })).status, 409);
+  assert.deepEqual(paid, []);
+
+  // Daily allowance below the $0.195 ceiling refuses without calling X.
+  service.xFeedConfigure({ ...xFeedSettings.parse({}), dailyBudgetCents: 10 });
+  const lowBudget = await call(threadPath, { body: { confirm: true } });
+  assert.equal(lowBudget.status, 200);
+  assert.equal(lowBudget.data.status, 'not_loaded');
+  assert.match(lowBudget.data.error, /allowance/i);
+  assert.deepEqual(paid, []);
+  assert.equal(service.xFeed().budget.usedOrReservedCents, 0);
+
+  // Raising daily allowance to $1.00 lets the confirmed load run, returns quoted + reply, and refunds unused reservation.
+  // 3 posts (target + quoted + 1 reply) * 5,000 + 3 users * 10,000 = 45,000 micros = 4.5 cents.
+  service.xFeedConfigure({ ...xFeedSettings.parse({}), dailyBudgetCents: 100 });
+  const loaded = await call(threadPath, { body: { confirm: true } });
+  assert.equal(loaded.status, 200);
+  assert.equal(loaded.data.status, 'loaded');
+  assert.equal(loaded.data.quoted.post.text, 'Original quoted post');
+  assert.equal(loaded.data.replies.length, 1);
+  assert.equal(loaded.data.replies[0].post.text, 'Reply here');
+  assert.deepEqual(paid, ['/2/tweets/9001', '/2/tweets/search/recent']);
+  assert.equal(service.xFeed().budget.usedOrReservedCents, 4.5);
+
+  // After the 30s cooldown, an outage retains the full 19.5 cent reservation conservatively while preserving loaded posts.
+  now += 31_000;
+  failX = true;
+  const outage = await call(threadPath, { body: { confirm: true } });
+  assert.equal(outage.status, 200);
+  assert.equal(outage.data.status, 'loaded');
+  assert.equal(outage.data.quoted.post.text, 'Original quoted post');
+  assert.match(outage.data.error, /didn't return this conversation/);
+  assert.equal(service.xFeed().budget.usedOrReservedCents, 24);
+});

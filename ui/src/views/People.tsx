@@ -14,7 +14,7 @@ import { Answers, AskField } from '../components/Ask.tsx';
 import { CollectButton } from '../components/CollectButton.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { NetworkGlyph, NetworkStrip } from '../components/NetworkStrip.tsx';
-import { Face, PostInList, postFace } from '../components/Post.tsx';
+import { Face, PostInList, PostNetwork, postFace } from '../components/Post.tsx';
 import { Reader } from '../components/Reader.tsx';
 import { ChatSoFar } from '../components/StoredChat.tsx';
 import { Empty, SearchBox, Segmented } from '../components/ui.tsx';
@@ -421,7 +421,7 @@ function PersonPage({ id, onOpen, onPerson, onMoved, bind }: { id: string; onOpe
                 {!item.read && <span className="row-unread" aria-label="Unread" />}
                 {item.post
                   ? <>{item.post.repostedBy && <Face src={postFace(item, item.post)} name={item.post.author?.name ?? item.sourceName} />}<PostInList item={item} post={item.post} /></>
-                  : <><span className="row-text"><span className="row-meta"><time dateTime={item.publishedAt ?? item.fetchedAt}>{ago(item.publishedAt ?? item.fetchedAt)}</time></span><span className="row-body">{item.summary || item.title}</span></span></>}
+                  : <><span className="row-text"><span className="row-meta"><PostNetwork connectorId={item.connectorId} /><time dateTime={item.publishedAt ?? item.fetchedAt}>{ago(item.publishedAt ?? item.fetchedAt)}</time></span><span className="row-body">{item.summary || item.title}</span></span></>}
               </button>
             ))}
             {page && !page.items.length && <Empty title={tab === 'saved' ? 'Nothing saved' : 'No posts yet'} detail={tab === 'saved' ? 'Posts of theirs you save show here.' : 'Their posts show here once they’re collected.'} />}

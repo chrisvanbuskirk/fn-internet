@@ -13,7 +13,7 @@ const MEDIA_KINDS = new Map<string, PostMedia['kind']>([['photo', 'image'], ['vi
  * A post's words with its short addresses replaced by real ones. X's positions don't always match its escaped text,
  * so each piece is found in the text itself, in the order X gives them.
  */
-function xWords(raw: string, entities: Record<string,unknown>, quotedId: string | undefined) {
+export function xWords(raw: string, entities: Record<string,unknown>, quotedId: string | undefined) {
   const pieces: { start: number; find: string; show: string | null; href?: string; kind?: PostLink['kind'] }[] = [];
   let card: PostDetails['card'];
   let quotesUrl: string | undefined;
@@ -56,6 +56,53 @@ function xWords(raw: string, entities: Record<string,unknown>, quotedId: string 
   return { text, links: usableLinks(text, links), ...(card ? { card } : {}), ...(quote ? { quotesUrl: quote } : {}) };
 }
 
+/** Groups expanded X media objects by media_key while preserving multiple entries for a key. */
+export function indexXMedia(raw: unknown, out = new Map<string, Record<string, unknown>[]>()) {
+  if (!Array.isArray(raw)) return out;
+  for (const rawMedia of raw) {
+    const entry = record(rawMedia);
+    if (typeof entry.media_key !== 'string') continue;
+    const bucket = out.get(entry.media_key);
+    if (bucket) bucket.push(entry);
+    else out.set(entry.media_key, [entry]);
+  }
+  return out;
+}
+
+/** Normalizes a raw X API v2 tweet object (with expanded media and optional author user) into our PostDetails shape. */
+export function normalizeXTweet(
+  entry: Record<string, unknown>,
+  mediaByKey: ReadonlyMap<string, readonly Record<string, unknown>[]>,
+  author?: { name: string; handle: string; avatar?: string },
+): { post: PostDetails; artwork?: string; publishedAt?: string; line: string } {
+  const keys = record(entry.attachments).media_keys;
+  const attachments = Array.isArray(keys)
+    ? [...new Set(keys)].flatMap(key => typeof key === 'string' ? (mediaByKey.get(key) ?? []) : []).slice(0, MAX_POST_MEDIA)
+    : [];
+  const artwork = steadyImage(attachments[0]?.url) ?? steadyImage(attachments[0]?.preview_image_url);
+  const long = record(entry.note_tweet);
+  const referenced = Array.isArray(entry.referenced_tweets) ? entry.referenced_tweets.map(record) : [];
+  const quotedId = referenced.find(value => value.type === 'quoted' && id(value.id))?.id as string | undefined;
+  const parsed = xWords(typeof long.text === 'string' && long.text ? long.text : String(entry.text ?? ''), record(typeof long.text === 'string' && long.text ? long.entities : entry.entities), quotedId);
+  const postMedia = attachments.map((value): PostMedia => {
+    const preview = steadyImage(value.url) ?? steadyImage(value.preview_image_url);
+    const alt = literalText(value.alt_text, 2000);
+    return { kind: MEDIA_KINDS.get(String(value.type)) ?? 'image', ...(preview ? { preview } : {}), ...(alt ? { alt } : {}), ...(counted(value.width) && counted(value.height) ? { width: value.width as number, height: value.height as number } : {}) };
+  });
+  const metrics = record(entry.public_metrics);
+  const line = oneLine(parsed.text);
+  const sensitive = entry.possibly_sensitive === true;
+  const publishedAt = validDate(entry.created_at);
+  const post: PostDetails = {
+    ...parsed,
+    ...(author ? { author } : {}),
+    media: postMedia,
+    counts: { replies: counted(metrics.reply_count), reposts: counted(metrics.retweet_count), likes: counted(metrics.like_count), quotes: counted(metrics.quote_count) },
+    ...(sensitive ? { sensitive: true } : {}),
+  };
+  return { post, ...(artwork && !sensitive ? { artwork } : {}), ...(publishedAt ? { publishedAt } : {}), line };
+}
+
 export async function fetchXHome(accountId: string, token: string, limit: number, sinceId: string | null, api: ApiFetcher = fetchApiJson) {
   if (!id(accountId) || !Number.isInteger(limit) || limit < 5 || limit > 100 || (sinceId !== null && !id(sinceId))) throw new Error('Invalid X timeline request.');
   const url = new URL(`https://api.x.com/2/users/${accountId}/timelines/reverse_chronological`);
@@ -64,7 +111,7 @@ export async function fetchXHome(accountId: string, token: string, limit: number
   const response = record(await api(url.href, { bearerToken: token, oauthProvider: 'x', signal: AbortSignal.timeout(15_000) }));
   const rows = response.data === undefined && record(response.meta).result_count === 0 ? [] : response.data;
   if (response.errors || response.error || !Array.isArray(rows) || rows.length > limit) throw new Error('X returned an invalid timeline.');
-  const media = Array.isArray(record(response.includes).media) ? record(response.includes).media as unknown[] : [];
+  const mediaByKey = indexXMedia(record(response.includes).media);
   const seen = new Set<string>();
   const items: { authorId: string; item: IncomingItem }[] = [];
   let newest = sinceId;
@@ -73,26 +120,10 @@ export async function fetchXHome(accountId: string, token: string, limit: number
     if (!id(entry.id) || !id(entry.author_id) || typeof entry.text !== 'string' || seen.has(entry.id)) throw new Error('X returned an invalid post identity.');
     seen.add(entry.id);
     if (!newest || BigInt(entry.id) > BigInt(newest)) newest = entry.id;
-    const keys = record(entry.attachments).media_keys;
-    const attachments = Array.isArray(keys) ? [...new Set(keys)].flatMap(key => media.map(record).filter(value => value.media_key === key)).slice(0, MAX_POST_MEDIA) : [];
-    const artwork = steadyImage(attachments[0]?.url) ?? steadyImage(attachments[0]?.preview_image_url);
-    const long = record(entry.note_tweet);
-    const referenced = Array.isArray(entry.referenced_tweets) ? entry.referenced_tweets.map(record) : [];
-    const quotedId = referenced.find(value => value.type === 'quoted' && id(value.id))?.id as string | undefined;
-    const parsed = xWords(typeof long.text === 'string' && long.text ? long.text : entry.text, record(typeof long.text === 'string' && long.text ? long.entities : entry.entities), quotedId);
-    const postMedia = attachments.map((value): PostMedia => {
-      const preview = steadyImage(value.url) ?? steadyImage(value.preview_image_url);
-      const alt = literalText(value.alt_text, 2000);
-      return { kind: MEDIA_KINDS.get(String(value.type)) ?? 'image', ...(preview ? { preview } : {}), ...(alt ? { alt } : {}), ...(counted(value.width) && counted(value.height) ? { width: value.width as number, height: value.height as number } : {}) };
-    });
-    const metrics = record(entry.public_metrics);
-    const line = oneLine(parsed.text);
-    const sensitive = entry.possibly_sensitive === true;
-    const publishedAt = validDate(entry.created_at);
-    const title = line.slice(0,300) || postMedia.find(value => value.alt)?.alt?.slice(0,300) || 'X post';
+    const { post, artwork, publishedAt, line } = normalizeXTweet(entry, mediaByKey);
+    const title = line.slice(0,300) || post.media.find(value => value.alt)?.alt?.slice(0,300) || 'X post';
     items.push({ authorId: entry.author_id, item: { externalId: entry.id, url: `https://x.com/i/status/${entry.id}`, title, summary: line.slice(0,1000) || title, kind: 'post',
-      ...(publishedAt ? { publishedAt } : {}), ...(artwork && !sensitive ? { imageUrl: artwork } : {}),
-      post: { ...parsed, media: postMedia, counts: { replies: counted(metrics.reply_count), reposts: counted(metrics.retweet_count), likes: counted(metrics.like_count), quotes: counted(metrics.quote_count) }, ...(sensitive ? { sensitive: true } : {}) } } });
+      ...(publishedAt ? { publishedAt } : {}), ...(artwork ? { imageUrl: artwork } : {}), post } });
   }
   return { items, returned: rows.length, newestId: newest, hasMore: Boolean(record(response.meta).next_token) };
 }

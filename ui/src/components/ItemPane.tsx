@@ -9,7 +9,7 @@ import { dateText, monogram, readingTime, tone } from '../lib/format.ts';
 import { safeLink, youtubeUrlAt } from '../lib/links.ts';
 import { parseYoutubeChapters } from '../../../src/core/youtube-chapters.ts';
 import type { EditionItem, Item, ItemFetchTextResult, ItemReferences, ItemText } from '../lib/types.ts';
-import { PostInDetail } from './Post.tsx';
+import { PostInDetail, PostNetwork } from './Post.tsx';
 import { Conversation } from './Conversation.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
 import { ImageViewer } from './ImageViewer.tsx';
@@ -285,6 +285,7 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
             <p className="detail-meta">
               {kind === 'post' && <Avatar name={item.sourceName} />}
               <span className="detail-source">{item.sourceName}</span>
+              {kind === 'post' && <PostNetwork connectorId={item.connectorId} />}
               <span>{dateText(when, { dateStyle: 'medium', timeStyle: 'short' })}</span>
               {readTime && <span>{readTime}</span>}
             </p>
@@ -335,7 +336,7 @@ export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLi
             </div>
           )}
           {href && <p className="detail-host">{hostOf(href)}</p>}
-          {post && <Conversation key={item.id} item={item} onOpenItem={onOpenItem} onInspectImage={(images, index) => setLightbox({ images, index })} />}
+          {kind === 'post' && <Conversation key={item.id} item={item} onOpenItem={onOpenItem} onInspectImage={(images, index) => setLightbox({ images, index })} />}
           {reasons.length > 0 && (
             <section className="detail-why">
               <h2>Why this was picked</h2>

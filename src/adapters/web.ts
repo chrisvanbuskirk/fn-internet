@@ -44,12 +44,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.82.0';
+export const CONTRACT_VERSION = '1.83.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.proposal-continuation'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.proposal-continuation', 'threads.x'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -1748,7 +1748,19 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           method(req, ['GET', 'POST']); query(url, []);
           const id = decodeURIComponent(path.slice('/api/items/'.length, -'/thread'.length));
           if (req.method === 'GET') json(res, 200, service.threadRead(id));
-          else { z.object({}).strict().parse(await readJson(req)); json(res, 200, await service.threadLoad(id)); }
+          else {
+            const body = z.object({ confirm: z.boolean().optional() }).strict().parse(await readJson(req));
+            if (service.threadRequiresConfirmation(id)) {
+              if (!here && !caller?.granted.includes('agent.approve')) {
+                res.setHeader('WWW-Authenticate', 'Bearer error="insufficient_scope", scope="agent.approve"');
+                throw new HttpError(403, 'Loading paid X conversations from another device requires approval permission.', 'scope_missing');
+              }
+              if (body.confirm !== true) {
+                throw new HttpError(400, 'Confirm before loading an X conversation (costs up to $0.20 on your X API account).', 'invalid_request', { field: 'confirm' });
+              }
+            }
+            json(res, 200, await service.threadLoad(id, { confirm: body.confirm === true }));
+          }
         } else if (/^\/api\/items\/[^/]+\/thread\/watch$/.test(path)) {
           // A watch reads again by itself for two hours, so only this computer starts one, and only where the schedule runs.
           method(req, ['POST', 'DELETE']); query(url, []);
@@ -1760,6 +1772,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           }
           z.object({}).strict().parse(await readJson(req));
           requireHere('A conversation can only be watched from the computer running fn internet.');
+          if (service.threadRequiresConfirmation(id)) throw new HttpError(409, "Watching conversations isn't available for X because X charges for every post returned.", 'not_allowed');
           if (!scheduler) throw new HttpError(409, 'Watching a conversation needs Refresh automatically on, in Settings.', 'not_set_up');
           json(res, 200, await service.threadWatch(id));
         } else if (/^\/api\/thread-posts\/[^/]+\/images\/[^/]+$/.test(path)) {

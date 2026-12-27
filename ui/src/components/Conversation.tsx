@@ -7,17 +7,25 @@ import { safeLink } from '../lib/links.ts';
 import type { Item, ThreadNode, ThreadView } from '../lib/types.ts';
 import { PostInThread, type InspectImageHandler } from './Post.tsx';
 
+function formatCeiling(maxMicros: number): string {
+  const roundedCents = Math.ceil(maxMicros / 10_000);
+  return `$${(roundedCents / 100).toFixed(2)}`;
+}
+
 /**
  * The posts before this one and its replies. Showing it reads only what the server already has; reading more from the
- * provider waits for a click on Load conversation, and nothing here changes the library.
+ * provider waits for a click on Load conversation (plus an explicit cost confirmation on X), and nothing here changes
+ * the library.
  */
 export function Conversation({ item, onOpenItem, onInspectImage }: { item: Item; onOpenItem?: ((id: string) => void) | undefined; onInspectImage?: InspectImageHandler | undefined }) {
   const { fail } = useApp();
   const [view, setView] = useState<ThreadView | null>(null);
   const [loading, setLoading] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const path = `/items/${encodeURIComponent(item.id)}/thread`;
   const watched = Boolean(view?.watch);
   useEffect(() => {
+    setConfirming(false);
     let current = true;
     const read = () => void api<ThreadView>(path).then(value => { if (current) setView(value); }).catch(() => {});
     read();
@@ -29,12 +37,20 @@ export function Conversation({ item, onOpenItem, onInspectImage }: { item: Item;
     setLoading(true);
     void api<ThreadView>(`${path}/watch`, on ? { method: 'POST', body: {} } : { method: 'DELETE' }).then(setView).catch(fail).finally(() => setLoading(false));
   }, [fail, path]);
-  const load = useCallback(() => {
+  const load = useCallback((confirm = false) => {
     setLoading(true);
-    void api<ThreadView>(path, { method: 'POST', body: {} }).then(setView).catch(fail).finally(() => setLoading(false));
+    setConfirming(false);
+    void api<ThreadView>(path, { method: 'POST', body: confirm ? { confirm: true } : {} }).then(setView).catch(fail).finally(() => setLoading(false));
   }, [fail, path]);
   if (!view || view.status === 'unsupported') return null;
   const provider = view.provider ?? 'its site';
+  const paid = Boolean(view.cost?.confirmRequired);
+  const canWatch = view.canWatch !== false && !paid;
+  const ceiling = view.cost ? formatCeiling(view.cost.maxMicros) : null;
+  const requestLoad = () => {
+    if (paid) setConfirming(true);
+    else load(false);
+  };
   const open = (node: ThreadNode) => {
     if (node.kind !== 'post') return;
     if (node.item && onOpenItem) onOpenItem(node.item.id);
@@ -59,28 +75,49 @@ export function Conversation({ item, onOpenItem, onInspectImage }: { item: Item;
       ))}
     </ul>
   );
+  const confirmBox = confirming && view.cost ? (
+    <div className="thread-confirm" role="region" aria-label="Confirm X conversation cost">
+      <p className="hint">{view.cost.summary}</p>
+      <div className="thread-confirm-actions">
+        <button type="button" className="btn btn-small btn-primary" disabled={loading} onClick={() => load(true)}>
+          {loading ? 'Loading…' : `Load conversation (up to ${ceiling})`}
+        </button>
+        <button type="button" className="btn btn-small" disabled={loading} onClick={() => setConfirming(false)}>Cancel</button>
+      </div>
+    </div>
+  ) : null;
   return (
     <section className="detail-why conversation" aria-label="Conversation">
       <h2>Conversation</h2>
       {view.status === 'not_loaded' && <>
-        <p className="hint">Reads the posts before this one, and its replies, from {provider}. Nothing is added to your library.</p>
-        <p><button type="button" className="btn btn-small" disabled={loading} onClick={load}>{loading ? 'Loading…' : 'Load conversation'}</button></p>
+        {!confirming && (
+          <p className="hint">{view.cost ? view.cost.summary : `Reads the posts before this one, and its replies, from ${provider}. Nothing is added to your library.`}</p>
+        )}
+        {confirmBox ?? (
+          <p><button type="button" className="btn btn-small" disabled={loading} onClick={requestLoad}>{loading ? 'Loading…' : 'Load conversation'}</button></p>
+        )}
       </>}
       {view.status === 'loaded' && <>
         {view.ancestors.length > 0 && <>
           <h3>Before this</h3>
           {nodes(view.ancestors)}
         </>}
+        {view.quoted && <>
+          <h3>Quoted post</h3>
+          {nodes([view.quoted])}
+        </>}
         <h3>Replies</h3>
         {view.replies.length > 0 && nodes(view.replies)}
         <ul className="thread-notes">{view.notes.map(note => <li key={note}>{note}</li>)}</ul>
-        <p className="thread-loaded">
-          <span className="hint">Loaded {ago(view.fetchedAt)} ago</span>
-          <button type="button" className="btn btn-small" disabled={loading} onClick={load}>{loading ? 'Loading…' : 'Load again'}</button>
-          {view.watch
-            ? <button type="button" className="btn btn-small" disabled={loading} onClick={() => watch(false)}>Stop watching</button>
-            : <button type="button" className="btn btn-small" disabled={loading} title="Read it again every 15 minutes for two hours" onClick={() => watch(true)}>Watch for 2 hours</button>}
-        </p>
+        {confirmBox ?? (
+          <p className="thread-loaded">
+            <span className="hint">Loaded {ago(view.fetchedAt)} ago</span>
+            <button type="button" className="btn btn-small" disabled={loading} onClick={requestLoad}>{loading ? 'Loading…' : 'Load again'}</button>
+            {canWatch && (view.watch
+              ? <button type="button" className="btn btn-small" disabled={loading} onClick={() => watch(false)}>Stop watching</button>
+              : <button type="button" className="btn btn-small" disabled={loading} title="Read it again every 15 minutes for two hours" onClick={() => watch(true)}>Watch for 2 hours</button>)}
+          </p>
+        )}
         {view.watch && <p className="hint" role="status">Watching until {dateText(view.watch.until, { timeStyle: 'short' })}{view.watch.newReplies ? ` · ${view.watch.newReplies} new ${view.watch.newReplies === 1 ? 'reply' : 'replies'} since you loaded it` : ''}</p>}
       </>}
       {view.error && <p className="hint" role="status">{view.error}</p>}

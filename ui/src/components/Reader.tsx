@@ -14,7 +14,7 @@ import { ChatSoFar } from './StoredChat.tsx';
 import { Avatar, Detail, kindOf, Picture } from './ItemPane.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from './Menu.tsx';
 import { PageBeside } from './PagePane.tsx';
-import { Face, PostInList, postFace } from './Post.tsx';
+import { Face, PostInList, PostNetwork, postFace } from './Post.tsx';
 
 /** What going back from a page returns to, by the kind of item it was opened from. */
 const BACK_TO = { article: 'Article', post: 'Post', video: 'Video', podcast: 'Episode' } as const;
@@ -25,7 +25,7 @@ function Row({ item, selected, onSelect, onContextMenu }: { item: Item; selected
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (selected) ref.current?.scrollIntoView({ block: 'nearest' }); }, [selected]);
   const saved = item.saved && <Bookmark size={11} fill="currentColor" aria-label="Saved" />;
-  const meta = <span className="row-meta"><span className="row-source">{item.sourceName}</span><time dateTime={when}>{ago(when)}</time>{saved}</span>;
+  const meta = <span className="row-meta"><span className="row-source">{item.sourceName}</span>{kind === 'post' && <PostNetwork connectorId={item.connectorId} />}<time dateTime={when}>{ago(when)}</time>{saved}</span>;
   return (
     <button ref={ref} type="button" className={`row row-${kind}${item.read ? ' is-read' : ''}`} aria-current={selected ? 'true' : undefined} onClick={onSelect} onContextMenu={onContextMenu}>
       {!item.read && <span className="row-unread" aria-label="Unread" />}

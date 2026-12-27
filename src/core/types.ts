@@ -343,6 +343,8 @@ export interface IncomingThread {
   ancestors: IncomingThreadNode[];
   /** The conversation goes back further than this load read. */
   moreAncestors: boolean;
+  /** The post this post quoted, when expanded on demand (such as on X). */
+  quoted?: IncomingThreadPost;
   replies: IncomingThreadNode[];
   /** The load stopped at its limit on posts. */
   full: boolean;
@@ -350,9 +352,23 @@ export interface IncomingThread {
   withheld?: boolean;
   /** What this provider's conversations can't show, in the app's words. */
   notes?: string[];
+  /** Actual estimated spend in USD micro-dollars from this load, used by the core to settle budget reservations. */
+  billedMicros?: number;
 }
 /** Which post a connector reads the conversation of: its own ID, and the server's number for it where that differs. */
 export interface ThreadTarget { externalId: string; ref?: string | undefined }
+
+/** Upfront cost and limit disclosure for a paid conversation provider (such as X). */
+export interface ThreadCost {
+  /** Worst-case cost in USD micro-dollars (e.g. 195_000 for $0.195). */
+  maxMicros: number;
+  /** Hard cap on posts fetched in one load. */
+  maxPosts: number;
+  /** Plain-language explanation of the post cap and cost ceiling. */
+  summary: string;
+  /** True when POST /items/{id}/thread requires `{ confirm: true }`. */
+  confirmRequired: boolean;
+}
 
 /** A post in a conversation, for a window. `ref` names it for its pictures, so a client never chooses an address. */
 export interface ThreadPost {
@@ -379,11 +395,17 @@ export interface ThreadView {
   fetchedAt?: string;
   expiresAt?: string;
   ancestors: ThreadNode[];
+  /** The post this post quoted, when expanded during a conversation load. */
+  quoted?: ThreadNode;
   replies: ThreadNode[];
   /** What this does and doesn't show, in the app's words. Never a claim that a conversation is complete. */
   notes: string[];
   /** Why the latest load failed. What was loaded before stays. */
   error?: string;
+  /** Present for paid providers like X that require explicit confirmation before fetching. */
+  cost?: ThreadCost;
+  /** Whether background watching is supported for this conversation (false for paid providers like X). */
+  canWatch?: boolean;
   /** Being read again every so often, until a time, and how many replies arrived since the person last loaded it. */
   watch?: { until: string; checkedAt: string; newReplies: number };
 }
