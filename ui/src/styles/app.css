@@ -776,7 +776,7 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .palette-head input { flex: 1; min-width: 0; height: auto; padding: 4px 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 14.5px; outline: none }
 .palette-head input:focus { border: 0; box-shadow: none; outline: none }
 .palette-kbd { flex: none; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--text-3); font-size: 11px; font-family: inherit }
-.palette-list { max-height: min(360px, 55vh); margin: 0; padding: 6px; overflow-y: auto; list-style: none }
+.palette-list { max-height: min(440px, 60vh); margin: 0; padding: 6px; overflow-y: auto; list-style: none }
 .palette-list li { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 10px; border-radius: 8px; font-size: 13px; cursor: default }
 .palette-list li.is-active { background: var(--active) }
 .palette-icon { display: inline-grid; place-items: center; flex: none; color: var(--text-2) }

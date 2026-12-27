@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import type { PodcastTranscriptSearch } from '../../../src/core/types.ts';
 import { useAgentStatus, useChosenRuntime } from '../lib/agent.ts';
@@ -41,6 +41,13 @@ export function TranscriptSearch() {
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
   const { openItem } = useOpenItem();
+  useEffect(() => {
+    const trimmed = draft.trim();
+    if (!trimmed) { setQuery(''); return; }
+    if (trimmed.length < 2) return;
+    const timer = setTimeout(() => setQuery(trimmed), 220);
+    return () => clearTimeout(timer);
+  }, [draft]);
   return <div className="single form-page">
     <div className="pane-head" data-tauri-drag-region>
       <div className="pane-title"><h1>Search transcripts</h1></div>
