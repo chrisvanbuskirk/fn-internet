@@ -102,11 +102,15 @@ const ENDS_A_WORD = String.raw`(?![\p{L}\p{N}])`;
 /** Each search provider by its name. Directed phrasing keeps topic mentions ("problems with Claude", "how do I use Codex?", "Brave new lamps") from hijacking search routing. */
 function providerDirected(providerToken: string, { allowAbout = false }: { allowAbout?: boolean } = {}): RegExp {
   const about = allowAbout ? String.raw`|about\s+\S` : '';
+  const paren = String.raw`(?:\s*\([^()]{1,40}\))?`;
+  const leadAck = String.raw`(?:(?:yes|yeah|yep|sure|please|just|ok(?:ay)?|let['’]?s)[,.!\s]+){0,3}`;
+  const pickVerb = String.raw`(?:use|using|try|with|ask|run|pick|choose|go\s+with|search(?:\s+(?:with|on|via|using))?|switch\s+to)`;
   return new RegExp(
-    String.raw`(?:^\s*(?:please\s+|just\s+|ok(?:ay)?[,.]?\s+)?(?:(?:use|using|try|with|ask|run|search(?:\s+(?:with|on|via|using))?|switch\s+to)\s+)?${providerToken}(?:\s+search)?(?:\s+please)?[.!?]*\s*$`
+    String.raw`(?:^\s*${leadAck}(?:${pickVerb}\s+)?(?:the\s+)?${providerToken}(?:\s+search)?${paren}(?:[,\s]+please)?[.!?]*\s*$`
+    + String.raw`|^\s*${leadAck}(?:use|using|try|pick|choose|go\s+with|switch\s+to)\s+(?:the\s+)?${providerToken}(?:\s+search)?${paren}\s+for\s+\S`
     + String.raw`|${NOT_A_LETTER}(?:search(?:ing)?|look(?:ing)?\s+up|find(?:ing)?|check(?:ing)?|query(?:ing)?)(?:\s+(?:the\s+)?(?:web|internet|online))?\s+(?:with|using|via|through|on)\s+(?:the\s+)?${providerToken}${ENDS_A_WORD}`
     + String.raw`|${NOT_A_LETTER}(?:search|query)\s+${providerToken}${ENDS_A_WORD}`
-    + String.raw`|${NOT_A_LETTER}(?:use|using|ask|have|let|try|run|switch\s+to)\s+(?:the\s+)?${providerToken}(?:\s+search)?\s+(?:to\s+(?:search|find|look\s+up|check|query|get|read)|for\s+(?:that|this|the\s+search|a\s+search|searching|web\s+search)|and\s+(?:search|find|look\s+up)${about})${ENDS_A_WORD}`
+    + String.raw`|${NOT_A_LETTER}(?:use|using|ask|have|let|try|run|pick|choose|go\s+with|switch\s+to)\s+(?:the\s+)?${providerToken}(?:\s+search)?${paren}\s+(?:to\s+(?:search|find|look\s+up|check|query|get|read)|for\s+(?:that|this|this\s+search|that\s+search|the\s+search|a\s+search|searching|web\s+search)|and\s+(?:search|find|look\s+up)${about})${ENDS_A_WORD}`
     + String.raw`|${NOT_A_LETTER}${providerToken}(?:'s|’s)\s+(?:web\s+)?search${ENDS_A_WORD})`,
     'iu',
   );
@@ -122,7 +126,7 @@ const NAMED: Record<DelegatedSearchProvider, RegExp> = {
   codex: CODEX_DIRECTED,
 };
 const negatedProvider = (token: string) => new RegExp(
-  String.raw`${NOT_A_LETTER}(?:do\s+not|don't|don’t|never|avoid|without|stop\s+using|not\s+using|no)\s+(?:use\s+|using\s+|search(?:ing)?\s+(?:with\s+|via\s+|on\s+)?|ask(?:ing)?\s+|try(?:ing)?\s+|run(?:ning)?\s+)?(?:the\s+)?${token}${ENDS_A_WORD}`,
+  String.raw`${NOT_A_LETTER}(?:do\s+not|don't|don’t|never|avoid|without|stop\s+using|not\s+using|no)\s+(?:use\s+|using\s+|pick(?:ing)?\s+|choos(?:e|ing)\s+|go(?:ing)?\s+with\s+|search(?:ing)?\s+(?:with\s+|via\s+|on\s+)?|ask(?:ing)?\s+|try(?:ing)?\s+|run(?:ning)?\s+)?(?:the\s+)?${token}${ENDS_A_WORD}`,
   'iu',
 );
 const NEGATED_PROVIDER: Record<DelegatedSearchProvider, RegExp> = {
@@ -272,8 +276,9 @@ function resolveImplicitLocalProvider(
   if (defaultProvider) return { provider: defaultProvider };
   if (configured.length === 1) return { provider: configured[0]! };
   const names = configured.map(id => searchProviderInfo(id).company);
+  const buttons = configured.map(id => `"Use ${searchProviderInfo(id).company}"`).join(', ');
   return {
-    reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Explicitly ask the person in your reply which provider to use (and offer them with suggest_replies), or let them choose a default in Settings -> Agent.`,
+    reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Explicitly ask the person in your reply which provider to use (and offer clean choices like ${buttons} with suggest_replies), or let them choose a default in Settings -> Agent.`,
   };
 }
 

@@ -1135,3 +1135,48 @@ test('refused concurrent web searches do not consume paid-read budget and progra
     'duplicate and cap-refused proposals refund webSearchTotal and paidReads so the 4th direct search still runs',
   );
 });
+
+test('directed provider follow-up replies (including parenthetical labels and natural choices) authorize web_search while topic mentions stay blocked', () => {
+  const cases = [
+    ['Use Claude', ['claude']],
+    ['Use claude (Claude)', ['claude']],
+    ['Use Claude (Claude Code)', ['claude']],
+    ['Yes, use Claude', ['claude']],
+    ['Sure, go with Brave', ['brave']],
+    ['Let\'s use Codex', ['codex']],
+    ['Pick Brave', ['brave']],
+    ['Choose codex (OpenAI)', ['codex']],
+    ['Use Claude for Russia war costs', ['claude']],
+    ['Try Brave for chip export controls', ['brave']],
+    ['Use Claude, please', ['claude']],
+  ];
+  for (const [text, expected] of cases) {
+    assert.deepEqual(analyzeSearchIntent(text).namedProviders, expected, text);
+  }
+
+  for (const blocked of [
+    'Do not use claude (Claude)',
+    "Don't pick Brave",
+    "Don't go with Codex",
+    'Explain Claude (Anthropic)',
+    'How do I use Codex (the CLI)?',
+    'Search the web for problems with Claude (Anthropic)',
+  ]) {
+    assert.deepEqual(analyzeSearchIntent(blocked).namedProviders, [], blocked);
+  }
+
+  const said = 'Are there other articles about the costs in Russia from the war on the web?\n\u0000\nUse claude (Claude)';
+  const opts = { nativeAvailable: false, configuredProviders: ['brave', 'claude', 'codex'], defaultProvider: null };
+  assert.deepEqual(
+    webSearchDecision('Use claude (Claude)', 'claude', 'Russia war economic costs', said, { ...opts, skipConfirmation: true }),
+    { action: 'run', provider: 'claude' },
+  );
+  assert.deepEqual(
+    webSearchDecision('Use claude (Claude)', 'claude', 'Russia war economic costs', said, { ...opts, skipConfirmation: false }),
+    { action: 'confirm', provider: 'claude' },
+  );
+  assert.deepEqual(
+    webSearchDecision('Use Claude', 'claude', 'costs Russia war', said, { ...opts, skipConfirmation: false }),
+    { action: 'run', provider: 'claude' },
+  );
+});
