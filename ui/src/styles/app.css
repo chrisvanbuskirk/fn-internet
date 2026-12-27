@@ -742,8 +742,10 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .answer-card-group { display: grid; gap: 6px }
 .answer-list-label { margin: 2px 2px 0; color: var(--text-3); font-size: 11.5px; font-weight: 600 }
 .found-feeds { display: grid; margin: 0; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; list-style: none }
-.found-feeds .dir-row { min-height: 56px; padding: 8px 0 }
+.found-feeds .dir-row { min-height: 56px; padding: 10px 0 }
 .found-feeds .dir-row + .dir-row { border-top: 1px solid var(--line) }
+.found-feeds .dir-copy { gap: 3px }
+.found-feeds .dir-copy strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; overflow-wrap: anywhere; line-height: 1.35 }
 /* Shows the agent named. A row can open a short list to choose from, under it. */
 .suggested-shows { display: grid; gap: 6px }
 .suggested-shows .hint { margin: 0 2px }
