@@ -192,7 +192,6 @@ function fail(res: ServerResponse, error: unknown): void {
     status = error.status;
     message = error.message;
     code = error.code ?? errorCodeFor(error.status);
-    if (error instanceof AgentRequestError && error.field) field = error.field;
   } else if (error instanceof LocalModelConfigError) {
     status = 400;
     message = error.message;
@@ -1054,7 +1053,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         if (error instanceof ProviderBusyError) throw new HttpError(429, error.message, 'rate_limited');
         if (error instanceof ProviderRefusedError) throw new HttpError(error.status === 422 ? 400 : 502, error.message, error.status === 422 ? 'invalid_request' : 'provider_failed');
         if (error instanceof ProviderUnavailableError || error instanceof ApiRequestError) throw new HttpError(502, error.message, 'provider_failed');
-        if (error instanceof Error && (error.message === 'Speech request timed out.' || error.message === 'Provider request timed out.')) throw new HttpError(502, error.message, 'provider_failed');
+        if (error instanceof Error && error.message === 'Provider request timed out.') throw new HttpError(502, error.message, 'provider_failed');
         throw error;
       };
 

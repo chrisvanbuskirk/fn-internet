@@ -1,5 +1,5 @@
 import { citationKey, citationParts } from '../../../src/core/citations.ts';
-import { collectRenderedVerifiedUrls } from './answer-markdown.ts';
+import { collectRenderedVerifiedUrls, verifiedInlineOptions, type ParseInlineOptions } from './answer-markdown.ts';
 import { safeLink } from './links.ts';
 
 const READS_LIBRARY = new Set(['items_list', 'item_read', 'today_read', 'edition', 'sources_list', 'sources_find', 'catalog_search', 'chat_list', 'chat_read', 'chat_search', 'notes_list', 'note_read', 'library_status', 'collection_log', 'schedule_read', 'retention_read', 'app_settings_read', 'x_feed_status']);
@@ -58,6 +58,30 @@ export function storedWorkingLabel(message: {
   return workingLabel(last?.name ?? null);
 }
 
+/** Returns the normalized citation key when `value` contains exactly one `item:ID[@seconds]` reference. */
+export function singleCitationKey(value: string): string | null {
+  const nonEmpty = citationParts(value.trim()).filter(part => part !== '');
+  const first = nonEmpty.length === 1 ? nonEmpty[0] : undefined;
+  return first && typeof first !== 'string' ? citationKey(first) : null;
+}
+
+/** Matches a link target only when it parses as one exact verified citation in `known`. */
+function verifiedCitationMatcher(known: { readonly size: number; has(key: string): boolean } | null | undefined): ((target: string) => string | null) | undefined {
+  if (!known?.size) return undefined;
+  return target => {
+    const key = singleCitationKey(target);
+    return key && known.has(key) ? key : null;
+  };
+}
+
+/** Shared ParseInlineOptions matcher accepting one verified citation or a safeLink-normalized verified web URL. */
+export function verifiedAnswerInlineOptions(
+  verifiedUrls: { readonly size: number; has(url: string): boolean },
+  knownCitations?: { readonly size: number; has(key: string): boolean } | null,
+): ParseInlineOptions {
+  return verifiedInlineOptions(verifiedUrls, safeLink, verifiedCitationMatcher(knownCitations));
+}
+
 /**
  * Returns only verified web search links that are not already shown as feed rows or rendered as
  * interactive inline links inside the answer text (using AnswerText's exact parser and safeLink
@@ -81,18 +105,7 @@ export function unlinkedSearchLinks<Link extends { title: string; url: string }>
     if (safe) verifiedSet.add(safe);
   }
   const knownCitations = cited?.length ? new Set(cited.map(item => citationKey(item))) : null;
-  const matchCitationTarget = knownCitations
-    ? (target: string): string | null => {
-      const nonEmpty = citationParts(target.trim()).filter(part => part !== '');
-      const first = nonEmpty.length === 1 ? nonEmpty[0] : undefined;
-      if (first && typeof first !== 'string') {
-        const key = citationKey(first);
-        if (knownCitations.has(key)) return key;
-      }
-      return null;
-    }
-    : undefined;
-  const citedInText = text ? collectRenderedVerifiedUrls(text, verifiedSet, safeLink, matchCitationTarget) : new Set<string>();
+  const citedInText = text ? collectRenderedVerifiedUrls(text, verifiedSet, safeLink, verifiedCitationMatcher(knownCitations)) : new Set<string>();
   const seen = new Set<string>();
   const items: Link[] = [];
   let inlineCount = 0;

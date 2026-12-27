@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, FileText, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
-import { agentApi, agentFree, ask, chooseRuntime, clearBusyElsewhere, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
 import { automationStarterPrompts } from '../lib/composer-draft.ts';
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
@@ -13,8 +13,8 @@ import { NETWORK_NAMES } from '../lib/people.ts';
 import { useOpenItem } from '../lib/open-item.ts';
 import { settledMessages } from '../lib/live-turn.ts';
 import type { AgentChat, AgentRuntimeStatus, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
-import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, useCopy, useStickToBottom } from '../components/Ask.tsx';
-import { ChatSoFar, loadChat, Message, messageCopy } from '../components/StoredChat.tsx';
+import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, runtimeChoices, RuntimeSelect, scheduleScrollToBottom, useCopy, useStickToBottom } from '../components/Ask.tsx';
+import { ChatSoFar, loadChat, Message, messageCopy, useStoredChatPoll } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { useMentions } from '../components/Mentions.tsx';
 import { Empty, SearchBox, Segmented } from '../components/ui.tsx';
@@ -110,7 +110,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
   }, [chat, noticed, runtime?.ready]);
   if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? 'Set up an agent in Settings to chat.' : 'The agent is not available here.'}</p>;
   if (chat?.runtime && !runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat uses {runtime.name}, which is not ready. {runtime.problem}</p>;
-  const switcherChoices = ready.some(entry => entry.id === runtime.id) ? ready : [runtime, ...ready];
+  const switcherChoices = runtimeChoices(runtime, ready);
   if (!noticed) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} choices={!chat?.runtime ? switcherChoices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div>;
   const send = () => {
     const question = draft.trim();
@@ -137,7 +137,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
       {!runtime.ready && <p className="ask-state" role="status">{runtime.name} is unavailable{runtime.problem ? `: ${runtime.problem}` : '.'}</p>}
       <p className="ask-state">
         {!chat?.runtime && switcherChoices.length > 1
-          ? <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={busy} onChange={event => chooseRuntime(event.currentTarget.value)}>{switcherChoices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}</select>
+          ? <RuntimeSelect runtime={runtime} choices={switcherChoices} disabled={busy} />
           : runtime.name}{runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />} · {loginLabel(runtime)}
         {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
       </p>
@@ -206,8 +206,6 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const [chat, setChat] = useState<AgentChat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [automationNoteId, setAutomationNoteId] = useState<string | null>(null);
-  const [pollTick, setPollTick] = useState(0);
-  const hadIncomplete = useRef(false);
   const threadKey = `chat:${chatId}`;
   const thread = useThread(threadKey);
   const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
@@ -218,55 +216,20 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
     return found.messages;
   }, [threadKey]);
   const load = useCallback(async () => apply(await loadChat(chatId)), [apply, chatId]);
-  useEffect(() => {
-    const onContinued = (event: Event) => {
-      const detail = (event as CustomEvent<{ chatId?: string }>).detail;
-      if (detail?.chatId && detail.chatId !== chatId) return;
-      setPollTick(tick => tick + 1);
-    };
-    window.addEventListener('fn:chat-continued', onContinued);
-    return () => window.removeEventListener('fn:chat-continued', onContinued);
-  }, [chatId]);
-  useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let consecutiveErrors = 0;
-    const poll = (initial: boolean) => {
-      void loadChat(chatId).then(found => {
-        if (!active) return;
-        consecutiveErrors = 0;
-        const rows = apply(found);
-        // What's on screen is the stored record once a turn has finished.
-        if (running) return;
-        clearExchanges(threadKey);
-        const incomplete = rows.some(message => !message.complete);
-        const workingProposal = rows.some(message => message.proposals.some(card => card.status === 'working'));
-        if (incomplete || workingProposal) {
-          hadIncomplete.current = true;
-          timer = setTimeout(() => poll(false), 800);
-        } else if (hadIncomplete.current) {
-          hadIncomplete.current = false;
-          clearBusyElsewhere();
-          window.dispatchEvent(new Event('fn:notes-changed'));
-        }
-      }).catch(error => {
-        if (!active) return;
-        if (error instanceof Error && error.message === 'Chat not found.') {
-          navigate('agent', { replace: true });
-          return;
-        }
-        consecutiveErrors += 1;
-        if (initial && consecutiveErrors === 1 && !hadIncomplete.current) fail(error);
-        if (consecutiveErrors < 8) {
-          timer = setTimeout(() => poll(false), Math.min(2_500, 800 * consecutiveErrors));
-        }
-      });
-    };
-    poll(true);
-    return () => { active = false; clearTimeout(timer); };
-  // A running turn reloads when it ends, by way of `reload`.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apply, chatId, epoch, pollTick, reload, running, threadKey]);
+  const { triggerPoll } = useStoredChatPoll({
+    chatId,
+    running,
+    // A running turn reloads when it ends, by way of `reload`.
+    deps: [epoch, reload, threadKey],
+    onLoaded: found => {
+      apply(found);
+      // What's on screen is the stored record once a turn has finished.
+      if (!running) clearExchanges(threadKey);
+    },
+    onMissing: () => navigate('agent', { replace: true }),
+    onInitialError: fail,
+    onSettled: () => window.dispatchEvent(new Event('fn:notes-changed')),
+  });
   const hasIncomplete = messages.some(message => !message.complete);
   useEffect(() => {
     if (!chat?.automationId) { setAutomationNoteId(null); return; }
@@ -278,50 +241,21 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   }, [chat?.automationId, hasIncomplete, messages.length, reload]);
   const decided = () => {
     onDecided();
-    setPollTick(tick => tick + 1);
+    triggerPoll();
     void load().catch(fail);
     void loadStatus().catch(() => {});
     void loadSources().catch(() => {});
   };
   const last = useRef<HTMLDivElement>(null);
-  const prevExchangeCount = useRef(0);
   const initialScrolledChat = useRef<string | null>(null);
-  const exchangeCount = thread?.exchanges.length ?? 0;
-  const latest = thread?.exchanges.at(-1);
-  const latestProposals = latest?.proposals.length ?? 0;
   const lastStoredTextLen = messages.at(-1)?.text.length ?? 0;
   const nearBottomRef = useStickToBottom(last, chatId);
-  useEffect(() => {
-    const newTurn = exchangeCount > prevExchangeCount.current;
-    prevExchangeCount.current = exchangeCount;
-    if (!newTurn && !latest?.running && latestProposals === 0 && !latest?.error && exchangeCount === 0) return;
-    if (!newTurn && !nearBottomRef.current) return;
-    const frame = requestAnimationFrame(() => {
-      const scroller = last.current?.closest('.detail-scroll');
-      if (scroller) {
-        scroller.scrollTop = scroller.scrollHeight;
-        nearBottomRef.current = true;
-      } else {
-        last.current?.scrollIntoView({ block: 'end' });
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [exchangeCount, latest?.running, latest?.text, latest?.tool, latest?.error, latestProposals, nearBottomRef]);
   useEffect(() => {
     if (foundMessage || !messages.length) return;
     const firstForChat = initialScrolledChat.current !== chatId;
     if (firstForChat) initialScrolledChat.current = chatId;
     if (!firstForChat && !nearBottomRef.current) return;
-    const frame = requestAnimationFrame(() => {
-      const scroller = last.current?.closest('.detail-scroll');
-      if (scroller) {
-        scroller.scrollTop = scroller.scrollHeight;
-        nearBottomRef.current = true;
-      } else {
-        last.current?.scrollIntoView({ block: 'end' });
-      }
-    });
-    return () => cancelAnimationFrame(frame);
+    return scheduleScrollToBottom(last, nearBottomRef, { selector: '.detail-scroll', fallbackIntoView: true });
   }, [chatId, foundMessage, messages.length, lastStoredTextLen, nearBottomRef]);
   return (
     <section className="detail-pane" aria-label="Chat">

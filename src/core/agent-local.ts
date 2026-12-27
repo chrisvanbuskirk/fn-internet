@@ -126,7 +126,6 @@ export interface LocalModelSettings {
   defaultModel: string | null;
   searchProvider: DelegatedSearchProvider | null;
   endpointId: string;
-  generation: number;
 }
 
 export interface LocalModelProbe {
@@ -154,19 +153,19 @@ export interface LocalModelTestResult {
   checkedAt: string;
 }
 
-export interface LocalAddress {
+interface LocalAddress {
   address: string;
   family: number;
 }
 
-export interface LocalHttpResponse {
+interface LocalHttpResponse {
   status: number;
   contentType: string;
   stream: IncomingMessage | AsyncIterable<Buffer | string>;
   destroy(): void;
 }
 
-export type LocalHttpTransport = (request: {
+type LocalHttpTransport = (request: {
   url: URL;
   method: 'GET' | 'POST';
   headers: Record<string, string>;
@@ -174,7 +173,7 @@ export type LocalHttpTransport = (request: {
   signal: AbortSignal;
 }) => Promise<LocalHttpResponse>;
 
-export interface LocalModelSource {
+interface LocalModelSource {
   config(): LocalModelSettings | null;
   apiKey(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean };
   generation(): number;
@@ -467,11 +466,6 @@ export class ThinkFilter {
         if (!stripped) return out;
         text = stripped;
         this.trimLeading = false;
-      }
-
-      if (this.startedVisible) {
-        out += text;
-        return out;
       }
 
       const lower = text.toLowerCase();
@@ -1586,8 +1580,7 @@ export class LocalModelRuntime implements AgentRuntime {
       throw new LocalModelError('The local model stream ended unexpectedly before finishing.');
     }
 
-    const cleanFinish = finishReason !== 'length' && finishReason !== 'content_filter' && (sawDone || finishReason === 'stop' || finishReason === 'tool_calls');
-    const tail = filter.flush(cleanFinish);
+    const tail = filter.flush();
     if (tail) { out.visibleText += tail; yield tail; }
     out.toolCalls = calls;
 

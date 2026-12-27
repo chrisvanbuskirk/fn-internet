@@ -19,7 +19,7 @@ import { clockLabel, HOME_TIMES_MAX, parseClock, SCHEDULE_SECTIONS, type Schedul
 import { modelPost, shortModelPost } from './posts.js';
 import { FOLLOW_COST_MICROS, MAX_DAILY_BUDGET_CENTS, OWNED_FOLLOW_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK } from './x-feed.js';
 import { checkPage, HomeChoiceError, HomeRefused, MAX_PAGE_BYTES } from './home.js';
-import { analyzeSearchIntent, CLI_SEARCH_INFO, DELEGATED_SEARCH_PROVIDERS, isCliSearchProvider, keyProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type CliSearchProvider, type DelegatedSearchProvider, type WebSearchResult } from './web-search.js';
+import { analyzeSearchIntent, CLI_SEARCH_INFO, isCliSearchProvider, keyProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type CliSearchProvider, type WebSearchPolicyOptions, type WebSearchProvider, type WebSearchResult } from './web-search.js';
 import { HOME_BRIEF, HOME_FORMAT } from './home-guide.js';
 import { HOME_STARTERS } from './home-starters.js';
 import { AUTOMATION_CONNECTORS, AUTOMATION_WINDOWS, MAX_AUTOMATION_NAME, MAX_AUTOMATIONS, type AutomationScope } from './automations.js';
@@ -269,6 +269,33 @@ const TODAY_SUMMARY_CHARS = 600;
 function foundPageId(service: InternetService, input: { id?: string | undefined; address?: string | undefined }): string | null {
   if (input.id !== undefined) return service.foundPage(input.id) ? input.id : null;
   return input.address !== undefined ? service.foundPageAt(input.address) : null;
+}
+
+function effectiveCliSearchProvider(provider: WebSearchProvider, runtime?: string): CliSearchProvider | null {
+  if (provider === 'native') {
+    if (runtime === 'claude-code') return 'claude';
+    if (runtime === 'codex') return 'codex';
+    return null;
+  }
+  return isCliSearchProvider(provider) ? provider : null;
+}
+
+function webSearchPolicyOptions(
+  service: InternetService,
+  agent: Agent | undefined,
+  runtime: string | undefined,
+  cliSearchProviders: readonly CliSearchProvider[] | undefined,
+  skipConfirmation?: boolean,
+): WebSearchPolicyOptions {
+  const cli = cliSearchProviders ?? [];
+  return {
+    nativeAvailable: agent ? Boolean(agent.searcher(runtime)) : true,
+    ...(runtime ? { activeRuntime: runtime } : {}),
+    configuredProviders: [...service.configuredSearchProviders(), ...cli],
+    defaultProvider: service.localModelEffectiveSearchProvider(cli),
+    pinnedDefaultProvider: service.localModelPinnedSearchProvider(),
+    ...(skipConfirmation !== undefined ? { skipConfirmation } : {}),
+  };
 }
 
 /** The found show or channel an id or a name points at, or null. */
@@ -2564,7 +2591,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'note_to_audio',
-    description: 'Propose generating a local MP3 audio briefing for an existing note using the person’s configured OpenAI or ElevenLabs API key on this computer. Use notes_find (not notes_list) first in a clean chat to get the note id without tainting the chat. Sends the note’s plain text (up to 4,000 characters on OpenAI or 10,000 on ElevenLabs) to that provider and charges that account; waits for a cost confirmation card and is refused after reading strangers’ text.',
+    description: 'Propose generating a local audio briefing (WAV from OpenAI or MP3 from ElevenLabs) for an existing note using the person’s configured OpenAI or ElevenLabs API key on this computer. Use notes_find (not notes_list) first in a clean chat to get the note id without tainting the chat. Sends the note’s plain text (up to 4,000 characters on OpenAI or 10,000 on ElevenLabs) to that provider and charges that account; waits for a cost confirmation card and is refused after reading strangers’ text.',
     inputSchema: z.strictObject({
       id: identifier,
       provider: z.enum(['openai', 'elevenlabs']).optional(),
@@ -2600,7 +2627,7 @@ export const TOOLS: readonly ToolDefinition[] = [
           changes: [
             `Sends ${preview.spoken.length.toLocaleString('en-US')} characters of this note’s plain text to ${company} (voice: ${preview.voice}).${preview.truncated ? ` Long note trimmed to ${preview.maxChars.toLocaleString('en-US')} characters for ${company}.` : ''}`,
             `Estimated cost: ${estimateSpeechCost(preview.provider, preview.spoken.length)} on your ${company} account.`,
-            'Saves the MP3 privately on this computer so you can play it from Notes.',
+            `Saves the ${preview.provider === 'openai' ? 'WAV' : 'MP3'} audio privately on this computer so you can play it from Notes.`,
           ],
         };
       },
@@ -2614,7 +2641,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'note_audio_delete',
-    description: 'Propose removing the saved local MP3 audio briefing for an existing note on this computer. Keeps the note text untouched; only removes the generated audio file.',
+    description: 'Propose removing the saved local audio briefing for an existing note on this computer. Keeps the note text untouched; only removes the generated audio file.',
     inputSchema: z.strictObject({ id: identifier }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     effect: 'local_change', mcp: false,
@@ -2632,7 +2659,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         const note = service.noteRead(id);
         return {
           title: `Remove audio briefing for ${quoted(note.title, 70)}`,
-          changes: ['Deletes the saved MP3 audio file on this computer. The note text stays in your library.'],
+          changes: ['Deletes the saved audio file on this computer. The note text stays in your library.'],
         };
       },
       done: () => 'Audio briefing removed.',
@@ -3044,12 +3071,9 @@ export const TOOLS: readonly ToolDefinition[] = [
     agent: {
       offered: true, confirm: 'cost', personOnly: true,
       level: ({ agent, runtime }, { provider }) => {
-        if (provider === 'native') {
-          if (runtime === 'claude-code' && agent?.runtimeUsesApiKey('claude-code')) return 'cost';
-          return 'outbound';
-        }
-        if (isCliSearchProvider(provider)) return agent?.cliSearchUsesApiKey(provider) ? 'cost' : 'outbound';
-        return 'cost';
+        const cli = effectiveCliSearchProvider(provider, runtime);
+        if (cli) return agent?.cliSearchUsesApiKey(cli) ? 'cost' : 'outbound';
+        return provider === 'native' ? 'outbound' : 'cost';
       },
       personOnlyReason: {
         scheduled: 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.',
@@ -3058,16 +3082,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       // A search on the person's plan uses it up, and one on a key costs money, so either counts toward the turn's paid reads.
       spends: () => true,
       prepareTurn: ({ service, agent, runtime }, input, { latest, cliSearchProviders }) => {
-        const cli = cliSearchProviders ?? [];
-        const configured: DelegatedSearchProvider[] = [...service.configuredSearchProviders(), ...cli];
-        const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
-        const resolved = resolveLocalSearchProvider(latest, input.provider, {
-          nativeAvailable,
-          ...(runtime ? { activeRuntime: runtime } : {}),
-          configuredProviders: configured,
-          defaultProvider: service.localModelEffectiveSearchProvider(cli),
-          pinnedDefaultProvider: service.localModelPinnedSearchProvider(),
-        });
+        const resolved = resolveLocalSearchProvider(latest, input.provider, webSearchPolicyOptions(service, agent, runtime, cliSearchProviders));
         return resolved === input.provider ? input : { ...input, provider: resolved };
       },
       allowedAfterReading: (_context, _input, { program, latest }) => {
@@ -3075,71 +3090,42 @@ export const TOOLS: readonly ToolDefinition[] = [
         const intent = analyzeSearchIntent(latest);
         return !intent.negated && !intent.libraryOnly && (intent.asks || intent.namedProviders.length > 0);
       },
-      atOnce: ({ service, agent, runtime }, { provider, query }, { latest, said, program, scheduled, cliSearchProviders }) => {
-        if (program || !latest) {
-          return scheduled
-            ? 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.'
-            : 'Only a person can ask for a web search, in the message they send.';
-        }
-        const cli = cliSearchProviders ?? [];
-        const configured: DelegatedSearchProvider[] = [...service.configuredSearchProviders(), ...cli];
-        const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
-        const decision = webSearchDecision(latest, provider, query, said, {
-          nativeAvailable,
-          ...(runtime ? { activeRuntime: runtime } : {}),
-          configuredProviders: configured,
-          defaultProvider: service.localModelEffectiveSearchProvider(cli),
-          pinnedDefaultProvider: service.localModelPinnedSearchProvider(),
-          skipConfirmation: service.webSearchSettings().skipConfirmation,
-        });
+      atOnce: ({ service, agent, runtime }, { provider, query }, { latest, said, program, cliSearchProviders }) => {
+        if (program || !latest) return 'Only a person can ask for a web search, in the message they send.';
+        const decision = webSearchDecision(
+          latest,
+          provider,
+          query,
+          said,
+          webSearchPolicyOptions(service, agent, runtime, cliSearchProviders, service.webSearchSettings().skipConfirmation),
+        );
         if (decision.action === 'run') return true;
         if (decision.action === 'confirm') return false;
         return decision.reason;
       },
       card: ({ agent, runtime }, { provider, query }) => {
-        if (provider === 'native') {
-          if (runtime === 'claude-code') {
-            const apiKeyBilling = Boolean(agent?.runtimeUsesApiKey('claude-code'));
-            return {
-              title: `Search with Claude Code for ${quoted(query, 80)}`,
-              changes: [
-                `Query: ${query}`,
-                apiKeyBilling
-                  ? 'Isolated search session through Anthropic using your API key (about $0.01 plus tokens, capped at $0.25). Only these words are sent.'
-                  : 'Isolated search session through Anthropic using your Claude subscription (no per-search charge). Only these words are sent.',
-              ],
-            };
-          }
-          if (runtime === 'codex') {
-            return {
-              title: `Search with Codex for ${quoted(query, 80)}`,
-              changes: [
-                `Query: ${query}`,
-                'Isolated search session through OpenAI using your ChatGPT login (no per-search charge). Only these words are sent.',
-              ],
-            };
-          }
-          return {
-            title: `Search the web for ${quoted(query, 80)}`,
-            changes: [
-              `Query: ${query}`,
-              'Isolated web search using your active agent. Only these words are sent.',
-            ],
-          };
-        }
-        if (isCliSearchProvider(provider)) {
-          const info = CLI_SEARCH_INFO[provider];
-          const apiKeyBilling = Boolean(agent?.cliSearchUsesApiKey(provider));
-          const detail = provider === 'claude'
+        const cliCard = (cli: CliSearchProvider) => {
+          const info = CLI_SEARCH_INFO[cli];
+          const apiKeyBilling = cli === 'claude' && Boolean(agent?.cliSearchUsesApiKey(cli));
+          const detail = cli === 'claude'
             ? (apiKeyBilling
               ? `Isolated search session through ${info.providerCompany} using your API key (about $0.01 plus tokens, capped at $0.25). Only these words are sent.`
               : `Isolated search session through ${info.providerCompany} using your Claude subscription (no per-search charge). Only these words are sent.`)
             : `Isolated search session through ${info.providerCompany} using your ChatGPT login (no per-search charge). Only these words are sent.`;
           return {
             title: `Search with ${info.name} for ${quoted(query, 80)}`,
+            changes: [`Query: ${query}`, detail],
+          };
+        };
+        if (isCliSearchProvider(provider)) return cliCard(provider);
+        if (provider === 'native') {
+          const cli = effectiveCliSearchProvider(provider, runtime);
+          if (cli) return cliCard(cli);
+          return {
+            title: `Search the web for ${quoted(query, 80)}`,
             changes: [
               `Query: ${query}`,
-              detail,
+              'Isolated web search using your active agent. Only these words are sent.',
             ],
           };
         }

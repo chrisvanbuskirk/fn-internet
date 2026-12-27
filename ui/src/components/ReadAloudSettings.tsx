@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Gauge, Headphones, KeyRound, Play, RefreshCw, Volume2 } from 'lucide-react';
 import { useApp, useTask } from '../lib/context.ts';
-import { SPEECH_SPEEDS } from '../lib/speech-text.ts';
-import { useSpeech } from '../lib/speech.tsx';
+import { speedOptions, useSpeech } from '../lib/speech.tsx';
 import type { ReadAloudProvider } from '../lib/types.ts';
 import { ActionRow, Row, Section } from './form.tsx';
 import { Field } from './ui.tsx';
 
 /** OpenAI TTS voice selector shared between Settings -> General -> Read aloud and Settings -> API Providers -> OpenAI. */
 export function OpenAiVoiceControl({ idPrefix = 'speech-openai' }: { idPrefix?: string }) {
-  const { announce, fail } = useApp();
+  const { announce } = useApp();
   const speech = useSpeech();
   const [saving, run] = useTask();
   const settings = speech.settings;
@@ -29,13 +28,9 @@ export function OpenAiVoiceControl({ idPrefix = 'speech-openai' }: { idPrefix?: 
         onChange={event => {
           const voice = event.currentTarget.value;
           void run(async () => {
-            try {
-              await speech.updateSettings({ openaiVoice: voice });
-              const label = settings.openaiVoices.find(entry => entry.id === voice)?.name ?? voice;
-              announce(`OpenAI voice set to ${label}.`);
-            } catch (error) {
-              fail(error);
-            }
+            await speech.updateSettings({ openaiVoice: voice });
+            const label = settings.openaiVoices.find(entry => entry.id === voice)?.name ?? voice;
+            announce(`OpenAI voice set to ${label}.`);
           });
         }}
       >
@@ -73,16 +68,12 @@ export function ElevenLabsVoiceControl({ idPrefix = 'speech-elevenlabs' }: { idP
 
   const saveVoice = (voiceId: string, voiceName?: string | null) => {
     void run(async () => {
-      try {
-        await speech.updateSettings({
-          elevenlabsVoice: voiceId,
-          ...(voiceName !== undefined ? { elevenlabsVoiceName: voiceName } : {}),
-        });
-        const matched = voices.find(entry => entry.id === voiceId);
-        announce(`ElevenLabs voice set to ${voiceName ?? matched?.name ?? voiceId}.`);
-      } catch (error) {
-        fail(error);
-      }
+      await speech.updateSettings({
+        elevenlabsVoice: voiceId,
+        ...(voiceName !== undefined ? { elevenlabsVoiceName: voiceName } : {}),
+      });
+      const matched = voices.find(entry => entry.id === voiceId);
+      announce(`ElevenLabs voice set to ${voiceName ?? matched?.name ?? voiceId}.`);
     });
   };
 
@@ -186,7 +177,7 @@ export function ElevenLabsVoiceControl({ idPrefix = 'speech-elevenlabs' }: { idP
 
 /** Full Read aloud section shown inside Settings -> General. */
 export function ReadAloudSettings() {
-  const { announce, fail, openSettings } = useApp();
+  const { announce, openSettings } = useApp();
   const speech = useSpeech();
   const [saving, run] = useTask();
   const settings = speech.settings;
@@ -212,13 +203,9 @@ export function ReadAloudSettings() {
           onChange={event => {
             const provider = event.currentTarget.value as ReadAloudProvider;
             void run(async () => {
-              try {
-                await speech.updateSettings({ provider });
-                const label = provider === 'system' ? 'System voice (Free)' : provider === 'openai' ? 'OpenAI' : 'ElevenLabs';
-                announce(`Default read-aloud service set to ${label}.`);
-              } catch (error) {
-                fail(error);
-              }
+              await speech.updateSettings({ provider });
+              const label = provider === 'system' ? 'System voice (Free)' : provider === 'openai' ? 'OpenAI' : 'ElevenLabs';
+              announce(`Default read-aloud service set to ${label}.`);
             });
           }}
         >
@@ -288,7 +275,7 @@ export function ReadAloudSettings() {
           disabled={saving || !settings}
           onChange={event => speech.setSpeed(Number(event.currentTarget.value))}
         >
-          {[...new Set([...SPEECH_SPEEDS, speech.speed])].sort((a, b) => a - b).map(rate => (
+          {speedOptions(speech.speed).map(rate => (
             <option key={rate} value={rate}>{rate}×</option>
           ))}
         </select>

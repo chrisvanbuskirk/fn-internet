@@ -58,7 +58,6 @@ export interface LocalTurnHint {
   userText: string;
   /** Previous trusted user turn for domain-tool continuity on short follow-up replies (never used for web-search authorization). */
   previousUserText?: string;
-  isAutomation?: boolean;
   configuredSearchProviders?: readonly DelegatedSearchProvider[];
   defaultSearchProvider?: DelegatedSearchProvider | null;
 }
@@ -142,7 +141,6 @@ export class AgentRequestError extends Error {
     readonly status: number,
     message: string,
     readonly code: ErrorCode = errorCodeFor(status),
-    readonly field?: string,
   ) { super(message); }
 }
 
@@ -825,8 +823,8 @@ export class Agent {
   }
 
   /** Signed-in agent CLIs on this computer that support isolated web search sessions. */
-  async availableCliSearchProviders(forceRefresh = false): Promise<{ id: CliSearchProvider; name: string; price: string; method: RuntimeStatus['method'] }[]> {
-    const out: { id: CliSearchProvider; name: string; price: string; method: RuntimeStatus['method'] }[] = [];
+  async availableCliSearchProviders(): Promise<{ id: CliSearchProvider; name: string; price: string }[]> {
+    const out: { id: CliSearchProvider; name: string; price: string }[] = [];
     for (const id of CLI_SEARCH_PROVIDERS) {
       const info = CLI_SEARCH_INFO[id];
       const runtime = this.runtimes.get(info.runtimeId);
@@ -835,7 +833,7 @@ export class Agent {
         continue;
       }
       try {
-        const status = forceRefresh && runtime.refreshStatus ? await runtime.refreshStatus() : await runtime.status();
+        const status = await runtime.status();
         this.runtimeMethods.set(info.runtimeId, status.method);
         if (!status.ready) continue;
         const price = id === 'claude'
@@ -848,7 +846,7 @@ export class Agent {
           : status.method === 'apiKey'
             ? `${info.name} (API key)`
             : info.name;
-        out.push({ id, name: label, price, method: status.method });
+        out.push({ id, name: label, price });
       } catch {
         // Leave unknown so callers can fail closed on billing checks.
       }
@@ -919,14 +917,19 @@ export class Agent {
     };
   }
 
-  /** Drops cached model lists (and local-model probe cache) after runtime settings change. */
-  clearModelsCache(runtimeId?: string): void {
-    if (runtimeId) this.modelLists.delete(runtimeId);
-    else this.modelLists.clear();
-    if (!runtimeId || runtimeId === LOCAL_MODEL_RUNTIME_ID) {
-      const local = this.localModelRuntime();
-      local?.invalidate();
-    }
+  /** Drops the cached local-model list and probe after local-model settings or credentials change. */
+  private clearModelsCache(): void {
+    this.modelLists.delete(LOCAL_MODEL_RUNTIME_ID);
+    this.localModelRuntime()?.invalidate();
+  }
+
+  private clearActive(controller: AbortController): void {
+    if (this.active !== controller) return;
+    this.active = null;
+    this.activeRuntimeId = null;
+    this.activeChatId = null;
+    this.activeMessageId = null;
+    this.activeOwnerDeviceId = null;
   }
 
   private localModelRuntime(): LocalModelRuntime | null {
@@ -934,12 +937,10 @@ export class Agent {
     return runtime instanceof LocalModelRuntime ? runtime : null;
   }
 
-  /** Current local or Tailscale OpenAI-compatible server configuration, never exposing the saved API key. */
-  async localModelConfig(): Promise<LocalModelConfigView> {
+  private buildLocalModelConfigView(cliSearch: { id: CliSearchProvider; name: string; price: string }[]): LocalModelConfigView {
     const settings = this.service.localModelSettings();
     const key = this.service.localModelApiKeyStatus();
     const local = this.localModelRuntime();
-    const cliSearch = await this.availableCliSearchProviders();
     const cliIds = cliSearch.map(entry => entry.id);
     const configuredSearchProviders = [
       ...this.service.configuredSearchProviders().map(id => {
@@ -960,37 +961,34 @@ export class Agent {
     };
   }
 
+  /** Current local or Tailscale OpenAI-compatible server configuration, never exposing the saved API key. */
+  async localModelConfig(): Promise<LocalModelConfigView> {
+    return this.buildLocalModelConfigView(await this.availableCliSearchProviders());
+  }
+
   /** Saves or clears the local or Tailscale model endpoint and optional encrypted API key. Host computer only. */
   async updateLocalModelConfig(input: unknown): Promise<LocalModelConfigView> {
-    const before = this.service.localModelSettings();
-    const beforeKey = this.service.localModelApiKeyStatus();
+    const beforeGen = this.service.localModelGeneration();
     const cliSearch = await this.availableCliSearchProviders();
     await this.service.localModelConfigUpdate(input, { cliSearchProviders: cliSearch.map(entry => entry.id) });
-    const after = this.service.localModelSettings();
-    const afterKey = this.service.localModelApiKeyStatus();
-    const endpointOrAuthChanged = !after
-      || before?.endpointId !== after.endpointId
-      || before?.baseUrl !== after.baseUrl
-      || beforeKey.configured !== afterKey.configured
-      || beforeKey.value !== afterKey.value;
-    if (endpointOrAuthChanged) {
+    if (beforeGen !== this.service.localModelGeneration()) {
       this.stopIfRuntime(LOCAL_MODEL_RUNTIME_ID);
     }
-    this.clearModelsCache(LOCAL_MODEL_RUNTIME_ID);
-    return this.localModelConfig();
+    this.clearModelsCache();
+    return this.buildLocalModelConfigView(cliSearch);
   }
 
   /** Called when `localModel.apiKey` is modified directly via `/api/credentials/localModel.apiKey`. */
   onLocalModelCredentialChanged(): void {
     this.stopIfRuntime(LOCAL_MODEL_RUNTIME_ID);
-    this.clearModelsCache(LOCAL_MODEL_RUNTIME_ID);
+    this.clearModelsCache();
   }
 
   /** Tests connectivity and model discovery against the configured local or Tailscale model server. Host computer only. */
   async testLocalModel(signal?: AbortSignal): Promise<LocalModelTestResult> {
     const local = this.localModelRuntime();
     if (!local) throw new AgentRequestError(409, 'Local model support is not enabled in this server.', 'unavailable');
-    this.clearModelsCache(LOCAL_MODEL_RUNTIME_ID);
+    this.clearModelsCache();
     return local.testConnection(signal);
   }
 
@@ -1568,11 +1566,7 @@ export class Agent {
     } catch (error) {
       signal?.removeEventListener('abort', onCallerAbort);
       if (leased) this.chats.chatTurnEnd(leased.id, leased.token);
-      this.active = null;
-      this.activeRuntimeId = null;
-      this.activeChatId = null;
-      this.activeMessageId = null;
-      this.activeOwnerDeviceId = null;
+      this.clearActive(controller);
       throw error;
     }
   }
@@ -1754,7 +1748,6 @@ export class Agent {
       const stored = action.input as { provider: WebSearchProvider; query: string };
       // Refresh live billing/auth state for BOTH the search provider and the summarizing chat runtime (fail closed).
       const runtimesToVerify = new Set<string>();
-      if (stored.provider === 'native' && chat.runtime) runtimesToVerify.add(chat.runtime);
       if (isCliSearchProvider(stored.provider)) runtimesToVerify.add(CLI_SEARCH_INFO[stored.provider].runtimeId);
       if (chat.runtime) runtimesToVerify.add(chat.runtime);
       for (const runtimeId of runtimesToVerify) {
@@ -1826,13 +1819,7 @@ export class Agent {
     } finally {
       if (!handedOff) {
         controller.abort();
-        if (this.active === controller) {
-          this.active = null;
-          this.activeRuntimeId = null;
-          this.activeChatId = null;
-          this.activeMessageId = null;
-          this.activeOwnerDeviceId = null;
-        }
+        this.clearActive(controller);
         try { this.chats.chatTurnEnd(proposal.chatId, token); } catch { /* Library may be closed. */ }
       }
     }
@@ -1863,33 +1850,37 @@ export class Agent {
     const targetModel = proposalMessage?.model ?? chat.model ?? null;
     const nowIso = this.iso();
 
-    const commitCompleted = (text: string, error: string | null = null) => {
-      const committed = this.chats.proposalApplyWithMessage({
-        proposalId: proposal.id,
-        detail,
+    const commitProposalMessage = (
+      overrides: Pick<AgentMessage, 'text' | 'runtime' | 'complete' | 'error'>,
+      extendUntil?: string,
+    ) => this.chats.proposalApplyWithMessage({
+      proposalId: proposal.id,
+      detail,
+      chatId,
+      token,
+      ...(extendUntil ? { extendUntil } : {}),
+      message: {
+        id: messageId,
         chatId,
-        token,
-        message: {
-          id: messageId,
-          chatId,
-          role: 'assistant',
-          text,
-          scope: null,
-          citations: [],
-          tools: initialTools,
-          runtime: chat.runtime ?? null,
-          model: targetModel,
-          complete: true,
-          readUntrusted: true,
-          feeds,
-          links,
-          error,
-          createdAt: nowIso,
-        },
-        now: nowIso,
-      });
-      return { messageId, running: false, committed };
-    };
+        role: 'assistant',
+        scope: null,
+        citations: [],
+        tools: initialTools,
+        model: targetModel,
+        readUntrusted: true,
+        feeds,
+        links,
+        createdAt: nowIso,
+        ...overrides,
+      },
+      now: nowIso,
+    });
+
+    const commitCompleted = (text: string, error: string | null = null) => ({
+      messageId,
+      running: false,
+      committed: commitProposalMessage({ text, runtime: chat.runtime ?? null, complete: true, error }),
+    });
 
     if (controller.signal.aborted) {
       return commitCompleted(searchData.results.length ? formatSearchResultsFallback(searchData) : '', STOPPED_BEFORE_FINISHING);
@@ -1915,31 +1906,10 @@ export class Agent {
       }
     }
 
-    const committed = this.chats.proposalApplyWithMessage({
-      proposalId: proposal.id,
-      detail,
-      chatId,
-      token,
-      extendUntil: this.iso(durationMs + TURN_LEASE_MARGIN_MS),
-      message: {
-        id: messageId,
-        chatId,
-        role: 'assistant',
-        text: '',
-        scope: null,
-        citations: [],
-        tools: initialTools,
-        runtime: runtime.id,
-        model: targetModel,
-        complete: false,
-        readUntrusted: true,
-        feeds,
-        links,
-        error: null,
-        createdAt: nowIso,
-      },
-      now: nowIso,
-    });
+    const committed = commitProposalMessage(
+      { text: '', runtime: runtime.id, complete: false, error: null },
+      this.iso(durationMs + TURN_LEASE_MARGIN_MS),
+    );
     if (!committed) return { messageId, running: false, committed: false };
 
     this.activeMessageId = messageId;
@@ -2171,13 +2141,7 @@ export class Agent {
       if (keeper) clearInterval(keeper);
       if (deadline) clearTimeout(deadline);
       controller.abort();
-      if (this.active === controller) {
-        this.active = null;
-        this.activeRuntimeId = null;
-        this.activeChatId = null;
-        this.activeMessageId = null;
-        this.activeOwnerDeviceId = null;
-      }
+      this.clearActive(controller);
       try {
         if (!saved) {
           finish(answer.trim() ? answer : '', failureMessage ?? STOPPED_BEFORE_FINISHING);
@@ -2388,13 +2352,12 @@ export class Agent {
       }
       const shown = typeof name === 'string' && offered.has(name) ? name : 'unknown';
       const isWebSearch = name === 'web_search';
-      if (isWebSearch && (turn.author !== 'person' || ++webSearchTotal > MAX_PAID_READS_PER_TURN)) {
+      if (isWebSearch && (turn.author !== 'person' || webSearchTotal >= MAX_PAID_READS_PER_TURN)) {
         noteTool(shown, 'refused');
         return { status: 'refused', reason: turn.author === 'person' ? 'That is enough paid reads for one answer. Tell the person what you found, and they can ask for more.' : turn.author === 'automation' ? 'An automation can\'t run web searches. Tell the person what you would search, and they can ask for it.' : 'Only a person can run web searches, and a program sent this message.' };
       }
       const spends = gate.spends(name, args);
-      if (spends && (turn.author !== 'person' || ++paidReads > MAX_PAID_READS_PER_TURN)) {
-        if (isWebSearch) webSearchTotal -= 1;
+      if (spends && (turn.author !== 'person' || paidReads >= MAX_PAID_READS_PER_TURN)) {
         noteTool(shown, 'refused');
         return { status: 'refused', reason: turn.author === 'person' ? 'That is enough paid reads for one answer. Tell the person what you found, and they can ask for more.' : turn.author === 'automation' ? 'An automation can\'t spend money. Tell the person what you would read, and they can ask for it.' : 'Only a person can spend money on this, and a program sent this message.' };
       }
@@ -2402,12 +2365,12 @@ export class Agent {
       // A misled model can choose which pictures load, so it only gets so many tries at that in one turn.
       const writesPage = gate.writesPage(name);
       if (writesPage && pagesWritten >= MAX_PAGES_PER_TURN) {
-        if (isWebSearch) webSearchTotal -= 1;
-        if (spends) paidReads -= 1;
         noteTool(shown, 'refused');
         return { status: 'refused', reason: 'That is enough new pages for one answer. Tell the person what you did, and they can ask for more.' };
       }
       // Counted before it runs, because several calls can arrive at once and each would see the same count.
+      if (isWebSearch) webSearchTotal += 1;
+      if (spends) paidReads += 1;
       if (writesPage) pagesWritten += 1;
       const effectiveArgs = typeof name === 'string' ? expandTurnToolArgs(name, args, seenItemIds) : args;
       let result = await gate.call(name, effectiveArgs, {
@@ -2439,8 +2402,8 @@ export class Agent {
       if (result.status === 'ok' && typeof name === 'string') {
         collectSeenItemIds(name, effectiveArgs, result.data, seenItemIds);
       }
-      if (isWebSearch && result.status === 'refused') webSearchTotal -= 1;
       // Keep the paid-read slot reserved for newly proposed web_search cards so automatic + approved searches share the 4-read cap.
+      if (isWebSearch && result.status === 'refused') webSearchTotal -= 1;
       if (spends && (result.status === 'refused' || (result.status === 'pending' && !isWebSearch))) paidReads -= 1;
       // A change that ran with no card can be taken back with one click. What names it goes to the window and never to the model.
       if (result.status === 'ok' && typeof name === 'string' && result.data && typeof (result.data as { undo?: unknown }).undo === 'string') {
@@ -2485,6 +2448,10 @@ export class Agent {
         }
       }
       if (result.status === 'pending') {
+        const releaseWebSearchSlot = () => {
+          if (isWebSearch) webSearchTotal -= 1;
+          if (spends && isWebSearch) paidReads -= 1;
+        };
         // The same change, still undecided, stays one card, however it's spelled.
         // For web_search, scope deduplication to the current assistant message so a different later question never reuses
         // an older question's open card and summarizes the wrong question on approval.
@@ -2496,33 +2463,26 @@ export class Agent {
           return action !== null && gate.outgoing(action.tool, action.input) === outgoing;
         });
         if (earlierCards.some(entry => entry.status === 'declined' && entry.messageId === messageId)) {
-          if (isWebSearch) webSearchTotal -= 1;
-          if (spends && isWebSearch) paidReads -= 1;
+          releaseWebSearchSlot();
           noteTool(shown, 'refused');
           return { status: 'refused', reason: 'The person already declined this proposal.' };
         }
         const waiting = earlierCards.find(entry => entry.status === 'open' && (result.tool !== 'web_search' || entry.messageId === messageId));
         // A failed send may still have gone out, so what it would send can't be offered again from this chat.
         if (outgoing !== null && earlierCards.some(entry => ['working', 'applied'].includes(entry.status) || (entry.status === 'failed' && mayHaveGoneOut(entry.outcome)))) {
+          releaseWebSearchSlot();
           noteTool(shown, 'refused');
           return { status: 'refused', reason: 'That was already tried in this chat. Ask the person to check that account.' };
         }
         if (!waiting && ((['cost', 'outbound', 'send', 'removes'].includes(result.level) && ++reaching > MAX_REACHING_PROPOSALS_PER_TURN) || (readStrangers && ++proposed > MAX_PROPOSALS_AFTER_READING))) {
-          if (isWebSearch) webSearchTotal -= 1;
-          if (spends && isWebSearch) paidReads -= 1;
+          releaseWebSearchSlot();
           noteTool(shown, 'refused');
           return { status: 'refused', reason: 'Ask the person which of these they want before proposing more.' };
         }
-        if (waiting && isWebSearch) {
-          webSearchTotal -= 1;
-          if (spends) paidReads -= 1;
-        }
+        if (waiting) releaseWebSearchSlot();
         const proposal = waiting ?? this.propose(chatId, messageId, result.tool, result.level, result.input, readStrangers, runtime.id);
         if (!proposal) {
-          if (!waiting && isWebSearch) {
-            webSearchTotal -= 1;
-            if (spends) paidReads -= 1;
-          }
+          if (!waiting) releaseWebSearchSlot();
           noteTool(shown, 'refused');
           return { status: 'refused', reason: 'That change could not be proposed.' };
         }
@@ -2605,13 +2565,7 @@ export class Agent {
       controller.abort();
       // Wait briefly for runtime/tool teardown before releasing the active lock so a rapid next turn or card click cannot overlap.
       await Promise.race([pump.catch(() => {}), new Promise<void>(resolve => { const t = setTimeout(resolve, 4_000); t.unref?.(); })]);
-      if (this.active === controller) {
-        this.active = null;
-        this.activeRuntimeId = null;
-        this.activeChatId = null;
-        this.activeMessageId = null;
-        this.activeOwnerDeviceId = null;
-      }
+      this.clearActive(controller);
       // The library can already be closed when a server stops. Keep message finish and lease release independent so a
       // failed message update never leaks the SQLite chat lease.
       try {
@@ -2640,7 +2594,6 @@ export class Agent {
         itemConnectorId,
         userText: parsed.question,
         ...(previousUserText ? { previousUserText } : {}),
-        isAutomation: turn.author === 'automation',
         configuredSearchProviders: [...this.service.configuredSearchProviders(), ...cliSearch],
         defaultSearchProvider: this.service.localModelEffectiveSearchProvider(cliSearch),
       };

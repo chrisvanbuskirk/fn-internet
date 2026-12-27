@@ -4,7 +4,7 @@ import { plainText } from '../connectors/markup.js';
 import { textContents, type PageContents } from './pages.js';
 import { KEY_PROVIDERS, type KeyProvider } from './providers.js';
 
-/** Companies that search with the person's own key. Each one is used only when the person names it or approves a card. */
+/** Companies that search with the person's own key. Each one runs when the person names it with their own words, after approving a confirmation card (default), or immediately when the host opt-out setting is enabled for an explicitly requested search. */
 export const KEYED_SEARCH_PROVIDERS = ['brave', 'firecrawl', 'perplexity'] as const;
 export type KeyedSearchProvider = (typeof KEYED_SEARCH_PROVIDERS)[number];
 /** Agent CLIs that can run an isolated search-only session on the person's login when delegated from another runtime (such as a local model). */
@@ -44,7 +44,7 @@ export const CLI_SEARCH_INFO: Record<CliSearchProvider, CliSearchProviderInfo> =
   },
 };
 
-export function isKeyedSearchProvider(id: string): id is KeyedSearchProvider {
+function isKeyedSearchProvider(id: string): id is KeyedSearchProvider {
   return (KEYED_SEARCH_PROVIDERS as readonly string[]).includes(id);
 }
 
@@ -207,7 +207,7 @@ export function keyProvider(id: KeyedSearchProvider): KeyProvider {
 }
 
 /** Whether the message the person just sent names this provider (and does not prohibit it). */
-export function namesProvider(latest: string, provider: DelegatedSearchProvider): boolean {
+function namesProvider(latest: string, provider: DelegatedSearchProvider): boolean {
   const normalized = latest.normalize('NFKC');
   if (NEGATED_PROVIDER[provider].test(normalized)) return false;
   return NAMED[provider].test(normalized);
@@ -258,6 +258,25 @@ export function webSearchRefusal(
   return wordsRefusal(query, said);
 }
 
+function resolveImplicitLocalProvider(
+  configured: readonly DelegatedSearchProvider[],
+  defaultProvider: DelegatedSearchProvider | null,
+  pinnedUnavailable: DelegatedSearchProvider | null,
+): { provider: DelegatedSearchProvider; reason?: undefined } | { provider?: undefined; reason: string } {
+  if (pinnedUnavailable) return { reason: unavailablePinnedMessage(pinnedUnavailable) };
+  if (configured.length === 0) {
+    return {
+      reason: 'This model cannot search the web on its own, and no web search provider is configured yet. Tell the person to sign in to Claude Code or Codex in Settings -> Agent, or add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.',
+    };
+  }
+  if (defaultProvider) return { provider: defaultProvider };
+  if (configured.length === 1) return { provider: configured[0]! };
+  const names = configured.map(id => searchProviderInfo(id).company);
+  return {
+    reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
+  };
+}
+
 /**
  * Resolves `native` to the concrete delegated provider (saved API key or signed-in Claude/Codex CLI) on runtimes
  * without built-in web search (such as local models) when the person did not name a specific provider and has either
@@ -271,10 +290,13 @@ export function resolveLocalSearchProvider(
   if (provider !== 'native' || options?.nativeAvailable !== false) return provider;
   if (DELEGATED_SEARCH_PROVIDERS.some(id => namesProvider(latest, id))) return provider;
   const configured = options.configuredProviders ?? [];
-  if (options.pinnedDefaultProvider && !configured.includes(options.pinnedDefaultProvider)) return provider;
-  if (options.defaultProvider && configured.includes(options.defaultProvider)) return options.defaultProvider;
-  if (configured.length === 1) return configured[0]!;
-  return provider;
+  const pinnedUnavailable = options.pinnedDefaultProvider && !configured.includes(options.pinnedDefaultProvider)
+    ? options.pinnedDefaultProvider
+    : null;
+  const defaultProvider = options.defaultProvider && configured.includes(options.defaultProvider)
+    ? options.defaultProvider
+    : null;
+  return resolveImplicitLocalProvider(configured, defaultProvider, pinnedUnavailable).provider ?? provider;
 }
 
 function unavailablePinnedMessage(provider: DelegatedSearchProvider): string {
@@ -286,10 +308,11 @@ function unavailablePinnedMessage(provider: DelegatedSearchProvider): string {
 
 /**
  * Decides whether a web_search call may run immediately (`run`), must show a one-click confirmation card (`confirm`),
- * or must be refused (`refuse`). Zero-click execution requires every query word to appear in what the person wrote
- * AND either built-in search (when available and asked for) or the provider explicitly named in their latest message.
+ * or must be refused (`refuse`). By default, zero-click execution requires every query word to appear in what the person
+ * wrote AND either built-in search (when available and asked for) or the provider explicitly named in their latest message.
  * Model-authored topic queries (such as searching about an open article) or unnamed local-model searches raise a
- * confirmation card showing the full query, provider, and price/plan note, and never run until approved.
+ * confirmation card showing the full query, provider, and price/plan note by default, unless the host-only
+ * `skipConfirmation` opt-out is enabled for an explicitly requested search.
  */
 export function webSearchDecision(
   latest: string,
@@ -298,12 +321,8 @@ export function webSearchDecision(
   said: string = latest,
   options?: WebSearchPolicyOptions,
 ): WebSearchDecision {
-  if (UNSENDABLE.test(query)) return { action: 'refuse', reason: 'Those words hold characters that cannot be sent.' };
-  const normalizedQuery = query.normalize('NFKC');
-  if (!wordsOf(normalizedQuery).length) return { action: 'refuse', reason: 'Search only for words the person wrote.' };
-  if (RAW_URL_OR_OPERATOR.test(normalizedQuery)) {
-    return { action: 'refuse', reason: 'A web search query must be plain keywords without URLs or search operators like site:, after:, or -word.' };
-  }
+  const parsedQuery = querySyntaxRefusal(query);
+  if (parsedQuery.reason !== null) return { action: 'refuse', reason: parsedQuery.reason };
 
   const intent = analyzeSearchIntent(latest);
   if (intent.negated) {
@@ -333,75 +352,45 @@ export function webSearchDecision(
       return { action: 'refuse', reason: 'Search the web only when the message the person just sent asks you to search, find, or look something up.' };
     }
     if (!nativeAvailable) {
-      if (pinnedUnavailable) {
-        return { action: 'refuse', reason: unavailablePinnedMessage(pinnedUnavailable) };
-      }
-      if (configured.length === 0) {
-        return {
-          action: 'refuse',
-          reason: 'This model cannot search the web on its own, and no web search provider is configured yet. Tell the person to sign in to Claude Code or Codex in Settings -> Agent, or add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.',
-        };
-      }
-      if (defaultProvider) {
-        resolved = defaultProvider;
-      } else if (configured.length === 1) {
-        resolved = configured[0]!;
-      } else {
-        const names = configured.map(id => searchProviderInfo(id).company);
-        return {
-          action: 'refuse',
-          reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
-        };
-      }
+      const implicit = resolveImplicitLocalProvider(configured, defaultProvider, pinnedUnavailable);
+      if (!implicit.provider) return { action: 'refuse', reason: implicit.reason };
+      resolved = implicit.provider;
     } else {
       resolved = 'native';
     }
   } else {
     const { company } = searchProviderInfo(provider);
-    if (namesProvider(latest, provider)) {
+    if (named.includes(provider)) {
       resolved = provider;
     } else if (intent.libraryOnly) {
       return { action: 'refuse', reason: 'The person asked to search their library, not the web.' };
     } else if (!nativeAvailable && named.length === 0 && intent.asks) {
-      if (pinnedUnavailable) {
-        return { action: 'refuse', reason: unavailablePinnedMessage(pinnedUnavailable) };
-      }
-      const allowedImplicit = defaultProvider ?? (configured.length === 1 ? configured[0]! : null);
-      if (allowedImplicit === provider) {
+      const implicit = resolveImplicitLocalProvider(configured, defaultProvider, pinnedUnavailable);
+      if (!implicit.provider) return { action: 'refuse', reason: implicit.reason };
+      if (implicit.provider === provider) {
         resolved = provider;
-      } else if (configured.length === 0) {
-        return {
-          action: 'refuse',
-          reason: 'This model cannot search the web on its own, and no web search provider is configured yet. Tell the person to sign in to Claude Code or Codex in Settings -> Agent, or add a Brave, Perplexity, or Firecrawl API key in Settings -> API Providers, then ask again.',
-        };
       } else if (defaultProvider) {
         return {
           action: 'refuse',
           reason: `The person chose ${searchProviderInfo(defaultProvider).company} as their default search provider, so search with provider ${defaultProvider}.`,
         };
-      } else if (configured.length === 1) {
-        return {
-          action: 'refuse',
-          reason: `Only ${searchProviderInfo(configured[0]!).company} is available for web search, so search with provider ${configured[0]!}.`,
-        };
       } else {
-        const names = configured.map(id => searchProviderInfo(id).company);
         return {
           action: 'refuse',
-          reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
+          reason: `Only ${searchProviderInfo(implicit.provider).company} is available for web search, so search with provider ${implicit.provider}.`,
         };
       }
-    } else if (!nativeAvailable && named.length === 0 && (defaultProvider === provider || (defaultProvider === null && !pinnedUnavailable && configured.length === 1 && configured[0] === provider))) {
+    } else if (!nativeAvailable && named.length === 0 && resolveImplicitLocalProvider(configured, defaultProvider, pinnedUnavailable).provider === provider) {
       return { action: 'refuse', reason: 'Search the web only when the message the person just sent asks you to search, find, or look something up on the web or internet.' };
     } else {
       return { action: 'refuse', reason: `Search ${company} only when the message the person just sent names ${company}. Ask them to.` };
     }
   }
 
-  const wordProblem = wordsRefusal(query, said);
+  const wordProblem = missingWordsRefusal(parsedQuery.words, said);
   const providerExplicit = resolved === 'native'
     ? (nativeAvailable && (intent.asks || named.length > 0) && namedOther.length === 0)
-    : namesProvider(latest, resolved);
+    : named.includes(resolved);
 
   if (resolved !== 'native' && isCliSearchProvider(resolved) && options?.configuredProviders !== undefined && !configured.includes(resolved)) {
     return { action: 'refuse', reason: `${CLI_SEARCH_INFO[resolved].name} is not signed in or ready on this computer. Sign in under Settings -> Agent -> Agent CLIs first.` };
@@ -430,14 +419,18 @@ function wordForms(word: string): string[] {
   return forms;
 }
 
-function wordsRefusal(query: string, said: string): string | null {
-  if (UNSENDABLE.test(query)) return 'Those words hold characters that cannot be sent.';
+function querySyntaxRefusal(query: string): { reason: string; words?: undefined } | { reason: null; words: string[] } {
+  if (UNSENDABLE.test(query)) return { reason: 'Those words hold characters that cannot be sent.' };
   const normalizedQuery = query.normalize('NFKC');
   if (RAW_URL_OR_OPERATOR.test(normalizedQuery)) {
-    return 'A web search query must be plain keywords without URLs or search operators like site:, after:, or -word.';
+    return { reason: 'A web search query must be plain keywords without URLs or search operators like site:, after:, or -word.' };
   }
   const words = wordsOf(normalizedQuery);
-  if (!words.length) return 'Search only for words the person wrote.';
+  if (!words.length) return { reason: 'Search only for words the person wrote.' };
+  return { reason: null, words };
+}
+
+function missingWordsRefusal(words: readonly string[], said: string): string | null {
   const theirs = new Set(wordsOf(said));
   const extra = [...new Set(words.filter(word => !wordForms(word).some(form => theirs.has(form))))];
   if (extra.length) {
@@ -446,6 +439,12 @@ function wordsRefusal(query: string, said: string): string | null {
     return `Every word you search for has to be one the person wrote in this chat, and these were not: ${shown}${more}. Retry using only exact words from their message, or ask them for the words you need.`;
   }
   return null;
+}
+
+function wordsRefusal(query: string, said: string): string | null {
+  const parsed = querySyntaxRefusal(query);
+  if (parsed.reason !== null) return parsed.reason;
+  return missingWordsRefusal(parsed.words, said);
 }
 
 /** Why a page can't be read through Firecrawl now, or null. The address is checked by the tool, as page_read's is. */

@@ -51,11 +51,8 @@ export function normalizeShortCitations(text: string, knownIds: ReadonlySet<stri
 export function findCitedItem<T extends CitationRef>(
   part: CitationRef,
   cited: readonly T[],
-  byKey?: ReadonlyMap<string, T>,
 ): T | undefined {
-  const exact = byKey
-    ? byKey.get(citationKey(part))
-    : cited.find(item => item.id === part.id && item.seconds === part.seconds);
+  const exact = cited.find(item => item.id === part.id && item.seconds === part.seconds);
   if (exact) return exact;
   if (part.id.length < SHORT_ID_MIN) return undefined;
   const needle = part.id.toLowerCase();

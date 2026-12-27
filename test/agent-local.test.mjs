@@ -921,7 +921,7 @@ test('LocalModelRuntime loop breaker removes web_search after pending and any to
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
-      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: 'brave', endpointId: 'ep', generation: 1 }),
+      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: 'brave', endpointId: 'ep' }),
       apiKey: () => ({ value: undefined, configured: false, locked: false, unreadable: false }),
       generation: () => 1,
     },
@@ -1001,7 +1001,7 @@ test('LocalModelRuntime stops after terminal suggest_replies with text, suppress
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
-      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: null, endpointId: 'ep', generation: 1 }),
+      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: null, endpointId: 'ep' }),
       apiKey: () => ({ value: undefined, configured: false, locked: false, unreadable: false }),
       generation: () => 1,
     },
@@ -1242,7 +1242,7 @@ test('LocalModelRuntime preserves thinking-off answers, real short answers, part
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
-      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: 'brave', endpointId: 'ep', generation: 1 }),
+      config: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: 'brave', endpointId: 'ep' }),
       apiKey: () => ({ value: undefined, configured: false, locked: false, unreadable: false }),
       generation: () => 1,
     },
@@ -1568,4 +1568,45 @@ test('Round 2 local-model fixes: truncated prefilled reasoning never leaks, step
   }, AbortSignal.timeout(5_000))) evStep.push(e);
   assert.deepEqual(executed, [], 'unoffered tool from full catalog must be refused by stepAllowed');
   assert.match(evStep.filter(e => e.type === 'text').map(e => e.text).join(''), /Answered without unoffered tool/);
+});
+
+test('saving identical local-model settings (same API key or null when unset) does not abort an active turn', async t => {
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-local-noop-save-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const service = new InternetService(dir, []);
+  t.after(() => service.close());
+
+  const base = { baseUrl: 'http://127.0.0.1:1234/v1', defaultModel: 'qwen3.6-35b-a3b' };
+  const fakeRuntime = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({
+      id: 'local-model', name: 'Local model', provider: '127.0.0.1', dataUrl: 'https://fninter.net/docs/architecture.html',
+      ready: true, version: null, method: 'other', plan: 'self-hosted', versionChecked: true, problem: null,
+    }),
+    async *turn(_input, signal) {
+      await agent.updateLocalModelConfig(currentUpdate);
+      assert.equal(signal.aborted, false, 'unchanged local-model settings must not abort an active turn');
+      yield { type: 'text', text: 'Completed cleanly.' };
+    },
+  };
+  const agent = new Agent(service, { runtimes: [fakeRuntime] });
+
+  // Case 1: no API key saved, saving again with apiKey: null must not abort.
+  await agent.updateLocalModelConfig(base);
+  let currentUpdate = { ...base, apiKey: null };
+  const run1 = await agent.begin({ question: 'Hello', runtime: 'local-model' });
+  const ev1 = [];
+  for await (const e of run1(new AbortController().signal)) ev1.push(e);
+  assert.equal(ev1.some(e => e.type === 'error'), false);
+  assert.equal(ev1.filter(e => e.type === 'text').map(e => e.text).join(''), 'Completed cleanly.');
+
+  // Case 2: API key saved, saving again with the exact same API key must not abort.
+  const secret = 'sk-local-unchanged-123456';
+  await agent.updateLocalModelConfig({ ...base, apiKey: secret });
+  currentUpdate = { ...base, apiKey: secret };
+  const run2 = await agent.begin({ question: 'Hello again', runtime: 'local-model' });
+  const ev2 = [];
+  for await (const e of run2(new AbortController().signal)) ev2.push(e);
+  assert.equal(ev2.some(e => e.type === 'error'), false);
+  assert.equal(ev2.filter(e => e.type === 'text').map(e => e.text).join(''), 'Completed cleanly.');
 });

@@ -4,7 +4,7 @@ import { api } from './api.ts';
 import { useApp } from './context.ts';
 import { native } from './native.ts';
 import { usePodcastPlayback } from './podcast-playback.tsx';
-import { chooseBestSystemVoice, chunksForArticle, chunksForChat, sortSystemVoices, type SystemVoiceCandidate } from './speech-text.ts';
+import { chooseBestSystemVoice, chunksForArticle, chunksForChat, sortSystemVoices, SPEECH_SPEEDS, type SystemVoiceCandidate } from './speech-text.ts';
 import type { CloudSpeechProvider, ReadAloudProvider, SpeechPreview, SpeechSettingsView, SpeechVoiceOption, SpeechVoicesResult } from './types.ts';
 
 const SYSTEM_VOICE_STORAGE_KEY = 'fn-speech-system-voice';
@@ -15,6 +15,11 @@ const SPEECH_SETTINGS_EVENT = 'fn:speech-settings-changed';
 
 export function speechSettingsChanged(): void {
   window.dispatchEvent(new Event(SPEECH_SETTINGS_EVENT));
+}
+
+/** Preset read-aloud speeds plus the current custom speed when outside the presets, sorted ascending. */
+export function speedOptions(currentSpeed: number): number[] {
+  return [...new Set<number>([...SPEECH_SPEEDS, currentSpeed])].sort((a, b) => a - b);
 }
 
 export interface SpeechTarget {
@@ -43,7 +48,7 @@ export interface SpeechSession {
   /** Chunk index & count for free OS speech mode. */
   chunkIndex: number;
   chunkCount: number;
-  /** Elapsed time & duration in seconds for cloud MP3 playback mode. */
+  /** Elapsed time & duration in seconds for cloud audio playback mode. */
   time: number;
   duration: number;
   truncated: boolean;
@@ -133,7 +138,7 @@ function useSpeechController() {
 
   const systemAvailable = nativeSpeechAvailable || webSpeechAvailable;
 
-  // Bounded session cache of generated cloud MP3 clips by SHA-256 digest so replaying costs $0.
+  // Bounded session cache of generated cloud audio clips by SHA-256 digest so replaying costs $0.
   const clipCacheRef = useRef<Map<string, string>>(new Map());
 
   const clearWatchdog = useCallback(() => {
@@ -191,6 +196,19 @@ function useSpeechController() {
     }
   }, []);
 
+  const loadWebVoices = useCallback(() => {
+    if (nativeSpeechRef.current || !webSpeechAvailable) return;
+    const loaded = window.speechSynthesis.getVoices();
+    if (!loaded.length) return;
+    const locale = typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US';
+    webVoicesRef.current = loaded;
+    const localOnly = loaded.filter(voice => voice.localService);
+    const sorted = sortSystemVoices(localOnly.length > 0 ? localOnly : loaded, locale);
+    systemVoicesRef.current = sorted;
+    setSystemVoices(sorted);
+    reconcileStoredVoice(sorted);
+  }, [reconcileStoredVoice, webSpeechAvailable]);
+
   const refreshSystemVoices = useCallback(async () => {
     const locale = typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US';
     try {
@@ -205,17 +223,8 @@ function useSpeechController() {
         return;
       }
     } catch { /* Fall back to Web Speech API outside macOS shell. */ }
-    if (!webSpeechAvailable) return;
-    const loaded = window.speechSynthesis.getVoices();
-    if (loaded.length > 0) {
-      webVoicesRef.current = loaded;
-      const localOnly = loaded.filter(voice => voice.localService);
-      const sorted = sortSystemVoices(localOnly.length > 0 ? localOnly : loaded, locale);
-      systemVoicesRef.current = sorted;
-      setSystemVoices(sorted);
-      reconcileStoredVoice(sorted);
-    }
-  }, [reconcileStoredVoice, webSpeechAvailable]);
+    loadWebVoices();
+  }, [loadWebVoices, reconcileStoredVoice]);
 
   // Load installed OS voices (preferring native macOS AVFoundation so downloaded Premium/Enhanced voices appear).
   useEffect(() => {
@@ -223,46 +232,36 @@ function useSpeechController() {
     const onFocus = () => void refreshSystemVoices();
     window.addEventListener('focus', onFocus);
     let timer: number | undefined;
-    let onVoicesChanged: (() => void) | undefined;
     if (webSpeechAvailable) {
       const synth = window.speechSynthesis;
-      onVoicesChanged = () => {
-        if (nativeSpeechRef.current) return;
-        const loaded = synth.getVoices();
-        if (loaded.length > 0) {
-          webVoicesRef.current = loaded;
-          const localOnly = loaded.filter(voice => voice.localService);
-          const sorted = sortSystemVoices(localOnly.length > 0 ? localOnly : loaded, navigator.language || 'en-US');
-          systemVoicesRef.current = sorted;
-          setSystemVoices(sorted);
-          reconcileStoredVoice(sorted);
-        }
-      };
-      synth.addEventListener?.('voiceschanged', onVoicesChanged);
-      timer = window.setTimeout(onVoicesChanged, 250);
+      synth.addEventListener?.('voiceschanged', loadWebVoices);
+      timer = window.setTimeout(loadWebVoices, 250);
     }
     return () => {
       window.removeEventListener('focus', onFocus);
       if (timer !== undefined) window.clearTimeout(timer);
-      if (onVoicesChanged && webSpeechAvailable) {
-        window.speechSynthesis.removeEventListener?.('voiceschanged', onVoicesChanged);
+      if (webSpeechAvailable) {
+        window.speechSynthesis.removeEventListener?.('voiceschanged', loadWebVoices);
       }
     };
-  }, [reconcileStoredVoice, refreshSystemVoices, webSpeechAvailable]);
+  }, [loadWebVoices, refreshSystemVoices, webSpeechAvailable]);
+
+  const resetAudio = useCallback(() => {
+    const player = audioRef.current;
+    if (!player) return;
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+  }, []);
 
   const stop = useCallback(() => {
     generationRef.current += 1;
     stopEngines();
-    const player = audioRef.current;
-    if (player) {
-      player.pause();
-      player.removeAttribute('src');
-      player.load();
-    }
+    resetAudio();
     chunksRef.current = [];
     chunkIndexRef.current = 0;
     setSession(null);
-  }, [stopEngines]);
+  }, [resetAudio, stopEngines]);
 
   // Stop read-aloud if the user starts a podcast episode.
   useEffect(() => {
@@ -273,7 +272,7 @@ function useSpeechController() {
     return () => window.removeEventListener('fn:podcast-started', onPodcastStarted);
   }, [stop]);
 
-  // Revoke any in-memory MP3 blob URLs and stop speech on unmount.
+  // Revoke any in-memory cloud audio blob URLs and stop speech on unmount.
   useEffect(() => () => {
     generationRef.current += 1;
     stopEngines();
@@ -481,13 +480,11 @@ function useSpeechController() {
         URL.revokeObjectURL(blobUrl);
         clipCacheRef.current.delete(preview.digest);
       }
-      player.pause();
-      player.removeAttribute('src');
-      player.load();
+      resetAudio();
       setSession(null);
       fail(error);
     });
-  }, [fail, podcast, stop]);
+  }, [fail, podcast, resetAudio, stop]);
 
   const requestListen = useCallback(async (target: SpeechTarget, chosenProvider?: ReadAloudProvider) => {
     const currentSettings = settingsRef.current;
@@ -717,21 +714,12 @@ function useSpeechController() {
       setSession(prev => prev ? { ...prev, time: player.currentTime, duration: Number.isFinite(player.duration) ? player.duration : prev.duration } : null);
     },
     onEnded: () => {
-      const player = audioRef.current;
-      if (player) {
-        player.removeAttribute('src');
-        player.load();
-      }
+      resetAudio();
       setSession(null);
     },
     onError: () => {
       if (sessionRef.current && sessionRef.current.mode !== 'system') {
-        const player = audioRef.current;
-        if (player) {
-          player.pause();
-          player.removeAttribute('src');
-          player.load();
-        }
+        resetAudio();
         setSession(null);
         fail(new Error('The read-aloud audio could not be played.'));
       }
@@ -753,7 +741,6 @@ function useSpeechController() {
     audioEvents,
     systemAvailable,
     settings,
-    loadSettings,
     updateSettings,
     systemVoices,
     refreshSystemVoices,

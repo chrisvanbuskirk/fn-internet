@@ -6,7 +6,7 @@ import { useApp, useTask } from '../lib/context.ts';
 import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
-import { chooseTheme as saveTheme, onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
+import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
 import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
 import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
@@ -43,7 +43,6 @@ export interface HostState {
   autostart: boolean;
   setAutostart(next: boolean): void;
   theme: Theme;
-  chooseTheme(next: Theme): void;
 }
 
 export function GeneralPane({ host }: { host: HostState }) {
@@ -414,7 +413,7 @@ const CONNECTION_ICONS: Record<string, RowIcon> = {
 };
 
 function AgentWebSearchSection() {
-  const { announce, epoch, fail, server } = useApp();
+  const { announce, epoch, server } = useApp();
   const [settings, setSettings] = useState<AgentWebSearchSettings | null>(null);
   const [busy, run] = useTask();
   useEffect(() => {
@@ -439,13 +438,9 @@ function AgentWebSearchSection() {
         checked={settings.skipConfirmation}
         disabled={busy}
         onChange={next => void run(async () => {
-          try {
-            const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: next } });
-            setSettings(saved);
-            announce(next ? 'Web search confirmations turned off.' : 'Web search confirmations turned on.');
-          } catch (error) {
-            fail(error);
-          }
+          const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: next } });
+          setSettings(saved);
+          announce(next ? 'Web search confirmations turned off.' : 'Web search confirmations turned on.');
         })}
       />
     </Section>
@@ -874,9 +869,5 @@ export function useHostState(): HostState {
   useEffect(() => {
     if (server.state === 'running') void api<ServerInfo>('/server').then(setInfo).catch(fail);
   }, [epoch, fail, server.state, settings]);
-  const chooseTheme = useCallback((next: Theme) => {
-    setTheme(next);
-    saveTheme(next);
-  }, []);
-  return { settings, setSettings, info, autostart, setAutostart, theme, chooseTheme };
+  return { settings, setSettings, info, autostart, setAutostart, theme };
 }
