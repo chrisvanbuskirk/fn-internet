@@ -67,11 +67,29 @@ async function ask(service, runtime, question, author = 'person') {
 }
 
 test('a search with no company named goes to the chat\'s own CLI, and a named company is still the only way to use one', () => {
-  for (const latest of ['Search for lamp repair', 'can you find lamp repair feeds', 'look up lamp repair', 'Look it up: lamp repair', 'research lamp repair', 'lamp repair on the web?']) {
+  for (const latest of [
+    'Search for lamp repair',
+    'can you find lamp repair feeds',
+    'look up lamp repair',
+    'Look it up: lamp repair',
+    'research lamp repair',
+    'lamp repair on the web?',
+    'Are there other news stories on the internet about lamp repair?',
+    'Are there other articles online about lamp repair?',
+    'Check online for lamp repair',
+  ]) {
     assert.equal(asksToSearch(latest), true, latest);
     assert.equal(webSearchRefusal(latest, 'native', 'lamp repair'), null, latest);
   }
-  for (const latest of ['What is lamp repair?', 'Tell me about lamp repair', 'searchlight lamp repair']) {
+  for (const latest of [
+    'What is lamp repair?',
+    'Tell me about lamp repair',
+    'searchlight lamp repair',
+    'How does fn internet organize lamp repair?',
+    'What is in my fn-internet feeds for lamp repair?',
+    'Is my lamp repair server online?',
+  ]) {
+    assert.equal(asksToSearch(latest), false, latest);
     assert.match(webSearchRefusal(latest, 'native', 'lamp repair'), /asks you to search/, latest);
   }
   // A company they named is the one they asked for.

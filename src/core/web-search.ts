@@ -107,8 +107,11 @@ const NAMED: Record<DelegatedSearchProvider, RegExp> = {
   claude: new RegExp(`${NOT_A_LETTER}claude(?:\\s+code)?${ENDS_A_WORD}`, 'iu'),
   codex: new RegExp(`${NOT_A_LETTER}(?:codex|chatgpt)${ENDS_A_WORD}`, 'iu'),
 };
-/** The message asks for a search, so the chat's own CLI can run one. It doesn't decide the words: those are checked on their own. */
-const ASKS_TO_SEARCH = new RegExp(`${NOT_A_LETTER}(?:(?:re)?search(?:es|ed|ing)?|look(?:s|ed|ing)?\\s+(?:(?:it|them|this|that)\\s+)?(?:up|for|into)|find(?:s|ing)?|google(?:s|d|ing)?|web)${ENDS_A_WORD}`, 'iu');
+/** The message asks for a search, so the chat's own CLI or a local model's search provider can run or propose one. */
+const ASKS_TO_SEARCH = new RegExp(
+  `${NOT_A_LETTER}(?:(?:re)?search(?:es|ed|ing)?|look(?:s|ed|ing)?\\s+(?:(?:it|them|this|that)\\s+)?(?:up|for|into)|find(?:s|ing)?|google(?:s|d|ing)?|web|(?<!\\bfn[\\s-])internet|(?:check|see|more|other|articles?|stories?|news|coverage|updates?|info|anything)\\s+online|online\\s+(?:for|about|articles?|stories?|news|coverage|updates?))${ENDS_A_WORD}`,
+  'iu',
+);
 // Joiners stay, because Persian words and many emoji need them.
 const UNSENDABLE = /(?![‌‍])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 // Model-authored queries on confirmation cards must stay plain keywords without URLs or search operators.
@@ -284,6 +287,8 @@ export function webSearchDecision(
           reason: `This model cannot search the web on its own, and more than one search provider is available (${joinNames(names)}). Ask the person which one to use, or let them choose a default in Settings -> Agent.`,
         };
       }
+    } else if (!nativeAvailable && named.length === 0 && (defaultProvider === provider || (defaultProvider === null && configured.length === 1 && configured[0] === provider))) {
+      return { action: 'refuse', reason: 'Search the web only when the message the person just sent asks you to search, find, or look something up on the web or internet.' };
     } else {
       return { action: 'refuse', reason: `Search ${company} only when the message the person just sent names ${company}. Ask them to.` };
     }

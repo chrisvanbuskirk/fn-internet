@@ -11,7 +11,7 @@ import { InternetService } from '../dist/core/service.js';
 import { AgentToolGate } from '../dist/core/tools.js';
 import { fetchApiJson, fetchKeyedJson, keyedRequest, ProviderBusyError, ProviderRefusedError } from '../dist/connectors/api-http.js';
 import { KEY_PROVIDERS } from '../dist/core/providers.js';
-import { webSearchRefusal } from '../dist/core/web-search.js';
+import { webSearchDecision, webSearchRefusal } from '../dist/core/web-search.js';
 import { ScriptedRuntime } from './fixtures/scripted-runtime.mjs';
 import { plainLibrary } from './fixtures/plain-library.mjs';
 
@@ -196,6 +196,28 @@ test('a search runs only when the message the person just sent names the company
   assert.match(localWithoutKeys, /cannot search the web on its own/i);
   assert.match(localWithoutKeys, /Settings -> API Providers/);
   assert.doesNotMatch(localWithoutKeys, /exact search words/);
+
+  // "on the internet" and search-phrased "online" trigger the default local search provider confirmation card without naming it.
+  const internetConfirm = webSearchDecision(
+    'Are there other news stories on the internet about this?',
+    'codex',
+    'pro-Netanyahu rally protests Israel',
+    'Are there other news stories on the internet about this?',
+    { nativeAvailable: false, configuredProviders: ['brave', 'claude', 'codex'], defaultProvider: 'codex' },
+  );
+  assert.deepEqual(internetConfirm, { action: 'confirm', provider: 'codex' });
+
+  // A non-search prompt with a default local search provider explains that the user didn't ask to search rather than asking them to name Codex.
+  const nonSearch = webSearchDecision(
+    'Summarize this article for me.',
+    'codex',
+    'pro-Netanyahu rally protests Israel',
+    'Summarize this article for me.',
+    { nativeAvailable: false, configuredProviders: ['brave', 'claude', 'codex'], defaultProvider: 'codex' },
+  );
+  assert.equal(nonSearch.action, 'refuse');
+  assert.match(nonSearch.reason, /asks you to search/i);
+  assert.doesNotMatch(nonSearch.reason, /names Codex/i);
 });
 
 test('results are plain text, public addresses only, and say what they cost', async t => {
