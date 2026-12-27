@@ -22,12 +22,20 @@ import {
 import { AgentToolGate } from '../dist/core/tools.js';
 import { findCitedItem, normalizeShortCitations } from '../dist/core/citations.js';
 import { InternetService } from '../dist/core/service.js';
-import { createWebServer } from '../dist/adapters/web.js';
+import { closeWebServer, createWebServer } from '../dist/adapters/web.js';
 import { plainLibrary } from './fixtures/plain-library.mjs';
 
-function makeService(t) {
+function closeHttpServer(server) {
+  server.closeAllConnections?.();
+  return new Promise(resolve => server.close(() => resolve()));
+}
+
+function removeTempDir(dir) {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+function makeService(t, { registerCleanup = true } = {}) {
   const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-local-model-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rss = {
     id: 'rss',
     name: 'Websites',
@@ -36,8 +44,13 @@ function makeService(t) {
     fetch: async () => ({ items: [] }),
   };
   const service = new InternetService(dir, [rss]);
-  t.after(() => service.close());
-  return service;
+  if (registerCleanup) {
+    t.after(() => {
+      service.close();
+      removeTempDir(dir);
+    });
+  }
+  return registerCleanup ? service : { service, dir };
 }
 
 test('isLocalOrPrivateIp, parseLocalModelUrl, and resolveLocalCandidates enforce private networks, metadata blocks, and HTTPS outside loopback', async () => {
@@ -209,7 +222,7 @@ test('selectLocalTools, compactLocalSystem, compactSchemaNode, and model list hy
 async function startMockOpenAiServer(t, handler) {
   const server = http.createServer(handler);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  t.after(() => closeHttpServer(server));
   const address = server.address();
   return `http://127.0.0.1:${address.port}/v1`;
 }
@@ -630,7 +643,7 @@ test('HTTP /api/v1/agent/local-model enforces 400 validation, cross-endpoint key
     res.end();
   });
 
-  const service = makeService(t);
+  const { service, dir } = makeService(t, { registerCleanup: false });
   const localRuntime = new LocalModelRuntime({
     source: {
       config: () => service.localModelSettings(),
@@ -642,7 +655,11 @@ test('HTTP /api/v1/agent/local-model enforces 400 validation, cross-endpoint key
   const token = createAgentToken();
   const web = createWebServer(service, { agent: { service: agent, token } });
   await new Promise(resolve => web.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => web.close(resolve)));
+  t.after(async () => {
+    await closeWebServer(web);
+    service.close();
+    removeTempDir(dir);
+  });
   const origin = `http://127.0.0.1:${web.address().port}`;
   const hostHeaders = { 'Content-Type': 'application/json', 'X-Fn-Internet': '1', 'X-Fn-Internet-Agent': token };
 
@@ -923,7 +940,7 @@ test('LocalModelRuntime loop breaker removes web_search after pending and any to
     res.end();
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(() => closeHttpServer(server));
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
@@ -1003,7 +1020,7 @@ test('LocalModelRuntime stops after terminal suggest_replies with text, suppress
     res.end();
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(() => closeHttpServer(server));
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
@@ -1082,7 +1099,6 @@ test('normalizeShortCitations and Agent.run expand unambiguous turn-seen short U
 
   // End-to-end Agent turn: local model reads items_list, writes truncated 8-char UUIDs (plus an unseen library ID prefix).
   const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-short-cite-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   let fetched = false;
   const rss = {
     id: 'rss',
@@ -1101,7 +1117,7 @@ test('normalizeShortCitations and Agent.run expand unambiguous turn-seen short U
     },
   };
   const service = new InternetService(dir, [rss]);
-  t.after(() => service.close());
+  t.after(() => { service.close(); removeTempDir(dir); });
   const source = service.sourceAdd({ connectorId: 'rss', name: 'TechCrunch', config: { url: 'https://example.com/feed.xml' } });
   await service.sync(source.id);
   const allItems = service.itemList({ limit: 10 }).items;
@@ -1244,7 +1260,7 @@ test('LocalModelRuntime preserves thinking-off answers, real short answers, part
     res.end();
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(() => closeHttpServer(server));
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
@@ -1335,7 +1351,6 @@ test('LocalModelRuntime preserves thinking-off answers, real short answers, part
 
 test('Agent expands turn-seen short IDs in tool arguments and note_save, returns normalized ask() answer, and drops web links on chat import', async t => {
   const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-short-args-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   let fetched = false;
   const rss = {
     id: 'rss',
@@ -1353,7 +1368,7 @@ test('Agent expands turn-seen short IDs in tool arguments and note_save, returns
     },
   };
   const service = new InternetService(dir, [rss]);
-  t.after(() => service.close());
+  t.after(() => { service.close(); removeTempDir(dir); });
   const source = service.sourceAdd({ connectorId: 'rss', name: 'Science Daily', config: { url: 'https://example.com/feed.xml' } });
   await service.sync(source.id);
   const item = service.itemList({ limit: 5 }).items[0];
@@ -1454,7 +1469,6 @@ test('selectLocalTools keeps pure web searches compact, ThinkFilter drops unclos
 
   // 3. Ambiguous prefix stay literal while unambiguous full ID resolves cleanly (no client-side hijacking).
   const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-ambig-cite-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rss = {
     id: 'rss', name: 'Websites', description: 'Web feeds', configSchema: { parse: value => value },
     sync: async () => ({
@@ -1465,7 +1479,7 @@ test('selectLocalTools keeps pure web searches compact, ThinkFilter drops unclos
     }),
   };
   const service = new InternetService(dir, [rss]);
-  t.after(() => service.close());
+  t.after(() => { service.close(); removeTempDir(dir); });
   const source = service.sourceAdd({ connectorId: 'rss', name: 'Feed', config: { url: 'https://example.com/feed.xml' } });
   await service.sync(source.id);
   const items = service.itemList({ limit: 5 }).items;
@@ -1545,7 +1559,7 @@ test('Round 2 local-model fixes: truncated prefilled reasoning never leaks, step
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(() => closeHttpServer(server));
   const { port } = server.address();
   const runtime = new LocalModelRuntime({
     source: {
@@ -1578,9 +1592,8 @@ test('Round 2 local-model fixes: truncated prefilled reasoning never leaks, step
 
 test('saving identical local-model settings (same API key or null when unset) does not abort an active turn', async t => {
   const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-local-noop-save-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const service = new InternetService(dir, []);
-  t.after(() => service.close());
+  t.after(() => { service.close(); removeTempDir(dir); });
 
   const base = { baseUrl: 'http://127.0.0.1:1234/v1', defaultModel: 'qwen3.6-35b-a3b' };
   const fakeRuntime = {
@@ -1619,9 +1632,8 @@ test('saving identical local-model settings (same API key or null when unset) do
 
 test('turnPrompt includes today’s current date and Ask-each-time refusal instructs explicit provider prompt', async t => {
   const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-internet-today-prompt-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const service = new InternetService(dir, []);
-  t.after(() => service.close());
+  t.after(() => { service.close(); removeTempDir(dir); });
   service.credentialSet('brave.apiKey', 'brave-test-key-123456');
   service.credentialSet('perplexity.apiKey', 'pplx-test-key-123456');
 
@@ -1747,7 +1759,7 @@ test('Ask-each-time local search prompt uses clean provider names and Turn 2 pro
     }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(() => closeHttpServer(server));
   const { port } = server.address();
 
   await service.localModelConfigUpdate({ baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'qwen3.6-35b-a3b', searchProvider: null });

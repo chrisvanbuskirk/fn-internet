@@ -59,7 +59,7 @@ async function fixture(t) {
   t.after(async () => {
     await closeWebServer(server);
     service.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const { port } = server.address();
@@ -321,30 +321,33 @@ test('closing or recovering after an in-flight ElevenLabs transcription never re
   assert.equal(aborted, true);
 
   const reopened = new InternetService(join(dir, 'data'), []);
-  t.after(() => reopened.close());
-  reopened.credentialUsePrivateFiles?.();
-  reopened.podcasts.scans = false;
-  let restartedCalls = 0;
-  reopened.podcasts.elevenLabsTranscriber = async () => {
-    restartedCalls += 1;
-    return { words: [] };
-  };
-  await reopened.podcasts.start();
-  await reopened.podcasts.settled();
-  assert.equal(restartedCalls, 0, 'restart did not re-upload to ElevenLabs');
-  const ep = reopened.podcasts.episode(episode.id).detail;
-  const failedJob = ep.jobs.find(j => j.kind === 'transcript');
-  assert.equal(failedJob?.state, 'error');
-  assert.match(failedJob?.error ?? '', /interrupted/i);
+  try {
+    reopened.credentialUsePrivateFiles?.();
+    reopened.podcasts.scans = false;
+    let restartedCalls = 0;
+    reopened.podcasts.elevenLabsTranscriber = async () => {
+      restartedCalls += 1;
+      return { words: [] };
+    };
+    await reopened.podcasts.start();
+    await reopened.podcasts.settled();
+    assert.equal(restartedCalls, 0, 'restart did not re-upload to ElevenLabs');
+    const ep = reopened.podcasts.episode(episode.id).detail;
+    const failedJob = ep.jobs.find(j => j.kind === 'transcript');
+    assert.equal(failedJob?.state, 'error');
+    assert.match(failedJob?.error ?? '', /interrupted/i);
 
-  // Crash recovery: if a persisted dispatch marker survived an unclean crash with a queued job, re-claiming fails without uploading.
-  reopened.store.settingSet(`podcast.provider.${episode.id}`, 'elevenlabs');
-  reopened.store.settingSet(`podcast.elevenlabsDispatched.${episode.id}`, { file: 'synthetic.media', at: new Date().toISOString() });
-  reopened.store.podcasts.enqueue(episode.id, 'transcript', false);
-  await reopened.podcasts.start();
-  await reopened.podcasts.settled();
-  assert.equal(restartedCalls, 0, 'persisted dispatch marker blocked duplicate ElevenLabs upload');
-  const recoveredJob = reopened.podcasts.episode(episode.id).detail.jobs.find(j => j.kind === 'transcript');
-  assert.equal(recoveredJob?.state, 'error');
-  assert.match(recoveredJob?.error ?? '', /duplicate charges/i);
+    // Crash recovery: if a persisted dispatch marker survived an unclean crash with a queued job, re-claiming fails without uploading.
+    reopened.store.settingSet(`podcast.provider.${episode.id}`, 'elevenlabs');
+    reopened.store.settingSet(`podcast.elevenlabsDispatched.${episode.id}`, { file: 'synthetic.media', at: new Date().toISOString() });
+    reopened.store.podcasts.enqueue(episode.id, 'transcript', false);
+    await reopened.podcasts.start();
+    await reopened.podcasts.settled();
+    assert.equal(restartedCalls, 0, 'persisted dispatch marker blocked duplicate ElevenLabs upload');
+    const recoveredJob = reopened.podcasts.episode(episode.id).detail.jobs.find(j => j.kind === 'transcript');
+    assert.equal(recoveredJob?.state, 'error');
+    assert.match(recoveredJob?.error ?? '', /duplicate charges/i);
+  } finally {
+    reopened.close();
+  }
 });

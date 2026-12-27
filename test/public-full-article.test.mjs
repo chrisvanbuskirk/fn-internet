@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { z } from 'zod';
-import { createWebServer } from '../dist/adapters/web.js';
+import { closeWebServer, createWebServer } from '../dist/adapters/web.js';
 import { extractPublicArticle } from '../dist/core/pages.js';
 import { InternetService } from '../dist/core/service.js';
 
@@ -77,9 +77,8 @@ test('extractPublicArticle picks the longest balanced article and rejects paywal
   assert.ok(Date.now() - start < 2_000, 'hostile input should finish linearly');
 });
 
-function makeService(t, feedItems) {
+function makeService(t, feedItems, { registerCleanup = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'fn-public-article-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rssConnector = {
     id: 'rss',
     name: 'RSS / Atom',
@@ -92,8 +91,13 @@ function makeService(t, feedItems) {
   const service = new InternetService(dir, [rssConnector]);
   service.autoFetchArticles = true;
   service.autoFetchPauseMs = 0;
-  t.after(() => service.close());
-  return service;
+  if (registerCleanup) {
+    t.after(() => {
+      service.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+  }
+  return registerCleanup ? service : { service, dir };
 }
 
 test('auto-fetch enriches up to 5 new excerpt items, skips already-whole feed items, and auto-pauses on paywalls or blocks', async t => {
@@ -192,7 +196,7 @@ test('HTTP POST /api/v1/items/{id}/fetch-text and POST /api/v1/sources/{id}/fetc
     { externalId: 'a1', url: 'https://news.example.org/a1', title: 'Open Article', summary: 'Short summary one.', publishedAt: '2026-12-24T10:00:00Z', kind: 'article' },
     { externalId: 'a2', url: 'https://news.example.org/a2', title: 'Blocked Article', summary: 'Short summary two.', publishedAt: '2026-12-24T09:00:00Z', kind: 'article' },
   ];
-  const service = makeService(t, () => feedItems);
+  const { service, dir } = makeService(t, () => feedItems, { registerCleanup: false });
   service.autoFetchArticles = false;
   service.pageFetcher = async url => {
     if (url.endsWith('/a2')) throw new Error('Feed returned HTTP 403.');
@@ -203,7 +207,11 @@ test('HTTP POST /api/v1/items/{id}/fetch-text and POST /api/v1/sources/{id}/fetc
 
   const server = createWebServer(service);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(async () => {
+    await closeWebServer(server);
+    service.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const base = `http://127.0.0.1:${server.address().port}`;
   const headers = { 'content-type': 'application/json', 'x-fn-internet': '1' };
 
