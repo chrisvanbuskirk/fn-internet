@@ -10,6 +10,13 @@ appendFileSync(log, `${JSON.stringify({ started: { args, env: process.env, cwd: 
 
 const settings = args.filter((_, index) => args[index - 1] === '-c');
 const applied = name => settings.includes(`${name}=false`);
+if (Array.isArray(scenario.rejectFeatureFlags)) {
+  const rejected = scenario.rejectFeatureFlags.find(name => settings.some(entry => entry.startsWith(`features.${name}=`)));
+  if (rejected) {
+    process.stderr.write(`Error: unknown configuration field \`features.${rejected}\` for -c/--config.\n`);
+    process.exit(1);
+  }
+}
 const servers = scenario.servers ?? [];
 const send = message => process.stdout.write(`${JSON.stringify(message)}\n`);
 const respond = (id, result) => send({ id, result });

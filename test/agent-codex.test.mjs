@@ -349,3 +349,26 @@ test('a plan name with digits is kept', async t => {
   await runtime.models();
   assert.equal((await runtime.status()).plan, 'ent26');
 });
+
+test('a newer Codex that rejects a retired feature flag (like 0.180.0) probes known flags, omits only the retired one, and disables every active off-flag', { timeout: 20_000 }, async t => {
+  const supported = CODEX_FEATURES_OFF.filter(name => name !== 'incremental_tools_legacy_gcp');
+  const reportedFeatures = [
+    { name: 'code_mode_host', stage: 'stable', enabled: true },
+    ...supported.map(name => ({ name, stage: 'stable', enabled: false })),
+  ];
+  const { runtime, records } = setup(t, {
+    rejectFeatureFlags: ['incremental_tools_legacy_gcp'],
+    features: reportedFeatures,
+    steps: [item('agentMessage'), delta('0.180.0 works.'), done],
+  }, { detectorItem: { version: '0.180.0' } });
+
+  const events = await play(runtime);
+  assert.deepEqual(events, [{ type: 'text', text: '0.180.0 works.' }]);
+
+  // The session start must omit the retired flag while explicitly disabling statsig_gates and incremental_exec_tools.
+  const starts = records().filter(record => record.started).map(record => record.started.args);
+  const finalSettings = starts.at(-1).filter((_, index, arr) => arr[index - 1] === '-c');
+  assert.equal(finalSettings.includes('features.incremental_tools_legacy_gcp=false'), false);
+  assert.equal(finalSettings.includes('features.statsig_gates=false'), true);
+  assert.equal(finalSettings.includes('features.incremental_exec_tools=false'), true);
+});

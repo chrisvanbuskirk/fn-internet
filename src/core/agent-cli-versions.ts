@@ -35,6 +35,8 @@ export const CLI_VERSIONS: Readonly<Record<AgentCliId, CliVersions>> = {
       '0.172.0': { reviewed: '2026-11-25' },
       // Reviewed 18 new 0.179.0 flags (12 explicitly off, 6 non-configurable internal/TUI flags reviewed) and verified live with scripts/check-real-codex.mjs.
       '0.179.0': { reviewed: '2026-12-22', checked: '2026-12-22' },
+      // Reviewed 0.180.0: incremental_tools_legacy_gcp removed (fatal on -c); statsig_gates and incremental_exec_tools explicitly off.
+      '0.180.0': { reviewed: '2026-12-26' },
     },
   },
   grok: { floor: null, versions: {} },

@@ -35,6 +35,8 @@ export const CODEX_FEATURES_OFF: readonly string[] = [
   'command_sessions_world_state', 'concurrent_reasoning_summaries', 'daemon_updates', 'external_agent_memory_import',
   'gateway_setup_wizard', 'gcp_setup_wizard', 'mcp_connection_sharing', 'mcp_shared_repl_cwd', 'model_catalog_in_context',
   'omit_skill_descriptions', 'tui_extensions_statusline', 'tui_multi_backend',
+  // 0.180.0 turns these on by default; keep them explicitly off so Codex stays within the reviewed surface.
+  'statsig_gates', 'incremental_exec_tools',
 ];
 
 /** Features reviewed as harmless here. A feature that is on and not listed stops the session, because Codex updates itself. */
@@ -54,9 +56,18 @@ const REVIEWED_FEATURES: ReadonlySet<string> = new Set([
 export type CodexWebSearch = 'disabled' | 'cached';
 export const SEARCH_WEB_MODE: CodexWebSearch = 'cached';
 
-const baseSettings = (webSearch: CodexWebSearch) => [
-  ...CODEX_FEATURES_OFF.map(name => `features.${name}=false`),
-  `web_search="${webSearch}"`, 'project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
+const baseSettings = (webSearch: CodexWebSearch, knownFeatures?: ReadonlySet<string> | null) => {
+  const featuresOff = knownFeatures && knownFeatures.size > 0
+    ? CODEX_FEATURES_OFF.filter(name => knownFeatures.has(name))
+    : CODEX_FEATURES_OFF;
+  return [
+    ...featuresOff.map(name => `features.${name}=false`),
+    `web_search="${webSearch}"`, 'project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
+  ];
+};
+
+const minimalProbeSettings = () => [
+  'web_search="disabled"', 'project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
 ];
 
 /** Item types a turn may contain. Anything else, such as a command or a file change, stops it. */
@@ -77,7 +88,7 @@ const DECLINED: Record<string, unknown> = {
   execCommandApproval: { decision: 'denied' },
 };
 
-export const codexArguments = (serverNames: readonly string[] = [], webSearch: CodexWebSearch = 'disabled') => ['app-server', ...[...baseSettings(webSearch), ...serverNames.map(name => `mcp_servers.${name}.enabled=false`)].flatMap(setting => ['-c', setting])];
+export const codexArguments = (serverNames: readonly string[] = [], webSearch: CodexWebSearch = 'disabled', knownFeatures?: ReadonlySet<string> | null) => ['app-server', ...[...baseSettings(webSearch, knownFeatures), ...serverNames.map(name => `mcp_servers.${name}.enabled=false`)].flatMap(setting => ['-c', setting])];
 
 function samePath(a: unknown, b: string): boolean {
   if (typeof a !== 'string') return false;
@@ -218,6 +229,8 @@ export class CodexRuntime implements AgentRuntime {
   /** The efforts and image support each model takes, because not all of them share the same capabilities. */
   private readonly efforts = new Map<string, { supported: string[]; standard: string; imageSupported: boolean }>();
   private defaultModel: string | null = null;
+  /** Feature names supported by the installed Codex binary, populated only if a newer Codex rejects a retired `-c features.<name>=false` flag. */
+  private knownFeatures: { path: string; names: ReadonlySet<string> } | null = null;
 
   constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'>; workDirectory: string; appVersion?: string; spawn?: CodexSpawn }) {
     this.detector = options.detector;
@@ -245,8 +258,12 @@ export class CodexRuntime implements AgentRuntime {
     };
   }
 
-  private open(launch: { path: string; environment: NodeJS.ProcessEnv }, serverNames: readonly string[], onMessage: (message: Record<string, any>) => void, onExit: () => void, webSearch: CodexWebSearch = 'disabled'): CodexClient { // eslint-disable-line @typescript-eslint/no-explicit-any
-    const child = this.spawn(launch.path, codexArguments(serverNames, webSearch), { cwd: this.workDirectory, env: launch.environment, stdio: ['pipe', 'pipe', 'ignore'] });
+  private featuresFor(path: string): ReadonlySet<string> | null {
+    return this.knownFeatures?.path === path ? this.knownFeatures.names : null;
+  }
+
+  private open(launch: { path: string; environment: NodeJS.ProcessEnv }, serverNames: readonly string[], onMessage: (message: Record<string, any>) => void, onExit: () => void, webSearch: CodexWebSearch = 'disabled', args?: readonly string[]): CodexClient { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const child = this.spawn(launch.path, [...(args ?? codexArguments(serverNames, webSearch, this.featuresFor(launch.path)))], { cwd: this.workDirectory, env: launch.environment, stdio: ['pipe', 'pipe', 'ignore'] });
     return new CodexClient(child, onMessage, onExit);
   }
 
@@ -258,17 +275,40 @@ export class CodexRuntime implements AgentRuntime {
   /**
    * MCP servers can only be turned off by name, and an empty list does not remove them. So the first
    * start reads their names, and only the second, with each one off, is used. Neither starts them.
+   * Newer Codex releases (such as 0.180.0) also reject `-c features.<name>=false` for retired flags; if
+   * the initial start exits before `initialize`, a read-only probe reads the binary's feature catalog
+   * and MCP server names without starting a thread so only supported off-flags are passed.
    */
   private async serverNames(launch: { path: string; environment: NodeJS.ProcessEnv }): Promise<string[]> {
-    const client = this.open(launch, [], () => {}, () => {});
-    try {
+    const readNames = async (client: CodexClient, discoverFeatures: boolean): Promise<string[]> => {
       await this.initialize(client);
       const { config } = await client.request('config/read', { cwd: this.workDirectory });
+      if (discoverFeatures) {
+        const { data: features } = await client.request('experimentalFeature/list', { limit: 500 });
+        const list = (Array.isArray(features) ? features : [])
+          .map((entry: { name?: unknown }) => (typeof entry?.name === 'string' ? entry.name : ''))
+          .filter(Boolean);
+        if (list.length > 0) this.knownFeatures = { path: launch.path, names: new Set(list) };
+      }
       const names = Object.keys((config?.mcp_servers ?? {}) as Record<string, unknown>);
       // A name with other characters could not be written as a setting, so it could not be turned off.
       if (names.some(name => !/^[A-Za-z0-9_-]{1,128}$/.test(name))) throw new Refused('it has an MCP server whose name cannot be turned off');
       return names;
-    } finally { client.close(); }
+    };
+
+    const primary = this.open(launch, [], () => {}, () => {});
+    try {
+      return await readNames(primary, false);
+    } catch (error) {
+      if (error instanceof Refused) throw error;
+      primary.close();
+      // Retry once with minimal read-only settings to discover which feature flags this Codex binary knows.
+      const probeArgs = ['app-server', ...minimalProbeSettings().flatMap(setting => ['-c', setting])];
+      const probe = this.open(launch, [], () => {}, () => {}, 'disabled', probeArgs);
+      try {
+        return await readNames(probe, true);
+      } finally { probe.close(); }
+    } finally { primary.close(); }
   }
 
   /** Asks the app server what this login can run. It starts no thread, so no model is asked anything. */
