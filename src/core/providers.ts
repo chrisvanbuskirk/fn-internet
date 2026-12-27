@@ -14,7 +14,7 @@ export interface KeyProvider {
   price: string;
 }
 
-const searchUse = (company: string) => `The agent uses it only when you name ${company} in a message, and only for words in that message.`;
+const searchUse = (company: string) => `Runs at once when you name ${company} in a message with your own search words, or after you approve a confirmation card showing the exact query and price.`;
 // Saved for speech that's planned in the to-do. Only a person's test sends one, to its company's free account read, and nothing else may until a feature that does is reviewed.
 const SPEECH_USE = 'Nothing uses this key yet but Test key. Reading articles aloud and podcasts in other languages are planned.';
 

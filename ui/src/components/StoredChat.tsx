@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { agentApi, decideCard, undoMessageChange, useMessageChanges, useThread, type Proposal } from '../lib/agent.ts';
+import { agentApi, clearBusyElsewhere, clearExchanges, decideStoredCard, stopChat, undoMessageChange, useMessageChanges, useProposalOverlay, useThread, type Proposal } from '../lib/agent.ts';
 import { api, isNotFound } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import type { CopyMessage } from '../lib/chat-copy.ts';
 import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
-import { settledMessages } from '../lib/live-turn.ts';
+import { settledMessages, storedWorkingLabel } from '../lib/live-turn.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
-import { AnswerActions, AnswerText, ChangeMade, ProposalCard, Question, SearchFeeds, SuggestedShows, Working } from './Ask.tsx';
+import { AnswerActions, AnswerText, ChangeMade, ProposalCard, Question, SearchFeeds, SearchLinks, SuggestedShows, useStickToBottom, Working } from './Ask.tsx';
 
 const MAX_MESSAGES = 2000;
 
@@ -16,14 +16,24 @@ export const storedState = (card: ConfirmationCard): Proposal['state'] => {
   return card.status === 'expired' ? 'expired' : card.status === 'working' ? 'working' : 'open';
 };
 
-/** A whole chat from the stored record, a page at a time. */
+/** A whole chat from the stored record, keeping the latest MAX_MESSAGES window so very long chats never drop new continuations. */
 export async function loadChat(chatId: string): Promise<{ chat: AgentChat | null; messages: ChatMessage[] }> {
+  const first: { chat: AgentChat; messages: Page<ChatMessage> } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=0`);
+  const chat = first.chat;
+  if (first.messages.total <= MAX_MESSAGES) {
+    const messages = [...first.messages.items];
+    let offset = first.messages.nextOffset;
+    while (offset !== null && messages.length < MAX_MESSAGES) {
+      const page: { chat: AgentChat; messages: Page<ChatMessage> } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=${offset}`);
+      messages.push(...page.messages.items);
+      offset = page.messages.nextOffset;
+    }
+    return { chat, messages };
+  }
   const messages: ChatMessage[] = [];
-  let chat: AgentChat | null = null;
-  let offset: number | null = 0;
+  let offset: number | null = Math.max(0, first.messages.total - MAX_MESSAGES);
   while (offset !== null && messages.length < MAX_MESSAGES) {
     const page: { chat: AgentChat; messages: Page<ChatMessage> } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=${offset}`);
-    chat = page.chat;
     messages.push(...page.messages.items);
     offset = page.messages.nextOffset;
   }
@@ -36,21 +46,46 @@ export const messageCopy = (message: ChatMessage): CopyMessage => ({
   cards: message.proposals.map(card => ({ title: card.title, changes: card.changes, state: storedState(card), outcome: card.outcome ?? null })),
 });
 
-function StoredCard({ card, onDecided }: { card: ConfirmationCard; onDecided(outcome: ConfirmationOutcome): void }) {
-  const [working, setWorking] = useState(false);
-  // What the click did shows at once, whatever the reload that follows finds.
-  const [settled, setSettled] = useState<{ state: Proposal['state']; message: string | null; audioNoteId?: string | undefined; queueChanged?: boolean | undefined } | null>(null);
+function StoredCard({ card, chatId, onDecided }: { card: ConfirmationCard; chatId: string; onDecided(outcome: ConfirmationOutcome): void }) {
+  const overlay = useProposalOverlay(card.id);
+  const serverState = storedState(card);
+  const serverSettled = serverState === 'applied' || serverState === 'declined' || serverState === 'failed' || serverState === 'expired';
+  // Keep local window-action failures visible even when the server recorded the card as applied,
+  // and keep server `working` authoritative over retryable `open` overlays so Yes/No never re-enable over an active search.
+  const keepLocalFailure = Boolean(overlay?.localFailure);
+  const overlaySettled = overlay?.state === 'applied' || overlay?.state === 'declined' || overlay?.state === 'failed' || overlay?.state === 'expired';
+  const serverWorkingWins = serverState === 'working' && !overlaySettled;
+  const effectiveState = keepLocalFailure
+    ? overlay!.state
+    : serverSettled
+      ? serverState
+      : serverWorkingWins
+        ? 'working'
+        : (overlay?.state ?? serverState);
+  const effectiveMessage = keepLocalFailure
+    ? overlay!.message
+    : serverSettled
+      ? (card.outcome ?? (overlay?.state === serverState ? overlay.message : null))
+      : serverWorkingWins
+        ? null
+        : (overlay ? overlay.message : card.outcome ?? null);
+  const effectiveNotice = (keepLocalFailure || serverSettled || serverWorkingWins) ? null : overlay?.notice;
   const choose = (decision: 'apply' | 'decline') => {
-    setWorking(true);
-    void decideCard(card, decision).then(outcome => {
-      setWorking(false);
-      if (outcome.status === 'applied') setSettled({ state: 'applied', message: outcome.detail ?? null, audioNoteId: outcome.audioNoteId, queueChanged: outcome.queueChanged });
-      else if (outcome.status === 'declined') setSettled({ state: 'declined', message: null });
-      else setSettled({ state: 'failed', message: outcome.message });
-      onDecided(outcome);
-    });
+    void decideStoredCard(card, decision, chatId).then(onDecided);
   };
-  return <ProposalCard card={card} state={working ? 'working' : settled?.state ?? storedState(card)} message={settled ? settled.message : card.outcome ?? null} audioNoteId={settled?.audioNoteId} queueChanged={settled?.queueChanged} onChoose={choose} />;
+  return (
+    <ProposalCard
+      card={card}
+      state={effectiveState}
+      decision={overlay?.decision}
+      message={effectiveMessage}
+      notice={effectiveNotice}
+      chatId={chatId}
+      audioNoteId={overlay?.audioNoteId}
+      queueChanged={overlay?.queueChanged}
+      onChoose={choose}
+    />
+  );
 }
 
 /** One stored message. A citation opens its page, unless `onCited` says where it opens instead. */
@@ -67,12 +102,13 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
   if (message.role === 'user') return <Question ref={ref} text={message.text} found={found} />;
   return (
     <div ref={ref} className={`answer${found ? ' is-found' : ''}`}>
-      {message.text && <AnswerText text={message.text} running={false} cited={message.citations} onOpen={open} />}
-      {message.feeds && message.feeds.length > 0 && <SearchFeeds feeds={message.feeds} chatId={chatId} messageId={message.id} />}
-      {message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} />}
+      {message.text && <AnswerText text={message.text} running={!message.complete} cited={message.citations} links={message.links} onOpen={open} />}
+      {message.complete && message.feeds && message.feeds.length > 0 && <SearchFeeds feeds={message.feeds} chatId={chatId} messageId={message.id} />}
+      {message.complete && message.links && message.links.length > 0 && <SearchLinks links={message.links} feeds={message.feeds} text={message.text} cited={message.citations} />}
+      {message.complete && message.shows && message.shows.length > 0 && <SuggestedShows shows={message.shows} label="Follow in your library" />}
       {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
-      {message.proposals.map(card => <StoredCard key={card.id} card={card} onDecided={onDecided} />)}
-      {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} />}
+      {message.proposals.map(card => <StoredCard key={card.id} card={card} chatId={chatId} onDecided={onDecided} />)}
+      {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(message)} onStop={() => void stopChat(chatId).catch(fail)} />}
       {message.error && <p className="error-text answer-error" role="alert">{message.error}</p>}
       {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} speechId={`chat:${message.id}`} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
     </div>
@@ -88,32 +124,99 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   const { epoch, fail } = useApp();
   const thread = useThread(threadKey);
   const chatId = thread?.threadId ?? null;
+  const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
+  const lastSettledLiveId = !running ? thread?.exchanges.at(-1)?.messageId : undefined;
   const [stored, setStored] = useState<{ chatId: string; messages: ChatMessage[] } | null>(null);
+  const [pollTick, setPollTick] = useState(0);
   const sectionRef = useRef<HTMLElement>(null);
+  const initialScrolledChat = useRef<string | null>(null);
+  const chatIdRef = useRef(chatId);
+  chatIdRef.current = chatId;
+  const hadActiveRef = useRef(false);
   const load = useCallback(async (id: string) => {
     const found = await loadChat(id);
-    setStored(found.chat ? { chatId: id, messages: found.messages } : null);
+    if (chatIdRef.current === id) {
+      setStored(found.chat ? { chatId: id, messages: found.messages } : null);
+    }
+    return found;
   }, []);
+  useEffect(() => {
+    if (!chatId) return;
+    const onContinued = (event: Event) => {
+      const detail = (event as CustomEvent<{ chatId?: string; threadKey?: string }>).detail;
+      if (detail?.chatId && detail.chatId !== chatId) return;
+      if (detail?.threadKey && detail.threadKey !== threadKey) return;
+      setPollTick(tick => tick + 1);
+    };
+    window.addEventListener('fn:chat-continued', onContinued);
+    return () => window.removeEventListener('fn:chat-continued', onContinued);
+  }, [chatId, threadKey]);
   useEffect(() => {
     if (!chatId) { setStored(null); return; }
     let current = true;
-    void loadChat(chatId).then(found => { if (current) setStored(found.chat ? { chatId, messages: found.messages } : null); })
-      // A chat deleted elsewhere has nothing to show, and the next question starts another.
-      .catch(() => { if (current) setStored(null); });
-    return () => { current = false; };
-  }, [chatId, epoch]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutiveErrors = 0;
+    const poll = () => {
+      void loadChat(chatId).then(found => {
+        if (!current) return;
+        consecutiveErrors = 0;
+        setStored(found.chat ? { chatId, messages: found.messages } : null);
+        if (!found.chat) return;
+        const incomplete = found.messages.some(message => !message.complete);
+        const workingProposal = found.messages.some(message => message.proposals.some(card => card.status === 'working'));
+        // Hand display over to the stored log when a continuation is running or when newer stored messages exist beyond a settled live turn.
+        const hasNewerStored = Boolean(
+          lastSettledLiveId
+          && found.messages.some(message => message.id === lastSettledLiveId)
+          && found.messages.at(-1)?.id !== lastSettledLiveId,
+        );
+        if ((incomplete || hasNewerStored) && !running) {
+          clearExchanges(threadKey);
+        }
+        if ((incomplete || workingProposal) && !running) {
+          hadActiveRef.current = true;
+          timer = setTimeout(poll, 800);
+        } else if (hadActiveRef.current) {
+          hadActiveRef.current = false;
+          clearBusyElsewhere();
+        }
+      }).catch(error => {
+        if (!current) return;
+        if (isNotFound(error) || (error instanceof Error && error.message === 'Chat not found.')) {
+          setStored(null);
+          return;
+        }
+        // Keep existing stored history on transient local errors and retry briefly with capped backoff.
+        consecutiveErrors += 1;
+        if (consecutiveErrors < 8) {
+          timer = setTimeout(poll, Math.min(2_500, 800 * consecutiveErrors));
+        }
+      });
+    };
+    poll();
+    return () => { current = false; clearTimeout(timer); };
+  }, [chatId, epoch, pollTick, running, threadKey, lastSettledLiveId]);
   const earlier = stored && stored.chatId === chatId ? settledMessages(stored.messages, thread?.exchanges ?? []) : [];
   const hasLiveExchange = Boolean(thread && thread.exchanges.length > 0);
-  // When prior history loads asynchronously above a newly submitted question (or in a dedicated section chat pane),
-  // scroll the enclosing .detail-scroll all the way down so the newest question and live answer stay in view.
+  const hasIncomplete = earlier.some(message => !message.complete);
+  const lastEarlierTextLen = earlier.at(-1)?.text.length ?? 0;
+  const nearBottomRef = useStickToBottom(sectionRef, `${chatId ?? ''}:${earlier.length > 0 ? 1 : 0}`);
+  // Scroll to bottom on initial load when requested, or during streaming only if the reader was at the bottom before commit.
   useEffect(() => {
-    if (!earlier.length || (!scrollToEnd && !hasLiveExchange)) return;
+    if (!earlier.length) return;
+    const firstLoad = Boolean(chatId && initialScrolledChat.current !== chatId && (scrollToEnd || hasLiveExchange));
+    if (firstLoad) initialScrolledChat.current = chatId;
+    if (!firstLoad && !hasIncomplete && pollTick === 0) return;
+    if (!firstLoad && !nearBottomRef.current) return;
     const frame = requestAnimationFrame(() => {
       const scroller = sectionRef.current?.closest('.detail-scroll');
-      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+      if (scroller) {
+        scroller.scrollTop = scroller.scrollHeight;
+        nearBottomRef.current = true;
+      }
     });
     return () => cancelAnimationFrame(frame);
-  }, [chatId, earlier.length, scrollToEnd, hasLiveExchange]);
+  }, [chatId, earlier.length, scrollToEnd, hasLiveExchange, hasIncomplete, lastEarlierTextLen, pollTick, nearBottomRef]);
   if (!stored || stored.chatId !== chatId || !earlier.length) return null;
   // A cited story opens here in the reader. One that has left the library (404) opens as its page.
   const cited = (item: ChatMessage['citations'][number]) => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen, error => {
@@ -124,6 +227,7 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   });
   const decided = (outcome: ConfirmationOutcome) => {
     void load(stored.chatId).catch(() => {});
+    if (outcome.status === 'applied' && outcome.continuationMessageId) setPollTick(tick => tick + 1);
     if (outcome.status === 'applied') onChanged(outcome.item, outcome.removed);
   };
   return (

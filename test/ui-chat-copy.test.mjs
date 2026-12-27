@@ -71,3 +71,13 @@ test('a whole chat says who said each part, in order', () => {
     '**Codex**', '', 'Start with [Repair cafés are back](https://example.com/repair), then rest.', '',
   ].join('\n'));
 });
+
+test('Markdown citation links [Label](item:ID) copy cleanly without double-wrapping', () => {
+  const msg = {
+    role: 'assistant',
+    text: 'Read [Local Story](item:story-1) now.',
+    citations: [{ id: 'story-1', title: 'Repair cafés are back', sourceName: 'Slow Rivers', url: 'https://example.com/repair' }],
+  };
+  assert.equal(answerCopy(msg, 'markdown'), 'Read [Local Story](https://example.com/repair) now.');
+  assert.equal(answerCopy(msg, 'text'), 'Read Local Story now.\n\nSources:\n- Repair cafés are back (Slow Rivers): https://example.com/repair');
+});

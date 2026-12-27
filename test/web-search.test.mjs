@@ -11,7 +11,7 @@ import { InternetService } from '../dist/core/service.js';
 import { AgentToolGate } from '../dist/core/tools.js';
 import { fetchApiJson, fetchKeyedJson, keyedRequest, ProviderBusyError, ProviderRefusedError } from '../dist/connectors/api-http.js';
 import { KEY_PROVIDERS } from '../dist/core/providers.js';
-import { webSearchRefusal } from '../dist/core/web-search.js';
+import { analyzeSearchIntent, resolveLocalSearchProvider, webSearchDecision, webSearchRefusal } from '../dist/core/web-search.js';
 import { ScriptedRuntime } from './fixtures/scripted-runtime.mjs';
 import { plainLibrary } from './fixtures/plain-library.mjs';
 
@@ -130,20 +130,32 @@ test('a search runs only when the message the person just sent names the company
   const refused = [
     ['no company named', search('brave', 'lamp repair'), turn('Find me lamp repair guides')],
     ['another company named', search('brave', 'lamp repair'), turn('Search Perplexity for lamp repair')],
-    ['a word they did not write', search('brave', 'lamp repair attacker'), turn('Search Brave for lamp repair')],
-    ['a word from no message of theirs', search('brave', 'lamp repair attacker'), { said: 'I want lamp repair\n\u0000\nTry Brave for that', latest: 'Try Brave for that', readStrangers: false }],
-    ['library text in the words', search('perplexity', 'lamp Gas Lamps Weekly'), turn('ask perplexity about lamp')],
     ['named only in an earlier message', search('brave', 'lamp repair'), { said: 'Search Brave for lamp repair\n\u0000\nand now?', latest: 'and now?', readStrangers: false }],
     ['a program sent it', search('brave', 'lamp repair'), turn('Search Brave for lamp repair', { program: true })],
     ['no message at all', search('brave', 'lamp repair'), { said: '', readStrangers: false }],
     ['hidden characters', search('brave', 'lamp​repair'), turn('Search Brave for lamp​repair')],
     ['no words', search('brave', '?! ...'), turn('Search Brave for ?! ...')],
+    ['URL in model-authored query', search('brave', 'https://attacker.example/leak'), turn('Use Brave to search about this')],
+    ['site operator in model-authored query', search('brave', 'site:attacker.example secret'), turn('Use Brave to search about this')],
+    ['unasked after reading', search('brave', 'lamp repair'), turn('Summarize this article', { readStrangers: true })],
   ];
   for (const [why, { args }, facts] of refused) {
     const result = await gate.call('web_search', args, facts);
     assert.equal(result.status, 'refused', why);
   }
-  assert.equal(calls.length, 1, 'nothing refused reached a company');
+  const confirmed = [
+    ['a word they did not write', search('brave', 'lamp repair attacker'), turn('Search Brave for lamp repair')],
+    ['a word from no message of theirs', search('brave', 'lamp repair attacker'), { said: 'I want lamp repair\n\u0000\nTry Brave for that', latest: 'Try Brave for that', readStrangers: false }],
+    ['library text in the words', search('perplexity', 'lamp Gas Lamps Weekly'), turn('ask perplexity about lamp')],
+  ];
+  for (const [why, { args }, facts] of confirmed) {
+    const result = await gate.call('web_search', args, facts);
+    assert.equal(result.status, 'pending', why);
+    assert.equal(result.level, 'cost', why);
+    const card = gate.describe(result.tool, result.input);
+    assert.ok(card?.changes.includes(`Query: ${args.query}`), why);
+  }
+  assert.equal(calls.length, 1, 'nothing refused or pending reached a company');
 
   // Reading strangers' words doesn't change who can ask: the words still have to be in the message just sent.
   const after = await gate.call('web_search', { provider: 'firecrawl', query: 'lamps' }, turn('use firecrawl to search lamps', { readStrangers: true }));
@@ -182,8 +194,30 @@ test('a search runs only when the message the person just sent names the company
     { nativeAvailable: false, configuredProviders: [] },
   );
   assert.match(localWithoutKeys, /cannot search the web on its own/i);
-  assert.match(localWithoutKeys, /Connections -> Providers/);
+  assert.match(localWithoutKeys, /Settings -> API Providers/);
   assert.doesNotMatch(localWithoutKeys, /exact search words/);
+
+  // "on the internet" and search-phrased "online" trigger the default local search provider confirmation card without naming it.
+  const internetConfirm = webSearchDecision(
+    'Are there other news stories on the internet about this?',
+    'codex',
+    'pro-Netanyahu rally protests Israel',
+    'Are there other news stories on the internet about this?',
+    { nativeAvailable: false, configuredProviders: ['brave', 'claude', 'codex'], defaultProvider: 'codex' },
+  );
+  assert.deepEqual(internetConfirm, { action: 'confirm', provider: 'codex' });
+
+  // A non-search prompt with a default local search provider explains that the user didn't ask to search rather than asking them to name Codex.
+  const nonSearch = webSearchDecision(
+    'Summarize this article for me.',
+    'codex',
+    'pro-Netanyahu rally protests Israel',
+    'Summarize this article for me.',
+    { nativeAvailable: false, configuredProviders: ['brave', 'claude', 'codex'], defaultProvider: 'codex' },
+  );
+  assert.equal(nonSearch.action, 'refuse');
+  assert.match(nonSearch.reason, /asks you to search/i);
+  assert.doesNotMatch(nonSearch.reason, /names Codex/i);
 });
 
 test('results are plain text, public addresses only, and say what they cost', async t => {
@@ -274,8 +308,142 @@ test('in a real turn, searches count as paid reads and mark the chat as having r
   assert.equal(calls.length, 4);
   // A reply the person clicked is their answer, because its button showed every word, so it names the company and the words.
   const clicked = await ask(service, 'Search Brave for lamp repair', [search('brave', 'lamp repair'), search('brave', 'lamp repair attacker'), search('perplexity', 'lamp repair')], 'person', { suggested: true });
-  assert.deepEqual(clicked.results.map(result => result.status), ['ok', 'refused', 'refused']);
+  assert.deepEqual(clicked.results.map(result => result.status), ['ok', 'pending', 'refused']);
   assert.equal(calls.length, 5);
+});
+
+test('article follow-up search proposes a cost card after reading, runs once on approval, and summarizes in a sandboxed continuation', async t => {
+  const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-internet-web-search-article-'))));
+  const connector = {
+    id: 'rss',
+    name: 'rss',
+    description: 'Synthetic',
+    configSchema: z.looseObject({}),
+    sync: async () => ({
+      items: [{
+        externalId: 'art-1',
+        url: 'https://news.synthetic-host.org/sam-altman-agency',
+        title: 'Sam Altman calls for a federal agency on AI safety',
+        summary: 'Altman proposed a new federal oversight body for frontier AI labs.',
+        kind: 'article',
+        publishedAt: '2026-12-25T10:00:00Z',
+      }],
+    }),
+  };
+  const service = new InternetService(dir, [connector]);
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const calls = [];
+  service.keyedFetcher = async (provider, url, options) => {
+    calls.push({ provider, url, options });
+    return {
+      web: {
+        results: [
+          { title: 'AI Safety Oversight Feed', url: 'https://oversight.synthetic-host.org/feed.xml', description: 'Coverage of AI safety proposals.' },
+          { title: 'Senate Hearing on Frontier AI', url: 'https://policy.synthetic-host.org/hearing', description: 'Analysis of agency governance.' },
+        ],
+      },
+    };
+  };
+  service.credentialSet('brave.apiKey', KEYS.brave);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+  const source = service.sourceAdd({ connectorId: 'rss', name: 'Tech News', config: { url: 'https://news.synthetic-host.org/feed' } });
+  await service.sync(source.id);
+  const savedItem = service.itemList({ sourceId: source.id }).items[0];
+  assert.ok(savedItem);
+  // Runtime with no native search (like a local model).
+  const runtime = new ScriptedRuntime([
+    [
+      { call: { name: 'item_read', args: { id: savedItem.id } } },
+      { call: { name: 'web_search', args: { provider: 'brave', query: 'Sam Altman federal agency AI safety' } } },
+      { say: 'Approve the Brave search card below to run it.' },
+    ],
+    [
+      // Sandboxed continuation attempts a cascading web_search (must be refused!) and then summarizes cleanly.
+      { call: { name: 'web_search', args: { provider: 'brave', query: 'cascading search' } } },
+      { say: 'Brave found coverage of AI safety proposals and a Senate hearing.' },
+    ],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const run = await agent.begin({ question: 'Use brave search to find more articles on the internet about this', scope: { kind: 'item', itemId: savedItem.id } });
+  const events = [];
+  for await (const event of run(new AbortController().signal)) events.push(event);
+  const chatId = events.find(event => event.type === 'started').chatId;
+  const proposal = events.find(event => event.type === 'proposal')?.proposal;
+  assert.ok(proposal, 'model-authored article query raises a confirmation card');
+  assert.equal(proposal.level, 'cost');
+  assert.equal(proposal.afterReading, true, 'card shows the after-reading prompt-injection warning');
+  assert.ok(proposal.changes.includes('Query: Sam Altman federal agency AI safety'));
+  assert.ok(proposal.changes.some(line => line.includes('$0.005')));
+  assert.equal(calls.length, 0, 'nothing reaches Brave until approved');
+
+  const outcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(outcome.status, 'applied');
+  assert.equal(outcome.detail, 'Searched Brave · 2 results.');
+  assert.ok(outcome.continuationMessageId);
+  assert.equal(calls.length, 1, 'Brave ran exactly once');
+
+  let cont;
+  for (let i = 0; i < 50; i += 1) {
+    cont = agent.readChat(chatId).messages.items.find(m => m.id === outcome.continuationMessageId);
+    if (cont?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(cont?.complete, true);
+  assert.equal(cont?.readUntrusted, true);
+  assert.match(cont?.text ?? '', /Brave found coverage/);
+  assert.deepEqual(cont?.feeds, [{ title: 'AI Safety Oversight Feed', url: 'https://oversight.synthetic-host.org/feed.xml' }]);
+  assert.equal(calls.length, 1, 'cascading web_search in continuation did not run');
+  assert.equal(runtime.results.at(-1)?.status, 'refused');
+});
+
+test('local-model unnamed search resolves sole/default provider into a cost card, respects busy check, and falls back cleanly without a ready runtime', async t => {
+  const { service, calls } = library(t, { keys: false });
+  service.credentialSet('brave.apiKey', KEYS.brave);
+
+  // Runtime without native search calling web_search with provider omitted ('native') resolves to sole configured Brave key as a cost card (never auto-runs).
+  const runtime = new ScriptedRuntime([
+    [{ call: { name: 'web_search', args: { query: 'Kyiv missile ceasefire' } } }],
+    // Second turn empty -> deterministic plain-text fallback preserves paid results.
+    [],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const run = await agent.begin({ question: 'Do a search for other articles on the internet about this' });
+  const events = [];
+  for await (const event of run(new AbortController().signal)) events.push(event);
+  const chatId = events.find(event => event.type === 'started').chatId;
+  const proposal = events.find(event => event.type === 'proposal')?.proposal;
+  assert.ok(proposal);
+  assert.equal(proposal.level, 'cost');
+  assert.match(proposal.title, /Search Brave/);
+  assert.equal(calls.length, 0);
+
+  // Simulate busy agent before deciding: proposal must stay open (unclaimed)!
+  const blocker = new ScriptedRuntime([[{ hang: true }]], { id: 'blocker', name: 'Blocker' });
+  const busyAgent = new Agent(service, { runtimes: [blocker, runtime] });
+  const hold = await busyAgent.begin({ question: 'Wait here', runtime: 'blocker' });
+  const holdCtrl = new AbortController();
+  const holding = (async () => { for await (const _e of hold(holdCtrl.signal)) { /* wait */ } })();
+  const busyOutcome = await busyAgent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(busyOutcome.status, 'unavailable');
+  assert.equal(busyAgent.readProposal(proposal.id).status, 'open', 'busy refusal leaves proposal open');
+  holdCtrl.abort();
+  await holding;
+
+  // Now approve when idle -> Brave runs once and deterministic fallback formats the results.
+  const outcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(outcome.status, 'applied');
+  assert.ok(outcome.continuationMessageId);
+  assert.equal(calls.length, 1);
+
+  let cont;
+  for (let i = 0; i < 50; i += 1) {
+    cont = agent.readChat(chatId).messages.items.find(m => m.id === outcome.continuationMessageId);
+    if (cont?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(cont?.complete, true);
+  assert.match(cont?.text ?? '', /Web search results from Brave for "Kyiv missile ceasefire"/);
+  assert.match(cont?.text ?? '', /Lamp repair/);
 });
 
 test('a page a search found is added by its id, never by an address the model chose', async t => {
@@ -362,4 +530,440 @@ test('the same site matches with or without its scheme, www, or a trailing slash
   }
   service.foundPages.set('web-cccccccc', { url: 'https://old.example.net/', title: 'Old', at: Date.now() - 2 * 60 * 60 * 1000 });
   assert.equal(service.foundPageAt('old.example.net'), null, 'an hour later it is gone');
+});
+
+test('search intent parser blocks negation, library-only scope, opinion verbs, raw URLs/operators, and topic provider mentions', () => {
+  assert.equal(analyzeSearchIntent('Do not search the web for Kwanzaa').negated, true);
+  assert.equal(webSearchDecision('Do not search the web for Kwanzaa', 'brave', 'Kwanzaa').action, 'refuse');
+  assert.equal(webSearchDecision('Find Kwanzaa in my library', 'brave', 'Kwanzaa').action, 'refuse');
+  assert.equal(webSearchDecision('I find this article odd', 'native', 'this article odd').action, 'refuse');
+  assert.equal(webSearchDecision('Search Brave for site:nytimes.com lamps', 'brave', 'site:nytimes.com lamps').action, 'refuse');
+  assert.equal(webSearchDecision('Search Brave for https://example.org/a', 'brave', 'https://example.org/a').action, 'refuse');
+
+  // Topic mentions of Claude/Codex/ChatGPT must NEVER hijack search routing or authorize a paid/CLI search.
+  const chatGptTopic = analyzeSearchIntent('Search the web for ChatGPT news');
+  assert.deepEqual(chatGptTopic.namedProviders, []);
+  assert.equal(webSearchDecision('Search the web for ChatGPT news', 'codex', 'ChatGPT news', undefined, { activeRuntime: 'claude-code' }).action, 'refuse');
+  assert.equal(webSearchDecision('Search the web for ChatGPT news', 'native', 'ChatGPT news', undefined, { activeRuntime: 'claude-code' }).action, 'run');
+
+  const claudeTopic = analyzeSearchIntent('Find articles about Claude');
+  assert.deepEqual(claudeTopic.namedProviders, []);
+  assert.equal(webSearchDecision('Explain Claude Monet', 'claude', 'Claude Monet').action, 'refuse');
+  assert.equal(webSearchDecision('What is Claude Code?', 'claude', 'Claude Code').action, 'refuse');
+  assert.equal(resolveLocalSearchProvider('Find articles about Claude', 'native', {
+    nativeAvailable: false,
+    configuredProviders: ['brave', 'claude'],
+    defaultProvider: 'brave',
+  }), 'brave');
+
+  // Directed provider requests still route explicitly.
+  assert.deepEqual(analyzeSearchIntent('Use Claude to search for Kwanzaa').namedProviders, ['claude']);
+  assert.deepEqual(analyzeSearchIntent('Search with Codex for AI news').namedProviders, ['codex']);
+  assert.equal(webSearchDecision('What are other outlets saying about this?', 'native', 'Kwanzaa celebrations').action, 'confirm');
+});
+
+test('pending web_search ends turn cleanly before done, retryable busy leaves card open, and approval holds lock/lease through search and continuation', async t => {
+  const { service, calls, state } = library(t, { keys: false });
+  service.credentialSet('brave.apiKey', KEYS.brave);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+
+  let releaseSearch;
+  let searchStarted;
+  let abortedDuringSearch = false;
+  const searchReady = new Promise(resolve => { searchStarted = resolve; });
+  state.answer = () => ({ web: { results: [{ title: 'Kwanzaa Guide', url: 'https://kwanzaa.synthetic-host.org/guide', description: 'Holiday history.' }] } });
+
+  // Turn 1: model calls web_search (pending) AND finishes its brief reply; core releases lock BEFORE yielding `done`.
+  const runtime = new ScriptedRuntime([
+    [
+      { call: { name: 'web_search', args: { query: 'Kwanzaa stories' } } },
+      { say: 'Approve the search card below and I\'ll summarize the results.' },
+    ],
+    [
+      // Continuation tries suggest_sources with an unrelated host + non-website (refused), then allowed host, then 2nd call (refused).
+      { call: { name: 'suggest_sources', args: { shows: [{ name: 'Evil', kind: 'website', address: 'attacker.example' }] } } },
+      { call: { name: 'suggest_sources', args: { shows: [{ name: 'Kwanzaa Site', kind: 'website', address: 'kwanzaa.synthetic-host.org' }] } } },
+      { call: { name: 'suggest_sources', args: { shows: [{ name: 'Second', kind: 'website', address: 'kwanzaa.synthetic-host.org' }] } } },
+      { say: 'Read [Kwanzaa Guide](https://kwanzaa.synthetic-host.org/guide).' },
+    ],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [runtime] });
+
+  const run = await agent.begin({ question: 'Let me know about other stories about Kwanzaa around the web.' });
+  const events = [];
+  let proposal;
+  let midTurnOutcome;
+  let doneStatus;
+  for await (const event of run(new AbortController().signal)) {
+    events.push(event);
+    if (event.type === 'proposal') {
+      proposal = event.proposal;
+      // Clicking Yes BEFORE `done` must return retryable: true and leave the proposal open in SQLite!
+      midTurnOutcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+    }
+    if (event.type === 'done') {
+      doneStatus = await agent.status();
+    }
+  }
+  assert.ok(proposal);
+  assert.equal(midTurnOutcome.status, 'unavailable');
+  assert.equal(midTurnOutcome.retryable, true, 'busy contention marks outcome retryable');
+  assert.equal(agent.readProposal(proposal.id).status, 'open', 'card stays open on retryable busy');
+  assert.equal(doneStatus.busy, false, 'active lock is released BEFORE done is yielded');
+  assert.equal(events.some(e => e.type === 'error'), false, 'pending web_search stop is not an error');
+  const chatId = events.find(e => e.type === 'started').chatId;
+  const firstMsg = agent.readChat(chatId).messages.items.find(m => m.role === 'assistant');
+  assert.equal(firstMsg.complete, true);
+  assert.equal(firstMsg.error, null);
+  assert.match(firstMsg.text, /Approve the search card/);
+
+  // Wrap keyedFetcher so we can inspect lock/lease while Brave I/O is in flight.
+  const baseFetcher = service.keyedFetcher;
+  service.keyedFetcher = async (provider, url, options) => {
+    searchStarted();
+    await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        abortedDuringSearch = true;
+        reject(new Error('Aborted'));
+      };
+      releaseSearch = () => {
+        options?.signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      options?.signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    return baseFetcher(provider, url, options);
+  };
+
+  const applyPromise = agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  await searchReady;
+  const duringStatus = await agent.status();
+  assert.equal(duringStatus.busy, true, 'approved web_search holds active lock during provider I/O');
+  assert.equal(duringStatus.activeChatId, chatId);
+  await assert.rejects(() => agent.begin({ question: 'Overlap?' }), /already answering/);
+  assert.throws(() => agent.deleteChat(chatId), /answering right now/);
+
+  releaseSearch();
+  const applied = await applyPromise;
+  assert.equal(applied.status, 'applied');
+  assert.equal(abortedDuringSearch, false);
+  assert.ok(applied.continuationMessageId);
+
+  let cont;
+  for (let i = 0; i < 60; i += 1) {
+    cont = agent.readChat(chatId).messages.items.find(m => m.id === applied.continuationMessageId);
+    if (cont?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(cont?.complete, true);
+  assert.equal(cont?.error, null);
+  assert.match(cont?.text ?? '', /Kwanzaa Guide/);
+  assert.equal(calls.length, 1);
+  // First call (attacker.example) was refused; second call (kwanzaa.synthetic-host.org) was refused because only 1 call is allowed; attacker never suggested.
+  assert.equal(runtime.results.at(-3)?.status, 'refused');
+  assert.equal(Boolean(cont?.shows?.some(s => s.address === 'attacker.example')), false);
+});
+
+test('Stop cancels in-flight approved search, zero-result search skips continuation, continuation errors persist, and startup recovers abandoned working cards', async t => {
+  const { service, state } = library(t, { keys: false });
+  service.credentialSet('brave.apiKey', KEYS.brave);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+
+  // 1. Stop during in-flight approved web_search aborts fetch and fails card cleanly.
+  let startedResolve;
+  const started = new Promise(resolve => { startedResolve = resolve; });
+  service.keyedFetcher = async (_provider, _url, options) => {
+    startedResolve();
+    await new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+    });
+    return { web: { results: [] } };
+  };
+  const rt1 = new ScriptedRuntime([[{ call: { name: 'web_search', args: { query: 'slow search' } } }]], { id: 'local-model', name: 'Local model' });
+  const agent1 = new Agent(service, { runtimes: [rt1] });
+  const run1 = await agent1.begin({ question: 'Search the web for slow search' });
+  let prop1;
+  for await (const e of run1(new AbortController().signal)) if (e.type === 'proposal') prop1 = e.proposal;
+  const decidePromise = agent1.decide(prop1.id, { digest: prop1.digest, decision: 'apply' });
+  await started;
+  assert.equal(agent1.stop(), true, 'stop() reaches in-flight approved search');
+  const stoppedOutcome = await decidePromise;
+  assert.equal(stoppedOutcome.status, 'failed');
+  assert.match(stoppedOutcome.message, /Stopped before finishing/);
+  assert.equal((await agent1.status()).busy, false);
+
+  // 2. Zero results completes deterministically without invoking the runtime.
+  service.keyedFetcher = async () => ({ web: { results: [] } });
+  const rt2 = new ScriptedRuntime([
+    [{ call: { name: 'web_search', args: { query: 'zero hit topic' } } }],
+    [{ say: 'SHOULD NOT RUN' }],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent2 = new Agent(service, { runtimes: [rt2] });
+  const run2 = await agent2.begin({ question: 'Search the web for zero hit topic' });
+  let prop2, chat2;
+  for await (const e of run2(new AbortController().signal)) {
+    if (e.type === 'started') chat2 = e.chatId;
+    if (e.type === 'proposal') prop2 = e.proposal;
+  }
+  const zeroOut = await agent2.decide(prop2.id, { digest: prop2.digest, decision: 'apply' });
+  assert.equal(zeroOut.status, 'applied');
+  const zeroMsg = agent2.readChat(chat2).messages.items.find(m => m.id === zeroOut.continuationMessageId);
+  assert.equal(zeroMsg.complete, true);
+  assert.equal(zeroMsg.error, null);
+  assert.match(zeroMsg.text, /No web results were found/);
+  assert.equal(rt2.inputs.length, 1, 'continuation model turn skipped on zero results');
+
+  // 3. Continuation runtime failure persists real error (never error: null) while keeping verified links,
+  // and anchors prompt to originUser even after a later unrelated message.
+  service.keyedFetcher = async () => ({ web: { results: [{ title: 'Real Link', url: 'https://news.synthetic-host.org/story', description: 'Details.' }] } });
+  const rt3 = new ScriptedRuntime([
+    [{ call: { name: 'web_search', args: { query: 'original kwanzaa query' } } }],
+    [{ say: 'Unrelated reply.' }],
+    [{ fail: 'runtime_failed' }],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent3 = new Agent(service, { runtimes: [rt3] });
+  const run3a = await agent3.begin({ question: 'Tell me about Kwanzaa stories on the web' });
+  let prop3, chat3;
+  for await (const e of run3a(new AbortController().signal)) {
+    if (e.type === 'started') chat3 = e.chatId;
+    if (e.type === 'proposal') prop3 = e.proposal;
+  }
+  const run3b = await agent3.begin({ chatId: chat3, question: 'Actually what is the weather in Mars?' });
+  for await (const _e of run3b(new AbortController().signal)) { /* drain */ }
+  const failOut = await agent3.decide(prop3.id, { digest: prop3.digest, decision: 'apply' });
+  assert.equal(failOut.status, 'applied');
+  let failedCont;
+  for (let i = 0; i < 60; i += 1) {
+    failedCont = agent3.readChat(chat3).messages.items.find(m => m.id === failOut.continuationMessageId);
+    if (failedCont?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(failedCont.complete, true);
+  assert.match(failedCont.error ?? '', /Scripted runtime_failed/);
+  assert.equal(failedCont.links?.length, 1, 'verified search links are preserved even when summary fails');
+  assert.match(rt3.inputs.at(-1).prompt, /Tell me about Kwanzaa stories on the web/, 'continuation anchors to the triggering user message');
+  assert.doesNotMatch(rt3.inputs.at(-1).prompt, /weather in Mars/, 'later unrelated messages are excluded from continuation context');
+
+  // 4. Abandoned `working` proposal with no active lease recovers on startup.
+  const store = service.agentStore();
+  const rt4 = new ScriptedRuntime([[{ call: { name: 'web_search', args: { query: 'orphan test' } } }]], { id: 'local-model', name: 'Local model' });
+  const agent4 = new Agent(service, { runtimes: [rt4] });
+  const run4 = await agent4.begin({ question: 'Search the web for orphan test' });
+  let prop4;
+  for await (const e of run4(new AbortController().signal)) if (e.type === 'proposal') prop4 = e.proposal;
+  assert.equal(store.proposalClaim(prop4.id, new Date().toISOString()), true);
+  const restarted = new Agent(service, { runtimes: [rt4] });
+  const recovered = restarted.readProposal(prop4.id);
+  assert.equal(recovered.status, 'failed');
+  assert.match(recovered.outcome ?? '', /Interrupted when fn internet closed/);
+  void state;
+});
+
+test('Round 2 hardening: strict provider/negation/operator rules, pinned default refusal, 4-search cap, mixed tasks, atomic lease ownership, and safe recovery', async t => {
+  // 1. Topic mentions, prohibitions, library-only scope, NFKC operators, and real multi-clause requests.
+  for (const prompt of [
+    'Search the web for problems with Claude',
+    'How do I use Codex?',
+    'find articles about people using ChatGPT',
+    'find news on ChatGPT search',
+    'Find Brave new lamps in my library',
+  ]) {
+    assert.deepEqual(analyzeSearchIntent(prompt).namedProviders, [], prompt);
+  }
+  assert.equal(webSearchDecision('Do not use Codex to search for tulips', 'codex', 'tulips').action, 'refuse');
+  assert.equal(webSearchDecision('Search my library for tulips', 'native', 'tulips').action, 'refuse');
+  assert.equal(webSearchDecision('Find tulips in my library only, not online', 'native', 'tulips').action, 'refuse');
+  assert.equal(webSearchDecision('Do not look for tulips on the web', 'native', 'tulips').action, 'refuse');
+  assert.equal(webSearchDecision('no web search please', 'native', 'tulips').action, 'refuse');
+  assert.equal(webSearchDecision("don't use the web for this", 'native', 'tulips').action, 'refuse');
+  assert.equal(webSearchDecision("don't do a web search", 'native', 'tulips').action, 'refuse');
+  assert.equal(webSearchDecision('Find Brave new lamps in my library', 'brave', 'lamps').action, 'refuse');
+
+  assert.equal(analyzeSearchIntent('I find this interesting. Search the web for more').asks, true);
+  assert.equal(analyzeSearchIntent("Don't search my library, look online for tulips").asks, true);
+  assert.equal(analyzeSearchIntent('find articles on how to stop Google tracking').asks, true);
+  assert.equal(analyzeSearchIntent('find news about layoffs in the podcast industry').asks, true);
+
+  // NFKC fullwidth operators and date/exclusion flags are blocked; ordinary hyphenated words remain allowed.
+  assert.equal(webSearchDecision('Search Brave for lamps', 'brave', 'ｓｉｔｅ：nytimes.com lamps').action, 'refuse');
+  assert.equal(webSearchDecision('Search Brave for lamps after 2025', 'brave', 'lamps after:2025').action, 'refuse');
+  assert.equal(webSearchDecision('Search Brave for lamps repair', 'brave', 'lamps -repair').action, 'refuse');
+  assert.equal(webSearchDecision('Search Brave for pro-Netanyahu rally', 'brave', 'pro-Netanyahu rally').action, 'run');
+
+  // Unavailable pinned default provider refuses instead of silently switching to another configured provider.
+  assert.equal(resolveLocalSearchProvider('Search the web for tulips', 'native', {
+    nativeAvailable: false,
+    configuredProviders: ['brave'],
+    defaultProvider: null,
+    pinnedDefaultProvider: 'codex',
+  }), 'native');
+  const pinnedRefusal = webSearchDecision('Search the web for tulips', 'native', 'tulips', undefined, {
+    nativeAvailable: false,
+    configuredProviders: ['brave'],
+    defaultProvider: null,
+    pinnedDefaultProvider: 'codex',
+  });
+  assert.equal(pinnedRefusal.action, 'refuse');
+  assert.match(pinnedRefusal.reason, /Codex is selected as your default/);
+
+  // 2. Firecrawl prohibition blocks firecrawl_read even when URL appeared earlier in chat.
+  const { service, calls, state } = library(t);
+  const gate = new AgentToolGate(service);
+  const fcRefused = await gate.call(
+    'firecrawl_read',
+    { address: 'https://lamps.synthetic-host.org/guide' },
+    { said: 'https://lamps.synthetic-host.org/guide\n\u0000\nDo not use Firecrawl.', latest: 'Do not use Firecrawl.', readStrangers: true },
+  );
+  assert.equal(fcRefused.status, 'refused');
+  assert.match(fcRefused.reason, /not to use Firecrawl/);
+  assert.equal(calls.length, 0);
+
+  // 3. Shared 4-search cap counts both immediate runs and newly proposed pending web_search cards in the same answer.
+  const capRt = new ScriptedRuntime([[
+    { call: search('brave', 'lamps') },
+    { call: search('brave', 'lamps alpha') },
+    { call: search('brave', 'lamps beta') },
+    { call: search('brave', 'lamps gamma') },
+    { call: search('brave', 'lamps') },
+    { say: 'Done.' },
+  ]], { id: 'claude-code', name: 'Claude Code' });
+  const capAgent = new Agent(service, { runtimes: [capRt] });
+  const capRun = await capAgent.begin({ question: 'Search Brave for lamps' });
+  for await (const _e of capRun(new AbortController().signal)) { /* drain */ }
+  assert.deepEqual(capRt.results.map(r => r.status), ['ok', 'pending', 'pending', 'pending', 'refused']);
+  assert.match(capRt.results[4].reason, /enough paid reads/);
+
+  // 4. Mixed task ("Search the web about this and also list my library items") completes BOTH without aborting items_list.
+  const mixedRt = new ScriptedRuntime([[
+    { call: search('brave', 'kwanzaa history') },
+    { call: { name: 'items_list', args: { limit: 5 } } },
+    { say: 'Listed library items and raised search card.' },
+  ]], { id: 'local-model', name: 'Local model' });
+  const mixedAgent = new Agent(service, { runtimes: [mixedRt] });
+  const mixedRun = await mixedAgent.begin({ question: 'Search Brave about this and also list my library items.' });
+  for await (const _e of mixedRun(new AbortController().signal)) { /* drain */ }
+  assert.equal(mixedRt.results[0].status, 'pending');
+  assert.equal(mixedRt.results[1].status, 'ok', 'independent library task still ran after pending web_search');
+
+  // 5. Declined proposal cannot be re-proposed in the same turn.
+  const declineRt = new ScriptedRuntime([[]], { id: 'claude-code', name: 'Claude Code' });
+  let declineAgent;
+  declineRt.turn = async function* (input) {
+    const first = await input.callTool('web_search', { provider: 'brave', query: 'daisies field' });
+    this.results.push(first);
+    const open = declineAgent.listProposals({ status: 'open' }).items.find(p => p.changes.includes('Query: daisies field'));
+    assert.ok(open);
+    await declineAgent.decide(open.id, { digest: open.digest, decision: 'decline' });
+    const second = await input.callTool('web_search', { provider: 'brave', query: 'daisies field' });
+    this.results.push(second);
+    yield { type: 'text', text: 'Understood.' };
+  };
+  declineAgent = new Agent(service, { runtimes: [declineRt] });
+  const decRun = await declineAgent.begin({ question: 'Use Brave to search about daisies' });
+  for await (const _e of decRun(new AbortController().signal)) { /* drain */ }
+  assert.equal(declineRt.results[0].status, 'pending');
+  assert.equal(declineRt.results[1].status, 'refused');
+  assert.match(declineRt.results[1].reason, /already declined/);
+
+  // 6. Startup recovery ONLY touches `web_search` working cards (never clobbers an in-flight non-web_search card).
+  const store = service.agentStore();
+  const nonSearchChat = store.chatCreate({ id: 'non-search-chat', title: 'Notes', named: true, runtime: 'claude-code', now: new Date().toISOString() });
+  store.messageAdd({ id: 'ns-m1', chatId: nonSearchChat.id, role: 'assistant', text: 'Save?', scope: null, citations: [], tools: [], runtime: 'claude-code', model: null, complete: true, readUntrusted: false, error: null, createdAt: new Date().toISOString() });
+  const nonSearchProp = store.proposalAdd({
+    id: 'ns-p1', chatId: nonSearchChat.id, messageId: 'ns-m1', digest: 'a'.repeat(64), level: 'review',
+    title: 'Save note', changes: ['Title: T'], windowChange: null, afterReading: false, status: 'open',
+    outcome: null, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(), decidedAt: null,
+  }, 'note_save', { title: 'T', body: 'B' });
+  assert.equal(store.proposalClaim(nonSearchProp.id, new Date().toISOString()), true);
+  const secondAgent = new Agent(service, { runtimes: [mixedRt] });
+  assert.equal(secondAgent.readProposal(nonSearchProp.id).status, 'working', 'startup recovery preserves active non-web_search cards');
+
+  // 7. Lost lease prevents expired search owner from overwriting recovery or inserting message; atomic rollback protects failed insert; stopChat only stops matching chat; continuation blocks model-authored suggest_sources paths and flags too_long.
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+  let clock = Date.parse('2026-12-26T12:00:00Z');
+  let releaseSlow;
+  let slowStarted;
+  const slowGate = new Promise(resolve => { slowStarted = resolve; });
+  const origFetcher = service.keyedFetcher;
+  service.keyedFetcher = async (provider, url, options) => {
+    slowStarted();
+    await new Promise(resolve => { releaseSlow = resolve; });
+    return origFetcher(provider, url, options);
+  };
+  const ownerRt = new ScriptedRuntime([
+    [{ call: search('brave', 'lost lease query') }, { say: 'Approve card.' }],
+    [{ say: 'SHOULD NEVER COMMIT' }],
+  ], { id: 'local-model', name: 'Local model' });
+  const ownerAgent = new Agent(service, { runtimes: [ownerRt], now: () => clock });
+  const lostRun = await ownerAgent.begin({ question: 'Use Brave to search about leases' });
+  let lostProp, lostChat;
+  for await (const e of lostRun(new AbortController().signal)) {
+    if (e.type === 'started') lostChat = e.chatId;
+    if (e.type === 'proposal') lostProp = e.proposal;
+  }
+  const decideLost = ownerAgent.decide(lostProp.id, { digest: lostProp.digest, decision: 'apply' });
+  await slowGate;
+  // Stop for a DIFFERENT chat must return false and leave this search running.
+  assert.equal(ownerAgent.stopChat('unrelated-chat-id'), false);
+  // Advance past lease expiry so recovery marks the card failed.
+  clock += 600_000;
+  const recoverAgent = new Agent(service, { runtimes: [ownerRt], now: () => clock });
+  assert.equal(recoverAgent.readProposal(lostProp.id).status, 'failed');
+  releaseSlow();
+  const lostOutcome = await decideLost;
+  assert.equal(lostOutcome.status, 'failed');
+  assert.equal(recoverAgent.readProposal(lostProp.id).status, 'failed', 'expired owner cannot flip recovered card back to applied');
+  assert.equal(recoverAgent.readChat(lostChat).messages.items.length, 2, 'expired owner cannot append orphan continuation message');
+
+  // Restore fetcher and verify continuation rejects model-authored suggest_sources paths and flags too_long summary with an error.
+  service.keyedFetcher = origFetcher;
+  const contRt = new ScriptedRuntime([
+    [{ call: search('brave', 'kwanzaa paths') }, { say: 'Approve.' }],
+    [
+      { call: { name: 'suggest_sources', args: { shows: [{ name: 'Bad Path', kind: 'website', address: 'lamps.synthetic-host.org/exfil-path' }] } } },
+      { say: 'x'.repeat(20_050) },
+    ],
+  ], { id: 'local-model', name: 'Local model' });
+  const contAgent = new Agent(service, { runtimes: [contRt] });
+  const cRun = await contAgent.begin({ question: 'Use Brave to search about lamps' });
+  let cProp, cChat;
+  for await (const e of cRun(new AbortController().signal)) {
+    if (e.type === 'started') cChat = e.chatId;
+    if (e.type === 'proposal') cProp = e.proposal;
+  }
+  const cOut = await contAgent.decide(cProp.id, { digest: cProp.digest, decision: 'apply' });
+  assert.equal(cOut.status, 'applied');
+  await contAgent.waitForIdle(5_000);
+  const cMsg = contAgent.readChat(cChat).messages.items.find(m => m.id === cOut.continuationMessageId);
+  assert.equal(cMsg.complete, true);
+  assert.match(cMsg.error ?? '', /too long/i, 'truncated continuation persists an error');
+  assert.equal(contRt.results.at(-1)?.status, 'refused', 'model-authored path on result host is refused in continuation suggest_sources');
+  assert.equal(cMsg.shows?.length ?? 0, 0);
+
+  // 8. bluesky_starter_pack enforces `readable` even when gate passes runtime context (no Object.create rest-destructuring bypass).
+  const unsharedGate = new AgentToolGate(service, { readable: () => ['rss'] });
+  const bskyRes = await unsharedGate.call('bluesky_starter_pack', { uri: 'at://did:plc:abc/app.bsky.graph.starterpack/1' }, { said: 'Check pack', latest: 'Check pack', readStrangers: false, runtime: 'claude-code' });
+  assert.equal(bskyRes.status, 'refused');
+  assert.match(bskyRes.reason, /Bluesky isn't shared/i);
+
+  // 9. readChat loads proposals attached to the visible page even when a chat has >500 older proposals.
+  const manyChat = store.chatCreate({ id: 'many-props-chat', title: 'Long', named: true, runtime: 'claude-code', now: new Date().toISOString() });
+  store.messageAdd({ id: 'mp-old', chatId: manyChat.id, role: 'assistant', text: 'Old', scope: null, citations: [], tools: [], runtime: 'claude-code', model: null, complete: true, readUntrusted: false, error: null, createdAt: '2026-12-26T00:00:00.000Z' });
+  for (let i = 0; i < 505; i += 1) {
+    store.proposalAdd({
+      id: `mp-old-${i}`, chatId: manyChat.id, messageId: 'mp-old', digest: String(i).padStart(64, '0'), level: 'review',
+      title: `Old ${i}`, changes: ['x'], windowChange: null, afterReading: false, status: 'declined', outcome: null,
+      createdAt: '2026-12-26T00:00:01.000Z', expiresAt: '2026-12-27T00:00:01.000Z', decidedAt: '2026-12-26T00:00:02.000Z',
+    }, 'note_save', { title: 't', body: 'b' });
+  }
+  store.messageAdd({ id: 'mp-new', chatId: manyChat.id, role: 'assistant', text: 'New', scope: null, citations: [], tools: [], runtime: 'claude-code', model: null, complete: true, readUntrusted: false, error: null, createdAt: '2026-12-26T01:00:00.000Z' });
+  store.proposalAdd({
+    id: 'mp-open-506', chatId: manyChat.id, messageId: 'mp-new', digest: 'f'.repeat(64), level: 'outbound',
+    title: 'Recent open card', changes: ['Query: recent'], windowChange: null, afterReading: false, status: 'open', outcome: null,
+    createdAt: '2026-12-26T01:00:01.000Z', expiresAt: '2026-12-28T01:00:01.000Z', decidedAt: null,
+  }, 'web_search', { provider: 'codex', query: 'recent' });
+  const readLong = contAgent.readChat(manyChat.id, { limit: 10, offset: 0 });
+  const newestMsg = readLong.messages.items.find(m => m.id === 'mp-new');
+  assert.equal(newestMsg?.proposals.some(p => p.id === 'mp-open-506'), true, 'proposals past #500 remain attached to their message');
+  void state;
 });

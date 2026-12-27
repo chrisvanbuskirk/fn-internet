@@ -26,11 +26,13 @@ function markdownLink(url: string): string | null {
   return link ? link.replace(/[()<>\s`"']/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`) : null;
 }
 
+const MARKDOWN_CITATION_LINK = /\[([^\]\n]+)\]\(\s*(item:[A-Za-z0-9-]+(?:@\d{1,6}(?:\.\d{1,17})?)?)\s*\)/g;
+
 /** The answer as it reads on screen, with each citation as its title. */
 function answerBody(message: CopyMessage, format: CopyFormat): { body: string; cited: CopyCitation[] } {
   const known = new Map(message.citations.map(cited => [citationKey(cited), cited]));
   const cited: CopyCitation[] = [];
-  const body = citationParts(message.text.replace(/\n{3,}/g, '\n\n')).map(part => {
+  const resolveInline = (raw: string) => citationParts(raw).map(part => {
     if (typeof part === 'string') return part;
     const item = known.get(citationKey(part));
     if (!item) return part.raw;
@@ -38,8 +40,30 @@ function answerBody(message: CopyMessage, format: CopyFormat): { body: string; c
     if (format === 'text') return oneLine(citationTitle(item));
     const link = markdownLink(item.url);
     return link ? `[${markdownText(citationTitle(item))}](${link})` : markdownText(citationTitle(item));
-  }).join('').trim();
-  return { body, cited };
+  }).join('');
+
+  const normalized = message.text.replace(/\n{3,}/g, '\n\n');
+  let out = '';
+  let lastIndex = 0;
+  for (const match of normalized.matchAll(MARKDOWN_CITATION_LINK)) {
+    const start = match.index ?? 0;
+    const label = match[1]!;
+    const target = match[2]!;
+    const parsed = citationParts(target).find(part => typeof part !== 'string');
+    const item = parsed ? known.get(citationKey(parsed)) : undefined;
+    if (!item) continue;
+    out += resolveInline(normalized.slice(lastIndex, start));
+    if (!cited.includes(item)) cited.push(item);
+    if (format === 'text') {
+      out += oneLine(label);
+    } else {
+      const link = markdownLink(item.url);
+      out += link ? `[${label}](${link})` : label;
+    }
+    lastIndex = start + match[0].length;
+  }
+  out += resolveInline(normalized.slice(lastIndex));
+  return { body: out.trim(), cited };
 }
 
 const SETTLED: Record<CopyCard['state'], string> = { open: 'Not answered.', working: 'Not answered.', applied: 'Done.', declined: 'Not changed.', expired: 'Ran out without being applied.', failed: 'It failed.' };

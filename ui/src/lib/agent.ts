@@ -9,9 +9,20 @@ import { dispatchUiAction } from './ui-actions.ts';
 import { turnEnded } from './live-turn.ts';
 import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent } from './composer-draft.ts';
 export { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent };
-import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
+import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, SearchLink, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
 
-export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; message: string | null; audioNoteId?: string | undefined; queueChanged?: true | undefined }
+export interface Proposal { card: ConfirmationCard; state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: true | undefined }
+
+export interface ProposalOverlay {
+  state: Proposal['state'];
+  decision?: 'apply' | 'decline' | undefined;
+  message: string | null;
+  notice?: string | null | undefined;
+  audioNoteId?: string | undefined;
+  queueChanged?: true | undefined;
+  /** True when the server marked the card applied but the local desktop window action (e.g. host settings) failed. */
+  localFailure?: true | undefined;
+}
 
 export interface Exchange {
   id: number;
@@ -25,16 +36,22 @@ export interface Exchange {
   started: boolean;
   /** The last tool it used, to say what it's doing. */
   tool?: string;
+  /** Live human-readable status from the core while the turn is running. */
+  status?: string | undefined;
   /** The stored answer this is, once the server has started it. */
   messageId?: string;
   /** Results its web searches found that look like feeds, each with an add button. They're stored with the answer too. */
   feeds?: SearchFeed[];
+  /** Verified web search result URLs returned directly by the core's web_search tool. Stored with the answer too. */
+  links?: SearchLink[];
   /** Podcasts or channels it named, each with an add button. They're stored with the answer too. */
   shows?: SuggestedShow[];
   /** Changes it made with no card, each with Undo. They aren't stored, so they're only on the answer while it's on screen. */
   changes?: QuickChange[];
   /** Whether the chat read strangers' words by the end of this turn. */
   readUntrusted?: boolean;
+  /** Follow-up assistant messages generated after approving web_search cards (used in views without ChatSoFar). */
+  continuations?: ChatMessage[];
 }
 
 /** Replies the agent offered after its last answer, and what a click needs to send one. */
@@ -49,6 +66,8 @@ export interface AgentThread {
 let threads = new Map<string, AgentThread>();
 // One-click Undo handles keyed by stored messageId so they survive post-turn chat reload in Agent.tsx.
 let messageChanges = new Map<string, QuickChange[]>();
+// Shared per-card proposal overlay keyed by card.id so live -> stored handoffs never drop in-flight clicks or retryable notices.
+let proposalStates = new Map<string, ProposalOverlay>();
 let active: AbortController | null = null;
 let nextExchange = 1;
 const listeners = new Set<() => void>();
@@ -64,6 +83,20 @@ export function useMessageChanges(messageId: string): QuickChange[] {
     listener => { listeners.add(listener); return () => listeners.delete(listener); },
     () => messageChanges.get(messageId) ?? EMPTY_CHANGES,
   );
+}
+
+export function useProposalOverlay(cardId: string): ProposalOverlay | undefined {
+  return useSyncExternalStore(subscribe, () => proposalStates.get(cardId));
+}
+
+function setProposalOverlay(cardId: string, overlay: ProposalOverlay): void {
+  proposalStates = new Map(proposalStates);
+  proposalStates.set(cardId, overlay);
+  if (proposalStates.size > 120) {
+    const oldest = proposalStates.keys().next().value;
+    if (oldest) proposalStates.delete(oldest);
+  }
+  notify();
 }
 
 function recordMessageChange(messageId: string, change: QuickChange): void {
@@ -241,8 +274,22 @@ export async function agentFree(): Promise<boolean> {
   }
 }
 
+export function clearBusyElsewhere(): void {
+  setBusyElsewhere(false);
+}
+
 export async function stopElsewhere(): Promise<void> {
   await agentApi('/agent/stop', { method: 'POST', body: {} });
+  setBusyElsewhere(false);
+}
+
+/** Stops only the specified chat's active turn or approved web search, avoiding accidental cancellation of another chat. */
+export async function stopChat(chatId: string | null): Promise<void> {
+  if (!chatId) {
+    await stopElsewhere();
+    return;
+  }
+  await agentApi(`/agent/chats/${encodeURIComponent(chatId)}/stop`, { method: 'POST', body: {} });
   setBusyElsewhere(false);
 }
 
@@ -386,11 +433,22 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       started = true;
       update(exchange => ({ ...exchange, started: true, messageId: event.messageId }));
     }
-    else if (event.type === 'tool') update(exchange => ({ ...exchange, tool: event.name, ...(event.readUntrusted ? { readUntrusted: true } : {}) }));
+    else if (event.type === 'progress') update(exchange => ({ ...exchange, status: event.text }));
+    else if (event.type === 'tool') update(exchange => ({
+      ...exchange,
+      tool: event.name,
+      ...(event.status === 'pending'
+        ? { status: 'Waiting for approval' }
+        : event.status === 'refused' || event.status === 'error'
+          ? { status: 'Working' }
+          : {}),
+      ...(event.readUntrusted ? { readUntrusted: true } : {}),
+    }));
     // The person named it in what they just asked, so it runs now, in Connections, where they choose what to add.
     else if (event.type === 'search') openDirectorySearch(event.search);
     else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
+    else if (event.type === 'links') update(exchange => ({ ...exchange, links: [...(exchange.links ?? []), ...event.links.filter(link => !exchange.links?.some(shown => shown.url === link.url))] }));
     else if (event.type === 'undo') {
       update(exchange => {
         if (exchange.messageId) recordMessageChange(exchange.messageId, event.undo);
@@ -399,9 +457,21 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     }
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
     else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope: replyScope, runtime, model } }));
-    else if (event.type === 'text') update(exchange => ({ ...exchange, text: exchange.text + event.text }));
-    else if (event.type === 'proposal') update(exchange => ({ ...exchange, proposals: [...exchange.proposals, { card: event.proposal, state: 'open', message: null }] }));
-    else if (event.type === 'citations') update(exchange => ({ ...exchange, citations: event.items }));
+    else if (event.type === 'text') update(exchange => ({
+      ...exchange,
+      text: exchange.text + event.text,
+      ...(event.text.trim() ? { status: (exchange.links?.length || exchange.feeds?.length) ? 'Writing summary' : 'Writing answer' } : {}),
+    }));
+    else if (event.type === 'proposal') update(exchange => (
+      exchange.proposals.some(existing => existing.card.id === event.proposal.id)
+        ? exchange
+        : { ...exchange, proposals: [...exchange.proposals, { card: event.proposal, state: 'open', message: null }] }
+    ));
+    else if (event.type === 'citations') update(exchange => ({
+      ...exchange,
+      citations: event.items,
+      ...(event.text !== undefined ? { text: event.text } : {}),
+    }));
     else if (event.type === 'error') update(exchange => ({ ...exchange, error: event.message }));
     else if (event.type === 'done' && event.readUntrusted !== undefined) update(exchange => ({ ...exchange, readUntrusted: event.readUntrusted }));
   };
@@ -471,31 +541,158 @@ async function serverReady(): Promise<void> {
 }
 
 /** Carries out a person's decision. The server claims the card first, so one that ran out or was used changes nothing here. */
-export async function decideCard(card: ConfirmationCard, decision: 'apply' | 'decline'): Promise<ConfirmationOutcome> {
+export async function decideCard(
+  card: ConfirmationCard,
+  decision: 'apply' | 'decline',
+  context?: { chatId?: string; threadKey?: string },
+): Promise<ConfirmationOutcome> {
   try {
     const inWindow = decision === 'apply' && card.windowChange;
     const response = await agentFetch(`/proposals/${encodeURIComponent(card.id)}`, 'POST', { digest: card.digest, decision, ...(inWindow ? { fromWindow: true } : {}) });
     const data = await response.json() as ConfirmationOutcome & { error?: string };
     if (response.ok && data.status === 'applied' && inWindow) {
       try { await applyInWindow(card.windowChange!); }
-      catch (error) { return { status: 'failed', message: error instanceof Error ? error.message : typeof error === 'string' ? error : 'The app could not complete that action.' }; }
+      catch (error) { return { status: 'failed', message: error instanceof Error ? error.message : typeof error === 'string' ? error : 'The app could not complete that action.', localFailure: true }; }
     }
     if (data.status === 'applied' && data.podcastsChanged) window.dispatchEvent(new Event('podcast-playback-changed'));
     if (data.status === 'applied' && data.queueChanged) window.dispatchEvent(new Event('fn:open-up-next'));
     if (data.status === 'applied' && (data.notesChanged || data.audioNoteId)) window.dispatchEvent(new Event('fn:notes-changed'));
+    if (data.status === 'applied' && data.continuationMessageId) {
+      window.dispatchEvent(new CustomEvent('fn:chat-continued', {
+        detail: {
+          ...(context?.chatId ? { chatId: context.chatId } : {}),
+          ...(context?.threadKey ? { threadKey: context.threadKey } : {}),
+          messageId: data.continuationMessageId,
+        },
+      }));
+    }
     return response.ok ? data : { status: 'failed', message: data.error || 'That change could not be made.' };
   } catch (error) {
-    return { status: 'failed', message: typeof error === 'string' ? error : 'The local server could not be reached.' };
+    // On an ambiguous transport error we do not know whether the server applied the card, so keep it open and trigger a status reload.
+    window.dispatchEvent(new CustomEvent('fn:chat-continued', {
+      detail: {
+        ...(context?.chatId ? { chatId: context.chatId } : {}),
+        ...(context?.threadKey ? { threadKey: context.threadKey } : {}),
+      },
+    }));
+    return { status: 'unavailable', message: typeof error === 'string' ? error : 'Could not reach the local server. Try again in a moment.', retryable: true };
   }
 }
 
+async function pollExchangeContinuation(key: string, exchangeId: number, chatId: string, messageId: string): Promise<void> {
+  let consecutiveErrors = 0;
+  try {
+    for (let attempt = 0; attempt < 450; attempt += 1) {
+      const current = threads.get(key);
+      if (!current || !current.exchanges.some(exchange => exchange.id === exchangeId)) return;
+      try {
+        let found: ChatMessage | undefined;
+        const first: { messages: { items: ChatMessage[]; total: number; nextOffset: number | null } } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=0`);
+        found = first.messages.items.find(message => message.id === messageId);
+        if (!found && first.messages.total > 100) {
+          // Check the trailing page first so very long chats find the newly appended continuation in one request.
+          const tailOffset = Math.max(100, first.messages.total - 100);
+          const tail: { messages: { items: ChatMessage[]; nextOffset: number | null } } = await agentApi(`/agent/chats/${encodeURIComponent(chatId)}?limit=100&offset=${tailOffset}`);
+          found = tail.messages.items.find(message => message.id === messageId);
+        }
+        consecutiveErrors = 0;
+        const stillPresent = threads.get(key)?.exchanges.some(exchange => exchange.id === exchangeId);
+        if (!stillPresent) return;
+        if (found) {
+          publish(key, thread => ({
+            ...thread,
+            exchanges: thread.exchanges.map(exchange => {
+              if (exchange.id !== exchangeId) return exchange;
+              const prev = exchange.continuations ?? [];
+              const exists = prev.some(entry => entry.id === found!.id);
+              const next = exists ? prev.map(entry => entry.id === found!.id ? found! : entry) : [...prev, found!];
+              return { ...exchange, continuations: next };
+            }),
+          }));
+          if (found.complete) return;
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Chat not found.') return;
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 8) return;
+        await new Promise(resolve => setTimeout(resolve, Math.min(2_500, 800 * consecutiveErrors)));
+        continue;
+      }
+      await new Promise(resolve => setTimeout(resolve, 800));
+    }
+  } finally {
+    setBusyElsewhere(false);
+  }
+}
+
+function overlayFromOutcome(decision: 'apply' | 'decline', outcome: ConfirmationOutcome): ProposalOverlay {
+  if (outcome.status === 'applied') {
+    return {
+      state: 'applied',
+      decision,
+      message: outcome.detail ?? null,
+      notice: null,
+      ...(outcome.audioNoteId ? { audioNoteId: outcome.audioNoteId } : {}),
+      ...(outcome.queueChanged ? { queueChanged: true as const } : {}),
+    };
+  }
+  if (outcome.status === 'declined') {
+    return { state: 'declined', decision, message: null, notice: null };
+  }
+  if (outcome.status === 'unavailable' && outcome.retryable) {
+    return { state: 'open', message: null, notice: outcome.message };
+  }
+  return { state: 'failed', decision, message: outcome.message, notice: null, ...(outcome.status === 'failed' && outcome.localFailure ? { localFailure: true as const } : {}) };
+}
+
+/** Retries briefly when a person clicks Yes right as the originating answer is finishing its final words. */
+async function decideCardSettling(
+  card: ConfirmationCard,
+  decision: 'apply' | 'decline',
+  context?: { chatId?: string; threadKey?: string },
+): Promise<ConfirmationOutcome> {
+  let outcome = await decideCard(card, decision, context);
+  if (decision !== 'apply') return outcome;
+  for (let retry = 0; retry < 6; retry += 1) {
+    if (outcome.status !== 'unavailable' || !outcome.retryable || !/Wait for the current answer to finish/i.test(outcome.message)) break;
+    await new Promise(resolve => setTimeout(resolve, 400));
+    outcome = await decideCard(card, decision, context);
+  }
+  return outcome;
+}
+
+/** Decides a stored card through the shared proposal state store so live/stored handoffs stay seamless. */
+export async function decideStoredCard(card: ConfirmationCard, decision: 'apply' | 'decline', chatId: string): Promise<ConfirmationOutcome> {
+  if (proposalStates.get(card.id)?.state === 'working') {
+    return { status: 'unavailable', message: 'This card is already being processed.', retryable: true };
+  }
+  setProposalOverlay(card.id, { state: 'working', decision, message: null, notice: null });
+  const outcome = await decideCardSettling(card, decision, { chatId });
+  setProposalOverlay(card.id, overlayFromOutcome(decision, outcome));
+  return outcome;
+}
+
 export async function decide(key: string, exchangeId: number, card: ConfirmationCard, decision: 'apply' | 'decline'): Promise<ConfirmationOutcome> {
-  const mark = (state: Proposal['state'], message: string | null = null, extra: Pick<Proposal, 'audioNoteId' | 'queueChanged'> = {}) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id !== exchangeId ? exchange : { ...exchange, proposals: exchange.proposals.map(proposal => proposal.card.id === card.id ? { ...proposal, state, message, ...extra } : proposal) }) }));
-  mark('working');
-  const outcome = await decideCard(card, decision);
-  if (outcome.status === 'applied') mark('applied', outcome.detail ?? null, { ...(outcome.audioNoteId ? { audioNoteId: outcome.audioNoteId } : {}), ...(outcome.queueChanged ? { queueChanged: true } : {}) });
-  else if (outcome.status === 'declined') mark('declined');
-  else mark('failed', outcome.message);
+  if (proposalStates.get(card.id)?.state === 'working') {
+    return { status: 'unavailable', message: 'This card is already being processed.', retryable: true };
+  }
+  const syncOverlay = (overlay: ProposalOverlay) => {
+    setProposalOverlay(card.id, overlay);
+    publish(key, thread => ({
+      ...thread,
+      exchanges: thread.exchanges.map(exchange => exchange.id !== exchangeId ? exchange : {
+        ...exchange,
+        proposals: exchange.proposals.map(proposal => proposal.card.id === card.id ? { ...proposal, ...overlay } : proposal),
+      }),
+    }));
+  };
+  syncOverlay({ state: 'working', decision, message: null, notice: null });
+  const chatId = threads.get(key)?.threadId ?? undefined;
+  const outcome = await decideCardSettling(card, decision, { ...(chatId ? { chatId } : {}), threadKey: key });
+  syncOverlay(overlayFromOutcome(decision, outcome));
+  if (outcome.status === 'applied' && outcome.continuationMessageId && chatId) {
+    void pollExchangeContinuation(key, exchangeId, chatId, outcome.continuationMessageId);
+  }
   return outcome;
 }
 

@@ -11,24 +11,39 @@ export type AnswerBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4; text: string }
   | { type: 'paragraph'; text: string }
   | { type: 'ul'; items: string[] }
-  | { type: 'ol'; items: string[] }
+  | { type: 'ol'; start: number; items: string[] }
   | { type: 'quote'; lines: string[] }
   | { type: 'code'; text: string }
   | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'hr' };
+
+export interface ParseInlineOptions {
+  /**
+   * Returns a normalized link target when `[label](target)` is a core-verified library citation or
+   * web_search link; returns null for everything else so unverified links remain literal text.
+   */
+  matchLinkTarget?: (rawTarget: string) => { kind: 'citation' | 'web'; target: string } | null;
+  /**
+   * Returns a normalized URL when a bare `http(s)://...` token is a core-verified web_search link;
+   * returns null for everything else (while still shielding URL characters like `_` from emphasis).
+   */
+  matchBareUrl?: (rawUrl: string) => string | null;
+}
 
 export type AnswerInline =
   | { type: 'text'; text: string }
   | { type: 'code'; text: string }
   | { type: 'strong'; children: AnswerInline[] }
   | { type: 'em'; children: AnswerInline[] }
-  | { type: 'del'; children: AnswerInline[] };
+  | { type: 'del'; children: AnswerInline[] }
+  | { type: 'link'; kind: 'citation' | 'web'; target: string; children: AnswerInline[] }
+  | { type: 'url'; url: string; text: string };
 
 const FENCE = /^\s{0,3}(`{3,})/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
 const HR = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
-const UL_ITEM = /^\s{0,3}[-*•]\s+(.*)$/;
-const OL_ITEM = /^\s{0,3}\d+[.)]\s+(.*)$/;
+const UL_ITEM = /^[ \t]{0,12}[-*•]\s+(.*)$/;
+const OL_ITEM = /^\s{0,3}(\d+)[.)]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 const TABLE_SEP = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/;
 const MAX_TABLE_COLS = 12;
@@ -123,15 +138,17 @@ export function parseAnswerBlocks(raw: string): AnswerBlock[] {
       continue;
     }
 
-    if (OL_ITEM.test(line)) {
+    const firstOl = OL_ITEM.exec(line);
+    if (firstOl) {
+      const start = Math.max(1, Number(firstOl[1]) || 1);
       const items: string[] = [];
       while (i < lines.length) {
         const match = OL_ITEM.exec(lines[i]!);
         if (!match) break;
-        items.push(match[1]!);
+        items.push(match[2]!);
         i += 1;
       }
-      blocks.push({ type: 'ol', items });
+      blocks.push({ type: 'ol', start, items });
       continue;
     }
 
@@ -194,8 +211,88 @@ function findClosing(text: string, from: number, marker: string, boundaryCheck: 
   return -1;
 }
 
-/** Parses inline bold, italic, strikethrough, and inline code without creating links, images, or HTML. */
-export function parseAnswerInline(text: string, depth = 0): AnswerInline[] {
+const MAX_PAREN_DEPTH = 4;
+const BARE_URL_START = /^https?:\/\//i;
+const TRAILING_URL_PUNCT = /[.,;:!?]+$/;
+
+/** Scans a balanced-parenthesis Markdown link `[label](target)` starting at `[` on a single line. */
+function scanMarkdownLink(text: string, start: number, allowImage = false): { label: string; target: string; end: number } | null {
+  // Never treat image syntax `![alt](url)` as a link unless explicitly scanning an image span to keep literal.
+  if (!allowImage && start > 0 && text[start - 1] === '!') return null;
+  let j = start + 1;
+  let bracketDepth = 1;
+  while (j < text.length && text[j] !== '\n') {
+    const ch = text[j]!;
+    if (ch === '[') {
+      bracketDepth += 1;
+      if (bracketDepth > 2) return null;
+    } else if (ch === ']') {
+      bracketDepth -= 1;
+      if (bracketDepth === 0) break;
+    }
+    j += 1;
+  }
+  if (j >= text.length || text[j] !== ']' || text[j + 1] !== '(') return null;
+  let k = j + 2;
+  let parenDepth = 1;
+  while (k < text.length && text[k] !== '\n') {
+    const ch = text[k]!;
+    if (ch === '(') {
+      parenDepth += 1;
+      if (parenDepth > MAX_PAREN_DEPTH) return null;
+    } else if (ch === ')') {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        const label = text.slice(start + 1, j);
+        const rawTarget = text.slice(j + 2, k).trim();
+        if (!rawTarget) return null;
+        // Support optional Markdown link title: `[Title](https://example.org "Optional Title")` or `'Optional Title'`.
+        const titled = /^(\S+)\s+(?:"[^"\n]*"|'[^'\n]*')$/.exec(rawTarget);
+        const target = titled ? titled[1]! : rawTarget;
+        if (!target || /\s/.test(target)) return null;
+        return { label, target, end: k + 1 };
+      }
+    } else if (/\s/.test(ch)) {
+      // Allow whitespace inside an optional quoted title at the end of `(... "title")`.
+      const tail = text.slice(k);
+      const titleMatch = /^\s+(?:"[^"\n]*"|'[^'\n]*')\s*\)/.exec(tail);
+      if (titleMatch && parenDepth === 1) {
+        const closeAt = k + titleMatch[0].length - 1;
+        const label = text.slice(start + 1, j);
+        const target = text.slice(j + 2, k).trim();
+        if (!target || /\s/.test(target)) return null;
+        return { label, target, end: closeAt + 1 };
+      }
+      return null;
+    }
+    k += 1;
+  }
+  return null;
+}
+
+/** Scans a bare `http(s)://...` URL starting at `start`, preserving balanced parentheses (e.g. Wikipedia URLs). */
+function scanBareUrl(text: string, start: number): number {
+  let end = start;
+  let parenDepth = 0;
+  while (end < text.length) {
+    const ch = text[end]!;
+    if (/[\s<>[\]"']/.test(ch)) break;
+    if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')') {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+    }
+    end += 1;
+  }
+  return end;
+}
+
+/**
+ * Parses inline bold, italic, strikethrough, inline code, and (when `options` supplies matchers)
+ * core-verified Markdown links and bare URLs without creating unverified links, images, or HTML.
+ */
+export function parseAnswerInline(text: string, depth = 0, options?: ParseInlineOptions): AnswerInline[] {
   if (!text || depth >= MAX_INLINE_DEPTH) return text ? [{ type: 'text', text }] : [];
   const out: AnswerInline[] = [];
   let plain = '';
@@ -222,12 +319,73 @@ export function parseAnswerInline(text: string, depth = 0): AnswerInline[] {
       }
     }
 
+    // Image syntax `![alt](url)` stays completely literal — never rendered as an image or linkified inside.
+    if (ch === '!' && text[i + 1] === '[') {
+      const img = scanMarkdownLink(text, i + 1, true);
+      if (img) {
+        plain += text.slice(i, img.end);
+        i = img.end;
+        continue;
+      }
+    }
+
+    // Verified Markdown link: `[label](target)` — checked before emphasis so URLs with `_` or `*` and
+    // formatted labels like `[**Title**](url)` parse cleanly without corrupting the target URL.
+    if (ch === '[' && options?.matchLinkTarget) {
+      const link = scanMarkdownLink(text, i);
+      if (link) {
+        const matched = options.matchLinkTarget(link.target);
+        if (matched) {
+          flush();
+          const childOptions: ParseInlineOptions = { ...options, matchLinkTarget: undefined, matchBareUrl: undefined };
+          out.push({
+            type: 'link',
+            kind: matched.kind,
+            target: matched.target,
+            children: parseAnswerInline(link.label.trim(), depth + 1, childOptions),
+          });
+          i = link.end;
+          continue;
+        }
+      }
+    }
+
+    // Bare `http(s)://...` URL — always consumed atomically before `_` / `*` emphasis so underscores
+    // inside URLs never turn into italic tags, and promoted to a link node only when verified.
+    if ((ch === 'h' || ch === 'H') && BARE_URL_START.test(text.slice(i, i + 8))) {
+      const end = scanBareUrl(text, i);
+      const rawSpan = text.slice(i, end);
+      if (rawSpan.length > 8) {
+        if (options?.matchBareUrl) {
+          const exact = options.matchBareUrl(rawSpan);
+          if (exact) {
+            flush();
+            out.push({ type: 'url', url: exact, text: rawSpan });
+            i = end;
+            continue;
+          }
+          const trimmed = rawSpan.replace(TRAILING_URL_PUNCT, '');
+          const matched = trimmed && trimmed !== rawSpan ? options.matchBareUrl(trimmed) : null;
+          if (matched) {
+            flush();
+            out.push({ type: 'url', url: matched, text: trimmed });
+            plain += rawSpan.slice(trimmed.length);
+            i = end;
+            continue;
+          }
+        }
+        plain += rawSpan;
+        i = end;
+        continue;
+      }
+    }
+
     // Bold: **text**
     if (ch === '*' && text[i + 1] === '*' && !isSpace(text[i + 2])) {
       const end = findClosing(text, i + 2, '**', false);
       if (end !== -1) {
         flush();
-        out.push({ type: 'strong', children: parseAnswerInline(text.slice(i + 2, end), depth + 1) });
+        out.push({ type: 'strong', children: parseAnswerInline(text.slice(i + 2, end), depth + 1, options) });
         i = end + 2;
         continue;
       }
@@ -238,7 +396,7 @@ export function parseAnswerInline(text: string, depth = 0): AnswerInline[] {
       const end = findClosing(text, i + 2, '__', true);
       if (end !== -1) {
         flush();
-        out.push({ type: 'strong', children: parseAnswerInline(text.slice(i + 2, end), depth + 1) });
+        out.push({ type: 'strong', children: parseAnswerInline(text.slice(i + 2, end), depth + 1, options) });
         i = end + 2;
         continue;
       }
@@ -249,7 +407,7 @@ export function parseAnswerInline(text: string, depth = 0): AnswerInline[] {
       const end = findClosing(text, i + 2, '~~', false);
       if (end !== -1) {
         flush();
-        out.push({ type: 'del', children: parseAnswerInline(text.slice(i + 2, end), depth + 1) });
+        out.push({ type: 'del', children: parseAnswerInline(text.slice(i + 2, end), depth + 1, options) });
         i = end + 2;
         continue;
       }
@@ -260,7 +418,7 @@ export function parseAnswerInline(text: string, depth = 0): AnswerInline[] {
       const end = findClosing(text, i + 1, '*', false);
       if (end !== -1) {
         flush();
-        out.push({ type: 'em', children: parseAnswerInline(text.slice(i + 1, end), depth + 1) });
+        out.push({ type: 'em', children: parseAnswerInline(text.slice(i + 1, end), depth + 1, options) });
         i = end + 1;
         continue;
       }
@@ -271,7 +429,7 @@ export function parseAnswerInline(text: string, depth = 0): AnswerInline[] {
       const end = findClosing(text, i + 1, '_', true);
       if (end !== -1) {
         flush();
-        out.push({ type: 'em', children: parseAnswerInline(text.slice(i + 1, end), depth + 1) });
+        out.push({ type: 'em', children: parseAnswerInline(text.slice(i + 1, end), depth + 1, options) });
         i = end + 1;
         continue;
       }
@@ -283,4 +441,56 @@ export function parseAnswerInline(text: string, depth = 0): AnswerInline[] {
 
   flush();
   return out;
+}
+
+/**
+ * Collects every normalized verified URL that AnswerText will render as an interactive inline link,
+ * using the exact same block and inline parser as AnswerText so inline rendering and SearchLinks
+ * deduplication can never disagree.
+ */
+export function collectRenderedVerifiedUrls(
+  raw: string,
+  verifiedUrls: ReadonlySet<string>,
+  normalizeUrl: (raw: string) => string | null,
+  matchCitationTarget?: (target: string) => string | null,
+): Set<string> {
+  const rendered = new Set<string>();
+  if (!raw || !verifiedUrls.size || !/https?:\/\//i.test(raw)) return rendered;
+  const options: ParseInlineOptions = {
+    matchLinkTarget: target => {
+      if (matchCitationTarget) {
+        const cited = matchCitationTarget(target);
+        if (cited) return { kind: 'citation', target: cited };
+      }
+      const safe = normalizeUrl(target);
+      return safe && verifiedUrls.has(safe) ? { kind: 'web', target: safe } : null;
+    },
+    matchBareUrl: candidate => {
+      const safe = normalizeUrl(candidate);
+      return safe && verifiedUrls.has(safe) ? safe : null;
+    },
+  };
+  const visit = (nodes: readonly AnswerInline[]) => {
+    for (const node of nodes) {
+      if (node.type === 'link' && node.kind === 'web') rendered.add(node.target);
+      else if (node.type === 'url') rendered.add(node.url);
+      else if ('children' in node) visit(node.children);
+    }
+  };
+  for (const block of parseAnswerBlocks(raw.replace(/\n{3,}/g, '\n\n'))) {
+    if (block.type === 'code' || block.type === 'hr') continue;
+    if (block.type === 'paragraph' || block.type === 'heading') {
+      visit(parseAnswerInline(block.text, 0, options));
+    } else if (block.type === 'ul' || block.type === 'ol') {
+      for (const item of block.items) visit(parseAnswerInline(item, 0, options));
+    } else if (block.type === 'quote') {
+      visit(parseAnswerInline(block.lines.join('\n'), 0, options));
+    } else if (block.type === 'table') {
+      for (const header of block.headers) visit(parseAnswerInline(header, 0, options));
+      for (const row of block.rows) {
+        for (const cell of row) visit(parseAnswerInline(cell, 0, options));
+      }
+    }
+  }
+  return rendered;
 }

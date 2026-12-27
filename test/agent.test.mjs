@@ -206,10 +206,11 @@ test('an answer streams as it arrives, with its tool calls and citations', async
   assert.equal(response.status, 200);
   assert.match(response.headers['content-type'], /application\/x-ndjson/);
   const events = response.text.trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(events.map(event => event.type), ['started', 'tool', 'text', 'text', 'citations', 'done']);
+  assert.deepEqual(events.map(event => event.type), ['started', 'progress', 'tool', 'text', 'text', 'citations', 'done']);
   assert.equal(events[0].runtime, 'scripted');
-  assert.deepEqual(events[1], { type: 'tool', name: 'item_read', status: 'ok', readUntrusted: true });
-  assert.deepEqual(events[4].items.map(({ id, title, sourceName }) => ({ id, title, sourceName })), [{ id: open.id, title: 'rss-feed story', sourceName: sources.rss.name }], 'unknown and hidden items are not cited');
+  assert.deepEqual(events[1], { type: 'progress', text: 'Reading item' });
+  assert.deepEqual(events[2], { type: 'tool', name: 'item_read', status: 'ok', readUntrusted: true });
+  assert.deepEqual(events[5].items.map(({ id, title, sourceName }) => ({ id, title, sourceName })), [{ id: open.id, title: 'rss-feed story', sourceName: sources.rss.name }], 'unknown and hidden items are not cited');
   assert.equal(runtime.results[0].data.summary, INJECTION, 'feed text reaches the model only as a tool result');
 });
 

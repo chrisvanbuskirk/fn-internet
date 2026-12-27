@@ -7,7 +7,7 @@ import { dateText, moment } from '../lib/format.ts';
 import { plainNote } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
 import { speechSettingsChanged } from '../lib/speech.tsx';
-import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider, LocalModelConfig, LocalModelTestResult } from '../lib/types.ts';
+import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider, LocalModelConfig, LocalModelSearchProvider, LocalModelTestResult } from '../lib/types.ts';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
 import { ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
 import { CopyValue, Field } from './ui.tsx';
@@ -235,11 +235,12 @@ function localModelHost(baseUrl: string | null): string | null {
 
 /** Local or Tailscale OpenAI-compatible model server configuration rendered inside Settings → Agent. */
 export function LocalModelPanel() {
-  const { announce, bumpEpoch, keys, server } = useApp();
+  const { announce, bumpEpoch, epoch, keys, openSettings, server } = useApp();
   const [config, setConfig] = useState<LocalModelConfig | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [baseUrl, setBaseUrl] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
+  const [searchProvider, setSearchProvider] = useState<'' | LocalModelSearchProvider>('');
   const [apiKey, setApiKey] = useState('');
   const [testResult, setTestResult] = useState<LocalModelTestResult | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -248,7 +249,8 @@ export function LocalModelPanel() {
 
   const savedUrl = config?.baseUrl ?? '';
   const savedModel = config?.defaultModel ?? '';
-  const isDirty = baseUrl.trim() !== savedUrl || defaultModel.trim() !== savedModel || apiKey.trim().length > 0;
+  const savedSearchProvider = config?.searchProvider ?? '';
+  const isDirty = baseUrl.trim() !== savedUrl || defaultModel.trim() !== savedModel || searchProvider !== savedSearchProvider || apiKey.trim().length > 0;
   const urlChanged = Boolean(config?.configured && baseUrl.trim() && baseUrl.trim() !== savedUrl);
   const dirtyRef = useRef(false);
   dirtyRef.current = isDirty;
@@ -263,6 +265,7 @@ export function LocalModelPanel() {
       if (forceSync || !dirtyRef.current) {
         setBaseUrl(next.baseUrl ?? '');
         setDefaultModel(next.defaultModel ?? '');
+        setSearchProvider(next.searchProvider ?? '');
       }
       if (next.configured && !next.status.checkedAt) {
         await agentApi('/agent/status').catch(() => {});
@@ -272,6 +275,7 @@ export function LocalModelPanel() {
           if (forceSync || !dirtyRef.current) {
             setBaseUrl(warmed.baseUrl ?? '');
             setDefaultModel(warmed.defaultModel ?? '');
+            setSearchProvider(warmed.searchProvider ?? '');
           }
         }
       }
@@ -283,22 +287,32 @@ export function LocalModelPanel() {
   useEffect(() => {
     let active = true;
     void load(() => active, true);
-    return () => { active = false; };
-  }, [load]);
+    const onAgentStatusChanged = () => { void load(() => active, false); };
+    window.addEventListener('fn-agent-status-changed', onAgentStatusChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('fn-agent-status-changed', onAgentStatusChanged);
+    };
+  }, [epoch, load]);
 
   const discoveredModels = urlChanged
     ? []
     : (testResult?.models.length ? testResult.models : (config?.status.models ?? []));
+  const configuredSearch = config?.configuredSearchProviders ?? [];
+  const selectedSearchOption = configuredSearch.find(entry => entry.id === searchProvider);
   const host = localModelHost(config?.baseUrl ?? null);
   const isReady = Boolean(config?.configured && (testResult ? testResult.ok : (config.status.reachable && config.status.models.length > 0 && !config.status.problem)));
   const hasProblem = Boolean(config?.configured && (config.apiKeyUnreadable || (testResult && !testResult.ok) || config.status.problem));
   const state: 'on' | 'off' | 'problem' = isReady ? 'on' : hasProblem ? 'problem' : 'off';
   const badge = !config?.configured ? 'Set up' : isReady ? 'Ready' : hasProblem ? 'Check server' : 'Saved';
+  const activeSearchLabel = config?.searchProvider
+    ? configuredSearch.find(entry => entry.id === config.searchProvider)?.name
+    : undefined;
   const summaryHint = !config?.configured
     ? 'LM Studio, Ollama, llama.cpp, vLLM, or MLX on this computer or over Tailscale'
     : config.apiKeyUnreadable
       ? 'The saved API key cannot be read'
-      : [host, config.defaultModel || discoveredModels[0]].filter(Boolean).join(' · ') || config.baseUrl || '';
+      : [host, config.defaultModel || discoveredModels[0], activeSearchLabel ? `Web search: ${activeSearchLabel}` : null].filter(Boolean).join(' · ') || config.baseUrl || '';
 
   const runConnectionTest = useCallback(async () => {
     setProblem(null);
@@ -334,12 +348,14 @@ export function LocalModelPanel() {
           body: {
             baseUrl: trimmedUrl,
             defaultModel: trimmedModel || null,
+            searchProvider: searchProvider || null,
             ...(trimmedKey ? { apiKey: trimmedKey } : {}),
           },
         });
         setConfig(saved);
         setBaseUrl(saved.baseUrl ?? '');
         setDefaultModel(saved.defaultModel ?? '');
+        setSearchProvider(saved.searchProvider ?? '');
         setApiKey('');
         bumpEpoch();
         const probe = await agentApi<LocalModelTestResult>('/agent/local-model/test', { method: 'POST', body: {} });
@@ -349,6 +365,36 @@ export function LocalModelPanel() {
         announce(`Local model saved. ${probe.message}`);
       } catch (error) {
         setProblem(error instanceof Error ? error.message : 'Could not save the local model server.');
+      }
+    });
+  };
+
+  const saveOption = (
+    patch: { defaultModel?: string | null; searchProvider?: LocalModelSearchProvider | null },
+    notice: string,
+  ) => {
+    if (!config?.configured || urlChanged || apiKey.trim()) return;
+    void save(async () => {
+      setProblem(null);
+      try {
+        // Send only the changed field so we never save an unfinished draft or overwrite a concurrent update.
+        const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+          method: 'PUT',
+          body: {
+            baseUrl: savedUrl,
+            ...(patch.defaultModel !== undefined ? { defaultModel: patch.defaultModel } : {}),
+            ...(patch.searchProvider !== undefined ? { searchProvider: patch.searchProvider } : {}),
+          },
+        });
+        setConfig(saved);
+        if (patch.defaultModel !== undefined) setDefaultModel(saved.defaultModel ?? '');
+        if (patch.searchProvider !== undefined) setSearchProvider(saved.searchProvider ?? '');
+        refreshAgentStatus();
+        announce(notice);
+      } catch (error) {
+        setProblem(error instanceof Error ? error.message : 'Could not update local model settings.');
+        if (patch.defaultModel !== undefined) setDefaultModel(config.defaultModel ?? '');
+        if (patch.searchProvider !== undefined) setSearchProvider(config.searchProvider ?? '');
       }
     });
   };
@@ -376,11 +422,12 @@ export function LocalModelPanel() {
     try {
       const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
         method: 'PUT',
-        body: { baseUrl: null, defaultModel: null, apiKey: null },
+        body: { baseUrl: null, defaultModel: null, searchProvider: null, apiKey: null },
       });
       setConfig(saved);
       setBaseUrl('');
       setDefaultModel('');
+      setSearchProvider('');
       setApiKey('');
       setTestResult(null);
       clearChosenRuntime('local-model');
@@ -478,7 +525,17 @@ export function LocalModelPanel() {
                   <select
                     id="local-model-default"
                     value={defaultModel}
-                    onChange={event => { setDefaultModel(event.currentTarget.value); setProblem(null); }}
+                    onChange={event => {
+                      const next = event.currentTarget.value;
+                      setDefaultModel(next);
+                      setProblem(null);
+                      if (config.configured && !urlChanged && !apiKey.trim()) {
+                        saveOption(
+                          { defaultModel: next || null },
+                          next ? `Default local model set to ${next}.` : 'Default local model set to first loaded.',
+                        );
+                      }
+                    }}
                   >
                     <option value="">First loaded ({discoveredModels[0]})</option>
                     {defaultModel && !discoveredModels.includes(defaultModel) && <option value={defaultModel}>{defaultModel}</option>}
@@ -502,6 +559,42 @@ export function LocalModelPanel() {
                   />
                 </Field>
               )}
+              {configuredSearch.length > 0 ? (
+                <Row
+                  label="Web search"
+                  htmlFor="local-model-search-provider"
+                  hint={selectedSearchOption
+                    ? `Local models have no built-in web search. Unnamed searches propose a confirmation card for ${selectedSearchOption.name}. ${selectedSearchOption.price}`
+                    : 'Local models have no built-in web search. Choose a saved search API key or a signed-in Claude Code or Codex CLI for confirmation cards, or leave on Ask in chat.'}
+                >
+                  <select
+                    id="local-model-search-provider"
+                    value={searchProvider}
+                    onChange={event => {
+                      const next = event.currentTarget.value as '' | LocalModelSearchProvider;
+                      setSearchProvider(next);
+                      setProblem(null);
+                      if (config.configured && !urlChanged && !apiKey.trim()) {
+                        const picked = configuredSearch.find(entry => entry.id === next);
+                        saveOption(
+                          { searchProvider: next || null },
+                          picked ? `Local model web search set to ${picked.name}.` : 'Local model web search set to Ask in chat.',
+                        );
+                      }
+                    }}
+                  >
+                    <option value="">Ask in chat</option>
+                    {configuredSearch.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                  </select>
+                </Row>
+              ) : (
+                <StatusRow state="off">
+                  No web search provider is ready yet. Sign in to Claude Code or Codex above, or add a Brave, Perplexity, or Firecrawl key in API Providers so local models can search the web.
+                </StatusRow>
+              )}
+              <ActionRow icon={KeyRound} onClick={() => openSettings('providers', 'settings-providers')} detail={configuredSearch.length > 0 ? `${configuredSearch.length} ready` : 'Set up'}>
+                Manage search API keys
+              </ActionRow>
               {problem && <p className="error-text" role="alert">{problem}</p>}
               <ActionRow submit disabled={saving || testing}>{saving ? 'Saving…' : 'Save and test'}</ActionRow>
             </form>

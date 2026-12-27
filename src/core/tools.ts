@@ -19,7 +19,7 @@ import { clockLabel, HOME_TIMES_MAX, parseClock, SCHEDULE_SECTIONS, type Schedul
 import { modelPost, shortModelPost } from './posts.js';
 import { FOLLOW_COST_MICROS, MAX_DAILY_BUDGET_CENTS, OWNED_FOLLOW_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK } from './x-feed.js';
 import { checkPage, HomeChoiceError, HomeRefused, MAX_PAGE_BYTES } from './home.js';
-import { WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchRefusal } from './web-search.js';
+import { analyzeSearchIntent, CLI_SEARCH_INFO, DELEGATED_SEARCH_PROVIDERS, isCliSearchProvider, keyProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type CliSearchProvider, type DelegatedSearchProvider, type WebSearchResult } from './web-search.js';
 import { HOME_BRIEF, HOME_FORMAT } from './home-guide.js';
 import { HOME_STARTERS } from './home-starters.js';
 import { AUTOMATION_CONNECTORS, AUTOMATION_WINDOWS, MAX_AUTOMATION_NAME, MAX_AUTOMATIONS, type AutomationScope } from './automations.js';
@@ -80,15 +80,17 @@ export interface ToolContext {
   quick?: boolean;
   /** Aborts when the caller gives up, as an MCP client's cancel does, for a tool that can take long enough to matter. */
   signal?: AbortSignal;
+  /** True when executing an approved card whose confirmation did not disclose paid API-key billing. */
+  forbidApiKey?: boolean;
 }
 
 /** What the gate knows about a turn, for a tool that sometimes needs no card. */
 /** `said` is everything the person sent in the chat, replies they clicked included. */
 /** What the agent tells the gate about the turn a tool call belongs to. */
-interface AgentTurn { said: string; latest?: string; readStrangers: boolean; article?: string | null; scopeItemId?: string | null; program?: boolean; scheduled?: boolean; fromHome?: boolean; onThisComputer?: boolean; chatId?: string; runtime?: string }
+interface AgentTurn { said: string; latest?: string; readStrangers: boolean; article?: string | null; scopeItemId?: string | null; program?: boolean; scheduled?: boolean; fromHome?: boolean; onThisComputer?: boolean; chatId?: string; runtime?: string; cliSearchProviders?: readonly CliSearchProvider[]; signal?: AbortSignal; onStart?: (tool: string, input: unknown) => void }
 
 /** `scheduled` is an automation's run: the person's own saved words, with `program` set because nobody may be there. */
-interface TurnFacts { readStrangers: boolean; latest: string; program: boolean; scheduled: boolean; fromHome: boolean; said: string; onThisComputer: boolean; scopeItemId?: string | null }
+interface TurnFacts { readStrangers: boolean; latest: string; program: boolean; scheduled: boolean; fromHome: boolean; said: string; onThisComputer: boolean; scopeItemId?: string | null; cliSearchProviders?: readonly CliSearchProvider[] }
 
 /** An argument that holds an address or handle. `seen` is what the app read that it points at, when that is enough. */
 interface NamedField { field: string; seen?: SeenEntry | undefined }
@@ -160,6 +162,8 @@ interface AgentOffer<Input> {
   input?: z.ZodType<Input>;
   /** Bind a proposal to current library state. Existing tokens must never be refreshed on apply. */
   prepare?(context: ToolContext, input: Input): Input;
+  /** Resolve turn-specific defaults (such as mapping native web_search to a local model's configured search provider) before confirmation checks. */
+  prepareTurn?(context: ToolContext, input: Input, turn: TurnFacts): Input | undefined;
   /** Returns why these arguments are refused. It decides from stored data, never from model text. */
   check?(context: ToolContext, input: Input): string | null;
   /** The confirmation card's text, written from the arguments and stored names. A change needs this. */
@@ -3034,25 +3038,133 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'web_search',
-    description: `Search the web. Leave out provider to search with your own built-in web search, which runs on its own with nothing but the words, whenever the message the person just sent asks you to search, find, or look something up. Set provider to brave (Brave Search), firecrawl, or perplexity only when that message names that company, as in "search Brave for lamp repair": those use the person's own key and cost them a little. Every word of query has to be one the person wrote in this chat, so use their words and add none. Returns up to ${WEB_RESULTS} results, each with an id, a title, an address, and a snippet. A result marked feed looks like an RSS or Atom feed, and the app shows the person an add button for it. One answer can make at most four searches and paid reads. Everything it returns is strangers' words. You can't read or open a result's address unless the person writes it.`,
+    description: `Search the web. On agents with built-in web search, leave out provider to search with your own built-in web search (in an isolated session holding only the words) whenever the message the person just sent asks you to search, find, or look something up. Set provider to brave (Brave Search), firecrawl, or perplexity to search with the person's own API key, or to claude or codex to run an isolated search session through their signed-in Claude Code or Codex CLI. When every word of query appears in what the person wrote in this chat and the provider matches their message, it runs at once. When you compose topic keywords (for example about an open article) or use a local model's default search provider, it returns a confirmation card showing the exact query, provider, and price or plan note; once approved, the search runs and its results are summarized automatically. Use concise plain keywords with no URLs or search operators (such as site:). Returns up to ${WEB_RESULTS} results, each with an id, a title, an address, and a snippet. A result marked feed looks like an RSS or Atom feed, and the app shows the person an add button for it. One answer can make at most four searches and paid reads. Everything it returns is strangers' words. You can't read or open a result's address unless the person writes it.`,
     inputSchema: z.strictObject({ provider: z.enum(WEB_SEARCH_PROVIDERS).default('native'), query: searchWords }),
     annotations: { ...readOnly, idempotentHint: false, openWorldHint: true }, effect: 'uses_named_provider', mcp: false,
     agent: {
-      offered: true, confirm: 'none', personOnly: true,
+      offered: true, confirm: 'cost', personOnly: true,
+      level: ({ agent, runtime }, { provider }) => {
+        if (provider === 'native') {
+          if (runtime === 'claude-code' && agent?.runtimeUsesApiKey('claude-code')) return 'cost';
+          return 'outbound';
+        }
+        if (isCliSearchProvider(provider)) return agent?.cliSearchUsesApiKey(provider) ? 'cost' : 'outbound';
+        return 'cost';
+      },
+      personOnlyReason: {
+        scheduled: 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.',
+        program: 'Only a person can ask for a web search, in the message they send.',
+      },
       // A search on the person's plan uses it up, and one on a key costs money, so either counts toward the turn's paid reads.
       spends: () => true,
-      requested: ({ service, agent, runtime }, { provider, query }, { latest, said }) => webSearchRefusal(
-        latest,
-        provider,
-        query,
-        said,
-        {
-          nativeAvailable: agent ? Boolean(agent.searcher(runtime)) : true,
-          configuredProviders: service.configuredSearchProviders(),
-        },
-      ),
+      prepareTurn: ({ service, agent, runtime }, input, { latest, cliSearchProviders }) => {
+        const cli = cliSearchProviders ?? [];
+        const configured: DelegatedSearchProvider[] = [...service.configuredSearchProviders(), ...cli];
+        const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
+        const resolved = resolveLocalSearchProvider(latest, input.provider, {
+          nativeAvailable,
+          ...(runtime ? { activeRuntime: runtime } : {}),
+          configuredProviders: configured,
+          defaultProvider: service.localModelEffectiveSearchProvider(cli),
+          pinnedDefaultProvider: service.localModelPinnedSearchProvider(),
+        });
+        return resolved === input.provider ? input : { ...input, provider: resolved };
+      },
+      allowedAfterReading: (_context, _input, { program, latest }) => {
+        if (program || !latest) return false;
+        const intent = analyzeSearchIntent(latest);
+        return !intent.negated && !intent.libraryOnly && (intent.asks || intent.namedProviders.length > 0);
+      },
+      atOnce: ({ service, agent, runtime }, { provider, query }, { latest, said, program, scheduled, cliSearchProviders }) => {
+        if (program || !latest) {
+          return scheduled
+            ? 'An automation cannot search the web on its own. Tell the person what you would search for, and they can ask in a chat.'
+            : 'Only a person can ask for a web search, in the message they send.';
+        }
+        const cli = cliSearchProviders ?? [];
+        const configured: DelegatedSearchProvider[] = [...service.configuredSearchProviders(), ...cli];
+        const nativeAvailable = agent ? Boolean(agent.searcher(runtime)) : true;
+        const decision = webSearchDecision(latest, provider, query, said, {
+          nativeAvailable,
+          ...(runtime ? { activeRuntime: runtime } : {}),
+          configuredProviders: configured,
+          defaultProvider: service.localModelEffectiveSearchProvider(cli),
+          pinnedDefaultProvider: service.localModelPinnedSearchProvider(),
+        });
+        if (decision.action === 'run') return true;
+        if (decision.action === 'confirm') return false;
+        return decision.reason;
+      },
+      card: ({ agent, runtime }, { provider, query }) => {
+        if (provider === 'native') {
+          if (runtime === 'claude-code') {
+            const apiKeyBilling = Boolean(agent?.runtimeUsesApiKey('claude-code'));
+            return {
+              title: `Search with Claude Code for ${quoted(query, 80)}`,
+              changes: [
+                `Query: ${query}`,
+                'Sends only these words to Anthropic through your Claude Code login in an isolated search session (no library or chat context).',
+                apiKeyBilling
+                  ? 'Uses your Anthropic API key: about $0.01 for the search plus tokens (capped at $0.25 a session).'
+                  : 'Uses your Claude subscription limits with no per-search charge.',
+              ],
+            };
+          }
+          if (runtime === 'codex') {
+            return {
+              title: `Search with Codex for ${quoted(query, 80)}`,
+              changes: [
+                `Query: ${query}`,
+                'Sends only these words to OpenAI through your Codex login in an isolated search session (no library or chat context).',
+                'Uses your ChatGPT / Codex login limits with no per-search charge.',
+              ],
+            };
+          }
+          return {
+            title: `Search the web for ${quoted(query, 80)}`,
+            changes: [
+              `Query: ${query}`,
+              'Runs one isolated web search using your active agent. Only these words are sent.',
+            ],
+          };
+        }
+        if (isCliSearchProvider(provider)) {
+          const info = CLI_SEARCH_INFO[provider];
+          const apiKeyBilling = Boolean(agent?.cliSearchUsesApiKey(provider));
+          const costNote = provider === 'claude'
+            ? (apiKeyBilling
+              ? 'Uses your Anthropic API key: about $0.01 for the search plus tokens (capped at $0.25 a session).'
+              : 'Uses your Claude subscription limits with no per-search charge.')
+            : 'Uses your ChatGPT / Codex login limits with no per-search charge.';
+          return {
+            title: `Search with ${info.name} for ${quoted(query, 80)}`,
+            changes: [
+              `Query: ${query}`,
+              `Sends only these words to ${info.providerCompany} through your ${info.name} login in an isolated search session (no library or chat context).`,
+              costNote,
+            ],
+          };
+        }
+        const info = keyProvider(provider);
+        return {
+          title: `Search ${info.company} for ${quoted(query, 80)}`,
+          changes: [
+            `Query: ${query}`,
+            `Sends these words to ${info.company}.`,
+            info.price,
+          ],
+        };
+      },
+      done: (data: WebSearchResult) => {
+        const count = data.results.length;
+        return `Searched ${data.provider} · ${count} ${count === 1 ? 'result' : 'results'}.`;
+      },
     },
-    run: ({ service, agent, runtime }, { provider, query }) => service.webSearch(provider, query, provider === 'native' ? agent?.searcher(runtime) : undefined),
+    run: ({ service, agent, runtime, signal, forbidApiKey }, { provider, query }) => {
+      if (provider === 'native') return service.webSearch('native', query, agent?.searcher(runtime), signal, forbidApiKey);
+      if (isCliSearchProvider(provider)) return service.webSearch(provider, query, agent?.cliSearcher(provider), signal, forbidApiKey);
+      return service.webSearch(provider, query, undefined, signal, forbidApiKey);
+    },
   }),
   tool({
     name: 'source_add_found',
@@ -3197,7 +3309,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     agent: {
       offered: true, confirm: 'outbound',
       // Only a pack a search found, so a model can't send Bluesky an address it read somewhere else.
-      check: ({ service, ...context }, { uri }) => !isReadable({ service, ...context }, 'bluesky') ? BLUESKY_NOT_SHARED : service.foundPack(uri) ? null : 'Find the pack with bluesky_starter_packs first, and use a uri from its results.',
+      check: (context, { uri }) => !isReadable(context, 'bluesky') ? BLUESKY_NOT_SHARED : context.service.foundPack(uri) ? null : 'Find the pack with bluesky_starter_packs first, and use a uri from its results.',
       atOnce: (_context, _input, { program }) => !program,
       card: (_context, { uri }) => ({ title: 'Read a Bluesky starter pack', changes: [`Reads the people in ${shortened(uri, 120)} from Bluesky\'s public server.`] }),
     },
@@ -3875,10 +3987,23 @@ export class AgentToolGate {
     return filtered;
   }
 
+  /** Creates a shallow own-property copy of this.context with overrides so rest-destructuring never drops `readable` or `hidden`. */
+  private contextWith(overrides: Partial<ToolContext>): ToolContext {
+    return {
+      service: this.context.service,
+      agent: this.context.agent,
+      digest: this.context.digest,
+      ...(this.context.hidden ? { hidden: this.context.hidden } : {}),
+      readable: this.context.readable,
+      ...overrides,
+    };
+  }
+
   /** The card for a change this gate has already allowed. */
-  describe(name: string, input: unknown): AgentCard | null {
+  describe(name: string, input: unknown, runtime?: string): AgentCard | null {
     try {
-      const card = this.offered.get(name)?.agent.card?.(this.context, input as never);
+      const ctx = runtime ? this.contextWith({ runtime }) : this.context;
+      const card = this.offered.get(name)?.agent.card?.(ctx, input as never);
       return card ? { title: cardText(card.title, 200), changes: card.changes.map(change => cardText(change, MAX_CARD_LINE)) } : null;
     } catch { return null; }
   }
@@ -3899,22 +4024,23 @@ export class AgentToolGate {
     return typeof name === 'string' && Boolean(this.offered.get(name)?.agent.longTurn);
   }
 
-  decide(name: unknown, args: unknown): AgentDecision {
+  decide(name: unknown, args: unknown, runtime?: string): AgentDecision {
     const entry = typeof name === 'string' ? this.offered.get(name) : undefined;
     if (!entry) return { action: 'refuse', reason: NOT_AVAILABLE };
     const parsed = (entry.agent.input ?? entry.inputSchema).safeParse(args ?? {});
     if (!parsed.success) return { action: 'refuse', reason: 'Those arguments are not allowed for this tool.' };
+    const ctx = runtime ? this.contextWith({ runtime }) : this.context;
     let input = parsed.data;
     let refusal: string | null | undefined;
     try {
-      input = entry.agent.prepare?.(this.context, input as never) ?? input;
-      refusal = entry.agent.check?.(this.context, input as never);
+      input = entry.agent.prepare?.(ctx, input as never) ?? input;
+      refusal = entry.agent.check?.(ctx, input as never);
     }
     catch { return { action: 'refuse', reason: NOT_AVAILABLE }; }
     if (refusal) return { action: 'refuse', reason: refusal };
     if (entry.agent.confirm === 'none') return { action: 'run', tool: entry.name, input };
     try {
-      return { action: 'confirm', level: entry.agent.level?.(this.context, input as never) ?? entry.agent.confirm, tool: entry.name, input };
+      return { action: 'confirm', level: entry.agent.level?.(ctx, input as never) ?? entry.agent.confirm, tool: entry.name, input };
     } catch { return { action: 'refuse', reason: NOT_AVAILABLE }; }
   }
 
@@ -3965,7 +4091,7 @@ export class AgentToolGate {
   }
 
   private async answer(name: unknown, args: unknown, turn: AgentTurn): Promise<AgentToolResult> {
-    const decision = this.decide(name, args);
+    const decision = this.decide(name, args, turn.runtime);
     if (decision.action === 'refuse') return { status: 'refused', reason: decision.reason };
     const { agent } = this.offered.get(decision.tool)!;
     if (agent.personOnly && turn.program) {
@@ -3974,57 +4100,69 @@ export class AgentToolGate {
       }
       return { status: 'refused', reason: turn.scheduled ? 'An automation can\'t read the person\'s own accounts. Only a message they send can.' : 'Only a person can read their own accounts, and a program sent this message.' };
     }
-    const facts = (): TurnFacts => ({ readStrangers: turn.readStrangers, latest: turn.latest ?? '', program: turn.program ?? false, scheduled: turn.scheduled ?? false, fromHome: turn.fromHome ?? false, said: turn.said, onThisComputer: turn.onThisComputer ?? true, scopeItemId: turn.scopeItemId ?? null });
+    const facts = (): TurnFacts => ({ readStrangers: turn.readStrangers, latest: turn.latest ?? '', program: turn.program ?? false, scheduled: turn.scheduled ?? false, fromHome: turn.fromHome ?? false, said: turn.said, onThisComputer: turn.onThisComputer ?? true, scopeItemId: turn.scopeItemId ?? null, ...(turn.cliSearchProviders ? { cliSearchProviders: turn.cliSearchProviders } : {}) });
+    const turnContext = turn.runtime ? this.contextWith({ runtime: turn.runtime }) : this.context;
     if (decision.action === 'run') {
       if (agent.clickedItem && (decision.input as { id: string }).id !== turn.article) return { status: 'refused', reason: 'That only works for the item the person just asked you to read in full, beside the Ask field.' };
       const input = this.spelled(agent, decision.input, turn.said, turn.readStrangers);
       if (input === null) return { status: 'refused', reason: 'Ask the person for that address or handle, because you can\'t choose one yourself.' };
-      const settled = this.decide(decision.tool, input);
+      const settled = this.decide(decision.tool, input, turn.runtime);
       if (settled.action !== 'run') return { status: 'refused', reason: settled.action === 'refuse' ? settled.reason : NOT_AVAILABLE };
       if (agent.requested) {
         // Only the message the person just sent can ask for this, typed or clicked, so a program's message, an import, or MCP has nothing to offer.
         if (turn.program || !turn.latest) return { status: 'refused', reason: turn.scheduled ? 'An automation can\'t do this, because only a message the person just sent can ask for it.' : 'Only a person can ask for this, in the message they send.' };
         let refusal: string | null;
-        try { refusal = agent.requested({ ...this.context, ...(turn.runtime ? { runtime: turn.runtime } : {}) }, settled.input as never, facts()); }
+        try { refusal = agent.requested(turnContext, settled.input as never, facts()); }
         catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
         if (refusal) return { status: 'refused', reason: refusal };
       }
-      return this.execute(settled.tool, settled.input, undefined, turn.chatId, turn.runtime);
+      return this.execute(settled.tool, settled.input, undefined, turn.chatId, turn.runtime, undefined, turn.onStart, turn.signal);
+    }
+    let activeDecision = decision;
+    if (agent.prepareTurn) {
+      let prepared: unknown;
+      try { prepared = agent.prepareTurn(turnContext, activeDecision.input as never, facts()); }
+      catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
+      if (prepared !== undefined && prepared !== activeDecision.input) {
+        const redecided = this.decide(activeDecision.tool, prepared, turn.runtime);
+        if (redecided.action !== 'confirm') return { status: 'refused', reason: redecided.action === 'refuse' ? redecided.reason : NOT_AVAILABLE };
+        activeDecision = redecided;
+      }
     }
     // Feed text may be steering a model that has read it, so that model cannot put a bill in front of anyone,
     // unless what goes out and where it goes are settled by what the person just wrote.
     // The person asked for this one in the chat, so it's a card that says what goes, with their words from the whole chat.
-    const allowed = turn.readStrangers && agent.allowedAfterReading?.(this.context, decision.input as never, facts()) === true;
-    if ((decision.level === 'cost' || decision.level === 'send' || decision.level === 'removes') && turn.readStrangers && !agent.afterReading && !allowed) return { status: 'refused', reason: AFTER_READING };
-    const strict = turn.readStrangers && agent.afterReading && !allowed && ['cost', 'send', 'removes'].includes(decision.level);
+    const allowed = turn.readStrangers && agent.allowedAfterReading?.(turnContext, activeDecision.input as never, facts()) === true;
+    if ((activeDecision.level === 'cost' || activeDecision.level === 'send' || activeDecision.level === 'removes') && turn.readStrangers && !agent.afterReading && !allowed) return { status: 'refused', reason: AFTER_READING };
+    const strict = turn.readStrangers && agent.afterReading && !allowed && ['cost', 'send', 'removes'].includes(activeDecision.level);
     // A program sent this message, or it was imported, so no person has just said anything.
     if (strict && !turn.latest) return { status: 'refused', reason: AFTER_READING };
-    const needed = [agent.spoken?.(decision.input as never, this.context) ?? []].flat();
-    const namedFields = agent.named?.(this.context, decision.input as never, turn.readStrangers) ?? [];
+    const needed = [agent.spoken?.(activeDecision.input as never, this.context) ?? []].flat();
+    const namedFields = agent.named?.(this.context, activeDecision.input as never, turn.readStrangers) ?? [];
     const latestOnly = strict || (turn.readStrangers && agent.latestAfterReading === true && (needed.length > 0 || namedFields.length > 0));
     if (latestOnly && !turn.latest) return { status: 'refused', reason: AFTER_READING };
     const said = latestOnly ? turn.latest ?? '' : turn.said;
-    if (strict && agent.askedFor && (agent.askedForOnly?.(this.context, decision.input as never, { program: turn.program ?? false }) ?? true) && !agent.askedFor.test(said)) return { status: 'refused', reason: agent.nameRefusal ?? AFTER_READING };
-    const words = [agent.ownWords?.(decision.input as never) ?? []].flat();
+    if (strict && agent.askedFor && (agent.askedForOnly?.(this.context, activeDecision.input as never, { program: turn.program ?? false }) ?? true) && !agent.askedFor.test(said)) return { status: 'refused', reason: agent.nameRefusal ?? AFTER_READING };
+    const words = [agent.ownWords?.(activeDecision.input as never) ?? []].flat();
     if (words.some(entry => !personWrote(said, entry))) return { status: 'refused', reason: strict ? NOT_THEIR_LATEST_WORDS : NOT_THEIR_WORDS };
     if (needed.some(entry => !personMentioned(said, entry))) return { status: 'refused', reason: agent.nameRefusal ?? (strict ? NOT_THEIR_LATEST_NAME : NOT_THEIR_ADDRESS) };
-    const either = agent.spokenAny?.(decision.input as never);
+    const either = agent.spokenAny?.(activeDecision.input as never);
     if (either && !either.some(entry => personMentioned(said, entry))) return { status: 'refused', reason: agent.nameRefusal ?? NOT_THEIR_ADDRESS };
-    const chosen = turn.readStrangers ? agent.spokenAfterReading?.(this.context, decision.input as never) : null;
+    const chosen = turn.readStrangers ? agent.spokenAfterReading?.(this.context, activeDecision.input as never) : null;
     if (chosen && !personMentioned(said, chosen)) return { status: 'refused', reason: agent.nameRefusal ?? NOT_THEIR_ADDRESS };
-    const input = this.spelled(agent, decision.input, said, turn.readStrangers);
+    const input = this.spelled(agent, activeDecision.input, said, turn.readStrangers);
     if (input === null) return { status: 'refused', reason: agent.nameRefusal ?? (strict ? NOT_THEIR_LATEST_NAME : NOT_THEIR_ADDRESS) };
     // Decided again, because a card and its price have to be about what will really happen.
-    const settled = this.decide(decision.tool, input);
+    const settled = this.decide(activeDecision.tool, input, turn.runtime);
     if (settled.action !== 'confirm') return { status: 'refused', reason: settled.action === 'refuse' ? settled.reason : NOT_AVAILABLE };
     // Something that only applies on this computer is a card when the turn came from another device.
     const here = turn.onThisComputer ?? true;
     if (agent.atOnce && (here || !agent.needsThisComputer?.(this.context, settled.input as never))) {
       let answer: boolean | string;
-      try { answer = agent.atOnce(this.context, settled.input as never, facts()); }
+      try { answer = agent.atOnce(turnContext, settled.input as never, facts()); }
       catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
       if (typeof answer === 'string') return { status: 'refused', reason: answer };
-      if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers, undefined, undefined, true);
+      if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers, turn.chatId, turn.runtime, true, turn.onStart, turn.signal);
     }
     return { status: 'pending', level: settled.level, tool: settled.tool, input: settled.input };
   }
@@ -4043,23 +4181,29 @@ export class AgentToolGate {
   }
 
   /** Runs a confirmed change. It decides again, because the library can change while a person is deciding. */
-  async apply(name: unknown, args: unknown, afterReading?: boolean): Promise<AgentToolResult> {
-    const decision = this.decide(name, args);
+  async apply(name: unknown, args: unknown, afterReading?: boolean, chatId?: string, runtime?: string, signal?: AbortSignal, forbidApiKey?: boolean): Promise<AgentToolResult> {
+    const decision = this.decide(name, args, runtime);
     if (decision.action === 'refuse') return { status: 'refused', reason: decision.reason };
     if (decision.action !== 'confirm') return { status: 'refused', reason: NOT_AVAILABLE };
-    return this.execute(decision.tool, decision.input, afterReading);
+    return this.execute(decision.tool, decision.input, afterReading, chatId, runtime, undefined, undefined, signal, forbidApiKey);
   }
 
-  private async execute(name: string, input: unknown, afterReading?: boolean, chatId?: string, runtime?: string, quick?: boolean): Promise<AgentToolResult> {
+  private async execute(name: string, input: unknown, afterReading?: boolean, chatId?: string, runtime?: string, quick?: boolean, onStart?: (tool: string, input: unknown) => void, signal?: AbortSignal, forbidApiKey?: boolean): Promise<AgentToolResult> {
     try {
       const entry = this.offered.get(name)!;
-      const context = afterReading === undefined && chatId === undefined && runtime === undefined && quick === undefined ? this.context
-        : Object.create(this.context, {
-          ...(afterReading === undefined ? {} : { afterReading: { value: afterReading } }),
-          ...(chatId === undefined ? {} : { chatId: { value: chatId } }),
-          ...(runtime === undefined ? {} : { runtime: { value: runtime } }),
-          ...(quick === undefined ? {} : { quick: { value: quick } }),
-        }) as ToolContext;
+      if (onStart) {
+        try { onStart(name, input); } catch { /* Progress reporting must never block tool execution. */ }
+      }
+      const context = afterReading === undefined && chatId === undefined && runtime === undefined && quick === undefined && signal === undefined && forbidApiKey === undefined
+        ? this.context
+        : this.contextWith({
+          ...(afterReading === undefined ? {} : { afterReading }),
+          ...(chatId === undefined ? {} : { chatId }),
+          ...(runtime === undefined ? {} : { runtime }),
+          ...(quick === undefined ? {} : { quick }),
+          ...(signal === undefined ? {} : { signal }),
+          ...(forbidApiKey === undefined ? {} : { forbidApiKey }),
+        });
       const data = await entry.run(context, input as never);
       if (Buffer.byteLength(JSON.stringify(data), 'utf8') > (entry.agent.largeResult ? MAX_LARGE_RESULT_BYTES : MAX_RESULT_BYTES)) return { status: 'error', error: 'That result is too large. Ask for less.' };
       return { status: 'ok', data };

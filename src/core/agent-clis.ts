@@ -252,10 +252,12 @@ export class AgentCliDetector {
     return grokEnvironment(this.childEnvironment(searchPath), prepareGrokHomes(join(this.grokDirectory, 'status')), authPath);
   }
 
-  /** Checks again, unless a check just ran or is running. */
-  refresh(): Promise<AgentCliReport> {
-    const last = this.report?.checkedAt ? Date.parse(this.report.checkedAt) : null;
-    if (this.report && last !== null && this.now() - last < this.cooldownMs) return Promise.resolve(this.report);
+  /** Checks again, unless a check just ran or is running (or `force` bypasses the cooldown). */
+  refresh(force = false): Promise<AgentCliReport> {
+    if (!force) {
+      const last = this.report?.checkedAt ? Date.parse(this.report.checkedAt) : null;
+      if (this.report && last !== null && this.now() - last < this.cooldownMs) return Promise.resolve(this.report);
+    }
     return this.check();
   }
 
