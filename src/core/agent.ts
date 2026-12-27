@@ -884,6 +884,14 @@ export class Agent {
     return this.sharing();
   }
 
+  webSearchSettings() {
+    return this.service.webSearchSettings();
+  }
+
+  updateWebSearchSettings(input: unknown) {
+    return this.service.webSearchSettingsUpdate(input);
+  }
+
   /** Only the server that runs the schedule knows it. */
   setHostStatus(status: () => ScheduleStatus | null): void {
     this.hostSchedule = status;

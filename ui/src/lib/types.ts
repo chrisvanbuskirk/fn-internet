@@ -257,6 +257,7 @@ export interface AgentSending {
   mastodon: { allowed: boolean; accessToken: boolean; connected: boolean; username?: string; instance?: string; attemptedToday: number; dailyLimit: number };
 }
 export interface AgentSharing { items: { id: string; name: string; shared: boolean }[] }
+export interface AgentWebSearchSettings { skipConfirmation: boolean }
 
 export type ConfirmationOutcome =
   | { status: 'applied'; title: string; detail?: string; continuationMessageId?: string; podcastsChanged?: true; queueChanged?: true; audioNoteId?: string; notesChanged?: true; item?: Item; removed?: { itemId?: string; sourceId?: string } }

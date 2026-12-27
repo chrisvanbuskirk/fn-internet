@@ -119,6 +119,9 @@ export interface SpeechSettings {
   elevenlabsVoiceName: string | null;
   speed: number;
 }
+export interface WebSearchSettings {
+  skipConfirmation: boolean;
+}
 export interface SpeechSettingsView extends SpeechSettings {
   providers: SpeechProvider[];
   openaiVoices: readonly SpeechVoiceOption[];
@@ -146,6 +149,8 @@ export interface SpeechPreviewResult {
 
 const ELEVENLABS_VOICE_PATTERN = /^[A-Za-z0-9]{10,40}$/;
 const SPEECH_SETTINGS_KEY = 'speech.settings';
+const WEB_SEARCH_SETTINGS_KEY = 'agent.webSearch';
+const webSearchSettingsInput = z.object({ skipConfirmation: z.boolean() }).strict();
 const LOCAL_MODEL_CHAT_ENDPOINTS = 'agent.localModel.chatEndpoints';
 const LOCAL_MODEL_AUTOMATION_ENDPOINTS = 'agent.localModel.automationEndpoints';
 const MAX_CHAT_ENDPOINT_BINDINGS = 200;
@@ -3068,6 +3073,20 @@ export class InternetService {
       try { if (this.credentials.status(keyProvider(id).credentialId).configured) available.push(id); } catch { /* Unreadable key is skipped. */ }
     }
     return available;
+  }
+
+  /** Whether web searches requested by the person may run immediately without a confirmation card (off by default). */
+  webSearchSettings(): WebSearchSettings {
+    const raw = this.store.settingGet(WEB_SEARCH_SETTINGS_KEY) as Partial<WebSearchSettings> | undefined;
+    return { skipConfirmation: raw?.skipConfirmation === true };
+  }
+
+  /** Updates the host-only web search confirmation preference. Never offered to a model or paired device. */
+  webSearchSettingsUpdate(input: unknown): WebSearchSettings {
+    const parsed = webSearchSettingsInput.parse(input);
+    const next: WebSearchSettings = { skipConfirmation: parsed.skipConfirmation };
+    this.store.settingSet(WEB_SEARCH_SETTINGS_KEY, next);
+    return next;
   }
 
   /** Speech providers that have an API key saved on this computer (presence check only; never decrypts values). */

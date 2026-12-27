@@ -237,7 +237,7 @@ test('a local model can delegate isolated web search to a signed-in Claude Code 
   assert.equal(proposal.level, 'outbound');
   assert.match(proposal.title, /Search with Claude Code/);
   assert.ok(proposal.changes.includes('Query: Kyiv missile ceasefire'));
-  assert.ok(proposal.changes.some(line => /Anthropic.*isolated search session/.test(line)));
+  assert.ok(proposal.changes.some(line => /isolated search session.*Anthropic/i.test(line)));
   assert.equal(claude.searches.length, 0, 'nothing sent to Claude until user approves');
   assert.equal(claude.inputs.length, 0, 'Claude chat turn never ran');
 

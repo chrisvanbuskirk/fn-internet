@@ -476,7 +476,7 @@ const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', 
  * What the agent wants to do, put to the person as a choice. The words are the app's own account of what happens, never
  * the model's, so a misled model can't misdescribe what a click does.
  */
-const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbound: 'Reaches outside this computer', cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
+const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbound: 'Uses the web', cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
 
 export function ProposalCard({ card, state, decision, message, notice, applyDisabled = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; applyDisabled?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
   const { announce, fail, navigate } = useApp();
@@ -484,8 +484,8 @@ export function ProposalCard({ card, state, decision, message, notice, applyDisa
   const [removingAudio, setRemovingAudio] = useState(false);
   const choose = onChoose;
   const open = state === 'open' || state === 'working';
-  const level = LEVEL_LABEL[card.level];
   const isWebSearch = isWebSearchCard(card);
+  const level = isWebSearch && card.level === 'outbound' ? 'Web search' : LEVEL_LABEL[card.level];
   const isAudioCost = !isWebSearch && card.level === 'cost' && /audio/i.test(card.title);
   const declining = state === 'working' && decision === 'decline';
   const applying = state === 'working' && !declining;
@@ -503,7 +503,9 @@ export function ProposalCard({ card, state, decision, message, notice, applyDisa
     <div className={`proposal proposal-${card.level} is-${state}`}>
       {level && <p className="proposal-cost-label">{level}</p>}
       <p className="proposal-title">{card.title.replace(/[.!?]?$/, '?')}</p>
-      {card.afterReading && open && <p className="proposal-warning">The agent had read feed text when it suggested this, and that text can try to steer it. Apply this only if it's what you asked for.</p>}
+      {card.afterReading && open && (isWebSearch
+        ? <p className="proposal-note">Suggested after reading an article. Check the query above before searching.</p>
+        : <p className="proposal-warning">The agent had read feed text when it suggested this, and that text can try to steer it. Apply this only if it's what you asked for.</p>)}
       <ul>{card.changes.map(change => <li key={change}>{change}</li>)}</ul>
       {open ? (
         <>

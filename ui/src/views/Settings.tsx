@@ -8,7 +8,7 @@ import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
 import { chooseTheme as saveTheme, onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
-import type { AgentSharing, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
+import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
 import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
 import { HomeThemes } from '../components/HomeThemes.tsx';
@@ -413,6 +413,45 @@ const CONNECTION_ICONS: Record<string, RowIcon> = {
   mastodon: props => <MastodonGlyph {...props} size={14} />,
 };
 
+function AgentWebSearchSection() {
+  const { announce, epoch, fail, server } = useApp();
+  const [settings, setSettings] = useState<AgentWebSearchSettings | null>(null);
+  const [busy, run] = useTask();
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void agentApi<AgentWebSearchSettings>('/agent/web-search')
+      .then(next => { if (active) setSettings(next); })
+      .catch(() => { if (active) setSettings(null); });
+    return () => { active = false; };
+  }, [epoch, server.state]);
+  if (!settings) return <div id="settings-agent-web-search" />;
+  return (
+    <Section
+      id="settings-agent-web-search"
+      title="Web search"
+      footer={<p>Trade-off: if you ask the agent to search the web while reading an article, untrusted text in that article could try to influence the search keywords without you reviewing them first, and saved search API keys (Brave, Perplexity, Firecrawl) will charge per search without a prompt. Automations and messages that do not ask to search are still blocked.</p>}
+    >
+      <Switch
+        icon={ShieldCheck}
+        label="Skip web search confirmations"
+        hint="Off by default. When on, web searches you ask for run immediately without a confirmation card, even when the agent composes keywords from an article or uses a local model's default search provider."
+        checked={settings.skipConfirmation}
+        disabled={busy}
+        onChange={next => void run(async () => {
+          try {
+            const saved = await agentApi<AgentWebSearchSettings>('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: next } });
+            setSettings(saved);
+            announce(next ? 'Web search confirmations turned off.' : 'Web search confirmations turned on.');
+          } catch (error) {
+            fail(error);
+          }
+        })}
+      />
+    </Section>
+  );
+}
+
 function AgentSharingSection() {
   const { epoch, server } = useApp();
   const [sharing, setSharing] = useState<AgentSharing | null>(null);
@@ -443,6 +482,7 @@ export function AgentPane() {
     <div className="settings-embedded">
       <AgentClisPanel />
       <LocalModelPanel />
+      <AgentWebSearchSection />
       <AgentSharingSection />
     </div>
   );
