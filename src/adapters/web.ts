@@ -925,6 +925,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             service.podcasts.unlink(deviceId);
             // A device that's gone doesn't get to finish.
             for (const turn of turns.values()) if (turn.deviceId === deviceId) turn.controller.abort('stopped');
+            agent.stopDevice(deviceId);
             json(res, 200, { deleted: true });
           }
         } else if (area === 'sending' && id === 'mastodon') {
@@ -1012,10 +1013,10 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           if (turn) {
             turn.controller.abort('stopped');
             json(res, 200, { stopped: true });
-          } else if (!device) {
-            json(res, 200, { stopped: agent.stopChat(chatId) });
           } else {
-            json(res, 200, { stopped: false });
+            const stopped = agent.stopChatForCaller(chatId, device?.id ?? null);
+            if (stopped === 'forbidden') throw new HttpError(403, 'That answer was started somewhere else.');
+            json(res, 200, { stopped: stopped === 'stopped' });
           }
         } else if (area === 'chats' && messages === 'feeds') {
           // A feed's add button. The address has to be one that answer's search returned.
@@ -1041,7 +1042,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, agent.listProposals({ ...paging(values), ...(values.chat ? { chatId: values.chat } : {}), ...(values.status ? { status: values.status } : {}) }));
         } else {
           method(req, ['POST']); query(url, []);
-          json(res, 200, await agent.decide(decodeURIComponent(id), await readJson(req), device ? device.canApprove ? 'device' : 'ask-only' : 'person'));
+          json(res, 200, await agent.decide(decodeURIComponent(id), await readJson(req), device ? device.canApprove ? 'device' : 'ask-only' : 'person', device?.id ?? null));
         }
         return true;
       };

@@ -711,6 +711,7 @@ export class Agent {
   private activeRuntimeId: string | null = null;
   private activeChatId: string | null = null;
   private activeMessageId: string | null = null;
+  private activeOwnerDeviceId: string | null = null;
   private continuationTask: Promise<void> | null = null;
   private runningAutomation: string | null = null;
   private readonly runtimeMethods = new Map<string, RuntimeStatus['method']>();
@@ -1060,7 +1061,23 @@ export class Agent {
 
   /** Stops the running turn or approved web search only if it belongs to `chatId`. */
   stopChat(chatId: string): boolean {
-    if (this.active && this.activeChatId === chatId) {
+    return this.stopChatForCaller(chatId, null) === 'stopped';
+  }
+
+  /**
+   * Stops the running turn, approved web search, or search continuation for `chatId` when initiated by
+   * the local computer (`deviceId === null`) or by the same paired device (`deviceId === activeOwnerDeviceId`).
+   */
+  stopChatForCaller(chatId: string, deviceId: string | null): 'stopped' | 'forbidden' | 'idle' {
+    if (!this.active || this.activeChatId !== chatId) return 'idle';
+    if (deviceId !== null && this.activeOwnerDeviceId !== deviceId) return 'forbidden';
+    this.active.abort('stopped');
+    return 'stopped';
+  }
+
+  /** Stops any in-flight work (such as an approved web search or continuation) started by a revoked device. */
+  stopDevice(deviceId: string): boolean {
+    if (this.active && this.activeOwnerDeviceId === deviceId) {
       this.active.abort('stopped');
       return true;
     }
@@ -1547,6 +1564,7 @@ export class Agent {
       this.activeRuntimeId = null;
       this.activeChatId = null;
       this.activeMessageId = null;
+      this.activeOwnerDeviceId = null;
       throw error;
     }
   }
@@ -1618,7 +1636,7 @@ export class Agent {
    * the idea may have come from feed text, and two models agreeing is not a person's decision.
    */
   /** `device` is a paired device trusted to approve: a person, but not the app's window, whatever the request claims. `ask-only` is one that isn't. */
-  async decide(id: string, input: unknown, from: 'person' | 'device' | 'ask-only' | 'mcp' = 'person'): Promise<ProposalOutcome> {
+  async decide(id: string, input: unknown, from: 'person' | 'device' | 'ask-only' | 'mcp' = 'person', ownerDeviceId: string | null = null): Promise<ProposalOutcome> {
     const { digest, decision, fromWindow } = decideInput.parse(input);
     this.chats.proposalExpire(this.iso());
     this.chats.proposalRecoverAbandoned(this.iso(), 'web_search');
@@ -1632,7 +1650,7 @@ export class Agent {
       if (from === 'device' && action && this.gate.needsThisComputer(action.tool, action.input)) return { status: 'unavailable', message: 'This can only be applied on the computer running fn internet.' };
       if (proposal.windowChange && (!fromWindow || from === 'device')) return { status: 'unavailable', message: 'This changes how the app runs, so apply it in the app.' };
       if (action?.tool === 'web_search') {
-        return this.decideWebSearch(proposal, digest);
+        return this.decideWebSearch(proposal, digest, ownerDeviceId);
       }
     }
     // Any attempt uses it up, so a wrong guess cannot be followed by another.
@@ -1684,7 +1702,7 @@ export class Agent {
    * from before `proposalClaim` straight through the summarization continuation (zero gap for overlapping turns, chat
    * deletion, or dropped Stop signals).
    */
-  private async decideWebSearch(proposal: AgentProposal, digest: string): Promise<ProposalOutcome> {
+  private async decideWebSearch(proposal: AgentProposal, digest: string, ownerDeviceId: string | null = null): Promise<ProposalOutcome> {
     const unavailable: ProposalOutcome = { status: 'unavailable', message: 'This proposal has expired or was already used.' };
     if (proposal.status !== 'open') return unavailable;
     if (this.active !== null) {
@@ -1705,6 +1723,7 @@ export class Agent {
     this.activeChatId = proposal.chatId;
     this.activeRuntimeId = chat.runtime ?? null;
     this.activeMessageId = null;
+    this.activeOwnerDeviceId = ownerDeviceId;
 
     let handedOff = false;
     let claimed = false;
@@ -1804,6 +1823,7 @@ export class Agent {
           this.activeRuntimeId = null;
           this.activeChatId = null;
           this.activeMessageId = null;
+          this.activeOwnerDeviceId = null;
         }
         try { this.chats.chatTurnEnd(proposal.chatId, token); } catch { /* Library may be closed. */ }
       }
@@ -2148,6 +2168,7 @@ export class Agent {
         this.activeRuntimeId = null;
         this.activeChatId = null;
         this.activeMessageId = null;
+        this.activeOwnerDeviceId = null;
       }
       try {
         if (!saved) {
@@ -2581,6 +2602,7 @@ export class Agent {
         this.activeRuntimeId = null;
         this.activeChatId = null;
         this.activeMessageId = null;
+        this.activeOwnerDeviceId = null;
       }
       // The library can already be closed when a server stops. Keep message finish and lease release independent so a
       // failed message update never leaks the SQLite chat lease.
