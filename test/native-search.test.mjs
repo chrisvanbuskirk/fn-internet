@@ -548,3 +548,20 @@ test('Codex\'s answer is read only as the JSON it was asked for', () => {
   assert.equal(codexSearchRefusal({ action: { type: 'search', query: 'lamp', queries: ['repair', null] } }, request), null);
   assert.match(codexSearchRefusal({ action: { type: 'other' } }, request), /open a page/);
 });
+
+test('Codex 0.180.0+ structured webSearch item.results are read directly and stop the session even if agentMessage is empty', { timeout: 20_000 }, async t => {
+  const structured = [
+    { type: 'text_result', domain: 'apnews.com', title: 'Health AI Guide', url: 'https://apnews.com/article/123', snippet: 'Overview of health chatbots.' },
+    { type: 'text_result', domain: 'cancer.org', title: 'Chatbots for Health', url: 'https://www.cancer.org/health-ai.html', snippet: 'Patient guidance.' },
+  ];
+  const { runtime } = codex(t, {
+    steps: [
+      searchItem('item/started', null),
+      { notify: 'item/completed', params: { item: { type: 'webSearch', id: 'ws-1', query: 'AI chatbots medical advice', action: { type: 'search', query: 'AI chatbots medical advice', queries: null }, results: structured } } },
+      answerWith([]),
+      done,
+    ],
+  });
+  const answer = await runtime.search(nativeSearchRequest('AI chatbots medical advice'), new AbortController().signal);
+  assert.deepEqual(answer.results, structured);
+});

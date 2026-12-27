@@ -390,6 +390,7 @@ export class CodexRuntime implements AgentRuntime {
 
       const searches = new Set<string>();
       let answer = '';
+      let toolResults: unknown[] = [];
       let searched = false;
       for (;;) {
         const message = queue.shift();
@@ -415,7 +416,17 @@ export class CodexRuntime implements AgentRuntime {
             if (problem) throw stopped(problem);
             searches.add(String(item.id));
             if (searches.size > request.maxSearches) throw stopped('it searched more than once');
-            if (method === 'item/completed') searched = true;
+            if (method === 'item/completed') {
+              searched = true;
+              if (Array.isArray(item.results) && item.results.length > 0) {
+                toolResults = item.results.filter(
+                  (entry: unknown) => Boolean(entry && typeof entry === 'object' && typeof (entry as { url?: unknown }).url === 'string'),
+                );
+                // When Codex returns structured results directly on the webSearch item (0.180.0+),
+                // stop right away so results come straight from the search tool before the model sees them.
+                if (toolResults.length > 0) break;
+              }
+            }
           }
           if (item.type === 'agentMessage' && method === 'item/completed' && typeof item.text === 'string') answer = item.text;
         } else if (method === 'error' && !params?.willRetry) {
@@ -428,7 +439,8 @@ export class CodexRuntime implements AgentRuntime {
       }
       if (signal.aborted) throw new Error('Codex did not finish searching in time.');
       if (!searched) throw new Error('Codex did not search the web. Try asking again.');
-      return { results: codexSearchResults(answer), cost: 'No charge per search. It uses some of your ChatGPT plan\'s Codex usage.' };
+      const results = toolResults.length > 0 ? toolResults : codexSearchResults(answer);
+      return { results, cost: 'No charge per search. It uses some of your ChatGPT plan\'s Codex usage.' };
     } catch (error) {
       if (error instanceof Refused) throw new Error(error.message);
       if (error instanceof Error && error.message.startsWith('Codex did not')) throw error;
