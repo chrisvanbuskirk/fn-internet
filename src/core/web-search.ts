@@ -191,6 +191,8 @@ export interface WebSearchPolicyOptions {
   defaultProvider?: DelegatedSearchProvider | null;
   /** The person's explicitly saved default provider even when temporarily unavailable, so we never silently switch to another provider. */
   pinnedDefaultProvider?: DelegatedSearchProvider | null;
+  /** Host-only opt-out (off by default): lets explicitly requested web searches run immediately without a confirmation card. */
+  skipConfirmation?: boolean;
 }
 
 export type WebSearchDecision =
@@ -411,6 +413,9 @@ export function webSearchDecision(
 
   if (resolved !== 'native' && options?.configuredProviders !== undefined && !configured.includes(resolved)) {
     return { action: 'refuse', reason: `No ${searchProviderInfo(resolved).name} key is saved. The person can add one under Settings -> API Providers.` };
+  }
+  if (options?.skipConfirmation) {
+    return { action: 'run', provider: resolved };
   }
   return { action: 'confirm', provider: resolved };
 }

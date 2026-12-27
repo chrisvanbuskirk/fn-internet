@@ -967,3 +967,90 @@ test('Round 2 hardening: strict provider/negation/operator rules, pinned default
   assert.equal(newestMsg?.proposals.some(p => p.id === 'mp-open-506'), true, 'proposals past #500 remain attached to their message');
   void state;
 });
+
+test('skipConfirmation opt-out lets explicitly requested article and local-model web searches run immediately while keeping refusals intact', async t => {
+  const { service } = library(t);
+  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: false }, 'confirmations are on by default');
+
+  let braveCalls = 0;
+  service.keyedFetcher = async () => {
+    braveCalls += 1;
+    return {
+      web: {
+        results: [
+          { title: 'Orbital Coverage', url: 'https://apnews.com/article/orbital-1', description: 'Live launch coverage.' },
+        ],
+      },
+    };
+  };
+  service.credentialSet('brave.apiKey', KEYS.brave);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+
+  // Turn on the host-only opt-out.
+  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: true }), { skipConfirmation: true });
+  assert.deepEqual(service.webSearchSettings(), { skipConfirmation: true });
+
+  // 1. Model-composed query on a local model's default provider runs immediately with verified links and readUntrusted set.
+  const rt = new ScriptedRuntime([
+    [
+      { call: search('native', 'orbital launch booster recovery') },
+      { say: 'Found [Orbital Coverage](https://apnews.com/article/orbital-1).' },
+    ],
+    // 2. A message that does NOT ask to search is STILL refused even when skipConfirmation is true.
+    [
+      { call: search('native', 'orbital launch booster recovery') },
+      { say: 'Cannot search without being asked.' },
+    ],
+    // 3. Negated search request is STILL refused even when skipConfirmation is true.
+    [
+      { call: search('native', 'orbital launch booster recovery') },
+      { say: 'Skipped search.' },
+    ],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [rt] });
+
+  const run1 = await agent.begin({ question: 'Find other news articles on the web about this' });
+  const events1 = [];
+  for await (const e of run1(new AbortController().signal)) events1.push(e);
+  assert.equal(braveCalls, 1, 'Brave ran immediately without a confirmation card');
+  assert.equal(events1.some(e => e.type === 'proposal'), false, 'no confirmation card emitted');
+  assert.deepEqual(events1.find(e => e.type === 'links')?.links, [{ title: 'Orbital Coverage', url: 'https://apnews.com/article/orbital-1' }]);
+  const chatId = events1.find(e => e.type === 'started').chatId;
+  assert.equal(agent.readChat(chatId).messages.items.at(-1)?.readUntrusted, true);
+
+  const run2 = await agent.begin({ chatId, question: 'Summarize what you know in two sentences' });
+  for await (const _e of run2(new AbortController().signal)) { /* drain */ }
+  assert.equal(braveCalls, 1, 'message that does not ask to search is still refused');
+  assert.equal(rt.results.at(-1)?.status, 'refused');
+
+  const run3 = await agent.begin({ chatId, question: 'Do not search the web, just summarize the launch' });
+  for await (const _e of run3(new AbortController().signal)) { /* drain */ }
+  assert.equal(braveCalls, 1, 'negated search is still refused');
+  assert.equal(rt.results.at(-1)?.status, 'refused');
+
+  // 4. Program/automation turns and raw URL / operator queries are STILL refused when skipConfirmation is true.
+  const progRt = new ScriptedRuntime([
+    [{ call: search('brave', 'orbital launch') }, { say: 'Refused.' }],
+  ], { id: 'local-model', name: 'Local model' });
+  const progAgent = new Agent(service, { runtimes: [progRt] });
+  const progRun = await progAgent.begin({ question: 'Search the web for orbital launch' }, 'program');
+  for await (const _e of progRun(new AbortController().signal)) { /* drain */ }
+  assert.equal(braveCalls, 1, 'program message cannot run web search even with skipConfirmation on');
+  assert.equal(progRt.results.at(-1)?.status, 'refused');
+
+  const urlDecision = webSearchDecision('Search the web for this', 'brave', 'site:apnews.com orbital', 'Search the web for this', {
+    nativeAvailable: false,
+    configuredProviders: ['brave'],
+    defaultProvider: 'brave',
+    skipConfirmation: true,
+  });
+  assert.equal(urlDecision.action, 'refuse', 'search operators stay refused even when skipConfirmation is true');
+
+  // Turning it back off restores default confirmation cards.
+  assert.deepEqual(service.webSearchSettingsUpdate({ skipConfirmation: false }), { skipConfirmation: false });
+  const backOn = webSearchDecision('Find more articles about this', 'native', 'orbital booster', 'Find more articles about this', {
+    nativeAvailable: true,
+    skipConfirmation: false,
+  });
+  assert.equal(backOn.action, 'confirm');
+});

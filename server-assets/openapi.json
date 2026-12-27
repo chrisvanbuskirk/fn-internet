@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.80.0",
+    "version": "1.81.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -12978,6 +12978,158 @@
           },
           "400": {
             "description": "That connector is not installed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not on this computer, or without the agent token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "agent"
+            ]
+          }
+        ]
+      }
+    },
+    "/agent/web-search": {
+      "get": {
+        "operationId": "readAgentWebSearchSettings",
+        "summary": "Read host-only web search confirmation settings",
+        "description": "Returns whether explicitly requested web searches may run without a confirmation card. Host computer only.",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "This server run's agent token on this computer. Paired devices receive 403 this_computer_only."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current web search confirmation settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentWebSearchSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not on this computer, or without the agent token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "agent"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "updateAgentWebSearchSettings",
+        "summary": "Update host-only web search confirmation settings",
+        "description": "A person's choice on this computer. No agent tool or paired device can change this.",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "This server run's agent token on this computer. Paired devices receive 403 this_computer_only."
+          },
+          {
+            "name": "X-Fn-Internet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "const": "1"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7e]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentWebSearchSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The saved web search confirmation settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentWebSearchSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid web search settings.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28840,6 +28992,19 @@
                 }
               }
             }
+          }
+        }
+      },
+      "AgentWebSearchSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skipConfirmation"
+        ],
+        "properties": {
+          "skipConfirmation": {
+            "type": "boolean",
+            "description": "When true, explicitly requested web searches run immediately without a confirmation card. Off by default."
           }
         }
       },

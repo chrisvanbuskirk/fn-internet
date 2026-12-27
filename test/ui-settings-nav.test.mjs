@@ -118,6 +118,11 @@ test('searchSettings returns precise multi-word matches without cross-entry keyw
   const muted = searchSettings('muted words');
   assert.equal(muted[0]?.section, 'account-x');
 
+  const webSearchConfirm = searchSettings('web search confirmation');
+  assert.ok(webSearchConfirm.some(hit => hit.section === 'agent' && hit.anchor === 'settings-agent-web-search'));
+  const skipConfirm = searchSettings('skip confirmation');
+  assert.ok(skipConfirm.some(hit => hit.section === 'agent' && hit.anchor === 'settings-agent-web-search'));
+
   const bearer = searchSettings('bearer token');
   assert.equal(bearer[0]?.section, 'account-x');
 

@@ -447,6 +447,28 @@ test('the window still stops its turn when it goes away', async t => {
 
 test('no tool can touch a device, and the agent can\'t pair one', () => {
   assert.equal(TOOLS.some(tool => /device|pair/i.test(tool.name)), false);
+  assert.equal(TOOLS.some(tool => /web_search_settings|skipConfirmation/i.test(tool.name)), false);
+});
+
+test('web search confirmation setting can only be read or changed on this computer', async t => {
+  const { service } = library(t);
+  const { call } = await server(t, service);
+  const approving = await pair(call, { canApprove: true }, 'Phone');
+
+  assert.deepEqual((await call('/agent/web-search')).json, { skipConfirmation: false });
+  assert.equal((await call('/agent/web-search', { as: approving.token })).status, 403);
+  assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: true }, as: approving.token })).status, 403);
+
+  const enabled = await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: true } });
+  assert.equal(enabled.status, 200);
+  assert.deepEqual(enabled.json, { skipConfirmation: true });
+  assert.deepEqual((await call('/agent/web-search')).json, { skipConfirmation: true });
+  assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: 'yes' } })).status, 400);
+  assert.equal((await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: false, extra: 1 } })).status, 400);
+
+  const disabled = await call('/agent/web-search', { method: 'PATCH', body: { skipConfirmation: false } });
+  assert.equal(disabled.status, 200);
+  assert.deepEqual(disabled.json, { skipConfirmation: false });
 });
 
 test('the CLI pairs, lists, changes, and removes devices', async t => {

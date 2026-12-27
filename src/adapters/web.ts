@@ -44,7 +44,7 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.80.0';
+export const CONTRACT_VERSION = '1.81.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -848,7 +848,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 201, await service.devices().pair(await readJson(req)));
           return true;
         }
-        if (!/^\/api\/agent\/(?:status|sharing|local-model(?:\/test)?|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
+        if (!/^\/api\/agent\/(?:status|sharing|web-search|local-model(?:\/test)?|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
           return false;
         }
         // Starts a CLI under someone's own login, so only callers on this computer holding the token, or a device the
@@ -937,6 +937,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (area === 'sharing') {
           method(req, ['GET', 'PATCH']); query(url, []);
           json(res, 200, req.method === 'GET' ? agent.sharing() : agent.updateSharing(await readJson(req)));
+        } else if (area === 'web-search') {
+          method(req, ['GET', 'PATCH']); query(url, []);
+          json(res, 200, req.method === 'GET' ? agent.webSearchSettings() : agent.updateWebSearchSettings(await readJson(req)));
         } else if (area === 'local-model' && id === 'test') {
           method(req, ['POST']); query(url, []);
           z.object({}).strict().parse(await readJson(req));

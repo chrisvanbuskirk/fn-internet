@@ -3090,6 +3090,7 @@ export const TOOLS: readonly ToolDefinition[] = [
           configuredProviders: configured,
           defaultProvider: service.localModelEffectiveSearchProvider(cli),
           pinnedDefaultProvider: service.localModelPinnedSearchProvider(),
+          skipConfirmation: service.webSearchSettings().skipConfirmation,
         });
         if (decision.action === 'run') return true;
         if (decision.action === 'confirm') return false;
@@ -3103,10 +3104,9 @@ export const TOOLS: readonly ToolDefinition[] = [
               title: `Search with Claude Code for ${quoted(query, 80)}`,
               changes: [
                 `Query: ${query}`,
-                'Sends only these words to Anthropic through your Claude Code login in an isolated search session (no library or chat context).',
                 apiKeyBilling
-                  ? 'Uses your Anthropic API key: about $0.01 for the search plus tokens (capped at $0.25 a session).'
-                  : 'Uses your Claude subscription limits with no per-search charge.',
+                  ? 'Isolated search session through Anthropic using your API key (about $0.01 plus tokens, capped at $0.25). Only these words are sent.'
+                  : 'Isolated search session through Anthropic using your Claude subscription (no per-search charge). Only these words are sent.',
               ],
             };
           }
@@ -3115,8 +3115,7 @@ export const TOOLS: readonly ToolDefinition[] = [
               title: `Search with Codex for ${quoted(query, 80)}`,
               changes: [
                 `Query: ${query}`,
-                'Sends only these words to OpenAI through your Codex login in an isolated search session (no library or chat context).',
-                'Uses your ChatGPT / Codex login limits with no per-search charge.',
+                'Isolated search session through OpenAI using your ChatGPT login (no per-search charge). Only these words are sent.',
               ],
             };
           }
@@ -3124,24 +3123,23 @@ export const TOOLS: readonly ToolDefinition[] = [
             title: `Search the web for ${quoted(query, 80)}`,
             changes: [
               `Query: ${query}`,
-              'Runs one isolated web search using your active agent. Only these words are sent.',
+              'Isolated web search using your active agent. Only these words are sent.',
             ],
           };
         }
         if (isCliSearchProvider(provider)) {
           const info = CLI_SEARCH_INFO[provider];
           const apiKeyBilling = Boolean(agent?.cliSearchUsesApiKey(provider));
-          const costNote = provider === 'claude'
+          const detail = provider === 'claude'
             ? (apiKeyBilling
-              ? 'Uses your Anthropic API key: about $0.01 for the search plus tokens (capped at $0.25 a session).'
-              : 'Uses your Claude subscription limits with no per-search charge.')
-            : 'Uses your ChatGPT / Codex login limits with no per-search charge.';
+              ? `Isolated search session through ${info.providerCompany} using your API key (about $0.01 plus tokens, capped at $0.25). Only these words are sent.`
+              : `Isolated search session through ${info.providerCompany} using your Claude subscription (no per-search charge). Only these words are sent.`)
+            : `Isolated search session through ${info.providerCompany} using your ChatGPT login (no per-search charge). Only these words are sent.`;
           return {
             title: `Search with ${info.name} for ${quoted(query, 80)}`,
             changes: [
               `Query: ${query}`,
-              `Sends only these words to ${info.providerCompany} through your ${info.name} login in an isolated search session (no library or chat context).`,
-              costNote,
+              detail,
             ],
           };
         }
@@ -3150,8 +3148,7 @@ export const TOOLS: readonly ToolDefinition[] = [
           title: `Search ${info.company} for ${quoted(query, 80)}`,
           changes: [
             `Query: ${query}`,
-            `Sends these words to ${info.company}.`,
-            info.price,
+            `Searches ${info.company} with only these words. ${info.price}`,
           ],
         };
       },

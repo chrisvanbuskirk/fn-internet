@@ -728,8 +728,10 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .proposal-audio-actions, .proposal-next { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px }
 .proposal-audio-actions .btn { display: inline-flex; align-items: center; gap: 5px }
 .proposal-cost-label { justify-self: start; margin: 0 0 2px; padding: 1px 8px; border-radius: 999px; background: var(--active); color: var(--text); font-size: 11px; font-weight: 600 }
+.proposal-outbound .proposal-cost-label { color: var(--text-2) }
 .proposal-cost .proposal-cost-label { background: var(--warn-soft) }
 .proposal-removes .proposal-cost-label { background: var(--error-soft); color: var(--error) }
+.proposal-note { margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.45 }
 .proposal-warning { margin: 0; padding: 6px 9px; border-radius: 8px; background: var(--warn-soft); color: var(--text); font-size: 11.5px; line-height: 1.45 }
 .proposal.is-applied, .proposal.is-declined, .proposal.is-expired, .proposal.is-failed { background: transparent; box-shadow: none; border-color: var(--line) }
 .proposal.is-applied ul, .proposal.is-declined ul, .proposal.is-expired ul { color: var(--text-3) }
