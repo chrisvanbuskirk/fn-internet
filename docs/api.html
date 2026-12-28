@@ -248,6 +248,7 @@ Idempotency-Key: 4f0c2a8e-6b1d-4e57-9a3c-2d8f7e1b5c60
 <tr><td><code>internal</code></td><td>500</td><td>The server failed. The sentence says so when the library's disk is full, its file is damaged, or its folder can't be reached</td><td>Show the sentence. Try again later</td></tr>
 <tr><td><code>key_reused</code></td><td>422</td><td>An <a href="#sending-a-change-again"><code>Idempotency-Key</code></a> that came before with a different request</td><td>A bug in the client. Make a new key for each change</td></tr>
 <tr><td><code>owner_account_only</code></td><td>403</td><td>The library is limited to its owner's Tailscale account, and the request came from another account on the tailnet. Every route answers this way, <code>GET /server</code> included</td><td>Say that the owner can turn the limit off in Settings on the computer running fn internet. Signing in again won't help. A server from before contract 1.74.0 answers <code>not_allowed</code> here</td></tr>
+<tr><td><code>offline</code></td><td>409</td><td>The computer running fn internet looks offline, so a refresh of a section or everything didn't start. Everything is still due</td><td>Show <code>error</code>. Try again once that computer is connected</td></tr>
 </tbody>
 </table>
 

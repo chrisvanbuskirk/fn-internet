@@ -555,7 +555,7 @@ export const ERROR_CODES = [
   'invalid_request', 'unknown_parameter', 'sign_in_required', 'invalid_token', 'scope_missing', 'this_computer_only',
   'marker_missing', 'origin_refused', 'not_allowed', 'not_found', 'method_not_allowed', 'busy', 'stale', 'limit_reached',
   'not_set_up', 'conflict', 'too_large', 'unsupported_media_type', 'range_not_satisfiable', 'rate_limited',
-  'provider_failed', 'unavailable', 'internal', 'key_reused', 'owner_account_only',
+  'provider_failed', 'unavailable', 'internal', 'key_reused', 'owner_account_only', 'offline',
 ] as const;
 export type ErrorCode = typeof ERROR_CODES[number];
 
@@ -810,6 +810,8 @@ export const COLLECTION_REASONS = [
   'challenge', 'sign_in_needed', 'teaser', 'no_browser', 'browser_busy',
   // A site kept sending the browser somewhere other than the article it was asked for.
   'sent_elsewhere',
+  // This computer lost its connection partway through a refresh.
+  'offline',
 ] as const;
 export type CollectionReason = typeof COLLECTION_REASONS[number];
 export const COLLECTION_SECTIONS = ['rss', 'podcast', 'youtube', 'bluesky', 'mastodon', 'x', 'other', 'site'] as const;

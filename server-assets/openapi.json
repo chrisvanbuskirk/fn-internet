@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.84.0",
+    "version": "1.85.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -4324,7 +4324,7 @@
             }
           },
           "default": {
-            "description": "JSON error. Common status codes: 400 invalid input, 403 origin/header rejected, 404 missing resource, 405 method, 409 refresh busy, 413 oversized body, 415 content type/encoding, 500 server failure.",
+            "description": "JSON error. Common status codes: 400 invalid input, 403 origin/header rejected, 404 missing resource, 405 method, 409 refresh already running or this computer offline, 413 oversized body, 415 content type/encoding, 500 server failure.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22246,7 +22246,8 @@
               "unavailable",
               "internal",
               "key_reused",
-              "owner_account_only"
+              "owner_account_only",
+              "offline"
             ]
           },
           "field": {
@@ -26211,6 +26212,14 @@
             ],
             "format": "date-time",
             "description": "When the most recent successful run finished, used for sinceLastRun scopes."
+          },
+          "offlineSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Since when this computer has looked offline. A refresh is waiting, with everything still due, and nextRunAt says when it tries again."
           },
           "lastOk": {
             "type": [
@@ -32833,7 +32842,8 @@
               "teaser",
               "no_browser",
               "browser_busy",
-              "sent_elsewhere"
+              "sent_elsewhere",
+              "offline"
             ]
           },
           "found": {

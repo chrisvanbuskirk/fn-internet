@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { createAgent, createService, defaultDataDir, type InternetService } from '../index.js';
 import { AccountError } from '../core/accounts.js';
-import { FAULT_WORDS, failureLine, failureLog, knownReason, libraryFault, RefusedError, routeShape, startFailure } from '../core/failures.js';
+import { FAULT_WORDS, failureLine, failureLog, knownReason, libraryFault, OfflineError, RefusedError, routeShape, startFailure } from '../core/failures.js';
 import { CredentialDamaged, CredentialStore, CredentialsUnavailable, PlainFilesNotOffered, PrivateLockBusy } from '../core/credentials.js';
 import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError } from '../core/service.js';
 import { MORE_LIMIT } from '../core/home.js';
@@ -46,7 +46,7 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.84.0';
+export const CONTRACT_VERSION = '1.85.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -236,6 +236,10 @@ function fail(res: ServerResponse, error: unknown, report?: (error: unknown) => 
   } else if ((error instanceof PodcastError || error instanceof WhisperModelError) && error.code) {
     // Read again, make room, wait, or set something up, so a client can tell these from a malformed request.
     status = 409; code = error.code; message = error.message;
+  } else if (error instanceof OfflineError) {
+    status = 409;
+    message = error.message;
+    code = 'offline';
   } else if (error instanceof AccountError || error instanceof RefusedError || error instanceof PodcastError || error instanceof WhisperModelError || error instanceof ChangesError || error instanceof EditionError) {
     status = 400;
     message = error.message;
@@ -571,8 +575,11 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       syncing = true;
       let finish!: () => void;
       activeRefresh = new Promise<void>(resolve => { finish = resolve; });
-      try { return await service.refresh(); }
-      catch (error) { reportFailure('Scheduled refresh', error); throw error; }
+      try {
+        const outcome = await service.refresh();
+        if (outcome.offline && !scheduler!.status().offlineSince) log?.('Scheduled refresh: this computer looks offline, so it waits and tries again every few minutes.');
+        return outcome;
+      } catch (error) { reportFailure('Scheduled refresh', error); throw error; }
       finally { syncing = false; activeRefresh = null; finish(); }
     },
   }) : undefined;

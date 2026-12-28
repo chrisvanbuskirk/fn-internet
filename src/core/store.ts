@@ -1927,6 +1927,12 @@ export class Store {
       WHERE id = ? AND sync_token = ?`).run(error, id, token);
   }
 
+  /** Ends a sync that never reached its source, leaving it as due as it was and what it last said as it was. */
+  syncPutBack(id: string, token: string, lastAttemptAt: string | null): void {
+    this.db.prepare(`UPDATE sources SET last_attempt_at = ?, sync_token = NULL, sync_lease_until = NULL
+      WHERE id = ? AND sync_token = ?`).run(lastAttemptAt, id, token);
+  }
+
   /** Store the feed and its automatic podcast jobs under the same sync lease. */
   commitSync(source: Source, token: string, batch: SyncBatch & { remembered?: string[]; failed?: boolean }, run: CollectionRun, counts: CollectionCounts, at: number, queueEpisodes: (ids: string[]) => void, insertedIds?: string[]): number {
     return this.atomically(() => {

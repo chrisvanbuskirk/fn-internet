@@ -1,9 +1,11 @@
 import dns from 'node:dns/promises';
 import https from 'node:https';
+import net from 'node:net';
 import type { Readable } from 'node:stream';
 import { createGunzip, createInflate } from 'node:zlib';
 import ipaddr from 'ipaddr.js';
 import { RefusedError } from '../core/failures.js';
+import { neverConnected } from './network.js';
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 /**
@@ -160,13 +162,16 @@ export async function withAddressFallback<T>(
   attempt: (pinned: PublicAddress) => Promise<T>,
 ): Promise<T> {
   let lastError: unknown;
+  // Once an address may have received the request, that's what the failure says, whatever happens at the next one.
+  let sent: { error: unknown } | null = null;
   for (let i = 0; i < candidates.length; i += 1) {
     try {
       return await attempt(candidates[i]!);
     } catch (error) {
       lastError = error;
+      if (!sent && !neverConnected(error)) sent = { error };
       const preResponse = Boolean(error && typeof error === 'object' && 'preResponse' in error && (error as { preResponse?: boolean }).preResponse);
-      if (!preResponse || signal.aborted || i + 1 >= candidates.length) throw error;
+      if (!preResponse || signal.aborted || i + 1 >= candidates.length) throw sent && neverConnected(error) ? sent.error : error;
     }
   }
   throw lastError;
@@ -174,6 +179,27 @@ export async function withAddressFallback<T>(
 
 export async function resolvePublic(hostname: string, signal: AbortSignal): Promise<PublicAddress> {
   return (await resolvePublicCandidates(hostname, signal))[0]!;
+}
+
+const REACH_TIMEOUT_MS = 5_000;
+
+/** Opens a connection to a public host and closes it again. Nothing is sent. */
+async function connects(hostname: string, signal: AbortSignal): Promise<true> {
+  const candidates = await resolvePublicCandidates(hostname, signal);
+  return withAddressFallback(candidates, signal, pinned => new Promise<true>((resolve, reject) => {
+    const socket = net.connect({ host: pinned.address, port: 443, family: pinned.family, signal });
+    socket.once('connect', () => { socket.destroy(); resolve(true); });
+    socket.once('error', error => { socket.destroy(); reject(Object.assign(error, { preResponse: true })); });
+  }));
+}
+
+/** Whether any of these hosts can be connected to, all asked at once. When none can, this computer looks offline. */
+export async function anyReachable(hostnames: readonly string[]): Promise<boolean> {
+  const done = new AbortController();
+  const signal = AbortSignal.any([done.signal, AbortSignal.timeout(REACH_TIMEOUT_MS)]);
+  try { return await Promise.any(hostnames.map(hostname => connects(hostname, signal))); }
+  catch { return false; }
+  finally { done.abort(); }
 }
 
 interface HttpResult extends Omit<FeedResponse, 'body'> { body: Buffer; location?: string; contentType?: string }

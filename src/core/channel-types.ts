@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ProviderRefusedError, type ApiFetcher, type ProviderWriter } from '../connectors/api-http.js';
+import { neverConnected } from '../connectors/network.js';
 import type { AccountManager } from './accounts.js';
 import type { CredentialStore } from './credentials.js';
 import type { Store } from './store.js';
@@ -82,12 +83,15 @@ export interface Channel {
 }
 
 export const NEVER_SENT = (name: string) => `${name} did not accept this, so nothing was sent.`;
+export const NOT_REACHED = (name: string) => `${name} couldn't be reached, so nothing was sent.`;
 export const MAYBE_SENT = (name: string) => `This may or may not have gone through. Check ${name} before trying again.`;
 /** Whether a failed card could have sent something, so the same words must not be offered again. */
 export const mayHaveGoneOut = (outcome: string | null) => Boolean(outcome?.startsWith('This may or may not'));
 export const providerRefused = (error: unknown) => error instanceof ProviderRefusedError;
+/** Whether a failed request did nothing at the provider: it said no, or it was never reached. */
+export const nothingHappened = (error: unknown) => providerRefused(error) || neverConnected(error);
 /** What a failed write can honestly say. A provider's own text never reaches it. */
-export const sendFailed = (name: string, error: unknown) => new Error(providerRefused(error) ? NEVER_SENT(name) : MAYBE_SENT(name));
+export const sendFailed = (name: string, error: unknown) => new Error(providerRefused(error) ? NEVER_SENT(name) : neverConnected(error) ? NOT_REACHED(name) : MAYBE_SENT(name));
 
 /** One odd row from a stranger should cost that row, not the whole page. */
 export const validRows = <Row extends z.ZodType>(row: Row, most = 100) => z.array(z.unknown()).max(most).transform(rows => rows.flatMap((entry): z.output<Row>[] => {
