@@ -704,6 +704,8 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .answer-source-link { display: inline; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 500; text-align: left; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent); text-underline-offset: 3px; cursor: pointer }
 .answer-source-link:hover { color: var(--accent); text-decoration-color: currentColor }
 .chat-mention { display: inline; padding: 0 4px; border-radius: 5px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); font-weight: 500 }
+.answer-ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px }
+.answer-ended p { flex: 1 1 220px; margin: 0; overflow-wrap: anywhere }
 .answer-error { padding: 8px 11px; border-radius: 9px; background: var(--error-soft) }
 .answer > .working { margin: 0 }
 /* A citation is a link in the sentence, so it wraps with the words around it. */

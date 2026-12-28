@@ -511,7 +511,7 @@ async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agen
   const left = new AbortController();
   // Closing the window stops its turn, even if that's before it starts. A phone can lose its connection at any moment,
   // so its turn carries on, is stored as it is written, and stops if the device asks.
-  if (!device) res.once('close', () => left.abort());
+  if (!device) res.once('close', () => left.abort('stopped'));
   const body = await readJson(req);
   // The chat goes in the address, or the server finds it, so neither route takes one in the body. A chat named in the
   // address is carried on, so `fresh` means nothing there either.

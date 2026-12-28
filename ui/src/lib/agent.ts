@@ -7,6 +7,8 @@ import { openPage } from './browser.ts';
 import { openDirectorySearch } from './directory-search.ts';
 import { dispatchUiAction } from './ui-actions.ts';
 import { turnEnded } from './live-turn.ts';
+import { runtimeInUse } from './runtimes.ts';
+import { STOPPED_BEFORE_ANSWERING, STOPPED_BEFORE_FINISHING } from '../../../src/core/stopped.ts';
 import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent } from './composer-draft.ts';
 export { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent };
 import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, SearchLink, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
@@ -24,9 +26,13 @@ interface ProposalOverlay {
 
 export type Proposal = ProposalOverlay & { card: ConfirmationCard };
 
+/** What a question was sent with, so Try again sends the same one to the same agent. */
+interface Sent { scope: AgentScope | null; runtime: string; model: string | null | undefined; onStarted: ((chatId: string) => string) | undefined }
+
 export interface Exchange {
   id: number;
   question: string;
+  sent: Sent;
   text: string;
   citations: CitedItem[];
   proposals: Proposal[];
@@ -426,7 +432,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
   // One-turn options (`wholeArticle`, `imageSlot`) never carry over to suggested reply buttons.
   const replyScope: AgentScope | null = scope?.kind === 'item' ? { kind: 'item', itemId: scope.itemId } : scope;
   const update = (change: (exchange: Exchange) => Exchange) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id === id ? change(exchange) : exchange) }));
-  publish(key, thread => ({ ...thread, ...(model !== undefined ? { model } : {}), replies: null, exchanges: [...thread.exchanges, { id, question, text: '', citations: [], proposals: [], error: null, running: true, started: false }] }));
+  publish(key, thread => ({ ...thread, ...(model !== undefined ? { model } : {}), replies: null, exchanges: [...thread.exchanges, { id, question, sent: { scope, runtime, model, onStarted }, text: '', citations: [], proposals: [], error: null, running: true, started: false }] }));
   const onEvent = (event: AgentEvent) => {
     if (event.type === 'started') {
       const named = onStarted?.(event.chatId);
@@ -506,7 +512,13 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     buffered += decoder.decode();
     for (const line of buffered.split('\n')) if (line) onEvent(JSON.parse(line) as AgentEvent);
   } catch (error) {
-    if (!controller.signal.aborted) update(exchange => ({ ...exchange, error: error instanceof Error ? error.message : 'The agent stopped unexpectedly.' }));
+    // Stopping ends the stream before the server can say how the answer ended, so it says so here, as the stored copy does.
+    update(exchange => ({
+      ...exchange,
+      error: controller.signal.aborted
+        ? exchange.text ? STOPPED_BEFORE_FINISHING : STOPPED_BEFORE_ANSWERING
+        : error instanceof Error ? error.message : 'The agent stopped unexpectedly.',
+    }));
   } finally {
     active = null;
     update(exchange => ({ ...exchange, running: false }));
@@ -514,6 +526,16 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('fn:agent-turn-done'));
   }
   return started;
+}
+
+/** Asks a question again, exactly as it was sent, after its answer failed or was stopped. */
+export async function askAgain(key: string, id: number): Promise<void> {
+  const ended = threads.get(key)?.exchanges.find(exchange => exchange.id === id);
+  if (!ended || ended.running || !await agentFree()) return;
+  // The server kept the one it started, so that stays above. One it never took is replaced.
+  if (!ended.started) publish(key, thread => ({ ...thread, exchanges: thread.exchanges.filter(exchange => exchange.id !== id) }));
+  const { scope, runtime, model, onStarted } = ended.sent;
+  await ask(key, scope, ended.question, runtime, model, false, ended.started ? undefined : onStarted);
 }
 
 /** Opens a clean new Agent chat with `text` prefilled in the composer, focused for the person to finish and send. */
@@ -725,20 +747,10 @@ const RUNTIME_KEY = 'fn-internet.agent-runtime';
 let chosenRuntime: string | null = null;
 try { chosenRuntime = localStorage.getItem(RUNTIME_KEY); } catch { /* The first ready agent is used. */ }
 
-/**
- * The agent in use: preserves an explicitly chosen self-hosted local model even while temporarily
- * unavailable so prompts never silently fall back to a cloud provider, otherwise uses the chosen
- * ready agent or the first ready one.
- */
+/** The agent in use, ready or not, and every ready one. `runtimeInUse` says which that is. */
 export function useChosenRuntime(status: AgentStatus): { runtime: AgentRuntimeStatus | undefined; ready: AgentRuntimeStatus[] } {
   const chosen = useSyncExternalStore(subscribe, () => chosenRuntime);
-  const ready = status.runtimes.filter(entry => entry.ready);
-  const picked = chosen ? status.runtimes.find(entry => entry.id === chosen) : undefined;
-  if (picked) {
-    if (picked.ready) return { runtime: picked, ready };
-    if (picked.id === 'local-model' && picked.plan === 'self-hosted') return { runtime: picked, ready };
-  }
-  return { runtime: ready[0], ready };
+  return { runtime: runtimeInUse(status.runtimes, chosen), ready: status.runtimes.filter(entry => entry.ready) };
 }
 
 export function chooseRuntime(id: string): void {

@@ -7,7 +7,7 @@ import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
 import { settledMessages, storedWorkingLabel } from '../lib/live-turn.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
-import { AnswerActions, AnswerAttachments, AnswerText, ChangeMade, ProposalCard, Question, scheduleScrollToBottom, useStickToBottom, Working } from './Ask.tsx';
+import { AnswerActions, AnswerAttachments, AnswerEnded, AnswerText, ChangeMade, ProposalCard, Question, scheduleScrollToBottom, useStickToBottom, Working } from './Ask.tsx';
 
 const MAX_MESSAGES = 2000;
 const POLL_DELAY_MS = 800;
@@ -196,8 +196,8 @@ function StoredCard({ card, chatId, onDecided }: { card: ConfirmationCard; chatI
   );
 }
 
-/** One stored message. A citation opens its page, unless `onCited` says where it opens instead. */
-export function Message({ message, chatId, found, onDecided, onCited, noteTitle, openInAgent, automatePrompt, automateTarget }: { message: ChatMessage; chatId: string; found: boolean; onDecided(outcome: ConfirmationOutcome): void; onCited?(item: ChatMessage['citations'][number]): void; noteTitle?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
+/** One stored message. A citation opens its page, unless `onCited` says where it opens instead. `onAgain` asks its question again, if its answer was cut short. */
+export function Message({ message, chatId, found, onDecided, onAgain, onCited, noteTitle, openInAgent, automatePrompt, automateTarget }: { message: ChatMessage; chatId: string; found: boolean; onDecided(outcome: ConfirmationOutcome): void; onAgain?: (() => void) | undefined; onCited?(item: ChatMessage['citations'][number]): void; noteTitle?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
   const { fail } = useApp();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { if (found) ref.current?.scrollIntoView({ block: 'center' }); }, [found]);
@@ -215,7 +215,7 @@ export function Message({ message, chatId, found, onDecided, onCited, noteTitle,
       {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} chatId={chatId} onDecided={onDecided} />)}
       {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(message)} onStop={() => void stopChat(chatId).catch(fail)} />}
-      {message.error && <p className="error-text answer-error" role="alert">{message.error}</p>}
+      {message.error && <AnswerEnded error={message.error} onAgain={onAgain} />}
       {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} speechId={`chat:${message.id}`} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
     </div>
   );
