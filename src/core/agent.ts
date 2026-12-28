@@ -991,12 +991,21 @@ export class Agent {
     this.clearModelsCache();
   }
 
-  /** Tests connectivity and model discovery against the configured local or Tailscale model server. Host computer only. */
+  /**
+   * Tests the configured local or Tailscale model server with one tiny question. It carries what an everyday question in a
+   * chat does, the same instructions and tools, because their size is what some models have no room for. Host computer only.
+   */
   async testLocalModel(signal?: AbortSignal): Promise<LocalModelTestResult> {
     const local = this.localModelRuntime();
     if (!local) throw new AgentRequestError(409, 'Local model support is not enabled in this server.', 'unavailable');
     this.clearModelsCache();
-    return local.testConnection(signal);
+    const everyday = 'What is new?';
+    return local.testConnection({
+      system: AGENT_INSTRUCTIONS,
+      tools: this.gate.listForTurn({ question: everyday }),
+      localHint: { scopeKind: null, userText: everyday },
+      prompt: 'This is a test of the connection. Reply with the word ready, and nothing else.',
+    }, signal);
   }
 
   /** What a CLI can run. Reading this starts the CLI, so it's kept for a while, and a failure just means no list. */

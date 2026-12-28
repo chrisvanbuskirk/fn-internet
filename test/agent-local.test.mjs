@@ -69,8 +69,14 @@ test('isLocalOrPrivateIp, parseLocalModelUrl, and resolveLocalCandidates enforce
   assert.equal(parseLocalModelUrl('http://127.0.0.1:1234/v1/chat/completions').href, 'http://127.0.0.1:1234/v1');
   assert.equal(parseLocalModelUrl('http://127.0.0.1:1234/v1/models/').href, 'http://127.0.0.1:1234/v1');
 
+  assert.equal(parseLocalModelUrl('localhost:11434').href, 'http://localhost:11434/v1');
+  assert.equal(parseLocalModelUrl('127.0.0.1:1234/v1').href, 'http://127.0.0.1:1234/v1');
+  assert.equal(parseLocalModelUrl('[::1]:1234').href, 'http://[::1]:1234/v1');
+
   for (const bad of [
     '',
+    'my-mac.tail98c6a0.ts.net:11434',
+    '192.168.1.50:11434',
     'ftp://127.0.0.1:1234/v1',
     'http://user:pass@127.0.0.1:1234/v1',
     'http://127.0.0.1:1234/v1?foo=bar',
@@ -212,6 +218,8 @@ test('selectLocalTools, compactLocalSystem, compactSchemaNode, and model list hy
 
   const embedOnly = parseModelList({ data: [{ id: 'text-embedding-3-small' }, { id: 'nomic-embed-text' }] });
   assert.deepEqual(embedOnly, { models: [], embeddingOnly: true });
+  const ollama = parseModelList({ data: ['embeddinggemma:latest', 'bge-m3:latest', 'qwen3-embedding:0.6b', 'snowflake-arctic-embed2:latest', 'all-minilm:22m', 'qwen3:8b'].map(id => ({ id })) });
+  assert.deepEqual(ollama.models, ['qwen3:8b'], 'the first one listed is the default, so it has to be one that can chat');
 
   // resolveEffectiveModel aligns models() and turn() when configured defaultModel is stale.
   assert.equal(resolveEffectiveModel('old-unloaded-model', ['qwen3.6-35b-a3b', 'gemma-4-26b']), 'qwen3.6-35b-a3b');
@@ -485,7 +493,7 @@ test('LocalModelRuntime handles split UTF-8, multiline SSE, strict error/truncat
   // Strict failure modes: HTTP 200 error, SSE error, malformed SSE, premature EOF, empty stream.
   for (const [badMode, expectedPattern] of [
     ['http200-json-error', /reported an error/i],
-    ['sse-error', /reported a stream error/i],
+    ['sse-error', /reported an error/i],
     ['malformed-sse', /unexpected|malformed/i],
     ['premature-eof', /ended|before finishing/i],
     ['empty-stream', /empty|no response/i],
@@ -589,6 +597,65 @@ test('LocalModelRuntime handles split UTF-8, multiline SSE, strict error/truncat
   const badKeyStatus = await runtime.status();
   assert.equal(badKeyStatus.ready, false);
   assert.match(badKeyStatus.problem, /refused the API key/i);
+});
+
+test('testing a local model asks it a question a chat would, and says what the server said when it can\'t answer', async t => {
+  const key = 'sk-lm-synthetic-key-12345';
+  const asked = [];
+  let answer;
+  const baseUrl = await startMockOpenAiServer(t, async (req, res) => {
+    if (req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ data: [{ id: 'small:1b' }, { id: 'big:30b' }] })); return; }
+    asked.push(JSON.parse(await readBody(req)));
+    const [status, type, body] = answer;
+    res.writeHead(status, { 'Content-Type': type });
+    res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  });
+  const service = makeService(t);
+  const runtime = new LocalModelRuntime({ source: { config: () => service.localModelSettings(), apiKey: () => service.localModelApiKeyStatus(), generation: () => service.localModelGeneration() } });
+  const agent = new Agent(service, { runtimes: [runtime] });
+  service.noteSave({ title: 'Private words', body: 'Never sent.' }, 'person');
+  await agent.updateLocalModelConfig({ baseUrl, defaultModel: 'big:30b' });
+  const json = 'application/json';
+  const stream = 'text/event-stream';
+
+  answer = [200, stream, 'data: {"choices":[{"delta":{"content":"ready"}}]}\n\ndata: [DONE]\n\n'];
+  const passed = await agent.testLocalModel();
+  assert.deepEqual([passed.ok, passed.message], [true, 'Connected to 127.0.0.1 (2 models available). big:30b answered a test question.']);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].model, 'big:30b');
+  assert.ok(asked[0].tools.some(tool => tool.function.name === 'items_list'), 'with the tools a chat has');
+  assert.match(asked[0].messages[0].content, /fn internet/);
+  assert.doesNotMatch(JSON.stringify(asked[0]), /Private words|Never sent/);
+
+  // A model that goes for a tool can use them, and the tool isn't run.
+  answer = [200, json, { choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [{ id: 'c1', function: { name: 'notes_list', arguments: '{}' } }] } }] }];
+  assert.equal((await agent.testLocalModel()).ok, true);
+  assert.equal(asked.length, 2, 'so its result is never sent back');
+
+  const tools = /^Connected to 127\.0\.0\.1, but big:30b couldn't answer\. This model can't use tools, .*The server said: “.*does not support tools”$/;
+  for (const [reply, message] of [
+    [[400, json, { error: { message: 'registry.ollama.ai/library/big:30b does not support tools' } }], tools],
+    [[400, json, { error: 'big:30b does not support tools' }], tools],
+    [[200, stream, 'event: error\ndata: {"error":{"message":"The model is loaded with context length of only 4096 tokens"}}\n\n'], /context window\. Raise .*“The model is loaded with context length of only 4096 tokens”$/],
+    [[400, json, { error: { message: 'Error rendering prompt with jinja template: Unexpected token' } }], /returned HTTP 400\. The server said: “Error rendering prompt with jinja template: Unexpected token”$/],
+    [[500, json, { error: { message: 'model requires more system memory (21.3 GiB) than is available (9.8 GiB)' } }], /internal error.*“model requires more system memory \(21\.3 GiB\) than is available \(9\.8 GiB\)”$/],
+    [[200, json, { error: { message: 'out of\n\tmemory' } }], /reported an error while answering\. The server said: “out of memory”$/],
+    [[403, 'text/plain', ''], /refused the connection\. It may only answer its own computer, as Ollama does until OLLAMA_HOST is set there\.$/],
+    [[502, 'text/html', '<html><body>Bad gateway</body></html>'], /internal error\. Check that the model is loaded and try again\.$/],
+    [[400, 'text/plain', 'x'.repeat(5_000)], /“x{240}…”$/],
+  ]) {
+    answer = reply;
+    const result = await agent.testLocalModel();
+    assert.equal(result.ok, false);
+    assert.match(result.message, message);
+    assert.deepEqual(result.models, ['small:1b', 'big:30b'], 'so another can be chosen');
+  }
+
+  await agent.updateLocalModelConfig({ baseUrl, apiKey: key });
+  answer = [400, json, { error: { message: `Bad header Bearer ${key}` } }];
+  assert.match((await agent.testLocalModel()).message, /“Bad header Bearer \[key\]”$/);
+  answer = [403, json, { error: 'Forbidden' }];
+  assert.match((await agent.testLocalModel()).message, /refused the API key/);
 });
 
 test('HTTP /api/v1/agent/local-model enforces 400 validation, cross-endpoint key isolation, chat/automation isolation, and paired-device blocks', async t => {
