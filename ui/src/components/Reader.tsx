@@ -8,6 +8,7 @@ import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
 import { native } from '../lib/native.ts';
 import { besideAfter, showsPage, type Beside, type BesideEvent } from '../lib/page-beside.ts';
 import { episodePath, usePodcastPlayback } from '../lib/podcast-playback.tsx';
+import { useReadAgain } from '../lib/read-again.ts';
 import type { Item, SectionFilter } from '../lib/types.ts';
 import { Answers, AskField } from './Ask.tsx';
 import { ChatSoFar } from './StoredChat.tsx';
@@ -130,13 +131,18 @@ export function Reader({ head, banner, sections: given, onChange, onPatch, empty
   // Leaving this view leaves the page too, so nothing is left open that can't be seen.
   useEffect(() => () => { if (besideNow.current) void native.browserClose().catch(() => {}); }, []);
 
-  const patch = useCallback(async (item: Item, changes: Partial<Pick<Item, 'read' | 'saved'>>, stay = false) => {
-    const updated = await api<Item>(`/items/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: changes });
+  /** What the library now says about an item, put wherever the item shows. */
+  const merge = useCallback((updated: Item, stay = false) => {
     onChange(updated, stay);
     refreshCited(updated);
     setCitedOpen(current => current?.id === updated.id ? updated : current);
+  }, [onChange]);
+  const patch = useCallback(async (item: Item, changes: Partial<Pick<Item, 'read' | 'saved'>>, stay = false) => {
+    merge(await api<Item>(`/items/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: changes }), stay);
     void loadStatus().catch(() => {});
-  }, [loadStatus, onChange]);
+  }, [loadStatus, merge]);
+  // The agent can save or mark any of these. A row stays where it is, so nothing leaves the list while it's being read.
+  useReadAgain(() => selected ? [selected, ...items] : items, id => api<Item>(`/items/${encodeURIComponent(id)}`), updated => merge(updated, true));
   // Reading an item in the pane is reading it, and an unread list keeps it while it's open, so it doesn't vanish mid-read.
   const markRead = useCallback((item: Item) => { if (!item.read) void patch(item, { read: true }, true).catch(fail); }, [fail, patch]);
   // Once a person has chosen something or marked it themselves, nothing here marks an item by itself.
@@ -188,13 +194,10 @@ export function Reader({ head, banner, sections: given, onChange, onPatch, empty
   /** A proposal the person applied. Items update in place, and a source change refreshes the sidebar. */
   const applied = useCallback((updated?: Item, removed?: { itemId?: string; sourceId?: string }) => {
     if (removed) setGone(current => ({ items: removed.itemId ? new Set(current.items).add(removed.itemId) : current.items, sources: removed.sourceId ? new Set(current.sources).add(removed.sourceId) : current.sources }));
-    if (updated) {
-      onChange(updated);
-      refreshCited(updated);
-      setCitedOpen(current => current?.id === updated.id ? updated : current);
-    } else void loadSources().catch(() => {});
+    if (updated) merge(updated);
+    else void loadSources().catch(() => {});
     void loadStatus().catch(() => {});
-  }, [loadSources, loadStatus, onChange]);
+  }, [loadSources, loadStatus, merge]);
   const toggle = useCallback((item: Item, field: 'read' | 'saved') => {
     if (field === 'read') acted.current = true;
     void patch(item, { [field]: !item[field] }).then(() => { if (field === 'saved') announce(item.saved ? 'Removed from Saved.' : 'Saved.'); }).catch(fail);

@@ -9,6 +9,7 @@ import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
 import { HOME_ASK_EVENT, moreWait, picturesIn, readFrameMessage, takeAskOnHome, type MoreState } from '../lib/home-frame.ts';
 import { clockOf, useHomeSwitch } from '../lib/home-schedule.ts';
 import { native } from '../lib/native.ts';
+import { useReadAgain } from '../lib/read-again.ts';
 import { onThemeChange, storedTheme } from '../lib/theme.ts';
 import type { HomeMore, HomeSchedule as Schedule, HomeVersion, HomeView, Item, ServerInfo } from '../lib/types.ts';
 import { Answers, AskField, Working } from '../components/Ask.tsx';
@@ -160,17 +161,24 @@ export function Home() {
     await Promise.all(Array.from({ length: PICTURES_AT_ONCE }, worker));
   }, [post]);
 
-  const patch = useCallback(async (id: string, change: { read?: boolean; saved?: boolean }): Promise<Item> => {
-    const updated = await api<Item>(`/items/${encodeURIComponent(id)}`, { method: 'PATCH', body: change });
+  /** What the library now says about an item, put on the page, in what it can show next, and in the pane. */
+  const merge = useCallback((updated: Item) => {
+    const { id } = updated;
     post({ type: 'mark', item: id, read: updated.read, saved: updated.saved });
     setView(current => current && { ...current, items: current.items.map(item => item.id === id ? { id, read: updated.read, saved: updated.saved } : item) });
     const more = moreRef.current;
     if (more) more.items = more.items.map(item => item.id === id ? { id, read: updated.read, saved: updated.saved } : item);
     setOpen(current => current?.id === id ? updated : current);
     refreshCited(updated);
+  }, [post]);
+  const patch = useCallback(async (id: string, change: { read?: boolean; saved?: boolean }): Promise<Item> => {
+    const updated = await api<Item>(`/items/${encodeURIComponent(id)}`, { method: 'PATCH', body: change });
+    merge(updated);
     void loadStatus().catch(() => {});
     return updated;
-  }, [loadStatus, post]);
+  }, [loadStatus, merge]);
+  // The agent can save or mark any of these.
+  useReadAgain(() => [...(open ? [open] : []), ...(view?.items ?? [])], id => api<Item>(`/items/${encodeURIComponent(id)}`), merge);
   const toggle = useCallback((item: Item, field: 'read' | 'saved') => {
     void patch(item.id, { [field]: !item[field] }).then(() => { if (field === 'saved') announce(item.saved ? 'Removed from Saved.' : 'Saved.'); }).catch(fail);
   }, [announce, fail, patch]);
