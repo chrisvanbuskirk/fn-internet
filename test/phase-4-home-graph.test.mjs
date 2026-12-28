@@ -8,6 +8,7 @@ import { InternetService } from '../dist/core/service.js';
 import { Agent } from '../dist/core/agent.js';
 import { checkPage, HomeRefused, newWords } from '../dist/core/home.js';
 import { normalizeLink } from '../dist/core/links.js';
+import { plainLibrary } from './fixtures/plain-library.mjs';
 import { ScriptedRuntime } from './fixtures/scripted-runtime.mjs';
 import { createWebServer, closeWebServer } from '../dist/adapters/web.js';
 
@@ -239,7 +240,7 @@ test('cross-medium link graph matches normalized URLs across RSS and Bluesky, an
 });
 
 test('thread_read reads loaded conversations locally and items_fetch_articles preserves feed text and never marks scraped text whole', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'fn-phase4-outbound-'));
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'fn-phase4-outbound-')));
   const pageFetcher = async url => ({
     url,
     contentType: 'text/html; charset=utf-8',
@@ -268,14 +269,39 @@ test('thread_read reads loaded conversations locally and items_fetch_articles pr
       }),
     }),
     connector('x', () => [
-      { externalId: 'x-1', url: 'https://x.com/user/status/1', title: 'X post', summary: 'Tweet', kind: 'post' },
-    ]),
+      { externalId: '1001', url: 'https://x.com/user/status/1001', title: 'X post', summary: 'Tweet', kind: 'post' },
+    ], {
+      thread: async () => ({
+        ancestors: [],
+        moreAncestors: false,
+        quoted: {
+          kind: 'post',
+          externalId: '1000',
+          url: 'https://x.com/quoted/status/1000',
+          publishedAt: '2026-12-19T11:00:00Z',
+          post: { author: { name: 'Quoted', handle: 'quoted' }, text: 'Quoted context on X', links: [], media: [] },
+          replies: [],
+          moreReplies: false,
+        },
+        replies: [{
+          kind: 'post',
+          externalId: '1002',
+          url: 'https://x.com/replier/status/1002',
+          publishedAt: '2026-12-19T12:00:00Z',
+          post: { author: { name: 'Replier', handle: 'replier' }, text: 'Reply on X!', links: [], media: [] },
+          replies: [],
+          moreReplies: false,
+        }],
+        full: false,
+      }),
+    }),
   ]);
   service.pageFetcher = pageFetcher;
   const runtime = new ScriptedRuntime([], { id: 'codex', name: 'Codex' });
   const agent = new Agent(service, { runtimes: [runtime] });
   t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
+  service.credentialSet('x.bearerToken', 'synthetic-x-bearer-token-value');
   const rss = service.sourceAdd({ connectorId: 'rss', name: 'Pub', config: { url: 'https://pub.example.com/feed' } });
   const bsky = service.sourceAdd({ connectorId: 'bluesky', name: 'Alice', config: { handle: 'alice.bsky.social' } });
   const xSrc = service.sourceAdd({ connectorId: 'x', name: 'XUser', config: { username: 'user' } });
@@ -289,24 +315,29 @@ test('thread_read reads loaded conversations locally and items_fetch_articles pr
   const bskyPost = service.itemList({ sourceId: bsky.id }).items[0];
   const xPost = service.itemList({ sourceId: xSrc.id }).items[0];
 
-  // Before loading thread: thread_read returns not_loaded without making any network call
+  // Before loading thread: thread_read returns not_loaded without making any network call (for both X and Bluesky)
   runtime.scripts.push([
     { call: { name: 'thread_read', args: { id: xPost.id } } },
     { call: { name: 'thread_read', args: { id: bskyPost.id } } },
     { say: 'Not loaded yet.' },
   ]);
-  const before = await agent.ask({ question: 'Read those threads.' });
-  assert.equal(before.tools[0].status, 'refused', 'X thread_read must be refused');
+  await agent.ask({ question: 'Read those threads.' });
+  assert.equal(runtime.results.at(-2).data.status, 'not_loaded', 'unloaded X thread_read must not fetch');
   assert.equal(runtime.results.at(-1).data.status, 'not_loaded');
 
-  // After user loads thread in the app: thread_read delivers actual reply text directly to the model!
+  // After user loads threads in the app: thread_read delivers loaded replies (and quoted post on X) locally!
   await service.threadLoad(bskyPost.id);
+  await service.threadLoad(xPost.id, { confirm: true });
   runtime.scripts.push([
+    { call: { name: 'thread_read', args: { id: xPost.id } } },
     { call: { name: 'thread_read', args: { id: bskyPost.id } } },
     { call: { name: 'items_fetch_articles', args: { ids: [art1.id, art2.id] } } },
     { say: 'Got replies and proposed fetch.' },
   ]);
-  const res = await agent.ask({ question: 'Read the loaded thread and fetch those articles.' });
+  const res = await agent.ask({ question: 'Read the loaded threads and fetch those articles.' });
+  assert.equal(runtime.results.at(-3).data.status, 'loaded');
+  assert.equal(runtime.results.at(-3).data.quoted.text, 'Quoted context on X');
+  assert.equal(runtime.results.at(-3).data.replies[0].text, 'Reply on X!');
   assert.equal(runtime.results.at(-2).data.status, 'loaded');
   assert.equal(runtime.results.at(-2).data.replies[0].text, 'Great point!');
   assert.equal(res.proposals.length, 1);

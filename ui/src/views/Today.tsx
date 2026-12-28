@@ -6,7 +6,7 @@ import { agentStatusChecked, FILL_MY_LIBRARY, setComposerDraft, useAgentStatus }
 import { dateText, localDate, plural } from '../lib/format.ts';
 import { keepAfter, SHOW_CHOICES, sectionChoices, todayShows, type Show } from '../lib/list-filter.ts';
 import type { DailyEdition, Item } from '../lib/types.ts';
-import { Reader, type ReaderSection } from '../components/Reader.tsx';
+import { Reader, type ItemTextPatch, type ReaderSection } from '../components/Reader.tsx';
 import { Empty, Picker, Segmented } from '../components/ui.tsx';
 
 const SECTIONS = [
@@ -46,6 +46,9 @@ export function Today() {
       const items = current.items.map(item => item.id === updated.id ? { ...item, ...updated } : item);
       return { ...current, items, completed: items.filter(item => item.read).length };
     });
+  }, []);
+  const onPatch = useCallback((patch: ItemTextPatch) => {
+    setEdition(current => current ? { ...current, items: current.items.map(item => item.id === patch.id ? { ...item, ...patch } : item) } : current);
   }, []);
 
   const sections = useMemo<ReaderSection[]>(() => {
@@ -100,6 +103,7 @@ export function Today() {
       ) : undefined}
       sections={sections}
       onChange={onChange}
+      onPatch={onPatch}
       ask={{
         section: 'today',
         label: 'Today',
