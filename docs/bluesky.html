@@ -36,7 +36,7 @@ node dist/adapters/cli.js bluesky reconcile --force
 <li><strong>Watch for 2 hours.</strong> On the computer running fn internet, with <strong>Refresh automatically</strong> on, a loaded conversation can be read again every 15 minutes for two hours, and it says how many replies arrived since you last loaded it. At most five at once. Watches are kept in memory, so quitting ends them, and after sleep there's one catch-up, not one for every missed turn. <strong>Stop watching</strong> ends one.</li>
 <li><strong>Two asks, one read.</strong> Two requests for one post share one read, asking again within 30 seconds gets what was just read, and at most four conversations load at once. A failed load keeps what was read before.</li>
 </ul>
-<p>Mastodon posts have <a href="mastodon.html#conversations">conversations</a> too. They aren't built for X, because X charges for every post it returns. See <a href="social-gaps.html#conversations">Social gaps</a>.</p>
+<p>Mastodon posts have <a href="mastodon.html#conversations">conversations</a> too. X posts support opt-in, cost-confirmed one-shot conversation loads capped at 10 recent replies from the last 7 days plus the target post, its parent, and any quoted post (up to $0.20, counted against your daily X allowance, with no background watching). See <a href="x-feed.html#collection-and-cost">Your X feed</a>.</p>
 <section data-where="repository">
 <pre><code class="language-sh">node dist/adapters/cli.js items thread ITEM_ID --load
 </code></pre>

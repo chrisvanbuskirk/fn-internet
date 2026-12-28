@@ -393,6 +393,10 @@ main { flex: 1; min-height: 0 }
 .post-context { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--text-3); font-size: 11.5px; overflow: hidden; white-space: nowrap }
 .post-context svg { flex: none }
 .post-handle { flex: 0 2 auto; min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap }
+.post-network { flex: none; display: inline-flex; align-items: center; gap: 3px; color: var(--text-3); font-size: 11px; font-weight: 500; white-space: nowrap }
+.post-network svg { flex: none; color: currentColor; opacity: .82 }
+.post-byline-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0 }
+.post-byline-sub .post-network { font-size: 11.5px }
 .row-text.post .row-source { flex: 0 1 auto }
 .row-text.post time { flex: none }
 .post-words { white-space: pre-line }
@@ -1142,6 +1146,8 @@ a.form-item:focus-visible { outline-offset: -3px; border-radius: 9px }
 .thread-gap { padding-left: 11px; border-left: 2px solid var(--line); color: var(--text-3); font-size: 12px }
 .thread-notes { display: grid; gap: 2px; color: var(--text-3); font-size: 12px }
 .thread-loaded { display: flex; flex-wrap: wrap; align-items: center; gap: 10px }
+.thread-confirm { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--hover) }
+.thread-confirm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
 
 /* A list's own tools above its rows, as Mentions has. */
 .people-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px }

@@ -239,6 +239,43 @@ const api = async (value, options) => {
   }
   if (url.pathname === '/2/users/me') return { data: { id: '123', username: 'fninternet', name: 'fn internet', public_metrics: { following_count: 6 } } };
   if (url.pathname.endsWith('/following')) return { data: X_PEOPLE.map(([id, username, name]) => ({ id, username, name, profile_image_url: image(`x-${id}`) })) };
+  if (/^\/2\/tweets\/\d+$/.test(url.pathname)) {
+    const id = url.pathname.split('/').pop();
+    const author = X_PEOPLE[0];
+    const quoted = X_PEOPLE[1];
+    return {
+      data: {
+        id,
+        author_id: author[0],
+        conversation_id: id,
+        text: `${X_POSTS[0]} https://t.co/demoq`,
+        created_at: hours(2),
+        referenced_tweets: [{ type: 'quoted', id: '8999' }],
+        entities: { urls: [{ start: X_POSTS[0].length + 1, end: X_POSTS[0].length + 21, url: 'https://t.co/demoq', expanded_url: `https://x.com/${quoted[1]}/status/8999` }] },
+      },
+      includes: {
+        users: [
+          { id: author[0], username: author[1], name: author[2], profile_image_url: image(`x-${author[0]}`) },
+          { id: quoted[0], username: quoted[1], name: quoted[2], profile_image_url: image(`x-${quoted[0]}`) },
+        ],
+        tweets: [
+          { id: '8999', author_id: quoted[0], text: 'The best software leaves room for quiet days.', created_at: hours(5) },
+        ],
+      },
+    };
+  }
+  if (url.pathname === '/2/tweets/search/recent') {
+    const cid = /conversation_id:(\d+)/.exec(url.searchParams.get('query') ?? '')?.[1] ?? '9000';
+    const replier = X_PEOPLE[2];
+    return {
+      data: [
+        { id: '9501', author_id: replier[0], conversation_id: cid, text: 'Agreed. A calm home screen changes how the morning starts.', created_at: hours(1), referenced_tweets: [{ type: 'replied_to', id: cid }] },
+      ],
+      includes: {
+        users: [{ id: replier[0], username: replier[1], name: replier[2], profile_image_url: image(`x-${replier[0]}`) }],
+      },
+    };
+  }
   if (url.pathname.endsWith('/reverse_chronological')) {
     return {
       data: X_POSTS.map((text, index) => ({ id: String(9000 + index), author_id: X_PEOPLE[index % X_PEOPLE.length][0], text: index === 1 ? `${text} https://t.co/demo1` : text, created_at: hours(1 + index * 3),

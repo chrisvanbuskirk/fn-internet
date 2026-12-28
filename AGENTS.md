@@ -315,8 +315,8 @@ Requires Node 24 or newer. Install dependencies with `npm ci`; build with `npm r
 
 ## Conversations
 
-- A conversation is read on a click, by the post's own ID, within fixed limits, kept in memory, and never written to the library. Reading a view never fetches. X has none, because X charges for every post.
-- A watch reads one again every 15 minutes for two hours, at most five at once. Only this computer starts one, only where the app's schedule runs, and they're kept in memory. No agent tool or MCP client starts or reads one.
+- A conversation is read on a click, by the post's own ID, within fixed limits, kept in memory, and never written to the library. Reading a view never fetches. On December 27, 2026, the owner lifted the blanket X ban for on-demand conversations: X conversations are read one shot at a time only after explicit confirmation (`confirm: true` on `POST /items/{id}/thread`, and `agent.approve` from paired devices), strictly capped at 13 posts (target post, immediate parent, quoted post, and up to 10 recent replies from the last 7 days, hard ceiling $0.195 shown as up to $0.20), counted against X's daily allowance when connected via OAuth, and never watched in the background (`POST /items/{id}/thread/watch` returns `409 not_allowed`).
+- A watch reads a free conversation (Bluesky or Mastodon) again every 15 minutes for two hours, at most five at once. Only this computer starts one, only where the app's schedule runs, and they're kept in memory. No agent tool or MCP client starts or reads one.
 
 ## Mentions inbox
 

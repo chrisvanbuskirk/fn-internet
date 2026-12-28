@@ -19,6 +19,7 @@ import type { QueueChange, UpNextPlan } from './podcast-types.js';
 import { BriefingAudioStore, estimateSpeechCost, maxSpeechChars, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
 import { PodcastLibrary, AudioMissing, PodcastError } from './podcasts.js';
 import { Threads } from './threads.js';
+import { X_THREAD_MAX_MICROS, X_THREAD_MAX_POSTS, X_THREAD_MAX_REPLIES } from '../connectors/x.js';
 import { Inbox } from './inbox.js';
 import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
 import { imageUrl } from '../connectors/images.js';
@@ -53,7 +54,7 @@ import { createRssConnector } from '../connectors/rss.js';
 import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
-import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, FullTextMode, FullTextPauseReason, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemFetchTextResult, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SourceFetchTextResult, SourceFullTextStatus, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
+import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, FullTextMode, FullTextPauseReason, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemFetchTextResult, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SourceFetchTextResult, SourceFullTextStatus, SyncResult, ThreadCost, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
 import { isValidModelId, MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention } from './types.js';
 
 export { HomeChoiceError } from './home.js';
@@ -513,10 +514,23 @@ export class InternetService {
       item: id => this.store.itemGet(id),
       connector: id => this.connectors.get(id),
       target: item => this.threadTarget(item),
+      cost: item => this.threadCost(item),
+      reserve: (item, cost) => this.threadReserve(item, cost),
       // Bluesky's conversations are public and need nothing. Mastodon's go through the person's own server, with the
-      // token that was checked against it, as collection does.
+      // token that was checked against it, as collection does. X uses OAuth or a saved developer bearer token.
       access: async connectorId => {
         if (connectorId === 'bluesky') return {};
+        if (connectorId === 'x') {
+          if (this.credentials.locked()) return null;
+          const identity = this.accounts.accountIdentity('x');
+          if (identity) {
+            const accessToken = await this.accounts.accessToken('x');
+            this.accounts.assertIdentity('x', identity);
+            return accessToken ? { accessToken } : null;
+          }
+          const bearerToken = this.credentials.get('x.bearerToken');
+          return bearerToken ? { accessToken: bearerToken } : null;
+        }
         const account = connectorId === 'mastodon' && !this.credentials.locked() ? this.channels.mastodonAccount() : null;
         const accessToken = account ? this.credentials.get('mastodon.accessToken') : undefined;
         return account && accessToken ? { instance: account.instance, accessToken } : null;
@@ -843,8 +857,15 @@ export class InternetService {
     return address ? this.images.get(address) : undefined;
   }
 
-  /** Which post a conversation is read around. A Mastodon post needs its number on the server it came through. */
+  /** Which post a conversation is read around. A Mastodon post needs its number on the server it came through; X needs a numeric post ID and connected X credentials. */
   private threadTarget(item: Item): { ref?: string } | { refusal: string } {
+    if (item.connectorId === 'x') {
+      if (!/^[0-9]{1,19}$/.test(item.externalId.trim())) return { refusal: 'This X post cannot be matched to a conversation.' };
+      if (!this.credentials.locked() && !this.accounts.accountIdentity('x') && !this.credentials.get('x.bearerToken')) {
+        return { refusal: 'Connect X in Settings to load conversations.' };
+      }
+      return {};
+    }
     if (item.connectorId !== 'mastodon') return {};
     const ref = this.store.itemProviderRef(item.id);
     if (!ref) return { refusal: 'This post was collected before conversations could be read. Posts collected from now on have them.' };
@@ -856,14 +877,49 @@ export class InternetService {
     return instance === account.instance ? { ref } : { refusal: 'This post came through another Mastodon server.' };
   }
 
+  private threadCost(item: Item): ThreadCost | null {
+    if (item.connectorId !== 'x') return null;
+    const hasOAuth = !this.credentials.locked() && Boolean(this.accounts.accountIdentity('x'));
+    return {
+      maxMicros: X_THREAD_MAX_MICROS,
+      maxPosts: X_THREAD_MAX_POSTS,
+      summary: `Loads up to ${X_THREAD_MAX_REPLIES} recent replies (from the last 7 days) plus this post, its parent, and any quoted post. Costs up to $0.20 on your X API account${hasOAuth ? ' and counts against your daily X allowance' : ''}.`,
+      confirmRequired: true,
+    };
+  }
+
+  private async threadReserve(item: Item, cost: ThreadCost) {
+    if (item.connectorId !== 'x' || this.credentials.locked()) return { settle() {} };
+    const identity = this.accounts.accountIdentity('x');
+    if (!identity) return { settle() {} };
+    const reserved = this.store.reserveXSpend(identity.id, cost.maxMicros, this.now());
+    if (!reserved) {
+      const { remainingMicros } = this.store.xBudget(identity.id, this.now());
+      const format = (micros: number) => `$${(micros / 1_000_000).toFixed(micros % 10_000 ? 3 : 2)}`;
+      return { error: `Today's X allowance has ${format(remainingMicros)} left and loading an X conversation can cost up to ${format(cost.maxMicros)}. Raise your daily allowance in Settings → X.` };
+    }
+    return {
+      settle: (actualMicros: number | null) => {
+        if (actualMicros === null) return;
+        const refund = Math.max(0, cost.maxMicros - Math.max(0, actualMicros));
+        if (refund > 0) this.store.releaseXSpend(identity.id, reserved.days, refund);
+      },
+    };
+  }
+
+  /** Whether loading this item's conversation spends money and requires explicit confirmation and approval permission. */
+  threadRequiresConfirmation(id: string): boolean {
+    return this.threads.requiresConfirmation(z.string().min(1).max(200).parse(id));
+  }
+
   /** The conversation around a post, as far as it's been read. Never makes a request. */
   threadRead(id: string): ThreadView {
     return this.threads.read(z.string().min(1).max(200).parse(id));
   }
 
   /** Reads the conversation around a post from its provider, within the app's limits. Nothing is written to the library. */
-  threadLoad(id: string): Promise<ThreadView> {
-    return this.threads.load(z.string().min(1).max(200).parse(id));
+  threadLoad(id: string, options: { confirm?: boolean } = {}): Promise<ThreadView> {
+    return this.threads.load(z.string().min(1).max(200).parse(id), options);
   }
 
   /** Has a conversation read again every 15 minutes for two hours. The server's schedule does the reading. */
