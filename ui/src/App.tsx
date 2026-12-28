@@ -41,6 +41,7 @@ import { ConnectionsModal } from './components/ConnectionsModal.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
 import { OnboardingSaver, type OnboardingPatch } from './lib/onboarding.ts';
 import { useOpenItem } from './lib/open-item.ts';
+import { takeRestored } from './components/RestoreBackup.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { SourceSettingsSheet } from './components/SourceSettingsSheet.tsx';
 import { PeopleView } from './views/People.tsx';
@@ -469,6 +470,12 @@ export function App() {
     void native.updateStatus().then(setUpdate).catch(() => {});
     return () => { current = false; stop(); stopTray(); stopUpdate(); stopCheckUpdates(); };
   }, [announce, fail]);
+
+  useEffect(() => {
+    if (server?.state !== 'running') return;
+    const restored = takeRestored();
+    if (restored) announce(restored);
+  }, [announce, server?.state]);
 
   // Quietly check for a signed app update shortly after launch, then every 6 hours while the app stays open.
   // Also re-check on window focus or visibility after sleep once 6 hours have passed.

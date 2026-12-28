@@ -17,6 +17,8 @@ const COMMANDS: &[&str] = &[
     "reveal_data_dir",
     "pick_backup_folder",
     "export_backup_file",
+    "list_backups",
+    "restore_backup",
     "reveal_logs",
     "browser_open",
     "browser_place",

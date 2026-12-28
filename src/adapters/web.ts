@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { createAgent, createService, defaultDataDir, type InternetService } from '../index.js';
 import { AccountError } from '../core/accounts.js';
-import { FAULT_WORDS, failureLine, failureLog, libraryFault, RefusedError, routeShape, startFailure } from '../core/failures.js';
+import { FAULT_WORDS, failureLine, failureLog, knownReason, libraryFault, RefusedError, routeShape, startFailure } from '../core/failures.js';
 import { CredentialDamaged, CredentialStore, CredentialsUnavailable, PlainFilesNotOffered, PrivateLockBusy } from '../core/credentials.js';
 import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError } from '../core/service.js';
 import { MORE_LIMIT } from '../core/home.js';
@@ -22,6 +22,7 @@ import { DeviceError, type Device } from '../core/devices.js';
 import { KeyCheckError } from '../core/key-check.js';
 import { ApiRequestError, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError } from '../connectors/api-http.js';
 import { ClientLogin, LoginPageError, LoginTokenError } from '../core/client-login.js';
+import { listBackups, restoreLibrary } from '../core/backups.js';
 import { DirectorySearchError, type DirectorySearchInput, type DirectoryTopInput } from '../core/directory-search.js';
 import { POST_IMAGE_SLOTS } from '../core/posts.js';
 import { InboxConflict } from '../core/inbox.js';
@@ -1949,10 +1950,10 @@ async function main(args: string[]): Promise<void> {
     'data-dir': { type: 'string' }, port: { type: 'string' }, 'tailscale-origin': { type: 'string' }, 'tailscale-user': { type: 'string' },
     'refresh-hours': { type: 'string' }, desktop: { type: 'boolean' }, 'dev-origin': { type: 'string' },
     'podcast-ffmpeg': { type: 'string' }, 'podcast-ffprobe': { type: 'string' }, 'podcast-whisper': { type: 'string' }, 'podcast-model': { type: 'string' },
-    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, 'list-backups': { type: 'boolean' }, 'restore-backup': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) {
-    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
+    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH] [--list-backups] [--restore-backup NAME]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
     return;
   }
   if (values['check-key-store'] !== undefined) {
@@ -1967,6 +1968,22 @@ async function main(args: string[]): Promise<void> {
     const result = await checkFeedReader();
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  // For the app's window, which needs both when the library can't be opened to ask. Neither opens it, and a restore only
+  // takes a name from the library's own backups folder, so where a copy goes is still never chosen here.
+  if (values['list-backups'] || values['restore-backup'] !== undefined) {
+    try {
+      const dataDir = resolve(values['data-dir'] ?? defaultDataDir());
+      const result = values['restore-backup'] === undefined
+        ? { items: listBackups(dataDir).filter(file => file.kind === 'library').map(({ name, bytes, createdAt, automatic }) => ({ name, bytes, createdAt, ...(automatic ? { automatic } : {}) })) }
+        : restoreLibrary(dataDir, values['restore-backup'], new Date());
+      process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
+    } catch (error) {
+      process.stdout.write(`${JSON.stringify({ ok: false, error: knownReason(error) ?? 'That backup could not be restored, and nothing was changed. The log has the details.' })}\n`);
+      process.stderr.write(`${new Date().toISOString()} ${failureLine('Backups', error)}\n`);
+      process.exitCode = 1;
+    }
     return;
   }
   const port = integer(values.port, '--port', 1, 65_535) ?? 4317;

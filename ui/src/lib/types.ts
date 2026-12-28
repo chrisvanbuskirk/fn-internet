@@ -255,6 +255,8 @@ export interface SpeechSettingsView {
 export interface SpeechVoicesResult { provider: CloudSpeechProvider; voices: SpeechVoiceOption[]; fetchedFromAccount: boolean }
 export interface SpeechModelsResult { provider: CloudSpeechProvider; models: SpeechModelOption[]; fetchedFromAccount: boolean }
 export interface SpeechPreview { provider: CloudSpeechProvider; voice: string; model?: string; chars: number; maxChars: number; truncated: boolean; cost: string; digest: string }
+/** A backup as the shell lists it, without opening the library. */
+export interface OwnBackup { name: string; bytes: number; createdAt: string; automatic?: boolean }
 export interface BackupFile { kind: 'library' | 'chats'; name: string; path: string; bytes: number; createdAt: string; automatic?: boolean }
 export interface BackupSettings { schedule: 'off' | 'daily' | 'weekly'; keep: number; copyTo: string | null; lastAutoAt: string | null; lastAutoError: string | null }
 export interface AgentSending {

@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import type { HostSettings, PageState, ServerStatus, TailscaleStatus, UpdateState } from './types.ts';
+import type { HostSettings, OwnBackup, PageState, ServerStatus, TailscaleStatus, UpdateState } from './types.ts';
 
 export interface NativeSpeechVoice {
   voiceURI: string;
@@ -126,6 +126,13 @@ export const native = {
   revealDataDir: (feedExports = false, backups = false): Promise<void> => inApp ? invoke('reveal_data_dir', { feedExports, backups }) : Promise.resolve(),
   pickBackupFolder: (): Promise<string | null> => inApp ? invoke('pick_backup_folder') : Promise.resolve(null),
   exportBackupFile: (name: string): Promise<boolean> => inApp ? invoke('export_backup_file', { name }) : Promise.reject(new Error('Open the desktop app to export a backup.')),
+  /** The library's own backups, read by the shell's server program, so it works while the library can't be opened. */
+  listBackups: async (): Promise<OwnBackup[]> => inApp ? await invoke<OwnBackup[]>('list_backups') : [],
+  /** Stops the server, puts the backup in the library's place with the library set aside, and starts it again. */
+  restoreBackup: async (name: string): Promise<void> => {
+    if (!inApp) throw new Error('Open the desktop app to restore a backup.');
+    await invoke('restore_backup', { name });
+  },
   revealLogs: (): Promise<void> => inApp ? invoke('reveal_logs') : Promise.resolve(),
   updateStatus: (): Promise<UpdateState> => inApp
     ? invoke('update_status')

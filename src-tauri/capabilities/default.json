@@ -25,6 +25,8 @@
     "allow-reveal-data-dir",
     "allow-pick-backup-folder",
     "allow-export-backup-file",
+    "allow-list-backups",
+    "allow-restore-backup",
     "allow-reveal-logs",
     "allow-browser-open",
     "allow-browser-place",

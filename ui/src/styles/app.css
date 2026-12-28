@@ -809,7 +809,8 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .reply-yes:hover:not(:disabled) { opacity: .88 }
 .reply-own { border-style: dashed; color: var(--text-2) }
 .keep-warning { display: grid; gap: 4px; padding: 10px 12px; border-radius: 8px; background: var(--error-soft); color: var(--text); font-size: 12px; line-height: 1.45 }
-.keep-warning p { margin: 0 }
+.keep-warning p, .restore-confirm p { margin: 0 }
+.restore-confirm { display: grid; gap: 6px; padding: 12px 16px; color: var(--text); font-size: 12.5px; line-height: 1.45 }
 .btn-remove { border-color: var(--error); color: var(--error) }
 /* Chats with the agent. */
 .chat-bar { gap: 4px; padding-right: 8px }

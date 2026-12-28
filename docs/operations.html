@@ -143,7 +143,15 @@ launchctl bootout "gui/$(id -u)/com.fn-internet.refresh"
 <li><code>backup restore</code> puts the restored library back to keeping everything, so its first refresh can't remove what you restored it to get back. Choose your limits again when you're ready. A library copied by hand keeps its rules, so its first refresh applies them.</li>
 <li>Items that a retention rule removed stay in the copies made before that.</li>
 </ul>
-<p>To restore, copy it into a new folder, which leaves the current library and the backup alone, then open that folder:</p>
+<h3 id="restore-in-the-app">Restore in the app</h3>
+<p>Choose <strong>Restore…</strong> beside a backup in <strong>Settings → Refresh &amp; Storage → Backups</strong>. When the library can't be opened at all, the screen that says why lists the same backups. The app stops its server, copies the backup, checks it, brings it up to this version, and opens it once. Only then does it move the library you have, whole, into <code>backups/</code> as <code>fn-internet-before-restore-<em>date</em>.sqlite</code>, and put the copy in its place. Restoring that file is how you undo it. A damaged backup, or one from a newer version, changes nothing, and so does a library that another program has open. If the computer stops part way, the restore is finished the next time the library is opened.</p>
+<ul>
+<li>Saved keys, provider sign-ins, and paired devices stay, because they aren't part of a library. A phone reads the whole library again.</li>
+<li>Keep limits go back to keeping everything, automations are off, websites in the Browser need signing in to again, and downloaded episodes need downloading again.</li>
+<li>What was already spent on X today still counts against today's allowance.</li>
+</ul>
+<h3 id="restore-into-a-new-folder">Restore into a new folder</h3>
+<p>From the command line, copy it into a new folder, which leaves the current library and the backup alone, then open that folder:</p>
 <pre><code class="language-bash">node dist/adapters/cli.js backup restore --in BACKUP_FILE --to NEW_FOLDER
 </code></pre>
 <pre><code class="language-bash">node dist/adapters/cli.js --data-dir NEW_FOLDER chat list
@@ -248,7 +256,7 @@ PY
 <table>
 <thead><tr><th>Symptom</th><th>Check</th><th>Action</th></tr></thead>
 <tbody><tr><td>Loopback API unavailable</td><td>Web LaunchAgent state, executable/checkout path, error log, port ownership</td><td>Correct the specific job/build issue; do not kill an unidentified process using the port</td></tr>
-<tr><td>"This library's file is damaged"</td><td>The disk the library is on, and the copies in <code>backups/</code> inside its folder</td><td>Stop everything using the library, then <a href="#consistent-private-backups">restore a backup into a new folder</a>. Never copy a backup over the open library, because what's left in its <code>-wal</code> file would be written onto it</td></tr>
+<tr><td>"This library's file is damaged"</td><td>The disk the library is on, and the copies in <code>backups/</code> inside its folder</td><td><a href="#restore-in-the-app">Restore a backup in the app</a>, or into a new folder with the CLI. Never copy a backup over the open library, because what's left in its <code>-wal</code> file would be written onto it</td></tr>
 <tr><td>"The disk this library is on is full"</td><td>Free space on that disk</td><td>Make room and try again. Nothing already saved is lost, and the app carries on by itself</td></tr>
 <tr><td>"The local server could not complete this request"</td><td>The server log, or <code>web.error.log</code> for the web job, which has one line for it with the kind of error</td><td>Report that line. Saved keys are already taken out of it</td></tr>
 <tr><td>Loopback works, phone cannot connect</td><td>Device Tailscale connection, Serve route, tailnet access, exact HTTPS origin</td><td>Repair that layer and retain private Serve; do not enable Funnel</td></tr>

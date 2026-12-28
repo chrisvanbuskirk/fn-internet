@@ -7,7 +7,7 @@ import { CHAT_ORIGINS, MAX_ITEM_TEXT } from './types.js';
 import { PODCAST_DEFAULTS, podcastDetails, type PodcastTranscript } from './podcast-types.js';
 import { randomUUID } from 'node:crypto';
 import type { PodcastDigestWindow } from './podcast-digest.js';
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import type { Keep } from './retention.js';
@@ -312,7 +312,6 @@ function plainSnippet(text: string, terms: SearchTerm[]): Pick<AgentSearchHit, '
   return { snippet, highlights: highlights.sort((a, b) => a[0] - b[0]) };
 }
 
-/** Leaves a copy as one self-contained file and proves it is a whole library. Throws if it is not. */
 /** A restored library goes back to keeping everything, so its first refresh can't remove what it was restored to get back. */
 export function keepEverything(path: string): void {
   const db = new DatabaseSync(path);
@@ -346,6 +345,7 @@ export function keepEverything(path: string): void {
   }
 }
 
+/** Leaves a copy as one self-contained file and proves it is a whole library. Throws if it is not. */
 export function sealLibraryFile(path: string): ChatRecordCounts {
   let db: DatabaseSync | undefined;
   try {
@@ -398,10 +398,55 @@ export function holdLibrary(dataDir: string): () => void {
   } catch (error) {
     db?.close();
     if (error instanceof Error && 'errcode' in error && (error.errcode === 5 || error.errcode === 6)) throw new LibraryInUse('Something else is using this library: the app, a server, a scheduled job, a CLI command, or an MCP client. Quit it first, then run this again.');
-    throw new Error("Could not check whether something else is using this library, so nothing was changed.");
+    throw new Error("Could not check whether something else is using this library, so nothing was changed.", { cause: error });
   }
   const held = db;
   return () => held.close();
+}
+
+/** Where a restore gets ready, inside the library's own folder so that putting it in place is only a rename. */
+export const RESTORING = 'restoring';
+/** Written last, once the restored copy is whole, checked, and opens. It names where the library it replaces goes. */
+export const RESTORE_READY = 'ready.json';
+const SET_ASIDE = /^fn-internet-before-restore-\d{8}-\d{6}-\d{3}\.sqlite$/;
+
+/**
+ * Puts a restored copy that's ready in the place of the library, which goes whole into the backups folder first. Each
+ * step is a rename and says by itself whether it's done, so a restore that was cut short is finished the next time the
+ * library is opened, and there's never a moment when neither copy exists. Without a copy that's ready it does nothing.
+ */
+export function finishRestore(dataDir: string): void {
+  const staging = join(dataDir, RESTORING);
+  const ready = join(staging, RESTORE_READY);
+  if (!existsSync(ready)) return;
+  const { setAside } = JSON.parse(readFileSync(ready, 'utf8')) as { setAside: unknown };
+  if (typeof setAside !== 'string' || !SET_ASIDE.test(setAside)) throw new Error('A restore stopped part way, and what it left can\'t be read. Nothing was changed.');
+  const path = join(dataDir, LIBRARY_FILE);
+  const restored = join(staging, LIBRARY_FILE);
+  if (existsSync(restored)) {
+    const aside = join(dataDir, 'backups', setAside);
+    // The file goes first and what's left in its write-ahead log follows, under the name SQLite looks for beside it.
+    for (const part of ['', '-wal', '-shm']) if (existsSync(path + part) && !existsSync(aside + part)) renameSync(path + part, aside + part);
+    renameSync(restored, path);
+  }
+  try { rmSync(staging, { recursive: true, force: true, maxRetries: 3 }); } catch { /* The library is in place, and the next opening tidies this. */ }
+}
+
+/**
+ * What was spent on X stays counted when an older library comes back, so a restore can't open the day's allowance again.
+ * `from` is the library being replaced. One that can't be read has nothing to tell, and doesn't stop a restore.
+ */
+export function carryXSpending(from: string, to: string): void {
+  let spent: Record<string, unknown>[];
+  try {
+    const db = new DatabaseSync(from);
+    try { spent = db.prepare('SELECT account_id, day, used_micros FROM x_post_budget').all(); } finally { db.close(); }
+  } catch { return; }
+  const db = new DatabaseSync(to);
+  try {
+    const add = db.prepare('INSERT INTO x_post_budget(account_id, day, used_micros) VALUES (?, ?, ?) ON CONFLICT(account_id, day) DO UPDATE SET used_micros = MAX(used_micros, excluded.used_micros)');
+    for (const row of spent) add.run(String(row.account_id), String(row.day), Number(row.used_micros));
+  } finally { db.close(); }
 }
 
 /** How many copies made before an upgrade are kept. Each is a whole library, so older ones go as new ones arrive. */
@@ -454,6 +499,7 @@ export class Store {
 
   constructor(dataDir: string) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    finishRestore(dataDir);
     const path = join(dataDir, LIBRARY_FILE);
     const former = join(dataDir, FORMER_LIBRARY_FILE);
     // The file itself goes last, so stopping part way leaves a library this still finds and finishes renaming.

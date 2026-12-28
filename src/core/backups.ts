@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { privateDirectory } from './credentials.js';
 import { libraryFault, RefusedError } from './failures.js';
-import { keepEverything, LIBRARY_FILE, sealLibraryFile, type Store } from './store.js';
-import type { BackupFile, LibraryBackup, RestoredLibrary } from './types.js';
+import { carryXSpending, finishRestore, holdLibrary, keepEverything, LIBRARY_FILE, RESTORE_READY, RESTORING, sealLibraryFile, Store } from './store.js';
+import type { BackupFile, LibraryBackup, RestoredBackup, RestoredLibrary } from './types.js';
 
 const FOLDER = 'backups';
-// A copy the app made before an upgrade or automatically on a schedule is a library backup like any other.
-const NAMES = /^fn-internet-(chats-|auto-|before-upgrade-\d{1,4}-)?(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})\.(?:sqlite|ndjson)$/;
+// A copy the app made before an upgrade or automatically on a schedule is a library backup like any other, and so is the
+// library a restore set aside, which is how a restore is undone.
+const NAMES = /^fn-internet-(chats-|auto-|before-restore-|before-upgrade-\d{1,4}-)?(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})\.(?:sqlite|ndjson)$/;
 const AUTO_NAME = /^fn-internet-auto-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})\.sqlite$/;
 
 export function isBackupFilename(name: string): boolean {
@@ -127,7 +128,8 @@ export function deleteBackup(dataDir: string, name: string): boolean {
   if (!isBackupFilename(name)) throw new RefusedError('Invalid backup file name.');
   const path = join(dataDir, FOLDER, name);
   if (!existsSync(path)) return false;
-  rmSync(path, { force: true });
+  // A damaged library that was set aside can have its write-ahead log beside it.
+  for (const part of ['-wal', '-shm', '']) rmSync(path + part, { force: true });
   return true;
 }
 
@@ -184,11 +186,55 @@ export function restoreBackup(file: string, to: string): RestoredLibrary {
     const copy = join(target, LIBRARY_FILE);
     copyFileSync(source, copy, constants.COPYFILE_EXCL);
     chmodSync(copy, 0o600);
+    // Only a library that a restore set aside can have changes waiting in a log beside it, and it isn't whole without them.
+    if (basename(source).startsWith('fn-internet-before-restore-') && existsSync(`${source}-wal`)) {
+      copyFileSync(`${source}-wal`, `${copy}-wal`, constants.COPYFILE_EXCL);
+      chmodSync(`${copy}-wal`, 0o600);
+    }
     const facts = sealLibraryFile(copy);
     keepEverything(copy);
     return { dataDir: target, ...facts };
   } catch (error) {
     rmSync(target, { recursive: true, force: true, maxRetries: 3 });
+    throw error;
+  }
+}
+
+/**
+ * Puts one of the library's own backups in its place. The backup is copied, checked, brought up to this version, and
+ * opened before anything moves, so a copy that's damaged or from a newer version changes nothing. The library in use is
+ * then set aside whole, as one more backup, and that's the way back. Keys and paired devices aren't part of a library,
+ * so they stay. Nothing else may have it open, which the caller sees to and this checks.
+ */
+export function restoreLibrary(dataDir: string, name: string, now: Date): RestoredBackup {
+  if (!isBackupFilename(name) || !name.endsWith('.sqlite')) throw new RefusedError('Choose one of the backups in the list.');
+  const source = join(dataDir, FOLDER, name);
+  if (!existsSync(source)) throw new RefusedError('That backup is no longer there.');
+  // One that was ready and cut short goes first, so what it set aside isn't lost. Anything less than ready is only a copy.
+  finishRestore(dataDir);
+  const staging = join(dataDir, RESTORING);
+  rmSync(staging, { recursive: true, force: true, maxRetries: 3 });
+  const library = join(dataDir, LIBRARY_FILE);
+  try {
+    const { counts } = restoreBackup(source, staging);
+    new Store(staging).close();
+    if (existsSync(library)) {
+      carryXSpending(library, join(staging, LIBRARY_FILE));
+      // A file that's damaged can't be in use, and it's what a person most needs to get away from.
+      try { holdLibrary(dataDir)(); } catch (error) { if (libraryFault(error) !== 'damaged') throw error; }
+    }
+    let chosen = now;
+    while (existsSync(join(dataDir, FOLDER, `fn-internet-before-restore-${stamp(chosen)}.sqlite`))) chosen = new Date(chosen.getTime() + 1);
+    const setAside = `fn-internet-before-restore-${stamp(chosen)}.sqlite`;
+    const replaced = existsSync(library);
+    const ready = openSync(join(staging, `${RESTORE_READY}.partial`), 'wx', 0o600);
+    try { writeFileSync(ready, JSON.stringify({ setAside })); fsyncSync(ready); } finally { closeSync(ready); }
+    renameSync(join(staging, `${RESTORE_READY}.partial`), join(staging, RESTORE_READY));
+    finishRestore(dataDir);
+    return { restored: name, setAside: replaced ? setAside : null, counts };
+  } catch (error) {
+    // Once the library has moved, what's left is finished the next time it's opened, so it stays.
+    if (existsSync(library) || !existsSync(join(staging, RESTORE_READY))) rmSync(staging, { recursive: true, force: true, maxRetries: 3 });
     throw error;
   }
 }
