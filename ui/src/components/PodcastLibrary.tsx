@@ -24,7 +24,7 @@ export function PodcastLibrarySettings() {
     void api<PodcastLibrary>('/podcasts/library').then(next => { if (active) setLibrary(next); }).catch(error => { if (active) fail(error); });
     return () => { active = false; };
   }, [fail, epoch, server.state]);
-  if (!library) return <Section title="Defaults for every show"><p className="hint">{server.state !== 'running' ? 'Waiting for the local server…' : 'Loading podcast defaults…'}</p></Section>;
+  if (!library) return <Section id="settings-podcasts-defaults" title="Defaults for every show"><p className="hint">{server.state !== 'running' ? 'Waiting for the local server…' : 'Loading podcast defaults…'}</p></Section>;
   const apply = async (body: { defaults?: Partial<PodcastDefaults>; limitMiB?: number; autoChapters?: boolean }) => {
     setLibrary(await api<PodcastLibrary>('/podcasts/library', { method: 'PUT', body }));
     announce('Podcasts settings saved.');
@@ -32,7 +32,7 @@ export function PodcastLibrarySettings() {
   const save = (body: Parameters<typeof apply>[0]) => run(() => apply(body));
   const d = library.defaults;
   return <>
-    <Section title="Defaults for every show" footer={<>
+    <Section id="settings-podcasts-defaults" title="Defaults for every show" footer={<>
       <p>{library.following} of {library.shows} {library.shows === 1 ? 'show follows' : 'shows follow'} these. A show with its own choices keeps them until you choose Use podcast defaults in its settings. How long audio stays is set on each show, because it removes things.</p>
     </>}>
       <fieldset className="podcast-schedule form-sub" disabled={busy}><ScheduleEditor id="downloads-default" label="Check for downloads" hours={d.hours} inherited={[7]} canTurnOff nextAt={null} onSave={hours => save({ defaults: { hours: hours ?? [] } })} /></fieldset>
@@ -58,7 +58,7 @@ export function PodcastLibrarySettings() {
         onChange={next => void save({ autoChapters: next })}
       />
     </Section>
-    <Section title="Storage for all podcasts" footer="At the limit, automatic downloads wait, and each waiting show says so. A download you ask for still runs, and nothing is removed to make room.">
+    <Section id="settings-podcasts-storage" title="Storage for all podcasts" footer="At the limit, automatic downloads wait, and each waiting show says so. A download you ask for still runs, and nothing is removed to make room.">
       <Row label="Podcast audio">{sizeText(library.bytes)} of {Math.round(library.limitMiB / GiB * 10) / 10} GiB</Row>
       {library.full && <p className="keep-warning" role="status">Automatic downloads are waiting. Remove some downloads from a show, or raise the limit.</p>}
       <Row label="Limit for all shows (GiB)" htmlFor="podcast-library-limit">

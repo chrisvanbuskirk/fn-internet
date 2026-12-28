@@ -5,6 +5,7 @@ import { agentApi, agentFree, ask, clearUnsent, CREATE_AUTOMATION, openAgentDraf
 import { useApp } from '../lib/context.ts';
 import { linkHost, safeLink } from '../lib/links.ts';
 import { useOpenItem } from '../lib/open-item.ts';
+import { searchSettings } from '../lib/settings-nav.ts';
 import type { ChatSearchHit, Item, ItemPage, Note, Page } from '../lib/types.ts';
 import { closeAgentReadingList } from '../lib/ui-actions.ts';
 import { YouTubeGlyph } from './glyphs.tsx';
@@ -21,6 +22,7 @@ interface PaletteAction {
 
 const ITEM_SEARCH_LIMIT = 8;
 const CHAT_SEARCH_LIMIT = 4;
+const SETTING_LIMIT = 4;
 const LIVE_SEARCH_DEBOUNCE_MS = 150;
 
 function itemIcon(item: Item): React.ReactNode {
@@ -32,10 +34,10 @@ function itemIcon(item: Item): React.ReactNode {
 
 /**
  * Global Cmd+K / Ctrl+K library search, navigation, and Quick-Ask palette.
- * Searches library items, chats, views, folders, sources, and notes, or sends a question to the agent.
+ * Searches library items, chats, views, folders, sources, notes, and settings, or sends a question to the agent.
  */
 export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; onOpenShortcuts?: () => void }) {
-  const { navigate, openSettings, openConnections, sources, homeFrame, announce, bumpEpoch, loadStatus, fail } = useApp();
+  const { navigate, openSettings, openPlace, openConnections, sources, homeFrame, announce, bumpEpoch, loadStatus, fail } = useApp();
   const { openItem } = useOpenItem();
   const agent = useAgentStatus();
   const { runtime } = useChosenRuntime(agent);
@@ -270,6 +272,21 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
       });
     }
 
+    // After the library, because a word like "claude" is more often about what was read than about a setting.
+    const settings = pastedUrl ? [] : searchSettings(trimmed)
+      .filter(hit => (hit.section !== 'home' || homeFrame?.available !== false) && !matched.some(entry => entry.label === hit.label));
+    for (const hit of settings.slice(0, SETTING_LIMIT)) {
+      matched.push({
+        id: `setting:${hit.where}:${hit.label}`,
+        group: 'Settings',
+        label: hit.label,
+        detail: hit.where,
+        keywords: '',
+        icon: <Settings size={15} />,
+        run: () => { onClose(); if (hit.section) openSettings(hit.section, hit.anchor); else openPlace(hit.hash!); },
+      });
+    }
+
     const searchEverythingAction: PaletteAction | null = !pastedUrl && trimmed.length >= 2
       ? {
         id: 'search-everything',
@@ -317,7 +334,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
       matched.push(searchEverythingAction);
     }
     return matched;
-  }, [askNow, chatSearch, go, homeFrame?.available, itemSearch, notes, noticeSeen, onClose, onOpenShortcuts, openConnections, openLibraryItem, openSettings, runtime, saveUrl, searching, sources, trimmedQuery]);
+  }, [askNow, chatSearch, go, homeFrame?.available, itemSearch, notes, noticeSeen, onClose, onOpenShortcuts, openConnections, openLibraryItem, openPlace, openSettings, runtime, saveUrl, searching, sources, trimmedQuery]);
 
   useEffect(() => { setActive(0); }, [query]);
   useEffect(() => {

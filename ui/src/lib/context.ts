@@ -62,6 +62,8 @@ export interface AppContextValue {
   onboardingOpen: boolean;
   /** Opens the unified Settings modal sheet, optionally targeting a section and anchor. */
   openSettings(section?: SettingsSection, anchor?: string): void;
+  /** Opens a setting that isn't on a Settings page, from its address in the search. */
+  openPlace(hash: string): void;
   /** Closes the unified Settings modal sheet without disturbing the underlying view. */
   closeSettings(): void;
   /** Opens the unified Connections modal sheet, optionally targeting a category or pane. */

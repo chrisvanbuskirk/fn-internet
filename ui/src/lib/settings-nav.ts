@@ -29,24 +29,28 @@ export interface SettingsNavItem {
   group: SettingsGroupId;
   label: string;
   subtitle: string;
+}
+
+interface SearchText {
+  label: string;
+  description: string;
+  /** Other words for it, each as somebody would type it. Typing one in full ranks its entry above a word found in passing. */
   keywords: readonly string[];
 }
 
-export interface SettingsSearchEntry {
-  section: SettingsSection;
-  label: string;
-  description: string;
-  keywords: readonly string[];
-  anchor?: string;
-}
+/** A setting on a Settings page, or one that's elsewhere in the app: `place` says where, and `hash` opens it. */
+export type SettingsSearchEntry = SearchText & (
+  | { section: SettingsSection; anchor: string; place?: undefined; hash?: undefined }
+  | { place: string; hash: string; section?: undefined; anchor?: undefined });
 
 export interface SettingsSearchHit {
-  section: SettingsSection;
-  sectionLabel: string;
-  groupLabel: string;
+  /** The page's name, or where else in the app it is. */
+  where: string;
   label: string;
   description: string;
+  section?: SettingsSection;
   anchor?: string;
+  hash?: string;
 }
 
 export interface SearchableSource {
@@ -77,145 +81,160 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
     group: 'app',
     label: 'General',
     subtitle: 'Appearance, color themes, font, text size, read aloud, and startup',
-    keywords: ['appearance', 'theme', 'dark', 'light', 'system', 'auto', 'color', 'palette', 'accent', 'serif', 'typeface', 'font', 'text size', 'zoom', 'read aloud', 'speech', 'voice', 'voices', 'tts', 'listen', 'login', 'autostart', 'background', 'tray', 'menu bar'],
   },
   {
     id: 'home',
     group: 'app',
     label: 'Home',
     subtitle: 'Themes and daily design schedule',
-    keywords: ['home', 'themes', 'starter', 'design', 'schedule', 'newspaper', 'digest', 'morning', 'evening', 'layout'],
   },
   {
     id: 'podcasts',
     group: 'app',
     label: 'Podcasts',
     subtitle: 'Downloads, playback, Whisper, and FFmpeg',
-    keywords: ['podcasts', 'audio', 'downloads', 'storage', 'playback', 'speed', 'silence', 'voice boost', 'chapters', 'sponsor', 'transcripts', 'whisper', 'ffmpeg', 'ffprobe', 'model', 'huggingface'],
   },
   {
     id: 'library',
     group: 'app',
     label: 'Refresh & Storage',
     subtitle: 'Refresh hours, retention, folder, and backups',
-    keywords: ['refresh', 'schedule', 'hours', 'sync', 'storage', 'keep', 'retention', 'cleanup', 'library', 'folder', 'database', 'sqlite', 'backup', 'export', 'restore'],
   },
   {
     id: 'agent',
     group: 'agent-accounts',
     label: 'Agent',
     subtitle: 'Agent CLIs, local models, web search, and sharing',
-    keywords: ['agent', 'ai', 'cli', 'claude', 'codex', 'grok', 'local', 'local model', 'tailscale', 'lm studio', 'ollama', 'qwen', 'gemma', 'web search', 'search', 'brave', 'perplexity', 'firecrawl', 'shared', 'sharing', 'permissions', 'program', 'path', 'binary', 'sign in', 'update'],
   },
   {
     id: 'providers',
     group: 'agent-accounts',
     label: 'API Providers',
     subtitle: 'Keys for search, reading, speech, and models',
-    keywords: ['providers', 'api', 'key', 'keys', 'anthropic', 'openai', 'brave', 'firecrawl', 'perplexity', 'elevenlabs', 'web search', 'speech', 'test key'],
   },
   {
     id: 'account-x',
     group: 'agent-accounts',
     label: 'X',
     subtitle: 'Following feed, ranking, allowance, and agent',
-    keywords: ['x', 'twitter', 'account', 'follows', 'allowance', 'spend', 'budget', 'favorites', 'ranking', 'topics', 'oauth'],
   },
   {
     id: 'account-youtube',
     group: 'agent-accounts',
     label: 'YouTube',
     subtitle: 'Account sync, Takeout import, and channels',
-    keywords: ['youtube', 'video', 'channels', 'subscriptions', 'takeout', 'google', 'csv', 'api key', 'oauth'],
   },
   {
     id: 'account-bluesky',
     group: 'agent-accounts',
     label: 'Bluesky',
     subtitle: 'Profile follows, starter packs, and posting',
-    keywords: ['bluesky', 'atproto', 'bsky', 'handle', 'follows', 'starter packs', 'app password', 'posting'],
   },
   {
     id: 'account-mastodon',
     group: 'agent-accounts',
     label: 'Mastodon',
     subtitle: 'Server, access token, follows, and posting',
-    keywords: ['mastodon', 'fediverse', 'instance', 'server', 'access token', 'follows', 'mentions', 'posting'],
   },
   {
     id: 'devices',
     group: 'system',
     label: 'Remote Access & Devices',
     subtitle: 'Tailscale Serve, QR pairing, and phones',
-    keywords: ['remote', 'tailscale', 'tailnet', 'serve', 'https', 'devices', 'iphone', 'ipad', 'mac', 'qr', 'pair', 'pairing', 'approve', 'revoke', 'token'],
   },
   {
     id: 'server',
     group: 'system',
     label: 'Server & About',
     subtitle: 'Saved keys, port, log, version, and updates',
-    keywords: ['server', 'port', 'api', 'openapi', 'restart', 'logs', 'diagnostics', 'saved keys', 'keychain', 'credentials', 'plain files', 'security', 'about', 'version', 'updates', 'check for updates', 'install', 'release', 'privacy', 'terms', 'license'],
   },
 ];
 
+/** Where two match equally well, the one listed first is shown first, so a rule for everything comes before one section's. */
 export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   // General
-  { section: 'general', label: 'Appearance', description: 'Auto, Light, or Dark theme', keywords: ['appearance', 'dark mode', 'light mode', 'theme', 'system', 'auto'], anchor: 'settings-appearance' },
+  { section: 'general', label: 'Appearance', description: 'Auto, Light, or Dark theme', keywords: ['dark mode', 'light mode', 'night mode', 'theme', 'system', 'auto'], anchor: 'settings-appearance' },
   { section: 'general', label: 'Color theme', description: 'Backgrounds and accent color, one for each mode', keywords: ['color', 'colour', 'palette', 'accent', 'slate', 'paper', 'sepia', 'forest', 'plum'], anchor: 'settings-colors' },
   { section: 'general', label: 'Font', description: 'System, Serif, Rounded, or Mono', keywords: ['font', 'typeface', 'serif', 'rounded', 'mono', 'monospace'], anchor: 'settings-text' },
-  { section: 'general', label: 'Text size', description: 'Zoom everything in the window (⌘+ / ⌘−)', keywords: ['font size', 'text size', 'scale', 'zoom', 'bigger', 'smaller', 'readability'], anchor: 'settings-text' },
-  { section: 'general', label: 'Read aloud & voices', description: 'Free OS voices, OpenAI Realtime and ElevenLabs models and voices, speed, and confirmation toggle', keywords: ['read aloud', 'listen', 'audio', 'speech', 'tts', 'narration', 'voice', 'voices', 'elevenlabs', 'openai', 'realtime', 'gpt-realtime', 'system voice', 'preview', 'custom voice', 'voice id', 'model', 'models', 'flash', 'turbo', 'speed', 'cost', 'skip', 'confirm', 'confirmation', 'confirmations'], anchor: 'settings-read-aloud' },
-  { section: 'general', label: 'Open at login & Keep running', description: 'Background startup and menu bar / tray behavior', keywords: ['autostart', 'startup', 'launch', 'login', 'close window', 'background', 'tray', 'menu bar'], anchor: 'settings-general' },
-  { section: 'general', label: 'Setup guide', description: 'Run the guided setup for agent CLIs, OPML, YouTube, social accounts, and Home', keywords: ['setup', 'onboarding', 'guide', 'first run', 'wizard', 'import', 'opml', 'takeout', 'sections'], anchor: 'settings-setup' },
+  { section: 'general', label: 'Text size', description: 'Makes everything in the window larger or smaller (⌘+ and ⌘−)', keywords: ['font size', 'text size', 'scale', 'zoom', 'bigger', 'larger', 'smaller', 'readability'], anchor: 'settings-text' },
+  { section: 'general', label: 'Read aloud & voices', description: 'Which service reads, its voice and model, how fast, and whether to ask before each paid use', keywords: ['read aloud', 'listen', 'audio', 'speech', 'tts', 'narration', 'voice', 'voices', 'reading speed', 'speed', 'elevenlabs', 'openai', 'realtime', 'gpt-realtime', 'system voice', 'preview', 'custom voice', 'voice id', 'model', 'models', 'flash', 'turbo', 'cost', 'skip', 'confirm', 'confirmation'], anchor: 'settings-read-aloud' },
+  { section: 'general', label: 'Open at login & Keep running', description: 'Starting in the background, and what closing the window does', keywords: ['open at login', 'autostart', 'auto start', 'startup', 'launch', 'login', 'close window', 'background', 'tray', 'menu bar', 'quit', 'exit'], anchor: 'settings-general' },
+  { section: 'general', label: 'Setup guide', description: 'Walk through sections, imports, accounts, and an agent again', keywords: ['setup', 'set up', 'onboarding', 'guide', 'first run', 'wizard', 'takeout', 'sections'], anchor: 'settings-setup' },
 
   // Home
-  { section: 'home', label: 'Home themes', description: 'Choose or remix a starter Home design', keywords: ['home', 'theme', 'themes', 'layout', 'newspaper', 'broadsheet', 'editorial', 'sections', 'cards', 'starter', 'page', 'remix'], anchor: 'settings-home' },
-  { section: 'home', label: 'Home schedule & designs', description: 'Switch Home designs by time of day and create, rename, or remove designs', keywords: ['home', 'morning', 'evening', 'schedule', 'designs', 'new design', 'rename', 'remove', 'undo', 'clock', 'time of day'], anchor: 'settings-home-schedule' },
-
-  // Podcasts
-  { section: 'podcasts', label: 'Podcast download schedule & limits', description: 'Default download hours, new episodes, transcripts, auto chapters, and audio storage ceiling', keywords: ['podcasts', 'downloads', 'hours', 'new episodes', 'latest', 'audio', 'gb', 'gib', 'mib', 'storage', 'ceiling', 'limit', 'defaults', 'episodes', 'transcripts', 'publisher', 'prefer local', 'chapters', 'auto chapters'], anchor: 'settings-podcasts-defaults' },
-  { section: 'podcasts', label: 'Playback defaults', description: 'Speed, skip intro/outro, shorten silences, voice boost, and sponsor skipping', keywords: ['podcasts', 'playback', 'speed', 'skip intro', 'skip outro', 'intro', 'outro', 'silence', 'silences', 'shorten silences', 'trim', 'voice boost', 'volume', 'sponsor', 'sponsors', 'skip sponsors', 'ad breaks', 'ads', 'chapters', 'player'], anchor: 'settings-podcasts-playback' },
-  { section: 'podcasts', label: 'Whisper models & FFmpeg', description: 'Download Whisper models and configure FFmpeg, ffprobe, and whisper-cli paths', keywords: ['whisper', 'ffmpeg', 'ffprobe', 'whisper-cli', 'transcribe', 'transcription', 'local', 'model', 'download', 'huggingface', 'paths', 'file locations', 'tools'], anchor: 'settings-podcasts-tools' },
-  { section: 'podcasts', label: 'Podcasts refresh & retention', description: 'Section-wide feed refresh hours, collect now, and episode keep rules', keywords: ['podcasts', 'refresh', 'schedule', 'collect', 'keep', 'retention', 'shows', 'episodes'], anchor: 'settings-podcasts-section' },
+  { section: 'home', label: 'Home themes', description: 'Choose or remix a starter Home design', keywords: ['home', 'theme', 'themes', 'layout', 'newspaper', 'broadsheet', 'editorial', 'cards', 'starter', 'page', 'remix'], anchor: 'settings-home' },
+  { section: 'home', label: 'Home schedule & designs', description: 'Switch Home designs by time of day, and create, rename, or remove designs', keywords: ['home', 'morning', 'evening', 'schedule', 'designs', 'new design', 'rename', 'remove', 'undo', 'clock', 'time of day'], anchor: 'settings-home-schedule' },
 
   // Refresh & Storage
-  { section: 'library', label: 'Default refresh schedule', description: 'Automatic collection hours for all sections', keywords: ['sync', 'refresh', 'collect', 'collection', 'hours', 'automatic', 'automatically', 'schedule', 'timer'], anchor: 'settings-refresh' },
-  { section: 'library', label: 'Default storage & keep rules', description: 'How long items stay in your library before cleanup', keywords: ['storage', 'retention', 'keep', 'days', 'expire', 'cleanup', 'sweep', 'prune', 'delete', 'disk', 'size'], anchor: 'settings-storage' },
-  { section: 'library', label: 'Websites refresh & retention', description: 'Refresh hours and keep rules for every website, in place of the defaults', keywords: ['websites', 'website', 'articles', 'rss', 'feeds', 'refresh', 'schedule', 'hours', 'keep', 'retention', 'delete', 'old', 'cleanup'], anchor: 'settings-websites' },
-  { section: 'library', label: 'Library folder', description: 'Location of your SQLite database, sources, and items', keywords: ['library', 'folder', 'directory', 'location', 'path', 'data dir', 'sqlite', 'database', 'finder', 'reveal', 'open folder', 'sources', 'items'], anchor: 'settings-library' },
-  { section: 'library', label: 'Library backups', description: 'Manual and automatic private backups, retention count, extra folder copy, and export', keywords: ['backup', 'backups', 'automatic', 'daily', 'weekly', 'icloud', 'external drive', 'copy to folder', 'snapshot', 'snapshots', 'archive', 'export', 'copy', 'restore'], anchor: 'settings-backups' },
+  { section: 'library', label: 'Scheduled work & default refresh', description: 'The switch for everything that runs by itself, and the hours a section uses unless it has its own', keywords: ['sync', 'refresh', 'collect', 'collection', 'hours', 'automatic', 'automatically', 'automations', 'run scheduled work', 'schedule', 'schedules', 'timer', 'master switch', 'pause everything', 'default schedule'], anchor: 'settings-refresh' },
+  { section: 'library', label: 'Storage & default keep rule', description: 'How long items stay before they are removed', keywords: ['storage', 'retention', 'keep', 'days', 'expire', 'cleanup', 'clean up', 'sweep', 'prune', 'delete', 'remove', 'delete old items', 'old items', 'disk', 'size'], anchor: 'settings-storage' },
+  { section: 'library', label: 'Rules by group', description: 'What each section uses now, and which sources have their own', keywords: ['groups', 'group', 'rules', 'sections', 'exceptions', 'overrides', 'refresh', 'keep', 'retention', 'schedule'], anchor: 'settings-groups' },
+  { section: 'library', label: 'Websites refresh & keep rule', description: 'When websites are checked, and how long their articles stay', keywords: ['websites', 'website', 'articles', 'rss', 'feeds', 'refresh', 'schedule', 'hours', 'keep', 'retention', 'delete', 'old'], anchor: 'settings-websites' },
+  { section: 'library', label: 'Library folder', description: 'Where the database, saved keys, and sign-ins are on this computer', keywords: ['library', 'folder', 'directory', 'location', 'path', 'data dir', 'sqlite', 'database', 'finder', 'reveal', 'open folder', 'sources', 'items'], anchor: 'settings-library' },
+  { section: 'library', label: 'Library backups', description: 'Make, schedule, copy, and restore whole copies of the library', keywords: ['backup', 'backups', 'automatic', 'daily', 'weekly', 'icloud', 'external drive', 'backup folder', 'copy to folder', 'snapshot', 'snapshots', 'archive', 'export library', 'copy', 'restore'], anchor: 'settings-backups' },
+
+  // Podcasts
+  { section: 'podcasts', label: 'Downloads & transcripts for every show', description: 'When to download, how many episodes, what to transcribe, and chapters from the agent', keywords: ['podcasts', 'download', 'downloads', 'automatic downloads', 'hours', 'new episodes', 'latest', 'episodes', 'transcripts', 'transcribe', 'transcription', 'after downloading', 'publisher', 'prefer local', 'defaults', 'chapters', 'auto chapters'], anchor: 'settings-podcasts-defaults' },
+  { section: 'podcasts', label: 'Podcast storage limit', description: 'How much space downloaded audio can take, for all shows together', keywords: ['podcasts', 'storage', 'limit', 'audio', 'disk', 'space', 'gb', 'gib', 'mib', 'ceiling', 'size'], anchor: 'settings-podcasts-storage' },
+  { section: 'podcasts', label: 'Playback for every show', description: 'Speed, shorter silences, voice boost, and skipping sponsors', keywords: ['podcasts', 'playback', 'playback speed', 'speed', 'intro', 'outro', 'silence', 'silences', 'shorten silences', 'trim', 'voice boost', 'volume', 'sponsor', 'sponsors', 'skip sponsors', 'skip ads', 'ad breaks', 'ads', 'player', 'defaults'], anchor: 'settings-podcasts-playback' },
+  { section: 'podcasts', label: 'Whisper models & FFmpeg', description: 'The tools that transcribe on this computer, and where they are', keywords: ['whisper', 'ffmpeg', 'ffprobe', 'whisper-cli', 'transcribe', 'transcription', 'local transcription', 'model', 'download', 'huggingface', 'paths', 'file locations', 'tools'], anchor: 'settings-podcasts-tools' },
+  { section: 'podcasts', label: 'Podcasts refresh & keep rule', description: 'When feeds are checked, and how long episodes stay', keywords: ['podcasts', 'refresh', 'schedule', 'collect', 'keep', 'retention', 'shows', 'episodes'], anchor: 'settings-podcast-refresh' },
 
   // Agent
-  { section: 'agent', label: 'Agent CLIs (Claude Code, Codex, Grok Build)', description: 'Check sign-in status, subscription or API key method, update commands, and custom program paths', keywords: ['agent', 'ai', 'claude', 'claude code', 'codex', 'chatgpt', 'grok', 'cli', 'login', 'sign in', 'subscription', 'install', 'path', 'binary', 'program', 'version', 'releases', 'update'], anchor: 'settings-agent-clis' },
-  { section: 'agent', label: 'Local or Tailscale model', description: 'Connect LM Studio, Ollama, llama.cpp, vLLM, or MLX on this computer or over Tailscale', keywords: ['local', 'model', 'tailscale', 'lan', 'loopback', 'lm studio', 'ollama', 'llama', 'mlx', 'vllm', 'qwen', 'gemma', 'self-hosted', 'openai', 'endpoint', 'server url', 'default model', 'api key', 'auth token', 'test connection', 'disconnect', 'agent'], anchor: 'settings-local-model' },
-  { section: 'agent', label: 'Web search (Local models)', description: 'Default web search provider for local models (Brave, Perplexity, Firecrawl, Claude Code, or Codex)', keywords: ['search', 'web search', 'internet search', 'web', 'internet', 'local', 'model', 'tailscale', 'brave', 'perplexity', 'firecrawl', 'claude', 'claude code', 'codex', 'chatgpt', 'subscription', 'provider', 'default', 'ask in chat', 'confirmation', 'agent'], anchor: 'settings-local-model' },
-  { section: 'agent', label: 'Web search confirmations', description: 'Skip confirmation cards for web searches you ask for, with prompt-injection and API cost trade-offs', keywords: ['search', 'web search', 'internet search', 'confirm', 'confirmation', 'confirmations', 'card', 'prompt', 'warning', 'skip', 'auto', 'reaches outside', 'agent', 'brave', 'perplexity', 'firecrawl', 'claude', 'codex'], anchor: 'settings-agent-web-search' },
-  { section: 'agent', label: 'Browser open confirmations', description: 'Skip confirmation cards when asking the agent on this computer to open sites or pages in the built-in browser', keywords: ['browser', 'open', 'web', 'website', 'wikipedia', 'wiki', 'confirm', 'confirmation', 'confirmations', 'card', 'prompt', 'warning', 'skip', 'auto', 'reaches outside', 'agent'], anchor: 'settings-agent-web-search' },
-  { section: 'agent', label: 'Shared with the agent', description: 'Choose which sections the on-board agent is allowed to read', keywords: ['agent', 'sharing', 'shared', 'privacy', 'readable', 'permissions', 'websites', 'podcasts', 'transcripts', 'saved links', 'bluesky', 'mastodon', 'youtube', 'x'], anchor: 'settings-agent-sharing' },
+  { section: 'agent', label: 'Agent CLIs (Claude Code, Codex, Grok Build)', description: 'Sign-in, subscription or API key, updates, and custom program paths', keywords: ['agent', 'ai', 'claude', 'claude code', 'codex', 'chatgpt', 'grok', 'cli', 'login', 'sign in', 'subscription', 'install', 'path', 'binary', 'program', 'version', 'releases', 'update'], anchor: 'settings-agent-clis' },
+  { section: 'agent', label: 'Local or Tailscale model', description: 'Connect LM Studio, Ollama, llama.cpp, vLLM, or MLX on this computer or over Tailscale', keywords: ['local', 'local model', 'model', 'tailscale', 'lan', 'loopback', 'lm studio', 'ollama', 'llama', 'mlx', 'vllm', 'qwen', 'gemma', 'self-hosted', 'openai', 'endpoint', 'server url', 'api key', 'auth token', 'test connection', 'disconnect', 'agent'], anchor: 'settings-local-model' },
+  { section: 'agent', label: 'Web search (Local models)', description: 'Which service a local model searches with', keywords: ['search', 'web search', 'internet search', 'web', 'internet', 'local', 'model', 'tailscale', 'brave', 'perplexity', 'firecrawl', 'claude', 'claude code', 'codex', 'chatgpt', 'subscription', 'provider', 'default', 'ask in chat', 'confirmation', 'agent'], anchor: 'settings-local-model' },
+  { section: 'agent', label: 'Web search confirmations', description: 'Whether the agent asks before a web search you asked for', keywords: ['search', 'web search', 'internet search', 'confirm', 'confirmation', 'confirmations', 'card', 'prompt', 'warning', 'skip', 'auto', 'reaches outside', 'agent', 'brave', 'perplexity', 'firecrawl', 'claude', 'codex'], anchor: 'settings-agent-web-search' },
+  { section: 'agent', label: 'Browser open confirmations', description: 'Whether the agent asks before opening a page you asked for', keywords: ['browser', 'open', 'web', 'website', 'wikipedia', 'wiki', 'confirm', 'confirmation', 'confirmations', 'card', 'prompt', 'warning', 'skip', 'auto', 'reaches outside', 'agent'], anchor: 'settings-agent-web-search' },
+  { section: 'agent', label: 'Shared with the agent', description: 'Which sections the agent may read', keywords: ['agent', 'sharing', 'shared', 'privacy', 'readable', 'permissions', 'websites', 'podcasts', 'transcripts', 'saved links', 'bluesky', 'mastodon', 'youtube', 'x'], anchor: 'settings-agent-sharing' },
 
   // API Providers
-  { section: 'providers', label: 'Anthropic API key', description: 'Use Claude Code with an Anthropic API key', keywords: ['providers', 'anthropic', 'claude', 'claude code', 'billing', 'api', 'key', 'test key'], anchor: 'settings-providers' },
-  { section: 'providers', label: 'Web search & page reading keys', description: 'Brave Search, Firecrawl, and Perplexity API keys', keywords: ['providers', 'brave', 'brave search', 'firecrawl', 'perplexity', 'search', 'internet', 'internet search', 'scrape', 'crawl', 'page reading', 'web search', 'key', 'api', 'test key'], anchor: 'settings-providers' },
-  { section: 'providers', label: 'Speech keys', description: 'ElevenLabs and OpenAI API keys', keywords: ['providers', 'elevenlabs', 'openai', 'realtime', 'tts', 'read aloud', 'speech', 'audio briefing', 'transcription', 'voice', 'voices', 'model', 'key', 'api', 'test key'], anchor: 'settings-providers' },
+  { section: 'providers', label: 'Anthropic API key', description: 'Use Claude Code with an Anthropic API key', keywords: ['providers', 'anthropic', 'claude', 'claude code', 'billing', 'api key', 'test key'], anchor: 'settings-providers' },
+  { section: 'providers', label: 'Web search & page reading keys', description: 'Brave Search, Firecrawl, and Perplexity API keys', keywords: ['providers', 'brave', 'brave search', 'firecrawl', 'perplexity', 'search', 'internet', 'internet search', 'scrape', 'crawl', 'page reading', 'web search', 'api key', 'test key'], anchor: 'settings-providers' },
+  { section: 'providers', label: 'Speech keys', description: 'ElevenLabs and OpenAI API keys', keywords: ['providers', 'elevenlabs', 'openai', 'realtime', 'tts', 'read aloud', 'speech', 'audio briefing', 'transcription', 'voice', 'voices', 'model', 'api key', 'test key'], anchor: 'settings-providers' },
 
-  // Accounts
-  { section: 'account-x', label: 'X account & collection', description: 'Connect X, daily spend allowance, schedule, muted words, ranking topics, favorites, and agent access', keywords: ['x', 'twitter', 'account', 'oauth', 'bearer token', 'built-in app', 'app credentials', 'callback', 'allowance', 'spend', 'budget', 'custom budget', 'cost', 'posts per check', 'schedule', 'refresh', 'retention', 'people', 'follows', 'import', 'reconcile', 'ranking', 'muted words', 'hidden words', 'topics', 'favorites', 'agent', 'posting', 'direct messages', 'dm'], anchor: 'settings-account-x' },
-  { section: 'account-youtube', label: 'YouTube account & Takeout import', description: 'Connect Google account, import subscriptions.csv, configure API key, or use public feeds', keywords: ['youtube', 'google', 'account', 'takeout', 'subscriptions', 'csv', 'import', 'reconcile', 'channels', 'public feeds', 'api key', 'oauth', 'redirect', 'refresh', 'retention'], anchor: 'settings-account-youtube' },
-  { section: 'account-bluesky', label: 'Bluesky account & starter packs', description: 'Connect handle, reconcile follows, browse starter packs, and set agent app password', keywords: ['bluesky', 'bsky', 'atproto', 'account', 'profile', 'handle', 'follows', 'reconcile', 'starter packs', 'app password', 'agent', 'posting', 'direct messages', 'dm', 'refresh', 'retention'], anchor: 'settings-account-bluesky' },
-  { section: 'account-mastodon', label: 'Mastodon server & access token', description: 'Connect your Mastodon server, check follows, and allow agent posting', keywords: ['mastodon', 'instance', 'server', 'account', 'token', 'access token', 'fediverse', 'follows', 'reconcile', 'mentions', 'agent', 'posting', 'refresh', 'retention'], anchor: 'settings-account-mastodon' },
+  // X
+  { section: 'account-x', label: 'X account', description: 'Connect X, use your own app, and check who you follow', keywords: ['x', 'twitter', 'account', 'sign in', 'oauth', 'bearer token', 'built-in app', 'app credentials', 'callback', 'follows', 'import', 'reconcile', 'disconnect'], anchor: 'settings-x-account' },
+  { section: 'account-x', label: 'X collecting & daily allowance', description: 'Start or stop, how often, and the most you pay X in a day', keywords: ['x', 'twitter', 'collecting', 'collect', 'refresh', 'schedule', 'hours', 'allowance', 'daily allowance', 'spend', 'spending', 'budget', 'custom budget', 'cost', 'money', 'price', 'limit', 'posts per check', 'stop'], anchor: 'settings-x-collecting' },
+  { section: 'account-x', label: 'X topics & hidden words', description: 'What comes first in X, and what is left out', keywords: ['x', 'twitter', 'topics', 'interests', 'ranking', 'order', 'hide', 'hidden words', 'mute', 'muted words', 'mute words', 'filter', 'block words'], anchor: 'settings-x-view' },
+  { section: 'account-x', label: 'People on X', description: 'Favorite someone to see more of them, or quiet them', keywords: ['x', 'twitter', 'people', 'follows', 'favorite', 'favorites', 'favourites', 'star', 'quiet', 'mute person', 'mute'], anchor: 'settings-x-people' },
+  { section: 'account-x', label: 'X keep rule', description: 'How long posts from X stay', keywords: ['x', 'twitter', 'posts', 'keep', 'retention', 'days', 'delete', 'old'], anchor: 'settings-x-keep' },
+  { section: 'account-x', label: 'Agent on your X account', description: 'Let the agent read, post, and message as you', keywords: ['x', 'twitter', 'agent', 'posting', 'post', 'reply', 'direct messages', 'dm', 'full access'], anchor: 'settings-x-agent' },
+
+  // YouTube, Bluesky, and Mastodon
+  { section: 'account-youtube', label: 'YouTube account or API key', description: 'Optional: a Google account brings in subscriptions, and a key adds channel search', keywords: ['youtube', 'google', 'account', 'sign in', 'api key', 'oauth', 'redirect', 'subscriptions', 'reconcile', 'channels', 'disconnect'], anchor: 'settings-youtube-account' },
+  { section: 'account-youtube', label: 'YouTube Takeout import', description: 'Add your subscriptions from subscriptions.csv or a Takeout .zip', keywords: ['youtube', 'google', 'takeout', 'subscriptions', 'csv', 'zip', 'import', 'channels', 'public feeds'], anchor: 'settings-youtube-import' },
+  { section: 'account-youtube', label: 'YouTube refresh & keep rule', description: 'When channels are checked, and how long videos stay', keywords: ['youtube', 'channels', 'videos', 'refresh', 'schedule', 'hours', 'keep', 'retention'], anchor: 'settings-youtube-refresh' },
+  { section: 'account-bluesky', label: 'Bluesky account', description: 'Connect your handle, and check who you follow', keywords: ['bluesky', 'bsky', 'atproto', 'account', 'profile', 'handle', 'follows', 'reconcile', 'import'], anchor: 'settings-bluesky-account' },
+  { section: 'account-bluesky', label: 'Agent on your Bluesky account', description: 'Let the agent post as you, with an app password', keywords: ['bluesky', 'bsky', 'agent', 'app password', 'posting', 'post', 'reply', 'direct messages', 'dm'], anchor: 'settings-bluesky-agent' },
+  { section: 'account-bluesky', label: 'Bluesky starter packs', description: 'Find lists of people to follow', keywords: ['bluesky', 'bsky', 'starter packs', 'lists', 'people', 'find people'], anchor: 'settings-bluesky-packs' },
+  { section: 'account-bluesky', label: 'Bluesky refresh & keep rule', description: 'When people are checked, and how long posts stay', keywords: ['bluesky', 'bsky', 'refresh', 'schedule', 'hours', 'keep', 'retention'], anchor: 'settings-bluesky-refresh' },
+  { section: 'account-mastodon', label: 'Mastodon server & access token', description: 'Connect your server, and check who you follow', keywords: ['mastodon', 'instance', 'server', 'account', 'token', 'access token', 'fediverse', 'follows', 'reconcile'], anchor: 'settings-mastodon-account' },
+  { section: 'account-mastodon', label: 'Agent on your Mastodon account', description: 'Let the agent post as you', keywords: ['mastodon', 'fediverse', 'agent', 'posting', 'post', 'reply', 'mentions'], anchor: 'settings-mastodon-agent' },
+  { section: 'account-mastodon', label: 'Mastodon refresh & keep rule', description: 'When people are checked, and how long posts stay', keywords: ['mastodon', 'fediverse', 'refresh', 'schedule', 'hours', 'keep', 'retention'], anchor: 'settings-mastodon-refresh' },
 
   // Remote Access & Devices
-  { section: 'devices', label: 'Tailscale Serve (Remote access)', description: 'Expose your library privately on your tailnet over HTTPS and limit access to your Tailscale account', keywords: ['tailscale', 'tailnet', 'serve', 'https', 'remote', 'remote address', 'limit access', 'funnel', 'sharing', 'network'], anchor: 'settings-tailnet' },
-  { section: 'devices', label: 'Connected devices, QR & typed pairing codes', description: 'Pair iPhone, iPad, Android, Mac, or CLI clients with QR or typed code and manage approval permissions', keywords: ['devices', 'qr', 'qr code', 'scan', 'pairing link', 'code', 'typed code', 'pairing code', 'cli', 'scripts', 'pair', 'pairing', 'iphone', 'ipad', 'android', 'phone', 'tablet', 'mac', 'scopes', 'approve', 'revoke', 'remove', 'oauth', 'tailscale'], anchor: 'settings-devices' },
+  { section: 'devices', label: 'Tailscale Serve (Remote access)', description: 'Reach this library from your own devices over HTTPS, and limit it to your account', keywords: ['tailscale', 'tailnet', 'serve', 'https', 'remote', 'remote address', 'limit access', 'funnel', 'sharing', 'network'], anchor: 'settings-tailnet' },
+  { section: 'devices', label: 'Connected devices, QR & typed pairing codes', description: 'Pair a phone, tablet, computer, or script, and choose what each may do', keywords: ['devices', 'qr', 'qr code', 'scan', 'pairing link', 'code', 'typed code', 'pairing code', 'cli', 'scripts', 'pair', 'pairing', 'pair phone', 'iphone', 'ipad', 'android', 'phone', 'tablet', 'mac', 'scopes', 'approve', 'can approve changes', 'revoke', 'remove', 'oauth', 'tailscale'], anchor: 'settings-devices' },
 
   // Server & About
-  { section: 'server', label: 'Saved keys & Keychain', description: 'System credential store status, private files fallback, and encryption key health', keywords: ['keys', 'keychain', 'os store', 'credential store', 'credentials', 'encrypted', 'encryption', 'plain files', 'private files', 'security', 'locked'], anchor: 'settings-keys' },
-  { section: 'server', label: 'Local server, port & logs', description: 'Server status, uptime, port number, local API address, restart, logs, and OpenAPI contract', keywords: ['server', 'port', 'change port', 'uptime', 'restart', 'log', 'logs', 'show log', 'diagnostics', 'api', 'api address', 'api contract', 'openapi', 'http', 'localhost'], anchor: 'settings-server' },
-  { section: 'server', label: 'Version & signed updates', description: 'Check for updates, install new releases, view release notes, and read privacy & terms', keywords: ['about', 'version', 'update', 'updates', 'check for updates', 'install', 'release', 'release notes', 'signing key', 'privacy', 'terms', 'legal', 'license'], anchor: 'settings-about' },
+  { section: 'server', label: 'Saved keys & Keychain', description: 'Whether keys are encrypted, and how to encrypt them', keywords: ['keys', 'keychain', 'os store', 'credential store', 'credentials', 'encrypt', 'encrypted', 'not encrypted', 'encryption', 'plain files', 'private files', 'security', 'locked'], anchor: 'settings-keys' },
+  { section: 'server', label: 'Local server, port & logs', description: 'Whether it is running, its port and address, restart, log, and API contract', keywords: ['server', 'port', 'change port', 'uptime', 'restart', 'log', 'logs', 'show log', 'diagnostics', 'api', 'api address', 'api contract', 'openapi', 'http', 'localhost'], anchor: 'settings-server' },
+  { section: 'server', label: 'Version & signed updates', description: 'Check for updates, read release notes, and see privacy and terms', keywords: ['about', 'version', 'update', 'updates', 'auto update', 'automatic updates', 'check for updates', 'install', 'release', 'release notes', 'signing key', 'privacy', 'terms', 'legal', 'license'], anchor: 'settings-about' },
+
+  // Elsewhere in the app
+  { place: 'On each source', hash: 'connections/connected', label: 'Refresh, keep, or pause one source', description: 'A source can have its own hours and keep rule. Type its name here, or pick it in Connections', keywords: ['pause', 'resume', 'stop', 'own schedule', 'own hours', 'refresh', 'schedule', 'keep', 'remove source', 'remove', 'unsubscribe', 'unfollow'] },
+  { place: 'On each source', hash: 'connections/connected', label: 'Name, folder & priority of a source', description: 'What it is called, where it sits in the sidebar, and how much of it Today picks. Type its name here, or pick it in Connections', keywords: ['name', 'rename', 'folder', 'sidebar', 'priority', 'weight', 'more', 'less'] },
+  { place: 'On each website', hash: 'connections/connected', label: 'Fetch full text', description: 'Reads the whole article when a feed has only a summary. Type a website here, or pick it in Connections', keywords: ['full text', 'full article', 'full articles', 'whole article', 'excerpt', 'summary', 'paywall'] },
+  { place: 'On each show', hash: 'connections/connected', label: 'Release alerts', description: 'A notification on this computer when a refresh finds a new episode. Type a show here, or pick it in Connections', keywords: ['notifications', 'notification', 'notify', 'alert', 'alerts', 'new episode', 'podcast', 'podcasts'] },
+  { place: 'On each show', hash: 'connections/connected', label: 'Skip intro & outro', description: 'Also how long one show keeps audio, and its own speed and downloads. Type a show here, or pick it in Connections', keywords: ['skip', 'intro', 'outro', 'keep offline', 'keep downloaded audio', 'audio', 'show', 'podcast', 'podcasts'] },
+  { place: 'Connections', hash: 'connections/opml', label: 'OPML import & export', description: 'Bring a list of feeds in, or take yours out', keywords: ['opml', 'import', 'export', 'import feeds', 'export feeds', 'subscriptions', 'feeds', 'move'] },
+  { place: 'Automations', hash: 'automations', label: 'Automations', description: 'What the agent does by itself, and when', keywords: ['automation', 'briefing', 'briefings', 'runs', 'schedule', 'agent', 'tasks'] },
+  { place: 'Agent', hash: 'agent', label: 'Agent & model for a chat', description: 'Pick them under the message box. The agent you pick stays picked', keywords: ['default agent', 'default model', 'switch agent', 'change model', 'choose model', 'agent', 'model', 'picker', 'runtime'] },
+  { place: 'Help', hash: 'shortcuts', label: 'Keyboard shortcuts', description: 'Every key the app answers to', keywords: ['keyboard', 'shortcuts', 'shortcut', 'keys', 'hotkeys', 'help', 'cheat sheet'] },
 ];
 
 const BY_ID = new Map<SettingsSection, SettingsNavItem>(SETTINGS_ITEMS.map(item => [item.id, item]));
-const GROUP_LABEL = new Map<SettingsGroupId, string>(SETTINGS_GROUPS.map(group => [group.id, group.label]));
 
 const HASH_ALIASES: Record<string, SettingsSection> = {
   settings: 'general',
@@ -284,46 +303,37 @@ export function settingsSectionFromHash(value: string): SettingsSection | null {
 
 export const settingsAnchorFromHash = (value: string): string | undefined => HASH_ANCHORS[bareHash(value)];
 
-/** Searches across every Settings section and entry; all whitespace-separated words must match. */
+const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+// What a sentence adds around the words that matter, as in "turn off notifications" or "how do I change the port".
+const FILLER = new Set(['a', 'an', 'the', 'to', 'for', 'of', 'in', 'on', 'off', 'my', 'how', 'do', 'i', 'is', 'and', 'or', 'turn', 'change', 'setting', 'settings']);
+const INDEX = SETTINGS_ENTRIES.map(entry => {
+  const where = entry.section ? settingsItem(entry.section).label : entry.place!;
+  return { entry, where, label: wordsOf(entry.label), page: wordsOf(where), keywords: entry.keywords.map(wordsOf), description: wordsOf(entry.description) };
+});
+
+/** Searches every setting, wherever it is in the app. Each word typed has to start a word of the entry, so half a word already finds it. */
 export function searchSettings(query: string): SettingsSearchHit[] {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const typed = wordsOf(query);
+  const meant = typed.filter(word => !FILLER.has(word));
+  // One "s" less finds "notification" and "notifications" alike.
+  const words = (meant.length ? meant : typed).map(word => word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word);
   if (!words.length) return [];
+  const phrase = typed.join(' ');
   const scored: Array<{ score: number; hit: SettingsSearchHit }> = [];
-  for (const entry of SETTINGS_ENTRIES) {
-    const nav = settingsItem(entry.section);
-    const groupLabel = GROUP_LABEL.get(nav.group) ?? '';
-    const labelLower = entry.label.toLowerCase();
-    const navLower = nav.label.toLowerCase();
-    const haystack = [
-      labelLower,
-      entry.description.toLowerCase(),
-      navLower,
-      groupLabel.toLowerCase(),
-      ...entry.keywords,
-    ].join(' ');
-    if (!words.every(word => haystack.includes(word))) continue;
+  for (const { entry, where, label, page, keywords, description } of INDEX) {
     let score = 0;
     for (const word of words) {
-      if (labelLower === word || navLower === word) score += 100;
-      else if (labelLower.startsWith(word) || navLower.startsWith(word)) score += 60;
-      else if (labelLower.includes(word) || navLower.includes(word)) score += 35;
-      else if (entry.keywords.some(keyword => keyword.includes(word))) score += 20;
-      else score += 10;
+      const starts = (text: string[]) => text.some(part => part.startsWith(word));
+      const found = starts(label) ? 40 : starts(page) ? 30 : keywords.some(starts) ? 20 : starts(description) ? 10 : 0;
+      if (!found) { score = 0; break; }
+      score += found;
     }
-    scored.push({
-      score,
-      hit: {
-        section: entry.section,
-        sectionLabel: nav.label,
-        groupLabel,
-        label: entry.label,
-        description: entry.description,
-        anchor: entry.anchor,
-      },
-    });
+    if (!score) continue;
+    if (label.join(' ') === phrase) score += 100;
+    else if (keywords.some(keyword => keyword.join(' ') === phrase)) score += 50;
+    scored.push({ score, hit: { where, label: entry.label, description: entry.description, section: entry.section, anchor: entry.anchor, hash: entry.hash } });
   }
-  scored.sort((a, b) => b.score - a.score || a.hit.label.localeCompare(b.hit.label));
-  return scored.map(row => row.hit);
+  return scored.sort((a, b) => b.score - a.score).map(row => row.hit);
 }
 
 const SOURCE_KIND_LABELS: Record<string, string> = {

@@ -65,7 +65,7 @@ export function SettingsModal({
   onSelect(section: SettingsSection, anchor?: string): void;
   onClose(): void;
 }) {
-  const { server, keys, epoch, homeFrame, sources, openSourceSettings } = useApp();
+  const { server, keys, epoch, homeFrame, sources, openPlace, openSourceSettings } = useApp();
   const host = useHostState();
   const titleId = useId();
   const listboxId = useId();
@@ -133,6 +133,8 @@ export function SettingsModal({
       return true;
     };
     let found = scrollToTarget('smooth');
+    // Not every part is always there: X has nothing to collect until it's connected. The page still starts at its top.
+    if (!found) container.scrollTo({ top: 0 });
     // Async sections (e.g. PodcastLibrarySettings expanding above PodcastToolsSection, or fetched Storage/Backups/Devices)
     // may mount or resize right after opening; re-align until settled unless the user scrolls manually.
     let cancelled = false;
@@ -191,7 +193,8 @@ export function SettingsModal({
     const entry = allHits[hitIndex];
     if (!entry) return;
     if (entry.kind === 'setting') {
-      onSelect(entry.hit.section, entry.hit.anchor);
+      if (entry.hit.section) onSelect(entry.hit.section, entry.hit.anchor);
+      else openPlace(entry.hit.hash!);
       setQuery('');
     } else {
       openSourceSettings(entry.hit.sourceId);
@@ -252,7 +255,7 @@ export function SettingsModal({
                 <div ref={listRef} id={listboxId} className="settings-search-results" role="listbox" aria-label="Matching settings and sources">
                   {settingHits.map((hit, index) => (
                     <button
-                      key={`setting-${hit.section}-${hit.label}`}
+                      key={`setting-${hit.where}-${hit.label}`}
                       id={`${listboxId}-hit-${index}`}
                       data-hit-index={index}
                       type="button"
@@ -264,7 +267,7 @@ export function SettingsModal({
                     >
                       <span className="settings-hit-top">
                         <strong>{hit.label}</strong>
-                        <span className="settings-hit-section">{hit.sectionLabel}</span>
+                        <span className="settings-hit-section">{hit.where}</span>
                       </span>
                       <span className="settings-hit-desc">{hit.description}</span>
                     </button>
@@ -336,10 +339,10 @@ export function SettingsModal({
       {section === 'library' && <LibraryPane host={host} />}
       {section === 'agent' && <AgentPane />}
       {section === 'providers' && <ProvidersPane />}
-      {section === 'account-x' && <div id="settings-account-x"><XPage embedded /></div>}
-      {section === 'account-youtube' && <div id="settings-account-youtube"><YouTubePage embedded /></div>}
-      {section === 'account-bluesky' && <div id="settings-account-bluesky"><BlueskyPage embedded /></div>}
-      {section === 'account-mastodon' && <div id="settings-account-mastodon"><MastodonPage embedded /></div>}
+      {section === 'account-x' && <XPage embedded />}
+      {section === 'account-youtube' && <YouTubePage embedded />}
+      {section === 'account-bluesky' && <BlueskyPage embedded />}
+      {section === 'account-mastodon' && <MastodonPage embedded />}
       {section === 'devices' && <DevicesPane host={host} approvedDevice={approvedDevice} />}
       {section === 'server' && <ServerPane host={host} />}
     </TwoPaneModal>

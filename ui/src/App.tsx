@@ -326,6 +326,16 @@ export function App() {
     setSourceSettingsId(sourceId);
   }, [captureFocus]);
 
+  const openPlace = useCallback((hash: string) => {
+    const connections = connectionsSectionFromHash(hash);
+    if (connections) openConnections(connections);
+    else if (hash === 'shortcuts') {
+      closeSettings();
+      // Setup set aside comes back when Settings closes, and it's the whole task.
+      if (!onboardingSuspendedRef.current) { captureFocus(); setShortcutsOpen(true); }
+    } else navigate(hash);
+  }, [captureFocus, closeSettings, navigate, openConnections]);
+
   const closeSourceSettings = useCallback(() => {
     setSourceSettingsId(null);
     if (sourceSettingsIdFromHash(location.hash) !== null) {
@@ -745,8 +755,8 @@ export function App() {
   // A link to a person from anywhere else, such as an answer's citation, names their source. Their page is in People.
   const personOpen = route.view === 'source' && sources.some(source => source.id === route.sourceId && isNetwork(source.connectorId));
   const value = useMemo<AppContextValue | null>(() => server && {
-    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, peopleUnread, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSettings, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, openOnboarding, bumpEpoch, openSignal,
-  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, onboardingOpen, openConnections, openOnboarding, openSettings, openSignal, openSourceSettings, panel, peopleUnread, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
+    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, peopleUnread, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSettings, openPlace, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, openOnboarding, bumpEpoch, openSignal,
+  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, onboardingOpen, openConnections, openOnboarding, openPlace, openSettings, openSignal, openSourceSettings, panel, peopleUnread, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
 
   if (!server || !value) return <Boot server={null} onChange={setServer} />;
   // First start or a failure only takes over the window until a library is available.
