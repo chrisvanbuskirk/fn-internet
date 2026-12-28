@@ -53,7 +53,7 @@ export const ONLINE_DIRECTORIES: Readonly<Record<'podcast' | 'youtube', OnlineDi
   youtube: {
     provider: 'YouTube', connectorId: 'youtube', noun: 'channels', section: 'youtube', maxRows: YOUTUBE_MAX_ROWS, categories: {}, paste: 'paste the channel\'s address',
     refused: 'YouTube is refusing searches right now. Your key may have used up today\'s searches, or may not have the YouTube Data API turned on. Try again tomorrow, or paste the channel\'s address.',
-    signIn: 'Connect your YouTube account or add a YouTube Data API key in Connections to search YouTube.',
+    signIn: 'Connect your YouTube account or add a YouTube Data API key in Settings to search YouTube.',
     search: ({ term, auth, signal, fetcher }) => {
       if (!auth) throw new DirectorySearchError(400, ONLINE_DIRECTORIES.youtube.signIn!);
       return searchYoutubeChannels({ term, auth, signal, fetcher });

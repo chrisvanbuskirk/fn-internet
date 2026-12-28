@@ -6,7 +6,7 @@ import type { AgentCliId, AgentCliReport, AgentCliStatus } from './agent-clis.js
 /**
  * The agent's CLIs aren't held back by the owner's npm rule, `min-release-age=14`, which applies to every other package: the
  * owner decided on November 25, 2026 that Claude Code, Codex, and Grok Build should be offered as soon as they're released.
- * So Connections offers the newest, and an npm command gets past the rule for that one install.
+ * So Settings offers the newest, and an npm command gets past the rule for that one install.
  */
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Check again asks npm at most this often for one package. Codex's document is about 20 MB. */
@@ -80,7 +80,7 @@ function newestOf(releases: readonly NpmRelease[]): NpmRelease | null {
 }
 
 /**
- * Which releases of each installed CLI exist, from npm's public registry, and what Connections offers from them. It reads
+ * Which releases of each installed CLI exist, from npm's public registry, and what Settings offers from them. It reads
  * only, keeps what it learns in memory, and never installs anything: the person runs the command it shows, as the owner
  * decided on November 25, 2026. It asks once a day where the app's schedule runs, and when a person clicks Check again.
  */
@@ -122,7 +122,7 @@ export class AgentCliReleases {
     }
   }
 
-  /** What Connections shows about one CLI's releases, or null before its first check. */
+  /** What Settings shows about one CLI's releases, or null before its first check. */
   describe(item: Pick<AgentCliStatus, 'id' | 'installed' | 'version' | 'path'>): CliReleases | null {
     const entry = this.entries.get(item.id);
     if (!item.installed || !entry || entry.checkedAt === null) return null;

@@ -325,7 +325,7 @@ export const uploadElevenLabsSpeechToText: ElevenLabsTranscriber = async options
         const status = res.statusCode ?? 0;
         if (status !== 200) {
           res.destroy();
-          if (status === 401 || status === 403) fail(new ProviderRefusedError('ElevenLabs rejected the API key. Check your key in Connections.', status));
+          if (status === 401 || status === 403) fail(new ProviderRefusedError('ElevenLabs rejected the API key. Check your key in Settings → API Providers.', status));
           else if (status === 413) fail(new ProviderRefusedError('This episode is too large for ElevenLabs.', status));
           else if (status === 429 || status === 402 || status === 422) fail(new ProviderBusyError('ElevenLabs declined or rate-limited this request. Check your ElevenLabs credits or plan limits.', status));
           else if (status >= 400 && status < 500) fail(new ProviderRefusedError(`ElevenLabs returned HTTP ${status}.`, status));
@@ -862,7 +862,7 @@ export const synthesizeSpeech: SpeechSynthesizer = async options => {
         const status = res.statusCode ?? 0;
         if (status !== 200) {
           res.destroy();
-          if (status === 401 || status === 403) reject(new ProviderRefusedError(`${company} rejected the API key. Check your key in Connections.`, status));
+          if (status === 401 || status === 403) reject(new ProviderRefusedError(`${company} rejected the API key. Check your key in Settings → API Providers.`, status));
           else if (status === 422) reject(new ProviderRefusedError(`${company} rejected the speech request parameters. Check the voice ID or text.`, status));
           else if (status === 402 || status === 429) reject(new ProviderBusyError(`${company} declined or rate-limited this request. Check your credits or plan limits.`, status));
           else if (status >= 400 && status < 500) reject(new ProviderRefusedError(`${company} returned HTTP ${status}.`, status));

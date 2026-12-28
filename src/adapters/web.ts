@@ -1285,7 +1285,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             const launch = launchTickets.get(ticket);
             if (launch) launchTickets.delete(ticket);
             if (!launch || launch.provider !== provider || launch.expiresAt <= Date.now()) {
-              throw new HttpError(403, 'This authorization link has expired. Reopen Connections and try again.');
+              throw new HttpError(403, 'This authorization link has expired. Reopen Settings and try again.');
             }
             const remaining = Math.max(1, Math.floor((launch.expiresAt - Date.now()) / 1000));
             res.setHeader('Set-Cookie', `${cookieName}=${launch.state}; Max-Age=${remaining}; ${cookieAttributes()}`);
@@ -1302,7 +1302,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             const cookieValues = (req.headers.cookie ?? '').split(';').map(value => value.trim()).filter(value => value.startsWith(`${cookieName}=`));
             const state = z.string().min(20).max(256).safeParse(values.state);
             if (!state.success || cookieValues.length !== 1 || cookieValues[0] !== `${cookieName}=${state.data}`) {
-              throw new HttpError(403, 'Authorization must finish in the browser that started it. Reopen Connections and try again.');
+              throw new HttpError(403, 'Authorization must finish in the browser that started it. Reopen Settings and try again.');
             }
             res.setHeader('Set-Cookie', `${cookieName}=; Max-Age=0; ${cookieAttributes()}`);
             let outcome = 'connected';

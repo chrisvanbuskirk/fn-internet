@@ -73,7 +73,7 @@ export function createXConnector(fetcher: ApiFetcher = fetchApiJson): Connector 
       const config = configSchema.parse(source.config);
       context.signal.throwIfAborted();
       const bearerToken = context.accessToken ?? context.credential('x.bearerToken');
-      if (!bearerToken) throw new Error('Connect your X account or add a developer bearer token in Connections.');
+      if (!bearerToken) throw new Error('Connect your X account or add a developer bearer token in Settings.');
       let userId = source.cursor?.username === config.username && typeof source.cursor.userId === 'string' && id.test(source.cursor.userId) ? source.cursor.userId : undefined;
       if (!userId) {
         const user = await fetcher(`https://api.x.com/2/users/by/username/${config.username}`, { signal: context.signal, bearerToken });

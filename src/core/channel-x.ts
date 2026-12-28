@@ -11,7 +11,7 @@ export const X_PRICES = { readPost: POST_COST_MICROS, readUser: 10_000, readMess
 
 const READ_SCOPES: Partial<Record<ChannelRead, string>> = { likes: 'like.read', bookmarks: 'bookmark.read', messages: 'dm.read', lists: 'list.read', list: 'list.read' };
 const ACTION_SCOPES: Record<ChannelAction, string> = { like: 'like.write', unlike: 'like.write', repost: 'tweet.write', unrepost: 'tweet.write', follow: 'follows.write', unfollow: 'follows.write', mute: 'mute.write', unmute: 'mute.write', block: 'block.write', unblock: 'block.write', bookmark: 'bookmark.write', unbookmark: 'bookmark.write', delete: 'tweet.write' };
-const RECONNECT = 'That needs more permission on X. The person can reconnect X with full access on its page in Connections.';
+const RECONNECT = 'That needs more permission on X. The person can reconnect X with full access on its page in Settings.';
 const BASE = 'https://api.x.com/2';
 // X refuses fewer than these on some reads, and charges for what it returns.
 const MIN_RESULTS: Partial<Record<ChannelRead, number>> = { search: 10, mentions: 5, person: 5, likes: 5 };
@@ -113,8 +113,8 @@ export class XChannel implements Channel {
   }
 
   refusal(): string | null {
-    if (!this.allowed()) return 'Using X is off. The person can turn it on on its page in Connections.';
-    return this.host.accounts.accountIdentity('x') ? null : 'Connect X in Connections first. That has to be done by the person.';
+    if (!this.allowed()) return 'Using X is off. The person can turn it on on its page in Settings.';
+    return this.host.accounts.accountIdentity('x') ? null : 'Connect X in Settings first. That has to be done by the person.';
   }
 
   identity(kind: ChannelTarget, target: string): string | null {
@@ -128,7 +128,7 @@ export class XChannel implements Channel {
     const identity = this.host.accounts.accountIdentity('x');
     if (!identity) return null;
     const { remainingMicros } = this.host.store.xBudget(identity.id, this.host.now());
-    return remainingMicros >= micros ? null : `Today's X allowance has ${dollars(remainingMicros)} left and this needs ${dollars(micros)}. The person can raise it on the X page in Connections.`;
+    return remainingMicros >= micros ? null : `Today's X allowance has ${dollars(remainingMicros)} left and this needs ${dollars(micros)}. The person can raise it on the X page in Settings.`;
   }
 
   private granted(scope: string): boolean {
@@ -235,12 +235,12 @@ export class XChannel implements Channel {
   /** Takes the money first. What has been taken stays taken if anything goes wrong, because X may still have charged. */
   private async begin(micros: number) {
     const identity = this.host.accounts.accountIdentity('x');
-    if (!identity) throw new Error('Connect X in Connections first. That has to be done by the person.');
+    if (!identity) throw new Error('Connect X in Settings first. That has to be done by the person.');
     const token = await this.host.accounts.accessToken('x');
     this.host.accounts.assertIdentity('x', identity);
-    if (!token) throw new Error('Connect X in Connections first. That has to be done by the person.');
+    if (!token) throw new Error('Connect X in Settings first. That has to be done by the person.');
     const reserved = this.host.store.reserveXSpend(identity.id, micros, this.host.now());
-    if (!reserved) throw new Error('Today\'s X allowance does not cover this. The person can raise it on the X page in Connections.');
+    if (!reserved) throw new Error('Today\'s X allowance does not cover this. The person can raise it on the X page in Settings.');
     return { me: identity.id, token, days: reserved.days, username: this.host.accounts.statuses().items.find(item => item.provider === 'x')?.account?.username };
   }
 

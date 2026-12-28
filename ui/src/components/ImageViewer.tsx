@@ -83,9 +83,14 @@ export function ImageViewer({
     }
   }, [index]);
 
+  // Focus goes back to the picture it was opened from, unless something else, such as the Ask field, has taken it.
+  const [opener] = useState(() => document.activeElement);
   useEffect(() => {
     closeButtonRef.current?.focus();
-  }, []);
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected && (!document.activeElement || document.activeElement === document.body)) opener.focus();
+    };
+  }, [opener]);
 
   const step = useCallback((delta: number) => {
     setIndex(current => stepLightboxIndex(current, delta, images.length));
