@@ -478,6 +478,11 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
             <Detail
               item={selected}
               onToggle={toggle}
+              onUpdate={updated => {
+                onChange(updated, true);
+                refreshCited(updated);
+                setCitedOpen(current => current?.id === updated.id ? updated : current);
+              }}
               onOpen={open}
               onOpenOutside={openOutside}
               onOpenItem={openListed}

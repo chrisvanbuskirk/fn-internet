@@ -360,6 +360,7 @@ export function Home() {
             <Detail
               item={open}
               onToggle={toggle}
+              onUpdate={updated => setOpen(current => current?.id === updated.id ? updated : current)}
               onOpen={item => openWith(item, openPage)}
               onOpenOutside={item => openWith(item, native.openExternal)}
               onOpenItem={id => void openItem(id).catch(fail)}
