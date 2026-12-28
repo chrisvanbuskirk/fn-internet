@@ -94,6 +94,16 @@ export function LinkRow({ href, url, onClick, children, detail, icon }: { href?:
   );
 }
 
+/** What a folded row says while it's closed: its name, a line about what's inside, and a count or state at the end. */
+export function Folded({ title, hint, detail }: { title: ReactNode; hint?: ReactNode; detail?: ReactNode }) {
+  return (
+    <>
+      <span className="form-link-text"><span className="form-link-title">{title}</span>{hint && <span className="hint">{hint}</span>}</span>
+      {detail && <span className="form-link-detail">{detail}</span>}
+    </>
+  );
+}
+
 /** A row that shows more rows under it when opened. Its summary reads as a row with a chevron. */
 export function DisclosureRow({ id, summary, open, icon, children }: { id?: string; summary: ReactNode; open?: boolean; icon?: RowIcon; children: ReactNode }) {
   return (

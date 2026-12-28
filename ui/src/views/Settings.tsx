@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
+import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { groupRules, type GroupRule } from '../lib/group-rules.ts';
@@ -22,7 +22,7 @@ import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
 import { backupKind, ConfirmRestore, OlderBackupsRow, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
-import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
+import { ActionRow, DisclosureRow, Folded, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
 import { CopyValue, ExternalLink, Field, Switch } from '../components/ui.tsx';
 import { ChildList, CollectNow, Latest, SectionKeep, SectionOverview, SectionRefresh } from './ConnectionDetail.tsx';
@@ -140,53 +140,54 @@ function PodcastToolsSection({ settings, onSettings }: { settings: HostSettings;
   });
   const chosen = draft.model ?? '';
   const listed = tools?.models.some(model => model.path === chosen) ?? false;
+  const state = !tools ? undefined : tools.chosenModel && !tools.model ? 'Model missing' : tools.ffmpeg && tools.whisper && tools.model ? 'Ready' : 'Not set up';
   return (
-    <Section
-      id="settings-podcasts-tools"
-      title="Local transcription & audio tools"
-      footer={<>
-        <p>FFmpeg and whisper-cli transcribe audio on this computer. Choose a model and save to use it.</p>
-        <p>Saving restarts the local server and interrupts an account sign-in in progress.</p>
-      </>}
-      onSubmit={() => void run(async () => { onSettings(await native.updateSettings({ podcastTools: draft })); announce('Tools saved. The local server is restarting.'); })}
-    >
-      <StatusRow state={tools?.ffmpeg ? 'on' : 'off'} hint={tools ? found(tools.ffmpeg, 'brew install ffmpeg') : 'Checking…'}>FFmpeg, for transcription and silence shortening</StatusRow>
-      <StatusRow state={tools?.ffprobe ? 'on' : 'off'} hint={tools ? found(tools.ffprobe, 'brew install ffmpeg') : 'Checking…'}>ffprobe, for embedded chapters</StatusRow>
-      <StatusRow state={tools?.whisper ? 'on' : 'off'} hint={tools ? found(tools.whisper, 'brew install whisper-cpp') : 'Checking…'}>whisper-cli, for transcription</StatusRow>
-      <StatusRow state={tools?.model ? 'on' : tools?.chosenModel ? 'problem' : 'off'} hint={tools ? tools.model ? <code>{tools.model}</code> : tools.chosenModel ? 'The chosen model file is missing.' : 'No model chosen yet.' : 'Checking…'}>Whisper model</StatusRow>
-      {tools && tools.models.length > 0 && (
-        <Field id="podcast-model-choice" label="Model" hint={`Found in ${tools.modelsFolder}.`}>
-          <select id="podcast-model-choice" value={listed ? chosen : chosen ? 'other' : ''} onChange={event => { const value = event.currentTarget.value; if (value !== 'other') setDraft({ ...draft, model: value || null }); }}>
-            <option value="">None</option>
-            {tools.models.map(model => <option key={model.path} value={model.path}>{model.name} · {sizeText(model.bytes)}</option>)}
-            {chosen && !listed && <option value="other">Another file</option>}
-          </select>
-        </Field>
-      )}
-      {tools?.catalog && (
-        <DisclosureRow summary="Download a Whisper model" icon={Download}>
-          <p className="hint">Choose a model to download from Hugging Face. fn internet checks its size and SHA-256 before adding it to the model picker.</p>
-          {tools.catalog.map(model => {
-            const installed = tools.models.some(file => file.name === model.name && file.bytes === model.bytes);
-            return (
-              <ActionRow key={model.id} disabled={busy || installed} onClick={() => void download(model.id)}
-                detail={installed ? 'Installed' : downloading === model.id ? 'Downloading…' : sizeText(model.bytes)}>
-                {model.label}
-              </ActionRow>
-            );
-          })}
-          {downloading && <p role="status" className="hint">Downloading and checking the model…</p>}
-        </DisclosureRow>
-      )}
-      {tools && tools.models.length === 0 && <p className="hint">You can also put a whisper.cpp model in <code>{tools.modelsFolder}</code> or enter its full path below.</p>}
-      <DisclosureRow summary="File locations">
-        <p className="hint">Leave a program blank to use the standard installation locations on this computer.</p>
-        <Field id="podcast-model" label="Whisper model file" hint="Full path to a whisper.cpp model."><input id="podcast-model" value={chosen} placeholder="/path/to/ggml-base.en.bin" onChange={event => setDraft({ ...draft, model: event.currentTarget.value || null })} /></Field>
-        <Field id="podcast-ffmpeg" label="FFmpeg"><input id="podcast-ffmpeg" value={draft.ffmpeg ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffmpeg: event.currentTarget.value || null })} /></Field>
-        <Field id="podcast-ffprobe" label="ffprobe"><input id="podcast-ffprobe" value={draft.ffprobe ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffprobe: event.currentTarget.value || null })} /></Field>
-        <Field id="podcast-whisper" label="whisper-cli"><input id="podcast-whisper" value={draft.whisper ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, whisper: event.currentTarget.value || null })} /></Field>
+    <Section id="settings-podcasts-tools">
+      <DisclosureRow summary={<Folded title="Local transcription & audio tools" hint="FFmpeg and whisper-cli, for transcripts made on this computer and shorter silences." detail={state} />}>
+        <form className="form-sub" onSubmit={event => {
+          event.preventDefault();
+          void run(async () => { onSettings(await native.updateSettings({ podcastTools: draft })); announce('Tools saved. The local server is restarting.'); });
+        }}>
+          <StatusRow state={tools?.ffmpeg ? 'on' : 'off'} hint={tools ? found(tools.ffmpeg, 'brew install ffmpeg') : 'Checking…'}>FFmpeg, for transcription and silence shortening</StatusRow>
+          <StatusRow state={tools?.ffprobe ? 'on' : 'off'} hint={tools ? found(tools.ffprobe, 'brew install ffmpeg') : 'Checking…'}>ffprobe, for embedded chapters</StatusRow>
+          <StatusRow state={tools?.whisper ? 'on' : 'off'} hint={tools ? found(tools.whisper, 'brew install whisper-cpp') : 'Checking…'}>whisper-cli, for transcription</StatusRow>
+          <StatusRow state={tools?.model ? 'on' : tools?.chosenModel ? 'problem' : 'off'} hint={tools ? tools.model ? <code>{tools.model}</code> : tools.chosenModel ? 'The chosen model file is missing.' : 'No model chosen yet.' : 'Checking…'}>Whisper model</StatusRow>
+          {tools && tools.models.length > 0 && (
+            <Field id="podcast-model-choice" label="Model" hint={`Found in ${tools.modelsFolder}.`}>
+              <select id="podcast-model-choice" value={listed ? chosen : chosen ? 'other' : ''} onChange={event => { const value = event.currentTarget.value; if (value !== 'other') setDraft({ ...draft, model: value || null }); }}>
+                <option value="">None</option>
+                {tools.models.map(model => <option key={model.path} value={model.path}>{model.name} · {sizeText(model.bytes)}</option>)}
+                {chosen && !listed && <option value="other">Another file</option>}
+              </select>
+            </Field>
+          )}
+          {tools?.catalog && (
+            <DisclosureRow summary="Download a Whisper model" icon={Download}>
+              <p className="hint">Choose a model to download from Hugging Face. fn internet checks its size and SHA-256 before adding it to the model picker.</p>
+              {tools.catalog.map(model => {
+                const installed = tools.models.some(file => file.name === model.name && file.bytes === model.bytes);
+                return (
+                  <ActionRow key={model.id} disabled={busy || installed} onClick={() => void download(model.id)}
+                    detail={installed ? 'Installed' : downloading === model.id ? 'Downloading…' : sizeText(model.bytes)}>
+                    {model.label}
+                  </ActionRow>
+                );
+              })}
+              {downloading && <p role="status" className="hint">Downloading and checking the model…</p>}
+            </DisclosureRow>
+          )}
+          {tools && tools.models.length === 0 && <p className="hint">You can also put a whisper.cpp model in <code>{tools.modelsFolder}</code> or enter its full path below.</p>}
+          <DisclosureRow summary="File locations">
+            <p className="hint">Leave a program blank to use the standard installation locations on this computer.</p>
+            <Field id="podcast-model" label="Whisper model file" hint="Full path to a whisper.cpp model."><input id="podcast-model" value={chosen} placeholder="/path/to/ggml-base.en.bin" onChange={event => setDraft({ ...draft, model: event.currentTarget.value || null })} /></Field>
+            <Field id="podcast-ffmpeg" label="FFmpeg"><input id="podcast-ffmpeg" value={draft.ffmpeg ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffmpeg: event.currentTarget.value || null })} /></Field>
+            <Field id="podcast-ffprobe" label="ffprobe"><input id="podcast-ffprobe" value={draft.ffprobe ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffprobe: event.currentTarget.value || null })} /></Field>
+            <Field id="podcast-whisper" label="whisper-cli"><input id="podcast-whisper" value={draft.whisper ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, whisper: event.currentTarget.value || null })} /></Field>
+          </DisclosureRow>
+          <p className="hint">Saving restarts the local server and interrupts an account sign-in in progress.</p>
+          <ActionRow submit disabled={busy || JSON.stringify(draft) === JSON.stringify(settings.podcastTools)}>Save tools</ActionRow>
+        </form>
       </DisclosureRow>
-      <ActionRow submit disabled={busy || JSON.stringify(draft) === JSON.stringify(settings.podcastTools)}>Save tools</ActionRow>
     </Section>
   );
 }
@@ -221,7 +222,7 @@ export function PodcastsPane({ host }: { host: HostState }) {
             <Latest path="/items?connectorId=podcast&limit=3" read="podcasts" />
             <SectionRefresh section="podcast" />
             <SectionKeep section="podcast" />
-            <ChildList title="Shows" connectorId="podcast" parent="podcasts" empty="" embedded />
+            <ChildList title="Shows" connectorId="podcast" parent="podcasts" embedded />
           </>
         )}
       </div>
@@ -464,6 +465,8 @@ export function LibraryPane({ host }: { host: HostState }) {
   );
 }
 
+const names = new Intl.ListFormat('en');
+
 const SHARING_NOTES: Record<string, string> = {
   podcast: 'Includes stored transcript passages. Local transcription stays on this computer until you ask the agent to read it.',
   x: 'X\'s developer agreement limits passing its content to others, and this sends posts to the company running the agent.',
@@ -496,12 +499,12 @@ function AgentWebSearchSection() {
     <Section
       id="settings-agent-web-search"
       title="Web search & browser"
-      footer={<p>Trade-off: if you ask the agent to search the web or open a page while reading an article, untrusted text in that article could try to influence the search keywords or destination without you reviewing them first, and saved search API keys (Brave, Perplexity, Firecrawl) will charge per search without a prompt. Automations, paired devices, query-string URLs after reading, and messages that do not ask to search or open a page still require a card or are blocked.</p>}
+      footer="With these on, text in an article you're reading could steer a search or a page before you see it, and a saved search key is charged without asking. Automations, paired devices, anything you didn't ask for, and addresses with a query after reading still need a card or are blocked."
     >
       <Switch
         icon={ShieldCheck}
         label="Skip web search confirmations"
-        hint="Off by default. When on, web searches you ask for run immediately without a confirmation card, even when the agent composes keywords from an article or uses a local model's default search provider."
+        hint="Searches you ask for run at once, without a card."
         checked={settings.skipConfirmation}
         disabled={busy}
         onChange={next => void run(async () => {
@@ -513,7 +516,7 @@ function AgentWebSearchSection() {
       <Switch
         icon={Globe}
         label="Skip browser open confirmations"
-        hint="Off by default. When on, explicit requests on this computer to open a site or page (such as Wikipedia or a publication) open straight in the built-in browser without a confirmation card."
+        hint="Sites and pages you ask for on this computer open at once, without a card."
         checked={Boolean(settings.skipBrowserConfirmation)}
         disabled={busy}
         onChange={next => void run(async () => {
@@ -544,9 +547,17 @@ function AgentSharingSection() {
     setSharing(await agentApi<AgentSharing>('/agent/sharing', { method: 'PATCH', body: { readable } }));
     refreshAgentStatus();
   });
+  // The app says Websites everywhere else, and the server names the connector.
+  const called = (entry: AgentSharing['items'][number]) => entry.id === 'rss' ? 'Websites' : entry.name;
+  const kept = sharing.items.filter(entry => !entry.shared).map(called);
+  const shared = sharing.items.length - kept.length;
+  const summary = !shared ? 'The agent reads nothing you collect.' : !kept.length ? 'Text from everything you collect.' : kept.length <= 3 ? `Everything except ${names.format(kept)}.` : `Only ${names.format(sharing.items.filter(entry => entry.shared).map(called))}.`;
   return (
-    <Section id="settings-agent-sharing" title="Shared with the agent" footer={<p>The agent can read text from these. What it reads goes to the company running it, through your own login. Whether it can use one of your accounts is set on that account's pane in the left sidebar.</p>}>
-      {sharing.items.map(entry => <Switch key={entry.id} icon={CONNECTION_ICONS[entry.id] ?? Plug} label={entry.name} hint={SHARING_NOTES[entry.id]} checked={entry.shared} disabled={busy} onChange={next => change(entry.id, next)} />)}
+    <Section id="settings-agent-sharing">
+      <DisclosureRow icon={Eye} summary={<Folded title="Shared with the agent" hint={summary} detail={`${shared} of ${sharing.items.length}`} />}>
+        <p className="hint">The agent can read text from these. What it reads goes to the company running it, through your own login. Whether it can use one of your accounts is set on that account's page.</p>
+        {sharing.items.map(entry => <Switch key={entry.id} icon={CONNECTION_ICONS[entry.id] ?? Plug} label={called(entry)} hint={SHARING_NOTES[entry.id]} checked={entry.shared} disabled={busy} onChange={next => change(entry.id, next)} />)}
+      </DisclosureRow>
     </Section>
   );
 }

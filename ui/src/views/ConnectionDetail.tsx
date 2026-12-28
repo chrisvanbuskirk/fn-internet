@@ -20,7 +20,7 @@ import { KeepEditor, storedText } from '../components/KeepEditor.tsx';
 import { Face } from '../components/Post.tsx';
 import { ApiKey } from '../components/AgentProviders.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
-import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from '../components/form.tsx';
+import { ActionRow, DisclosureRow, Folded, LinkRow, Row, Section, StatusRow } from '../components/form.tsx';
 import { CopyValue, Empty, Field, SearchBox, Switch } from '../components/ui.tsx';
 
 const PROVIDERS = {
@@ -59,7 +59,7 @@ function CheckResult({ check, provider }: { check: AccountReconcileResult; provi
   return <p className="hint" role="status">{check.added} added · {check.removed} {youtube ? 'no longer subscribed' : 'no longer followed'} · {check.restored} {youtube ? 'subscribed again' : 'followed again'}. Saved and read items are kept.{provider === 'x' && check.added ? ' New people start paused.' : ''}</p>;
 }
 
-function ClientForm({ account, onSaved }: { account: Account; onSaved(): Promise<void> }) {
+function ClientForm({ account, folded, onSaved }: { account: Account; folded?: boolean; onSaved(): Promise<void> }) {
   const { announce, keys } = useApp();
   const provider = PROVIDERS[account.provider];
   const [clientId, setClientId] = useState('');
@@ -67,7 +67,7 @@ function ClientForm({ account, onSaved }: { account: Account; onSaved(): Promise
   const [busy, run] = useTask();
   const prefix = `account-${account.provider}`;
   return (
-    <DisclosureRow open={!account.clientConfigured} summary={account.builtInApp ? `Use your own ${provider.name} app instead` : account.clientConfigured ? 'App credentials saved' : 'Set up app credentials'}>
+    <DisclosureRow open={!account.clientConfigured && !folded} summary={account.builtInApp ? `Use your own ${provider.name} app instead` : account.clientConfigured ? 'App credentials saved' : folded ? <>Google account<span className="hint">· Needs a Google app of your own</span></> : 'Set up app credentials'}>
       {account.builtInAvailable && !account.builtInApp && <ActionRow disabled={busy} onClick={() => void run(async () => {
         await api(`/accounts/${account.provider}/built-in`, { method: 'POST', body: {} });
         await onSaved();
@@ -200,6 +200,15 @@ function AccountCard({
         ? <p className="hint">If {provider.name} shows an error, this computer may be using a port fn internet's app doesn't know. Use your own {provider.name} app below, or the default port in Settings.</p>
         : <Row label={`If ${provider.name} shows an error, check that this address is registered with your app, exactly`} stacked><CopyValue value={account.redirectUri} label={`${provider.name} callback URL`} /></Row>)}
     </>
+  );
+  // Channels collect from public feeds, so until someone starts on an account or a key, YouTube has nothing missing to show.
+  if (account.provider === 'youtube' && !account.connected && !account.clientConfigured && !usingKey && statusState !== 'problem') return (
+    <Section>
+      <DisclosureRow id="settings-youtube-account" summary={<Folded title="Google account or API key" hint="Channels don't need either. An account brings in your subscriptions, and a key adds channel search." detail="Optional" />}>
+        <ClientForm account={account} folded onSaved={onChanged} />
+        {children}
+      </DisclosureRow>
+    </Section>
   );
   return (
     <Section title="Account" footer={`${provider.permission}${account.connected ? ` ${cost ? followCost(cost) : provider.note}` : ''}`}>
@@ -621,8 +630,21 @@ export function SourceRemove({ sourceId, name, back, onRemoved }: { sourceId: st
   );
 }
 
+/** Everyone a section collects from, folded into one row that says how many, and what needs a look. */
+function ListFold({ title, count, notes, find, hint, children }: { title: string; count: number; notes: (string | false)[]; find?: ReactNode; hint?: string; children: ReactNode }) {
+  return (
+    <Section>
+      <DisclosureRow summary={<Folded title={title} detail={[count.toLocaleString(), ...notes.filter(Boolean)].join(' · ')} />}>
+        {hint && <p className="hint">{hint}</p>}
+        {find && <div className="form-find">{find}</div>}
+        <ul className="form-sub">{children}</ul>
+      </DisclosureRow>
+    </Section>
+  );
+}
+
 /** Someone a section collects from: a person or channel with their own page, plus quick inline removal. */
-export function ChildList({ title, connectorId, parent, empty, embedded }: { title: string; connectorId: string; parent: string; empty: string; embedded?: boolean }) {
+export function ChildList({ title, connectorId, parent, embedded }: { title: string; connectorId: string; parent: string; embedded?: boolean }) {
   const { announce, fail, loadSources, loadStatus, sources, openSourceSettings } = useApp();
   const [filter, setFilter] = useState('');
   const [confirming, setConfirming] = useState<{ id: string; removal: SourceRemoval } | null>(null);
@@ -670,8 +692,10 @@ export function ChildList({ title, connectorId, parent, empty, embedded }: { tit
     }
   };
 
+  const stopped = children.filter(source => !source.enabled).length;
+  const failed = children.filter(source => source.enabled && source.lastError).length;
   return (
-    <Section title={<>{title} <span>{children.length}</span></>} aside={children.length > 8 && <SearchBox value={filter} onChange={setFilter} placeholder="Find" />} footer={children.length ? undefined : empty || undefined} list>
+    <ListFold title={title} count={children.length} notes={[stopped > 0 && `${stopped.toLocaleString()} ${stopWords(connectorId).stopped.toLowerCase()}`, failed > 0 && `${failed.toLocaleString()} failed`]} find={children.length > 8 && <SearchBox value={filter} onChange={setFilter} placeholder="Find" />}>
       {shown.map(source => {
         const activeConfirm = confirming?.id === source.id ? confirming.removal : null;
         if (activeConfirm) {
@@ -719,7 +743,7 @@ export function ChildList({ title, connectorId, parent, empty, embedded }: { tit
           </li>
         );
       })}
-    </Section>
+    </ListFold>
   );
 }
 
@@ -928,9 +952,10 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
           announce(refreshMessage(next));
         }} />
         <WhatYouSee key={JSON.stringify([page.settings.interests, page.settings.mutedWords])} settings={page.settings} onSave={changes => saveSettings(changes)} />
-        <Section title={<>People <span>{page.people.length}</span></>} aside={page.people.length > 8 && <SearchBox value={peopleQuery} onChange={setPeopleQuery} placeholder="Find a person" />} footer="Star someone to move their posts up. Pausing hides someone's posts and keeps what's stored. It doesn't lower what you pay X, because everyone arrives in one shared request." list>
+        <ListFold title="People" count={page.people.length} notes={[active < page.people.length && `${(page.people.length - active).toLocaleString()} quieted`]} find={page.people.length > 8 && <SearchBox value={peopleQuery} onChange={setPeopleQuery} placeholder="Find a person" />}
+          hint="Star someone to move their posts up. Quieting hides someone's posts and keeps what's stored. It doesn't lower what you pay X, because everyone arrives in one shared request.">
           {people.map(person => <Person key={person.id} person={person} favorite={page.settings.favorites.includes(person.id)} favorites={page.settings.favorites} onSave={changes => saveSettings(changes)} onChanged={reload} embedded={embedded} />)}
-        </Section>
+        </ListFold>
         <SectionKeep section="x" />
       </>}
       {hasPeople ? [agentGroup, accountGroup] : [accountGroup, agentGroup]}
@@ -1029,7 +1054,7 @@ export function YouTubePage({ embedded }: { embedded?: boolean } = {}) {
         <Latest path="/items?connectorId=youtube&limit=3" read="youtube" />
         <SectionRefresh section="youtube" />
         <SectionKeep section="youtube" />
-        <ChildList title="Channels" connectorId="youtube" parent="youtube" empty="" embedded={embedded} />
+        <ChildList title="Channels" connectorId="youtube" parent="youtube" embedded={embedded} />
       </>}
       {account?.onThisComputer !== false && <YouTubeTakeoutImport />}
       {account && (
@@ -1061,7 +1086,7 @@ export function BlueskyPage({ embedded, onNavigate }: { embedded?: boolean; onNa
         <Latest path="/items?connectorId=bluesky&limit=3" read="bluesky" onNavigate={onNavigate} />
         <SectionRefresh section="bluesky" />
         <SectionKeep section="bluesky" />
-        <ChildList title="People" connectorId="bluesky" parent="bluesky" empty="" embedded={embedded} />
+        <ChildList title="People" connectorId="bluesky" parent="bluesky" embedded={embedded} />
       </>}
       {!has && accountGroup}
       {connected && <BlueskyAccess />}
@@ -1162,7 +1187,7 @@ export function MastodonPage({ embedded, onNavigate }: { embedded?: boolean; onN
         <Latest path="/items?connectorId=mastodon&limit=3" read="mastodon" onNavigate={onNavigate} />
         <SectionRefresh section="mastodon" />
         <SectionKeep section="mastodon" />
-        <ChildList title="People" connectorId="mastodon" parent="mastodon" empty="" embedded={embedded} />
+        <ChildList title="People" connectorId="mastodon" parent="mastodon" embedded={embedded} />
       </>}
       {!has && accountGroup}
       {connected && mastodon && (

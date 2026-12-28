@@ -123,7 +123,7 @@ http://127.0.0.1:4327/api/v1/accounts/x/callback
 <li><strong>Missing channels / wrong channel list (Brand Account gotcha):</strong> Many Google accounts hold more than one YouTube channel under the same Gmail address, such as a base personal account (often logged into a living-room TV or iPad) and a separate <strong>Brand Account</strong> where your real subscriptions live. Google Takeout defaults to your base Google account. Check <a href="https://www.youtube.com/channel_switcher">youtube.com/channel_switcher</a> to see if you have a Brand Account; if Takeout exports the wrong list, use Google OAuth below (whose sign-in screen lets you pick your Brand Account) or add channels with a YouTube Data API key.</li>
 <li><strong>Subscribed vs. watched:</strong> Takeout only exports channels where you explicitly clicked <strong>Subscribe</strong> on <a href="https://www.youtube.com/feed/channels">youtube.com/feed/channels</a>, not channels that show up in your YouTube Home feed from watch history, and not YouTube Music podcasts.</li>
 <li><strong>Temporary HTTP 503 errors on refresh:</strong> Without a YouTube Data API key or OAuth sign-in, channels collect through YouTube's public RSS feeds (<code>/feeds/videos.xml</code>). Refreshing many channels back-to-back can trigger temporary HTTP 503 rate limits from YouTube; later refreshes catch them up, or adding a free YouTube Data API key below avoids RSS rate limits entirely.</li>
-<li><strong>Easy cleanup:</strong> If an import brings in channels you do not want, open <strong>Settings → YouTube</strong> and click the trash icon on any channel row to remove it in place.</li>
+<li><strong>Easy cleanup:</strong> If an import brings in channels you do not want, open <strong>Channels</strong> in <strong>Settings → YouTube</strong> and click the trash icon on any row to remove it in place.</li>
 </ul>
 
 <h3 id="youtube-option-2-api-key">Option 2: YouTube Data API key (no OAuth popup, never expires)</h3>
@@ -135,7 +135,7 @@ http://127.0.0.1:4327/api/v1/accounts/x/callback
 </li>
 <li><p>Open <strong>APIs &amp; Services → Credentials</strong>, click <strong>+ Create credentials → API key</strong>, under <strong>Select API restrictions</strong> choose <strong>YouTube Data API v3</strong>, leave <strong>Application restrictions</strong> set to <strong>None</strong> (the server runs locally on your computer), and click <strong>Create</strong>.</p>
 </li>
-<li><p>In fn internet, open <strong>Settings → YouTube → YouTube Data API key</strong>, paste the key, and click <strong>Save key</strong>.</p>
+<li><p>In fn internet, open <strong>Settings → YouTube</strong>, then <strong>Google account or API key</strong> and <strong>YouTube Data API key</strong>, paste the key, and click <strong>Save key</strong>.</p>
 </li>
 </ol>
 <p>Once saved, <strong>Settings → YouTube</strong> turns green and shows <strong>Using YouTube Data API key</strong>. You do <strong>not</strong> need to click <strong>Connect YouTube</strong> (Google OAuth) unless you also want automatic 24-hour subscription sync.</p>
@@ -154,7 +154,7 @@ http://127.0.0.1:4327/api/v1/accounts/x/callback
 <li><p>In <strong>Clients</strong>, create an OAuth client with application type <strong>Web application</strong>, named for example <strong>fn internet</strong>. Under <strong>Authorized redirect URIs</strong>, add the exact callback address shown on <strong>Settings → YouTube</strong> (<code>http://127.0.0.1:4317/api/v1/accounts/youtube/callback</code> locally, or your Tailscale address if tailnet sharing is on):</p>
 <pre><code class="language-text">https://host.tailnet.ts.net:8444/api/v1/accounts/youtube/callback
 </code></pre>
-<p>No JavaScript origin is needed for this server-side authorization flow. Save the <strong>Client ID</strong> and <strong>Client secret</strong> in fn internet's YouTube account form. Google may show the secret only when it is created, so save it immediately in the private application form or a password manager.</p>
+<p>No JavaScript origin is needed for this server-side authorization flow. Save the <strong>Client ID</strong> and <strong>Client secret</strong> in <strong>Settings → YouTube</strong>, under <strong>Google account or API key</strong>. Google may show the secret only when it is created, so save it immediately in the private application form or a password manager.</p>
 </li>
 <li><p>Choose <strong>Connect YouTube</strong> and select the Google/YouTube account (or Brand Account) whose subscriptions you want. On Google's personal-app warning ("This app hasn't been verified by Google"), click <strong>Continue</strong> (or <strong>Advanced → Go to fn internet</strong>) for your own project and approve the read-only permission.</p>
 </li>
