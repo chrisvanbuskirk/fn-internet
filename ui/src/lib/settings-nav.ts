@@ -113,7 +113,7 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
     group: 'agent-accounts',
     label: 'API Providers',
     subtitle: 'Keys for search, reading, speech, and models',
-    keywords: ['providers', 'api', 'key', 'keys', 'anthropic', 'openai', 'brave', 'firecrawl', 'perplexity', 'elevenlabs', 'xai', 'web search', 'speech', 'test key'],
+    keywords: ['providers', 'api', 'key', 'keys', 'anthropic', 'openai', 'brave', 'firecrawl', 'perplexity', 'elevenlabs', 'web search', 'speech', 'test key'],
   },
   {
     id: 'account-x',
@@ -204,7 +204,7 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   // API Providers
   { section: 'providers', label: 'Anthropic API key', description: 'Use Claude Code with an Anthropic API key', keywords: ['providers', 'anthropic', 'claude', 'claude code', 'billing', 'api', 'key', 'test key'], anchor: 'settings-providers' },
   { section: 'providers', label: 'Web search & page reading keys', description: 'Brave Search, Firecrawl, and Perplexity API keys', keywords: ['providers', 'brave', 'brave search', 'firecrawl', 'perplexity', 'search', 'internet', 'internet search', 'scrape', 'crawl', 'page reading', 'web search', 'key', 'api', 'test key'], anchor: 'settings-providers' },
-  { section: 'providers', label: 'Speech & model keys', description: 'ElevenLabs, OpenAI, and xAI API keys', keywords: ['providers', 'elevenlabs', 'openai', 'realtime', 'xai', 'grok', 'tts', 'read aloud', 'speech', 'audio briefing', 'transcription', 'voice', 'voices', 'model', 'key', 'api', 'test key'], anchor: 'settings-providers' },
+  { section: 'providers', label: 'Speech keys', description: 'ElevenLabs and OpenAI API keys', keywords: ['providers', 'elevenlabs', 'openai', 'realtime', 'tts', 'read aloud', 'speech', 'audio briefing', 'transcription', 'voice', 'voices', 'model', 'key', 'api', 'test key'], anchor: 'settings-providers' },
 
   // Accounts
   { section: 'account-x', label: 'X account & collection', description: 'Connect X, daily spend allowance, schedule, muted words, ranking topics, favorites, and agent access', keywords: ['x', 'twitter', 'account', 'oauth', 'bearer token', 'built-in app', 'app credentials', 'callback', 'allowance', 'spend', 'budget', 'custom budget', 'cost', 'posts per check', 'schedule', 'refresh', 'retention', 'people', 'follows', 'import', 'reconcile', 'ranking', 'muted words', 'hidden words', 'topics', 'favorites', 'agent', 'posting', 'direct messages', 'dm'], anchor: 'settings-account-x' },

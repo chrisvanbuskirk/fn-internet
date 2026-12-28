@@ -26400,6 +26400,10 @@
                   "type": "string",
                   "format": "date-time"
                 },
+                "planned": {
+                  "type": "boolean",
+                  "description": "Nothing uses this key yet but its test. The app's settings leave it out until one is saved."
+                },
                 "unreadable": {
                   "type": "boolean"
                 }

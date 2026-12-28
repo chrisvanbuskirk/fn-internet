@@ -1665,6 +1665,3 @@ button.post-media-cell.is-inspectable:focus-visible { outline: 2px solid var(--a
 .speech-progress-track { pointer-events: none }
 .speech-voice-picker { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; max-width: 100%; min-width: 0 }
 .speech-voice-picker select { flex: 1 1 170px; width: auto; max-width: 100%; min-width: 0 }
-.speech-custom-id { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; width: 100% }
-.speech-custom-id .field { flex: 1 1 200px; min-width: 0 }
-.speech-custom-id .btn { flex: none; height: 32px }
