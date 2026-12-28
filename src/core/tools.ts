@@ -4009,19 +4009,25 @@ export class AgentToolGate {
     let filtered = all.filter(tool => include(tool.name));
     if (filtered.length > MAX_TURN_TOOLS) {
       // Deterministic trim order if a user has every connector enabled and mentions every domain at once.
+      // Home's tools are here only when Home was asked about, so nothing drops them.
+      const PODCAST_CORE = new Set(['podcast_queue', 'podcast_queue_change', 'podcast_queue_plan', 'podcast_transcript', 'podcast_episode', 'podcast_search', 'podcast_subscribe']);
+      const podcastExtra = (name: string) => name.startsWith('podcast_') && !PODCAST_CORE.has(name);
       const dropOrder: ((name: string) => boolean)[] = [
-        name => !isHome && name.startsWith('home_'),
-        name => !wantsPodcast && name.startsWith('podcast_') && !['podcast_queue', 'podcast_queue_change', 'podcast_queue_plan', 'podcast_transcript', 'podcast_episode', 'podcast_search', 'podcast_subscribe'].includes(name),
+        name => !wantsPodcast && podcastExtra(name),
         name => !wantsChannel && name.startsWith('channel_'),
         name => !wantsBluesky && name.startsWith('bluesky_'),
         name => !wantsMastodon && name.startsWith('mastodon_'),
         name => !wantsX && name.startsWith('x_'),
+        podcastExtra,
       ];
       for (const shouldDrop of dropOrder) {
         if (filtered.length <= MAX_TURN_TOOLS) break;
         filtered = filtered.filter(tool => !shouldDrop(tool.name));
       }
-      if (filtered.length > MAX_TURN_TOOLS) filtered = filtered.slice(0, MAX_TURN_TOOLS);
+      // If the table outgrows that too, the tools that belong to no one section stay, `app_settings` and `ui_open_view` among them.
+      const ofOneKind = (name: string) => /^(?:home|podcast|channel|x|bluesky|mastodon|youtube)_/.test(name);
+      let room = MAX_TURN_TOOLS - filtered.filter(tool => !ofOneKind(tool.name)).length;
+      filtered = filtered.filter(tool => !ofOneKind(tool.name) || room-- > 0);
     }
     return filtered;
   }
