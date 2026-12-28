@@ -3,7 +3,7 @@ import { chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, l
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { privateDirectory } from './credentials.js';
 import { libraryFault, RefusedError } from './failures.js';
-import { acquireRestoreLock, carryHostState, finishRestore, holdLibrary, keepEverything, LIBRARY_FILE, RESTORE_READY, RESTORING, sealLibraryFile, Store } from './store.js';
+import { acquireRestoreLock, carryHostState, finishRestore, forgetPodcastChoices, holdLibrary, keepEverything, LIBRARY_FILE, RESTORE_READY, RESTORING, sealLibraryFile, Store } from './store.js';
 import type { BackupFile, LibraryBackup, RestoredBackup, RestoredLibrary } from './types.js';
 
 const FOLDER = 'backups';
@@ -216,6 +216,12 @@ export function listBackups(dataDir: string): BackupFile[] {
 
 /** Restores into a new folder only, so the current library and the backup both stay as they were. */
 export function restoreBackup(file: string, to: string): RestoredLibrary {
+  const restored = copyBackup(file, to);
+  forgetPodcastChoices(join(restored.dataDir, LIBRARY_FILE));
+  return restored;
+}
+
+function copyBackup(file: string, to: string): RestoredLibrary {
   const source = resolve(file);
   const target = resolve(to);
   assertNotSymlinkFile(source, 'That backup file does not exist.');
@@ -270,21 +276,23 @@ export function restoreLibrary(dataDir: string, name: string, now: Date): Restor
     // One that was ready and cut short goes first, so what it set aside isn't lost. Corrupt metadata beside an intact library is cleared.
     finishRestore(dataDir, { quarantineIfLibraryIntact: true });
     rmSync(staging, { recursive: true, force: true, maxRetries: 3 });
-    const { counts } = restoreBackup(source, staging);
+    const { counts } = copyBackup(source, staging);
     // Skip redundant pre-upgrade backup inside the disposable staging folder (the untouched backup already sits in backups/).
     new Store(staging, { skipUpgradeBackup: true }).close();
 
+    let carried = false;
     // Acquire exclusive lock BEFORE reading live host state or checkpointing, and hold it through the swap on POSIX.
     if (existsSync(library)) {
       try {
         releaseHold = holdLibrary(dataDir, {
           checkpoint: true,
-          onHeld: heldDb => carryHostState(heldDb, join(staging, LIBRARY_FILE)),
+          onHeld: heldDb => { carried = carryHostState(heldDb, join(staging, LIBRARY_FILE)); },
         });
       } catch (error) {
         if (libraryFault(error) !== 'damaged') throw error;
       }
     }
+    if (!carried) forgetPodcastChoices(join(staging, LIBRARY_FILE));
 
     // Seal staged DB back to DELETE journal mode and fsync so no uncheckpointed WAL frames can be lost on rename.
     const stagedDb = join(staging, LIBRARY_FILE);

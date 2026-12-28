@@ -314,24 +314,41 @@ function plainSnippet(text: string, terms: SearchTerm[]): Pick<AgentSearchHit, '
   return { snippet, highlights: highlights.sort((a, b) => a[0] - b[0]) };
 }
 
+/** Requests for podcast jobs. A restored library has no jobs, so what was asked of them goes too. */
+const PODCAST_JOB_KEYS = "(key LIKE 'podcast.request.%' OR key LIKE 'podcast.provider.%' OR key LIKE 'podcast.elevenlabsDispatched.%')";
+/** Which local model server a chat or an automation belongs to. Without it, one would carry on with whichever server is set up now. */
+const LOCAL_MODEL_BINDINGS = ['agent.localModel.chatEndpoints', 'agent.localModel.automationEndpoints'] as const;
+
+/**
+ * Automatic podcast downloads reach publishers and fill a disk, so they start off, with no other podcast choice made, where
+ * a copy opens somewhere else or the library it replaces can't say what they are now. A transcript someone removed stays removed.
+ */
+export function forgetPodcastChoices(path: string): void {
+  const db = new DatabaseSync(path);
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'library_settings'").get()) return;
+    db.exec("DELETE FROM library_settings WHERE key LIKE 'podcast.%' AND key NOT LIKE 'podcast.noTranscript.%'");
+  } finally { db.close(); }
+}
+
 /**
  * A restored library goes back to keeping everything, fails closed on host permissions/endpoints/mirrors, and expires open
  * cards. It keeps making automatic backups if it did, but only in its own folder: a second one may be another library's now.
+ * Every setting has to be decided here or in `carryHostState`, and test/restore.test.mjs lists them all.
  */
 export function keepEverything(path: string): void {
   const db = new DatabaseSync(path);
   try {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
     if (tables.has('library_settings')) {
-      db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'podcast.%' OR key LIKE 'channel.%' OR key IN (?, ?, ?, ?, ?, ?, ?)").run(
+      db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'channel.%' OR key IN (?, ?, ?, ?, ?)").run(
         LIBRARY_ID,
         ONBOARDING_STATE,
         'agent.localModel',
-        'agent.localModel.chatEndpoints',
-        'agent.localModel.automationEndpoints',
         'agent.webSearch',
         'speech.settings',
       );
+      db.exec(`DELETE FROM library_settings WHERE ${PODCAST_JOB_KEYS}`);
       db.prepare("UPDATE library_settings SET value = json_remove(json_set(value, '$.copyTo', NULL, '$.lastAutoAt', NULL, '$.lastAutoError', NULL), '$.firstAt') WHERE key = ? AND json_valid(value)").run(BACKUP_SETTINGS);
       // Fail closed on agent sharing unless the live host library's current sharing settings are carried forward on in-app restore.
       db.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('agent.readable', '[]')").run();
@@ -551,16 +568,19 @@ const HOST_SETTING_KEYS = [
 /**
  * Carries forward current host authorization, endpoint bindings, backup mirror configuration, X spending/controls,
  * and reconciliation timestamps from the live library into a staged restore so rolling back content never leaks
- * credentials to old endpoints, re-enables revoked permissions, or bypasses X spending controls.
- * Fails closed on SQLITE_BUSY/SQLITE_LOCKED; skips cleanly only when `from` is missing or damaged.
+ * credentials to old endpoints, re-enables revoked permissions, or bypasses X spending controls. Podcast choices stay as
+ * they are now too, and the backup fills in only what the live library never had.
+ * Fails closed on SQLITE_BUSY/SQLITE_LOCKED; skips cleanly, and returns false, only when `from` is damaged.
  */
-export function carryHostState(fromDb: DatabaseSync, to: string): void {
+export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
   let spent: Record<string, unknown>[] = [];
   let xFeedRows: Record<string, unknown>[] = [];
   let hasXFeedTable = false;
   let reconcileRows: Record<string, unknown>[] = [];
   const hostSettings = new Map<string, string | null>();
   let channelAttempts: { key: string; value: string }[] = [];
+  let podcastChoices: { key: string; value: string }[] = [];
+  let bindings: { key: string; value: string }[] = [];
   let disabledXSources = false;
   try {
     const tables = new Set(fromDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
@@ -584,13 +604,16 @@ export function carryHostState(fromDb: DatabaseSync, to: string): void {
         const row = readSetting.get(key) as { value?: unknown } | undefined;
         hostSettings.set(key, typeof row?.value === 'string' ? row.value : null);
       }
-      channelAttempts = (fromDb.prepare("SELECT key, value FROM library_settings WHERE key LIKE 'channel.%.attempts.%'").all() as { key: unknown; value: unknown }[])
+      const rows = (where: string) => (fromDb.prepare(`SELECT key, value FROM library_settings WHERE ${where}`).all() as { key: unknown; value: unknown }[])
         .map(row => ({ key: String(row.key), value: String(row.value) }));
+      channelAttempts = rows("key LIKE 'channel.%.attempts.%'");
+      podcastChoices = rows(`key LIKE 'podcast.%' AND NOT ${PODCAST_JOB_KEYS}`);
+      bindings = rows(`key IN (${LOCAL_MODEL_BINDINGS.map(key => `'${key}'`).join(', ')}) AND json_valid(value) AND json_type(value) = 'object'`);
     }
   } catch (error) {
     if (libraryFault(error) === 'busy') throw error;
     // A damaged or pre-schema live DB cannot supply current host state; keepEverything's closed defaults stand.
-    return;
+    return false;
   }
 
   const db = new DatabaseSync(to);
@@ -644,10 +667,15 @@ export function carryHostState(fromDb: DatabaseSync, to: string): void {
         const maxCount = Math.max(Number(existing?.value ?? 0) || 0, Number(row.value) || 0);
         set.run(row.key, JSON.stringify(maxCount));
       }
+      for (const row of podcastChoices) set.run(row.key, row.value);
+      const bind = db.prepare(`INSERT INTO library_settings(key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = CASE WHEN json_valid(value) THEN json_patch(value, excluded.value) ELSE excluded.value END`);
+      for (const row of bindings) bind.run(row.key, row.value);
     }
   } finally {
     db.close();
   }
+  return true;
 }
 
 /** How many copies made before an upgrade are kept. Each is a whole library, so older ones go as new ones arrive. */

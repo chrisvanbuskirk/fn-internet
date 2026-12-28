@@ -499,6 +499,18 @@ test('a switch that has no default leaves a show following the defaults, and a s
   assert.equal(show.settings(two.id).latest, 4);
 });
 
+test('a show added after the defaults were chosen downloads at their hours too', async t => {
+  const { service, sources, clock, requests } = await library(t);
+  service.podcasts.setLibrary({ defaults: { hours: [7], latest: 1 } });
+  // One added since has never run, so it counts from when it was added.
+  service.store.settingRemove(`podcast.last.${sources[1].id}`);
+  await service.podcasts.scheduled(); assert.equal(requests.length, 0);
+  clock.now += DAY;
+  assert.equal(service.podcasts.anyDue(), true);
+  await service.podcasts.scheduled();
+  assert.equal(requests.filter(url => url.endsWith('c.mp3')).length, 1);
+});
+
 test('a show set up before by one switch, with a copy of the defaults, goes back to following them', async t => {
   const { service, sources } = await library(t);
   const [one] = sources;
