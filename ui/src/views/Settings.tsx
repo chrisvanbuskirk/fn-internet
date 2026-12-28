@@ -16,7 +16,7 @@ import { FontTiles, PaletteTiles, ThemeTiles } from '../components/Appearance.ts
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
-import { backupKind, ConfirmRestore, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
+import { backupKind, ConfirmRestore, OlderBackupsRow, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
@@ -282,12 +282,13 @@ function StorageSection() {
 }
 
 /** Everything the window holds came from the library that was here before, so it starts again on the one that is now. */
-const startOver = () => window.location.reload();
+const startOver = () => { void native.speechStop().catch(() => {}); window.location.reload(); };
 
 function BackupSection() {
   const { announce, epoch, fail, server } = useApp();
   const [data, setData] = useState<{ items: BackupFile[]; settings: BackupSettings } | null>(null);
   const [failed, setFailed] = useState(false);
+  const [showAllBackups, setShowAllBackups] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [confirmRestore, setConfirmRestore] = useState<string | null>(null);
   const [busy, run] = useTask();
@@ -359,7 +360,7 @@ function BackupSection() {
       )}
       <ActionRow icon={DatabaseBackup} disabled={busy} onClick={() => void run(async () => { const made = await agentApi<{ copyProblem?: string }>('/library/backups', { method: 'POST', body: {} }); await load(); announce(made.copyProblem ? 'Backed up here, but not to the second folder.' : 'Backed up.'); })}>Back up now</ActionRow>
       {inApp && <ActionRow icon={FolderOpen} onClick={() => void native.revealDataDir(false, true).catch(fail)}>Open backups folder</ActionRow>}
-      {libraryBackups.slice(0, 6).map(file => confirmRestore === file.name ? (
+      {(showAllBackups ? libraryBackups : libraryBackups.slice(0, 6)).map(file => confirmRestore === file.name ? (
         <ConfirmRestore key={file.name} file={file} busy={busy} onCancel={() => setConfirmRestore(null)} onRestore={() => void run(async () => {
           await native.restoreBackup(file.name);
           rememberRestored(file);
@@ -390,6 +391,7 @@ function BackupSection() {
           </div>
         </Row>
       ))}
+      {!showAllBackups && <OlderBackupsRow total={libraryBackups.length} shown={6} onShowAll={() => setShowAllBackups(true)} />}
     </Section>
   );
 }
@@ -895,5 +897,13 @@ export function useHostState(): HostState {
   useEffect(() => {
     if (server.state === 'running') void api<ServerInfo>('/server').then(setInfo).catch(fail);
   }, [epoch, fail, server.state, settings]);
+  const offlineSince = info?.schedule?.offlineSince ?? null;
+  useEffect(() => {
+    if (server.state !== 'running' || !offlineSince) return;
+    const timer = window.setInterval(() => {
+      void api<ServerInfo>('/server').then(setInfo).catch(() => {});
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [offlineSince, server.state]);
   return { settings, setSettings, info, autostart, setAutostart, theme };
 }

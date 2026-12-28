@@ -4252,3 +4252,16 @@ export class AgentToolGate {
     }
   }
 }
+
+const TOOL_SPECS_BY_NAME = new Map(TOOLS.map(entry => [entry.name, entry]));
+
+/**
+ * Whether a completed call to this tool mutated state or incurred external/paid spend, so blindly retrying the whole
+ * prompt via Try again would duplicate that side effect. Unknown tool names fail closed.
+ */
+export function toolHasSideEffect(name: string): boolean {
+  const spec = TOOL_SPECS_BY_NAME.get(name);
+  if (!spec) return true;
+  if (!spec.annotations.readOnlyHint) return true;
+  return spec.effect === 'may_spend' || spec.effect === 'uses_named_provider' || spec.effect === 'reads_account';
+}

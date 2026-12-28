@@ -116,11 +116,11 @@ function checkedUrl(value: string, options: ApiFetchOptions): URL {
   return url;
 }
 
-async function resolvePublicCandidates(hostname: string, signal: AbortSignal): Promise<PublicAddress[]> {
+async function resolvePublicCandidates(hostname: string, signal: AbortSignal, options?: { nonPublicError?: () => Error }): Promise<PublicAddress[]> {
   return resolveFeedCandidates(hostname, signal, {
     allowLiteral: false,
     abortError: () => new ApiRequestError('Provider request canceled.'),
-    nonPublicError: () => new ApiRequestError('Provider host resolves to a non-public address.'),
+    nonPublicError: options?.nonPublicError ?? (() => new ApiRequestError('Provider host resolves to a non-public address.')),
   });
 }
 
@@ -535,14 +535,21 @@ function requestJsonOnce(url: URL, pinned: PublicAddress, signal: AbortSignal, e
 async function requestJson(url: URL, parentSignal: AbortSignal, extraHeaders: Record<string, string>, body?: string, method: 'GET' | 'POST' | 'DELETE' = body === undefined ? 'GET' : 'POST', onLink?: (link: string | null) => void, tokenRequest: false | 'refresh' | 'code' = false, timeoutMs = TIMEOUT_MS, keepRefusal = false): Promise<unknown> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = AbortSignal.any([parentSignal, timeout]);
+  let phase: 'dns' | 'connect' = 'dns';
   try {
     signal.throwIfAborted();
-    const candidates = await resolvePublicCandidates(url.hostname, signal);
+    const candidates = await resolvePublicCandidates(url.hostname, signal, {
+      nonPublicError: () => new ProviderUnreachedError('Provider host resolves to a non-public address.'),
+    });
     signal.throwIfAborted();
+    phase = 'connect';
     return await withAddressFallback(candidates, signal, pinned => requestJsonOnce(url, pinned, signal, extraHeaders, body, method, onLink, tokenRequest, timeoutMs, keepRefusal));
   } catch (error) {
+    if (error instanceof ProviderUnreachedError) throw error;
+    const parentTimedOut = parentSignal.aborted && parentSignal.reason instanceof Error && parentSignal.reason.name === 'TimeoutError';
+    if (phase === 'dns' && (timeout.aborted || parentTimedOut || neverConnected(error))) throw new ProviderUnreachedError('Provider could not be reached.');
+    if (parentTimedOut || timeout.aborted) throw new Error('Provider request timed out.');
     if (parentSignal.aborted) throw new Error('Provider request canceled.');
-    if (timeout.aborted) throw new Error('Provider request timed out.');
     if (error instanceof ApiRequestError) throw error;
     // Native network errors can contain request URLs, headers, or credentials.
     if (neverConnected(error)) throw new ProviderUnreachedError('Provider could not be reached.');

@@ -27,7 +27,7 @@ interface ProposalOverlay {
 export type Proposal = ProposalOverlay & { card: ConfirmationCard };
 
 /** What a question was sent with, so Try again sends the same one to the same agent. */
-interface Sent { scope: AgentScope | null; runtime: string; model: string | null | undefined; onStarted: ((chatId: string) => string) | undefined }
+interface Sent { scope: AgentScope | null; runtime: string; model: string | null | undefined; suggested?: boolean; onStarted: ((chatId: string) => string) | undefined }
 
 export interface Exchange {
   id: number;
@@ -54,6 +54,8 @@ export interface Exchange {
   shows?: SuggestedShow[];
   /** Changes it made with no card, each with Undo. They aren't stored, so they're only on the answer while it's on screen. */
   changes?: QuickChange[];
+  /** True once a completed tool mutated state, triggered a window action, or incurred external/paid spend. */
+  hasSideEffects?: boolean;
   /** Whether the chat read strangers' words by the end of this turn. */
   readUntrusted?: boolean;
   /** Follow-up assistant messages generated after approving web_search cards (used in views without ChatSoFar). */
@@ -75,6 +77,7 @@ let messageChanges = new Map<string, QuickChange[]>();
 // Shared per-card proposal overlay keyed by card.id so live -> stored handoffs never drop in-flight clicks or retryable notices.
 let proposalStates = new Map<string, ProposalOverlay>();
 let active: AbortController | null = null;
+let retrying = false;
 let nextExchange = 1;
 const listeners = new Set<() => void>();
 const EMPTY_CHANGES: QuickChange[] = [];
@@ -161,7 +164,7 @@ export function useThread(key: string | null): AgentThread | undefined {
 }
 
 export function useAgentBusy(): boolean {
-  return useSyncExternalStore(subscribe, () => active !== null);
+  return useSyncExternalStore(subscribe, () => active !== null || retrying);
 }
 
 /** Keeps items already shown in answers current when they are saved, marked seen, or have full text fetched. */
@@ -428,11 +431,12 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
   const controller = new AbortController();
   active = controller;
   let started = false;
+  let sawDone = false;
   const id = nextExchange++;
   // One-turn options (`wholeArticle`, `imageSlot`) never carry over to suggested reply buttons.
   const replyScope: AgentScope | null = scope?.kind === 'item' ? { kind: 'item', itemId: scope.itemId } : scope;
   const update = (change: (exchange: Exchange) => Exchange) => publish(key, thread => ({ ...thread, exchanges: thread.exchanges.map(exchange => exchange.id === id ? change(exchange) : exchange) }));
-  publish(key, thread => ({ ...thread, ...(model !== undefined ? { model } : {}), replies: null, exchanges: [...thread.exchanges, { id, question, sent: { scope, runtime, model, onStarted }, text: '', citations: [], proposals: [], error: null, running: true, started: false }] }));
+  publish(key, thread => ({ ...thread, ...(model !== undefined ? { model } : {}), replies: null, exchanges: [...thread.exchanges, { id, question, sent: { scope, runtime, model, suggested, onStarted }, text: '', citations: [], proposals: [], error: null, running: true, started: false }] }));
   const onEvent = (event: AgentEvent) => {
     if (event.type === 'started') {
       const named = onStarted?.(event.chatId);
@@ -458,18 +462,19 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
           ? { status: 'Working' }
           : {}),
       ...(event.readUntrusted ? { readUntrusted: true } : {}),
+      ...(event.sideEffect ? { hasSideEffects: true } : {}),
     }));
     // The person named it in what they just asked, so it runs now, in Connections, where they choose what to add.
-    else if (event.type === 'search') openDirectorySearch(event.search);
+    else if (event.type === 'search') { update(exchange => ({ ...exchange, hasSideEffects: true })); openDirectorySearch(event.search); }
     // The person asked to open a page on this computer with browser confirmations turned off.
-    else if (event.type === 'page') void openPage(event.page.address).catch(() => {});
-    else if (event.type === 'ui') void dispatchUiAction(event.action).catch(() => {});
+    else if (event.type === 'page') { update(exchange => ({ ...exchange, hasSideEffects: true })); void openPage(event.page.address).catch(() => {}); }
+    else if (event.type === 'ui') { update(exchange => ({ ...exchange, hasSideEffects: true })); void dispatchUiAction(event.action).catch(() => {}); }
     else if (event.type === 'feeds') update(exchange => ({ ...exchange, feeds: [...(exchange.feeds ?? []), ...event.feeds.filter(feed => !exchange.feeds?.some(shown => shown.url === feed.url))] }));
     else if (event.type === 'links') update(exchange => ({ ...exchange, links: [...(exchange.links ?? []), ...event.links.filter(link => !exchange.links?.some(shown => shown.url === link.url))] }));
     else if (event.type === 'undo') {
       update(exchange => {
         if (exchange.messageId) recordMessageChange(exchange.messageId, event.undo);
-        return { ...exchange, changes: [...(exchange.changes ?? []), event.undo] };
+        return { ...exchange, hasSideEffects: true, changes: [...(exchange.changes ?? []), event.undo] };
       });
     }
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
@@ -490,7 +495,10 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       ...(event.text !== undefined ? { text: event.text } : {}),
     }));
     else if (event.type === 'error') update(exchange => ({ ...exchange, error: event.message }));
-    else if (event.type === 'done' && event.readUntrusted !== undefined) update(exchange => ({ ...exchange, readUntrusted: event.readUntrusted }));
+    else if (event.type === 'done') {
+      sawDone = true;
+      if (event.readUntrusted !== undefined) update(exchange => ({ ...exchange, readUntrusted: event.readUntrusted }));
+    }
   };
   try {
     // A conversation stays with one agent, so switching agents starts a new one.
@@ -511,13 +519,22 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     }
     buffered += decoder.decode();
     for (const line of buffered.split('\n')) if (line) onEvent(JSON.parse(line) as AgentEvent);
+    // A truncated NDJSON stream that closes cleanly without `done` must never look like a completed answer.
+    if (!sawDone) {
+      update(exchange => exchange.error ? exchange : ({
+        ...exchange,
+        error: controller.signal.aborted
+          ? exchange.text ? STOPPED_BEFORE_FINISHING : STOPPED_BEFORE_ANSWERING
+          : 'The agent stopped unexpectedly.',
+      }));
+    }
   } catch (error) {
     // Stopping ends the stream before the server can say how the answer ended, so it says so here, as the stored copy does.
     update(exchange => ({
       ...exchange,
-      error: controller.signal.aborted
+      error: exchange.error ?? (controller.signal.aborted
         ? exchange.text ? STOPPED_BEFORE_FINISHING : STOPPED_BEFORE_ANSWERING
-        : error instanceof Error ? error.message : 'The agent stopped unexpectedly.',
+        : error instanceof Error ? error.message : 'The agent stopped unexpectedly.'),
     }));
   } finally {
     active = null;
@@ -528,14 +545,44 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
   return started;
 }
 
+/**
+ * Synchronously claims a Try again click before checking `agentFree()`, preventing double-clicks from dispatching
+ * concurrent turns while the preflight status request is in flight.
+ */
+export async function claimRetry(run: () => Promise<void> | void): Promise<void> {
+  if (active || retrying) return;
+  retrying = true;
+  notify();
+  try {
+    if (!await agentFree() || active) return;
+    retrying = false;
+    notify();
+    await run();
+  } finally {
+    if (retrying) {
+      retrying = false;
+      notify();
+    }
+  }
+}
+
 /** Asks a question again, exactly as it was sent, after its answer failed or was stopped. */
-export async function askAgain(key: string, id: number): Promise<void> {
+export async function askAgain(key: string, id: number, targetKey?: string, onRouted?: () => void): Promise<void> {
+  if (active || retrying) return;
   const ended = threads.get(key)?.exchanges.find(exchange => exchange.id === id);
-  if (!ended || ended.running || !await agentFree()) return;
-  // The server kept the one it started, so that stays above. One it never took is replaced.
-  if (!ended.started) publish(key, thread => ({ ...thread, exchanges: thread.exchanges.filter(exchange => exchange.id !== id) }));
-  const { scope, runtime, model, onStarted } = ended.sent;
-  await ask(key, scope, ended.question, runtime, model, false, ended.started ? undefined : onStarted);
+  if (!ended || ended.running) return;
+  await claimRetry(async () => {
+    const latest = threads.get(key)?.exchanges.find(exchange => exchange.id === id);
+    if (!latest || latest.running) return;
+    const destKey = targetKey || key;
+    // The server kept the one it started, so that stays above. One it never took is replaced.
+    if (!latest.started && destKey === key) {
+      publish(key, thread => ({ ...thread, exchanges: thread.exchanges.filter(exchange => exchange.id !== id) }));
+    }
+    const { scope, runtime, model, suggested, onStarted } = latest.sent;
+    onRouted?.();
+    await ask(destKey, scope, latest.question, runtime, model, Boolean(suggested), latest.started && destKey === key ? undefined : onStarted);
+  });
 }
 
 /** Opens a clean new Agent chat with `text` prefilled in the composer, focused for the person to finish and send. */

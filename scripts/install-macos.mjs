@@ -54,7 +54,7 @@ if (former.length && !values['dry-run']) {
   throw new Error(`Jobs from when this app was called Little Internet are still installed: ${former.join(', ')}. Remove each first with: launchctl bootout ${domain}/LABEL, then delete its file in ${agents}. Then run this again.`);
 }
 const jobs = [
-  { Label: 'com.fn-internet.web', ProgramArguments: [node, web, '--data-dir', data, '--port', values.port, ...(origin ? ['--tailscale-origin', origin] : [])],
+  { Label: 'com.fn-internet.web', ProgramArguments: [node, web, '--data-dir', data, '--port', values.port, '--automatic-backups', ...(origin ? ['--tailscale-origin', origin] : [])],
     KeepAlive: true, ThrottleInterval: 10, StandardOutPath: join(logs, 'web.log'), StandardErrorPath: join(logs, 'web.error.log') },
   { Label: 'com.fn-internet.refresh', ProgramArguments: [node, cli, '--data-dir', data, 'refresh'],
     // Every hour, because each source has its own schedule, and the job only collects what is due.

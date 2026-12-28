@@ -150,6 +150,9 @@ launchctl bootout "gui/$(id -u)/com.fn-internet.refresh"
 <li>Saved keys, provider sign-ins, and paired devices stay, because they aren't part of a library. A phone reads the whole library again.</li>
 <li>Keep limits go back to keeping everything, automations are off, websites in the Browser need signing in to again, and downloaded episodes need downloading again.</li>
 <li>What was already spent on X today still counts against today's allowance.</li>
+<li>What you've allowed since the backup was made stays as it is now: what's shared with the agent, the local model, web search confirmations, voices, sending from your accounts, X collection, and the backup schedule and mirror folder. So a restore never brings back something you've since turned off.</li>
+<li>When the library is too damaged to read those from, automatic backups keep the schedule the backup had, but only in the library's own folder. Nothing is shared with the agent, sending is off, and the local model, voices, and mirror folder have to be chosen again. <code>backup restore</code> does the same, because the new folder may be on another computer.</li>
+<li><code>backups/</code> can be a link to a folder on the same drive. If it leads to another drive, copies are still made, listed, and exported there, but the library can't be set aside in it, so restoring asks you to move the folder back first.</li>
 </ul>
 <h3 id="restore-into-a-new-folder">Restore into a new folder</h3>
 <p>From the command line, copy it into a new folder, which leaves the current library and the backup alone, then open that folder:</p>

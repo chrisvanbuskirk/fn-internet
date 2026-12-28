@@ -6,18 +6,18 @@ import type { BackupSettings, CollectionReason, CollectionRun, ItemReferences, B
 import { citationParts } from './citations.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, renameSync } from 'node:fs';
+import { existsSync, renameSync, statfsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, listBackups, pruneAutomaticBackups, secondCopyProblem } from './backups.js';
-import { FAULT_WORDS, libraryFault, OfflineError } from './failures.js';
+import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, isUsableSqliteBackup, listBackups, pruneAutomaticBackups, secondCopyProblem } from './backups.js';
+import { FAULT_WORDS, knownReason, libraryFault, OfflineError } from './failures.js';
 import { DeviceAccess } from './devices.js';
-import { BACKUP_SETTINGS, CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
+import { BACKUP_SETTINGS, CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, LIBRARY_FILE, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
 import { ImageCache, KeptImages } from './images.js';
 import type { QueueChange, UpNextPlan } from './podcast-types.js';
-import { BriefingAudioStore, estimateSpeechCost, maxSpeechChars, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
+import { BriefingAudioStore, estimateSpeechCost, maxSpeechChars, noteTextDigest, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
 import { PodcastLibrary, AudioMissing, PodcastError } from './podcasts.js';
 import { Threads } from './threads.js';
 import { X_THREAD_MAX_MICROS, X_THREAD_MAX_POSTS, X_THREAD_MAX_REPLIES } from '../connectors/x.js';
@@ -248,12 +248,35 @@ export class RequestKeyError extends Error {}
 const settled = (value: unknown): unknown => Array.isArray(value) ? value.map(settled)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, entry]) => [key, settled(entry)]))
   : value;
+function isTimeoutError(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error) || depth > 4) return false;
+  if (error.name === 'TimeoutError') return true;
+  if ('code' in error && error.code === 'ETIMEDOUT') return true;
+  if (['Feed request timed out.', 'Provider request timed out.', 'That feed took too long to read.'].includes(error.message)) return true;
+  return error.cause !== undefined && isTimeoutError(error.cause, depth + 1);
+}
+
+const NETWORK_DROP_CODES: ReadonlySet<string> = new Set(['ECONNRESET', 'EPIPE', 'ENETDOWN', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND']);
+const NETWORK_DROP_MESSAGES: ReadonlySet<string> = new Set([
+  'Feed response was interrupted.',
+  'Provider response was interrupted.',
+  'Feed host resolves to a non-public address.',
+  'Provider host resolves to a non-public address.',
+]);
+
+function isNetworkDrop(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error) || depth > 4) return false;
+  if ('code' in error && typeof error.code === 'string' && NETWORK_DROP_CODES.has(error.code)) return true;
+  if (NETWORK_DROP_MESSAGES.has(error.message)) return true;
+  return error.cause !== undefined && isNetworkDrop(error.cause, depth + 1);
+}
+
 function collectionFailure(error: unknown, fallback: CollectionReason = 'failed'): CollectionReason {
   if (error instanceof z.ZodError) return 'invalid_response';
   if (error instanceof CredentialsUnavailable) return 'credentials_locked';
   if (error instanceof ProviderBusyError) return 'rate_limited';
   if (!(error instanceof Error)) return fallback;
-  if (error.name === 'TimeoutError' || ['Feed request timed out.', 'Provider request timed out.', 'That feed took too long to read.'].includes(error.message)) return 'timeout';
+  if (isTimeoutError(error)) return 'timeout';
   // Only the transport's fixed HTTP message is recognized. A publisher's own words never enter the event.
   const status = error instanceof ProviderRefusedError && error.status ? error.status
     : Number(/^(?:Feed|Provider) returned HTTP (\d{3})\.$/.exec(error.message)?.[1]);
@@ -282,14 +305,26 @@ const ONE_SERVICE: ReadonlySet<string> = new Set(['youtube', 'bluesky', 'mastodo
 export const DOWN_AFTER = 3;
 /** How many places are asked before this computer is taken to be offline, and how long an answer that it isn't holds. */
 const REACH_HOSTS = 4;
-const ONLINE_FOR_MS = 60_000;
+const ONLINE_FOR_MS = 4_000;
 /** Where a kind of source is read from, for the ones that don't say it themselves. */
 const SERVICE_HOSTS: Readonly<Record<string, string>> = { youtube: 'www.youtube.com', bluesky: 'public.api.bsky.app', x: 'api.x.com' };
 function hostOf(source: Source): string | null {
   const { url, instance } = source.config as { url?: unknown; instance?: unknown };
   if (typeof instance === 'string') return instance;
-  if (typeof url === 'string' && URL.canParse(url)) return new URL(url).hostname;
+  if (typeof url === 'string' && URL.canParse(url)) {
+    const parsed = new URL(url);
+    return parsed.port && parsed.port !== '443' ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+  }
   return SERVICE_HOSTS[source.connectorId] ?? null;
+}
+
+const MULTI_PART_TLDS: ReadonlySet<string> = new Set(['co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'com.au', 'net.au', 'org.au', 'co.jp', 'co.nz', 'com.br', 'co.za']);
+function registrableDomain(target: string): string {
+  const host = target.replace(/^\[([^\]]+)\](?::\d+)?$/, '$1').replace(/:\d+$/, '').toLowerCase();
+  const labels = host.split('.').filter(Boolean);
+  if (labels.length <= 2) return host;
+  const tail2 = labels.slice(-2).join('.');
+  return MULTI_PART_TLDS.has(tail2) ? labels.slice(-3).join('.') : tail2;
 }
 /**
  * How many sources a refresh reads at once, by lane, and the lanes run side by side. Websites, podcasts, and YouTube's
@@ -510,7 +545,7 @@ export class InternetService {
     this.dataPath = resolve(dataDir);
     this.credentials = new CredentialStore(resolve(dataDir), accountOptions.keyStore ? { keyStore: accountOptions.keyStore } : {});
     this.accounts = new AccountManager(resolve(dataDir), { ...accountOptions, credentials: this.credentials });
-    this.store = new Store(resolve(dataDir));
+    this.store = new Store(resolve(dataDir), { now: this.now });
     this.podcasts = new PodcastLibrary(this.store, this.dataPath, this.now, () => this.todayIds(), () => this.elevenLabsApiKey());
     this.briefingAudio = new BriefingAudioStore(this.dataPath);
     this.images = new ImageCache(imageFetcher);
@@ -983,6 +1018,8 @@ export class InternetService {
   credentialMode() { return this.credentials.mode(); }
   /** Text from an error nobody planned for, with every saved key taken out, for the log. */
   withoutSecrets(text: string): string { return this.credentials.redact(text); }
+  /** Wires OS credential-store load/unlock failures into the server failure log without leaking secrets. */
+  setCredentialStoreFailureReporter(reporter: (error: unknown) => void): void { this.credentials.setStoreFailureReporter(reporter); }
   /** Moves plain key files into encrypted ones. Only a person on this computer starts this. */
   credentialMigrate(waitMs?: number) { return this.credentials.migrate(waitMs); }
   /** Finishes a move a person began, if something stopped it. */
@@ -1329,11 +1366,21 @@ export class InternetService {
     this.store.atomically(() => {
       for (const target of targets) this.store.collection.started(run.id, target.id);
     });
+    const skipOffline = () => {
+      this.store.atomically(() => {
+        this.store.releaseXSpend(identity.id, reserved.days, reserved.limit * POST_COST_MICROS);
+        this.store.xFeedPutBack(identity.id, token, reserved.previousAttemptAt);
+        finish('offline');
+      });
+      this.cutOff.add(run);
+      return { status: 'skipped' as const, reason: 'offline' as const, fetched: 0, inserted: 0, budget: this.store.xBudget(identity.id, this.now()) };
+    };
     let access: string | undefined;
     try {
       access = await this.accounts.accessToken('x');
       if (!access) throw new AccountError('X no longer has a saved sign-in. Reconnect X in Connections.');
     } catch (error) {
+      if (!force && neverConnected(error) && await this.looksOffline()) return skipOffline();
       // Nothing went to X, so it charged nothing, and the allowance goes back.
       const message = `X collection didn't start: ${this.accountProblem(error) ?? 'signing in to X failed.'} Nothing was sent to X, so nothing was charged.`;
       this.store.atomically(() => {
@@ -1362,6 +1409,7 @@ export class InternetService {
       return {status:'ok' as const,fetched:batch.returned,inserted,hasMore:batch.hasMore,budget:this.store.xBudget(identity.id,this.now())};
     } catch (error) {
       if (neverConnected(error)) {
+        if (!force && await this.looksOffline()) return skipOffline();
         const message = 'X couldn\'t be reached. Nothing was sent to it, so nothing was charged, and the allowance is back.';
         this.store.atomically(() => {
           this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*POST_COST_MICROS);
@@ -1456,6 +1504,8 @@ export class InternetService {
   }): Promise<AccountReconcileResult> {
     const token = randomUUID();
     const empty = { provider: spec.provider, added: 0, existing: 0, removed: 0, restored: 0, total: 0, checkedAt: null, nextCheckAt: null } as const;
+    const prevReconcile = this.store.reconciliationStatus(spec.provider, spec.accountId, spec.intervalHours);
+    let fetchedAnyPage = false;
     try {
       const acquired = this.store.acquireReconciliation(spec.provider, spec.accountId, token, new Date(this.now()), spec.force);
       if (acquired !== 'acquired') return { ...empty, ...spec.timing(), status: 'skipped', reason: acquired };
@@ -1474,6 +1524,7 @@ export class InternetService {
       for (let index = 0; index < 100; index++) {
         assertCurrent();
         const page = await spec.fetchPage(cursor, signal);
+        fetchedAnyPage = true;
         assertCurrent();
         if (page.reportedTotal !== undefined) {
           if (reportedTotal !== undefined && reportedTotal !== page.reportedTotal) throw new Error('Provider count changed during pagination.');
@@ -1500,6 +1551,10 @@ export class InternetService {
       spec.afterCommit?.();
       return { ...empty, ...counts, total: proposals.length, ...spec.timing(), status: 'ok' };
     } catch (cause) {
+      if (!spec.force && !fetchedAnyPage && neverConnected(cause) && await this.looksOffline()) {
+        this.store.reconciliationPutBack(spec.provider, spec.accountId, token, prevReconcile.lastAttemptAt, prevReconcile.nextCheckAt);
+        return { ...empty, ...spec.timing(), status: 'skipped', reason: 'offline' };
+      }
       const error = spec.formatError(cause);
       this.store.reconciliationError(spec.provider, spec.accountId, token, new Date(this.now()), error);
       return { ...empty, ...spec.timing(), status: 'error', error };
@@ -2230,12 +2285,48 @@ export class InternetService {
     return url ? this.images.get(url) : null;
   }
 
+  private reachOffset = 0;
+
+  private anyAccountReconcileDue(now: number): boolean {
+    const dueAt = (nextCheckAt: string | null) => nextCheckAt === null || Date.parse(nextCheckAt) <= now;
+    try {
+      for (const provider of ['x', 'youtube'] as const) {
+        const account = this.accounts.accountIdentity(provider);
+        if (!account) continue;
+        if (provider === 'x' && this.xFollowCheckStop(account.id)) continue;
+        const rec = this.store.reconciliationStatus(provider, account.id, provider === 'x' ? 168 : 24);
+        if (dueAt(rec.nextCheckAt)) return true;
+      }
+      const bsky = this.blueskyStatus();
+      if (bsky.connected && dueAt(bsky.reconciliation.nextCheckAt)) return true;
+      const masto = this.mastodonStatus();
+      if (masto.connected && masto.reconciliation.lastCheckedAt && dueAt(masto.reconciliation.nextCheckAt)) return true;
+    } catch {
+      // Let accountReconcileDue() isolate and report unexpected provider status errors instead of throwing out of refresh().
+      return true;
+    }
+    return false;
+  }
+
   /** The scheduled sequence: check due account lists, then collect whatever is due. */
   async refresh() {
     const startedAt = this.now();
+    const initialDue = this.dueSources(startedAt);
+    const hasWork = initialDue.sources.length > 0 || initialDue.xFeed || this.podcasts.anyDue() || this.anyAccountReconcileDue(startedAt);
+    if (!hasWork) {
+      const accounts = await this.accountReconcileDue();
+      const retention = await this.retentionSweepDue();
+      return {
+        outcome: syncOutcome([], accounts.some(account => account.status === 'error')),
+        ok: accounts.every(account => account.status !== 'error'),
+        accounts,
+        items: [],
+        ...(retention ? { retention } : {}),
+      };
+    }
     const collection = collectionRun('schedule', 'due', startedAt);
     // Asked before anything else, so an offline computer spends no X allowance and marks nothing as failed or tried.
-    if (await this.looksOffline(this.dueSources(startedAt).sources)) return { outcome: 'idle' as const, ok: false, accounts: [], items: [], offline: true };
+    if (await this.looksOffline(initialDue.sources)) return { outcome: 'idle' as const, ok: false, accounts: [], items: [], offline: true };
     const accounts = await this.accountReconcileDue();
     const due = this.dueSources(this.now());
     const progress = this.watchRefresh('due', 'schedule', startedAt, due.sources, due.xFeed);
@@ -2243,26 +2334,63 @@ export class InternetService {
     try { items = await this.collect(due.sources, due.xFeed, collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope: 'due', by: 'schedule', startedAt, sources: due.sources, items, accounts });
-    this.todayAfterRefresh('due', items);
+    const cutShort = this.cutOff.has(collection) || Boolean(progress?.stopping);
+    if (!cutShort) this.todayAfterRefresh('due', items);
     const retention = await this.retentionSweepDue();
     if (!this.cutOff.has(collection)) await this.podcasts.scheduled();
     return { outcome: syncOutcome(items, accounts.some(account => account.status === 'error')), ok: accounts.every(account => account.status !== 'error') && items.every(item => item.status !== 'error'), accounts, items, ...(run ? { run: run.id } : {}), ...(retention ? { retention } : {}), ...(this.cutOff.has(collection) ? { offline: true } : {}) };
   }
 
   /**
-   * Whether this computer looks offline: none of a few places that answered last time can be connected to now. A site that
-   * has closed didn't answer last time, so it can't make a working connection look like none. Sources about to be read are
-   * asked first, so this rarely contacts anything the refresh wouldn't.
+   * Whether this computer looks offline: none of a diverse, rotating sample of places that answered last time can be
+   * connected to now. Diversifying by registrable domain and rotating across retries stops a small outage from starving
+   * healthy feeds indefinitely.
    */
-  private async looksOffline(first: readonly Source[] = []): Promise<boolean> {
+  private async looksOffline(first: readonly Source[] = [], exclude?: ReadonlySet<string>): Promise<boolean> {
     if (!this.reach) return false;
-    const hosts = new Set<string>();
-    for (const source of [...first, ...this.collectable()]) {
-      const host = source.lastSyncedAt && !source.lastError ? hostOf(source) : null;
-      if (host) hosts.add(host);
-      if (hosts.size === REACH_HOSTS) break;
+    const freshCollectable = this.collectable();
+    const freshById = new Map(freshCollectable.map(source => [source.id, source]));
+    const allTargets: string[] = [];
+    const seenTargets = new Set<string>();
+    const addTarget = (host: string | null) => {
+      if (host && !seenTargets.has(host)) { seenTargets.add(host); allTargets.push(host); }
+    };
+    const consider = (source: Source | undefined) => {
+      if (source?.lastSyncedAt && !source.lastError) addTarget(hostOf(source));
+    };
+    for (const source of first) consider(freshById.get(source.id));
+    for (const source of freshCollectable) consider(source);
+    // Include shared X feed when it has succeeded cleanly, so an X-only library with an empty timeline still has a reach probe.
+    if (this.store.xFeedConfigured()) {
+      const identity = this.accounts.accountIdentity('x');
+      if (identity) {
+        const state = this.store.xFeedState(identity.id);
+        if (state.lastCheckedAt && !state.lastError) addTarget('api.x.com');
+      }
     }
-    return hosts.size > 0 && !(await this.reach([...hosts]));
+    if (!allTargets.length) return false;
+
+    // Prefer hosts that haven't just failed in this run, and distinct registrable domains so one down platform doesn't consume all 4 slots.
+    const preferred = exclude?.size ? allTargets.filter(target => !exclude.has(target)) : allTargets;
+    const candidates = preferred.length ? preferred : allTargets;
+    const diverse: string[] = [];
+    const secondary: string[] = [];
+    const seenDomains = new Set<string>();
+    for (const target of candidates) {
+      const domain = registrableDomain(target);
+      if (!seenDomains.has(domain)) { seenDomains.add(domain); diverse.push(target); }
+      else secondary.push(target);
+    }
+    const pool = [...diverse, ...secondary];
+    const start = pool.length > REACH_HOSTS ? this.reachOffset % pool.length : 0;
+    const probe: string[] = [];
+    for (let i = 0; i < Math.min(REACH_HOSTS, pool.length); i += 1) {
+      probe.push(pool[(start + i) % pool.length]!);
+    }
+    const reachable = await this.reach(probe);
+    if (reachable) return false;
+    if (pool.length > REACH_HOSTS) this.reachOffset = (start + REACH_HOSTS) % pool.length;
+    return true;
   }
 
   /** Refreshes now, whatever the schedule says. */
@@ -2279,12 +2407,14 @@ export class InternetService {
    * A source, a section, or everything, now. A section or everything goes in the refresh log, which `run` describes. One
    * source doesn't, because its own page already says how its last refresh went.
    */
-  async collectNow(input: { sourceId?: string; section?: unknown }, by: RefreshStartedBy): Promise<{ items: SyncResult[]; run: RefreshRunDetail | null }> {
+  async collectNow(input: { sourceId?: string; section?: unknown }, by: RefreshStartedBy): Promise<{ items: SyncResult[]; run: RefreshRunDetail | null; offline?: boolean }> {
     const startedAt = this.now();
     if (input.sourceId !== undefined) {
       const source = this.store.sourceGet(input.sourceId);
       if (source.connectorId === 'site') throw new AccountError('Signed-in site collection is no longer supported.');
-      return { items: await this.collect([source], source.connectorId === 'x', collectionRun(by, 'source', startedAt)), run: null };
+      const collection = collectionRun(by, 'source', startedAt);
+      const items = await this.collect([source], source.connectorId === 'x', collection);
+      return { items, run: null, ...(this.cutOff.has(collection) ? { offline: true } : {}) };
     }
     let scope: RefreshScope = 'all';
     let sources: Source[];
@@ -2301,9 +2431,9 @@ export class InternetService {
     try { items = await this.collect(sources, scope === 'all', collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope, by, startedAt, sources, items });
-    // Before this returns, so whoever reloads when the refresh ends sees the day's new selection.
-    this.todayAfterRefresh(scope, items);
-    return { items, run };
+    // Before this returns, so whoever reloads when the refresh ends sees the day's new selection — but never burn Today's re-pick on a cut-off run.
+    if (!this.cutOff.has(collection) && !progress?.stopping) this.todayAfterRefresh(scope, items);
+    return { items, run, ...(this.cutOff.has(collection) ? { offline: true } : {}) };
   }
 
   /**
@@ -2847,19 +2977,25 @@ export class InternetService {
    */
   private removalBackupDue(removes: number): 'kept' | 'automatic' | null {
     if (removes < 1) return null;
+    if (this.store.settingGet(RETENTION_BACKED_UP) === undefined) return 'kept';
+    if (this.copiedWithinADay()) return null;
     const last = this.lastSweep();
-    if (this.store.settingGet(RETENTION_BACKED_UP) === undefined || (last !== null && this.now() - Date.parse(last.at) > BACKUP_AFTER_GAP_MS)) return 'kept';
-    return removes >= LARGE_REMOVAL && !this.copiedWithinADay() ? 'automatic' : null;
+    if (last !== null && this.now() - Date.parse(last.at) > BACKUP_AFTER_GAP_MS) return 'kept';
+    return removes >= LARGE_REMOVAL ? 'automatic' : null;
   }
 
-  /** A library that was set aside for a restore or an upgrade isn't a copy of this one as it is now. */
+  /** A library that was set aside for a restore or an upgrade, or an empty placeholder, isn't a usable copy of this library. */
   private copiedWithinADay(): boolean {
     let files: BackupFile[];
     // Making one says what's wrong with the folder.
     try { files = listBackups(this.dataPath); } catch { return false; }
     return files.some(file => {
       const age = this.now() - Date.parse(file.createdAt);
-      return file.kind === 'library' && !file.name.startsWith('fn-internet-before-') && age >= 0 && age < DAY_MS;
+      return file.kind === 'library'
+        && !file.name.startsWith('fn-internet-before-')
+        && age >= 0
+        && age < DAY_MS
+        && isUsableSqliteBackup(file.path);
     });
   }
 
@@ -2941,13 +3077,23 @@ export class InternetService {
       sources = sources.filter(source=>source.connectorId!=='x');
     }
     let onlineAt = -Infinity;
-    // Asked when a source couldn't be reached. Not for each one, because a library can hold many sites that have closed.
-    const wentOffline = async () => {
+    let offlineProbe: Promise<boolean> | null = null;
+    const failedHostsSinceOnline = new Set<string>();
+    // Coalesced mid-refresh reach probe with a short throttle, bypassed immediately if >=2 distinct hosts fail.
+    const wentOffline = async (failedHost?: string | null) => {
       if (this.cutOff.has(run)) return true;
-      if (this.now() - onlineAt < ONLINE_FOR_MS) return false;
-      if (await this.looksOffline(sources)) this.cutOff.add(run);
-      else onlineAt = this.now();
-      return this.cutOff.has(run);
+      if (failedHost) failedHostsSinceOnline.add(failedHost);
+      if (this.now() - onlineAt < ONLINE_FOR_MS && failedHostsSinceOnline.size < 2) return false;
+      if (offlineProbe) return offlineProbe;
+      offlineProbe = (async () => {
+        if (await this.looksOffline([], failedHostsSinceOnline)) this.cutOff.add(run);
+        else {
+          onlineAt = this.now();
+          failedHostsSinceOnline.clear();
+        }
+        return this.cutOff.has(run);
+      })().finally(() => { offlineProbe = null; });
+      return offlineProbe;
     };
     const slowedDown = new Map<string, CollectionReason>();
     // By kind, how many sources that worked last time have failed in a row. One that was already failing says nothing about the service.
@@ -3057,7 +3203,11 @@ export class InternetService {
         if (error instanceof ProviderBusyError) slowedDown.set(source.connectorId, 'rate_limit_wait');
         failureReason = collectionFailure(error, failureReason);
         // This computer's own connection went, which says nothing about the source, so it's due as if it was never tried.
-        if ((neverConnected(error) || failureReason === 'timeout') && await wentOffline()) {
+        // For legacy per-source X, ONLY neverConnected may put back (a timeout or drop may have already billed X).
+        const mayPutBack = source.connectorId === 'x'
+          ? neverConnected(error)
+          : (neverConnected(error) || failureReason === 'timeout' || isNetworkDrop(error));
+        if (mayPutBack && await wentOffline(hostOf(source))) {
           this.store.atomically(() => {
             this.store.syncPutBack(source.id, token, source.lastAttemptAt);
             this.store.collection.finish(run.id, source.id, 'offline', this.now());
@@ -3183,13 +3333,17 @@ export class InternetService {
     return paid.length ? { mode: 'per_source', posts: paid.reduce((sum, source) => sum + (Number(source.config.limit) || 10), 0) } : { mode: 'none', posts: 0 };
   }
 
+  private withNoteAudio(note: Note): Note {
+    return this.briefingAudio.meta(note.id, noteTextDigest(note.title, note.body)) ? { ...note, hasAudio: true } : note;
+  }
+
   noteList(query: unknown = {}): PositionedPage<Note> {
     const { query: text, limit, offset, after } = z.object({ query: z.string().trim().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(50), offset: z.number().int().min(0).max(1_000_000).default(0), after: afterField })
       .strict().refine(value => !(value.after && value.query !== undefined), { message: 'Search results page by offset only.', path: ['after'] }).parse(query);
     const terms = text === undefined ? null : searchTerms(text);
     if (terms?.length === 0) return { items: [], total: 0, limit, offset, nextOffset: null, nextAfter: null };
     const page = this.store.noteList({ terms, limit, offset, ...(after ? { after } : {}) });
-    return { ...page, items: page.items.map(note => this.briefingAudio.meta(note.id) ? { ...note, hasAudio: true } : note) };
+    return { ...page, items: page.items.map(note => this.withNoteAudio(note)) };
   }
 
   searchPodcastTranscripts(input: unknown) { return searchPodcastTranscripts(this.store, input); }
@@ -3202,7 +3356,7 @@ export class InternetService {
   noteRead(id: string): Note {
     const note = this.store.noteFind(id);
     if (!note) throw new Error('Note not found.');
-    return this.briefingAudio.meta(id) ? { ...note, hasAudio: true } : note;
+    return this.withNoteAudio(note);
   }
 
   noteSave(input: unknown, createdBy: Note['createdBy']): Note {
@@ -3534,7 +3688,7 @@ export class InternetService {
     providers: SpeechProvider[];
     previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>>;
   } {
-    this.noteRead(id);
+    const note = this.noteRead(id);
     const providers = this.speechProvidersConfigured();
     const previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>> = {};
     for (const provider of providers) {
@@ -3551,12 +3705,12 @@ export class InternetService {
         };
       } catch { /* Empty note or unusable provider voice simply omits preview. */ }
     }
-    return { audio: this.briefingAudio.meta(id), providers, previews };
+    return { audio: this.briefingAudio.meta(id, noteTextDigest(note.title, note.body)), providers, previews };
   }
 
   noteAudioStream(id: string, range?: string) {
-    this.noteRead(id);
-    return this.briefingAudio.stream(id, range);
+    const note = this.noteRead(id);
+    return this.briefingAudio.stream(id, range, noteTextDigest(note.title, note.body));
   }
 
   noteAudioDelete(id: string): { deleted: boolean } {
@@ -3617,7 +3771,7 @@ export class InternetService {
         bytes: result.bytes.length,
         chars: preview.spoken.length,
         generatedAt: now,
-      });
+      }, noteTextDigest(after.note.title, after.note.body));
       this.store.noteTouch(id, now);
       return saved;
     } finally {
@@ -3969,6 +4123,15 @@ export class InternetService {
   }
 
   private backupRunning = false;
+  private backupQueue: Promise<unknown> = Promise.resolve();
+  private backupBackoffUntil = 0;
+  private backupBackoffMs = 15 * 60_000;
+  private onAutoBackupError: ((error: unknown) => void) | undefined;
+
+  /** Reports unexpected automatic backup failures to the server failure log. */
+  setAutoBackupFailureReporter(reporter: (error: unknown) => void): void {
+    this.onAutoBackupError = reporter;
+  }
 
   backupSettings(): BackupSettings {
     const raw = this.store.settingGet(BACKUP_SETTINGS) as Partial<BackupSettings> | undefined;
@@ -4000,31 +4163,61 @@ export class InternetService {
       lastAutoError: patch.copyTo !== undefined || patch.schedule !== undefined ? null : current.lastAutoError,
     };
     this.store.settingSet(BACKUP_SETTINGS, next);
+    this.backupBackoffUntil = 0;
+    this.backupBackoffMs = 15 * 60_000;
     return next;
+  }
+
+  /** Serializes backup creation so concurrent manual, pre-removal, and automatic backups never collide on filenames. */
+  private enqueueBackup<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.backupQueue.then(work, work);
+    this.backupQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  /** Checks available space before automatic backups so weekly copies never exhaust the boot volume. */
+  private assertAutomaticBackupSpace(): void {
+    try {
+      const dbBytes = statSync(join(this.dataPath, LIBRARY_FILE)).size;
+      const fs = statfsSync(this.dataPath);
+      const freeBytes = Number(fs.bavail) * Number(fs.bsize);
+      const needed = dbBytes + Math.min(512 * 1024 * 1024, Math.max(64 * 1024 * 1024, dbBytes));
+      if (Number.isFinite(freeBytes) && freeBytes < needed) {
+        throw Object.assign(new Error('Not enough free disk space for an automatic backup.'), { code: 'ENOSPC' });
+      }
+    } catch (error) {
+      if (libraryFault(error) === 'full') throw error;
+      // Ignore statfs quirks on virtual/unsupported filesystems; SQLite backup will still check on write.
+    }
   }
 
   /** A consistent, private copy of the whole library, chats included. Only the CLI may choose where it goes. */
   async backupCreate(out?: string, options?: { automatic?: boolean }): Promise<LibraryBackup> {
-    const now = new Date(this.now());
-    const backup = await createBackup(this.store, this.dataPath, now, out, options);
-    if (!out) {
-      const settings = this.backupSettings();
-      if (options?.automatic) {
-        pruneAutomaticBackups(join(this.dataPath, 'backups'), settings.keep);
+    return this.enqueueBackup(async () => {
+      const now = new Date(this.now());
+      const backup = await createBackup(this.store, this.dataPath, now, out, options);
+      if (!out) {
+        const settings = this.backupSettings();
+        if (options?.automatic) {
+          pruneAutomaticBackups(join(this.dataPath, 'backups'), settings.keep, backup.name);
+        }
+        if (!existsSync(backup.path)) {
+          throw new Error('The newly created backup file could not be verified on disk.');
+        }
+        let copyProblem: string | null = null;
+        if (settings.copyTo) {
+          try {
+            copyBackupToFolder(backup.path, settings.copyTo, this.dataPath);
+            if (options?.automatic) pruneAutomaticBackups(settings.copyTo, settings.keep, backup.name);
+          } catch (error) { copyProblem = secondCopyProblem(error); }
+        }
+        // The backup itself is made and checked by now. A second folder that's away, like a drive that isn't plugged in, is
+        // something to say beside it, never a reason to call it failed or to stop what it was made for.
+        if (copyProblem !== settings.lastAutoError) this.store.settingSet(BACKUP_SETTINGS, { ...this.backupSettings(), lastAutoError: copyProblem });
+        if (copyProblem) return { ...backup, copyProblem };
       }
-      let copyProblem: string | null = null;
-      if (settings.copyTo) {
-        try {
-          copyBackupToFolder(backup.path, settings.copyTo, this.dataPath);
-          if (options?.automatic) pruneAutomaticBackups(settings.copyTo, settings.keep);
-        } catch (error) { copyProblem = secondCopyProblem(error); }
-      }
-      // The backup itself is made and checked by now. A second folder that's away, like a drive that isn't plugged in, is
-      // something to say beside it, never a reason to call it failed or to stop what it was made for.
-      if (copyProblem !== settings.lastAutoError) this.store.settingSet(BACKUP_SETTINGS, { ...this.backupSettings(), lastAutoError: copyProblem });
-      if (copyProblem) return { ...backup, copyProblem };
-    }
-    return backup;
+      return backup;
+    });
   }
 
   backupList(): { items: BackupFile[]; settings: BackupSettings } {
@@ -4038,28 +4231,42 @@ export class InternetService {
   /** Runs an automatic backup when enabled and due (daily = 24h, weekly = 7d). */
   async backupAutoTick(): Promise<LibraryBackup | null> {
     if (this.backupRunning) return null;
+    const now = this.now();
+    if (now < this.backupBackoffUntil) return null;
     const settings = this.backupSettings();
     if (settings.schedule === 'off') return null;
     const intervalMs = settings.schedule === 'weekly' ? 7 * 86_400_000 : 86_400_000;
     if (settings.lastAutoAt === null) {
       // Only a new library has this, and it goes with the first copy or the first change to these settings.
+      // Ignore implausibly distant timestamps (e.g. a future-skewed system clock on creation) so backups are never frozen.
       const { firstAt } = (this.store.settingGet(BACKUP_SETTINGS) ?? {}) as { firstAt?: unknown };
-      if (typeof firstAt === 'string' && this.now() < Date.parse(firstAt)) return null;
+      if (typeof firstAt === 'string') {
+        const wait = Date.parse(firstAt) - now;
+        if (wait > 0 && wait <= DAY_MS) return null;
+      }
     }
     // A last time still to come means the clock was wrong then, and mustn't hold the next copy back until it arrives.
-    const since = settings.lastAutoAt ? this.now() - Date.parse(settings.lastAutoAt) : Number.NaN;
+    const since = settings.lastAutoAt ? now - Date.parse(settings.lastAutoAt) : Number.NaN;
     if (since >= 0 && since < intervalMs) return null;
     this.backupRunning = true;
     try {
+      this.assertAutomaticBackupSpace();
       const created = await this.backupCreate(undefined, { automatic: true });
       const latest = this.backupSettings();
       this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoAt: created.createdAt });
+      this.backupBackoffUntil = 0;
+      this.backupBackoffMs = 15 * 60_000;
       return created;
     } catch (error) {
-      const latest = this.backupSettings();
+      this.onAutoBackupError?.(error);
+      this.backupBackoffUntil = this.now() + this.backupBackoffMs;
+      this.backupBackoffMs = Math.min(this.backupBackoffMs * 4, DAY_MS);
       const fault = libraryFault(error);
-      const message = fault ? FAULT_WORDS[fault] : error instanceof Error ? error.message : 'Automatic backup failed.';
-      this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoError: message });
+      const message = fault ? FAULT_WORDS[fault] : (knownReason(error) ?? 'Automatic backup failed.');
+      try {
+        const latest = this.backupSettings();
+        this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoError: message });
+      } catch { /* Do not throw a secondary SQLITE_FULL if the disk is full. */ }
       return null;
     } finally {
       this.backupRunning = false;
@@ -4464,7 +4671,7 @@ export class InternetService {
       else if (change.kind === 'source') sources.push(change.source);
       else if (change.kind === 'episode') feed.episodes.push(change.episode);
       else if (change.kind === 'chat') feed.chats?.push(change.chat);
-      else if (change.kind === 'note') feed.notes.push(this.briefingAudio.meta(change.note.id) ? { ...change.note, hasAudio: true } : change.note);
+      else if (change.kind === 'note') feed.notes.push(this.withNoteAudio(change.note));
       else feed.gone.push(change.gone);
     }
     feed.sources = this.sourceViews(sources);

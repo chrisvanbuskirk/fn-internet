@@ -46,7 +46,7 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.85.0';
+export const CONTRACT_VERSION = '1.86.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -178,11 +178,21 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   res.end(body);
 }
 
+/** Best-effort stderr write so disk-full or closed-pipe errors never crash the error handler. */
+function writeStderr(text: string): void {
+  try { process.stderr.write(text); } catch { /* A full disk or broken pipe must never crash the server or error handler. */ }
+}
+
 /** Answers with what a person can act on. `report` hears about anything this has no plan for, answered or not. */
 function fail(res: ServerResponse, error: unknown, report?: (error: unknown) => void): void {
   const fault = libraryFault(error);
-  if (res.destroyed || res.writableEnded) {
-    if (fault) report?.(error);
+  if (res.headersSent || res.destroyed || res.writableEnded) {
+    if (fault || !(error instanceof HttpError || error instanceof AgentRequestError || error instanceof DeviceError || error instanceof RefusedError || error instanceof AccountError)) {
+      report?.(error);
+    }
+    if (!res.destroyed && !res.writableEnded) {
+      try { res.destroy(); } catch { /* Best effort. */ }
+    }
     return;
   }
   let status = 500;
@@ -555,6 +565,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   };
   const log = options.log ? failureLog(options.log) : null;
   const reportFailure = (what: string, error: unknown) => log?.(failureLine(what, error, text => service.withoutSecrets(text)));
+  service.setCredentialStoreFailureReporter?.(error => reportFailure('Credential store', error));
+  service.setAutoBackupFailureReporter?.(error => reportFailure('Automatic backup', error));
   const pending = new Set<Promise<void>>();
   const track = (work: Promise<void>) => {
     pending.add(work);
@@ -631,6 +643,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           ]);
           if (signal.aborted) return;
         }
+        // Defer due automations while the computer looks offline, or until a refresh that's about to run has had its turn, such as after waking.
+        if (scheduler.status().offlineSince !== null || scheduler.waiting()) return;
         const own = new AbortController();
         const leave = () => own.abort(signal.reason);
         signal.addEventListener('abort', leave, { once: true });
@@ -667,7 +681,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   }
   if (service.podcasts) {
     podcastWorkers.set(server, service.podcasts);
-    server.once('listening', () => service.podcasts.resume(track, Boolean(scheduler)));
+    server.once('listening', () => service.podcasts.resume(track, Boolean(scheduler), () => scheduler?.status().offlineSince !== null));
   }
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
@@ -1909,8 +1923,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (path === '/api/sync') {
           method(req, ['POST']); query(url, []);
           const input = z.object({ sourceId: z.string().min(1).max(200).optional(), section: z.string().min(1).max(40).optional() }).strict().refine(value => !(value.sourceId && value.section), 'Choose a source or a section.').parse(await readJson(req));
-          const { items, run } = await withSyncLock(() => service.collectNow(input, startedBy));
-          json(res, 200, { outcome: syncOutcome(items), ok: items.every(item => item.status === 'ok'), items, failures: items.filter(item => item.status === 'error'), run });
+          const { items, run, offline } = await withSyncLock(() => service.collectNow(input, startedBy));
+          if (!offline && items.some(item => item.status === 'ok')) scheduler?.markOnline();
+          json(res, 200, { outcome: syncOutcome(items), ok: !offline && items.every(item => item.status === 'ok'), items, failures: items.filter(item => item.status === 'error'), run, ...(offline ? { offline: true } : {}) });
         } else return false;
         return true;
       };
@@ -1960,10 +1975,11 @@ async function main(args: string[]): Promise<void> {
     'data-dir': { type: 'string' }, port: { type: 'string' }, 'tailscale-origin': { type: 'string' }, 'tailscale-user': { type: 'string' },
     'refresh-hours': { type: 'string' }, desktop: { type: 'boolean' }, 'dev-origin': { type: 'string' },
     'podcast-ffmpeg': { type: 'string' }, 'podcast-ffprobe': { type: 'string' }, 'podcast-whisper': { type: 'string' }, 'podcast-model': { type: 'string' },
-    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, 'list-backups': { type: 'boolean' }, 'restore-backup': { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'automatic-backups': { type: 'boolean' }, 'no-automatic-backups': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, 'list-backups': { type: 'boolean' }, 'restore-backup': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
+  process.stderr.on('error', () => {});
   if (values.help) {
-    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH] [--list-backups] [--restore-backup NAME]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
+    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--automatic-backups] [--no-automatic-backups] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH] [--list-backups] [--restore-backup NAME]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
     return;
   }
   if (values['check-key-store'] !== undefined) {
@@ -1983,15 +1999,19 @@ async function main(args: string[]): Promise<void> {
   // For the app's window, which needs both when the library can't be opened to ask. Neither opens it, and a restore only
   // takes a name from the library's own backups folder, so where a copy goes is still never chosen here.
   if (values['list-backups'] || values['restore-backup'] !== undefined) {
+    const listing = values['restore-backup'] === undefined;
     try {
       const dataDir = resolve(values['data-dir'] ?? defaultDataDir());
-      const result = values['restore-backup'] === undefined
+      const result = listing
         ? { items: listBackups(dataDir).filter(file => file.kind === 'library').map(({ name, bytes, createdAt, automatic }) => ({ name, bytes, createdAt, ...(automatic ? { automatic } : {}) })) }
-        : restoreLibrary(dataDir, values['restore-backup'], new Date());
+        : restoreLibrary(dataDir, values['restore-backup']!, new Date());
       process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
     } catch (error) {
-      process.stdout.write(`${JSON.stringify({ ok: false, error: knownReason(error) ?? 'That backup could not be restored, and nothing was changed. The log has the details.' })}\n`);
-      process.stderr.write(`${new Date().toISOString()} ${failureLine('Backups', error)}\n`);
+      const fallback = listing
+        ? 'Could not read the backups folder. The log has the details.'
+        : 'That backup could not be restored, and nothing was changed. The log has the details.';
+      process.stdout.write(`${JSON.stringify({ ok: false, error: knownReason(error) ?? fallback })}\n`);
+      writeStderr(`${new Date().toISOString()} ${failureLine('Backups', error)}\n`);
       process.exitCode = 1;
     }
     return;
@@ -2056,8 +2076,6 @@ async function main(args: string[]): Promise<void> {
     process.stderr.write(`${partWay ? 'Saved keys are still part way through moving.' : "Saved keys can't be used yet."} ${error instanceof Error ? error.message : ''}\n`);
   }
   const agentToken = createAgentToken();
-  // Written before listening, so a local program never reads a token older than this server.
-  service.publishAgentToken(agentToken);
   const { agent, detector: agentClis } = createAgent(service, { paths: agentCliPaths, ...(values['app-version'] ? { appVersion: values['app-version'] } : {}) });
   const server = createWebServer(service, {
     tailscaleOrigin: values['tailscale-origin'], tailscaleUser: values['tailscale-user'], refreshHours, version: values['app-version'],
@@ -2065,9 +2083,9 @@ async function main(args: string[]): Promise<void> {
     agentClis,
     agentCliReleases: new AgentCliReleases(),
     appOrigins: values.desktop ? [desktopAppOrigin(), ...(values['dev-origin'] ? [values['dev-origin']] : [])] : [],
-    log: line => { process.stderr.write(line); },
-    // Not in a development window. A library copied for one can still name the real second folder, and would rotate the copies in it.
-    automaticBackups: Boolean(values.desktop && !values['dev-origin']),
+    log: line => { writeStderr(line); },
+    // Not in a development window or an explicit no-refresh test launch, so a copied library can never rotate the real mirror folder.
+    automaticBackups: Boolean((values.desktop || values['automatic-backups']) && !values['dev-origin'] && !values['no-automatic-backups'] && !process.env.FN_INTERNET_NO_REFRESH),
     ...(values.desktop ? { onPendingSignIn: (id: string | null) => desktopEvent({ event: 'pending-sign-in', id }) } : {}),
   });
   try {
@@ -2075,7 +2093,13 @@ async function main(args: string[]): Promise<void> {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolveListening(); });
     });
-  } catch (error) { service.close(); throw error; }
+    // Written only once this server owns the port, so a port-conflict launch cannot overwrite a running server's token.
+    service.publishAgentToken(agentToken);
+  } catch (error) {
+    try { await closeWebServer(server); } catch { /* Best effort. */ }
+    service.close();
+    throw error;
+  }
   if (values.desktop) desktopEvent({ event: 'listening', port, dataDir: resolve(dataDir), agentToken });
   else process.stdout.write(`fn internet server is available at http://127.0.0.1:${port}/api/v1\n`);
   // A refresh might have run in the CLI while the desktop window was hidden. Only a desktop sidecar claims these notices.
@@ -2107,11 +2131,14 @@ async function main(args: string[]): Promise<void> {
 function startupFailure(error: unknown): void {
   const inUse = error instanceof Error && 'code' in error && error.code === 'EADDRINUSE';
   const failure = inUse ? { code: 'port_in_use', message: 'That local port is already in use.' } : startFailure(error);
-  if (process.argv.includes('--desktop')) desktopEvent({ event: 'error', code: failure.code, ...(failure.message ? { message: failure.message } : {}) });
-  process.stderr.write(`${failure.message ?? 'Could not start the local server. Check the arguments and data directory.'}\n`);
+  const desktop = process.argv.includes('--desktop');
+  if (desktop) desktopEvent({ event: 'error', code: failure.code, ...(failure.message ? { message: failure.message } : {}) });
+  writeStderr(`${failure.message ?? 'Could not start the local server. Check the arguments and data directory.'}\n`);
   // The sentence above is for a person. This is what a report of it needs.
-  if (!inUse) process.stderr.write(`${new Date().toISOString()} ${failureLine('Starting', error)}\n`);
+  if (!inUse) writeStderr(`${new Date().toISOString()} ${failureLine('Starting', error)}\n`);
   process.exitCode = 1;
+  // An unanswered OS credential-store prompt keeps a libuv worker alive; exit cleanly after writing the startup error.
+  if (desktop) process.exit(1);
 }
 
 // A packaged single executable has no script path, so it is always the entry point.

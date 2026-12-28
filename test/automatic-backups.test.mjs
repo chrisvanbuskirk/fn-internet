@@ -159,3 +159,41 @@ test('backups run with refresh off where the app asks for them, and never on a s
   assert.equal(automatic(dir).length, 1);
   assert.notEqual(service.backupSettings().lastAutoAt, null);
 });
+
+test('a 0-byte placeholder does not suppress pre-removal safety backup, and future-dated copies never prune the newly created one', async t => {
+  const { dir, service, clock, stocked } = library(t);
+  await service.sourceRemove(await stocked('First', 1), 1);
+  clock.now += 2 * DAY;
+
+  // Leave a recent 0-byte placeholder file that matches the backup filename format.
+  const stamp = new Date(clock.now - 60_000).toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
+  writeFileSync(join(dir, 'backups', `fn-internet-${stamp}.sqlite`), '');
+
+  const src = await stocked('Large', 120);
+  assert.equal(service.sourceRemovalPreview(src).backupFirst, true, '0-byte file must not count as a usable backup');
+
+  // Seed 3 future-dated automatic backups with keep = 3; pruning must protect the newly created safety backup.
+  service.backupSettingsSet({ schedule: 'weekly', keep: 3 });
+  const futureNames = new Set();
+  for (let i = 1; i <= 3; i += 1) {
+    const future = new Date(clock.now + (365 + i) * DAY).toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
+    const name = `fn-internet-auto-${future}.sqlite`;
+    futureNames.add(name);
+    writeFileSync(join(dir, 'backups', name), 'placeholder');
+  }
+  await service.sourceRemove(src, 120);
+  const currentAuto = automatic(dir).filter(name => !futureNames.has(name));
+  assert.equal(currentAuto.length, 1, 'newly created safety backup survived pruning despite future-dated filenames');
+});
+
+test('a future creation clock does not postpone the first weekly backup indefinitely', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'li-future-first-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  let now = Date.now() + 3650 * DAY;
+  const connector = { id: 'rss', name: 'rss', description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [] }) };
+  const service = new InternetService(dir, [connector], { now: () => now });
+  t.after(() => { try { service.close(); } catch { /* Already closed. */ } });
+  now = Date.now() + 30 * DAY;
+  const created = await service.backupAutoTick();
+  assert.ok(created, 'implausibly distant firstAt is ignored once the clock is corrected');
+});

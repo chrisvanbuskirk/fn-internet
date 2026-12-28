@@ -77,7 +77,14 @@ try {
   child.stdin.end();
   const code = await Promise.race([exited, new Promise(done => setTimeout(() => done('timeout'), 15_000))]);
   if (code !== 0) fail(`Expected a clean exit after the pipe closed, got ${code}.`);
-  process.stdout.write(`The packaged server loaded its key store addon, started, answered, searched and backed up a chat, stored a credential, and exited cleanly on ${process.platform}.\n`);
+
+  // Verify offline backup listing and in-app restore work through the packaged single executable.
+  const listed = JSON.parse(execFileSync(binary, ['--list-backups', '--data-dir', data], { encoding: 'utf8' }));
+  if (!listed.ok || !listed.items?.some(item => item.name === backup.name)) fail(`--list-backups missed ${backup.name}: ${JSON.stringify(listed)}`);
+  const restored = JSON.parse(execFileSync(binary, ['--restore-backup', backup.name, '--data-dir', data], { encoding: 'utf8' }));
+  if (!restored.ok || restored.restored !== backup.name || !restored.setAside) fail(`--restore-backup failed: ${JSON.stringify(restored)}`);
+
+  process.stdout.write(`The packaged server loaded its key store addon, started, answered, searched, backed up, restored, stored a credential, and exited cleanly on ${process.platform}.\n`);
 } finally {
   child.kill();
   rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

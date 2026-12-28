@@ -388,15 +388,25 @@ async fn pick_backup_folder(window: tauri::WebviewWindow) -> Result<Option<Strin
     Ok(picked.map(|folder| folder.path().to_string_lossy().into_owned()))
 }
 
+/// Whether a library that was set aside has part of itself in a log beside it. An empty log holds nothing, so the file is whole without it.
+fn set_aside_with_log(backups: &std::path::Path, name: &str) -> bool {
+    name.starts_with("fn-internet-before-restore-") && std::fs::metadata(backups.join(format!("{name}-wal"))).is_ok_and(|log| log.len() > 0)
+}
+
 #[tauri::command]
 async fn export_backup_file(window: tauri::WebviewWindow, app: AppHandle, name: String) -> Result<bool, String> {
     if !valid_backup_filename(&name) {
         return Err("Invalid backup file name.".to_string());
     }
     let dir = server::from_app(&app).data_dir().ok_or("The library folder is not known yet.")?;
-    let source = dir.join("backups").join(&name);
-    if !source.is_file() {
-        return Err("That backup file no longer exists.".to_string());
+    let backups_dir = dir.join("backups");
+    let source = backups_dir.join(&name);
+    let source_meta = std::fs::symlink_metadata(&source).map_err(|_| "That backup file no longer exists.".to_string())?;
+    if source_meta.file_type().is_symlink() || !source_meta.is_file() {
+        return Err("That backup file cannot be exported safely.".to_string());
+    }
+    if set_aside_with_log(&backups_dir, &name) {
+        return Err("This set-aside library also has a write-ahead log file. Use Open folder to copy both files together.".to_string());
     }
     let ext = if name.ends_with(".ndjson") { "ndjson" } else { "sqlite" };
     let Some(target) = rfd::AsyncFileDialog::new()
@@ -465,6 +475,7 @@ fn tray_label(status: &ServerStatus) -> String {
     match status.state.as_str() {
         "running" => format!("Server running on port {}", status.port),
         "starting" => "Server starting…".to_string(),
+        "restoring" => "Restoring backup…".to_string(),
         "failed" => "Server needs attention".to_string(),
         _ => "Server stopped".to_string(),
     }
@@ -599,7 +610,7 @@ pub fn run() {
             let settings = overrides.effective(&saved);
             let data_dir = std::env::var_os("FN_INTERNET_DATA_DIR").map(PathBuf::from).or(development);
             let binary = server::bundled_binary()?;
-            let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log }, &settings);
+            let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log, no_automatic_backups: overrides.no_refresh }, &settings);
             server.start(&settings);
             app.manage(Pane::default());
             let app_version = app.package_info().version.to_string();
@@ -736,6 +747,18 @@ mod tests {
             let event = serde_json::json!({ "actionId": action, "notification": { "id": 23, "group": group } });
             assert_eq!(opens_podcasts(&serde_json::from_value(event).unwrap()), opens);
         }
+    }
+
+    #[test]
+    fn a_library_set_aside_with_an_empty_log_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "fn-internet-before-restore-20261005-120000-000.sqlite";
+        assert!(!set_aside_with_log(dir.path(), name));
+        let log = dir.path().join(format!("{name}-wal"));
+        std::fs::write(&log, "").unwrap();
+        assert!(!set_aside_with_log(dir.path(), name));
+        std::fs::write(&log, "a write that never reached the library").unwrap();
+        assert!(set_aside_with_log(dir.path(), name));
     }
 
     #[test]

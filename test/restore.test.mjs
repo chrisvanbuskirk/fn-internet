@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -145,5 +145,130 @@ test('the server lists and restores backups for a window whose library won\'t op
   assert.match(refused.err, /Backups: RefusedError: That backup is no longer there\./);
   const done = await run('--data-dir', dir, '--restore-backup', backup);
   assert.deepEqual([done.code, done.answer.ok, done.answer.restored], [0, true, backup]);
+  assert.deepEqual(notes(dir), ['Before']);
+});
+
+test('restore preserves current host permissions, endpoints, backup settings, and X controls, expires open cards, and invalidates stale note audio', async t => {
+  const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-restore-hardening-'))));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const mirror = realpathSync(mkdtempSync(join(tmpdir(), 'fn-restore-mirror-')));
+  t.after(() => rmSync(mirror, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  const first = openLibrary(dir);
+  const note = first.noteSave({ title: 'Brief', body: 'Old text' }, 'person');
+  first.sendingSet({ x: true });
+  first.backupSettingsSet({ schedule: 'weekly', copyTo: mirror });
+  const copy = await first.backupCreate();
+  // Create an open proposal directly in the backed-up DB and verify restore expires it.
+  const copyDb = new DatabaseSync(copy.path);
+  copyDb.prepare("INSERT INTO agent_chats(id, title, named, runtime, archived, created_at, updated_at) VALUES ('c1', 'Chat', 0, 'claude-code', 0, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')").run();
+  copyDb.prepare("INSERT INTO agent_proposals(id, chat_id, message_id, tool, input, digest, level, title, changes, status, created_at, expires_at) VALUES ('p1', 'c1', 'm1', 'note_save', '{}', 'abcd', 'write', 'Save note', '[]', 'open', '2026-10-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z')").run();
+  copyDb.close();
+
+  // Revoke X sending and mirror folder, edit note, and save narration for the edited note.
+  first.sendingSet({ x: false });
+  first.backupSettingsSet({ schedule: 'off', copyTo: null });
+  first.noteSave({ id: note.id, title: 'Brief', body: 'New text' }, 'person');
+  first.briefingAudio.save(note.id, Buffer.from('fake-audio-new'), {
+    noteId: note.id,
+    provider: 'openai',
+    voice: 'alloy',
+    mime: 'audio/wav',
+    bytes: 14,
+    chars: 8,
+    generatedAt: new Date().toISOString(),
+  }, (await import('../dist/core/briefing-audio.js')).noteTextDigest('Brief', 'New text'));
+  first.close();
+
+  // Corrupt ready.json beside an intact library must not brick startup or restore.
+  mkdirSync(join(dir, RESTORING), { recursive: true });
+  writeFileSync(join(dir, RESTORING, RESTORE_READY), '{');
+
+  // Leftover hot rollback journal must be moved aside and never corrupt the restored DB.
+  writeFileSync(join(dir, `${FILE}-journal`), 'corrupt-journal-bytes');
+
+  restoreLibrary(dir, copy.name, new Date('2026-10-05T12:00:00.000Z'));
+  assert.equal(existsSync(join(dir, `${FILE}-journal`)), false);
+  assert.deepEqual(read(join(dir, FILE), 'PRAGMA integrity_check'), [{ integrity_check: 'ok' }]);
+  assert.equal(read(join(dir, FILE), "SELECT status FROM agent_proposals WHERE id = 'p1'")[0].status, 'failed');
+
+  const reopened = openLibrary(dir);
+  try {
+    assert.equal(reopened.sendingStatus().x.allowed, false, 'revoked X sending stays revoked');
+    assert.deepEqual(reopened.backupSettings().copyTo, null, 'disconnected mirror folder stays disconnected');
+    assert.equal(reopened.backupSettings().schedule, 'off', 'disabled backup schedule stays disabled');
+    const restoredNote = reopened.noteRead(note.id);
+    assert.equal(restoredNote.body, 'Old text');
+    assert.equal(restoredNote.hasAudio, undefined, 'narration from newer revision is rejected');
+    assert.throws(() => reopened.noteAudioStream(note.id), /No audio briefing/);
+  } finally {
+    reopened.close();
+  }
+});
+
+test('a library too damaged to read keeps making backups, in its own folder, and shares nothing', async t => {
+  const { dir } = await library(t);
+  const mirror = realpathSync(mkdtempSync(join(tmpdir(), 'fn-restore-mirror-')));
+  t.after(() => rmSync(mirror, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const service = openLibrary(dir);
+  service.backupSettingsSet({ schedule: 'daily', keep: 14, copyTo: mirror });
+  const backup = await service.backupCreate();
+  service.close();
+  writeFileSync(join(dir, FILE), Buffer.alloc(8192, 'x'));
+  restoreLibrary(dir, backup.name, new Date());
+
+  const restored = openLibrary(dir);
+  try {
+    assert.deepEqual(restored.backupSettings(), { schedule: 'daily', keep: 14, copyTo: null, lastAutoAt: null, lastAutoError: null });
+    assert.ok(await restored.backupAutoTick(), 'and the next one is made');
+  } finally { restored.close(); }
+  assert.deepEqual(read(join(dir, FILE), "SELECT value FROM library_settings WHERE key = 'agent.readable'"), [{ value: '[]' }]);
+  assert.equal(readdirSync(mirror).filter(name => name !== backup.name).length, 0, 'a second folder may be another library\'s by now');
+});
+
+test('a library is set aside with a log that holds something, and without an empty one', async t => {
+  const { dir, backup } = await library(t);
+  const done = restoreLibrary(dir, backup, new Date('2026-10-05T12:00:00.000Z'));
+  assert.deepEqual(readdirSync(join(dir, 'backups')).filter(name => name.startsWith(done.setAside)), [done.setAside], 'a whole library is one file, so it can be exported');
+
+  // Power lost after the library had moved and before its log had, with a note that's only in the log.
+  const open = openLibrary(dir);
+  open.noteSave({ title: 'Only in the log', body: 'Kept.' }, 'person');
+  const parts = ['', '-wal'].map(part => [part, readFileSync(join(dir, FILE + part))]);
+  open.close();
+  const setAside = 'fn-internet-before-restore-20261006-120000-000.sqlite';
+  mkdirSync(join(dir, RESTORING));
+  copyFileSync(join(dir, 'backups', backup), join(dir, RESTORING, FILE));
+  writeFileSync(join(dir, RESTORING, RESTORE_READY), JSON.stringify({ setAside }));
+  rmSync(join(dir, FILE));
+  writeFileSync(join(dir, 'backups', setAside), parts[0][1]);
+  writeFileSync(join(dir, `${FILE}-wal`), parts[1][1]);
+  assert.deepEqual(notes(dir), ['Before']);
+  assert.deepEqual(read(join(dir, 'backups', setAside), 'SELECT title FROM notes ORDER BY title').map(note => note.title), ['Before', 'Only in the log']);
+});
+
+test('a restore that lost power never locks a library, even once its process number is something else\'s', async t => {
+  const { dir } = await library(t);
+  const lock = join(dir, '.restore.lock');
+  writeFileSync(lock, JSON.stringify({ pid: process.ppid }));
+  assert.throws(() => openLibrary(dir), /restore is currently in progress/, 'one that may still be running does');
+  const beforeStarting = Date.now() / 1000 - uptime() - 60;
+  utimesSync(lock, beforeStarting, beforeStarting);
+  assert.deepEqual(notes(dir), ['After', 'Before']);
+  assert.equal(existsSync(lock), false);
+});
+
+test('a backups folder can be a link to another folder', { skip: process.platform === 'win32' }, async t => {
+  const { dir, backup } = await library(t);
+  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'fn-restore-linked-')));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  renameSync(join(dir, 'backups'), join(elsewhere, 'copies'));
+  symlinkSync(join(elsewhere, 'copies'), join(dir, 'backups'));
+  const service = openLibrary(dir);
+  const made = await service.backupCreate();
+  assert.deepEqual(service.backupList().items.map(file => file.name).sort(), [backup, made.name].sort());
+  assert.equal(service.backupDelete(made.name).deleted, true);
+  service.close();
+  assert.ok(restoreLibrary(dir, backup, new Date()).setAside);
   assert.deepEqual(notes(dir), ['Before']);
 });

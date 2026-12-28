@@ -552,3 +552,73 @@ test('HTTP /items/{id}/thread enforces confirm, agent.approve for remote devices
   assert.equal(failed.data.replies.length, 1);
   assert.match(failed.data.error, /didn't return this conversation/);
 });
+
+test('offline X thread calls do not forfeit reserved budget (Call 1 settles 0, Call 2 settles Call 1 actual cost)', async t => {
+  const { ProviderUnavailableError, ProviderUnreachedError } = await import('../dist/connectors/api-http.js');
+  const dir = mkdtempSync(join(tmpdir(), 'fn-internet-x-thread-offline-'));
+  plainLibrary(join(dir, 'data'));
+  let mode = 'ok';
+  const api = async url => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/2/users/me') return { data: { id: '123', username: 'owner', name: 'Owner' } };
+    if (parsed.pathname.endsWith('/users/by/username/trace')) return { data: { id: '10' } };
+    if (parsed.pathname === '/2/users/10/tweets') {
+      return { data: [{ id: '200', text: 'Hello X thread', created_at: '2026-12-27T15:35:00.000Z' }] };
+    }
+    if (parsed.pathname === '/2/tweets/200') {
+      if (mode === 'offline_call1') throw new ProviderUnreachedError('Provider could not be reached.');
+      if (mode === 'uncertain_call1') throw new ProviderUnavailableError('Provider response was interrupted.');
+      return {
+        data: { id: '200', author_id: '10', conversation_id: '200', created_at: '2026-12-27T15:35:00.000Z', text: 'Hello X thread' },
+        includes: { users: [{ id: '10', name: 'Trace', username: 'trace' }] },
+      };
+    }
+    if (parsed.pathname === '/2/tweets/search/recent') {
+      if (mode === 'offline_call2') throw new ProviderUnreachedError('Provider could not be reached.');
+      return { data: [], meta: { result_count: 0 } };
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  let now = Date.parse('2026-12-27T16:00:00Z');
+  const service = new InternetService(join(dir, 'data'), [createXConnector(api)], {
+    apiFetcher: api,
+    now: () => now,
+    tokenFetcher: async () => ({ token_type: 'bearer', access_token: 'a-secret', refresh_token: 'b-secret', expires_in: 360000, scope: 'tweet.read users.read follows.read offline.access' }),
+  });
+  t.after(() => {
+    service.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  service.accountConfigure('x', { clientId: 'fixture-client', clientSecret: 'fixture-client-secret' });
+  const auth = service.accountAuthorize('x', 'http://127.0.0.1:4317/api/v1/accounts/x/callback');
+  await service.accountCallback('x', { state: auth.state, code: 'fixture' }, 'http://127.0.0.1:4317/api/v1/accounts/x/callback');
+  const source = service.sourceAdd({ connectorId: 'x', name: 'Trace', config: { username: 'trace' } });
+  await service.sync(source.id);
+  const [xItem] = service.itemList({ connectorId: 'x' }).items;
+  assert.ok(xItem);
+
+  const remainingBefore = service.xFeed().budget.remainingMicros;
+  // Call 1 fails before connecting: full reservation released, 0 micros billed.
+  mode = 'offline_call1';
+  const res1 = await service.threadLoad(xItem.id, { confirm: true });
+  assert.equal(res1.status, 'not_loaded');
+  assert.match(res1.error ?? '', /didn't return this conversation/);
+  assert.equal(service.xFeed().budget.remainingMicros, remainingBefore, 'offline Call 1 must not forfeit thread budget');
+
+  // Call 1 succeeds (1 post = 5,000 + 1 user = 10,000 = 15,000 micros), Call 2 fails before connecting:
+  // only Call 1's actual 15,000 micros are billed, not the 200,000-micro max reservation.
+  now += 31_000;
+  mode = 'offline_call2';
+  const res2 = await service.threadLoad(xItem.id, { confirm: true });
+  assert.equal(res2.status, 'not_loaded');
+  assert.match(res2.error ?? '', /didn't return this conversation/);
+  assert.equal(remainingBefore - service.xFeed().budget.remainingMicros, 15_000, 'offline Call 2 settles to Call 1 actual billedMicros');
+
+  // Call 1 fails after connecting (uncertain): full max reservation is retained.
+  now += 31_000;
+  mode = 'uncertain_call1';
+  const afterCall2 = service.xFeed().budget.remainingMicros;
+  const res3 = await service.threadLoad(xItem.id, { confirm: true });
+  assert.equal(res3.status, 'not_loaded');
+  assert.equal(afterCall2 - service.xFeed().budget.remainingMicros, X_THREAD_MAX_MICROS, 'uncertain Call 1 retains full reservation');
+});

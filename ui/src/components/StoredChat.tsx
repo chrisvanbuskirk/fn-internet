@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { agentApi, clearBusyElsewhere, clearExchanges, decideStoredCard, stopChat, undoMessageChange, useMessageChanges, useProposalOverlay, useThread, type Proposal } from '../lib/agent.ts';
+import { agentApi, ask, claimRetry, clearBusyElsewhere, clearExchanges, decideStoredCard, stopChat, undoMessageChange, useAgentBusy, useAgentStatus, useMessageChanges, useProposalOverlay, useThread, type Proposal } from '../lib/agent.ts';
 import { api, isNotFound } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import type { CopyMessage } from '../lib/chat-copy.ts';
 import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
 import { settledMessages, storedWorkingLabel } from '../lib/live-turn.ts';
+import { storedRetryTarget } from '../lib/runtimes.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
 import { AnswerActions, AnswerAttachments, AnswerEnded, AnswerText, ChangeMade, ProposalCard, Question, scheduleScrollToBottom, useStickToBottom, Working } from './Ask.tsx';
 
@@ -215,7 +216,7 @@ export function Message({ message, chatId, found, onDecided, onAgain, onCited, n
       {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} chatId={chatId} onDecided={onDecided} />)}
       {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(message)} onStop={() => void stopChat(chatId).catch(fail)} />}
-      {message.error && <AnswerEnded error={message.error} onAgain={onAgain} />}
+      {message.error && <AnswerEnded error={message.error} onAgain={changes.length ? undefined : onAgain} />}
       {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} speechId={`chat:${message.id}`} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
     </div>
   );
@@ -228,11 +229,13 @@ export function Message({ message, chatId, found, onDecided, onAgain, onCited, n
  */
 export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }: { threadKey: string; scrollToEnd?: boolean; onOpen(item: Item): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
   const { epoch, fail } = useApp();
+  const agentStatus = useAgentStatus();
+  const busy = useAgentBusy();
   const thread = useThread(threadKey);
   const chatId = thread?.threadId ?? null;
   const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
   const lastSettledLiveId = !running ? thread?.exchanges.at(-1)?.messageId : undefined;
-  const [stored, setStored] = useState<{ chatId: string; messages: ChatMessage[] } | null>(null);
+  const [stored, setStored] = useState<{ chatId: string; chat: AgentChat; messages: ChatMessage[] } | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const initialScrolledChat = useRef<string | null>(null);
   const chatIdRef = useRef(chatId);
@@ -240,7 +243,7 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   const load = useCallback(async (id: string) => {
     const found = await loadChat(id);
     if (chatIdRef.current === id) {
-      setStored(found.chat ? { chatId: id, messages: found.messages } : null);
+      setStored(found.chat ? { chatId: id, chat: found.chat, messages: found.messages } : null);
     }
     return found;
   }, []);
@@ -250,7 +253,7 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
     running,
     deps: [epoch, threadKey, lastSettledLiveId],
     onLoaded: found => {
-      setStored(found.chat ? { chatId: chatId!, messages: found.messages } : null);
+      setStored(found.chat ? { chatId: chatId!, chat: found.chat, messages: found.messages } : null);
       if (!found.chat) return false;
       const incomplete = found.messages.some(message => !message.complete);
       // Hand display over to the stored log when a continuation is running or when newer stored messages exist beyond a settled live turn.
@@ -301,7 +304,8 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
       {earlier.map((message, index) => {
         const question = message.role === 'assistant' ? earlier.slice(0, index).reverse().find(entry => entry.role === 'user')?.text : undefined;
         const canAutomate = !threadKey.startsWith('item:') && !threadKey.startsWith('note:') && threadKey !== 'onboarding' && !threadKey.startsWith('onboarding:');
-        return <Message key={message.id} message={message} chatId={stored.chatId} found={false} onDecided={decided} onCited={cited} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={threadKey.startsWith('home:') ? 'home' : 'note'} openInAgent={!threadKey.startsWith('chat:') ? stored.chatId : undefined} />;
+        const retry = !busy && !hasLiveExchange ? storedRetryTarget(stored.chat, earlier, index, agentStatus.runtimes) : null;
+        return <Message key={message.id} message={message} chatId={stored.chatId} found={false} onDecided={decided} onAgain={retry ? () => void claimRetry(async () => { await ask(threadKey, retry.scope, retry.question, retry.runtime, retry.model, retry.suggested); }).catch(fail) : undefined} onCited={cited} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={threadKey.startsWith('home:') ? 'home' : 'note'} openInAgent={!threadKey.startsWith('chat:') ? stored.chatId : undefined} />;
       })}
     </section>
   );

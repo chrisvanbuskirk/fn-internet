@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { ProviderBusyError } from '../connectors/api-http.js';
+import { neverConnected } from '../connectors/network.js';
 import { postDetails } from './posts.js';
 import type { Connector, IncomingThread, IncomingThreadNode, IncomingThreadPost, Item, PostDetails, ThreadContext, ThreadCost, ThreadLimits, ThreadNode, ThreadView } from './types.js';
 
@@ -198,8 +199,16 @@ export class Threads {
       thread = await connector.thread!({ externalId: item.externalId, ...('ref' in target ? { ref: target.ref } : {}) }, { signal: AbortSignal.timeout(DEADLINE_MS), limits: THREAD_LIMITS, ...access });
       reservation?.settle(thread.billedMicros ?? cost?.maxMicros ?? null);
     } catch (error) {
-      // Conservative settlement: if the network call failed after reservation, keep the reservation because X may still have billed.
-      reservation?.settle(null);
+      // If nothing reached the provider before failing, refund the unsent portion (0 if Call 1 never connected, or Call 1's actual cost if Call 2 never connected).
+      if (neverConnected(error)) {
+        const spent = error instanceof Error && 'billedMicros' in error && typeof (error as { billedMicros?: unknown }).billedMicros === 'number'
+          ? (error as { billedMicros: number }).billedMicros
+          : 0;
+        reservation?.settle(spent);
+      } else {
+        // Conservative settlement: if the network call failed after connecting, keep the reservation because X may still have billed.
+        reservation?.settle(null);
+      }
       // What the provider said stays out of it, and whatever was read before is still shown.
       return failed(error instanceof ProviderBusyError ? `${connector.name} asked to slow down. Try again in a few minutes.` : `${connector.name} didn't return this conversation. Try again later.`);
     }

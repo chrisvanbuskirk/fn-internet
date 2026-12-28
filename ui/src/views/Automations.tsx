@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MAX_DIGEST_SHOWS, PODCAST_DIGEST_STARTER } from '../../../src/core/podcast-digest.ts';
 import { Archive, AudioLines, BookOpen, CalendarClock, CalendarDays, CircleAlert, CircleCheck, Clock, Cpu, Download, FileText, Filter, Folder, House, Inbox, MessageSquare, MessageSquareText, Play, Plus, Power, RefreshCw, Rss, Tag, Timer, Trash2 } from 'lucide-react';
-import { agentApi, clearPendingAutomationDraft, CREATE_AUTOMATION, openAgentDraft, peekPendingAutomationDraft, useAgentStatus, useChosenRuntime, useModels } from '../lib/agent.ts';
+import { agentApi, clearPendingAutomationDraft, CREATE_AUTOMATION, openAgentDraft, peekPendingAutomationDraft, useAgentStatus, useModels } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { hourLabel, moment, plural } from '../lib/format.ts';
@@ -218,7 +218,7 @@ const LOG_PAGE = 10;
 function AutomationList() {
   const { epoch, fail, navigate } = useApp();
   const agentStatus = useAgentStatus();
-  const { runtime } = useChosenRuntime(agentStatus);
+  const hasReadyAgent = agentStatus.runtimes.some(entry => entry.ready);
   const [list, setList] = useState<AutomationList | null>(null);
   const [others, setOthers] = useState<ScheduleOverview | null>(null);
   const [refreshes, setRefreshes] = useState<Page<RefreshRun> | null>(null);
@@ -259,7 +259,7 @@ function AutomationList() {
                   <span className="hint">Set the instruction, scope, and schedule yourself.</span>
                 </LinkRow>
               )}
-              {runtime && (
+              {hasReadyAgent && (
                 <LinkRow icon={MessageSquare} href="#agent" onClick={openCreateWithChat}>
                   <span className="form-link-title">Create with chat</span>
                   <span className="hint">Describe what to run and when, then review the card before saving.</span>
@@ -460,7 +460,7 @@ function DigestShows({ selected, onChange }: { selected: string[]; onChange(ids:
 function AutomationPage({ id }: { id: string }) {
   const { epoch, fail, navigate, announce, sources } = useApp();
   const agentStatus = useAgentStatus();
-  const { runtime } = useChosenRuntime(agentStatus);
+  const hasReadyAgent = agentStatus.runtimes.some(entry => entry.ready);
   const newDigest = id === 'new-podcast-digest';
   const starterRoute = id.startsWith('new-starter-');
   const starter = starterRoute ? RESEARCH_STARTERS.find(entry => entry.id === id.slice('new-starter-'.length)) : undefined;
@@ -611,7 +611,7 @@ function AutomationPage({ id }: { id: string }) {
       </div>
       <div className="single-scroll">
         <div className="form-column">
-          {id === 'new' && !draft.instruction && runtime && (
+          {id === 'new' && !draft.instruction && hasReadyAgent && (
             <Section>
               <LinkRow icon={MessageSquare} href="#agent" onClick={event => { event.preventDefault(); openAgentDraft(CREATE_AUTOMATION, navigate, 'automation'); }}>
                 <span className="form-link-title">Create with chat</span>

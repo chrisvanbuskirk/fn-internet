@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, FileText, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
-import { agentApi, agentFree, ask, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, claimRetry, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
 import { automationStarterPrompts } from '../lib/composer-draft.ts';
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
@@ -13,8 +13,8 @@ import { NETWORK_NAMES } from '../lib/people.ts';
 import { useOpenItem } from '../lib/open-item.ts';
 import { useSpeech } from '../lib/speech.tsx';
 import { settledMessages } from '../lib/live-turn.ts';
-import { notReadyReason } from '../lib/runtimes.ts';
-import type { AgentChat, AgentRuntimeStatus, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
+import { notReadyReason, storedRetryTarget } from '../lib/runtimes.ts';
+import type { AgentChat, AgentRuntimeStatus, AgentScope, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
 import { AgentSettingsLink, Answers, AskField, BusyElsewhere, FirstUseNotice, NotReady, runtimeChoices, RuntimeFooter, scheduleScrollToBottom, useCopy, useStickToBottom } from '../components/Ask.tsx';
 import { ChatSoFar, loadChat, Message, messageCopy, useStoredChatPoll } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
@@ -199,7 +199,7 @@ function ChatBar({ chat, automationNoteId, editing, actions, onMenu }: { chat: A
   );
 }
 
-function Conversation({ chatId, foundMessage, status, reload, editing, actions, onMenu, onSend, onDecided }: { chatId: string; foundMessage: string | null; status: AgentStatus; reload: number; editing: Editing | null; actions: ChatActions; onMenu(chat: AgentChat, place: MenuPlace): void; onSend(question: string, runtime: string, model: string | null): void; /** A card here was decided, so the list's waiting marks change. */ onDecided(): void }) {
+function Conversation({ chatId, foundMessage, status, reload, editing, actions, onMenu, onSend, onDecided }: { chatId: string; foundMessage: string | null; status: AgentStatus; reload: number; editing: Editing | null; actions: ChatActions; onMenu(chat: AgentChat, place: MenuPlace): void; onSend(question: string, runtime: string, model: string | null, scope?: AgentScope | null, suggested?: boolean): void; /** A card here was decided, so the list's waiting marks change. */ onDecided(): void }) {
   const { epoch, fail, loadStatus, loadSources, navigate } = useApp();
   const { openItem, openCitation } = useOpenItem();
   const [chat, setChat] = useState<AgentChat | null>(null);
@@ -209,8 +209,6 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const thread = useThread(threadKey);
   const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
   const busy = useAgentBusy();
-  // An automation's run is run again from its own page, and a program's question isn't the person's to send.
-  const mayAskAgain = !busy && !thread?.exchanges.length && Boolean(chat?.runtime && !chat.automationId && chat.origin !== 'program' && status.runtimes.some(entry => entry.id === chat.runtime && entry.ready));
   const apply = useCallback((found: { chat: AgentChat | null; messages: ChatMessage[] }) => {
     setChat(found.chat);
     setMessages(found.messages);
@@ -271,7 +269,8 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
           {settledMessages(messages, thread?.exchanges ?? []).map((message, index, all) => {
             const question = message.role === 'assistant' ? all.slice(0, index).reverse().find(entry => entry.role === 'user')?.text : undefined;
             const canAutomate = !chat?.automationId && chat?.origin !== 'item';
-            return <Message key={message.id} message={message} chatId={chatId} found={message.id === foundMessage} onDecided={decided} onAgain={mayAskAgain && question && index === all.length - 1 ? () => void agentFree().then(free => { if (free) onSend(question, chat!.runtime!, chat!.model); }) : undefined} onCited={openCitation} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={chat?.origin === 'home' ? 'home' : 'note'} />;
+            const retry = !busy && !thread?.exchanges.length ? storedRetryTarget(chat, all, index, status.runtimes) : null;
+            return <Message key={message.id} message={message} chatId={chatId} found={message.id === foundMessage} onDecided={decided} onAgain={retry ? () => void claimRetry(() => onSend(retry.question, retry.runtime, retry.model, retry.scope, retry.suggested)).catch(fail) : undefined} onCited={openCitation} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={chat?.origin === 'home' ? 'home' : 'note'} />;
           })}
           <Answers threadKey={threadKey} onOpen={item => openItem(item, item.seconds)} onChanged={decided} />
           <div ref={last} aria-hidden="true" />
@@ -702,16 +701,16 @@ export function AgentView() {
     return () => { current = false; clearTimeout(timer); };
   }, [epoch, reload, tab, trimmed]);
 
-  const send = (question: string, runtime: string, model: string | null) => {
+  const send = (question: string, runtime: string, model: string | null, scope: AgentScope | null = null, suggested = false) => {
     void (async () => {
       setFound(null);
       setIntent('default');
-      if (chatId) await ask(`chat:${chatId}`, null, question, runtime, model);
+      if (chatId) await ask(`chat:${chatId}`, scope, question, runtime, model, suggested);
       else {
         // No chat is made first. The server makes it once it has taken the message, and this opens it then, so a
         // message it refuses leaves no empty chat in the list.
         clearUnsent(NEW_CHAT);
-        await ask(NEW_CHAT, null, question, runtime, model, false, id => { navigate(`agent/${encodeURIComponent(id)}`); return `chat:${id}`; });
+        await ask(NEW_CHAT, scope, question, runtime, model, suggested, id => { navigate(`agent/${encodeURIComponent(id)}`); return `chat:${id}`; });
       }
       changed();
     })().catch(fail);

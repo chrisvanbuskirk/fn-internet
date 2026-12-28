@@ -706,3 +706,73 @@ test('explicitly attached item and post images reach the model inline, taint the
   await assert.rejects(pendingBegin, error => error.status === 409);
   assert.equal((await slowAgent.status()).busy, false, 'aborting image fetch releases the agent lock');
 });
+
+test('pre-started Stop leaves no orphaned chat, side-effect tools mark hasSideEffects, and late cancel keeps DB and stream aligned', async t => {
+  const { service, item } = await library(t);
+
+  // 1. Aborting while probing CLI search providers in begin() creates no orphaned chat or messages.
+  let releaseProbe;
+  const slowSearchRuntime = {
+    id: 'claude-code',
+    name: 'Claude',
+    async status() {
+      await new Promise(resolve => { releaseProbe = resolve; });
+      return { id: 'claude-code', name: 'Claude', provider: 'Anthropic', dataUrl: 'https://example.com', ready: true, version: '1.0.0', method: 'subscription', plan: null, versionChecked: true, problem: null };
+    },
+    async search() { return { results: [] }; },
+    async *turn() {},
+  };
+  const primary = new ScriptedRuntime([
+    [{ call: { name: 'note_save', args: { title: 'Saved note', body: 'Body text.' } } }, { hang: true }],
+    [{ call: { name: 'item_read', args: { id: item('rss').id } } }, { say: 'Read only.' }],
+    [{ say: `Finished citing item:${item('rss').id}.` }],
+  ]);
+  const agent = new Agent(service, { runtimes: [primary, slowSearchRuntime] });
+  const beforeChats = agent.listChats().total;
+  const abortBeforeStart = new AbortController();
+  const pending = agent.begin({ question: 'Hello', runtime: primary.id }, 'person', { signal: abortBeforeStart.signal });
+  // Wait for slowSearchRuntime.status() to be entered, then abort and release it.
+  for (let i = 0; i < 50 && !releaseProbe; i += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(releaseProbe, 'CLI search probe runs during begin()');
+  abortBeforeStart.abort('stopped');
+  releaseProbe();
+  await assert.rejects(pending, error => error.status === 409);
+  assert.equal(agent.listChats().total, beforeChats, 'pre-started Stop leaves no orphaned chat');
+
+  // Switch to an immediately ready single-runtime agent for side-effect & late-cancel checks.
+  const fastAgent = new Agent(service, { runtimes: [primary] });
+
+  // 2. Completed mutating tool (note_save) sets sideEffect on stream tool event and hasSideEffects on stored message.
+  const stopAfterSave = new AbortController();
+  const saveRun = await fastAgent.begin({ question: 'Save a note called Saved note with body text.' });
+  const saveEvents = [];
+  for await (const event of saveRun(stopAfterSave.signal)) {
+    saveEvents.push(event);
+    if (event.type === 'tool' && event.name === 'note_save') stopAfterSave.abort('stopped');
+  }
+  const saveToolEvent = saveEvents.find(event => event.type === 'tool' && event.name === 'note_save');
+  assert.equal(saveToolEvent?.status, 'ok');
+  assert.equal(saveToolEvent?.sideEffect, true);
+  const storedSave = fastAgent.readChat(saveRun.chatId).messages.items.at(-1);
+  assert.equal(storedSave.hasSideEffects, true);
+
+  // Pure local_read tool (item_read) sets neither sideEffect nor hasSideEffects.
+  const readEvents = await play(fastAgent, { ...question(item('rss')), fresh: true });
+  const readToolEvent = readEvents.find(event => event.type === 'tool' && event.name === 'item_read');
+  assert.equal(readToolEvent?.sideEffect, undefined);
+  const readChatId = ofType(readEvents, 'started')[0].chatId;
+  assert.equal(fastAgent.readChat(readChatId).messages.items.at(-1).hasSideEffects, undefined);
+
+  // 3. Aborting right when `citations` is yielded cannot make streamed error and SQLite error disagree.
+  const lateAbort = new AbortController();
+  const lateRun = await fastAgent.begin({ ...question(item('rss')), fresh: true });
+  const lateEvents = [];
+  for await (const event of lateRun(lateAbort.signal)) {
+    lateEvents.push(event);
+    if (event.type === 'citations') lateAbort.abort('stopped');
+  }
+  const storedLate = fastAgent.readChat(lateRun.chatId).messages.items.at(-1);
+  const streamedLateError = ofType(lateEvents, 'error')[0]?.message ?? null;
+  assert.equal(storedLate.error, null);
+  assert.equal(streamedLateError, storedLate.error, 'stream error and SQLite error stay identical on late cancel');
+});

@@ -59,7 +59,7 @@ export interface ServerInfo {
   schedule: { hours: number[]; running: boolean; nextRunAt: string | null; lastRunAt: string | null; lastOk: boolean | null; offlineSince?: string | null } | null;
 }
 export interface ServerStatus {
-  state: 'starting' | 'running' | 'stopped' | 'failed';
+  state: 'starting' | 'restoring' | 'running' | 'stopped' | 'failed';
   port: number;
   url: string;
   dataDir: string | null;
@@ -227,7 +227,7 @@ export interface ItemReferences {
 /** `scheduled` is false where the app's own schedule is off, so nothing runs by itself. */
 export interface AutomationList { items: Automation[]; scheduled: boolean }
 export type ChatCitation = import('../../../src/core/types.ts').AgentCitation & { available: boolean };
-export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; complete: boolean; error: string | null; createdAt: string }
+export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; scope?: AgentScope | null; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; complete: boolean; readUntrusted?: boolean; chosen?: boolean; hasSideEffects?: boolean; error: string | null; createdAt: string }
 export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId: string; chatTitle: string; archived: boolean; messageId: string | null; proposalId: string | null; role: 'user' | 'assistant' | null; createdAt: string; snippet: string; highlights: [number, number][] }
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string; hasAudio?: boolean }
 export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; model?: string; mime: 'audio/mpeg' | 'audio/wav'; bytes: number; chars: number; generatedAt: string }
@@ -283,7 +283,7 @@ export type AgentEvent =
   | { type: 'started'; chatId: string; messageId: string; runtime: string }
   | { type: 'text'; text: string }
   | { type: 'progress'; text: string }
-  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean }
+  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean; sideEffect?: boolean }
   | { type: 'search'; search: DirectorySearchChange }
   | { type: 'page'; page: OpenPageChange }
   | { type: 'ui'; action: UiWindowAction }

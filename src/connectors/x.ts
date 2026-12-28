@@ -194,6 +194,9 @@ export function createXConnector(fetcher: ApiFetcher = fetchApiJson): Connector 
         if (error instanceof ProviderRefusedError && error.status === 403) {
           extraNotes.push('Your X API plan did not allow reading recent replies.');
         } else {
+          // Call 1 already reached X; attach its billed cost so Threads.fetch settles Call 1 accurately instead of treating Call 2 neverConnected as 0.
+          const call1Micros = Math.min(X_THREAD_MAX_MICROS, billedPosts * POST_COST_MICROS + billedUsers * X_USER_READ_MICROS);
+          if (error instanceof Error) Object.assign(error, { billedMicros: call1Micros });
           throw error;
         }
       }
