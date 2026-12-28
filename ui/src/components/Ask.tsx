@@ -39,6 +39,15 @@ export function loginLabel({ id, method, plan, provider, ready }: AgentRuntimeSt
   return 'signed in';
 }
 
+/** Hover detail for the quiet composer footer so hostnames, plans, and version notes stay available without clutter. */
+export function runtimeTooltip(runtime: AgentRuntimeStatus): string {
+  const parts = [loginLabel(runtime)];
+  if (!runtime.versionChecked && runtime.version) {
+    parts.push(`version ${runtime.version} (not yet checked by this app)`);
+  }
+  return parts.join(' · ');
+}
+
 const CITED_LENGTH = 72;
 /** A long title is cut at a word, so a citation reads as part of the sentence. The whole title is in its tooltip. */
 const citedTitle = (title: string) => {
@@ -855,13 +864,14 @@ export function runtimeChoices(runtime: AgentRuntimeStatus, choices?: readonly A
 }
 
 /** Agent runtime switcher `<select>` shared across FirstUseNotice, AskField, and Agent Composer. */
-export function RuntimeSelect({ runtime, choices, disabled }: {
+export function RuntimeSelect({ runtime, choices, disabled, title }: {
   runtime: AgentRuntimeStatus;
   choices: readonly AgentRuntimeStatus[];
   disabled?: boolean;
+  title?: string;
 }) {
   return (
-    <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={disabled} onChange={event => chooseRuntime(event.currentTarget.value)}>
+    <select className="ask-runtime" aria-label="Agent" title={title} value={runtime.id} disabled={disabled} onChange={event => chooseRuntime(event.currentTarget.value)}>
       {choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}
     </select>
   );
@@ -1030,7 +1040,7 @@ export function ModelMenu({ runtime, value, disabled, onChange }: { runtime: str
   const standard = models.find(model => model.isDefault);
   const shown = models.some(model => model.id === value && !model.isDefault) ? value! : '';
   return <> · <select className="ask-runtime" aria-label="Model" value={shown} disabled={disabled} onChange={event => onChange(event.currentTarget.value || null)}>
-    <option value="">{standard && !/^default\b/i.test(standard.name) ? `Default (${standard.name})` : 'Default'}</option>
+    <option value="">{standard && !/^default\b/i.test(standard.name) ? standard.name : 'Default'}</option>
     {models.filter(model => !model.isDefault).map(model => <option key={model.id} value={model.id} title={model.description ?? undefined}>{model.name}</option>)}
   </select></>;
 }
@@ -1196,13 +1206,22 @@ export const AskField = forwardRef<HTMLInputElement, {
       {!runtime.ready && <NotReady runtime={runtime} />}
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
       <p className="ask-state">
-        {switcherChoices.length > 1 && !kept
-          ? <RuntimeSelect runtime={runtime} choices={switcherChoices} disabled={busy} />
-          : runtime.name}{runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />} · {loginLabel(runtime)}
-        {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
+        <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!kept} model={model} onModelChange={setModel} busy={busy} />
         {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
         {newChat && !busy && <> · {newChat}</>}
       </p>
     </form>
   );
 });
+
+/** Quiet runtime, model, and API-key indicator shared by AskField and the Agent composer. */
+export function RuntimeFooter({ runtime, choices, canSwitch, model, onModelChange, busy }: { runtime: AgentRuntimeStatus; choices: AgentRuntimeStatus[]; canSwitch: boolean; model: string | null; onModelChange(model: string | null): void; busy: boolean }) {
+  const tip = runtimeTooltip(runtime);
+  return <>
+    {canSwitch && choices.length > 1
+      ? <RuntimeSelect runtime={runtime} choices={choices} disabled={busy} title={tip} />
+      : <span title={tip}>{runtime.name}</span>}
+    {runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={onModelChange} />}
+    {runtime.ready && runtime.method === 'apiKey' && <span title="API key, billed to that key"> · API key</span>}
+  </>;
+}

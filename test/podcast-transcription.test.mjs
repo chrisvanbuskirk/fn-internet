@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { elevenLabsKeyterms, parseElevenLabsTranscript, parseWhisperProgress, transcribePodcast, transcriptionStatus } from '../dist/core/podcast-transcripts.js';
+import { elevenLabsKeyterms, parseElevenLabsTranscript, parseWhisperProgress, transcribePodcast, transcriptionStatus, whisperThreads } from '../dist/core/podcast-transcripts.js';
 
 // Stand-ins verify the real subprocess contract without downloading a model or making a model request.
 test('local transcription uses exact bounded commands, reports live progress, and cleans its temporary files', { skip: process.platform === 'win32' }, async t => {
@@ -25,6 +25,11 @@ if(args[0]==='-nostdin') {
  assert.ok(args.includes('-oj'));
  assert.ok(args.includes('-pp'));
  assert.equal(args[args.indexOf('-l')+1], 'auto');
+ assert.equal(args[args.indexOf('-bs')+1], '1');
+ assert.equal(args[args.indexOf('-bo')+1], '1');
+ assert.equal(args[args.indexOf('-mc')+1], '64');
+ const threads = Number(args[args.indexOf('-t')+1]);
+ assert.ok(Number.isInteger(threads) && threads >= 1 && threads <= 8);
  process.stderr.write('whisper_print_progress_callback: progress =  15%\\nwhisper_print_progress_callback: progress =  60%\\nwhisper_print_progress_callback: progress = 100%\\n');
  writeFileSync(args[args.indexOf('-of')+1]+'.json',JSON.stringify({transcription:[{offsets:{from:1200,to:3400},text:' Synthetic spoken words.'}]}));
 }
@@ -50,6 +55,16 @@ if(args[0]==='-nostdin') {
   const controller = new AbortController(); controller.abort();
   await assert.rejects(transcribePodcast(input, join(dir, 'cancelled'), tools, controller.signal));
   assert.equal(readdirSync(dir).some(name => name.startsWith('cancelled')), false);
+});
+
+test('whisperThreads scales safely with host core count', () => {
+  assert.equal(whisperThreads(1), 1);
+  assert.equal(whisperThreads(2), 2);
+  assert.equal(whisperThreads(4), 4);
+  assert.equal(whisperThreads(8), 4);
+  assert.equal(whisperThreads(12), 6);
+  assert.equal(whisperThreads(16), 8);
+  assert.equal(whisperThreads(32), 8);
 });
 
 test('parseWhisperProgress extracts bounded integer percentages', () => {

@@ -1613,7 +1613,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'thread_read',
-    description: 'Read the already-loaded conversation thread (ancestors and replies) around a Bluesky or Mastodon post in the library. Local read only (makes no network request); if the conversation has not been loaded yet, tell the person to click Load conversation on the post.',
+    description: 'Read the already-loaded conversation thread (ancestors, quoted post, and replies) around a Bluesky, Mastodon, or X post in the library. Local read only (makes no network request); if the conversation has not been loaded yet, tell the person to click Load conversation on the post.',
     inputSchema: z.strictObject({ id: identifier }),
     annotations: readOnly, effect: 'local_read', mcp: false,
     agent: {
@@ -1622,8 +1622,9 @@ export const TOOLS: readonly ToolDefinition[] = [
         const refused = itemRefusal(context, id);
         if (refused) return refused;
         const item = context.service.itemRead(id);
-        if (item.connectorId === 'x') return 'Conversations on X are not supported, because X charges per post.';
-        if (item.connectorId !== 'bluesky' && item.connectorId !== 'mastodon') return 'Only Bluesky and Mastodon posts have conversation threads.';
+        if (item.connectorId !== 'bluesky' && item.connectorId !== 'mastodon' && item.connectorId !== 'x') {
+          return 'Only Bluesky, Mastodon, and X posts have conversation threads.';
+        }
         return null;
       },
     },
@@ -1654,10 +1655,12 @@ export const TOOLS: readonly ToolDefinition[] = [
           ...(replies.length ? { replies } : {}),
         };
       };
+      const quoted = view.quoted ? compactNode(view.quoted, 2) : null;
       return {
         itemId: view.itemId,
         status: view.status,
         ancestors: view.ancestors.slice(0, 8).map(node => compactNode(node, 2)).filter(Boolean),
+        ...(quoted ? { quoted } : {}),
         replies: view.replies.slice(0, 16).map(node => compactNode(node, 0)).filter(Boolean),
       };
     },

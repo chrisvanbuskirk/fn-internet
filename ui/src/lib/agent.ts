@@ -164,8 +164,8 @@ export function useAgentBusy(): boolean {
   return useSyncExternalStore(subscribe, () => active !== null);
 }
 
-/** Keeps items already shown in answers current when they are saved or marked seen. */
-export function refreshCited(updated: Item): void {
+/** Keeps items already shown in answers current when they are saved, marked seen, or have full text fetched. */
+export function refreshCited(updated: Partial<Item> & { id: string }): void {
   for (const [key, thread] of threads) {
     if (!thread.exchanges.some(exchange => exchange.citations.some(item => item.id === updated.id))) continue;
     publish(key, current => ({ ...current, exchanges: current.exchanges.map(exchange => ({ ...exchange, citations: exchange.citations.map(item => item.id === updated.id ? { ...item, ...updated } : item) })) }));

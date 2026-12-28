@@ -1,5 +1,5 @@
 import { PodcastPlayer } from './PodcastPlayer.tsx';
-import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowLeft, ArrowUpRight, AudioLines, Bookmark, Check, Copy, Download, FileText, Link2, MessageSquare, Play, X } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
 import { api, itemImage } from '../lib/api.ts';
@@ -188,52 +188,87 @@ function RelatedShares({ itemId, onOpenItem }: { itemId: string; onOpenItem?: ((
   );
 }
 
+export type ItemTextPatch = Pick<Item, 'id'> & Partial<Pick<Item, 'hasText' | 'textWhole' | 'textTruncated'>>;
+
 /** The open item, wherever it was opened from. */
-export function Detail({ item, onToggle, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, onAskImage, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; /** Attaches an inspected image or prefills Ask about it. */ onAskImage?: ((request: ImageAskRequest) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
+export function Detail({ item, onToggle, onUpdate, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, onAskImage, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; /** Merges fetched text metadata in place without overwriting concurrent read/saved state or reloading an unread list. */ onUpdate?: ((patch: ItemTextPatch) => void) | undefined; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; /** Attaches an inspected image or prefills Ask about it. */ onAskImage?: ((request: ImageAskRequest) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
   const kind = kindOf(item);
   const when = item.publishedAt ?? item.fetchedAt;
   const reasons = 'reasons' in item && Array.isArray(item.reasons) ? item.reasons : [];
   const href = safeLink(item.url);
   const commentsHref = safeLink(item.commentsUrl);
   const text = kind === 'post' ? item.summary || item.title : item.summary;
-  const { announce, bumpEpoch, fail } = useApp();
+  const { announce, fail } = useApp();
   const post = kind === 'post' ? item.post : undefined;
   const [whole, setWhole] = useState<ItemText | null>(null);
+  const wholeRef = useRef<ItemText | null>(null);
+  wholeRef.current = whole;
+  const currentItemId = useRef(item.id);
+  currentItemId.current = item.id;
+  const textController = useRef<AbortController | null>(null);
+  const fetchSeq = useRef(0);
   const [fetchingText, setFetchingText] = useState(false);
   const [fetchNote, setFetchNote] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [scrollBox, setScrollBox] = useState<HTMLDivElement | null>(null);
   const [lightbox, setLightbox] = useState<{ images: LightboxImage[]; index: number } | null>(null);
   useEffect(() => {
+    fetchSeq.current += 1;
     setWhole(null);
+    wholeRef.current = null;
     setFetchNote(null);
     setFetchingText(false);
     setLightbox(null);
-    if (kind === 'post' || !item.hasText) return;
+    setCopied(false);
+  }, [item.id]);
+  useEffect(() => {
+    if (kind === 'post' || !item.hasText || wholeRef.current?.itemId === item.id) return;
     const controller = new AbortController();
-    void api<ItemText>(`/items/${encodeURIComponent(item.id)}/text`, { signal: controller.signal }).then(setWhole).catch(() => {});
-    return () => controller.abort();
+    textController.current = controller;
+    void api<ItemText>(`/items/${encodeURIComponent(item.id)}/text`, { signal: controller.signal }).then(loaded => {
+      if (currentItemId.current !== item.id || controller.signal.aborted) return;
+      // Never let a delayed stored excerpt downgrade a full article fetched in the meantime.
+      if (wholeRef.current?.itemId === item.id && wholeRef.current.whole && !loaded.whole) return;
+      wholeRef.current = loaded;
+      setWhole(loaded);
+    }).catch(() => {});
+    return () => {
+      controller.abort();
+      if (textController.current === controller) textController.current = null;
+    };
   }, [item.id, item.hasText, kind]);
-  useEffect(() => { setCopied(false); }, [item.id]);
   const activeWhole = whole && whole.itemId === item.id ? whole : null;
   const canFetchFullText = kind === 'article' && Boolean(href) && item.connectorId !== 'site' && !activeWhole?.whole && !item.textWhole;
   const fetchFullArticle = async () => {
     if (fetchingText) return;
+    const targetId = item.id;
+    const seq = ++fetchSeq.current;
+    textController.current?.abort();
+    textController.current = null;
     setFetchingText(true);
     setFetchNote(null);
     try {
-      const result = await api<ItemFetchTextResult>(`/items/${encodeURIComponent(item.id)}/fetch-text`, { method: 'POST', body: {} });
+      const result = await api<ItemFetchTextResult>(`/items/${encodeURIComponent(targetId)}/fetch-text`, { method: 'POST', body: {} });
+      const active = currentItemId.current === targetId && fetchSeq.current === seq;
       if ((result.status === 'fetched' || result.status === 'already_whole') && result.text) {
-        setWhole(result.text);
-        bumpEpoch();
-        announce('Full article loaded.');
-      } else {
+        if (active) {
+          wholeRef.current = result.text;
+          setWhole(result.text);
+          announce('Full article loaded.');
+        }
+        onUpdate?.({
+          id: targetId,
+          hasText: true,
+          ...(result.text.whole ? { textWhole: true as const } : {}),
+          ...(result.text.truncated ? { textTruncated: true as const } : {}),
+        });
+      } else if (active) {
         setFetchNote(result.message || 'Could not fetch full article text from this page.');
       }
     } catch (error) {
-      fail(error);
+      if (currentItemId.current === targetId && fetchSeq.current === seq) fail(error);
     } finally {
-      setFetchingText(false);
+      if (currentItemId.current === targetId && fetchSeq.current === seq) setFetchingText(false);
     }
   };
   const readTime = kind === 'article' ? readingTime(activeWhole ? activeWhole.text : item.summary) : null;
