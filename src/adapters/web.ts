@@ -643,6 +643,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           ]);
           if (signal.aborted) return;
         }
+        // Defer due automations while the computer looks offline or a scheduled refresh is still waiting to catch up after wake.
+        if (scheduler.status().offlineSince !== null || service.scheduleAnyDue()) return;
         const own = new AbortController();
         const leave = () => own.abort(signal.reason);
         signal.addEventListener('abort', leave, { once: true });
@@ -679,7 +681,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   }
   if (service.podcasts) {
     podcastWorkers.set(server, service.podcasts);
-    server.once('listening', () => service.podcasts.resume(track, Boolean(scheduler)));
+    server.once('listening', () => service.podcasts.resume(track, Boolean(scheduler), () => scheduler?.status().offlineSince !== null));
   }
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
@@ -1921,8 +1923,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (path === '/api/sync') {
           method(req, ['POST']); query(url, []);
           const input = z.object({ sourceId: z.string().min(1).max(200).optional(), section: z.string().min(1).max(40).optional() }).strict().refine(value => !(value.sourceId && value.section), 'Choose a source or a section.').parse(await readJson(req));
-          const { items, run } = await withSyncLock(() => service.collectNow(input, startedBy));
-          json(res, 200, { outcome: syncOutcome(items), ok: items.every(item => item.status === 'ok'), items, failures: items.filter(item => item.status === 'error'), run });
+          const { items, run, offline } = await withSyncLock(() => service.collectNow(input, startedBy));
+          if (!offline && items.some(item => item.status === 'ok')) scheduler?.markOnline();
+          json(res, 200, { outcome: syncOutcome(items), ok: !offline && items.every(item => item.status === 'ok'), items, failures: items.filter(item => item.status === 'error'), run, ...(offline ? { offline: true } : {}) });
         } else return false;
         return true;
       };

@@ -1640,10 +1640,10 @@ export class Store {
       const reason: 'paused' | 'no_people' | 'busy' | 'cooldown' | 'budget_exhausted' | null = !state.settings.enabled ? 'paused' : !this.xSources(accountId).some(source=>source.enabled) ? 'no_people' : state.leaseUntil && Date.parse(state.leaseUntil) > now ? 'busy'
         : !force && state.lastAttemptAt && now - Date.parse(state.lastAttemptAt) < X_COOLDOWN_MS ? 'cooldown' : available < 5 ? 'budget_exhausted' : null;
       const limit = Math.min(requested, 50, available);
-      if (reason) return { reason, limit: 0, cursor: state.cursor, days };
+      if (reason) return { reason, limit: 0, cursor: state.cursor, days, previousAttemptAt: state.lastAttemptAt };
       for(const day of days)this.db.prepare(`INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros`).run(accountId,day,limit*POST_COST_MICROS);
       this.db.prepare(`UPDATE x_feed_state SET lease_token=?,lease_until=?,last_attempt_at=? WHERE account_id=?`).run(token,new Date(now+120000).toISOString(),new Date(now).toISOString(),accountId);
-      return { reason: null, limit, cursor: state.cursor, days };
+      return { reason: null, limit, cursor: state.cursor, days, previousAttemptAt: state.lastAttemptAt };
     });
   }
 
@@ -1705,6 +1705,11 @@ export class Store {
 
   xFeedError(accountId: string, token: string, error: string) {
     this.db.prepare('UPDATE x_feed_state SET last_error=?,lease_token=NULL,lease_until=NULL WHERE account_id=? AND lease_token=?').run(error,accountId,token);
+  }
+
+  /** Restores `last_attempt_at` and releases the lease when a scheduled shared X fetch could not connect because the computer was offline. */
+  xFeedPutBack(accountId: string, token: string, previousAttemptAt: string | null) {
+    this.db.prepare('UPDATE x_feed_state SET last_attempt_at=?,lease_token=NULL,lease_until=NULL WHERE account_id=? AND lease_token=?').run(previousAttemptAt, accountId, token);
   }
 
   /**
@@ -1844,6 +1849,17 @@ export class Store {
       if (this.db.prepare('SELECT token FROM account_reconcile_leases WHERE provider = ?').get(provider)?.token === token) {
         this.db.prepare(`UPDATE account_reconciliation SET last_error = ?, next_check_at = ? WHERE provider = ? AND account_id = ?`)
           .run(error, new Date(now.getTime() + 3_600_000).toISOString(), provider, accountId);
+        this.db.prepare('DELETE FROM account_reconcile_leases WHERE provider = ? AND token = ?').run(provider, token);
+      }
+    });
+  }
+
+  /** Releases a reconciliation lease without recording an error or backing off when the host was offline before any page succeeded. */
+  reconciliationPutBack(provider: AccountSourceProvider, accountId: string, token: string, previousAttemptAt: string | null, previousNextCheckAt: string | null): void {
+    this.atomically(() => {
+      if (this.db.prepare('SELECT token FROM account_reconcile_leases WHERE provider = ?').get(provider)?.token === token) {
+        this.db.prepare('UPDATE account_reconciliation SET last_attempt_at = ?, next_check_at = ? WHERE provider = ? AND account_id = ?')
+          .run(previousAttemptAt, previousNextCheckAt, provider, accountId);
         this.db.prepare('DELETE FROM account_reconcile_leases WHERE provider = ? AND token = ?').run(provider, token);
       }
     });

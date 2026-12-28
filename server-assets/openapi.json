@@ -23785,6 +23785,10 @@
               }
             ],
             "description": "This refresh as the refresh log keeps it, for a section or everything. Null for one source, which isn't logged, or when nothing was collected."
+          },
+          "offline": {
+            "type": "boolean",
+            "description": "Present and true when the refresh stopped early because this computer went offline."
           }
         },
         "required": [
@@ -25545,6 +25549,7 @@
               "not_due",
               "in_progress",
               "locked",
+              "offline",
               "x_collection_off",
               "x_schedule_off"
             ]

@@ -182,6 +182,7 @@ export class RefreshScheduler {
   private retryAt: number | null = null;
   private offlineSince: string | null = null;
   private offlineTries = 0;
+  private lastTickAt: number;
   private running = false;
   private stopped = true;
   private lastRunAt: string | null = null;
@@ -190,11 +191,13 @@ export class RefreshScheduler {
 
   constructor(private readonly options: RefreshSchedulerOptions) {
     this.now = options.now ?? Date.now;
+    this.lastTickAt = this.now();
   }
 
   start(): void {
     this.stopped = false;
     const now = this.now();
+    this.lastTickAt = now;
     this.due = this.options.anyDue() ? now : nextRun(this.options.hours(), now);
     void this.tick();
   }
@@ -204,6 +207,12 @@ export class RefreshScheduler {
     this.due = null;
     this.retryAt = null;
     clearTimeout(this.timer);
+  }
+
+  /** Clears offline backoff immediately after a manual refresh succeeds online. */
+  markOnline(): void {
+    this.online();
+    if (!this.options.anyDue()) this.retryAt = null;
   }
 
   status(): ScheduleStatus {
@@ -221,12 +230,15 @@ export class RefreshScheduler {
   private async tick(): Promise<void> {
     if (this.stopped) return;
     const now = this.now();
+    // A wall-clock jump much larger than one tick means the machine woke from sleep: give Wi-Fi fresh 1-minute retries.
+    if (now - this.lastTickAt > TICK_MS * 2) this.offlineTries = 0;
+    this.lastTickAt = now;
     // Follow schedule changes in either direction: earlier, later, or turned off.
     const soonest = nextRun(this.options.hours(), now);
     if (soonest === null) {
       if (this.due !== null && this.due > now) this.due = null;
       this.retryAt = null;
-      this.offlineSince = null;
+      this.online();
     } else if (this.due === null || (this.due > now && soonest !== this.due)) {
       this.due = soonest;
     }
@@ -246,6 +258,8 @@ export class RefreshScheduler {
 
   private async fire(): Promise<void> {
     this.running = true;
+    const startedAt = this.now();
+    const nextWhileRunning = nextRun(this.options.hours(), startedAt);
     let retryIn: number | null = null;
     try {
       const outcome = await this.options.run();
@@ -267,8 +281,11 @@ export class RefreshScheduler {
     } finally {
       this.running = false;
       if (!this.stopped) {
-        this.due = nextRun(this.options.hours(), this.now());
-        this.retryAt = retryIn === null ? null : this.now() + retryIn;
+        const after = this.now();
+        this.due = nextRun(this.options.hours(), after);
+        // If a scheduled slot passed while a sleep-interrupted refresh was unwinding, catch up on the next tick instead of skipping it.
+        if (retryIn === null && nextWhileRunning !== null && nextWhileRunning <= after && this.options.anyDue()) retryIn = TICK_MS;
+        this.retryAt = retryIn === null ? null : after + retryIn;
       }
     }
   }

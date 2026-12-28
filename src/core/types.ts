@@ -852,7 +852,7 @@ export interface RefreshProgress {
 export interface AccountReconcileResult {
   provider: AccountSourceProvider;
   status: 'ok' | 'skipped' | 'error';
-  reason?: 'not_connected' | 'not_due' | 'in_progress' | 'locked' | XFollowCheckStop;
+  reason?: 'not_connected' | 'not_due' | 'in_progress' | 'locked' | 'offline' | XFollowCheckStop;
   added: number;
   existing: number;
   /** Managed sources newly absent, including those already manually paused. */

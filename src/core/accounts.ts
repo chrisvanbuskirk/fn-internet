@@ -10,7 +10,7 @@ import type { AccountProvider, AccountStatus } from './types.js';
 export type { AccountProvider } from './types.js';
 type ProviderAccountStatus = Omit<AccountStatus, 'reconciliation'>;
 export class AccountError extends Error {
-  constructor(message: string, readonly reason?: string) { super(message); }
+  constructor(message: string, readonly reason?: string, options?: ErrorOptions) { super(message, options); }
 }
 export interface AccountManagerOptions { apiFetcher?: ApiFetcher; tokenFetcher?: TokenFetcher; now?: () => number; builtInApps?: BuiltInApps; credentials?: CredentialStore; keyStore?: KeyStore }
 /**
@@ -212,7 +212,7 @@ export class AccountManager {
   }
   private async safeToken(...args: Parameters<TokenFetcher>): Promise<unknown> {
     try { return await this.token(...args); }
-    catch (error) { if (error instanceof OAuthTokenError) throw new AccountError(error.message, error.reason); throw new AccountError('Could not obtain account authorization. Check the OAuth client configuration and try again.'); }
+    catch (error) { if (error instanceof OAuthTokenError) throw new AccountError(error.message, error.reason); throw new AccountError('Could not obtain account authorization. Check the OAuth client configuration and try again.', undefined, { cause: error }); }
   }
   private async readApi(url: URL, provider: AccountProvider, accessToken: string, signal: AbortSignal): Promise<Record<string, unknown>> {
     try { return object(await this.api(url.href, { signal, bearerToken: accessToken, oauthProvider: provider })); }

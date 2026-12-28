@@ -132,6 +132,7 @@ export class PodcastLibrary {
   }>();
   private closed = false;
   private automatic = true;
+  private isOffline: (() => boolean) | undefined;
   /**
    * Whether this process looks through every download for chapters and pauses. A command that waits for one episode
    * turns it off, so it doesn't wait for the whole library, and the app or a scheduled refresh does those.
@@ -890,8 +891,9 @@ export class PodcastLibrary {
       } finally { this.scanning = null; }
     }
   }
-  resume(track: (work: Promise<void>) => void, automatic = true) {
+  resume(track: (work: Promise<void>) => void, automatic = true, isOffline?: () => boolean) {
     this.automatic = automatic;
+    this.isOffline = isOffline;
     this.closed = false;
     if (this.timer) return;
     track(this.start());
@@ -1057,7 +1059,7 @@ export class PodcastLibrary {
     this.cleanFiles();
     while (!this.closed) {
       const token = randomUUID();
-      const job = this.store.podcasts.claim(token, this.now(), this.automatic, lane);
+      const job = this.store.podcasts.claim(token, this.now(), this.automatic && !(lane === 'download' && this.isOffline?.()), lane);
       if (!job) return;
       const controller = new AbortController();
       this.active.set(lane, { token, itemId: job.itemId, controller });

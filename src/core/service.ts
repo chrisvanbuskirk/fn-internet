@@ -248,12 +248,35 @@ export class RequestKeyError extends Error {}
 const settled = (value: unknown): unknown => Array.isArray(value) ? value.map(settled)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, entry]) => [key, settled(entry)]))
   : value;
+function isTimeoutError(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error) || depth > 4) return false;
+  if (error.name === 'TimeoutError') return true;
+  if ('code' in error && error.code === 'ETIMEDOUT') return true;
+  if (['Feed request timed out.', 'Provider request timed out.', 'That feed took too long to read.'].includes(error.message)) return true;
+  return error.cause !== undefined && isTimeoutError(error.cause, depth + 1);
+}
+
+const NETWORK_DROP_CODES: ReadonlySet<string> = new Set(['ECONNRESET', 'EPIPE', 'ENETDOWN', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND']);
+const NETWORK_DROP_MESSAGES: ReadonlySet<string> = new Set([
+  'Feed response was interrupted.',
+  'Provider response was interrupted.',
+  'Feed host resolves to a non-public address.',
+  'Provider host resolves to a non-public address.',
+]);
+
+function isNetworkDrop(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error) || depth > 4) return false;
+  if ('code' in error && typeof error.code === 'string' && NETWORK_DROP_CODES.has(error.code)) return true;
+  if (NETWORK_DROP_MESSAGES.has(error.message)) return true;
+  return error.cause !== undefined && isNetworkDrop(error.cause, depth + 1);
+}
+
 function collectionFailure(error: unknown, fallback: CollectionReason = 'failed'): CollectionReason {
   if (error instanceof z.ZodError) return 'invalid_response';
   if (error instanceof CredentialsUnavailable) return 'credentials_locked';
   if (error instanceof ProviderBusyError) return 'rate_limited';
   if (!(error instanceof Error)) return fallback;
-  if (error.name === 'TimeoutError' || ['Feed request timed out.', 'Provider request timed out.', 'That feed took too long to read.'].includes(error.message)) return 'timeout';
+  if (isTimeoutError(error)) return 'timeout';
   // Only the transport's fixed HTTP message is recognized. A publisher's own words never enter the event.
   const status = error instanceof ProviderRefusedError && error.status ? error.status
     : Number(/^(?:Feed|Provider) returned HTTP (\d{3})\.$/.exec(error.message)?.[1]);
@@ -282,14 +305,26 @@ const ONE_SERVICE: ReadonlySet<string> = new Set(['youtube', 'bluesky', 'mastodo
 export const DOWN_AFTER = 3;
 /** How many places are asked before this computer is taken to be offline, and how long an answer that it isn't holds. */
 const REACH_HOSTS = 4;
-const ONLINE_FOR_MS = 60_000;
+const ONLINE_FOR_MS = 4_000;
 /** Where a kind of source is read from, for the ones that don't say it themselves. */
 const SERVICE_HOSTS: Readonly<Record<string, string>> = { youtube: 'www.youtube.com', bluesky: 'public.api.bsky.app', x: 'api.x.com' };
 function hostOf(source: Source): string | null {
   const { url, instance } = source.config as { url?: unknown; instance?: unknown };
   if (typeof instance === 'string') return instance;
-  if (typeof url === 'string' && URL.canParse(url)) return new URL(url).hostname;
+  if (typeof url === 'string' && URL.canParse(url)) {
+    const parsed = new URL(url);
+    return parsed.port && parsed.port !== '443' ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+  }
   return SERVICE_HOSTS[source.connectorId] ?? null;
+}
+
+const MULTI_PART_TLDS: ReadonlySet<string> = new Set(['co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'com.au', 'net.au', 'org.au', 'co.jp', 'co.nz', 'com.br', 'co.za']);
+function registrableDomain(target: string): string {
+  const host = target.replace(/^\[([^\]]+)\](?::\d+)?$/, '$1').replace(/:\d+$/, '').toLowerCase();
+  const labels = host.split('.').filter(Boolean);
+  if (labels.length <= 2) return host;
+  const tail2 = labels.slice(-2).join('.');
+  return MULTI_PART_TLDS.has(tail2) && labels.length >= 3 ? labels.slice(-3).join('.') : tail2;
 }
 /**
  * How many sources a refresh reads at once, by lane, and the lanes run side by side. Websites, podcasts, and YouTube's
@@ -1336,6 +1371,15 @@ export class InternetService {
       access = await this.accounts.accessToken('x');
       if (!access) throw new AccountError('X no longer has a saved sign-in. Reconnect X in Connections.');
     } catch (error) {
+      if (!force && neverConnected(error) && await this.looksOffline()) {
+        this.store.atomically(() => {
+          this.store.releaseXSpend(identity.id, reserved.days, reserved.limit * POST_COST_MICROS);
+          this.store.xFeedPutBack(identity.id, token, reserved.previousAttemptAt);
+          finish('offline');
+        });
+        this.cutOff.add(run);
+        return { status: 'skipped' as const, reason: 'offline' as const, fetched: 0, inserted: 0, budget: this.store.xBudget(identity.id, this.now()) };
+      }
       // Nothing went to X, so it charged nothing, and the allowance goes back.
       const message = `X collection didn't start: ${this.accountProblem(error) ?? 'signing in to X failed.'} Nothing was sent to X, so nothing was charged.`;
       this.store.atomically(() => {
@@ -1364,6 +1408,15 @@ export class InternetService {
       return {status:'ok' as const,fetched:batch.returned,inserted,hasMore:batch.hasMore,budget:this.store.xBudget(identity.id,this.now())};
     } catch (error) {
       if (neverConnected(error)) {
+        if (!force && await this.looksOffline()) {
+          this.store.atomically(() => {
+            this.store.releaseXSpend(identity.id, reserved.days, reserved.limit * POST_COST_MICROS);
+            this.store.xFeedPutBack(identity.id, token, reserved.previousAttemptAt);
+            finish('offline');
+          });
+          this.cutOff.add(run);
+          return { status: 'skipped' as const, reason: 'offline' as const, fetched: 0, inserted: 0, budget: this.store.xBudget(identity.id, this.now()) };
+        }
         const message = 'X couldn\'t be reached. Nothing was sent to it, so nothing was charged, and the allowance is back.';
         this.store.atomically(() => {
           this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*POST_COST_MICROS);
@@ -1458,6 +1511,8 @@ export class InternetService {
   }): Promise<AccountReconcileResult> {
     const token = randomUUID();
     const empty = { provider: spec.provider, added: 0, existing: 0, removed: 0, restored: 0, total: 0, checkedAt: null, nextCheckAt: null } as const;
+    const prevReconcile = this.store.reconciliationStatus(spec.provider, spec.accountId, spec.intervalHours);
+    let fetchedAnyPage = false;
     try {
       const acquired = this.store.acquireReconciliation(spec.provider, spec.accountId, token, new Date(this.now()), spec.force);
       if (acquired !== 'acquired') return { ...empty, ...spec.timing(), status: 'skipped', reason: acquired };
@@ -1476,6 +1531,7 @@ export class InternetService {
       for (let index = 0; index < 100; index++) {
         assertCurrent();
         const page = await spec.fetchPage(cursor, signal);
+        fetchedAnyPage = true;
         assertCurrent();
         if (page.reportedTotal !== undefined) {
           if (reportedTotal !== undefined && reportedTotal !== page.reportedTotal) throw new Error('Provider count changed during pagination.');
@@ -1502,6 +1558,10 @@ export class InternetService {
       spec.afterCommit?.();
       return { ...empty, ...counts, total: proposals.length, ...spec.timing(), status: 'ok' };
     } catch (cause) {
+      if (!spec.force && !fetchedAnyPage && neverConnected(cause) && await this.looksOffline()) {
+        this.store.reconciliationPutBack(spec.provider, spec.accountId, token, prevReconcile.lastAttemptAt, prevReconcile.nextCheckAt);
+        return { ...empty, ...spec.timing(), status: 'skipped', reason: 'offline' };
+      }
       const error = spec.formatError(cause);
       this.store.reconciliationError(spec.provider, spec.accountId, token, new Date(this.now()), error);
       return { ...empty, ...spec.timing(), status: 'error', error };
@@ -2232,12 +2292,36 @@ export class InternetService {
     return url ? this.images.get(url) : null;
   }
 
+  private reachOffset = 0;
+
+  private anyAccountReconcileDue(now: number): boolean {
+    const dueAt = (nextCheckAt: string | null) => nextCheckAt === null || Date.parse(nextCheckAt) <= now;
+    for (const provider of ['x', 'youtube'] as const) {
+      const account = this.accounts.accountIdentity(provider);
+      if (!account) continue;
+      if (provider === 'x' && this.xFollowCheckStop(account.id)) continue;
+      const rec = this.store.reconciliationStatus(provider, account.id, provider === 'x' ? 168 : 24);
+      if (dueAt(rec.nextCheckAt)) return true;
+    }
+    const bsky = this.blueskyStatus();
+    if (bsky.connected && dueAt(bsky.reconciliation.nextCheckAt)) return true;
+    const masto = this.mastodonStatus();
+    if (masto.connected && masto.reconciliation.lastCheckedAt && dueAt(masto.reconciliation.nextCheckAt)) return true;
+    return false;
+  }
+
   /** The scheduled sequence: check due account lists, then collect whatever is due. */
   async refresh() {
     const startedAt = this.now();
+    const initialDue = this.dueSources(startedAt);
+    const hasWork = initialDue.sources.length > 0 || initialDue.xFeed || this.podcasts.anyDue() || this.anyAccountReconcileDue(startedAt);
+    if (!hasWork) {
+      const retention = await this.retentionSweepDue();
+      return { outcome: 'idle' as const, ok: true, accounts: [], items: [], ...(retention ? { retention } : {}) };
+    }
     const collection = collectionRun('schedule', 'due', startedAt);
     // Asked before anything else, so an offline computer spends no X allowance and marks nothing as failed or tried.
-    if (await this.looksOffline(this.dueSources(startedAt).sources)) return { outcome: 'idle' as const, ok: false, accounts: [], items: [], offline: true };
+    if (await this.looksOffline(initialDue.sources)) return { outcome: 'idle' as const, ok: false, accounts: [], items: [], offline: true };
     const accounts = await this.accountReconcileDue();
     const due = this.dueSources(this.now());
     const progress = this.watchRefresh('due', 'schedule', startedAt, due.sources, due.xFeed);
@@ -2245,26 +2329,70 @@ export class InternetService {
     try { items = await this.collect(due.sources, due.xFeed, collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope: 'due', by: 'schedule', startedAt, sources: due.sources, items, accounts });
-    this.todayAfterRefresh('due', items);
+    const cutShort = this.cutOff.has(collection) || Boolean(progress?.stopping);
+    if (!cutShort) this.todayAfterRefresh('due', items);
     const retention = await this.retentionSweepDue();
     if (!this.cutOff.has(collection)) await this.podcasts.scheduled();
     return { outcome: syncOutcome(items, accounts.some(account => account.status === 'error')), ok: accounts.every(account => account.status !== 'error') && items.every(item => item.status !== 'error'), accounts, items, ...(run ? { run: run.id } : {}), ...(retention ? { retention } : {}), ...(this.cutOff.has(collection) ? { offline: true } : {}) };
   }
 
   /**
-   * Whether this computer looks offline: none of a few places that answered last time can be connected to now. A site that
-   * has closed didn't answer last time, so it can't make a working connection look like none. Sources about to be read are
-   * asked first, so this rarely contacts anything the refresh wouldn't.
+   * Whether this computer looks offline: none of a diverse, rotating sample of places that answered last time can be
+   * connected to now. Diversifying by registrable domain and rotating across retries stops a small outage from starving
+   * healthy feeds indefinitely.
    */
-  private async looksOffline(first: readonly Source[] = []): Promise<boolean> {
+  private async looksOffline(first: readonly Source[] = [], exclude?: ReadonlySet<string>): Promise<boolean> {
     if (!this.reach) return false;
-    const hosts = new Set<string>();
-    for (const source of [...first, ...this.collectable()]) {
-      const host = source.lastSyncedAt && !source.lastError ? hostOf(source) : null;
-      if (host) hosts.add(host);
-      if (hosts.size === REACH_HOSTS) break;
+    const freshCollectable = this.collectable();
+    const freshById = new Map(freshCollectable.map(source => [source.id, source]));
+    const ordered: Source[] = [];
+    const seenIds = new Set<string>();
+    for (const source of first) {
+      const fresh = freshById.get(source.id);
+      if (fresh && !seenIds.has(fresh.id)) { ordered.push(fresh); seenIds.add(fresh.id); }
     }
-    return hosts.size > 0 && !(await this.reach([...hosts]));
+    for (const source of freshCollectable) {
+      if (!seenIds.has(source.id)) { ordered.push(source); seenIds.add(source.id); }
+    }
+    const allTargets: string[] = [];
+    const seenTargets = new Set<string>();
+    const addTarget = (host: string | null) => {
+      if (host && !seenTargets.has(host)) { seenTargets.add(host); allTargets.push(host); }
+    };
+    for (const source of ordered) {
+      if (source.lastSyncedAt && !source.lastError) addTarget(hostOf(source));
+    }
+    // Include shared X feed when it has succeeded cleanly, so an X-only library with an empty timeline still has a reach probe.
+    if (this.store.xFeedConfigured()) {
+      const identity = this.accounts.accountIdentity('x');
+      if (identity) {
+        const state = this.store.xFeedState(identity.id);
+        if (state.lastCheckedAt && !state.lastError) addTarget('api.x.com');
+      }
+    }
+    if (!allTargets.length) return false;
+
+    // Prefer hosts that haven't just failed in this run, and distinct registrable domains so one down platform doesn't consume all 4 slots.
+    const preferred = exclude?.size ? allTargets.filter(target => !exclude.has(target)) : allTargets;
+    const candidates = preferred.length ? preferred : allTargets;
+    const diverse: string[] = [];
+    const secondary: string[] = [];
+    const seenDomains = new Set<string>();
+    for (const target of candidates) {
+      const domain = registrableDomain(target);
+      if (!seenDomains.has(domain)) { seenDomains.add(domain); diverse.push(target); }
+      else secondary.push(target);
+    }
+    const pool = [...diverse, ...secondary];
+    const start = pool.length > REACH_HOSTS ? this.reachOffset % pool.length : 0;
+    const probe: string[] = [];
+    for (let i = 0; i < Math.min(REACH_HOSTS, pool.length); i += 1) {
+      probe.push(pool[(start + i) % pool.length]!);
+    }
+    const reachable = await this.reach(probe);
+    if (reachable) return false;
+    if (pool.length > REACH_HOSTS) this.reachOffset = (start + REACH_HOSTS) % pool.length;
+    return true;
   }
 
   /** Refreshes now, whatever the schedule says. */
@@ -2281,12 +2409,14 @@ export class InternetService {
    * A source, a section, or everything, now. A section or everything goes in the refresh log, which `run` describes. One
    * source doesn't, because its own page already says how its last refresh went.
    */
-  async collectNow(input: { sourceId?: string; section?: unknown }, by: RefreshStartedBy): Promise<{ items: SyncResult[]; run: RefreshRunDetail | null }> {
+  async collectNow(input: { sourceId?: string; section?: unknown }, by: RefreshStartedBy): Promise<{ items: SyncResult[]; run: RefreshRunDetail | null; offline?: boolean }> {
     const startedAt = this.now();
     if (input.sourceId !== undefined) {
       const source = this.store.sourceGet(input.sourceId);
       if (source.connectorId === 'site') throw new AccountError('Signed-in site collection is no longer supported.');
-      return { items: await this.collect([source], source.connectorId === 'x', collectionRun(by, 'source', startedAt)), run: null };
+      const collection = collectionRun(by, 'source', startedAt);
+      const items = await this.collect([source], source.connectorId === 'x', collection);
+      return { items, run: null, ...(this.cutOff.has(collection) ? { offline: true } : {}) };
     }
     let scope: RefreshScope = 'all';
     let sources: Source[];
@@ -2303,9 +2433,9 @@ export class InternetService {
     try { items = await this.collect(sources, scope === 'all', collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope, by, startedAt, sources, items });
-    // Before this returns, so whoever reloads when the refresh ends sees the day's new selection.
-    this.todayAfterRefresh(scope, items);
-    return { items, run };
+    // Before this returns, so whoever reloads when the refresh ends sees the day's new selection — but never burn Today's re-pick on a cut-off run.
+    if (!this.cutOff.has(collection) && !progress?.stopping) this.todayAfterRefresh(scope, items);
+    return { items, run, ...(this.cutOff.has(collection) ? { offline: true } : {}) };
   }
 
   /**
@@ -2949,13 +3079,23 @@ export class InternetService {
       sources = sources.filter(source=>source.connectorId!=='x');
     }
     let onlineAt = -Infinity;
-    // Asked when a source couldn't be reached. Not for each one, because a library can hold many sites that have closed.
-    const wentOffline = async () => {
+    let offlineProbe: Promise<boolean> | null = null;
+    const failedHostsSinceOnline = new Set<string>();
+    // Coalesced mid-refresh reach probe with a short throttle, bypassed immediately if >=2 distinct hosts fail.
+    const wentOffline = async (failedHost?: string | null) => {
       if (this.cutOff.has(run)) return true;
-      if (this.now() - onlineAt < ONLINE_FOR_MS) return false;
-      if (await this.looksOffline(sources)) this.cutOff.add(run);
-      else onlineAt = this.now();
-      return this.cutOff.has(run);
+      if (failedHost) failedHostsSinceOnline.add(failedHost);
+      if (this.now() - onlineAt < ONLINE_FOR_MS && failedHostsSinceOnline.size < 2) return false;
+      if (offlineProbe) return offlineProbe;
+      offlineProbe = (async () => {
+        if (await this.looksOffline([], failedHostsSinceOnline)) this.cutOff.add(run);
+        else {
+          onlineAt = this.now();
+          failedHostsSinceOnline.clear();
+        }
+        return this.cutOff.has(run);
+      })().finally(() => { offlineProbe = null; });
+      return offlineProbe;
     };
     const slowedDown = new Map<string, CollectionReason>();
     // By kind, how many sources that worked last time have failed in a row. One that was already failing says nothing about the service.
@@ -3065,7 +3205,11 @@ export class InternetService {
         if (error instanceof ProviderBusyError) slowedDown.set(source.connectorId, 'rate_limit_wait');
         failureReason = collectionFailure(error, failureReason);
         // This computer's own connection went, which says nothing about the source, so it's due as if it was never tried.
-        if ((neverConnected(error) || failureReason === 'timeout') && await wentOffline()) {
+        // For legacy per-source X, ONLY neverConnected may put back (a timeout or drop may have already billed X).
+        const mayPutBack = source.connectorId === 'x'
+          ? neverConnected(error)
+          : (neverConnected(error) || failureReason === 'timeout' || isNetworkDrop(error));
+        if (mayPutBack && await wentOffline(hostOf(source))) {
           this.store.atomically(() => {
             this.store.syncPutBack(source.id, token, source.lastAttemptAt);
             this.store.collection.finish(run.id, source.id, 'offline', this.now());

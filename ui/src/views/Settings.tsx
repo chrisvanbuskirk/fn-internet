@@ -901,5 +901,13 @@ export function useHostState(): HostState {
   useEffect(() => {
     if (server.state === 'running') void api<ServerInfo>('/server').then(setInfo).catch(fail);
   }, [epoch, fail, server.state, settings]);
+  const offlineSince = info?.schedule?.offlineSince ?? null;
+  useEffect(() => {
+    if (server.state !== 'running' || !offlineSince) return;
+    const timer = window.setInterval(() => {
+      void api<ServerInfo>('/server').then(setInfo).catch(() => {});
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [offlineSince, server.state]);
   return { settings, setSettings, info, autostart, setAutostart, theme };
 }

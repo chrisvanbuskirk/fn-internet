@@ -182,15 +182,80 @@ export async function resolvePublic(hostname: string, signal: AbortSignal): Prom
 }
 
 const REACH_TIMEOUT_MS = 5_000;
+const HAPPY_EYEBALLS_DELAY_MS = 250;
 
-/** Opens a connection to a public host and closes it again. Nothing is sent. */
-async function connects(hostname: string, signal: AbortSignal): Promise<true> {
+function parseReachTarget(target: string): { hostname: string; port: number } {
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(target);
+  if (bracketed) return { hostname: bracketed[1]!, port: bracketed[2] ? Number(bracketed[2]) : 443 };
+  const sep = target.lastIndexOf(':');
+  if (sep > 0 && target.indexOf(':') === sep && /^\d+$/.test(target.slice(sep + 1))) {
+    const port = Number(target.slice(sep + 1));
+    if (port >= 1 && port <= 65_535) return { hostname: target.slice(0, sep), port };
+  }
+  return { hostname: target, port: 443 };
+}
+
+/** Opens a connection to a public host (and optional custom port) and closes it again. Nothing is sent. Races IPv6/IPv4 so blackholed IPv6 never blocks IPv4. */
+async function connects(target: string, signal: AbortSignal): Promise<true> {
+  const { hostname, port } = parseReachTarget(target);
   const candidates = await resolvePublicCandidates(hostname, signal);
-  return withAddressFallback(candidates, signal, pinned => new Promise<true>((resolve, reject) => {
-    const socket = net.connect({ host: pinned.address, port: 443, family: pinned.family, signal });
-    socket.once('connect', () => { socket.destroy(); resolve(true); });
-    socket.once('error', error => { socket.destroy(); reject(Object.assign(error, { preResponse: true })); });
-  }));
+  if (candidates.length <= 1) {
+    const pinned = candidates[0]!;
+    return new Promise<true>((resolve, reject) => {
+      const socket = net.connect({ host: pinned.address, port, family: pinned.family, signal });
+      socket.once('connect', () => { socket.destroy(); resolve(true); });
+      socket.once('error', error => { socket.destroy(); reject(error); });
+    });
+  }
+  return new Promise<true>((resolve, reject) => {
+    const sockets: net.Socket[] = [];
+    let settled = false;
+    let remaining = candidates.length;
+    let stagger: ReturnType<typeof setTimeout> | undefined;
+    let lastError: unknown;
+    const cleanup = () => {
+      clearTimeout(stagger);
+      signal.removeEventListener('abort', onAbort);
+      for (const socket of sockets) { if (!socket.destroyed) socket.destroy(); }
+    };
+    const done = (ok: boolean, error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (ok) resolve(true);
+      else reject(error ?? new Error('Host unreachable.'));
+    };
+    const onAbort = () => done(false, signal.reason ?? new Error('Probe aborted.'));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    let startedSecond = false;
+    const launch = (pinned: PublicAddress, isFirst: boolean) => {
+      if (settled) return;
+      const socket = net.connect({ host: pinned.address, port, family: pinned.family, signal });
+      sockets.push(socket);
+      socket.once('connect', () => done(true));
+      socket.once('error', error => {
+        socket.destroy();
+        lastError = error;
+        remaining -= 1;
+        if (isFirst && !startedSecond && !settled) {
+          startedSecond = true;
+          clearTimeout(stagger);
+          launch(candidates[1]!, false);
+        } else if (remaining <= 0) {
+          done(false, lastError);
+        }
+      });
+    };
+    launch(candidates[0]!, true);
+    stagger = setTimeout(() => {
+      if (!startedSecond && !settled) {
+        startedSecond = true;
+        launch(candidates[1]!, false);
+      }
+    }, HAPPY_EYEBALLS_DELAY_MS);
+    stagger.unref?.();
+  });
 }
 
 /** Whether any of these hosts can be connected to, all asked at once. When none can, this computer looks offline. */

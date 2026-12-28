@@ -23,6 +23,7 @@ const WORDS: Readonly<Record<string, string>> = {
   ETIMEDOUT: 'The site took too long to answer.',
   ENETUNREACH: 'The site couldn\'t be reached from this computer.',
   EHOSTUNREACH: 'The site couldn\'t be reached from this computer.',
+  EHOSTDOWN: 'The site couldn\'t be reached from this computer.',
   ENETDOWN: 'The site couldn\'t be reached from this computer.',
   EADDRNOTAVAIL: 'The site couldn\'t be reached from this computer.',
   EPROTO: 'A secure connection to the site couldn\'t be made.',

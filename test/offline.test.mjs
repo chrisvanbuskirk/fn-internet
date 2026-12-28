@@ -275,3 +275,74 @@ test('the API says the computer is offline with a code of its own, and shows it 
   assert.equal(refused.data.code, 'offline');
   assert.match(refused.data.error, /looks offline/);
 });
+
+test('blackholed IPv6 falls back to IPv4 in anyReachable instead of falsely declaring offline', async t => {
+  t.mock.method(dns, 'lookup', async () => [{ address: '2001:4860:4860::8888', family: 6 }, { address: '8.8.8.8', family: 4 }]);
+  const families = [];
+  t.mock.method(net, 'connect', options => {
+    families.push(options.family);
+    const socket = Object.assign(new EventEmitter(), { destroyed: false, destroy() { this.destroyed = true; } });
+    // IPv6 blackholes (never emits connect or error), while IPv4 connects immediately.
+    if (options.family === 4) queueMicrotask(() => socket.emit('connect'));
+    return socket;
+  });
+  assert.equal(await anyReachable(['dual.example.com']), true);
+  assert.deepEqual(families, [6, 4]);
+});
+
+test('DNS timeout and non-public DNS resolve to ProviderUnreachedError so X allowance is not forfeited', async t => {
+  t.mock.method(dns, 'lookup', async () => [{ address: '192.168.1.1', family: 4 }]);
+  await assert.rejects(
+    fetchApiJson('https://api.x.com/2/users/1/tweets', { signal: new AbortController().signal, bearerToken: 'secret' }),
+    error => error instanceof ProviderUnreachedError && neverConnected(error),
+  );
+  t.mock.method(dns, 'lookup', () => new Promise(() => {}));
+  await assert.rejects(
+    fetchApiJson('https://api.x.com/2/users/1/tweets', { signal: AbortSignal.timeout(40), bearerToken: 'secret' }),
+    error => error instanceof ProviderUnreachedError && neverConnected(error),
+  );
+});
+
+test('four unreachable hosts rotate on retry so healthy hosts are not starved forever, and custom HTTPS ports are preserved', async t => {
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'li-rotate-')));
+  const clock = { now: new Date(2026, 10, 2, 13).getTime() };
+  const down = new Set();
+  const connector = {
+    id: 'rss', name: 'rss', description: 'Synthetic', configSchema: z.object({ url: z.url() }).strict(),
+    sync: async source => {
+      if (down.has(source.name)) throw noAddress();
+      return { items: [{ externalId: `${source.name}-${clock.now}`, url: 'https://example.com/a', title: 'A', kind: 'article' }] };
+    },
+  };
+  const service = new InternetService(dir, [connector], { now: () => clock.now });
+  const probed = [];
+  service.reach = async hosts => {
+    probed.push([...hosts]);
+    return hosts.some(h => !down.has(h.split('.')[0]));
+  };
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  for (let i = 0; i < 6; i += 1) {
+    const s = service.sourceAdd({ connectorId: 'rss', name: `host${i}`, config: { url: `https://host${i}.org${i === 5 ? ':8443' : ''}/feed` } });
+    clock.now += 1000;
+    await service.sync(s.id);
+  }
+  for (let i = 0; i < 4; i += 1) down.add(`host${i}`);
+  clock.now += 86_400_000;
+
+  // First attempt probes first 4 (oldest first: host0..host3, all down -> offline), rotating offset; second attempt probes hosts 4 & 5 (with :8443!) and succeeds!
+  const first = await service.refresh();
+  assert.equal(first.offline, true, `expected first refresh offline, probed=${JSON.stringify(probed)}`);
+  const second = await service.refresh();
+  assert.equal(second.offline, undefined);
+  assert.ok(probed[1].includes('host5.org:8443'), `expected custom port in rotated probe: ${JSON.stringify(probed)}`);
+});
+
+test('refresh with nothing due returns idle without entering an offline retry loop', async t => {
+  const { service, network, add } = library(t);
+  add('one');
+  await service.collectNow({}, 'app');
+  network.online = false;
+  const outcome = await service.refresh();
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.offline, undefined);
+});
