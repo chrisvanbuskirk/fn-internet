@@ -518,7 +518,7 @@ export function finishRestore(dataDir: string, options: { quarantineIfLibraryInt
       }
     }
     // Remove any leftover sidecars (-wal, -shm, -journal) that could corrupt the newly placed database.
-    for (const part of ['-wal', '-shm', '-journal'] as const) {
+    for (const part of DB_PARTS.slice(1)) {
       if (existsSync(path + part)) rmSync(path + part, { force: true });
     }
     if (existsSync(path)) {
@@ -547,19 +547,15 @@ const HOST_SETTING_KEYS = [
  * credentials to old endpoints, re-enables revoked permissions, or bypasses X spending controls.
  * Fails closed on SQLITE_BUSY/SQLITE_LOCKED; skips cleanly only when `from` is missing or damaged.
  */
-export function carryHostState(from: string | DatabaseSync, to: string): void {
-  const ownsFrom = typeof from === 'string';
-  if (ownsFrom && !existsSync(from)) return;
+export function carryHostState(fromDb: DatabaseSync, to: string): void {
   let spent: Record<string, unknown>[] = [];
   let xFeedRows: Record<string, unknown>[] = [];
   let hasXFeedTable = false;
   let reconcileRows: Record<string, unknown>[] = [];
-  let hostSettings = new Map<string, string | null>();
+  const hostSettings = new Map<string, string | null>();
   let channelAttempts: { key: string; value: string }[] = [];
   let disabledXSources = false;
-  let fromDb: DatabaseSync | undefined;
   try {
-    fromDb = ownsFrom ? new DatabaseSync(from, { readOnly: true }) : from;
     const tables = new Set(fromDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
     if (tables.has('x_post_budget')) {
       spent = fromDb.prepare('SELECT account_id, day, used_micros FROM x_post_budget').all();
@@ -588,10 +584,6 @@ export function carryHostState(from: string | DatabaseSync, to: string): void {
     if (libraryFault(error) === 'busy') throw error;
     // A damaged or pre-schema live DB cannot supply current host state; keepEverything's closed defaults stand.
     return;
-  } finally {
-    if (ownsFrom) {
-      try { fromDb?.close(); } catch { /* Best effort. */ }
-    }
   }
 
   const db = new DatabaseSync(to);
@@ -636,8 +628,8 @@ export function carryHostState(from: string | DatabaseSync, to: string): void {
       const set = db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)');
       const del = db.prepare('DELETE FROM library_settings WHERE key = ?');
       for (const [key, value] of hostSettings) {
+        // Removing unset keys clears closed restore defaults (including `agent.readable` when the live library used default sharing).
         if (value !== null) set.run(key, value);
-        else if (key === 'agent.readable') del.run(key); // Current library had default sharing (no explicit override).
         else del.run(key);
       }
       for (const row of channelAttempts) {
@@ -649,11 +641,6 @@ export function carryHostState(from: string | DatabaseSync, to: string): void {
   } finally {
     db.close();
   }
-}
-
-/** Kept as an export alias for callers/tests referencing X spending carryover directly. */
-export function carryXSpending(from: string, to: string): void {
-  carryHostState(from, to);
 }
 
 /** How many copies made before an upgrade are kept. Each is a whole library, so older ones go as new ones arrive. */

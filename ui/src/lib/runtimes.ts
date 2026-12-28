@@ -16,7 +16,7 @@ export function notReadyReason({ name, problem }: Pick<AgentRuntimeStatus, 'name
 }
 
 /** An ask field puts a question that was never taken back in its box. Everywhere else, only Try again has it. */
-export const KEEPS_ITS_WORDS = /^(?:item|section|note|home):/;
+const KEEPS_ITS_WORDS = /^(?:item|section|note|home):/;
 
 export interface RetryTarget {
   question: string;

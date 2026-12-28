@@ -16,7 +16,7 @@ import { FontTiles, PaletteTiles, ThemeTiles } from '../components/Appearance.ts
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
-import { backupKind, ConfirmRestore, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
+import { backupKind, ConfirmRestore, OlderBackupsRow, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
@@ -391,11 +391,7 @@ function BackupSection() {
           </div>
         </Row>
       ))}
-      {!showAllBackups && libraryBackups.length > 6 && (
-        <Row label={`${libraryBackups.length - 6} older ${libraryBackups.length - 6 === 1 ? 'backup' : 'backups'}`}>
-          <button type="button" className="btn btn-small" onClick={() => setShowAllBackups(true)}>Show all {libraryBackups.length}</button>
-        </Row>
-      )}
+      {!showAllBackups && <OlderBackupsRow total={libraryBackups.length} shown={6} onShowAll={() => setShowAllBackups(true)} />}
     </Section>
   );
 }

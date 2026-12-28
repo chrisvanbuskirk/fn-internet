@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { moment, sizeText } from '../lib/format.ts';
+import { moment, plural, sizeText } from '../lib/format.ts';
 import { native } from '../lib/native.ts';
 import type { OwnBackup } from '../lib/types.ts';
 import { Row } from './form.tsx';
@@ -37,14 +37,25 @@ export function ConfirmRestore({ file, broken = false, busy, onRestore, onCancel
   );
 }
 
+/** Expand row shown when a backup list is capped to the most recent snapshots. */
+export function OlderBackupsRow({ total, shown, onShowAll }: { total: number; shown: number; onShowAll(): void }) {
+  if (total <= shown) return null;
+  return (
+    <Row label={`${plural(total - shown, 'older backup')}`}>
+      <button type="button" className="btn btn-small" onClick={onShowAll}>Show all {total}</button>
+    </Row>
+  );
+}
+
 /** Rows for backups, read from their folder without opening the library, for when it can't be opened to ask. */
 export function RestoreList({ onRestored, onProblem }: { onRestored(): void | Promise<void>; onProblem(message: string): void }) {
   const [files, setFiles] = useState<OwnBackup[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [showAll, setShowAll] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const load = useCallback(() => {
+  useEffect(() => {
     let active = true;
     setFiles(null);
     setLoadError(null);
@@ -57,8 +68,7 @@ export function RestoreList({ onRestored, onProblem }: { onRestored(): void | Pr
       },
     );
     return () => { active = false; };
-  }, []);
-  useEffect(() => load(), [load]);
+  }, [attempt]);
   const restore = useCallback(async (file: OwnBackup) => {
     setBusy(true);
     try { await native.restoreBackup(file.name); rememberRestored(file); setChosen(null); await onRestored(); }
@@ -69,7 +79,7 @@ export function RestoreList({ onRestored, onProblem }: { onRestored(): void | Pr
   if (loadError) {
     return (
       <Row label="Could not read the backups folder" hint={loadError}>
-        <button type="button" className="btn btn-small" onClick={() => void load()}>Try again</button>
+        <button type="button" className="btn btn-small" onClick={() => setAttempt(count => count + 1)}>Try again</button>
       </Row>
     );
   }
@@ -83,10 +93,6 @@ export function RestoreList({ onRestored, onProblem }: { onRestored(): void | Pr
         <button type="button" className="btn btn-small" aria-label={`Restore the backup from ${moment(entry.createdAt)}`} onClick={() => setChosen(entry.name)}>Restore…</button>
       </Row>
     ))}
-    {!showAll && files.length > 5 && (
-      <Row label={`${files.length - 5} older ${files.length - 5 === 1 ? 'backup' : 'backups'}`}>
-        <button type="button" className="btn btn-small" onClick={() => setShowAll(true)}>Show all {files.length}</button>
-      </Row>
-    )}
+    {!showAll && <OlderBackupsRow total={files.length} shown={5} onShowAll={() => setShowAll(true)} />}
   </>;
 }

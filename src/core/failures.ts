@@ -57,6 +57,9 @@ export interface StartFailure {
 
 const START_CODES: Readonly<Record<LibraryFault, StartFailure['code']>> = { damaged: 'library_damaged', full: 'disk_full', busy: 'library_in_use', 'no-access': 'library_no_access' };
 
+const effectiveFault = (error: unknown): LibraryFault | null =>
+  libraryFault(error) ?? (hasSystemCode(error, ACCESS_CODES) ? 'no-access' : null);
+
 /**
  * Why the server couldn't start, for the person in front of it. The app wrote its own errors to be read, so those pass
  * whole. Anything else came from Node, SQLite, or a mistake in the code, so it's named when it's known, and left to the
@@ -64,7 +67,7 @@ const START_CODES: Readonly<Record<LibraryFault, StartFailure['code']>> = { dama
  */
 export function startFailure(error: unknown): StartFailure {
   const written = appWrote(error);
-  const fault = libraryFault(error) ?? (hasSystemCode(error, ACCESS_CODES) ? 'no-access' : null);
+  const fault = effectiveFault(error);
   if (fault) return { code: START_CODES[fault], message: written ? oneLine((error as Error).message) : START_WORDS[fault] };
   return { code: 'startup_failed', message: written ? oneLine((error as Error).message) : null };
 }
@@ -79,14 +82,13 @@ function appWrote(error: unknown): boolean {
 /** What the app wrote about a failure, or a plain sentence for a library that can't be used, or null when there's neither. */
 export function knownReason(error: unknown): string | null {
   if (appWrote(error)) return oneLine((error as Error).message);
-  const fault = libraryFault(error) ?? (hasSystemCode(error, ACCESS_CODES) ? 'no-access' : null);
+  const fault = effectiveFault(error);
   return fault && FAULT_WORDS[fault];
 }
 
 /** The same for a terminal or a program, which would rather have a raw message than none. */
 export function plainReason(error: unknown, otherwise: string): string {
-  const fault = libraryFault(error) ?? (hasSystemCode(error, ACCESS_CODES) ? 'no-access' : null);
-  return fault ? knownReason(error)! : error instanceof Error ? error.message : otherwise;
+  return effectiveFault(error) ? knownReason(error)! : error instanceof Error ? error.message : otherwise;
 }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -135,16 +137,20 @@ function whereabouts(error: Error): string {
   return '';
 }
 
+function errorLabel(error: Error): string {
+  const code = 'errcode' in error && typeof error.errcode === 'number' ? `SQLite ${error.errcode}` : errorCode(error);
+  const kind = error.name === 'Error' ? error.constructor.name : error.name;
+  return `${kind}${code ? ` ${code}` : ''}`;
+}
+
 function causeTrail(error: Error, redact: (text: string) => string): string {
   const parts: string[] = [];
   const seen = new Set<unknown>([error]);
   let current: unknown = error.cause;
   while (current instanceof Error && !seen.has(current) && parts.length < 2) {
     seen.add(current);
-    const code = 'errcode' in current && typeof current.errcode === 'number' ? `SQLite ${current.errcode}` : errorCode(current);
-    const kind = current.name === 'Error' ? current.constructor.name : current.name;
     const text = sanitizeText(current.message, redact, 120);
-    parts.push(`${kind}${code ? ` ${code}` : ''}${text ? `: ${text}` : ''}`);
+    parts.push(`${errorLabel(current)}${text ? `: ${text}` : ''}`);
     current = current.cause;
   }
   return parts.length ? ` (caused by ${parts.join(' -> ')})` : '';
@@ -157,11 +163,9 @@ function causeTrail(error: Error, redact: (text: string) => string): string {
  */
 export function failureLine(what: string, error: unknown, redact: (text: string) => string = text => text): string {
   if (!(error instanceof Error)) return `${what}: something that isn't an error was thrown`;
-  const code = 'errcode' in error && typeof error.errcode === 'number' ? `SQLite ${error.errcode}` : errorCode(error);
   const text = sanitizeText(error.message, redact, 300);
-  const kind = error.name === 'Error' ? error.constructor.name : error.name;
   const where = whereabouts(error);
-  const line = `${what}: ${kind}${code ? ` ${code}` : ''}: ${text || 'no message'}${causeTrail(error, redact)}${where}`;
+  const line = `${what}: ${errorLabel(error)}: ${text || 'no message'}${causeTrail(error, redact)}${where}`;
   return oneLine(redact(scrubGenericSecrets(line)));
 }
 

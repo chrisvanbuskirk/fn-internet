@@ -304,7 +304,7 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
       {earlier.map((message, index) => {
         const question = message.role === 'assistant' ? earlier.slice(0, index).reverse().find(entry => entry.role === 'user')?.text : undefined;
         const canAutomate = !threadKey.startsWith('item:') && !threadKey.startsWith('note:') && threadKey !== 'onboarding' && !threadKey.startsWith('onboarding:');
-        const retry = !busy && !running && !hasLiveExchange ? storedRetryTarget(stored.chat, earlier, index, agentStatus.runtimes) : null;
+        const retry = !busy && !hasLiveExchange ? storedRetryTarget(stored.chat, earlier, index, agentStatus.runtimes) : null;
         return <Message key={message.id} message={message} chatId={stored.chatId} found={false} onDecided={decided} onAgain={retry ? () => void claimRetry(async () => { await ask(threadKey, retry.scope, retry.question, retry.runtime, retry.model, retry.suggested); }).catch(fail) : undefined} onCited={cited} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={threadKey.startsWith('home:') ? 'home' : 'note'} openInAgent={!threadKey.startsWith('chat:') ? stored.chatId : undefined} />;
       })}
     </section>

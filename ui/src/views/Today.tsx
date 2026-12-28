@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCheck, RefreshCcw } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
-import { agentStatusChecked, FILL_MY_LIBRARY, setComposerDraft, useAgentStatus, useChosenRuntime } from '../lib/agent.ts';
+import { agentStatusChecked, FILL_MY_LIBRARY, setComposerDraft, useAgentStatus } from '../lib/agent.ts';
 import { dateText, localDate, plural } from '../lib/format.ts';
 import { keepAfter, SHOW_CHOICES, sectionChoices, todayShows, type Show } from '../lib/list-filter.ts';
 import type { DailyEdition, Item } from '../lib/types.ts';
@@ -16,8 +16,7 @@ const SECTIONS = [
 export function Today() {
   const { sources, status, epoch, fail, announce, navigate, openConnections, openOnboarding, refreshAll, refreshing, loadStatus } = useApp();
   const agentStatus = useAgentStatus();
-  const { runtime, ready: runtimes } = useChosenRuntime(agentStatus);
-  const hasReadyAgent = Boolean(runtime?.ready || runtimes.length > 0);
+  const hasReadyAgent = agentStatus.runtimes.some(entry => entry.ready);
   // The empty state's buttons wait for the agent's status, so the main one never changes under a click.
   const agentChecked = agentStatusChecked(agentStatus);
   const [edition, setEdition] = useState<DailyEdition | null>(null);

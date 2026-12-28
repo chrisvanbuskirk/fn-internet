@@ -547,10 +547,7 @@ async function requestJson(url: URL, parentSignal: AbortSignal, extraHeaders: Re
   } catch (error) {
     if (error instanceof ProviderUnreachedError) throw error;
     const parentTimedOut = parentSignal.aborted && parentSignal.reason instanceof Error && parentSignal.reason.name === 'TimeoutError';
-    if (phase === 'dns') {
-      if (timeout.aborted || parentTimedOut || neverConnected(error)) throw new ProviderUnreachedError('Provider could not be reached.');
-      if (parentSignal.aborted) throw new Error('Provider request canceled.');
-    }
+    if (phase === 'dns' && (timeout.aborted || parentTimedOut || neverConnected(error))) throw new ProviderUnreachedError('Provider could not be reached.');
     if (parentTimedOut || timeout.aborted) throw new Error('Provider request timed out.');
     if (parentSignal.aborted) throw new Error('Provider request canceled.');
     if (error instanceof ApiRequestError) throw error;

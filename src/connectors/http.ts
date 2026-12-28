@@ -199,18 +199,11 @@ function parseReachTarget(target: string): { hostname: string; port: number } {
 async function connects(target: string, signal: AbortSignal): Promise<true> {
   const { hostname, port } = parseReachTarget(target);
   const candidates = await resolvePublicCandidates(hostname, signal);
-  if (candidates.length <= 1) {
-    const pinned = candidates[0]!;
-    return new Promise<true>((resolve, reject) => {
-      const socket = net.connect({ host: pinned.address, port, family: pinned.family, signal });
-      socket.once('connect', () => { socket.destroy(); resolve(true); });
-      socket.once('error', error => { socket.destroy(); reject(error); });
-    });
-  }
   return new Promise<true>((resolve, reject) => {
     const sockets: net.Socket[] = [];
     let settled = false;
     let remaining = candidates.length;
+    let startedSecond = candidates.length <= 1;
     let stagger: ReturnType<typeof setTimeout> | undefined;
     let lastError: unknown;
     const cleanup = () => {
@@ -228,8 +221,13 @@ async function connects(target: string, signal: AbortSignal): Promise<true> {
     const onAbort = () => done(false, signal.reason ?? new Error('Probe aborted.'));
     if (signal.aborted) { onAbort(); return; }
     signal.addEventListener('abort', onAbort, { once: true });
-    let startedSecond = false;
-    const launch = (pinned: PublicAddress, isFirst: boolean) => {
+    const startSecond = () => {
+      if (startedSecond || settled) return;
+      startedSecond = true;
+      clearTimeout(stagger);
+      launch(candidates[1]!);
+    };
+    const launch = (pinned: PublicAddress) => {
       if (settled) return;
       const socket = net.connect({ host: pinned.address, port, family: pinned.family, signal });
       sockets.push(socket);
@@ -238,23 +236,15 @@ async function connects(target: string, signal: AbortSignal): Promise<true> {
         socket.destroy();
         lastError = error;
         remaining -= 1;
-        if (isFirst && !startedSecond && !settled) {
-          startedSecond = true;
-          clearTimeout(stagger);
-          launch(candidates[1]!, false);
-        } else if (remaining <= 0) {
-          done(false, lastError);
-        }
+        if (!startedSecond) startSecond();
+        else if (remaining <= 0) done(false, lastError);
       });
     };
-    launch(candidates[0]!, true);
-    stagger = setTimeout(() => {
-      if (!startedSecond && !settled) {
-        startedSecond = true;
-        launch(candidates[1]!, false);
-      }
-    }, HAPPY_EYEBALLS_DELAY_MS);
-    stagger.unref?.();
+    launch(candidates[0]!);
+    if (!startedSecond) {
+      stagger = setTimeout(startSecond, HAPPY_EYEBALLS_DELAY_MS);
+      stagger.unref?.();
+    }
   });
 }
 

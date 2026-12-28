@@ -61,7 +61,7 @@ export function Home() {
   openRef.current = open;
   const agent = useAgentStatus();
   const { runtime, ready: runtimes } = useChosenRuntime(agent);
-  const hasReadyAgent = Boolean(runtime?.ready || runtimes.length > 0);
+  const hasReadyAgent = runtimes.length > 0;
   // The empty state's buttons wait for the agent's status, so the main one never changes under a click.
   const agentChecked = agentStatusChecked(agent);
   const [nextChat, setNextChat] = useState(newChat);

@@ -324,7 +324,7 @@ function registrableDomain(target: string): string {
   const labels = host.split('.').filter(Boolean);
   if (labels.length <= 2) return host;
   const tail2 = labels.slice(-2).join('.');
-  return MULTI_PART_TLDS.has(tail2) && labels.length >= 3 ? labels.slice(-3).join('.') : tail2;
+  return MULTI_PART_TLDS.has(tail2) ? labels.slice(-3).join('.') : tail2;
 }
 /**
  * How many sources a refresh reads at once, by lane, and the lanes run side by side. Websites, podcasts, and YouTube's
@@ -1366,20 +1366,21 @@ export class InternetService {
     this.store.atomically(() => {
       for (const target of targets) this.store.collection.started(run.id, target.id);
     });
+    const skipOffline = () => {
+      this.store.atomically(() => {
+        this.store.releaseXSpend(identity.id, reserved.days, reserved.limit * POST_COST_MICROS);
+        this.store.xFeedPutBack(identity.id, token, reserved.previousAttemptAt);
+        finish('offline');
+      });
+      this.cutOff.add(run);
+      return { status: 'skipped' as const, reason: 'offline' as const, fetched: 0, inserted: 0, budget: this.store.xBudget(identity.id, this.now()) };
+    };
     let access: string | undefined;
     try {
       access = await this.accounts.accessToken('x');
       if (!access) throw new AccountError('X no longer has a saved sign-in. Reconnect X in Connections.');
     } catch (error) {
-      if (!force && neverConnected(error) && await this.looksOffline()) {
-        this.store.atomically(() => {
-          this.store.releaseXSpend(identity.id, reserved.days, reserved.limit * POST_COST_MICROS);
-          this.store.xFeedPutBack(identity.id, token, reserved.previousAttemptAt);
-          finish('offline');
-        });
-        this.cutOff.add(run);
-        return { status: 'skipped' as const, reason: 'offline' as const, fetched: 0, inserted: 0, budget: this.store.xBudget(identity.id, this.now()) };
-      }
+      if (!force && neverConnected(error) && await this.looksOffline()) return skipOffline();
       // Nothing went to X, so it charged nothing, and the allowance goes back.
       const message = `X collection didn't start: ${this.accountProblem(error) ?? 'signing in to X failed.'} Nothing was sent to X, so nothing was charged.`;
       this.store.atomically(() => {
@@ -1408,15 +1409,7 @@ export class InternetService {
       return {status:'ok' as const,fetched:batch.returned,inserted,hasMore:batch.hasMore,budget:this.store.xBudget(identity.id,this.now())};
     } catch (error) {
       if (neverConnected(error)) {
-        if (!force && await this.looksOffline()) {
-          this.store.atomically(() => {
-            this.store.releaseXSpend(identity.id, reserved.days, reserved.limit * POST_COST_MICROS);
-            this.store.xFeedPutBack(identity.id, token, reserved.previousAttemptAt);
-            finish('offline');
-          });
-          this.cutOff.add(run);
-          return { status: 'skipped' as const, reason: 'offline' as const, fetched: 0, inserted: 0, budget: this.store.xBudget(identity.id, this.now()) };
-        }
+        if (!force && await this.looksOffline()) return skipOffline();
         const message = 'X couldn\'t be reached. Nothing was sent to it, so nothing was charged, and the allowance is back.';
         this.store.atomically(() => {
           this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*POST_COST_MICROS);
@@ -2357,23 +2350,16 @@ export class InternetService {
     if (!this.reach) return false;
     const freshCollectable = this.collectable();
     const freshById = new Map(freshCollectable.map(source => [source.id, source]));
-    const ordered: Source[] = [];
-    const seenIds = new Set<string>();
-    for (const source of first) {
-      const fresh = freshById.get(source.id);
-      if (fresh && !seenIds.has(fresh.id)) { ordered.push(fresh); seenIds.add(fresh.id); }
-    }
-    for (const source of freshCollectable) {
-      if (!seenIds.has(source.id)) { ordered.push(source); seenIds.add(source.id); }
-    }
     const allTargets: string[] = [];
     const seenTargets = new Set<string>();
     const addTarget = (host: string | null) => {
       if (host && !seenTargets.has(host)) { seenTargets.add(host); allTargets.push(host); }
     };
-    for (const source of ordered) {
-      if (source.lastSyncedAt && !source.lastError) addTarget(hostOf(source));
-    }
+    const consider = (source: Source | undefined) => {
+      if (source?.lastSyncedAt && !source.lastError) addTarget(hostOf(source));
+    };
+    for (const source of first) consider(freshById.get(source.id));
+    for (const source of freshCollectable) consider(source);
     // Include shared X feed when it has succeeded cleanly, so an X-only library with an empty timeline still has a reach probe.
     if (this.store.xFeedConfigured()) {
       const identity = this.accounts.accountIdentity('x');
@@ -3347,13 +3333,17 @@ export class InternetService {
     return paid.length ? { mode: 'per_source', posts: paid.reduce((sum, source) => sum + (Number(source.config.limit) || 10), 0) } : { mode: 'none', posts: 0 };
   }
 
+  private withNoteAudio(note: Note): Note {
+    return this.briefingAudio.meta(note.id, noteTextDigest(note.title, note.body)) ? { ...note, hasAudio: true } : note;
+  }
+
   noteList(query: unknown = {}): PositionedPage<Note> {
     const { query: text, limit, offset, after } = z.object({ query: z.string().trim().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(50), offset: z.number().int().min(0).max(1_000_000).default(0), after: afterField })
       .strict().refine(value => !(value.after && value.query !== undefined), { message: 'Search results page by offset only.', path: ['after'] }).parse(query);
     const terms = text === undefined ? null : searchTerms(text);
     if (terms?.length === 0) return { items: [], total: 0, limit, offset, nextOffset: null, nextAfter: null };
     const page = this.store.noteList({ terms, limit, offset, ...(after ? { after } : {}) });
-    return { ...page, items: page.items.map(note => this.briefingAudio.meta(note.id, noteTextDigest(note.title, note.body)) ? { ...note, hasAudio: true } : note) };
+    return { ...page, items: page.items.map(note => this.withNoteAudio(note)) };
   }
 
   searchPodcastTranscripts(input: unknown) { return searchPodcastTranscripts(this.store, input); }
@@ -3366,7 +3356,7 @@ export class InternetService {
   noteRead(id: string): Note {
     const note = this.store.noteFind(id);
     if (!note) throw new Error('Note not found.');
-    return this.briefingAudio.meta(id, noteTextDigest(note.title, note.body)) ? { ...note, hasAudio: true } : note;
+    return this.withNoteAudio(note);
   }
 
   noteSave(input: unknown, createdBy: Note['createdBy']): Note {
@@ -4681,7 +4671,7 @@ export class InternetService {
       else if (change.kind === 'source') sources.push(change.source);
       else if (change.kind === 'episode') feed.episodes.push(change.episode);
       else if (change.kind === 'chat') feed.chats?.push(change.chat);
-      else if (change.kind === 'note') feed.notes.push(this.briefingAudio.meta(change.note.id, noteTextDigest(change.note.title, change.note.body)) ? { ...change.note, hasAudio: true } : change.note);
+      else if (change.kind === 'note') feed.notes.push(this.withNoteAudio(change.note));
       else feed.gone.push(change.gone);
     }
     feed.sources = this.sourceViews(sources);

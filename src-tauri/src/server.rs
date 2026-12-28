@@ -739,7 +739,7 @@ mod tests {
         let mut inner = test_inner(2);
 
         let stale = spawn_dummy_run();
-        let rejected = inner.install_run(1, stale).err().expect("stale generation must be rejected");
+        let rejected = inner.install_run(1, stale).expect_err("stale generation must be rejected");
         terminate_run(rejected);
         assert!(inner.run.is_none());
 
@@ -748,7 +748,7 @@ mod tests {
         assert!(inner.run.is_some());
 
         let duplicate = spawn_dummy_run();
-        let rejected = inner.install_run(2, duplicate).err().expect("duplicate run must be rejected");
+        let rejected = inner.install_run(2, duplicate).expect_err("duplicate run must be rejected");
         terminate_run(rejected);
 
         if let Some(run) = inner.run.take() {

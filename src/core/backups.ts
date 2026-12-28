@@ -12,7 +12,8 @@ const FOLDER = 'backups';
 const NAMES = /^fn-internet-(chats-|auto-|before-restore-|before-upgrade-\d{1,4}-)?(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})\.(?:sqlite|ndjson)$/;
 const AUTO_NAME = /^fn-internet-auto-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})\.sqlite$/;
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
-const DB_SIDECARS = ['', '-wal', '-shm', '-journal'] as const;
+const DB_AUX_SIDECARS = ['-wal', '-shm', '-journal'] as const;
+const DB_SIDECARS = ['', ...DB_AUX_SIDECARS] as const;
 
 export function isBackupFilename(name: string): boolean {
   return typeof name === 'string' && basename(name) === name && NAMES.test(name);
@@ -52,7 +53,7 @@ function stamp(now: Date): string {
 function destination(dataDir: string, name: string, out: string | undefined): string {
   if (!out) {
     const folder = join(dataDir, FOLDER);
-    if (existsSync(folder)) assertRealDirectory(folder);
+    assertRealDirectory(folder);
     privateDirectory(folder);
     return join(folder, name);
   }
@@ -171,7 +172,7 @@ export function deleteBackup(dataDir: string, name: string): boolean {
   const path = join(folder, name);
   if (!existsSync(path)) return false;
   // A damaged library that was set aside can have its write-ahead log or journal beside it.
-  for (const part of ['-wal', '-shm', '-journal', '']) rmSync(path + part, { force: true });
+  for (const part of [...DB_AUX_SIDECARS, '']) rmSync(path + part, { force: true });
   return true;
 }
 
@@ -217,7 +218,6 @@ export function listBackups(dataDir: string): BackupFile[] {
 export function restoreBackup(file: string, to: string): RestoredLibrary {
   const source = resolve(file);
   const target = resolve(to);
-  if (!existsSync(source)) throw new Error('That backup file does not exist.');
   assertNotSymlinkFile(source, 'That backup file does not exist.');
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
   try {
@@ -256,7 +256,6 @@ export function restoreLibrary(dataDir: string, name: string, now: Date): Restor
   const backupsDir = join(dataDir, FOLDER);
   assertRealDirectory(backupsDir);
   const source = join(backupsDir, name);
-  if (!existsSync(source)) throw new RefusedError('That backup is no longer there.');
   assertNotSymlinkFile(source, 'That backup is no longer there.');
 
   const releaseRestoreLock = acquireRestoreLock(dataDir);
@@ -287,7 +286,7 @@ export function restoreLibrary(dataDir: string, name: string, now: Date): Restor
     // Seal staged DB back to DELETE journal mode and fsync so no uncheckpointed WAL frames can be lost on rename.
     const stagedDb = join(staging, LIBRARY_FILE);
     sealLibraryFile(stagedDb);
-    for (const part of ['-wal', '-shm', '-journal'] as const) {
+    for (const part of DB_AUX_SIDECARS) {
       if (existsSync(stagedDb + part)) rmSync(stagedDb + part, { force: true });
     }
     const fd = openSync(stagedDb, constants.O_RDONLY);

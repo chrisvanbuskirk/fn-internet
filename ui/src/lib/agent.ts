@@ -574,7 +574,7 @@ export async function askAgain(key: string, id: number, targetKey?: string, onRo
   await claimRetry(async () => {
     const latest = threads.get(key)?.exchanges.find(exchange => exchange.id === id);
     if (!latest || latest.running) return;
-    const destKey = targetKey && targetKey !== key ? targetKey : key;
+    const destKey = targetKey || key;
     // The server kept the one it started, so that stays above. One it never took is replaced.
     if (!latest.started && destKey === key) {
       publish(key, thread => ({ ...thread, exchanges: thread.exchanges.filter(exchange => exchange.id !== id) }));
