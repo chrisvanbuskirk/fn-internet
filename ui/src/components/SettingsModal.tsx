@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AudioLines, Bot, HardDrive, House, Info, KeyRound, Laptop, Search, Server, Sliders, X as Close } from 'lucide-react';
+import { AudioLines, Bot, HardDrive, House, KeyRound, Laptop, Search, Server, Sliders, X as Close } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { keysBanner } from '../lib/keys.ts';
@@ -9,7 +9,7 @@ import type { Account, BlueskyStatus, ConnectorInfo, MastodonStatus, SignInReque
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { TwoPaneModal } from './TwoPaneModal.tsx';
 import { BlueskyPage, MastodonPage, XPage, YouTubePage } from '../views/ConnectionDetail.tsx';
-import { AboutPane, AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
+import { AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
 
 function navIcon(id: SettingsSection): ReactNode {
   switch (id) {
@@ -25,7 +25,6 @@ function navIcon(id: SettingsSection): ReactNode {
     case 'account-mastodon': return <MastodonGlyph size={13} />;
     case 'devices': return <Laptop size={15} />;
     case 'server': return <Server size={15} />;
-    case 'about': return <Info size={15} />;
   }
 }
 
@@ -66,7 +65,7 @@ export function SettingsModal({
   onSelect(section: SettingsSection, anchor?: string): void;
   onClose(): void;
 }) {
-  const { server, keys, epoch, sources, openSourceSettings } = useApp();
+  const { server, keys, epoch, homeFrame, sources, openSourceSettings } = useApp();
   const host = useHostState();
   const titleId = useId();
   const listboxId = useId();
@@ -155,7 +154,9 @@ export function SettingsModal({
     };
   }, [section, anchor, scrollNonce]);
 
-  const settingHits = useMemo(() => searchSettings(query), [query]);
+  // Home is a Mac window of its own, so elsewhere there's nothing on its page to set.
+  const listed = (id: SettingsSection) => id !== 'home' || homeFrame?.available !== false;
+  const settingHits = useMemo(() => searchSettings(query).filter(hit => hit.section !== 'home' || homeFrame?.available !== false), [homeFrame?.available, query]);
   const sourceHits = useMemo(() => searchSourceSettings(query, sources), [query, sources]);
   const allHits = useMemo(
     () => [
@@ -182,8 +183,7 @@ export function SettingsModal({
     if (id === 'account-youtube') return dots.youtube ? 'on' : null;
     if (id === 'account-bluesky') return dots.bluesky ? 'on' : null;
     if (id === 'account-mastodon') return dots.mastodon ? 'on' : null;
-    if (id === 'server') return serverProblem ? 'problem' : null;
-    if (id === 'about') return updateAvailable ? 'accent' : null;
+    if (id === 'server') return serverProblem ? 'problem' : updateAvailable ? 'accent' : null;
     return null;
   };
 
@@ -304,7 +304,7 @@ export function SettingsModal({
               SETTINGS_GROUPS.map(group => (
                 <div key={group.id} className="settings-nav-group">
                   <p className="settings-nav-label">{group.label}</p>
-                  {SETTINGS_ITEMS.filter(item => item.group === group.id).map(item => {
+                  {SETTINGS_ITEMS.filter(item => item.group === group.id && listed(item.id)).map(item => {
                     const dot = badgeState(item.id);
                     const dotLabel = dot ? DOT_LABELS[dot] : null;
                     return (
@@ -342,7 +342,6 @@ export function SettingsModal({
       {section === 'account-mastodon' && <div id="settings-account-mastodon"><MastodonPage embedded /></div>}
       {section === 'devices' && <DevicesPane host={host} approvedDevice={approvedDevice} />}
       {section === 'server' && <ServerPane host={host} />}
-      {section === 'about' && <AboutPane version={server.version} />}
     </TwoPaneModal>
   );
 }

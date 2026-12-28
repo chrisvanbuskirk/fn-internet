@@ -5,7 +5,7 @@ import { keysBanner, keysMayChange } from './lib/keys.ts';
 import { AppContext, useApp, type AppContextValue, type Route, type SidePanel } from './lib/context.ts';
 import { routeFromHash } from './lib/routes.ts';
 import { isNetwork } from './lib/people.ts';
-import { settingsSectionFromHash, type SettingsSection } from './lib/settings-nav.ts';
+import { settingsAnchorFromHash, settingsSectionFromHash, type SettingsSection } from './lib/settings-nav.ts';
 import { connectionsSectionFromHash, sourceSettingsIdFromHash, type ConnectionsSection } from './lib/connections-nav.ts';
 import { DIRECTORY_SEARCH_EVENT } from './lib/directory-search.ts';
 import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
@@ -79,7 +79,7 @@ function UiActionBridge() {
           return;
         }
         if (action.ui === 'open_view') {
-          if (action.view === 'settings') { openSettings((action.settingsSection as SettingsSection | undefined) ?? 'general'); return; }
+          if (action.view === 'settings') { const place = `settings/${action.settingsSection ?? 'general'}`; openSettings(settingsSectionFromHash(place) ?? 'general', settingsAnchorFromHash(place)); return; }
           if (action.view === 'connections') { openConnections('all'); return; }
           if (action.view === 'source' && action.sourceId) { navigate(`source/${encodeURIComponent(action.sourceId)}`); return; }
           if (action.view === 'folder' && action.folder) { navigate(`folder/${encodeURIComponent(action.folder)}`); return; }
@@ -104,7 +104,7 @@ export function App() {
   const initialOverlay = initialSettingsOverlay !== null || initialConnectionsOverlay !== null || initialSourceOverlay !== null;
   const initialContentHash = initialOverlay ? 'today' : ((location.hash.startsWith('#') ? location.hash.slice(1) : location.hash).trim() || 'today');
   const [route, setRoute] = useState<Route>(() => (initialOverlay ? { view: 'today', sourceId: null } : parseRoute()));
-  const [settingsModal, setSettingsModal] = useState<{ section: SettingsSection; anchor?: string; nonce: number } | null>(() => (initialSettingsOverlay ? { section: initialSettingsOverlay, nonce: 0 } : null));
+  const [settingsModal, setSettingsModal] = useState<{ section: SettingsSection; anchor?: string; nonce: number } | null>(() => (initialSettingsOverlay ? { section: initialSettingsOverlay, anchor: settingsAnchorFromHash(location.hash), nonce: 0 } : null));
   const [connectionsModal, setConnectionsModal] = useState<ConnectionsSection | null>(() => initialConnectionsOverlay);
   const lastSettingsSection = useRef<SettingsSection>(initialSettingsOverlay ?? 'general');
   const lastContentHash = useRef<string>(initialContentHash);
@@ -643,7 +643,7 @@ export function App() {
         setConnectionsModal(null);
         setSourceSettingsId(null);
         scrollNonce.current += 1;
-        setSettingsModal({ section: settingsOverlay, nonce: scrollNonce.current });
+        setSettingsModal({ section: settingsOverlay, anchor: settingsAnchorFromHash(location.hash), nonce: scrollNonce.current });
         setError(null);
         return;
       }
@@ -792,7 +792,7 @@ export function App() {
                 {update.status === 'available' && (
                   <>
                     <button type="button" className="btn btn-small" onClick={() => void native.installUpdate().catch(fail)}>Install and restart</button>
-                    <button type="button" className="banner-link" onClick={() => openSettings('about')}>Settings</button>
+                    <button type="button" className="banner-link" onClick={() => openSettings('server', 'settings-about')}>Settings</button>
                     <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDismissedUpdate(update.version)}><Close size={14} /></button>
                   </>
                 )}

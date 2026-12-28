@@ -4,7 +4,7 @@ import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { groupRules, type GroupRule } from '../lib/group-rules.ts';
 import { useApp, useTask } from '../lib/context.ts';
-import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
+import { keysRow, moveKeysCommand, PLAIN_FILES_WARNING } from '../lib/keys.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
 import type { SettingsSection } from '../lib/settings-nav.ts';
@@ -380,7 +380,7 @@ function BackupSection() {
     announce('Backup settings saved.');
   });
   return (
-    <Section id="settings-backups" title="Backups" footer="Private snapshots of your whole library, chats and notes included, with provider keys and sign-ins left out. Automatic backups prune older automatic copies once the limit is reached; a chat you delete stays in older copies until they age out or you remove them.">
+    <Section id="settings-backups" title="Backups" footer="Private snapshots of your whole library, chats and notes included, without keys or sign-ins. Automatic backups prune older automatic copies once the limit is reached; a chat you delete stays in older copies until they age out or you remove them.">
       <Row icon={History} label={latest ? `Last backup ${moment(latest.createdAt)}` : 'No backups yet'} hint={settings.lastAutoError ?? undefined} />
       <Row icon={Clock} label="Automatic backups" hint="Made quietly while the app is open.">
         <select aria-label="Automatic backups" disabled={busy} value={settings.schedule} onChange={event => updateSettings({ schedule: event.currentTarget.value as BackupSettings['schedule'] })}>
@@ -454,7 +454,7 @@ export function LibraryPane({ host }: { host: HostState }) {
       {host.settings && <ScheduleSection settings={host.settings} info={host.info} onSettings={host.setSettings} />}
       <StorageSection />
       <GroupsSection scheduled={host.settings?.refreshEnabled !== false} />
-      <Section id="settings-library" title="Library" footer="Holds your database and provider keys. Include this folder in your backups.">
+      <Section id="settings-library" title="Library" footer="Holds your database, saved keys, and sign-ins. The backups below leave keys and sign-ins out, so after restoring one on another computer, you save those again.">
         <Row label="Folder" icon={Folder} stacked><code className="path">{server.dataDir ?? 'Not known yet'}</code></Row>
         <Row label="Sources" icon={Rss}>{status?.sourceCount ?? '—'}</Row>
         <Row label="Items" icon={Layers}>{status?.total ?? '—'}</Row>
@@ -600,7 +600,7 @@ function TailnetSection({ settings, info, onSettings, onPairQr }: {
   const ownerLogin = status?.userLogin ?? settings.tailscaleUserLogin ?? null;
   const up = uptimeLabel(info?.startedAt);
   return (
-    <Section id="settings-tailnet" title="Remote access" footer="Tailscale Serve gives this library a private HTTPS address. iPhones on your tailnet find it automatically or can scan a QR code below.">
+    <Section id="settings-tailnet" title="Remote access" footer={<><p>Tailscale Serve gives this library a private HTTPS address. iPhones on your tailnet find it automatically or can scan a QR code below.</p><p>Sharing, stopping, and limiting access each restart the local server, which interrupts an account sign-in in progress.</p></>}>
       <StatusRow aligned state={missing || status?.funnel || status?.conflict ? 'problem' : sharing && status?.served ? 'on' : 'off'}
         hint={[ownerLogin ? `Signed in as ${ownerLogin}` : null, up ? `Server ${up}` : null].filter(Boolean).join(' · ') || undefined}>
         {state}
@@ -746,7 +746,7 @@ function DevicesSection({ tailnetOrigin, approvedDevice, qrTrigger }: { tailnetO
             <div className="qr-scopes">
               <label><input type="checkbox" disabled={busy} checked={qrWrite} onChange={e => { const next = e.currentTarget.checked; setQrWrite(next); startQr(['library.read', ...(next ? ['library.write'] : []), ...(qrAgent ? ['agent'] : []), ...(qrAgent && qrApprove ? ['agent.approve'] : [])]); }} />Mark read &amp; saved</label>
               <label><input type="checkbox" disabled={busy} checked={qrAgent} onChange={e => { const next = e.currentTarget.checked; setQrAgent(next); if (!next) setQrApprove(false); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), ...(next ? ['agent'] : [])]); }} />Chat with agent</label>
-              {qrAgent && <label><input type="checkbox" disabled={busy} checked={qrApprove} onChange={e => { const next = e.currentTarget.checked; setQrApprove(next); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), 'agent', ...(next ? ['agent.approve'] : [])]); }} />Approve cards</label>}
+              {qrAgent && <label><input type="checkbox" disabled={busy} checked={qrApprove} onChange={e => { const next = e.currentTarget.checked; setQrApprove(next); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), 'agent', ...(next ? ['agent.approve'] : [])]); }} />Can approve changes</label>}
             </div>
             <CopyValue value={qrUrl} label="pairing link" />
             <div className="actions">
@@ -816,12 +816,14 @@ export function DevicesPane({ host, approvedDevice }: { host: HostState; approve
 const STOPPED_KEYS = new Set(['no-store', 'locked', 'missing', 'going-back', 'unreadable']);
 
 function KeysSection() {
-  const { keys, epoch, loadKeys, announce } = useApp();
+  const { keys, epoch, loadKeys, announce, server } = useApp();
   const [busy, run] = useTask();
   const [choosing, setChoosing] = useState(false);
   useEffect(() => { void loadKeys().catch(() => {}); }, [epoch, loadKeys]);
   if (!keys) return null;
-  const { tag, on, detail } = keysRow(keys, inApp && import.meta.env.DEV);
+  const packaged = inApp && !import.meta.env.DEV;
+  const { tag, on, detail } = keysRow(keys, packaged ? 'packaged' : inApp ? 'development' : undefined);
+  const command = moveKeysCommand(keys, server.dataDir);
   return (
     <Section id="settings-keys" title="Saved keys">
       <StatusRow state={on ? 'on' : STOPPED_KEYS.has(keys.state) ? 'problem' : 'off'} hint={detail}>{tag}</StatusRow>
@@ -842,6 +844,20 @@ function KeysSection() {
             </div>
           </>
         : <ActionRow onClick={() => setChoosing(true)}>Use plain files instead</ActionRow>)}
+      {packaged && keys.state === 'plain' && (
+        <DisclosureRow summary="How to encrypt them">
+          <ol className="form-steps">
+            <li>{command
+              ? <>Copy this command now, because quitting closes these steps. Change its first part if the app isn't in Applications.<CopyValue value={command} label="command that moves the keys" /></>
+              : <>Note the command, because quitting closes these steps: <code>fn-internet-server</code>, which is next to the app's own program, with <code>--migrate-credentials --confirm --data-dir</code> and this library's folder.</>}</li>
+            <li>Quit fn internet from its icon in the menu bar or tray, and stop anything else that opens this library. Update those first, because an older version can't read encrypted keys.</li>
+            <li>Copy the library folder somewhere private. That's your way back.</li>
+            <li>Run the command in {command ? 'Terminal, and approve the prompt if macOS asks' : 'a terminal'}.</li>
+            <li>Open fn internet again. Once this says Encrypted and your accounts work, delete the copy, because it still holds the plain keys.</li>
+          </ol>
+          <p className="hint">It has to be the app's own server, because the program that makes the key is the one that can read it without asking. If it stops part way, every key still reads, and running it again finishes.</p>
+        </DisclosureRow>
+      )}
     </Section>
   );
 }
@@ -871,11 +887,12 @@ export function ServerPane({ host }: { host: HostState }) {
           </DisclosureRow>
         )}
       </Section>
+      <AboutSection version={server.version} />
     </div>
   );
 }
 
-export function AboutPane({ version }: { version: string }) {
+function AboutSection({ version }: { version: string }) {
   const { announce, fail } = useApp();
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -923,7 +940,7 @@ export function AboutPane({ version }: { version: string }) {
               : update.error ?? 'Could not check for updates.';
 
   return (
-    <Section id="settings-about" title="About" footer={inApp ? 'Updates are verified with an embedded signing key before anything is installed.' : undefined}>
+    <Section id="settings-about" title="About & Updates" footer={inApp ? 'Updates are verified with an embedded signing key before anything is installed.' : undefined}>
       <Row label="Version" icon={Info}>{version}</Row>
       {inApp && (
         <>
