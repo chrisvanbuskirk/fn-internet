@@ -11,6 +11,7 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { createAgent, createService, defaultDataDir, type InternetService } from '../index.js';
 import { AccountError } from '../core/accounts.js';
+import { FAULT_WORDS, failureLine, failureLog, libraryFault, RefusedError, routeShape, startFailure } from '../core/failures.js';
 import { CredentialDamaged, CredentialStore, CredentialsUnavailable, PlainFilesNotOffered, PrivateLockBusy } from '../core/credentials.js';
 import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError } from '../core/service.js';
 import { MORE_LIMIT } from '../core/home.js';
@@ -44,7 +45,7 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.83.0';
+export const CONTRACT_VERSION = '1.84.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -97,6 +98,8 @@ export interface WebServerOptions {
   agent?: { service: Agent; token: string };
   /** Private desktop pipe. Only the waiting request's ID goes to the menu bar. */
   onPendingSignIn?: (id: string | null) => void;
+  /** Where one line about each failure nobody planned for goes. The program writes them to its log. */
+  log?: (line: string) => void;
 }
 
 /** The webview's fixed origin on this platform. Tauri uses a different scheme on Windows. */
@@ -172,8 +175,13 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   res.end(body);
 }
 
-function fail(res: ServerResponse, error: unknown): void {
-  if (res.destroyed || res.writableEnded) return;
+/** Answers with what a person can act on. `report` hears about anything this has no plan for, answered or not. */
+function fail(res: ServerResponse, error: unknown, report?: (error: unknown) => void): void {
+  const fault = libraryFault(error);
+  if (res.destroyed || res.writableEnded) {
+    if (fault) report?.(error);
+    return;
+  }
   let status = 500;
   let message = 'The local server could not complete this request.';
   let code: ErrorCode = 'internal';
@@ -227,7 +235,7 @@ function fail(res: ServerResponse, error: unknown): void {
   } else if ((error instanceof PodcastError || error instanceof WhisperModelError) && error.code) {
     // Read again, make room, wait, or set something up, so a client can tell these from a malformed request.
     status = 409; code = error.code; message = error.message;
-  } else if (error instanceof AccountError || error instanceof PodcastError || error instanceof WhisperModelError || error instanceof ChangesError || error instanceof EditionError) {
+  } else if (error instanceof AccountError || error instanceof RefusedError || error instanceof PodcastError || error instanceof WhisperModelError || error instanceof ChangesError || error instanceof EditionError) {
     status = 400;
     message = error.message;
     code = 'invalid_request';
@@ -260,6 +268,11 @@ function fail(res: ServerResponse, error: unknown): void {
     message = 'Unknown connector.';
     code = 'invalid_request';
     field = 'connectorId';
+  } else {
+    // Only a library another program is busy with gets better by itself. The rest need the person.
+    if (fault === 'busy') { status = 503; code = 'unavailable'; }
+    if (fault) message = FAULT_WORDS[fault];
+    report?.(error);
   }
   // A rejected upload must not leave a persistent connection waiting for its body.
   if ([400, 403, 413, 415].includes(status)) res.setHeader('Connection', 'close');
@@ -488,7 +501,7 @@ async function streamExport(res: ServerResponse, records: Iterable<unknown>): Pr
 interface RunningTurn { controller: AbortController; deviceId: string | null }
 
 /** With no chat named, the turn's start finds the chat this message carries on, or makes one once the message is accepted. */
-async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agent, named: string | null, device: Device | null, turns: Map<string, RunningTurn>): Promise<void> {
+async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agent, named: string | null, device: Device | null, turns: Map<string, RunningTurn>, report: (what: string, error: unknown) => void): Promise<void> {
   // A device trusted to approve speaks for the person. Any other is a program, like a message sent through MCP.
   const left = new AbortController();
   // Closing the window stops its turn, even if that's before it starts. A phone can lose its connection at any moment,
@@ -511,9 +524,11 @@ async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agen
       if (event.type === 'started' && keep) { turnKeepers.delete(res); answerKeepers.delete(res); try { keep({ chatId: event.chatId, messageId: event.messageId }); } catch { /* Not kept. */ } }
       if (!res.destroyed) res.write(`${JSON.stringify(event)}\n`);
     }
-  } catch {
+  } catch (error) {
+    report('Answering a chat', error);
+    const fault = libraryFault(error);
     // The status is already sent, so a failure can only be reported in the stream.
-    if (!res.destroyed) res.write(`${JSON.stringify({ type: 'error', code: 'runtime_failed', message: 'The agent stopped unexpectedly.' })}\n`);
+    if (!res.destroyed) res.write(`${JSON.stringify({ type: 'error', code: 'runtime_failed', message: fault ? FAULT_WORDS[fault] : 'The agent stopped unexpectedly.' })}\n`);
   } finally {
     turns.delete(chatId);
   }
@@ -531,6 +546,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
     const directory = options.assetsDirectory ?? fileURLToPath(new URL('../../server-assets/', import.meta.url));
     return readFile(resolve(directory, file));
   };
+  const log = options.log ? failureLog(options.log) : null;
+  const reportFailure = (what: string, error: unknown) => log?.(failureLine(what, error, text => service.withoutSecrets(text)));
   const pending = new Set<Promise<void>>();
   const track = (work: Promise<void>) => {
     pending.add(work);
@@ -554,6 +571,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       let finish!: () => void;
       activeRefresh = new Promise<void>(resolve => { finish = resolve; });
       try { return await service.refresh(); }
+      catch (error) { reportFailure('Scheduled refresh', error); throw error; }
       finally { syncing = false; activeRefresh = null; finish(); }
     },
   }) : undefined;
@@ -579,7 +597,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       const timer = setInterval(() => {
         if (checking) return;
         checking = true;
-        track(service.threadWatchTick().then(() => undefined, () => undefined).finally(() => { checking = false; }));
+        track(service.threadWatchTick().then(() => undefined, error => reportFailure('Watched conversations', error)).finally(() => { checking = false; }));
       }, 60_000);
       timer.unref();
       watchTimers.set(server, timer);
@@ -627,7 +645,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   const backupTimers = new WeakMap<Server, NodeJS.Timeout>();
   if (scheduler) {
     server.once('listening', () => {
-      const runAutoBackup = () => { track(service.backupAutoTick().then(() => undefined, () => undefined)); };
+      const runAutoBackup = () => { track(service.backupAutoTick().then(() => undefined, error => reportFailure('Automatic backup', error))); };
       const initial = setTimeout(runAutoBackup, 60_000);
       initial.unref();
       const timer = setInterval(runAutoBackup, 15 * 60_000);
@@ -994,7 +1012,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (area === 'messages') {
           // A first message, with no chat made for it beforehand. A refused one leaves nothing behind.
           method(req, ['POST']); query(url, []);
-          await streamTurn(req, res, agent, null, device, turns);
+          await streamTurn(req, res, agent, null, device, turns, reportFailure);
         } else if (area === 'chats' && id === 'current' && !messages) {
           method(req, ['GET']);
           const values = query(url, ['item', 'section']);
@@ -1038,7 +1056,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, outcome.status === 'added' ? { ...outcome, source: service.sourceView(outcome.source) } : outcome);
         } else if (area === 'chats' && messages) {
           method(req, ['POST']); query(url, []);
-          await streamTurn(req, res, agent, decodeURIComponent(id!), device, turns);
+          await streamTurn(req, res, agent, decodeURIComponent(id!), device, turns, reportFailure);
         } else if (area === 'chats') {
           method(req, ['GET', 'PATCH', 'DELETE']);
           const chatId = decodeURIComponent(id!);
@@ -1896,7 +1914,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         || await handleHomeAndSites()
       ) return;
       throw new HttpError(404, 'Not found.');
-    } catch (error) { fail(res, error); }
+    } catch (error) {
+      fail(res, error, unplanned => reportFailure(`${req.method} ${routeShape((req.url ?? '/').split('?', 1)[0]!)}`, unplanned));
+    }
   }
   return server;
 }
@@ -2018,6 +2038,7 @@ async function main(args: string[]): Promise<void> {
     agentClis,
     agentCliReleases: new AgentCliReleases(),
     appOrigins: values.desktop ? [desktopAppOrigin(), ...(values['dev-origin'] ? [values['dev-origin']] : [])] : [],
+    log: line => { process.stderr.write(line); },
     ...(values.desktop ? { onPendingSignIn: (id: string | null) => desktopEvent({ event: 'pending-sign-in', id }) } : {}),
   });
   try {
@@ -2054,23 +2075,13 @@ async function main(args: string[]): Promise<void> {
   if (values.desktop) { process.stdin.once('end', shutdown); process.stdin.once('close', shutdown); process.stdin.resume(); }
 }
 
-function safeStartupDetail(error: unknown): string | null {
-  if (error instanceof HttpError) return error.message;
-  if (!(error instanceof Error)) return null;
-  const text = error.message.replace(/[\r\n]+/g, ' ').trim();
-  if (/needs a newer version of fn internet|from before fn internet|Could not back up|not a usable fn internet library|writable by others|already running|data directory/i.test(text)) {
-    return text.slice(0, 240);
-  }
-  return null;
-}
-
 function startupFailure(error: unknown): void {
   const inUse = error instanceof Error && 'code' in error && error.code === 'EADDRINUSE';
-  const detail = inUse ? 'That local port is already in use.' : safeStartupDetail(error);
-  if (process.argv.includes('--desktop')) {
-    desktopEvent({ event: 'error', code: inUse ? 'port_in_use' : 'startup_failed', ...(detail ? { message: detail } : {}) });
-  }
-  process.stderr.write(`${detail ?? 'Could not start the local server. Check the arguments and data directory.'}\n`);
+  const failure = inUse ? { code: 'port_in_use', message: 'That local port is already in use.' } : startFailure(error);
+  if (process.argv.includes('--desktop')) desktopEvent({ event: 'error', code: failure.code, ...(failure.message ? { message: failure.message } : {}) });
+  process.stderr.write(`${failure.message ?? 'Could not start the local server. Check the arguments and data directory.'}\n`);
+  // The sentence above is for a person. This is what a report of it needs.
+  if (!inUse) process.stderr.write(`${new Date().toISOString()} ${failureLine('Starting', error)}\n`);
   process.exitCode = 1;
 }
 

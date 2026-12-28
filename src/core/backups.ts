@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { privateDirectory } from './credentials.js';
+import { libraryFault, RefusedError } from './failures.js';
 import { keepEverything, LIBRARY_FILE, sealLibraryFile, type Store } from './store.js';
 import type { BackupFile, LibraryBackup, RestoredLibrary } from './types.js';
 
@@ -69,16 +70,16 @@ export async function createBackup(store: Store, dataDir: string, now: Date, out
 export function checkedBackupFolder(folder: string, dataDir: string): string {
   const trimmed = folder.trim();
   if (!trimmed || trimmed.length > 4096 || /[\x00-\x1f]/.test(trimmed) || !isAbsolute(trimmed)) {
-    throw new Error('Choose an existing folder on this computer.');
+    throw new RefusedError('Choose an existing folder on this computer.');
   }
   const resolved = resolve(trimmed);
   const root = resolve(dataDir);
   if (resolved === root || resolved.startsWith(`${root}/`) || resolved.startsWith(`${root}\\`)) {
-    throw new Error('Choose a folder outside the library folder.');
+    throw new RefusedError('Choose a folder outside the library folder.');
   }
   let stat;
-  try { stat = lstatSync(resolved); } catch { throw new Error('That backup folder does not exist.'); }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Choose a real folder, not a link or file.');
+  try { stat = lstatSync(resolved); } catch { throw new RefusedError('That backup folder does not exist.'); }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new RefusedError('Choose a real folder, not a link or file.');
   return resolved;
 }
 
@@ -86,7 +87,7 @@ export function checkedBackupFolder(folder: string, dataDir: string): string {
 export function copyBackupToFolder(backupPath: string, folder: string, dataDir: string): string {
   const targetDir = checkedBackupFolder(folder, dataDir);
   const name = basename(backupPath);
-  if (!isBackupFilename(name)) throw new Error('Invalid backup file name.');
+  if (!isBackupFilename(name)) throw new RefusedError('Invalid backup file name.');
   const target = join(targetDir, name);
   const partial = `${target}.${randomUUID()}.partial`;
   try {
@@ -97,6 +98,14 @@ export function copyBackupToFolder(backupPath: string, folder: string, dataDir: 
   } finally {
     rmSync(partial, { force: true });
   }
+}
+
+/** Why the second copy wasn't made, beside a backup that was. The first copy is whole either way. */
+export function secondCopyProblem(error: unknown): string {
+  const why = libraryFault(error) === 'full' ? 'its disk is full'
+    : error instanceof RefusedError || (error instanceof Error && 'code' in error && error.code === 'ENOENT') ? "it can't be found, or isn't a folder"
+      : "it couldn't be written to";
+  return `The last backup wasn't copied to the second folder, because ${why}. The backup itself is in the library's own folder.`;
 }
 
 /** Remove only the oldest automatic backups beyond `keep`, leaving manual and pre-upgrade snapshots untouched. */
@@ -115,7 +124,7 @@ export function pruneAutomaticBackups(folder: string, keep: number): number {
 
 /** Delete one named backup file inside the library's own backups folder. */
 export function deleteBackup(dataDir: string, name: string): boolean {
-  if (!isBackupFilename(name)) throw new Error('Invalid backup file name.');
+  if (!isBackupFilename(name)) throw new RefusedError('Invalid backup file name.');
   const path = join(dataDir, FOLDER, name);
   if (!existsSync(path)) return false;
   rmSync(path, { force: true });

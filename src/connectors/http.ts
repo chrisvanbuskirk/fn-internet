@@ -3,6 +3,7 @@ import https from 'node:https';
 import type { Readable } from 'node:stream';
 import { createGunzip, createInflate } from 'node:zlib';
 import ipaddr from 'ipaddr.js';
+import { RefusedError } from '../core/failures.js';
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 /**
@@ -91,7 +92,7 @@ export function parseFeedUrl(value: string): URL {
 export function parsePageUrl(value: string): URL {
   const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !hostIsPublicCandidate(url.hostname)) {
-    throw new Error('Only public web addresses can be opened.');
+    throw new RefusedError('Only public web addresses can be opened.');
   }
   return url;
 }

@@ -13,6 +13,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import type { Keep } from './retention.js';
 import { automationScopeSchema, type Automation, type AutomationScope } from './automations.js';
 import { citationParts } from './citations.js';
+import { libraryFault } from './failures.js';
 import { BLOGROLL_EXCLUDED_HOSTS, extractItemLinks, normalizeLink } from './links.js';
 import { postDetails, postWords, type PostDetails } from './posts.js';
 import { xFeedSettings, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
@@ -362,7 +363,9 @@ export function sealLibraryFile(path: string): ChatRecordCounts {
     const count = (table: string) => tables.has(table) ? Number(db!.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()!.count) : 0;
     return { schemaVersion, counts: { sources: count('sources'), items: count('items'), chats: count('agent_chats'), messages: count('agent_messages'), proposals: count('agent_proposals'), notes: count('notes'), texts: count('item_texts') } };
   } catch (error) {
-    throw error instanceof Error && /fn internet|damaged/.test(error.message) ? error : new Error('This file is not a usable fn internet library.');
+    // A full disk or an unplugged drive says nothing about the file, so it isn't blamed for them.
+    if (error instanceof Error && (/fn internet|damaged/.test(error.message) || !['damaged', null].includes(libraryFault(error)))) throw error;
+    throw new Error('This file is not a usable fn internet library.');
   } finally {
     db?.close();
   }
@@ -425,7 +428,10 @@ function backupBeforeUpgrade(db: DatabaseSync, dataDir: string, from: number): s
     renameSync(partial, path);
   } catch (error) {
     try { rmSync(partial, { force: true }); } catch { /* Nothing was written there. */ }
-    throw new Error(`This library needs upgrading, and a backup of it couldn't be made first, so nothing was changed. ${error instanceof Error ? error.message : ''} Check that the library's folder can be written to and has room, then open the app again.`.replace(/\s+/g, ' '));
+    const damaged = libraryFault(error) === 'damaged' || (error instanceof Error && /damaged/.test(error.message));
+    const why = damaged ? 'Its file is damaged.' : libraryFault(error) === 'full' ? 'The disk is full. Make some room, then open the app again.'
+      : "Check that the library's folder can be written to and has room, then open the app again.";
+    throw new Error(`This library needs upgrading, and a backup of it couldn't be made first, so nothing was changed. ${why}`, { cause: error });
   }
   // Only the app's own upgrade copies, never a backup a person made.
   try {

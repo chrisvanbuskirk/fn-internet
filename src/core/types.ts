@@ -1097,7 +1097,8 @@ export interface BackupSettings {
   lastAutoError: string | null;
 }
 
-export type LibraryBackup = BackupFile & ChatRecordCounts;
+/** `copyProblem` is set when the backup was made and its copy for the second folder wasn't. */
+export type LibraryBackup = BackupFile & ChatRecordCounts & { copyProblem?: string };
 export type RestoredLibrary = { dataDir: string } & ChatRecordCounts;
 
 /** A change the agent proposed. Its text comes from the core, and only a person's decision runs it. */
