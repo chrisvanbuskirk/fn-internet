@@ -6,7 +6,7 @@ import { chooseTextSize } from './text-size.ts';
 import { openPage } from './browser.ts';
 import { openDirectorySearch } from './directory-search.ts';
 import { dispatchUiAction } from './ui-actions.ts';
-import { turnEnded } from './live-turn.ts';
+import { cardDecided, itemsChanged, turnEnded } from './live-turn.ts';
 import { runtimeInUse } from './runtimes.ts';
 import { STOPPED_BEFORE_ANSWERING, STOPPED_BEFORE_FINISHING } from '../../../src/core/stopped.ts';
 import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent } from './composer-draft.ts';
@@ -128,7 +128,7 @@ export async function undoMessageChange(messageId: string, changeId: string): Pr
   try {
     const response = await agentFetch('/undo', 'POST', { id: changeId });
     const data = await response.json() as { undone?: string; error?: string };
-    if (response.ok) mark({ undone: true });
+    if (response.ok) { mark({ undone: true }); itemsChanged(); }
     else mark({ problem: data.error || 'That could not be taken back.' });
     return response.ok;
   } catch {
@@ -540,6 +540,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     active = null;
     update(exchange => ({ ...exchange, running: false }));
     turnEnded();
+    if (threads.get(key)?.exchanges.find(exchange => exchange.id === id)?.hasSideEffects) itemsChanged();
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('fn:agent-turn-done'));
   }
   return started;
@@ -748,6 +749,8 @@ export async function decideStoredCard(card: ConfirmationCard, decision: 'apply'
   setProposalOverlay(card.id, { state: 'working', decision, message: null, notice: null });
   const outcome = await decideCardSettling(card, decision, { chatId });
   setProposalOverlay(card.id, overlayFromOutcome(decision, outcome));
+  cardDecided();
+  if (outcome.status === 'applied') itemsChanged();
   return outcome;
 }
 
@@ -769,6 +772,8 @@ export async function decide(key: string, exchangeId: number, card: Confirmation
   const chatId = threads.get(key)?.threadId ?? undefined;
   const outcome = await decideCardSettling(card, decision, { ...(chatId ? { chatId } : {}), threadKey: key });
   syncOverlay(overlayFromOutcome(decision, outcome));
+  cardDecided();
+  if (outcome.status === 'applied') itemsChanged();
   if (outcome.status === 'applied' && outcome.continuationMessageId && chatId) {
     void pollExchangeContinuation(key, exchangeId, chatId, outcome.continuationMessageId);
   }
@@ -781,7 +786,7 @@ export async function undoChange(key: string, exchangeId: number, changeId: stri
   try {
     const response = await agentFetch('/undo', 'POST', { id: changeId });
     const data = await response.json() as { undone?: string; error?: string };
-    if (response.ok) mark({ undone: true });
+    if (response.ok) { mark({ undone: true }); itemsChanged(); }
     else mark({ problem: data.error || 'That could not be taken back.' });
     return response.ok;
   } catch {

@@ -2,6 +2,7 @@ import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState
 import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Globe, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
 import type { ImageAskAttachment } from '../lib/image-viewer.ts';
 import { agentApi, agentFree, ask, askAgain, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useAgentStatus, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { ranOut, runsOut } from '../lib/card-expiry.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
@@ -505,7 +506,10 @@ const exchangeCopy = (exchange: Exchange): CopyMessage => ({
   cards: exchange.proposals.map(({ card, state, message }) => ({ title: card.title, changes: card.changes, state, outcome: message })),
 });
 
-const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', declined: 'Not changed.', expired: 'This ran out without being applied.' };
+const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', declined: 'Not changed.', expired: 'This ran out, and nothing was changed. Ask again if you still want it.' };
+
+/** The longest a browser's timer can wait. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbound: 'Uses the web', cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
 
@@ -513,10 +517,22 @@ const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbou
  * What the agent wants to do, put to the person as a choice. The words are the app's own account of what happens, never
  * the model's, so a misled model can't misdescribe what a click does.
  */
-export function ProposalCard({ card, state, decision, message, notice, applyDisabled = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; applyDisabled?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
+export function ProposalCard({ card, state: given, decision, message, notice, applyDisabled = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; applyDisabled?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
   const { announce, fail, navigate } = useApp();
   const [audioRemoved, setAudioRemoved] = useState(false);
   const [removingAudio, setRemovingAudio] = useState(false);
+  const [lapsed, setLapsed] = useState(() => ranOut(card.expiresAt));
+  // One that runs out while it's on screen says so then, rather than when it's clicked.
+  const state = given === 'open' && lapsed ? 'expired' : given;
+  useEffect(() => {
+    if (state !== 'open') return;
+    const look = () => { if (ranOut(card.expiresAt)) setLapsed(true); };
+    const timer = setTimeout(look, Math.min(Math.max(0, Date.parse(card.expiresAt) - Date.now()) + 50, MAX_TIMER_MS));
+    // A timer doesn't count time asleep.
+    window.addEventListener('focus', look);
+    return () => { clearTimeout(timer); window.removeEventListener('focus', look); };
+  }, [card.expiresAt, state]);
+  const until = state === 'open' ? runsOut(card.expiresAt) : null;
   const open = state === 'open' || state === 'working';
   const isWebSearch = isWebSearchCard(card);
   const level = isWebSearch && card.level === 'outbound' ? 'Web search' : LEVEL_LABEL[card.level];
@@ -567,6 +583,7 @@ export function ProposalCard({ card, state, decision, message, notice, applyDisa
             </p>
           )}
           {state === 'open' && notice && <p className="hint" role="status">{notice}</p>}
+          {until && <p className="hint">{until}</p>}
         </>
       ) : state === 'failed' ? <p className="error-text" role="alert">{message}</p> : <p className="proposal-outcome">{message ?? SETTLED[state]}</p>}
       {state === 'applied' && audioNoteId && (
