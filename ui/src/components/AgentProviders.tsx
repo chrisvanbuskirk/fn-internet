@@ -6,10 +6,9 @@ import { useApp, useTask } from '../lib/context.ts';
 import { dateText, moment } from '../lib/format.ts';
 import { plainNote } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
-import { speechSettingsChanged } from '../lib/speech.tsx';
+import { speechSettingsChanged, useSpeech } from '../lib/speech.tsx';
 import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider, LocalModelConfig, LocalModelSearchProvider, LocalModelTestResult } from '../lib/types.ts';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
-import { CloudSpeechConfirmControl, ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
 import { CopyValue, Field } from './ui.tsx';
 
 const ACCOUNT_LABEL: Record<AgentCliStatus['id'], string> = {
@@ -630,7 +629,8 @@ export function LocalModelPanel() {
 }
 
 function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onChanged(): Promise<void> }) {
-  const { announce, bumpEpoch, keys } = useApp();
+  const { announce, bumpEpoch, keys, openSettings } = useApp();
+  const speech = useSpeech();
   const [secret, setSecret] = useState('');
   const [busy, run] = useTask();
   const [testing, runTest] = useTask();
@@ -676,9 +676,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
         <p className="hint">{provider.use} {provider.price}</p>
         {shown && <StatusRow state={CHECK_STATE[shown.outcome]} hint={`Tested ${moment(shown.checkedAt)}`}>{shown.message}</StatusRow>}
         {provider.configured && !provider.unreadable && <ActionRow disabled={busy || testing} onClick={test} detail="Free">{testing ? 'Testing…' : shown ? 'Test again' : 'Test key'}</ActionRow>}
-        {provider.configured && !provider.unreadable && provider.id === 'openai' && <OpenAiVoiceControl idPrefix="provider-openai" />}
-        {provider.configured && !provider.unreadable && provider.id === 'elevenlabs' && <ElevenLabsVoiceControl idPrefix="provider-elevenlabs" />}
-        {provider.configured && !provider.unreadable && (provider.id === 'openai' || provider.id === 'elevenlabs') && <CloudSpeechConfirmControl />}
+        {provider.configured && !provider.unreadable && (provider.id === 'openai' || provider.id === 'elevenlabs') && <ActionRow onClick={() => openSettings('general', speech.settings?.provider === provider.id ? 'settings-read-aloud' : 'settings-cloud-voices')}>Choose its voice in Read aloud</ActionRow>}
         {provider.unreadable && <ActionRow danger disabled={busy} onClick={remove}>Remove key</ActionRow>}
         {!provider.unreadable && (
           <form className="form-sub" onSubmit={event => {
@@ -736,7 +734,7 @@ export function ApiProvidersPanel() {
       {server.state !== 'running' && <p className="hint">Waiting for the local server…</p>}
       {server.state === 'running' && (providers === null || agentsAvailable === null) && <p className="hint">Loading providers…</p>}
       {agentsAvailable === false && <p className="hint">Provider keys can only be managed on the computer running fn internet.</p>}
-      {providers && agentsAvailable === true && providers.map(provider => (
+      {providers && agentsAvailable === true && providers.filter(provider => !provider.planned || provider.configured || provider.unreadable).map(provider => (
         <ProviderKeyCard key={provider.id} provider={provider} onChanged={load} />
       ))}
     </Section>

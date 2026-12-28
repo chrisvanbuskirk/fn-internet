@@ -161,7 +161,7 @@ export interface AgentRuntimeStatus {
   problem: string | null;
 }
 
-export interface KeyProvider { id: string; name: string; company: string; description: string; use: string; credentialId: string; setupUrl: string; price: string; configured: boolean; updatedAt?: string; unreadable?: boolean }
+export interface KeyProvider { id: string; name: string; company: string; description: string; use: string; credentialId: string; setupUrl: string; price: string; configured: boolean; updatedAt?: string; unreadable?: boolean; planned?: boolean }
 /** What a company answered about a saved key. The message comes from the core. */
 export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credit' | 'limited' | 'unavailable' | 'unclear'; message: string; checkedAt: string }
 export interface AgentStatus { available: boolean; busy: boolean; activeChatId?: string; activeMessageId?: string; readable: string[]; runtimes: AgentRuntimeStatus[] }
