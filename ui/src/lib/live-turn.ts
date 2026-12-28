@@ -167,3 +167,9 @@ const changed = signal();
 export const onItemsChanged = changed.on;
 /** Tells each listener that items may have changed. */
 export const itemsChanged = changed.tell;
+
+const decided = signal();
+/** Runs once a card has been answered, whichever way. Returns how to stop. */
+export const onCardDecided = decided.on;
+/** Tells each listener that a card was answered. */
+export const cardDecided = decided.tell;
