@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode, type WheelEvent } from 'react';
 import { QuotePassage } from './PodcastExcerpt.tsx';
 import { audioTime, speakerLabel, type PodcastTranscript } from '../lib/podcasts.ts';
+import { accumulateWheelPause, wheelDeltaPx, type WheelPauseState } from '../lib/transcript-timeline.ts';
 
 const PAGE = 80;
-const WHEEL_PAUSE_THRESHOLD = 12;
 
 export function PlayingPassages({ kind, segments, speakers, active, followIndex, timed, seek, note, children, quote }: {
   quote?: (index: number) => void; children?: ReactNode; note?: string | undefined; kind: 'transcript' | 'chapters';
@@ -13,6 +13,7 @@ export function PlayingPassages({ kind, segments, speakers, active, followIndex,
   const [follow, setFollow] = useState(true);
   const [page, setPage] = useState(0);
   const list = useRef<HTMLOListElement>(null);
+  const wheelState = useRef<WheelPauseState>({ accumulated: 0, lastAt: 0 });
   const target = active >= 0 ? active : (followIndex ?? -1);
   const totalPages = Math.max(1, Math.ceil(segments.length / PAGE));
   const maxPage = totalPages - 1;
@@ -36,14 +37,19 @@ export function PlayingPassages({ kind, segments, speakers, active, followIndex,
   };
   const onWheel = (event: WheelEvent<HTMLOListElement>) => {
     if (!follow) return;
-    // Ignore tiny trackpad grazes or horizontal gestures so following does not turn off silently.
-    if (Math.abs(event.deltaY) < WHEEL_PAUSE_THRESHOLD || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
     const view = list.current;
     if (!view || view.scrollHeight <= view.clientHeight) return;
-    const atTop = view.scrollTop <= 0 && event.deltaY < 0;
-    const atBottom = view.scrollTop + view.clientHeight >= view.scrollHeight - 1 && event.deltaY > 0;
-    if (atTop || atBottom) return;
-    setFollow(false);
+    const deltaPx = wheelDeltaPx(event.deltaY, event.deltaMode, view.clientHeight);
+    const atTop = view.scrollTop <= 0 && deltaPx < 0;
+    const atBottom = view.scrollTop + view.clientHeight >= view.scrollHeight - 1 && deltaPx > 0;
+    if (atTop || atBottom) {
+      wheelState.current = { accumulated: 0, lastAt: 0 };
+      return;
+    }
+    const { pause, next } = accumulateWheelPause(wheelState.current, deltaPx, Date.now());
+    wheelState.current = next;
+    if (pause) setFollow(false);
   };
   const jumpTo = (seconds: number) => {
     if (timed) setFollow(true);

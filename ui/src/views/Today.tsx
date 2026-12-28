@@ -47,6 +47,9 @@ export function Today() {
       return { ...current, items, completed: items.filter(item => item.read).length };
     });
   }, []);
+  const onPatch = useCallback((patch: Pick<Item, 'id'> & Partial<Pick<Item, 'hasText' | 'textWhole' | 'textTruncated'>>) => {
+    setEdition(current => current ? { ...current, items: current.items.map(item => item.id === patch.id ? { ...item, ...patch } : item) } : current);
+  }, []);
 
   const sections = useMemo<ReaderSection[]>(() => {
     const items = (edition?.items ?? []).filter(item => todayShows(item, only, show, kept));
@@ -100,6 +103,7 @@ export function Today() {
       ) : undefined}
       sections={sections}
       onChange={onChange}
+      onPatch={onPatch}
       ask={{
         section: 'today',
         label: 'Today',

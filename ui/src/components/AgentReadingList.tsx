@@ -31,6 +31,9 @@ export function AgentReadingList({ list, onClose }: { list: CuratedReadingList; 
   const onChange = useCallback((updated: Item) => {
     setItems(current => current ? current.map(item => item.id === updated.id ? { ...item, ...updated } : item) : current);
   }, []);
+  const onPatch = useCallback((patch: Pick<Item, 'id'> & Partial<Pick<Item, 'hasText' | 'textWhole' | 'textTruncated'>>) => {
+    setItems(current => current ? current.map(item => item.id === patch.id ? { ...item, ...patch } : item) : current);
+  }, []);
 
   const unreadIds = (items ?? []).filter(item => !item.read).map(item => item.id);
   const unsavedIds = (items ?? []).filter(item => !item.saved).map(item => item.id);
@@ -79,6 +82,7 @@ export function AgentReadingList({ list, onClose }: { list: CuratedReadingList; 
       }
       sections={[{ id: 'agent-list', items: items ?? [] }]}
       onChange={onChange}
+      onPatch={onPatch}
       empty={items ? <Empty title="No items available" detail="Those items are no longer in your library." /> : null}
       foot={items && items.length > 0 ? <p className="list-end">Curated reading list from the agent.</p> : null}
     />

@@ -189,7 +189,9 @@ function RelatedShares({ itemId, onOpenItem }: { itemId: string; onOpenItem?: ((
 }
 
 /** The open item, wherever it was opened from. */
-export function Detail({ item, onToggle, onUpdate, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, onAskImage, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; /** Updates the item in place without reloading or dropping it from an unread list. */ onUpdate?: ((updated: Item) => void) | undefined; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; /** Attaches an inspected image or prefills Ask about it. */ onAskImage?: ((request: ImageAskRequest) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
+export type ItemTextPatch = Pick<Item, 'id'> & Partial<Pick<Item, 'hasText' | 'textWhole' | 'textTruncated'>>;
+
+export function Detail({ item, onToggle, onUpdate, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, onAskImage, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; /** Merges fetched text metadata in place without overwriting concurrent read/saved state or reloading an unread list. */ onUpdate?: ((patch: ItemTextPatch) => void) | undefined; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; /** Attaches an inspected image or prefills Ask about it. */ onAskImage?: ((request: ImageAskRequest) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
   const kind = kindOf(item);
   const when = item.publishedAt ?? item.fetchedAt;
   const reasons = 'reasons' in item && Array.isArray(item.reasons) ? item.reasons : [];
@@ -203,12 +205,17 @@ export function Detail({ item, onToggle, onUpdate, onOpen, onOpenOutside, onOpen
   wholeRef.current = whole;
   const currentItemId = useRef(item.id);
   currentItemId.current = item.id;
+  const textController = useRef<AbortController | null>(null);
+  const fetchSeq = useRef(0);
   const [fetchingText, setFetchingText] = useState(false);
   const [fetchNote, setFetchNote] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [scrollBox, setScrollBox] = useState<HTMLDivElement | null>(null);
   const [lightbox, setLightbox] = useState<{ images: LightboxImage[]; index: number } | null>(null);
   useEffect(() => {
+    fetchSeq.current += 1;
+    textController.current?.abort();
+    textController.current = null;
     setWhole(null);
     wholeRef.current = null;
     setFetchNote(null);
@@ -219,34 +226,51 @@ export function Detail({ item, onToggle, onUpdate, onOpen, onOpenOutside, onOpen
   useEffect(() => {
     if (kind === 'post' || !item.hasText || wholeRef.current?.itemId === item.id) return;
     const controller = new AbortController();
+    textController.current = controller;
     void api<ItemText>(`/items/${encodeURIComponent(item.id)}/text`, { signal: controller.signal }).then(loaded => {
-      if (currentItemId.current === item.id) setWhole(loaded);
+      if (currentItemId.current !== item.id || controller.signal.aborted) return;
+      // Never let a delayed stored excerpt downgrade a full article fetched in the meantime.
+      if (wholeRef.current?.itemId === item.id && wholeRef.current.whole && !loaded.whole) return;
+      wholeRef.current = loaded;
+      setWhole(loaded);
     }).catch(() => {});
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (textController.current === controller) textController.current = null;
+    };
   }, [item.id, item.hasText, kind]);
   const activeWhole = whole && whole.itemId === item.id ? whole : null;
   const canFetchFullText = kind === 'article' && Boolean(href) && item.connectorId !== 'site' && !activeWhole?.whole && !item.textWhole;
   const fetchFullArticle = async () => {
     if (fetchingText) return;
-    const target = item;
+    const targetId = item.id;
+    const seq = ++fetchSeq.current;
+    textController.current?.abort();
+    textController.current = null;
     setFetchingText(true);
     setFetchNote(null);
     try {
-      const result = await api<ItemFetchTextResult>(`/items/${encodeURIComponent(target.id)}/fetch-text`, { method: 'POST', body: {} });
+      const result = await api<ItemFetchTextResult>(`/items/${encodeURIComponent(targetId)}/fetch-text`, { method: 'POST', body: {} });
+      const active = currentItemId.current === targetId && fetchSeq.current === seq;
       if ((result.status === 'fetched' || result.status === 'already_whole') && result.text) {
-        if (currentItemId.current === target.id) {
+        if (active) {
           wholeRef.current = result.text;
           setWhole(result.text);
+          announce('Full article loaded.');
         }
-        onUpdate?.({ ...target, hasText: true, ...(result.text.whole ? { textWhole: true as const } : {}) });
-        announce('Full article loaded.');
-      } else if (currentItemId.current === target.id) {
+        onUpdate?.({
+          id: targetId,
+          hasText: true,
+          ...(result.text.whole ? { textWhole: true as const } : {}),
+          ...(result.text.truncated ? { textTruncated: true as const } : {}),
+        });
+      } else if (active) {
         setFetchNote(result.message || 'Could not fetch full article text from this page.');
       }
     } catch (error) {
-      if (currentItemId.current === target.id) fail(error);
+      if (currentItemId.current === targetId && fetchSeq.current === seq) fail(error);
     } finally {
-      if (currentItemId.current === target.id) setFetchingText(false);
+      if (currentItemId.current === targetId && fetchSeq.current === seq) setFetchingText(false);
     }
   };
   const readTime = kind === 'article' ? readingTime(activeWhole ? activeWhole.text : item.summary) : null;

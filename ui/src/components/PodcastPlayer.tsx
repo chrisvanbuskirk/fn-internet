@@ -108,9 +108,9 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
   if (!state) return <p className="hint" role="status">Loading episode controls…</p>;
   const active = player.track?.item.id === item.id;
   const excerpt = (first?: number) => player.setExcerpt({ item, detail: state, at: active ? player.currentTime() : state.position,
-    duration: (active ? player.currentDuration() : 0) || state.duration || state.details?.duration || 0, ...(first === undefined ? {} : { first }) });
+    duration: (active ? player.duration : 0) || state.duration || state.details?.duration || 0, ...(first === undefined ? {} : { first }) });
   const queued = player.queue?.items.some(row => row.id === item.id);
-  const length = (active ? player.currentDuration() : 0) || state.duration || state.details?.duration || 0;
+  const length = (active ? player.duration : 0) || state.duration || state.details?.duration || 0;
   const position = active ? player.currentTime() : state.completed ? 0 : state.position;
   const left = Math.max(0, length - position);
   const playing = active && player.playing;

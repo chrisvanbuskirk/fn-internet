@@ -142,7 +142,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
           ? <RuntimeSelect runtime={runtime} choices={switcherChoices} disabled={busy} title={runtimeTooltip(runtime)} />
           : <span title={runtimeTooltip(runtime)}>{runtime.name}</span>}
         {runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />}
-        {runtime.method === 'apiKey' && <span title="API key, billed to that key"> · API key</span>}
+        {runtime.ready && runtime.method === 'apiKey' && <span title="API key, billed to that key"> · API key</span>}
       </p>
     </form>
   );

@@ -68,6 +68,9 @@ export function Archive() {
     if (keep) return { ...current, items: current.items.map(item => item.id === updated.id ? { ...item, ...updated } : item) };
     return { ...current, items: current.items.filter(item => item.id !== updated.id), total: Math.max(0, current.total - 1), nextOffset: current.nextOffset === null ? null : Math.max(0, current.nextOffset - 1) };
   }), [saved, setData, unreadOnly]);
+  const onPatch = useCallback((patch: Pick<Item, 'id'> & Partial<Pick<Item, 'hasText' | 'textWhole' | 'textTruncated'>>) => setData(current => (
+    current ? { ...current, items: current.items.map(item => item.id === patch.id ? { ...item, ...patch } : item) } : current
+  )), [setData]);
 
   const noun = section?.noun ?? 'item';
   const title = folder ?? section?.title ?? source?.name ?? page?.items[0]?.sourceName ?? 'Website';
@@ -177,6 +180,7 @@ export function Archive() {
       </>}
       sections={[{ id: 'items', items: page?.items ?? [] }]}
       onChange={onChange}
+      onPatch={onPatch}
       ask={askSection}
       empty={page ? (filtering
         ? <Empty title="No matches" detail={mixed ? 'Try a different search, or show all sections and all items.' : 'Try a different search or show all items.'} />

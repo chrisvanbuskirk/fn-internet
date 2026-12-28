@@ -11,7 +11,7 @@ import { episodePath, usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import type { Item, SectionFilter } from '../lib/types.ts';
 import { Answers, AskField } from './Ask.tsx';
 import { ChatSoFar } from './StoredChat.tsx';
-import { Avatar, Detail, kindOf, Picture } from './ItemPane.tsx';
+import { Avatar, Detail, kindOf, Picture, type ItemTextPatch } from './ItemPane.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from './Menu.tsx';
 import { PageBeside } from './PagePane.tsx';
 import { Face, PostInList, PostNetwork, postFace } from './Post.tsx';
@@ -58,7 +58,7 @@ export interface ReaderSection { id: string; title?: string; href?: string; item
 const ARRIVAL_READ_MS = 3_000;
 
 /** The shared reading layout: a list of items beside the selected item. */
-export function Reader({ head, banner, sections: given, onChange, empty, foot, onEndReached, ask, list, pane, paneKey, paneBack }: {
+export function Reader({ head, banner, sections: given, onChange, onPatch, empty, foot, onEndReached, ask, list, pane, paneKey, paneBack }: {
   head: ReactNode;
   banner?: ReactNode;
   sections: ReaderSection[];
@@ -71,6 +71,8 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   /** What going back from an item returns to, such as the person's name. */
   paneBack?: string | undefined;
   onChange(updated: Item, stay?: boolean): void;
+  /** Merges fetched text metadata into the current item without overwriting concurrent read/saved state. */
+  onPatch?: ((patch: ItemTextPatch) => void) | undefined;
   empty?: ReactNode;
   foot?: ReactNode;
   onEndReached?: (() => void) | undefined;
@@ -478,10 +480,15 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
             <Detail
               item={selected}
               onToggle={toggle}
-              onUpdate={updated => {
-                onChange(updated, true);
-                refreshCited(updated);
-                setCitedOpen(current => current?.id === updated.id ? updated : current);
+              onUpdate={patch => {
+                if (onPatch) {
+                  onPatch(patch);
+                } else {
+                  const current = latest.current.items.find(entry => entry.id === patch.id);
+                  if (current) onChange({ ...current, ...patch }, true);
+                }
+                refreshCited(patch);
+                setCitedOpen(current => current?.id === patch.id ? { ...current, ...patch } : current);
               }}
               onOpen={open}
               onOpenOutside={openOutside}

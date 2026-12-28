@@ -60,6 +60,7 @@ function usePlayback() {
   const [playing, setPlaying] = useState(false);
   const [time, setTimeState] = useState(0);
   const [duration, setDurationState] = useState(0);
+  const [seekTick, setSeekTick] = useState(0);
   const timeRef = useRef(0);
   const durationRef = useRef(0);
   const setTime = useCallback((next: number) => {
@@ -274,8 +275,14 @@ function usePlayback() {
     } else if (at !== undefined || finished.current) {
       chosenTime.current = at ?? null;
       const position = playbackStart(at ?? 0, player.duration, active.current!.detail.playback?.settings ?? PLAYBACK_DEFAULTS, at !== undefined, active.current!.detail.adBreaks, active.current!.detail.chapterSource ?? null);
-      if (player.readyState >= 1) player.currentTime = Math.min(position, player.duration || position);
-      else requestedTime.current = position;
+      if (player.readyState >= 1) {
+        player.currentTime = Math.min(position, player.duration || position);
+        setTime(player.currentTime);
+      } else {
+        requestedTime.current = position;
+        setTime(position);
+      }
+      setSeekTick(n => n + 1);
       finished.current = false;
     }
     if (active.current) void boost.apply(player, active.current.detail.playback?.settings.voiceBoost ?? false).catch(fail);
@@ -314,6 +321,7 @@ function usePlayback() {
       chosenTime.current = Math.min(Math.max(0, seconds), player.duration);
       player.currentTime = chosenTime.current;
       setTime(player.currentTime);
+      setSeekTick(n => n + 1);
       finished.current = false;
       dirtyProgress.current = true;
       if (sleepRef.current.option === 'end_of_chapter') {
@@ -488,7 +496,7 @@ function usePlayback() {
       const settings = active.current.detail.playback?.settings ?? PLAYBACK_DEFAULTS;
       if (requestedTime.current !== null) player.currentTime = Math.min(playbackStart(requestedTime.current, player.duration, settings, chosenTime.current !== null, active.current.detail.adBreaks, active.current.detail.chapterSource ?? null), player.duration || 0);
       requestedTime.current = null;
-      player.playbackRate = settings.speed; setDuration(player.duration); setTime(player.currentTime);
+      player.playbackRate = settings.speed; setDuration(player.duration); setTime(player.currentTime); setSeekTick(n => n + 1);
     },
     onPlay: () => {
       window.dispatchEvent(new Event('fn:podcast-started'));
@@ -526,14 +534,14 @@ function usePlayback() {
     onError: () => { if (active.current) { setPlaying(false); fail(new Error('This audio could not be played. Check the episode’s download.')); } },
   };
   const sleepTimerLabel = sleepTimerShortLabel(sleepTimer);
-  // Keep frequently changing time/duration in their own context so playback ticks never re-render the rest of the app.
+  // Keep high-frequency time ticks in their own context while keeping low-frequency duration and scrub updates here.
   const playbackValue = useMemo(() => ({
-    excerpt, setExcerpt, track, playing, currentTime, currentDuration, speed, setSpeed, skipSponsors, setSkipSponsors,
+    excerpt, setExcerpt, track, playing, duration, seekTick, currentTime, currentDuration, speed, setSpeed, skipSponsors, setSkipSponsors,
     volume, setVolume, sleepTimer, sleepTimerLabel, setSleepTimer, extendSleepTimer: addSleepTime, savedProgress, queue,
     recent, change, refreshQueue, refreshRecent, waiting, play, pause, openPassage, passage, toggle, seek, skipAd, stop,
     markCompleted, panel, setPanel, updateDetail,
   }), [
-    excerpt, track, playing, currentTime, currentDuration, speed, setSpeed, skipSponsors, setSkipSponsors,
+    excerpt, track, playing, duration, seekTick, currentTime, currentDuration, speed, setSpeed, skipSponsors, setSkipSponsors,
     volume, sleepTimer, sleepTimerLabel, setSleepTimer, addSleepTime, savedProgress, queue,
     recent, change, refreshQueue, refreshRecent, waiting, play, pause, openPassage, passage, toggle, seek, skipAd, stop,
     markCompleted, panel, updateDetail,
