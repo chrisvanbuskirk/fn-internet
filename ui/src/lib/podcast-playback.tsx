@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { UpNextEdit, QueuedEpisode, RecentlyPlayedEpisode, UpNext } from '../../../src/core/types.ts';
 import { PLAYBACK_DEFAULTS, playbackSkip, playbackStart, sponsorSkipTarget, type ShowPlayback } from '../../../src/core/podcast-playback.ts';
 import { SkipBumper } from './skip-bumper.ts';
@@ -58,8 +58,20 @@ function usePlayback() {
   const active = useRef<Playing | null>(null);
   const [track, setTrack] = useState<Playing | null>(null);
   const [playing, setPlaying] = useState(false);
-  const [time, setTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [time, setTimeState] = useState(0);
+  const [duration, setDurationState] = useState(0);
+  const timeRef = useRef(0);
+  const durationRef = useRef(0);
+  const setTime = useCallback((next: number) => {
+    timeRef.current = next;
+    setTimeState(next);
+  }, []);
+  const setDuration = useCallback((next: number) => {
+    durationRef.current = next;
+    setDurationState(next);
+  }, []);
+  const currentTime = useCallback(() => timeRef.current, []);
+  const currentDuration = useCallback(() => durationRef.current, []);
   const speed = track?.detail.playback?.settings.speed ?? 1;
   const skipSponsors = track?.detail.playback?.settings.skipSponsors ?? false;
   const chosenTime = useRef<number | null>(null);
@@ -96,6 +108,8 @@ function usePlayback() {
   const [passage, setPassage] = useState<{ item: Item; seconds: number | null } | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [queue, setQueue] = useState<UpNext | null>(null);
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
   const [recent, setRecent] = useState<RecentlyPlayedEpisode[]>([]);
   const [waiting, setWaiting] = useState(false);
   const selection = useRef(0);
@@ -150,12 +164,12 @@ function usePlayback() {
     return () => clearInterval(timer);
   }, [panel, waiting, refreshQueue, refreshRecent, fail]);
 
-  const change = async (input: UpNextEdit) => {
+  const change = useCallback(async (input: UpNextEdit) => {
     ++queueRead.current;
     try {
-      await api('/podcasts/queue', { method: 'PATCH', body: { ...input, revision: queue?.revision } });
+      await api('/podcasts/queue', { method: 'PATCH', body: { ...input, revision: queueRef.current?.revision } });
     } finally { await refreshQueue(); }
-  };
+  }, [refreshQueue]);
   // Capture the episode and observation time before enqueuing the write, even if another episode starts immediately.
   const save = useCallback((complete: boolean) => {
     const player = audio.current, current = active.current;
@@ -288,13 +302,13 @@ function usePlayback() {
     setWaiting(false);
     audio.current?.pause();
   }, []);
-  const toggle = () => {
+  const toggle = useCallback(() => {
     ++selection.current;
     setWaiting(false);
     if (active.current && audio.current?.paused) void play(active.current.item).catch(fail);
     else audio.current?.pause();
-  };
-  const seek = (seconds: number) => {
+  }, [play, fail]);
+  const seek = useCallback((seconds: number) => {
     const player = audio.current;
     if (player && Number.isFinite(player.duration)) {
       chosenTime.current = Math.min(Math.max(0, seconds), player.duration);
@@ -306,11 +320,11 @@ function usePlayback() {
         applySleepState(seekSleepTimer(sleepRef.current, player.currentTime, active.current?.detail.chapters ?? []), !player.paused);
       }
     }
-  };
-  const skipAd = (seconds: number) => {
+  }, [applySleepState, setTime]);
+  const skipAd = useCallback((seconds: number) => {
     seek(seconds);
     bumper.play(volumeRef.current);
-  };
+  }, [seek, bumper]);
   const ended = async () => {
     const request = selection.current;
     setPlaying(false);
@@ -346,9 +360,9 @@ function usePlayback() {
     else if (first.downloaded) void play(first).catch(fail);
   }, [waiting, queue, play, fail]);
 
-  const markCompleted = async (id: string, detail: PodcastEpisode, completed: boolean) => {
+  const markCompleted = useCallback(async (id: string, detail: PodcastEpisode, completed: boolean) => {
     const current = active.current?.item.id === id;
-    const body = { position: current ? time : detail.position, duration: current ? duration : detail.duration,
+    const body = { position: current ? timeRef.current : detail.position, duration: current ? durationRef.current : detail.duration,
       completed, at: new Date().toISOString() };
     if (current) finished.current = completed;
     const write = writes.current.then(() => api<PodcastEpisode>(`${episodePath(id)}/progress`, { method: 'PATCH', body }));
@@ -362,7 +376,7 @@ function usePlayback() {
       if (current && active.current?.item.id === id) finished.current = detail.completed;
       throw error;
     }
-  };
+  }, [updateDetail, refreshQueue, refreshRecent]);
 
   const detailId = track?.item.id;
   const scanPending = track?.detail.chapterScanPending || track?.detail.playback?.silenceState === 'pending';
@@ -386,7 +400,7 @@ function usePlayback() {
     window.addEventListener('fn:open-up-next', openQueue);
     return () => window.removeEventListener('fn:open-up-next', openQueue);
   }, [refreshQueue, refreshRecent]);
-  const setSpeed = (value: number) => {
+  const setSpeed = useCallback((value: number) => {
     const id = active.current?.detail.playback?.sourceId;
     if (!id) return;
     speedWrites.current = speedWrites.current.then(async () => {
@@ -395,8 +409,8 @@ function usePlayback() {
       if (detail?.playback?.sourceId === id) updateDetail({ ...detail, playback: { ...detail.playback, settings: result.settings } });
       playbackChanged();
     }).catch(fail);
-  };
-  const setSkipSponsors = (value: boolean) => {
+  }, [updateDetail, fail]);
+  const setSkipSponsors = useCallback((value: boolean) => {
     const id = active.current?.detail.playback?.sourceId;
     if (!id) return;
     const current = active.current?.detail;
@@ -407,7 +421,7 @@ function usePlayback() {
       if (detail?.playback?.sourceId === id) updateDetail({ ...detail, playback: { ...detail.playback, settings: result.settings } });
       playbackChanged();
     }).catch(fail);
-  };
+  }, [updateDetail, fail]);
   const voiceBoost = track?.detail.playback?.settings.voiceBoost ?? false;
   useEffect(() => {
     if (audio.current && (!voiceBoost || playing)) void boost.apply(audio.current, voiceBoost).catch(fail);
@@ -512,17 +526,44 @@ function usePlayback() {
     onError: () => { if (active.current) { setPlaying(false); fail(new Error('This audio could not be played. Check the episode’s download.')); } },
   };
   const sleepTimerLabel = sleepTimerShortLabel(sleepTimer);
-  return { audio, audioEvents, excerpt, setExcerpt, track, playing, time, duration, speed, setSpeed, skipSponsors, setSkipSponsors, volume, setVolume, sleepTimer, sleepTimerLabel, setSleepTimer, extendSleepTimer: addSleepTime, savedProgress, queue, recent, change, refreshQueue, refreshRecent, waiting,
-    play, pause, openPassage, passage, toggle, seek, skipAd, stop, markCompleted, panel, setPanel, updateDetail };
+  // Keep frequently changing time/duration in their own context so playback ticks never re-render the rest of the app.
+  const playbackValue = useMemo(() => ({
+    excerpt, setExcerpt, track, playing, currentTime, currentDuration, speed, setSpeed, skipSponsors, setSkipSponsors,
+    volume, setVolume, sleepTimer, sleepTimerLabel, setSleepTimer, extendSleepTimer: addSleepTime, savedProgress, queue,
+    recent, change, refreshQueue, refreshRecent, waiting, play, pause, openPassage, passage, toggle, seek, skipAd, stop,
+    markCompleted, panel, setPanel, updateDetail,
+  }), [
+    excerpt, track, playing, currentTime, currentDuration, speed, setSpeed, skipSponsors, setSkipSponsors,
+    volume, sleepTimer, sleepTimerLabel, setSleepTimer, addSleepTime, savedProgress, queue,
+    recent, change, refreshQueue, refreshRecent, waiting, play, pause, openPassage, passage, toggle, seek, skipAd, stop,
+    markCompleted, panel, updateDetail,
+  ]);
+  const timeValue = useMemo(() => ({ time, duration }), [time, duration]);
+  return { audio, audioEvents, playbackValue, timeValue };
 }
 
-const PlaybackContext = createContext<ReturnType<typeof usePlayback> | null>(null);
+type PlaybackContextValue = ReturnType<typeof usePlayback>['playbackValue'];
+type PlaybackTimeValue = ReturnType<typeof usePlayback>['timeValue'];
+const PlaybackContext = createContext<PlaybackContextValue | null>(null);
+const PlaybackTimeContext = createContext<PlaybackTimeValue | null>(null);
 export function PlaybackProvider({ children }: { children: ReactNode }) {
-  const value = usePlayback();
-  return <PlaybackContext.Provider value={value}><audio ref={value.audio} crossOrigin="anonymous" preload="metadata" {...value.audioEvents} />{children}</PlaybackContext.Provider>;
+  const { audio, audioEvents, playbackValue, timeValue } = usePlayback();
+  return (
+    <PlaybackContext.Provider value={playbackValue}>
+      <PlaybackTimeContext.Provider value={timeValue}>
+        <audio ref={audio} crossOrigin="anonymous" preload="metadata" {...audioEvents} />
+        {children}
+      </PlaybackTimeContext.Provider>
+    </PlaybackContext.Provider>
+  );
 }
 export function usePodcastPlayback() {
   const player = useContext(PlaybackContext);
   if (!player) throw new Error('Podcast playback requires the window player.');
   return player;
+}
+export function usePodcastTime() {
+  const clock = useContext(PlaybackTimeContext);
+  if (!clock) throw new Error('Podcast playback requires the window player.');
+  return clock;
 }

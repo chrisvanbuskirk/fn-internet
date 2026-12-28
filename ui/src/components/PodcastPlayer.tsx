@@ -107,11 +107,11 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
   }, [state?.transcript, query]);
   if (!state) return <p className="hint" role="status">Loading episode controls…</p>;
   const active = player.track?.item.id === item.id;
-  const excerpt = (first?: number) => player.setExcerpt({ item, detail: state, at: active ? player.time : state.position,
-    duration: (active ? player.duration : 0) || state.duration || state.details?.duration || 0, ...(first === undefined ? {} : { first }) });
+  const excerpt = (first?: number) => player.setExcerpt({ item, detail: state, at: active ? player.currentTime() : state.position,
+    duration: (active ? player.currentDuration() : 0) || state.duration || state.details?.duration || 0, ...(first === undefined ? {} : { first }) });
   const queued = player.queue?.items.some(row => row.id === item.id);
-  const length = (active ? player.duration : 0) || state.duration || state.details?.duration || 0;
-  const position = active ? player.time : state.completed ? 0 : state.position;
+  const length = (active ? player.currentDuration() : 0) || state.duration || state.details?.duration || 0;
+  const position = active ? player.currentTime() : state.completed ? 0 : state.position;
   const left = Math.max(0, length - position);
   const playing = active && player.playing;
   const primary = startAt !== undefined ? `Play from ${audioTime(startAt)}`
@@ -196,7 +196,7 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
         <p className="hint">{usesPublisher(state)
           ? 'A publisher transcript is available.'
           : state.transcription.available
-            ? 'Transcribe on this computer. The audio downloads first if needed.'
+            ? (state.downloaded ? 'Transcribe this downloaded episode on this computer.' : 'Downloads a temporary copy to transcribe on this computer. Download the episode first if you also plan to listen offline so it is only transcribed once.')
             : canElevenLabs
               ? 'Transcribe with ElevenLabs, or set up local transcription in Settings.'
               : 'Set up local transcription in Settings → Podcasts, or add an ElevenLabs key in Settings → API Providers.'}</p>

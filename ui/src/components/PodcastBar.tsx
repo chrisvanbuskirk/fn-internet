@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, Check, ListMusic, Moon, Pause, Play, Plus, RotateCcw, RotateCw, Volume2, VolumeX, X } from 'lucide-react';
 import { itemImage } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
-import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
+import { usePodcastPlayback, usePodcastTime } from '../lib/podcast-playback.tsx';
 import { useSpeech } from '../lib/speech.tsx';
 import { audioTime } from '../lib/podcasts.ts';
 import { SLEEP_TIMED_PRESETS, isTimedSleepOption, type SleepTimerOption } from '../lib/sleep-timer.ts';
@@ -28,8 +28,9 @@ function Artwork({ id }: { id: string }) {
 export function PodcastBar() {
   const { settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen } = useApp();
   const p = usePodcastPlayback();
+  const { time, duration } = usePodcastTime();
   const speech = useSpeech();
-  const { track, queue, panel } = p;
+  const { track, queue, panel, toggle } = p;
   const sleepMenu = useRef<HTMLDetailsElement>(null);
   const chapterTimes = useMemo(() => (track?.detail.chapters ?? []).map(({ startTime }, index) => ({ time: startTime, index })), [track?.detail.chapters]);
   const modalOpen = settingsOpen || connectionsOpen || sourceSettingsOpen || onboardingOpen;
@@ -40,11 +41,11 @@ export function PodcastBar() {
       const target = event.target as HTMLElement | null;
       if (target && (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'A', 'SUMMARY'].includes(target.tagName) || target.isContentEditable || target.closest('[role="dialog"], [role="menu"]'))) return;
       event.preventDefault();
-      p.toggle();
+      toggle();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [modalOpen, p, speech.session, track]);
+  }, [modalOpen, toggle, speech.session, track]);
   if (!track || speech.session) return null;
   const chooseSleep = (option: SleepTimerOption) => {
     p.setSleepTimer(option);
@@ -56,15 +57,15 @@ export function PodcastBar() {
   };
   const hasChapters = track.detail.chapters.length > 0;
   const sleepActive = p.sleepTimer.option !== 'off';
-  const chapterIndex = currentPassage(chapterTimes, p.time);
+  const chapterIndex = currentPassage(chapterTimes, time);
   const chapter = track.detail.chapters[chapterIndex];
-  const chapterTitle = chapter && (chapter.endTime === undefined || p.time < chapter.endTime) ? chapter.title : undefined;
+  const chapterTitle = chapter && (chapter.endTime === undefined || time < chapter.endTime) ? chapter.title : undefined;
   const breaks = track.detail.adBreaks;
-  const activeBreak = breaks?.find(ad => p.time >= ad.start && p.time < Math.min(p.duration, ad.end));
+  const activeBreak = breaks?.find(ad => time >= ad.start && time < Math.min(duration, ad.end));
   const subtitle = p.waiting ? 'Waiting for the next download' : [track.item.sourceName, chapterTitle].filter(Boolean).join(' · ');
   const waiting = queue?.items.length ?? 0;
-  const left = Math.max(0, p.duration - p.time);
-  const at = (seconds: number) => `${Math.min(100, Math.max(0, 100 * seconds / p.duration))}%`;
+  const left = Math.max(0, duration - time);
+  const at = (seconds: number) => `${Math.min(100, Math.max(0, 100 * seconds / duration))}%`;
   return <section className="playback-bar" aria-label="Podcast playback">
     <button
       type="button"
@@ -83,27 +84,27 @@ export function PodcastBar() {
       <div className="transport">
         <span />
         <span className="transport-buttons">
-          <button type="button" className="icon-btn" aria-label="Back 15 seconds" title="Back 15 seconds" onClick={() => p.seek(p.time - 15)}><RotateCcw size={17} /><small>15</small></button>
+          <button type="button" className="icon-btn" aria-label="Back 15 seconds" title="Back 15 seconds" onClick={() => p.seek(time - 15)}><RotateCcw size={17} /><small>15</small></button>
           <button type="button" className="play-toggle" aria-label={p.playing ? 'Pause playback' : 'Resume playback'} onClick={p.toggle}>{p.playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}</button>
-          <button type="button" className="icon-btn" aria-label="Ahead 30 seconds" title="Ahead 30 seconds" onClick={() => p.seek(p.time + 30)}><RotateCw size={17} /><small>30</small></button>
+          <button type="button" className="icon-btn" aria-label="Ahead 30 seconds" title="Ahead 30 seconds" onClick={() => p.seek(time + 30)}><RotateCw size={17} /><small>30</small></button>
         </span>
         {/* Beside the buttons rather than in the title, so it doesn't push the title out of the way while it shows. */}
-        <span>{activeBreak && <button type="button" className="btn btn-small skip-podcast-ad" onClick={() => p.skipAd(Math.min(activeBreak.end, p.duration))}>
+        <span>{activeBreak && <button type="button" className="btn btn-small skip-podcast-ad" onClick={() => p.skipAd(Math.min(activeBreak.end, duration))}>
           {activeBreak.source === 'chapter' ? 'Skip sponsor' : activeBreak.source === 'reviewed' ? 'Skip reviewed ad' : 'Skip possible ad'}</button>}</span>
       </div>
       <div className="playback-scrub">
-        <time>{audioTime(p.time)}</time>
+        <time>{audioTime(time)}</time>
         <span className="scrub-track">
           {/* The rail is drawn here and the range sits over it, clear but for its thumb, so it still takes keys and clicks. */}
           <span className="scrub-rail" aria-hidden="true">
-            {p.duration > 0 && <>
-              <i className="scrub-fill" style={{ width: at(p.time) }} />
-              {breaks?.filter(ad => ad.start < p.duration).map(ad => <i key={`ad-${ad.start}`} className="scrub-ad" style={{ left: at(ad.start), width: `calc(${at(Math.min(ad.end, p.duration))} - ${at(ad.start)})` }} />)}
+            {duration > 0 && <>
+              <i className="scrub-fill" style={{ width: at(time) }} />
+              {breaks?.filter(ad => ad.start < duration).map(ad => <i key={`ad-${ad.start}`} className="scrub-ad" style={{ left: at(ad.start), width: `calc(${at(Math.min(ad.end, duration))} - ${at(ad.start)})` }} />)}
               {/* Past a couple of dozen, gaps turn the rail into dashes, so the Chapters tab lists them instead. */}
-              {track.detail.chapters.length <= MARKED_CHAPTERS && track.detail.chapters.filter(({ startTime }) => startTime > 0 && startTime < p.duration).map(({ startTime }) => <i key={`chapter-${startTime}`} className="scrub-chapter" style={{ left: at(startTime) }} />)}
+              {track.detail.chapters.length <= MARKED_CHAPTERS && track.detail.chapters.filter(({ startTime }) => startTime > 0 && startTime < duration).map(({ startTime }) => <i key={`chapter-${startTime}`} className="scrub-chapter" style={{ left: at(startTime) }} />)}
             </>}
           </span>
-          <input type="range" min={0} max={p.duration || 1} step="any" value={p.time} aria-label="Playback position" aria-valuetext={`${audioTime(p.time)} of ${audioTime(p.duration)}`} onChange={e => p.seek(e.currentTarget.valueAsNumber)} />
+          <input type="range" min={0} max={duration || 1} step="any" value={time} aria-label="Playback position" aria-valuetext={`${audioTime(time)} of ${audioTime(duration)}`} onChange={e => p.seek(e.currentTarget.valueAsNumber)} />
         </span>
         <time aria-label={`${audioTime(left)} left`}>-{audioTime(left)}</time>
       </div>

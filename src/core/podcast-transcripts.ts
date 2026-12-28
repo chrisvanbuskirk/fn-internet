@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
-import { homedir, setPriority } from 'node:os';
+import { availableParallelism, homedir, setPriority } from 'node:os';
 import { readFile, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { WHISPER_MODELS } from './whisper-models.js';
@@ -129,6 +129,12 @@ export async function runPodcastTool(program: string, args: string[], signal: Ab
   });
 }
 
+/** Chooses a bounded whisper-cli thread count that scales with host cores without starving interactive work. */
+export function whisperThreads(cpuCount: number = availableParallelism()): number {
+  const safe = Number.isFinite(cpuCount) && cpuCount >= 1 ? Math.floor(cpuCount) : 4;
+  return Math.max(1, Math.min(8, safe <= 4 ? safe : Math.floor(safe / 2)));
+}
+
 /** Extracts an integer 0..100 percentage from a whisper-cli `-pp` progress line, or null. */
 export function parseWhisperProgress(line: string): number | null {
   const match = /\bprogress\s*=\s*(\d{1,3})%/i.exec(line);
@@ -167,7 +173,13 @@ export const transcribePodcast: PodcastTranscriber = async (input, temporary, to
       pending = lines.pop() ?? '';
       for (const line of lines) handleLine(line);
     };
-    await runPodcastTool(executable(tools.whisper, 'whisper-cli')!, ['-m', tools.model!, '-f', wav, '-l', 'auto', '-oj', '-of', temporary, '-pp'], signal, undefined, onStderr);
+    await runPodcastTool(
+      executable(tools.whisper, 'whisper-cli')!,
+      ['-m', tools.model!, '-f', wav, '-l', 'auto', '-t', String(whisperThreads()), '-bs', '1', '-bo', '1', '-mc', '64', '-oj', '-of', temporary, '-pp'],
+      signal,
+      undefined,
+      onStderr,
+    );
     if (pending) handleLine(pending);
     if (statSync(output).size > MAX_TEXT) throw new Error('Transcript is too large.');
     return parseTranscript(await readFile(output, 'utf8'), 'application/json');
