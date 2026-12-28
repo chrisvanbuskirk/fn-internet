@@ -369,7 +369,7 @@ Your library (`fn-internet.sqlite`) and credentials live outside the repository:
 
 - **Secrets:** In a new library, provider keys and OAuth tokens are encrypted at rest with a key held in your OS credential store: Keychain, Credential Manager, or Secret Service. No API endpoint or MCP tool returns stored secrets.
 - **Backups:** Each one is a private snapshot of the whole library, including chats and notes. It leaves out provider keys, sign-ins, and downloaded podcast audio. The file itself is not encrypted, so store it somewhere private.
-- **Automatic backups:** These run while the app is open and scheduled refresh is on.
+- **Automatic backups:** A new library is copied every week while the app is open. Change that, or turn it on for an older library, in **Settings → Refresh & Storage → Backups**.
 - **One owner:** There are no multi-user accounts. Every device you approve shares the same library and read and saved state.
 
 <details>

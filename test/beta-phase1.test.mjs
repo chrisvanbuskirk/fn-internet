@@ -135,7 +135,7 @@ test('Phase 1: automatic backups rotate old automatic copies, copy to external f
   const service = new InternetService(dataDir, [], { now: () => clock });
   t.after(() => { service.close(); rmSync(root, { recursive: true, force: true }); });
 
-  assert.equal(service.backupSettings().schedule, 'off');
+  assert.equal(service.backupSettings().schedule, 'weekly', 'a new library is backed up from the start');
   const updated = service.backupSettingsSet({ schedule: 'daily', keep: 3, copyTo: mirrorDir });
   assert.equal(updated.schedule, 'daily');
   assert.equal(updated.keep, 3);
