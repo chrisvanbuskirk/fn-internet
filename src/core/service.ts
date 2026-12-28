@@ -2296,17 +2296,22 @@ export class InternetService {
 
   private anyAccountReconcileDue(now: number): boolean {
     const dueAt = (nextCheckAt: string | null) => nextCheckAt === null || Date.parse(nextCheckAt) <= now;
-    for (const provider of ['x', 'youtube'] as const) {
-      const account = this.accounts.accountIdentity(provider);
-      if (!account) continue;
-      if (provider === 'x' && this.xFollowCheckStop(account.id)) continue;
-      const rec = this.store.reconciliationStatus(provider, account.id, provider === 'x' ? 168 : 24);
-      if (dueAt(rec.nextCheckAt)) return true;
+    try {
+      for (const provider of ['x', 'youtube'] as const) {
+        const account = this.accounts.accountIdentity(provider);
+        if (!account) continue;
+        if (provider === 'x' && this.xFollowCheckStop(account.id)) continue;
+        const rec = this.store.reconciliationStatus(provider, account.id, provider === 'x' ? 168 : 24);
+        if (dueAt(rec.nextCheckAt)) return true;
+      }
+      const bsky = this.blueskyStatus();
+      if (bsky.connected && dueAt(bsky.reconciliation.nextCheckAt)) return true;
+      const masto = this.mastodonStatus();
+      if (masto.connected && masto.reconciliation.lastCheckedAt && dueAt(masto.reconciliation.nextCheckAt)) return true;
+    } catch {
+      // Let accountReconcileDue() isolate and report unexpected provider status errors instead of throwing out of refresh().
+      return true;
     }
-    const bsky = this.blueskyStatus();
-    if (bsky.connected && dueAt(bsky.reconciliation.nextCheckAt)) return true;
-    const masto = this.mastodonStatus();
-    if (masto.connected && masto.reconciliation.lastCheckedAt && dueAt(masto.reconciliation.nextCheckAt)) return true;
     return false;
   }
 
@@ -2316,8 +2321,15 @@ export class InternetService {
     const initialDue = this.dueSources(startedAt);
     const hasWork = initialDue.sources.length > 0 || initialDue.xFeed || this.podcasts.anyDue() || this.anyAccountReconcileDue(startedAt);
     if (!hasWork) {
+      const accounts = await this.accountReconcileDue();
       const retention = await this.retentionSweepDue();
-      return { outcome: 'idle' as const, ok: true, accounts: [], items: [], ...(retention ? { retention } : {}) };
+      return {
+        outcome: syncOutcome([], accounts.some(account => account.status === 'error')),
+        ok: accounts.every(account => account.status !== 'error'),
+        accounts,
+        items: [],
+        ...(retention ? { retention } : {}),
+      };
     }
     const collection = collectionRun('schedule', 'due', startedAt);
     // Asked before anything else, so an offline computer spends no X allowance and marks nothing as failed or tried.

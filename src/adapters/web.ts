@@ -565,8 +565,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   };
   const log = options.log ? failureLog(options.log) : null;
   const reportFailure = (what: string, error: unknown) => log?.(failureLine(what, error, text => service.withoutSecrets(text)));
-  service.setCredentialStoreFailureReporter(error => reportFailure('Credential store', error));
-  service.setAutoBackupFailureReporter(error => reportFailure('Automatic backup', error));
+  service.setCredentialStoreFailureReporter?.(error => reportFailure('Credential store', error));
+  service.setAutoBackupFailureReporter?.(error => reportFailure('Automatic backup', error));
   const pending = new Set<Promise<void>>();
   const track = (work: Promise<void>) => {
     pending.add(work);
