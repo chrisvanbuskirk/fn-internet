@@ -210,7 +210,7 @@ node scripts/check-home-frame.mjs</code></pre>
 <p>While sharing serves this library privately, the desktop app announces its HTTPS address to online iPhones on the same tailnet. See <a href="api.html#iphone-reader">the iPhone reader</a> for the network directions and menu-bar approval.</p>
 <p><strong>Share on my tailnet</strong> runs <code>tailscale serve --bg --https=8444 http://127.0.0.1:&lt;port&gt;</code> through the host's Tailscale client and restarts the server with that exact origin allowed. The server still binds only to loopback.</p>
 <ul>
-<li>It refuses to touch HTTPS port 8444 if something else is using it, and says where that port goes. It removes only its own route when you stop sharing. The route outlasts the app, so another copy of fn internet that was sharing still holds the port after it quits. Stop sharing there first, or run <code>tailscale serve --https=8444 off</code> if that copy is gone.</li>
+<li>It refuses to touch HTTPS port 8444 if something else is using it, and removes only its own route when you stop sharing.</li>
 <li>It has no way to turn on Funnel, and warns if a route is public.</li>
 <li>An existing matching Serve route is adopted rather than replaced.</li>
 <li>Sharing doesn't open the agent. Each device needs your approval. You choose whether it can use the agent or approve changes. See <a href="api.html#pair-a-device">Chats from another device</a>.</li>

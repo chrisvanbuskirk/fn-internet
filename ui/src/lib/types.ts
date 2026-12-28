@@ -132,7 +132,6 @@ export interface TailscaleStatus {
   origin: string | null;
   served: boolean;
   conflict: boolean;
-  conflictTarget?: string | null;
   funnel: boolean;
 }
 export interface CatalogEntry {

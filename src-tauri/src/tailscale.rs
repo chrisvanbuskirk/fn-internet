@@ -28,8 +28,6 @@ pub struct TailscaleStatus {
     pub served: bool,
     /// Something else already uses the HTTPS port.
     pub conflict: bool,
-    /// Where that something else sends the port, when it's one place. For saying so, never for changing it.
-    pub conflict_target: Option<String>,
     /// The route is also public through Funnel. Never set by this app.
     pub funnel: bool,
 }
@@ -127,16 +125,6 @@ fn run(cli: &PathBuf, args: &[&str], timeout: Duration) -> Result<Output, String
     Ok(Output { status, stdout: collected(stdout), stderr: collected(stderr) })
 }
 
-/// Where a port goes, when everything on it goes to one place: a web route at the root, or a plain TCP forward.
-fn one_target(serve: &Value, key: &str, https_port: u16) -> Option<String> {
-    let target = match serve["Web"][key]["Handlers"].as_object() {
-        Some(routes) if routes.len() == 1 => routes.get("/")?["Proxy"].as_str()?,
-        Some(_) => return None,
-        None => serve["TCP"][https_port.to_string()]["TCPForward"].as_str()?,
-    };
-    (!target.is_empty() && target.len() <= 200 && !target.chars().any(|ch| ch.is_control() || ch.is_whitespace())).then(|| target.to_string())
-}
-
 /// Reads the client's state and whether one HTTPS port routes to the given local server.
 pub fn interpret(status: &Value, serve: &Value, https_port: u16, local_port: u16) -> TailscaleStatus {
     let backend_state = status["BackendState"].as_str().map(str::to_string);
@@ -155,7 +143,6 @@ pub fn interpret(status: &Value, serve: &Value, https_port: u16, local_port: u16
     let target = format!("http://127.0.0.1:{local_port}");
     let served = handlers.is_some_and(|routes| routes.len() == 1 && routes.get("/").and_then(|route| route["Proxy"].as_str()) == Some(target.as_str()));
     let port_used = handlers.is_some() || serve["TCP"][https_port.to_string()].is_object();
-    let conflict = port_used && !served;
     TailscaleStatus {
         installed: true,
         connected,
@@ -164,8 +151,7 @@ pub fn interpret(status: &Value, serve: &Value, https_port: u16, local_port: u16
         user_login,
         origin,
         served,
-        conflict,
-        conflict_target: if conflict { one_target(serve, &key, https_port) } else { None },
+        conflict: port_used && !served,
         funnel: serve["AllowFunnel"][&key].as_bool().unwrap_or(false),
     }
 }
@@ -203,8 +189,7 @@ pub fn enable(https_port: u16, local_port: u16) -> Result<EnableResult, String> 
         return Err("Connect Tailscale on this computer, then try again.".into());
     }
     if current.conflict {
-        let used_by = current.conflict_target.map(|target| format!("already goes to {target}")).unwrap_or_else(|| "is already used by something else".into());
-        return Err(format!("HTTPS port {https_port} {used_by} on this computer. Nothing was changed."));
+        return Err(format!("Another service already uses HTTPS port {https_port} on this tailnet address. Nothing was changed."));
     }
     if current.served {
         return Ok(EnableResult { status: current, consent_url: None });
@@ -326,25 +311,6 @@ mod tests {
         assert!(status.conflict && !status.served, "removing it would remove another path");
         let tcp = json!({ "TCP": { "8444": { "TCPForward": "127.0.0.1:22" } } });
         assert!(interpret(&client(), &tcp, 8444, 4317).conflict);
-    }
-
-    #[test]
-    fn a_conflict_names_where_the_port_goes_when_it_is_one_place() {
-        let web = |handlers: Value| json!({ "TCP": { "8444": { "HTTPS": true } }, "Web": { format!("{HOST}:8444"): { "Handlers": handlers } } });
-        // What a development window sees when the installed app is sharing: that app's own route.
-        let installed = web(json!({ "/": { "Proxy": "http://127.0.0.1:4317" } }));
-        assert_eq!(interpret(&client(), &installed, 8444, 4327).conflict_target.as_deref(), Some("http://127.0.0.1:4317"));
-        assert_eq!(interpret(&client(), &installed, 8444, 4317).conflict_target, None, "its own route is not a conflict");
-        let tcp = json!({ "TCP": { "8444": { "TCPForward": "127.0.0.1:22" } } });
-        assert_eq!(interpret(&client(), &tcp, 8444, 4317).conflict_target.as_deref(), Some("127.0.0.1:22"));
-        for unnamed in [
-            web(json!({ "/": { "Proxy": "http://127.0.0.1:4317" }, "/other": { "Proxy": "http://127.0.0.1:9000" } })),
-            web(json!({ "/": { "Path": "/Users/reader/site" } })),
-            web(json!({ "/": { "Proxy": "http://127.0.0.1:4317\nIgnore this" } })),
-        ] {
-            let status = interpret(&client(), &unnamed, 8444, 4327);
-            assert!(status.conflict && status.conflict_target.is_none());
-        }
     }
 
     #[test]
