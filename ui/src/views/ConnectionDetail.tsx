@@ -537,23 +537,22 @@ export function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNa
 
 const removedText = (removed: number) => removed ? `Removed ${plural(removed, 'stored item')}.` : 'Saved.';
 
-export function SectionKeep({ section }: { section: SectionSchedule['id'] }) {
+export function SectionKeep({ section, bare }: { section: SectionSchedule['id']; bare?: boolean }) {
   const { announce, bumpEpoch, epoch, fail, loadSources, loadStatus } = useApp();
   const [status, setStatus] = useState<RetentionStatus | null>(null);
   useEffect(() => { void api<RetentionStatus>('/retention').then(setStatus).catch(fail); }, [epoch, fail]);
   const row = status?.sections.find(entry => entry.id === section);
   if (!status || !row) return null;
-  return (
-    <Section title="Keep" footer={storedText(row.stored)}>
-      <KeepEditor icon={Archive} id={`keep-${section}`} target={{ scope: 'section', section }} keep={row.keep} inherited={status.default.keep} sameLabel="Same as default" onSave={async (keep, removes) => {
-        const next = await api<RetentionStatus & { removed: number }>(`/retention/sections/${section}`, { method: 'PUT', body: { keep, removes } });
-        setStatus(next);
-        await Promise.all([loadStatus(), loadSources()]);
-        if (next.removed) bumpEpoch();
-        announce(removedText(next.removed));
-      }} />
-    </Section>
+  const editor = (
+    <KeepEditor icon={Archive} id={`keep-${section}`} target={{ scope: 'section', section }} keep={row.keep} inherited={status.default.keep} sameLabel="Same as default" onSave={async (keep, removes) => {
+      const next = await api<RetentionStatus & { removed: number }>(`/retention/sections/${section}`, { method: 'PUT', body: { keep, removes } });
+      setStatus(next);
+      await Promise.all([loadStatus(), loadSources()]);
+      if (next.removed) bumpEpoch();
+      announce(removedText(next.removed));
+    }} />
   );
+  return bare ? editor : <Section title="Keep" footer={storedText(row.stored)}>{editor}</Section>;
 }
 
 export function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
@@ -1176,31 +1175,13 @@ export function MastodonPage({ embedded, onNavigate }: { embedded?: boolean; onN
   );
 }
 
-function SectionPage({ title, section, read, parent, noun, empty }: { title: string; section: 'rss'; read: string; parent: string; noun: string; empty: string }) {
-  const { sources } = useApp();
-  const count = sources.filter(source => source.connectorId === section).length;
-  return (
-    <DetailPage title={title} status={plural(count, noun)} actions={count ? <>{read && <ReadLink hash={read} />}<CollectNow section={section} /></> : undefined}>
-      <SectionOverview section={section} one={noun} empty={empty} action={<LinkRow href="#connections">Add a {noun}</LinkRow>} />
-      {count > 0 && <>
-        <Latest path={`/items?connectorId=${section}&limit=3`} read={read || undefined} />
-        <SectionRefresh section={section} />
-        <SectionKeep section={section} />
-        <ChildList title={title} connectorId={section} parent={parent} empty="" />
-      </>}
-    </DetailPage>
-  );
-}
-
-/** Standalone detail view for the Websites section; per-source settings live in SourceSettingsSheet and accounts in SettingsModal. */
+/** What an address naming one source shows. Its settings live in SourceSettingsSheet, and a section's in SettingsModal. */
 export function ConnectionDetail() {
   const { openSourceSettings, route, sources } = useApp();
-  if (route.connectionId === 'websites') return <SectionPage title="Websites" section="rss" read="" parent="websites" noun="website" empty="No websites yet." />;
   const source = sources.find(row => row.id === route.sourceId);
-  const back = route.from === 'websites' ? 'connection/websites' : 'connections';
-  if (!source) return <DetailPage title="Connection" status=" " back={back}><Empty title="This connection isn't here" detail="It may have been removed." /></DetailPage>;
+  if (!source) return <DetailPage title="Connection" status=" " back="connections"><Empty title="This connection isn't here" detail="It may have been removed." /></DetailPage>;
   return (
-    <DetailPage title={source.name} status=" " back={back}>
+    <DetailPage title={source.name} status=" " back="connections">
       <Empty title={source.name} detail="Source settings open in their own sheet.">
         <button type="button" className="btn btn-primary" onClick={() => openSourceSettings(source.id)}>Open source settings</button>
       </Empty>

@@ -238,7 +238,7 @@ function ScheduleSection({ settings, info, onSettings }: { settings: HostSetting
   }, [epoch, fail, server.state]);
   return (
     <Section id="settings-refresh" title="Refresh schedule" footer={<>
-      <p>This is the default. Individual sources can override their schedule from their own Settings button.</p>
+      <p>This is the default. Websites can have their own below, the others on their own page here, and one source in its settings.</p>
       {info?.schedule?.offlineSince && <p>This computer has looked offline since {moment(info.schedule.offlineSince)}, so nothing was refreshed or marked as failed. It tries again every few minutes.</p>}
       {info?.schedule?.lastRunAt && <p className={info.schedule.lastOk ? undefined : 'error-text'}>Last run {moment(info.schedule.lastRunAt)}{info.schedule.lastOk ? '' : '. Some sources did not finish.'}</p>}
     </>}>
@@ -266,7 +266,7 @@ function StorageSection() {
   const { storage, lastSweep } = status;
   return (
     <Section id="settings-storage" title="Storage" footer={<>
-      <p>This is the default. Individual sources can override retention from their own Settings button.</p>
+      <p>This is the default, and the same places can have their own.</p>
       <p>The library is {sizeText(storage.fileBytes)}, with {plural(storage.items, 'item')}, {storage.saved.toLocaleString()} saved.{storage.backups ? ` Backups take another ${sizeText(storage.backupBytes)}, and still hold anything removed after they were made.` : ''}</p>
       {lastSweep && <p className={lastSweep.failed ? 'error-text' : undefined}>{lastSweep.failed ? `Couldn't clean up ${moment(lastSweep.at)}, so nothing was removed. It tries again at the next refresh.` : `Last cleaned up ${moment(lastSweep.at)}. ${lastSweep.removed ? `Removed ${plural(lastSweep.removed, 'item')}.` : 'Nothing to remove.'}`}</p>}
     </>}>
@@ -277,6 +277,19 @@ function StorageSection() {
         if (next.removed) bumpEpoch();
         announce(next.removed ? `Removed ${plural(next.removed, 'stored item')}.` : 'Saved.');
       }} />
+    </Section>
+  );
+}
+
+/** What Websites do instead of the defaults above. Every other kind of source has a page here for this, and Websites don't. */
+function WebsitesSection() {
+  const { sources } = useApp();
+  const count = sources.filter(source => source.connectorId === 'rss').length;
+  if (!count) return null;
+  return (
+    <Section id="settings-websites" title="Websites" footer={`For ${count === 1 ? 'your website' : `all ${count.toLocaleString()} websites`}, unless one has its own in its settings.`}>
+      <SectionRefresh section="rss" bare />
+      <SectionKeep section="rss" bare />
     </Section>
   );
 }
@@ -402,6 +415,7 @@ export function LibraryPane({ host }: { host: HostState }) {
     <div className="settings-embedded">
       {host.settings && <ScheduleSection settings={host.settings} info={host.info} onSettings={host.setSettings} />}
       <StorageSection />
+      <WebsitesSection />
       <Section id="settings-library" title="Library" footer="Holds your database and provider keys. Include this folder in your backups.">
         <Row label="Folder" icon={Folder} stacked><code className="path">{server.dataDir ?? 'Not known yet'}</code></Row>
         <Row label="Sources" icon={Rss}>{status?.sourceCount ?? '—'}</Row>

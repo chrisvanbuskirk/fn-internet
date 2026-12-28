@@ -475,9 +475,9 @@ export function ConnectionsModal({
     onSelect('add');
   }, [onSelect]);
 
-  const switchToSettings = useCallback((target: SettingsSection) => {
+  const switchToSettings = useCallback((target: SettingsSection, anchor?: string) => {
     onClose();
-    openSettings(target);
+    openSettings(target, anchor);
   }, [onClose, openSettings]);
 
   const paneTitle = section === 'add' ? 'Add by address'
@@ -657,7 +657,7 @@ export function ConnectionsModal({
             section="podcasts"
             matches={matches}
             onOpenPodcastsSettings={() => switchToSettings('podcasts')}
-            onOpenWebsitesDetail={() => switchToSettings('library')}
+            onOpenWebsitesDetail={() => switchToSettings('library', 'settings-websites')}
           />
           <SourceRows
             title="Websites"
@@ -665,7 +665,7 @@ export function ConnectionsModal({
             section="websites"
             matches={matches}
             onOpenPodcastsSettings={() => switchToSettings('podcasts')}
-            onOpenWebsitesDetail={() => switchToSettings('library')}
+            onOpenWebsitesDetail={() => switchToSettings('library', 'settings-websites')}
           />
         </div>
       ) : (

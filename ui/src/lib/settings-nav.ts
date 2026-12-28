@@ -189,6 +189,7 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   // Refresh & Storage
   { section: 'library', label: 'Default refresh schedule', description: 'Automatic collection hours for all sections', keywords: ['sync', 'refresh', 'collect', 'collection', 'hours', 'automatic', 'automatically', 'schedule', 'timer'], anchor: 'settings-refresh' },
   { section: 'library', label: 'Default storage & keep rules', description: 'How long items stay in your library before cleanup', keywords: ['storage', 'retention', 'keep', 'days', 'expire', 'cleanup', 'sweep', 'prune', 'delete', 'disk', 'size'], anchor: 'settings-storage' },
+  { section: 'library', label: 'Websites refresh & retention', description: 'Refresh hours and keep rules for every website, in place of the defaults', keywords: ['websites', 'website', 'articles', 'rss', 'feeds', 'refresh', 'schedule', 'hours', 'keep', 'retention', 'delete', 'old', 'cleanup'], anchor: 'settings-websites' },
   { section: 'library', label: 'Library folder', description: 'Location of your SQLite database, sources, and items', keywords: ['library', 'folder', 'directory', 'location', 'path', 'data dir', 'sqlite', 'database', 'finder', 'reveal', 'open folder', 'sources', 'items'], anchor: 'settings-library' },
   { section: 'library', label: 'Library backups', description: 'Manual and automatic private backups, retention count, extra folder copy, and export', keywords: ['backup', 'backups', 'automatic', 'daily', 'weekly', 'icloud', 'external drive', 'copy to folder', 'snapshot', 'snapshots', 'archive', 'export', 'copy', 'restore'], anchor: 'settings-backups' },
 
@@ -259,6 +260,7 @@ const HASH_ALIASES: Record<string, SettingsSection> = {
   'connection/bluesky': 'account-bluesky',
   'connection/mastodon': 'account-mastodon',
   'connection/podcasts': 'podcasts',
+  'connection/websites': 'library',
 };
 
 export function settingsItem(section: SettingsSection): SettingsNavItem {

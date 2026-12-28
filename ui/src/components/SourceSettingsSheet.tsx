@@ -29,13 +29,13 @@ const CONNECTOR_LABELS: Record<string, string> = {
   mastodon: 'Mastodon',
 };
 
-const SECTION_LINK: Record<string, { label: string; settings?: SettingsSection; connections?: 'connected' }> = {
+const SECTION_LINK: Record<string, { label: string; settings: SettingsSection; anchor?: string }> = {
   podcast: { label: 'Podcast settings', settings: 'podcasts' },
   youtube: { label: 'YouTube settings', settings: 'account-youtube' },
   x: { label: 'X settings', settings: 'account-x' },
   bluesky: { label: 'Bluesky settings', settings: 'account-bluesky' },
   mastodon: { label: 'Mastodon settings', settings: 'account-mastodon' },
-  rss: { label: 'Connected websites', connections: 'connected' },
+  rss: { label: 'All websites settings', settings: 'library', anchor: 'settings-websites' },
 };
 
 const TAB_META: Record<SourceTab, { title: string; description: string }> = {
@@ -59,7 +59,7 @@ const PAUSE_REASON_LABEL: Record<string, string> = {
  * Stacks cleanly over the reader, Settings, or Connections without losing the view underneath.
  */
 export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }: { sourceId: string; error: string | null; onDismissError(): void; onClose(): void }) {
-  const { announce, bumpEpoch, loadSources, loadStatus, navigate, openConnections, openSettings, refreshSource, route, sources } = useApp();
+  const { announce, bumpEpoch, loadSources, loadStatus, navigate, openSettings, refreshSource, route, sources } = useApp();
   const titleId = useId();
   const [tab, setTab] = useState<SourceTab>('overview');
   const [busy, run] = useTask();
@@ -227,10 +227,7 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
                     <button
                       type="button"
                       className="settings-nav-item"
-                      onClick={() => {
-                        if (sectionLink.settings) openSettings(sectionLink.settings);
-                        else if (sectionLink.connections) openConnections(sectionLink.connections);
-                      }}
+                      onClick={() => openSettings(sectionLink.settings, sectionLink.anchor)}
                     >
                       <span className="settings-nav-icon" aria-hidden="true"><Settings size={15} /></span>
                       <span className="settings-nav-text">{sectionLink.label}</span>
