@@ -40,6 +40,7 @@ const FORMER_LIBRARY_FILE = 'little-internet.sqlite';
 export const HOME_FIRST_DESIGN = 'home';
 /** First-run setup state. Seeded only when creating a brand-new database (`version === 0`). */
 export const ONBOARDING_STATE = 'onboarding.state';
+export const BACKUP_SETTINGS = 'backup.settings';
 /** How long the refresh log keeps a refresh, the most refreshes it keeps, and the most failures it keeps for one. */
 export const REFRESH_LOG_DAYS = 30;
 /**
@@ -544,6 +545,8 @@ export class Store {
           // Only newly created libraries opt in when local transcription is set up, and start onboarding pending.
           this.settingSet(PODCAST_DEFAULTS, { transcripts: 'prefer-local' });
           this.settingSet(ONBOARDING_STATE, { status: 'pending', step: null, selectedKinds: [], selectedSocial: [], completedAt: null });
+          // Weekly copies from the start. The first is a day in, when there's something to keep. A library that already exists stays as it was set.
+          this.settingSet(BACKUP_SETTINGS, { schedule: 'weekly', keep: 7, copyTo: null, lastAutoAt: null, lastAutoError: null, firstAt: new Date(Date.now() + 86_400_000).toISOString() });
           this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
           version = SCHEMA_VERSION;
         } else {

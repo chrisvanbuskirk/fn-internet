@@ -158,9 +158,14 @@ The interface is an application that opens to content, with plain labels. Home i
 - A removed source keeps its row, so saved items still have a source and an account's follows can't bring it back. Only adding it again by hand does, and that starts fresh. Every query for live sources has to leave removed ones out. Unsaving never deletes anything, including what a removed source left behind.
 - After reading, removal needs the target named and the removal asked for, in the message the person just sent. The owner made one exception: a podcast's audio limits that remove nothing now apply at once for a show the person named in the chat, because nothing goes until the rule they asked for says so. Keep any new removal tool to at least that, or refuse it after reading.
 - What goes is recorded in `removed_items` in the same transaction, so a refresh can't bring it back as new and unread. Every item write checks it.
-- The first removal makes a backup first, and a failed backup changes nothing. Removal is all or nothing. Keeping less is refused from another device, and through MCP, and a number of its own counts as keeping less, because it stays in force whatever changes above it.
+- The first removal makes a backup first, and so does one of 100 items or more that a person asks for when there's no copy from the last day (`removalBackupDue` in `src/core/service.ts`). A failed backup changes nothing. What ages out each day under an agreed limit is routine and makes none, or a busy library would be copied whole every day. Removal is all or nothing. Keeping less is refused from another device, and through MCP, and a number of its own counts as keeping less, because it stays in force whatever changes above it.
 - Unsaving is how a saved item becomes removable. While its connection has a limit, unsaving is a `removes` card, and refused from another device and through MCP.
 - A restored library goes back to keeping everything, so its first refresh can't remove what it was restored to get back.
+
+## Automatic backups
+
+- A new library is backed up weekly from the start, set in the store when it's made. Never turn it on for a library that already exists: it takes disk space its owner didn't agree to.
+- They don't follow scheduled refresh. Refresh is about asking other people's servers, and a copy on this computer asks nobody. A development window still makes none by itself, because a library copied for one can name the owner's real second folder and would rotate the copies in it.
 
 ## Whole text
 

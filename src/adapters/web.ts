@@ -89,6 +89,8 @@ export interface WebServerOptions {
   appOrigins?: string[];
   /** Local hours for the built-in refresh. Omit to leave scheduling to another process. */
   refreshHours?: number[];
+  /** Make the library's automatic backups, even with no refresh scheduled here. They run wherever `refreshHours` is set too. */
+  automaticBackups?: boolean;
   /** Application version reported by the server information endpoint. */
   version?: string;
   /** Checks for installed agent CLIs. Omit on a server that should not run them. */
@@ -650,8 +652,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   if (scheduler && releases && detection) {
     server.once('listening', () => releaseChecks.set(server, releases.startDaily(async () => installedClis(await detection.status()))));
   }
+  // Turning scheduled refresh off stops requests to other people's servers. It says nothing about keeping copies here.
   const backupTimers = new WeakMap<Server, NodeJS.Timeout>();
-  if (scheduler) {
+  if (scheduler || options.automaticBackups) {
     server.once('listening', () => {
       const runAutoBackup = () => { track(service.backupAutoTick().then(() => undefined, error => reportFailure('Automatic backup', error))); };
       const initial = setTimeout(runAutoBackup, 60_000);
@@ -2063,6 +2066,8 @@ async function main(args: string[]): Promise<void> {
     agentCliReleases: new AgentCliReleases(),
     appOrigins: values.desktop ? [desktopAppOrigin(), ...(values['dev-origin'] ? [values['dev-origin']] : [])] : [],
     log: line => { process.stderr.write(line); },
+    // Not in a development window. A library copied for one can still name the real second folder, and would rotate the copies in it.
+    automaticBackups: Boolean(values.desktop && !values['dev-origin']),
     ...(values.desktop ? { onPendingSignIn: (id: string | null) => desktopEvent({ event: 'pending-sign-in', id }) } : {}),
   });
   try {

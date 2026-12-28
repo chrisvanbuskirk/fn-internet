@@ -15476,7 +15476,7 @@
       "put": {
         "operationId": "setDefaultRetention",
         "summary": "Set how long things stay by default",
-        "description": "Keeping less removes stored items for good, except saved items and today's selection, so it is refused from another device, and refused if it would remove more than `removes`. The first removal makes a backup of the whole library first, and a failed backup changes nothing. What is removed never comes back on a refresh.",
+        "description": "Keeping less removes stored items for good, except saved items and today's selection, so it is refused from another device, and refused if it would remove more than `removes`. The first removal, and one of 100 items or more with no copy from the last day, makes a backup of the whole library first, and a failed backup changes nothing. What is removed never comes back on a refresh.",
         "parameters": [
           {
             "name": "X-Fn-Internet",
@@ -15581,7 +15581,7 @@
       "put": {
         "operationId": "setSectionRetention",
         "summary": "Set how long a section keeps things, or go back to the default",
-        "description": "Keeping less removes stored items for good, except saved items and today's selection, so it is refused from another device, and refused if it would remove more than `removes`. The first removal makes a backup of the whole library first, and a failed backup changes nothing. What is removed never comes back on a refresh.",
+        "description": "Keeping less removes stored items for good, except saved items and today's selection, so it is refused from another device, and refused if it would remove more than `removes`. The first removal, and one of 100 items or more with no copy from the last day, makes a backup of the whole library first, and a failed backup changes nothing. What is removed never comes back on a refresh.",
         "parameters": [
           {
             "name": "id",
@@ -15760,7 +15760,7 @@
       "put": {
         "operationId": "setSourceRetention",
         "summary": "Set how long a source keeps things, or go back to its section",
-        "description": "Keeping less removes stored items for good, except saved items and today's selection, so it is refused from another device, and refused if it would remove more than `removes`. The first removal makes a backup of the whole library first, and a failed backup changes nothing. What is removed never comes back on a refresh. Refused for a person on X, who follows what X keeps.",
+        "description": "Keeping less removes stored items for good, except saved items and today's selection, so it is refused from another device, and refused if it would remove more than `removes`. The first removal, and one of 100 items or more with no copy from the last day, makes a backup of the whole library first, and a failed backup changes nothing. What is removed never comes back on a refresh. Refused for a person on X, who follows what X keeps.",
         "parameters": [
           {
             "name": "id",
@@ -17221,7 +17221,7 @@
       "post": {
         "operationId": "removeSource",
         "summary": "Take a source out of the library",
-        "description": "Removes what it collected for good, except saved items, and stops collecting. Refused from another device, and refused if it would remove more than `removes`. The first removal makes a backup of the whole library first. Adding the same source again starts fresh. It changes nothing on any account, and a source an account follows doesn't come back from there.",
+        "description": "Removes what it collected for good, except saved items, and stops collecting. Refused from another device, and refused if it would remove more than `removes`. The first removal, and one of 100 items or more with no copy from the last day, makes a backup of the whole library first. Adding the same source again starts fresh. It changes nothing on any account, and a source an account follows doesn't come back from there.",
         "parameters": [
           {
             "name": "id",

@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, listBackups, pruneAutomaticBackups, secondCopyProblem } from './backups.js';
 import { FAULT_WORDS, libraryFault, OfflineError } from './failures.js';
 import { DeviceAccess } from './devices.js';
-import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
+import { BACKUP_SETTINGS, CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
 import { ImageCache, KeptImages } from './images.js';
 import type { QueueChange, UpNextPlan } from './podcast-types.js';
@@ -397,6 +397,8 @@ const COMPACT_MIN_BYTES = 1_048_576;
 const COMPACT_MIN_SHARE = 0.25;
 // A long gap since the last clean up may mean the clock is wrong, and what goes doesn't come back by itself.
 const BACKUP_AFTER_GAP_MS = 30 * DAY_MS;
+// Enough at once that a slip would hurt. A copy from the last day already covers it, so clearing out many sources makes one.
+const LARGE_REMOVAL = 100;
 const keepRule = z.union([z.literal('all'), z.number().int().min(1).max(MAX_KEEP_DAYS)]);
 const retentionChange = z.discriminatedUnion('scope', [
   z.strictObject({ scope: z.literal('default'), keep: keepRule }),
@@ -2745,7 +2747,7 @@ export class InternetService {
         if (count && source.connectorId === 'x') paidPosts = true;
       }
     }
-    return { before, after, keepsLess: less, removes, backupFirst: removes > 0 && this.retentionBackupDue(), paidPosts };
+    return { before, after, keepsLess: less, removes, backupFirst: this.removalBackupDue(removes) !== null, paidPosts };
   }
 
   /** Makes a change, and removes what it says should go. Removing more than the caller agreed to is refused, so a count can't go stale on someone. */
@@ -2757,7 +2759,7 @@ export class InternetService {
       return preview;
     };
     // Before the rule changes, so a failed backup leaves everything as it was.
-    if (agreed().removes > 0) await this.retentionBackup();
+    await this.removalBackup(agreed().removes);
     // The backup takes a moment, and more can arrive or age while it runs.
     const preview = agreed();
     const removed = this.store.atomically(() => {
@@ -2777,7 +2779,7 @@ export class InternetService {
     const source = this.store.sourceGet(id);
     const { items, saved } = this.store.itemTotals({ sourceId: source.id });
     const removes = items - saved;
-    return { sourceId: source.id, removes, saved, backupFirst: removes > 0 && this.retentionBackupDue(), paidPosts: removes > 0 && source.connectorId === 'x', managedBy: this.store.sourceManagedBy(source.id) };
+    return { sourceId: source.id, removes, saved, backupFirst: this.removalBackupDue(removes) !== null, paidPosts: removes > 0 && source.connectorId === 'x', managedBy: this.store.sourceManagedBy(source.id) };
   }
 
   /** Takes a source out of the library, with what it collected except what was saved. Removing more than was agreed to is refused. */
@@ -2787,7 +2789,7 @@ export class InternetService {
       if (preview.removes > agreedRemovals) throw new AccountError(`That would remove ${preview.removes.toLocaleString('en-US')} stored ${preview.removes === 1 ? 'item' : 'items'}, so nothing changed. Check what it would remove, then agree to that number.`);
       return preview;
     };
-    if (agreed().removes > 0) await this.retentionBackup();
+    await this.removalBackup(agreed().removes);
     // The backup takes a moment, and more can arrive while it runs.
     const { saved } = agreed();
     const removed = this.store.sourceRemove(id, new Date(this.now()).toISOString());
@@ -2800,7 +2802,7 @@ export class InternetService {
   /** Takes one item out of the library, and remembers it, so a refresh can't bring it back. */
   async itemRemove(id: string) {
     const item = this.store.itemGet(id);
-    await this.retentionBackup();
+    await this.removalBackup(1);
     this.store.itemRemove(item, new Date(this.now()).toISOString());
     this.podcasts.cleanFiles();
     return { removed: 1 };
@@ -2820,7 +2822,8 @@ export class InternetService {
 
   /** Applies the rules as they stand. It all happens or none of it does. */
   async retentionSweep() {
-    if (this.retentionSweepPreview().removes > 0) await this.retentionBackup();
+    // What ages out day by day under a rule someone agreed to is routine, however much it is, so it never counts as a large one.
+    if (this.retentionSweepPreview().removes > 0) await this.removalBackup(1);
     const result = this.finishRemoval(this.store.atomically(() => this.removeItems(this.store.allSources())));
     this.store.settingSet(RETENTION_SWEPT_ON, localDate(this.now()));
     return result;
@@ -2838,16 +2841,33 @@ export class InternetService {
     }
   }
 
-  /** Before the first removal, and before one after a long gap. */
-  private retentionBackupDue(): boolean {
+  /**
+   * Whether this many going calls for a copy first. The first removal, and one after a long gap, make one that's kept.
+   * A large one makes an automatic copy, unless there's one from the last day.
+   */
+  private removalBackupDue(removes: number): 'kept' | 'automatic' | null {
+    if (removes < 1) return null;
     const last = this.lastSweep();
-    return this.store.settingGet(RETENTION_BACKED_UP) === undefined || (last !== null && this.now() - Date.parse(last.at) > BACKUP_AFTER_GAP_MS);
+    if (this.store.settingGet(RETENTION_BACKED_UP) === undefined || (last !== null && this.now() - Date.parse(last.at) > BACKUP_AFTER_GAP_MS)) return 'kept';
+    return removes >= LARGE_REMOVAL && !this.copiedWithinADay() ? 'automatic' : null;
   }
 
-  private async retentionBackup(): Promise<void> {
-    if (!this.retentionBackupDue()) return;
-    const { name } = await this.backupCreate();
-    this.store.settingSet(RETENTION_BACKED_UP, name);
+  /** A library that was set aside for a restore or an upgrade isn't a copy of this one as it is now. */
+  private copiedWithinADay(): boolean {
+    let files: BackupFile[];
+    // Making one says what's wrong with the folder.
+    try { files = listBackups(this.dataPath); } catch { return false; }
+    return files.some(file => {
+      const age = this.now() - Date.parse(file.createdAt);
+      return file.kind === 'library' && !file.name.startsWith('fn-internet-before-') && age >= 0 && age < DAY_MS;
+    });
+  }
+
+  private async removalBackup(removes: number): Promise<void> {
+    const due = this.removalBackupDue(removes);
+    if (!due) return;
+    const { name } = await this.backupCreate(undefined, due === 'automatic' ? { automatic: true } : undefined);
+    if (due === 'kept') this.store.settingSet(RETENTION_BACKED_UP, name);
   }
 
   private removeItems(sources: Source[], change?: RetentionChange): number {
@@ -3951,7 +3971,7 @@ export class InternetService {
   private backupRunning = false;
 
   backupSettings(): BackupSettings {
-    const raw = this.store.settingGet('backup.settings') as Partial<BackupSettings> | undefined;
+    const raw = this.store.settingGet(BACKUP_SETTINGS) as Partial<BackupSettings> | undefined;
     const schedule = raw?.schedule === 'daily' || raw?.schedule === 'weekly' ? raw.schedule : 'off';
     const keep = typeof raw?.keep === 'number' && Number.isInteger(raw.keep) && raw.keep >= 3 && raw.keep <= 30 ? raw.keep : 7;
     const copyTo = typeof raw?.copyTo === 'string' && raw.copyTo.trim() ? raw.copyTo.trim() : null;
@@ -3979,7 +3999,7 @@ export class InternetService {
       lastAutoAt: current.lastAutoAt,
       lastAutoError: patch.copyTo !== undefined || patch.schedule !== undefined ? null : current.lastAutoError,
     };
-    this.store.settingSet('backup.settings', next);
+    this.store.settingSet(BACKUP_SETTINGS, next);
     return next;
   }
 
@@ -4001,7 +4021,7 @@ export class InternetService {
       }
       // The backup itself is made and checked by now. A second folder that's away, like a drive that isn't plugged in, is
       // something to say beside it, never a reason to call it failed or to stop what it was made for.
-      if (copyProblem !== settings.lastAutoError) this.store.settingSet('backup.settings', { ...this.backupSettings(), lastAutoError: copyProblem });
+      if (copyProblem !== settings.lastAutoError) this.store.settingSet(BACKUP_SETTINGS, { ...this.backupSettings(), lastAutoError: copyProblem });
       if (copyProblem) return { ...backup, copyProblem };
     }
     return backup;
@@ -4021,19 +4041,25 @@ export class InternetService {
     const settings = this.backupSettings();
     if (settings.schedule === 'off') return null;
     const intervalMs = settings.schedule === 'weekly' ? 7 * 86_400_000 : 86_400_000;
-    const lastMs = settings.lastAutoAt ? Date.parse(settings.lastAutoAt) : Number.NaN;
-    if (Number.isFinite(lastMs) && this.now() - lastMs < intervalMs) return null;
+    if (settings.lastAutoAt === null) {
+      // Only a new library has this, and it goes with the first copy or the first change to these settings.
+      const { firstAt } = (this.store.settingGet(BACKUP_SETTINGS) ?? {}) as { firstAt?: unknown };
+      if (typeof firstAt === 'string' && this.now() < Date.parse(firstAt)) return null;
+    }
+    // A last time still to come means the clock was wrong then, and mustn't hold the next copy back until it arrives.
+    const since = settings.lastAutoAt ? this.now() - Date.parse(settings.lastAutoAt) : Number.NaN;
+    if (since >= 0 && since < intervalMs) return null;
     this.backupRunning = true;
     try {
       const created = await this.backupCreate(undefined, { automatic: true });
       const latest = this.backupSettings();
-      this.store.settingSet('backup.settings', { ...latest, lastAutoAt: created.createdAt });
+      this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoAt: created.createdAt });
       return created;
     } catch (error) {
       const latest = this.backupSettings();
       const fault = libraryFault(error);
       const message = fault ? FAULT_WORDS[fault] : error instanceof Error ? error.message : 'Automatic backup failed.';
-      this.store.settingSet('backup.settings', { ...latest, lastAutoError: message });
+      this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoError: message });
       return null;
     } finally {
       this.backupRunning = false;

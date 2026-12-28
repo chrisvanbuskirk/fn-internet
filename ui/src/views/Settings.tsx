@@ -330,7 +330,7 @@ function BackupSection() {
   return (
     <Section id="settings-backups" title="Backups" footer="Private snapshots of your whole library, chats and notes included, with provider keys and sign-ins left out. Automatic backups prune older automatic copies once the limit is reached; a chat you delete stays in older copies until they age out or you remove them.">
       <Row icon={History} label={latest ? `Last backup ${moment(latest.createdAt)}` : 'No backups yet'} hint={settings.lastAutoError ?? undefined} />
-      <Row icon={Clock} label="Automatic backups" hint="Runs quietly while the app is open and refresh scheduling is on.">
+      <Row icon={Clock} label="Automatic backups" hint="Made quietly while the app is open.">
         <select aria-label="Automatic backups" disabled={busy} value={settings.schedule} onChange={event => updateSettings({ schedule: event.currentTarget.value as BackupSettings['schedule'] })}>
           <option value="off">Off</option>
           <option value="daily">Daily</option>
