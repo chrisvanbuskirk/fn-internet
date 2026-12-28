@@ -1,7 +1,7 @@
 import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Globe, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
 import type { ImageAskAttachment } from '../lib/image-viewer.ts';
-import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, askAgain, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
@@ -18,6 +18,8 @@ import { audioTime } from '../lib/podcasts.ts';
 import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
 import { SECTION_NAMES } from '../lib/refresh.ts';
 import { singleCitationKey, storedWorkingLabel, unlinkedSearchLinks, verifiedAnswerInlineOptions, workingLabel } from '../lib/live-turn.ts';
+import { notReadyReason } from '../lib/runtimes.ts';
+import { wasStopped } from '../../../src/core/stopped.ts';
 import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { useMentions } from './Mentions.tsx';
@@ -29,7 +31,8 @@ const ACCOUNT_LOGIN_LABEL: Record<string, string> = {
   'grok-build': 'Grok account',
 };
 
-export function loginLabel({ id, method, plan, provider }: AgentRuntimeStatus): string {
+export function loginLabel({ id, method, plan, provider, ready }: AgentRuntimeStatus): string {
+  if (!ready) return 'not ready';
   if (id === 'local-model') return provider || 'local server';
   if (method === 'apiKey') return 'API key, billed to that key';
   if (method === 'subscription') return plan ? `${plan} plan` : (ACCOUNT_LOGIN_LABEL[id] ?? 'account');
@@ -913,6 +916,30 @@ function LiveProposalCard({ threadKey, chatId, exchangeId, exchangeRunning, prop
   );
 }
 
+/** Why an answer isn't a whole one. The person's own Stop is said plainly, and only a failure looks like one. */
+export function AnswerEnded({ error, onAgain }: { error: string; onAgain?: (() => void) | undefined }) {
+  const stopped = wasStopped(error);
+  return (
+    <div className={`answer-ended${stopped ? '' : ' answer-error'}`} role={stopped ? 'status' : 'alert'}>
+      <p className={stopped ? 'hint' : 'error-text'}>{error}</p>
+      {onAgain && <button type="button" className="btn btn-small" onClick={onAgain}>Try again</button>}
+    </div>
+  );
+}
+
+/** The agent in use can't answer: why, and the way to the setting that fixes it. */
+export function NotReady({ runtime }: { runtime: AgentRuntimeStatus }) {
+  return <p className="ask-state" role="status">{notReadyReason(runtime)} <AgentSettingsLink /></p>;
+}
+
+export function AgentSettingsLink() {
+  const { openSettings } = useApp();
+  return <button type="button" className="text-btn" onClick={() => openSettings('agent')}>Open agent settings</button>;
+}
+
+/** An ask field puts a question that was never taken back in its box. Everywhere else, only Try again has it. */
+const KEEPS_ITS_WORDS = /^(?:item|section|note|home):/;
+
 /** The conversation for one item or section, shown in the same type as what it is about. */
 export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
   const { fail } = useApp();
@@ -937,6 +964,10 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
     return scheduleScrollToBottom(last, nearBottomRef, { fallbackIntoView: newTurn });
   }, [count, busy, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, repliesSig, attachSig, nearBottomRef]);
   if (!count) return repliesSig ? <div ref={last}><Replies threadKey={threadKey} /></div> : null;
+  // Only for the last question: an earlier one has been answered around since.
+  const again = latest && !busy && !latest.running && (latest.started || !KEEPS_ITS_WORDS.test(threadKey))
+    ? () => void askAgain(threadKey, latest.id).catch(fail)
+    : undefined;
   return (
     <section className="answers" aria-label="Answers" aria-live="polite">
       {thread!.exchanges.map((exchange, index) => (
@@ -950,13 +981,13 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
               <LiveProposalCard key={proposal.card.id} threadKey={threadKey} chatId={thread!.threadId} exchangeId={exchange.id} exchangeRunning={exchange.running} proposal={proposal} onChanged={onChanged} />
             ))}
             {exchange.running && <Working tool={exchange.tool ?? null} label={exchange.status} />}
-            {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
-            {exchange.continuations?.map(continuation => (
+            {exchange.error && <AnswerEnded error={exchange.error} onAgain={index === count - 1 && !exchange.continuations?.length ? again : undefined} />}
+            {exchange.continuations?.map((continuation, at, all) => (
               <div key={continuation.id} className="answer answer-continuation">
                 {continuation.text && <AnswerText text={continuation.text} running={!continuation.complete} cited={continuation.citations} links={continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
                 <AnswerAttachments ready={continuation.complete} feeds={continuation.feeds} links={continuation.links} shows={continuation.shows} text={continuation.text} cited={continuation.citations} chatId={thread!.threadId} messageId={continuation.id} />
                 {!continuation.complete && !continuation.error && <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />}
-                {continuation.error && <p className="error-text answer-error" role="alert">{continuation.error}</p>}
+                {continuation.error && <AnswerEnded error={continuation.error} onAgain={index === count - 1 && at === all.length - 1 ? again : undefined} />}
                 {continuation.complete && continuation.text && (
                   <AnswerActions message={{ role: 'assistant', text: continuation.text, error: continuation.error, citations: continuation.citations, cards: [] }} rawText={continuation.text} noteTitle={exchange.question} speechId={`chat:${continuation.id}`} />
                 )}
@@ -1012,7 +1043,7 @@ export function BusyElsewhere() {
 }
 
 /**
- * Asks about one item or section. Without a ready agent there is no field at all. A story has one chat, and a section
+ * Asks about one item or section. With no agent picked and none ready there is no field at all. A story has one chat, and a section
  * one a day, which the server finds, so a question here carries it on. That chat stays with the agent that started it,
  * the same as in the Agent view, and New chat is how to start over or switch agents.
  */
@@ -1046,7 +1077,7 @@ export const AskField = forwardRef<HTMLInputElement, {
   useEffect(() => { setAttachedImage(null); }, [threadKey]);
   // A story's or section's chat keeps the agent it began with. Home's requests are each their own chat, so they don't.
   const carried = placed && Boolean(thread?.threadId) ? thread! : null;
-  const kept = carried?.runtime ? choices.find(entry => entry.id === carried.runtime) : undefined;
+  const kept = carried?.runtime ? [chosen, ...choices].find(entry => entry.id === carried.runtime) : undefined;
   const runtime = kept ?? chosen;
   const unready = Boolean(carried?.runtime && !kept);
   const newChat = carried && <button type="button" className="text-btn" title={scope.kind === 'item' ? 'Start a new chat about this, with any agent. This one stays in the Agent view.' : 'Start a new chat about this section, with any agent. This one stays in the Agent view.'} onClick={() => startNewChat(threadKey)}>New chat</button>;
@@ -1080,8 +1111,8 @@ export const AskField = forwardRef<HTMLInputElement, {
     return () => window.removeEventListener('fn:ask-prefill', onPrefill);
   }, [threadKey, scope.kind]);
   // The notice shows once, beside the item. The list's field waits for it.
-  if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that is not ready here. {newChat}</p>;
-  if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} choices={!kept ? choices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
+  if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that isn't ready here. <AgentSettingsLink /> · {newChat}</p>;
+  if (!noticed && runtime.ready) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} choices={!kept ? choices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
   const switcherChoices = runtimeChoices(runtime, choices);
   const submit = () => {
     const question = draft.trim();
@@ -1162,7 +1193,7 @@ export const AskField = forwardRef<HTMLInputElement, {
           : <button type="submit" className="icon-btn send-btn" title="Ask" aria-label="Ask" disabled={!draft.trim() || !runtime.ready}><ArrowUp size={15} /></button>}
       </div>
       <BusyElsewhere />
-      {!runtime.ready && <p className="ask-state" role="status">{runtime.name} is unavailable{runtime.problem ? `: ${runtime.problem}` : '.'}</p>}
+      {!runtime.ready && <NotReady runtime={runtime} />}
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
       <p className="ask-state">
         {switcherChoices.length > 1 && !kept

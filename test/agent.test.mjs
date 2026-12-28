@@ -512,6 +512,47 @@ test('someone leaving, or the server closing, stops the runtime', async t => {
   assert.equal(runtime.stopped, 2, 'shutting down ended the turn');
 });
 
+test('part of an answer is never kept as a whole one, however it was cut short', async t => {
+  const { service, item } = await library(t);
+  const runtime = new ScriptedRuntime([[{ say: 'Half of' }, { hang: true }], [{ hang: true }], [{ say: 'Half of' }, { hang: true }], [], [{ say: 'All of it.' }]]);
+  const { port, agent } = await server(t, service, runtime);
+  const last = chat => agent.readChat(chat).messages.items.at(-1);
+  const settled = async chat => {
+    for (let wait = 0; wait < 200 && (await agent.status()).busy; wait += 1) await new Promise(resolve => setTimeout(resolve, 10));
+    return last(chat);
+  };
+  // The window's Stop closes the request, so the server never gets to say it over the wire.
+  const chat = agent.createChat().id;
+  await new Promise(resolve => {
+    let heard = '';
+    const client = http.request({ hostname: '127.0.0.1', port, path: `/api/v1/agent/chats/${chat}/messages`, method: 'POST', headers: { 'x-fn-internet-agent': TOKEN, 'content-type': 'application/json', 'x-fn-internet': '1' } }, response => response.on('data', part => {
+      heard += part;
+      if (heard.includes('Half of')) { client.destroy(); resolve(); }
+    }));
+    client.on('error', () => {});
+    client.end(JSON.stringify(question(item('rss'))));
+  });
+  assert.deepEqual((({ text, error, complete }) => ({ text, error, complete }))(await settled(chat)), { text: 'Half of', error: 'Stopped before finishing.', complete: true });
+
+  const leave = async words => {
+    const caller = new AbortController();
+    const run = await agent.begin({ ...question(item('rss')), fresh: true });
+    const events = [];
+    const draining = (async () => { for await (const event of run(caller.signal)) { events.push(event); if (event.type === words) caller.abort(); } })();
+    await draining;
+    return { stored: last(run.chatId), events };
+  };
+  assert.equal((await leave('started')).stored.error, 'Stopped before answering.');
+  assert.equal((await leave('text')).stored.error, 'Stopped before finishing.', 'whoever left gave no reason');
+
+  const silent = await leave(null);
+  assert.equal(silent.stored.error, 'The agent ended without answering.', 'nobody stopped it');
+  assert.deepEqual(ofType(silent.events, 'error').map(event => event.message), ['The agent ended without answering.'], 'and it is said while the chat is open');
+  const whole = await leave(null);
+  assert.equal(whole.stored.error, null);
+  assert.equal(ofType(whole.events, 'error').length, 0);
+});
+
 test('explicitly attached item and post images reach the model inline, taint the chat immediately, and respect every boundary', async t => {
   const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
   const JPEG = Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70]);

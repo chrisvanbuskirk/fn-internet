@@ -17,6 +17,7 @@ import type { AgentChat, ChatOrigin, AutomationRun, AgentCitation, CitedItem, Ag
 import { errorCodeFor, isValidModelId, type ErrorCode } from './types.js';
 import { citationKey, citationParts, normalizeShortCitations, resolveShortId } from './citations.js';
 import { afterField } from './item-position.js';
+import { STOPPED_BEFORE_ANSWERING, STOPPED_BEFORE_FINISHING } from './stopped.js';
 import type { PositionedPage } from './types.js';
 import { LOCAL_MODEL_RUNTIME_ID, LocalModelRuntime, type LocalModelConfigView, type LocalModelTestResult } from './agent-local.js';
 
@@ -179,7 +180,6 @@ const MAX_OUTCOMES_IN_PROMPT = 10;
 // A crashed process cannot release its chat, so the claim runs out shortly after the deadline would have.
 const TURN_LEASE_MARGIN_MS = 30_000;
 const PROGRESS_SAVE_MS = 1_000;
-const STOPPED_BEFORE_FINISHING = 'Stopped before finishing.';
 const BUSY = 'The agent is already answering a question.';
 const EXPORT_FORMAT = 'fn-internet-chats';
 const EXPORT_VERSION = 1;
@@ -2553,16 +2553,16 @@ export class Agent {
     let pump: Promise<void> = Promise.resolve();
     let saved = false;
     let released = false;
+    // Whatever ends the answer early is kept with it, so part of an answer can't be taken for a whole one.
+    const endedEarly = (): { code: string; message: string } | null => {
+      if (failure) return failure as { code: string; message: string };
+      if (controller.signal.aborted) return { code: 'stopped', message: answer ? STOPPED_BEFORE_FINISHING : STOPPED_BEFORE_ANSWERING };
+      return answer || used.length ? null : { code: 'runtime_failed', message: 'The agent ended without answering.' };
+    };
     const save = (cited: CitedItem[]) => {
       if (saved) return;
-      const problem = failure as { code: string; message: string } | null;
       const citations: AgentCitation[] = cited.map(({ id, title, sourceName, url, seconds }) => ({ id, title, sourceName, url, ...(seconds === undefined ? {} : { seconds }) }));
-      const errorText = problem?.message ?? (
-        answer || (used.length && !controller.signal.aborted)
-          ? (controller.signal.reason === 'stopped' ? STOPPED_BEFORE_FINISHING : null)
-          : 'Stopped before answering.'
-      );
-      if (this.chats.messageFinish(messageId, chatId, { text: answer, citations, tools: used, feeds, links, shows, error: errorText }, this.iso())) {
+      if (this.chats.messageFinish(messageId, chatId, { text: answer, citations, tools: used, feeds, links, shows, error: endedEarly()?.message ?? null }, this.iso())) {
         saved = true;
       }
     };
@@ -2649,8 +2649,9 @@ export class Agent {
       const cited = answer ? this.citations(answer, gate) : [];
       save(cited);
       if (answer) yield { type: 'citations', items: cited, ...(answer !== rawAnswer ? { text: answer } : {}) };
-      if (failure) yield { type: 'error', ...(failure as { code: string; message: string }) };
-      else if (controller.signal.reason === 'stopped') yield { type: 'error', code: 'stopped', message: STOPPED_BEFORE_FINISHING };
+      const problem = endedEarly();
+      // Someone leaving isn't an error to send. The stored answer still says it was cut short.
+      if (problem && (problem.code !== 'stopped' || controller.signal.reason === 'stopped')) yield { type: 'error', ...problem };
       // Release the in-process active lock and SQLite lease BEFORE yielding `done` so an immediate Yes click never hits busy.
       await releaseTurn();
       yield { type: 'done', readUntrusted: readStrangers };
