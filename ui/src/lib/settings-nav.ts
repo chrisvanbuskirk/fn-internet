@@ -15,8 +15,7 @@ export type SettingsSection =
   | 'account-bluesky'
   | 'account-mastodon'
   | 'devices'
-  | 'server'
-  | 'about';
+  | 'server';
 
 export type SettingsGroupId = 'app' | 'agent-accounts' | 'system';
 
@@ -153,16 +152,9 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
   {
     id: 'server',
     group: 'system',
-    label: 'Server & Keys',
-    subtitle: 'Keychain storage, port, local API, and logs',
-    keywords: ['server', 'port', 'api', 'openapi', 'restart', 'logs', 'diagnostics', 'saved keys', 'keychain', 'credentials', 'plain files', 'security'],
-  },
-  {
-    id: 'about',
-    group: 'system',
-    label: 'About & Updates',
-    subtitle: 'Version, signed updates, privacy, and terms',
-    keywords: ['about', 'version', 'updates', 'check for updates', 'install', 'release', 'privacy', 'terms', 'license'],
+    label: 'Server & About',
+    subtitle: 'Saved keys, port, log, version, and updates',
+    keywords: ['server', 'port', 'api', 'openapi', 'restart', 'logs', 'diagnostics', 'saved keys', 'keychain', 'credentials', 'plain files', 'security', 'about', 'version', 'updates', 'check for updates', 'install', 'release', 'privacy', 'terms', 'license'],
   },
 ];
 
@@ -216,12 +208,10 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: 'devices', label: 'Tailscale Serve (Remote access)', description: 'Expose your library privately on your tailnet over HTTPS and limit access to your Tailscale account', keywords: ['tailscale', 'tailnet', 'serve', 'https', 'remote', 'remote address', 'limit access', 'funnel', 'sharing', 'network'], anchor: 'settings-tailnet' },
   { section: 'devices', label: 'Connected devices, QR & typed pairing codes', description: 'Pair iPhone, iPad, Android, Mac, or CLI clients with QR or typed code and manage approval permissions', keywords: ['devices', 'qr', 'qr code', 'scan', 'pairing link', 'code', 'typed code', 'pairing code', 'cli', 'scripts', 'pair', 'pairing', 'iphone', 'ipad', 'android', 'phone', 'tablet', 'mac', 'scopes', 'approve', 'revoke', 'remove', 'oauth', 'tailscale'], anchor: 'settings-devices' },
 
-  // Server & Keys
+  // Server & About
   { section: 'server', label: 'Saved keys & Keychain', description: 'System credential store status, private files fallback, and encryption key health', keywords: ['keys', 'keychain', 'os store', 'credential store', 'credentials', 'encrypted', 'encryption', 'plain files', 'private files', 'security', 'locked'], anchor: 'settings-keys' },
   { section: 'server', label: 'Local server, port & logs', description: 'Server status, uptime, port number, local API address, restart, logs, and OpenAPI contract', keywords: ['server', 'port', 'change port', 'uptime', 'restart', 'log', 'logs', 'show log', 'diagnostics', 'api', 'api address', 'api contract', 'openapi', 'http', 'localhost'], anchor: 'settings-server' },
-
-  // About & Updates
-  { section: 'about', label: 'Version & signed updates', description: 'Check for updates, install new releases, view release notes, and read privacy & terms', keywords: ['about', 'version', 'update', 'updates', 'check for updates', 'install', 'release', 'release notes', 'signing key', 'privacy', 'terms', 'legal', 'license'], anchor: 'settings-about' },
+  { section: 'server', label: 'Version & signed updates', description: 'Check for updates, install new releases, view release notes, and read privacy & terms', keywords: ['about', 'version', 'update', 'updates', 'check for updates', 'install', 'release', 'release notes', 'signing key', 'privacy', 'terms', 'legal', 'license'], anchor: 'settings-about' },
 ];
 
 const BY_ID = new Map<SettingsSection, SettingsNavItem>(SETTINGS_ITEMS.map(item => [item.id, item]));
@@ -252,8 +242,8 @@ const HASH_ALIASES: Record<string, SettingsSection> = {
   'settings/remote': 'devices',
   'settings/server': 'server',
   'settings/keys': 'server',
-  'settings/about': 'about',
-  'settings/updates': 'about',
+  'settings/about': 'server',
+  'settings/updates': 'server',
   // Account and Podcasts section deep-links now open directly inside the unified Settings sheet.
   'connection/x': 'account-x',
   'connection/youtube': 'account-youtube',
@@ -263,19 +253,36 @@ const HASH_ALIASES: Record<string, SettingsSection> = {
   'connection/websites': 'library',
 };
 
+/** Where on its page an address lands, for one that names a part of a page rather than the page. */
+const HASH_ANCHORS: Record<string, string> = {
+  'settings/tools': 'settings-podcasts-tools',
+  'settings/storage': 'settings-storage',
+  'settings/backups': 'settings-backups',
+  'settings/keys': 'settings-keys',
+  'settings/about': 'settings-about',
+  'settings/updates': 'settings-about',
+  'connection/websites': 'settings-websites',
+};
+
+const bareHash = (value: string) => {
+  const trimmed = value.trim();
+  return (trimmed.startsWith('#') ? trimmed.slice(1) : trimmed).trim().toLowerCase().replace(/\/+$/, '');
+};
+
 export function settingsItem(section: SettingsSection): SettingsNavItem {
   return BY_ID.get(section) ?? SETTINGS_ITEMS[0]!;
 }
 
 /** Maps a location hash (with or without leading `#`) to the unified Settings section it opens, if any. */
 export function settingsSectionFromHash(value: string): SettingsSection | null {
-  const trimmed = value.trim();
-  const bare = (trimmed.startsWith('#') ? trimmed.slice(1) : trimmed).trim().toLowerCase().replace(/\/+$/, '');
+  const bare = bareHash(value);
   if (!bare) return null;
   if (bare in HASH_ALIASES) return HASH_ALIASES[bare]!;
   if (bare.startsWith('settings/')) return 'general';
   return null;
 }
+
+export const settingsAnchorFromHash = (value: string): string | undefined => HASH_ANCHORS[bareHash(value)];
 
 /** Searches across every Settings section and entry; all whitespace-separated words must match. */
 export function searchSettings(query: string): SettingsSearchHit[] {

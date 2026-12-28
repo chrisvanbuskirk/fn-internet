@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SETTINGS_ENTRIES, SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, searchSourceSettings, settingsItem, settingsSectionFromHash } from '../ui/src/lib/settings-nav.ts';
+import { SETTINGS_ENTRIES, SETTINGS_GROUPS, SETTINGS_ITEMS, searchSettings, settingsAnchorFromHash, searchSourceSettings, settingsItem, settingsSectionFromHash } from '../ui/src/lib/settings-nav.ts';
 import { connectionsSectionFromHash, sourceSettingsIdFromHash } from '../ui/src/lib/connections-nav.ts';
 import { routeFromHash } from '../ui/src/lib/routes.ts';
 
@@ -18,7 +18,7 @@ test('settings groups and items cover every section without duplicates and every
       `section ${item.id} has no searchable entry`,
     );
   }
-  assert.equal(ids.size, 13);
+  assert.equal(ids.size, 12);
 });
 
 test('every SETTINGS_ENTRIES anchor exists as a DOM id in the Settings pane components', () => {
@@ -66,8 +66,8 @@ test('settingsSectionFromHash maps every alias, fallback, and migrated account/p
     ['#settings/remote', 'devices'],
     ['#settings/server', 'server'],
     ['#settings/keys', 'server'],
-    ['#settings/about', 'about'],
-    ['#settings/updates', 'about'],
+    ['#settings/about', 'server'],
+    ['#settings/updates', 'server'],
     // Unknown settings sub-paths fall back cleanly to general (never blank).
     ['#settings/unknown', 'general'],
     ['  #SETTINGS/PODCASTS  ', 'podcasts'],
@@ -81,6 +81,11 @@ test('settingsSectionFromHash maps every alias, fallback, and migrated account/p
   ];
   for (const [input, expected] of cases) {
     assert.equal(settingsSectionFromHash(input), expected, `expected ${input} -> ${expected}`);
+  }
+
+  // An address for a part of a page lands on that part.
+  for (const [input, anchor] of [['#settings/about', 'settings-about'], ['settings/updates', 'settings-about'], ['#settings/keys', 'settings-keys'], ['#settings/backups/', 'settings-backups'], ['#settings/server', undefined], ['#today', undefined]]) {
+    assert.equal(settingsAnchorFromHash(input), anchor, `expected ${input} -> ${anchor}`);
   }
 
   // Empty, content views, and per-source pages are not Settings modal routes.
