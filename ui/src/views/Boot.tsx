@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { FileText, RotateCw } from 'lucide-react';
+import { Section } from '../components/form.tsx';
+import { RestoreList } from '../components/RestoreBackup.tsx';
 import { native } from '../lib/native.ts';
 import type { ServerStatus } from '../lib/types.ts';
 
@@ -7,13 +9,16 @@ const FAILURES: Record<string, { title: string; detail: string }> = {
   port_in_use: { title: 'Port in use', detail: 'Another program is using the server’s port. An older background copy of the fn internet server may still be running. Stop it, or choose another port.' },
   missing_binary: { title: 'Server missing', detail: 'This copy of the app is incomplete. Reinstall it. Your library was not touched.' },
   startup_failed: { title: 'The server could not start', detail: 'Something unexpected stopped it. Try again, and open the log to see what it was if this keeps happening.' },
-  library_damaged: { title: 'This library is damaged', detail: "Its file can't be opened. Backups are in the backups folder inside the library's folder." },
+  library_damaged: { title: 'This library is damaged', detail: "Its file can't be opened. Restore a backup to carry on from there." },
   disk_full: { title: 'The disk is full', detail: 'There is no room to open this library. Make some room, then try again.' },
   library_in_use: { title: 'The library is in use', detail: 'Another program has this library open. Quit it, then try again.' },
   library_no_access: { title: "The library can't be reached", detail: "Its folder couldn't be read or written. Check that its disk is connected, then try again." },
   startup_timeout: { title: 'The server took too long to start', detail: 'Startup did not finish in time. Try again, or open the log to see where it stopped.' },
   crashed: { title: 'The server stopped', detail: 'Your library is safe on disk. Try again, and check the log if this keeps happening.' },
 };
+
+/** Failures that going back to a backup can get past. A taken port or a full disk would meet the restored library too. */
+const RESTORABLE = ['library_damaged', 'startup_failed', 'startup_timeout', 'crashed'];
 
 export function Boot({ server, onChange }: { server: ServerStatus | null; onChange(status: ServerStatus): void }) {
   const [port, setPort] = useState(server?.port ?? 4317);
@@ -29,6 +34,7 @@ export function Boot({ server, onChange }: { server: ServerStatus | null; onChan
     } catch (error) { setProblem(typeof error === 'string' ? error : 'That did not work. Please try again.'); }
     finally { setBusy(false); }
   };
+  const restored = useCallback(async () => { setProblem(null); onChange(await native.serverStatus()); }, [onChange]);
   return (
     <div className="boot" data-tauri-drag-region>
       {!failure && <p className="boot-wait"><span className="spinner" aria-hidden="true" />Starting…</p>}
@@ -48,6 +54,7 @@ export function Boot({ server, onChange }: { server: ServerStatus | null; onChan
             <button type="button" className="btn" onClick={() => void native.revealLogs()}><FileText size={14} />Show log</button>
           </div>
           {problem && <p className="error-text" role="alert">{problem}</p>}
+          {RESTORABLE.includes(server?.error ?? 'crashed') && <Section title="Go back to a backup"><RestoreList onProblem={setProblem} onRestored={restored} /></Section>}
         </div>
       )}
     </div>

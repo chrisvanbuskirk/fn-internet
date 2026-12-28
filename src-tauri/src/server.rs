@@ -3,7 +3,7 @@ use crate::settings::Settings;
 use tauri_plugin_notification::NotificationExt;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -19,6 +19,10 @@ const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 /// The longest sentence the window shows about why the server didn't start.
 const MAX_ERROR_DETAIL: usize = 300;
+/// Reading the names in the backups folder.
+const LIST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Copying and checking a library of many gigabytes takes a while, and stopping part way only costs the copy.
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const DEV_ORIGIN: &str = "http://localhost:1420";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -190,6 +194,16 @@ pub fn arguments(settings: &Settings, version: &str, data_dir: Option<&Path>) ->
         args.extend(["--dev-origin".into(), DEV_ORIGIN.into(), "--dev-plain-credentials".into()]);
     }
     args
+}
+
+/// What the server prints when it's run for one answer: `ok` with what was asked for, or a sentence for the person.
+fn one_answer(stdout: &str, otherwise: &str) -> Result<serde_json::Value, String> {
+    let answer = stdout.lines().rev().find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).ok_or_else(|| otherwise.to_string())?;
+    if answer["ok"].as_bool() == Some(true) {
+        return Ok(answer);
+    }
+    let sentence: String = answer["error"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(MAX_ERROR_DETAIL).collect();
+    Err(if sentence.is_empty() { otherwise.to_string() } else { sentence })
 }
 
 fn agent_token(event: &serde_json::Value) -> Option<String> {
@@ -479,6 +493,69 @@ impl ServerManager {
         self.start_locked(settings);
     }
 
+    /// Runs the server for one answer instead of starting it. It opens no port, and the shell reads nothing itself.
+    fn ask(&self, args: &[&str], timeout: Duration, otherwise: &str) -> Result<serde_json::Value, String> {
+        let mut command = Command::new(&self.paths.binary);
+        command.args(args);
+        if let Some(path) = &self.paths.data_dir {
+            command.arg("--data-dir").arg(path);
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(open_log(&self.paths.log).map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command.spawn().map_err(|_| otherwise.to_string())?;
+        let (send, receive) = mpsc::channel();
+        if let Some(mut stdout) = child.stdout.take() {
+            thread::spawn(move || {
+                let mut text = String::new();
+                let _ = stdout.read_to_string(&mut text);
+                let _ = send.send(text);
+            });
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(otherwise.to_string());
+                }
+            }
+        }
+        one_answer(&receive.recv_timeout(READER_DRAIN_TIMEOUT).unwrap_or_default(), otherwise)
+    }
+
+    /// The backups in the library's own folder, for when the library can't be opened to ask.
+    pub fn backups(&self) -> Result<serde_json::Value, String> {
+        self.ask(&["--list-backups"], LIST_TIMEOUT, "Could not read the backups folder.").map(|answer| answer["items"].clone())
+    }
+
+    /// Puts one of the library's own backups in its place, with the server stopped so nothing has the library open, and
+    /// starts it again either way. The server decides everything about it: this only makes the room and passes a name.
+    pub fn restore_backup(&self, settings: &Settings, name: &str) -> Result<serde_json::Value, String> {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.stop_locked();
+        let status = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.status.state = "starting".into();
+            inner.status.error = None;
+            inner.status.error_detail = None;
+            inner.status.clone()
+        };
+        self.publish(status);
+        let result = self.ask(&["--restore-backup", name], RESTORE_TIMEOUT, "That backup could not be restored. The log has the details.");
+        self.start_locked(settings);
+        result
+    }
+
     pub fn log_path(&self) -> PathBuf {
         self.paths.log.clone()
     }
@@ -495,6 +572,16 @@ pub fn from_app(app: &AppHandle) -> ServerManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_answer_is_what_was_asked_for_or_a_sentence() {
+        let good = one_answer("{\"ok\":true,\"items\":[1]}\n", "No.").unwrap();
+        assert_eq!(good["items"], serde_json::json!([1]));
+        assert_eq!(one_answer("noise\n{\"ok\":false,\"error\":\"That backup is\\n no longer there.\"}\n", "No."), Err("That backup is no longer there.".into()));
+        for unreadable in ["", "not json", "{\"ok\":false}", "{}"] {
+            assert_eq!(one_answer(unreadable, "No."), Err("No.".into()));
+        }
+    }
 
     #[test]
     fn menu_selection_belongs_only_to_the_request_that_was_clicked() {

@@ -21,14 +21,14 @@ export function libraryFault(error: unknown): LibraryFault | null {
 
 /** What a person is told when something they asked for met one of these. Each says what to do next. */
 export const FAULT_WORDS: Readonly<Record<LibraryFault, string>> = {
-  damaged: "This library's file is damaged, so this couldn't be done. Backups are in the backups folder inside the library's folder.",
+  damaged: "This library's file is damaged, so this couldn't be done. Restore a backup in Settings, under Refresh & Storage.",
   full: 'The disk this library is on is full. Make some room, then try again.',
   busy: 'Something else is using this library right now. Wait a moment, then try again.',
   'no-access': "The library's folder couldn't be read or written. Check that its disk is connected and that your account can change it, then try again.",
 };
 
 const START_WORDS: Readonly<Record<LibraryFault, string>> = {
-  damaged: "This library's file is damaged, so it can't be opened. Backups are in the backups folder inside the library's folder.",
+  damaged: "This library's file is damaged, so it can't be opened. Restore a backup to carry on from there.",
   full: 'The disk this library is on is full, so it can\'t be opened. Make some room, then try again.',
   busy: 'Something else is using this library: another copy of the app, a command, a scheduled job, or an MCP client. Quit it, then try again.',
   'no-access': FAULT_WORDS['no-access'],
@@ -61,10 +61,16 @@ function appWrote(error: unknown): boolean {
     && !(error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError || error instanceof SyntaxError || error instanceof AggregateError || error.name === 'ZodError');
 }
 
-/** The sentence for a terminal or a program: what the app wrote, or a plain one for a library that can't be used. */
+/** What the app wrote about a failure, or a plain sentence for a library that can't be used, or null when there's neither. */
+export function knownReason(error: unknown): string | null {
+  if (appWrote(error)) return oneLine((error as Error).message);
+  const fault = libraryFault(error);
+  return fault && FAULT_WORDS[fault];
+}
+
+/** The same for a terminal or a program, which would rather have a raw message than none. */
 export function plainReason(error: unknown, otherwise: string): string {
-  const fault = appWrote(error) ? null : libraryFault(error);
-  return fault ? FAULT_WORDS[fault] : error instanceof Error ? error.message : otherwise;
+  return libraryFault(error) ? knownReason(error)! : error instanceof Error ? error.message : otherwise;
 }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();

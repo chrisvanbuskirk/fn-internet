@@ -44,7 +44,7 @@ test('a start that fails passes on what the app wrote, names what SQLite and Nod
   const wrote = 'The credential directory must be owned by this account, not a symbolic link, and have mode 0700.';
   assert.deepEqual(startFailure(new Error(wrote)), { code: 'startup_failed', message: wrote });
   assert.equal(startFailure(sqlite(26, 'file is not a database')).code, 'library_damaged');
-  assert.match(startFailure(sqlite(26, 'file is not a database')).message, /damaged, so it can't be opened\. Backups are in/);
+  assert.match(startFailure(sqlite(26, 'file is not a database')).message, /damaged, so it can't be opened\. Restore a backup/);
   assert.equal(startFailure(sqlite(13)).code, 'disk_full');
   assert.equal(startFailure(sqlite(5)).code, 'library_in_use');
   assert.equal(startFailure(system('EACCES')).code, 'library_no_access');

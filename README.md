@@ -375,7 +375,9 @@ Your library (`fn-internet.sqlite`) and credentials live outside the repository:
 <details>
 <summary><strong>Restore a backup</strong></summary>
 
-A restore always goes into a new folder, so your current library and the backup stay as they were:
+In the app, choose **Restore…** beside a backup in **Settings → Refresh & Storage**. The library you have is set aside whole in the same list, so you can go back to it. If the app can't open your library, the same choice is on the screen that says so.
+
+From the command line, a restore goes into a new folder, so your current library and the backup stay as they were:
 
 ```bash
 node dist/adapters/cli.js backup restore --in BACKUP_FILE --to NEW_FOLDER

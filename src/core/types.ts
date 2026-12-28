@@ -1100,6 +1100,8 @@ export interface BackupSettings {
 /** `copyProblem` is set when the backup was made and its copy for the second folder wasn't. */
 export type LibraryBackup = BackupFile & ChatRecordCounts & { copyProblem?: string };
 export type RestoredLibrary = { dataDir: string } & ChatRecordCounts;
+/** `setAside` is the backup that now holds the library that was in use, or null if there wasn't one. */
+export interface RestoredBackup { restored: string; setAside: string | null; counts: ChatRecordCounts['counts'] }
 
 /** A change the agent proposed. Its text comes from the core, and only a person's decision runs it. */
 export interface AgentProposal {

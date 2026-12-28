@@ -16,6 +16,7 @@ import { FontTiles, PaletteTiles, ThemeTiles } from '../components/Appearance.ts
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
+import { backupKind, ConfirmRestore, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
@@ -279,11 +280,15 @@ function StorageSection() {
   );
 }
 
+/** Everything the window holds came from the library that was here before, so it starts again on the one that is now. */
+const startOver = () => window.location.reload();
+
 function BackupSection() {
   const { announce, epoch, fail, server } = useApp();
   const [data, setData] = useState<{ items: BackupFile[]; settings: BackupSettings } | null>(null);
   const [failed, setFailed] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState<string | null>(null);
   const [busy, run] = useTask();
   const load = useCallback(async () => {
     setFailed(false);
@@ -302,6 +307,7 @@ function BackupSection() {
       <Section id="settings-backups" title="Backups">
         <Row label="Could not load backups" />
         <ActionRow icon={RotateCw} disabled={busy} onClick={() => void run(load)}>Retry</ActionRow>
+        {inApp && <RestoreList onRestored={startOver} onProblem={fail} />}
       </Section>
     );
   }
@@ -352,9 +358,16 @@ function BackupSection() {
       )}
       <ActionRow icon={DatabaseBackup} disabled={busy} onClick={() => void run(async () => { const made = await agentApi<{ copyProblem?: string }>('/library/backups', { method: 'POST', body: {} }); await load(); announce(made.copyProblem ? 'Backed up here, but not to the second folder.' : 'Backed up.'); })}>Back up now</ActionRow>
       {inApp && <ActionRow icon={FolderOpen} onClick={() => void native.revealDataDir(false, true).catch(fail)}>Open backups folder</ActionRow>}
-      {libraryBackups.slice(0, 6).map(file => (
-        <Row key={file.name} label={moment(file.createdAt)} hint={`${file.automatic ? 'Automatic' : file.name.includes('before-upgrade') ? 'Pre-upgrade' : 'Manual'} · ${sizeText(file.bytes)}`}>
+      {libraryBackups.slice(0, 6).map(file => confirmRestore === file.name ? (
+        <ConfirmRestore key={file.name} file={file} busy={busy} onCancel={() => setConfirmRestore(null)} onRestore={() => void run(async () => {
+          await native.restoreBackup(file.name);
+          rememberRestored(file);
+          startOver();
+        })} />
+      ) : (
+        <Row key={file.name} label={moment(file.createdAt)} hint={`${backupKind(file)} · ${sizeText(file.bytes)}`}>
           <div className="btn-row">
+            {inApp && <button type="button" className="btn btn-small" disabled={busy} aria-label={`Restore the backup from ${moment(file.createdAt)}`} onClick={() => { setConfirmDelete(null); setConfirmRestore(file.name); }}>Restore…</button>}
             {inApp && (
               <button type="button" className="btn btn-small" disabled={busy} title="Export a copy of this backup" onClick={() => void run(async () => {
                 if (await native.exportBackupFile(file.name)) announce('Backup exported.');

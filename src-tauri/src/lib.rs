@@ -417,6 +417,29 @@ async fn export_backup_file(window: tauri::WebviewWindow, app: AppHandle, name: 
     Ok(true)
 }
 
+/// The library's own backups, for the window when the library itself can't be opened to ask.
+#[tauri::command]
+async fn list_backups(app: AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || server::from_app(&app).backups())
+        .await
+        .map_err(|_| "Could not read the backups folder.".to_string())?
+}
+
+/// Puts one of the library's own backups in its place. The library in use is set aside whole, never replaced.
+#[tauri::command]
+async fn restore_backup(app: AppHandle, name: String) -> Result<serde_json::Value, String> {
+    if !valid_backup_filename(&name) || !name.ends_with(".sqlite") {
+        return Err("Invalid backup file name.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _edit = state.settings_edit.lock().unwrap();
+        state.server.restore_backup(&state.current(), &name)
+    })
+    .await
+    .map_err(|_| "Could not restore the backup.".to_string())?
+}
+
 #[tauri::command]
 fn reveal_logs(app: AppHandle) -> Result<(), String> {
     let log = server::from_app(&app).log_path();
@@ -669,6 +692,8 @@ pub fn run() {
             reveal_data_dir,
             pick_backup_folder,
             export_backup_file,
+            list_backups,
+            restore_backup,
             reveal_logs,
             browser_open,
             browser_place,
