@@ -183,7 +183,7 @@ function classifyRealtimeProviderError(event: Record<string, unknown>): Realtime
     return new RealtimeSpeechError('OpenAI declined or rate-limited this request. Check your credits or plan limits.', 'busy', 429);
   }
   if (code.includes('auth') || code.includes('api_key') || type === 'authentication_error') {
-    return new RealtimeSpeechError('OpenAI rejected the API key. Check your key in Connections.', 'refused', 401);
+    return new RealtimeSpeechError('OpenAI rejected the API key. Check your key in Settings → API Providers.', 'refused', 401);
   }
   if (type === 'invalid_request_error') {
     return new RealtimeSpeechError('OpenAI rejected the Realtime speech request parameters.', 'refused', 422);
@@ -400,7 +400,7 @@ function parseHandshakeResponse(headerBlock: string, expectedAccept: string): vo
   const status = Number(match[1]);
   if (status !== 101) {
     if (status === 401 || status === 403) {
-      throw new RealtimeSpeechError('OpenAI rejected the API key. Check your key in Connections.', 'refused', status);
+      throw new RealtimeSpeechError('OpenAI rejected the API key. Check your key in Settings → API Providers.', 'refused', status);
     }
     if (status === 402 || status === 429) {
       throw new RealtimeSpeechError('OpenAI declined or rate-limited this request. Check your credits or plan limits.', 'busy', status);

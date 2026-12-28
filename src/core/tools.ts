@@ -529,8 +529,8 @@ function syncCost(service: InternetService, sourceId?: string): string[] {
   return ['This costs nothing.'];
 }
 
-const accountRefusal = ({ service }: ToolContext, provider: 'x' | 'youtube') => service.accountStatus().items.find(item => item.provider === provider)?.connected ? null : `Connect ${provider === 'x' ? 'X' : 'YouTube'} in Connections first. That has to be done by the person.`;
-const mastodonRefusal = ({ service }: ToolContext) => service.mastodonStatus().connected ? null : 'No Mastodon account is connected. The person can connect one on its page in Connections.';
+const accountRefusal = ({ service }: ToolContext, provider: 'x' | 'youtube') => service.accountStatus().items.find(item => item.provider === provider)?.connected ? null : `Connect ${provider === 'x' ? 'X' : 'YouTube'} in Settings first. That has to be done by the person.`;
+const mastodonRefusal = ({ service }: ToolContext) => service.mastodonStatus().connected ? null : 'No Mastodon account is connected. The person can connect one on its page in Settings.';
 const blueskyRefusal = ({ service }: ToolContext) => service.blueskyStatus().connected ? null : 'No Bluesky profile is connected. Ask the person which one to connect.';
 const checkOutcome = ({ status, reason }: { status: string; reason?: string }) => status === 'ok' ? 'Checked the whole list.' : status === 'skipped' ? `Not checked: ${reason ?? 'another check is running'}.` : 'The list could not be read, so nothing changed.';
 const shortened = (text: string, length: number) => text.length <= length ? text : `${text.slice(0, length).trimEnd()}...`;
@@ -1095,14 +1095,14 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'credentials_status',
-    description: 'Report which supported provider credentials are configured locally, and how saved keys are kept. Returns status only, never secret values. No network access; configure values through the local Connections form or the CLI stdin command.',
+    description: 'Report which supported provider credentials are configured locally, and how saved keys are kept. Returns status only, never secret values. No network access; configure values through Settings or the CLI stdin command.',
     inputSchema: z.strictObject({}), annotations: readOnly, effect: 'local_read', mcp: false,
     agent: { offered: true, confirm: 'none', ownText: true },
     run: ({ service }) => service.credentialStatus(),
   }),
   tool({
     name: 'accounts_status',
-    description: 'Report X and YouTube account setup and authorization status. No network request and no credential values. Configure OAuth client credentials through Connections or CLI stdin, and complete consent in the browser.',
+    description: 'Report X and YouTube account setup and authorization status. No network request and no credential values. Configure OAuth client credentials through Settings or CLI stdin, and complete consent in the browser.',
     inputSchema: z.strictObject({}), annotations: readOnly, effect: 'local_read', mcp: false,
     agent: { offered: true, confirm: 'none', ownText: true },
     run: ({ service, readable }) => {
@@ -3047,7 +3047,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       if (plan.status !== 'ready' || !plan.source) throw new Error(plan.message);
       if (plan.source.connectorId === 'x') throw new Error('X lookups cost money, so add X people by importing your follows.');
       const missing = plan.requirements.find(entry => entry.required && !entry.configured);
-      if (missing) throw new Error(`Set up ${missing.label} in Connections first.`);
+      if (missing) throw new Error(`Set up ${missing.label} in Settings first.`);
       const source = context.service.sourceAdd(plan.source);
       // Collected now, so the person sees its newest items at once. None of these kinds costs anything to collect.
       await context.service.sync(source.id).catch(() => []);

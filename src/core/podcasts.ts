@@ -802,7 +802,7 @@ export class PodcastLibrary {
       if (kind === 'transcript') {
         if (provider === 'elevenlabs') {
           if (automatic) throw new PodcastError('ElevenLabs transcription must be requested manually.');
-          if (!this.hasElevenLabsKey()) throw new PodcastError('Add your ElevenLabs API key in Connections first.', 'not_set_up');
+          if (!this.hasElevenLabsKey()) throw new PodcastError('Add your ElevenLabs API key in Settings → API Providers first.', 'not_set_up');
           const state = this.store.podcasts.state(id);
           const downloaded = Boolean(state.file && existsSync(this.path(state.file)));
           if (!downloaded && !podcastAudio(item.podcast)) throw new PodcastError('This episode has no audio to transcribe.');
@@ -1218,7 +1218,7 @@ export class PodcastLibrary {
       }
       this.setProgress('transcript', token, { provider: 'elevenlabs', stage: 'downloading', progress: null });
       const apiKey = this.elevenLabsKey();
-      if (!apiKey) throw new PodcastError('Add your ElevenLabs API key in Connections first.', 'not_set_up');
+      if (!apiKey) throw new PodcastError('Add your ElevenLabs API key in Settings → API Providers first.', 'not_set_up');
       const resolved = await this.resolveTranscriptAudio(item, token, temporary, signal);
       recordedFile = resolved.recordedFile;
       const show = this.source(item.sourceId);

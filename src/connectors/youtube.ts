@@ -76,7 +76,7 @@ export function createYoutubeConnector(fetcher?: FeedFetcher, apiFetcher: ApiFet
         context.signal.throwIfAborted();
         return { items, ...(candidates.length > items.length ? { examined: candidates.length } : {}), cursor: { uploadsPlaylist: uploads } };
       }
-      if (!channelId) throw new Error('Connect YouTube or add a YouTube Data API key in Connections to follow a public playlist.');
+      if (!channelId) throw new Error('Connect YouTube or add a YouTube Data API key in Settings to follow a public playlist.');
       const url = new URL('https://www.youtube.com/feeds/videos.xml');
       url.searchParams.set('channel_id', channelId);
       const read = () => rss.sync({ ...source, config: { url: url.href } }, context);

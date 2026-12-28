@@ -111,7 +111,7 @@ const MOST_CONTEXT_ROWS = 400;
  */
 async function readThread(fetcher: ApiFetcher, { ref }: ThreadTarget, { signal, limits, instance, accessToken }: ThreadContext): Promise<IncomingThread> {
   if (!ref || !accountNumber.safeParse(ref).success) throw new Error('This post has no number on your server.');
-  if (!instance || !accessToken) throw new Error('Connect this Mastodon account on its page in Connections.');
+  if (!instance || !accessToken) throw new Error('Connect this Mastodon account on its page in Settings.');
   const response = contextShape.parse(await fetcher(`https://${instance}/api/v1/statuses/${ref}/context`, { signal, bearerToken: accessToken, oauthProvider: 'mastodon', instance }));
   signal.throwIfAborted();
   const rows = (values: unknown[]) => values.slice(0, MOST_CONTEXT_ROWS).flatMap(value => { const row = statusBody.safeParse(value); return row.success ? [row.data] : []; });
@@ -172,11 +172,11 @@ async function readThread(fetcher: ApiFetcher, { ref }: ThreadTarget, { signal, 
  */
 export function createMastodonConnector(fetcher: ApiFetcher = fetchApiJson): Connector {
   return {
-    id: 'mastodon', name: 'Mastodon', description: 'Posts from the people your Mastodon account follows. Connect your account on its page in Connections.',
+    id: 'mastodon', name: 'Mastodon', description: 'Posts from the people your Mastodon account follows. Connect your account on its page in Settings.',
     configSchema,
     async sync(source, context) {
       const config = configSchema.parse(source.config);
-      if (!context.accessToken || config.instance !== context.instance) throw new Error('Connect this Mastodon account on its page in Connections.');
+      if (!context.accessToken || config.instance !== context.instance) throw new Error('Connect this Mastodon account on its page in Settings.');
       context.signal.throwIfAborted();
       const items: IncomingItem[] = [];
       const seen = new Set<string>();

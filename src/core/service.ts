@@ -927,7 +927,7 @@ export class InternetService {
     const ref = this.store.itemProviderRef(item.id);
     if (!ref) return { refusal: 'This post was collected before conversations could be read. Posts collected from now on have them.' };
     const account = this.channels.mastodonAccount();
-    if (!account) return { refusal: 'Connect Mastodon on its page in Connections to read its conversations.' };
+    if (!account) return { refusal: 'Connect Mastodon on its page in Settings to read its conversations.' };
     let instance: unknown;
     try { instance = this.store.sourceGet(item.sourceId).config.instance; } catch { return { refusal: 'This post came from a source that was removed.' }; }
     // Its number only means something on the server it came through, and the token only goes to the server it was checked against.
@@ -1378,7 +1378,7 @@ export class InternetService {
     let access: string | undefined;
     try {
       access = await this.accounts.accessToken('x');
-      if (!access) throw new AccountError('X no longer has a saved sign-in. Reconnect X in Connections.');
+      if (!access) throw new AccountError('X no longer has a saved sign-in. Reconnect X in Settings.');
     } catch (error) {
       if (!force && neverConnected(error) && await this.looksOffline()) return skipOffline();
       // Nothing went to X, so it charged nothing, and the allowance goes back.
@@ -1755,7 +1755,7 @@ export class InternetService {
   async accountImport(provider: AccountProvider, options: { cursor?: string } = {}) {
     this.credentials.requireUnlocked();
     const identity = this.accounts.accountIdentity(provider);
-    if (!identity) throw new Error('Authorize this account in Connections before importing follows.');
+    if (!identity) throw new Error('Authorize this account in Settings before importing follows.');
     const page = await this.accounts.listFollowing(provider, { ...options, expectedAccount: identity });
     const proposals = this.accountProposals(page);
     this.accounts.assertIdentity(provider, identity);
@@ -3152,7 +3152,7 @@ export class InternetService {
         for (const entry of connector.credentials ?? []) {
           if (entry.required && !accessToken && !credential(entry.id)) {
             failureReason = 'credentials_required';
-            throw new Error(`Set up ${entry.label} in Connections.`);
+            throw new Error(`Set up ${entry.label} in Settings.`);
           }
         }
         const signal = AbortSignal.timeout(connector.syncDeadlineMs ?? 30_000);
@@ -3667,7 +3667,7 @@ export class InternetService {
     const note = this.noteRead(id);
     const configured = this.speechProvidersConfigured();
     const provider: SpeechProvider | undefined = input.provider ?? configured[0];
-    if (!provider) throw new KeyCheckError('Add an OpenAI or ElevenLabs API key in Connections to generate audio briefings.', 'not_set_up');
+    if (!provider) throw new KeyCheckError('Add an OpenAI or ElevenLabs API key in Settings → API Providers to generate audio briefings.', 'not_set_up');
     if (!configured.includes(provider)) throw new KeyCheckError(`No ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
     const savedSpeech = this.speechSettings();
     const voice = this.resolveSpeechVoice(provider, input.voice, savedSpeech);
@@ -4459,7 +4459,7 @@ export class InternetService {
     if (plan.status !== 'ready' || !plan.source) throw new AccountError(plan.message);
     if (plan.source.connectorId === 'x') throw new AccountError('X lookups cost money, so add X people by importing your follows.');
     const missing = plan.requirements.find(entry => entry.required && !entry.configured);
-    if (missing) throw new AccountError(`Set up ${missing.label} in Connections first.`);
+    if (missing) throw new AccountError(`Set up ${missing.label} in Settings first.`);
     const source = this.sourceAdd(plan.source);
     // Collected now, so the person sees its newest items at once. None of these kinds costs anything to collect.
     const [result] = await this.sync(source.id, 'agent').catch(() => [] as SyncResult[]);

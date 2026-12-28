@@ -179,9 +179,9 @@ export class MastodonChannel implements Channel {
   }
 
   refusal(): string | null {
-    if (!this.allowed()) return 'Using Mastodon is off. The person can turn it on on its page in Connections.';
-    if (!this.account()) return 'No Mastodon account is connected. The person can connect one on its page in Connections.';
-    return this.tokenConfigured() ? null : 'No Mastodon access token is saved. The person can add one on its page in Connections.';
+    if (!this.allowed()) return 'Using Mastodon is off. The person can turn it on on its page in Settings.';
+    if (!this.account()) return 'No Mastodon account is connected. The person can connect one on its page in Settings.';
+    return this.tokenConfigured() ? null : 'No Mastodon access token is saved. The person can add one on its page in Settings.';
   }
 
   identity(kind: ChannelTarget, target: string): string | null {
@@ -209,7 +209,7 @@ export class MastodonChannel implements Channel {
 
   postRefusal(text: string, { replyTo, quote }: ChannelPostOptions): string | null {
     const account = this.account();
-    if (quote !== undefined && !account?.quotes) return 'This Mastodon server is too old for quote posts. Reconnect it on its page in Connections if it has been updated.';
+    if (quote !== undefined && !account?.quotes) return 'This Mastodon server is too old for quote posts. Reconnect it on its page in Settings if it has been updated.';
     if ([replyTo, quote].some(target => target !== undefined && !mastodonPost(target, account?.instance ?? ''))) return 'That needs the address or ID of a post.';
     if (!account) return null;
     let mention = '';
@@ -269,7 +269,7 @@ export class MastodonChannel implements Channel {
       this.verified = null;
       let me: z.infer<typeof accountShape>;
       try { me = accountShape.parse(await this.host.api(`https://${account.instance}/api/v1/accounts/verify_credentials`, { bearerToken: token, oauthProvider: 'mastodon', instance: account.instance, signal: AbortSignal.timeout(15_000) })); }
-      catch { throw new Error('Mastodon did not accept the token, so nothing was sent. Check it on its page in Connections.'); }
+      catch { throw new Error('Mastodon did not accept the token, so nothing was sent. Check it on its page in Settings.'); }
       if (me.id !== account.id) throw new Error('That token belongs to a different account, so nothing was sent.');
       this.verified = { until: this.host.now() + SESSION_REUSE_MS, token: fingerprint };
     }
