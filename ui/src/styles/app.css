@@ -937,6 +937,8 @@ select.playback-speed { width: auto; padding: 2px 4px; }
 .now-playing-passage .podcast-player { margin-block: 8px 0; padding-block: 12px 0; border-bottom: 0; }
 .now-playing .playing-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0; border: 0; }
 .playing-panel-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.playing-panel-head .btn[aria-pressed="true"] { background: color-mix(in srgb, var(--tint) 16%, transparent); color: var(--tint); }
+.playing-page-count { margin-inline-start: auto; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .now-playing .playing-queue, .now-playing .playing-cues { flex: 0 1 auto; min-height: 0; max-height: none; }
 .queue-moves { display: flex; flex: none; }
 .playing-queue, .playing-cues { list-style: none; padding: 0; margin: 0; max-height: min(32vh, 260px); overflow: auto; overscroll-behavior: contain; }

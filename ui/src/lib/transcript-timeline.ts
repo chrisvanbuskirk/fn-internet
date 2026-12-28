@@ -24,3 +24,17 @@ export function currentPassage(timeline: ReturnType<typeof transcriptTimeline>, 
   }
   return timeline[low - 1]?.index ?? -1;
 }
+
+/** Current passage, or the most recent passage started before `time` so brief gaps between sentences never lose the page. */
+export function followPassage(timeline: ReturnType<typeof transcriptTimeline>, time: number) {
+  let low = 0, high = timeline.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (timeline[mid]!.time <= time) low = mid + 1;
+    else high = mid;
+  }
+  for (let i = low - 1; i >= 0; i--) {
+    if (timeline[i]!.index >= 0) return timeline[i]!.index;
+  }
+  return -1;
+}

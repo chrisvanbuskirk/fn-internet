@@ -5,7 +5,7 @@ import { useApp, useTask } from '../lib/context.ts';
 import { ago } from '../lib/format.ts';
 import { episodePath, usePodcastPlayback, usePodcastTime } from '../lib/podcast-playback.tsx';
 import { audioTime, chapterCredit, elevenLabsEstimate, transcriptTiming, usesPublisher, type PodcastEpisode, type PodcastJob } from '../lib/podcasts.ts';
-import { currentPassage, transcriptTimeline } from '../lib/transcript-timeline.ts';
+import { currentPassage, followPassage, transcriptTimeline } from '../lib/transcript-timeline.ts';
 import { PlayingPassages } from './PlayingPassages.tsx';
 import { PodcastAdBreaks } from './PodcastAdBreaks.tsx';
 import { PodcastJobStatus } from './PodcastJobStatus.tsx';
@@ -227,7 +227,7 @@ function Transcript() {
   if (transcript) return <>
     {activeJob && <PodcastJobStatus job={activeJob} busy={busy} onCancel={cancel} />}
     <PlayingPassages key={track.item.id} kind="transcript" note={transcriptTiming(transcript)} segments={transcript.segments} speakers={transcript.speakers}
-      active={currentPassage(times, time)} timed={times.length > 0} seek={seek}
+      active={currentPassage(times, time)} followIndex={followPassage(times, time)} timed={times.length > 0} seek={seek}
       quote={first => p.setExcerpt({ ...track, first, at: time, duration })} />
   </>;
   if (activeJob) return <PodcastJobStatus job={activeJob} busy={busy} onCancel={cancel} />;
