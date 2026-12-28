@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react';
 import { ArrowUpRight, Check, Copy, Search } from 'lucide-react';
 import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
@@ -56,6 +56,51 @@ export function Switch({ checked, disabled, onChange, label, hint, icon }: { che
       <input type="checkbox" role="switch" aria-labelledby={`${id}-label`} aria-describedby={hint ? `${id}-hint` : undefined} checked={checked} disabled={disabled} onChange={event => onChange(event.currentTarget.checked)} />
       <span className="switch" aria-hidden="true"><i /></span>
     </label>
+  );
+}
+
+/**
+ * A text or number box that saves itself, on Enter or on leaving it, so nothing typed waits for a button that closing Settings would skip.
+ * Escape puts the saved value back. What the box doesn't allow is said on Enter, and put back on leaving. A failed save keeps what was typed.
+ */
+export function SavedInput({ value, onSave, ...input }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange' | 'onBlur' | 'onKeyDown'> & { value: string; onSave(next: string): Promise<unknown> }) {
+  const { announce, fail } = useApp();
+  const [typed, setTyped] = useState<string | null>(null);
+  // What leaving has to finish, kept for when the whole page goes away and no blur comes.
+  const waiting = useRef<{ text: string; valid: boolean } | null>(null);
+  const commit = async (text: string) => {
+    waiting.current = null;
+    if (text === value) { setTyped(null); return; }
+    try {
+      await onSave(text);
+      setTyped(now => now === text ? null : now);
+    } catch (error) { fail(error); }
+  };
+  const latest = useRef(commit);
+  latest.current = commit;
+  useEffect(() => () => { if (waiting.current?.valid) void latest.current(waiting.current.text); }, []);
+  return (
+    <input {...input} value={typed ?? value}
+      onChange={event => { const text = event.currentTarget.value; setTyped(text); waiting.current = { text, valid: event.currentTarget.validity.valid }; }}
+      onBlur={event => {
+        if (!waiting.current) return;
+        if (waiting.current.valid) { void commit(waiting.current.text); return; }
+        announce(`Not changed. ${event.currentTarget.validationMessage}`);
+        waiting.current = null;
+        setTyped(null);
+      }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          if (waiting.current && event.currentTarget.reportValidity()) void commit(waiting.current.text);
+        } else if (event.key === 'Escape' && typed !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+          waiting.current = null;
+          setTyped(null);
+        }
+      }} />
   );
 }
 

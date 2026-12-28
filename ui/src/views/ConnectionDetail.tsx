@@ -21,7 +21,7 @@ import { Face } from '../components/Post.tsx';
 import { ApiKey } from '../components/AgentProviders.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, Folded, LinkRow, Row, Section, StatusRow } from '../components/form.tsx';
-import { CopyValue, Empty, Field, SearchBox, Switch } from '../components/ui.tsx';
+import { CopyValue, Empty, Field, SavedInput, SearchBox, Switch } from '../components/ui.tsx';
 
 const PROVIDERS = {
   x: { name: 'X', noun: 'follows', mark: <XGlyph size={16} />,
@@ -751,19 +751,12 @@ const terms = (value: string) => [...new Set(value.split(',').map(term => term.t
 
 /** What decides the order of X's posts, and nothing to do with what it costs. */
 function WhatYouSee({ settings, onSave }: { settings: XSettings; onSave(changes: Partial<XSettings>): Promise<void> }) {
-  const [interests, setInterests] = useState(settings.interests.join(', '));
-  const [muted, setMuted] = useState(settings.mutedWords.join(', '));
-  const [busy, run] = useTask();
   const [startsOpen] = useState(Boolean(settings.interests.length || settings.mutedWords.length));
-  const changed = interests !== settings.interests.join(', ') || muted !== settings.mutedWords.join(', ');
   return (
     <Section title="What you see" footer="Newer posts come first, with a boost for your favorites and these topics, and a mix of people so no one fills the list. Likes and views don't count. You can also ask the agent, such as “hide posts about elections on X” or “quiet @someone”, and it changes this for you, with Undo.">
       <DisclosureRow summary="Topics and hidden words" open={startsOpen}>
-        <form className="form-sub" onSubmit={event => { event.preventDefault(); void run(() => onSave({ interests: terms(interests), mutedWords: terms(muted) })); }}>
-          <Field id="x-interests" label="Show these topics first" hint="Separate them with commas, up to 20."><input id="x-interests" value={interests} maxLength={1200} onChange={event => setInterests(event.currentTarget.value)} /></Field>
-          <Field id="x-muted" label="Hide posts with these words" hint="Separate them with commas, up to 30. Hidden posts stay stored."><input id="x-muted" value={muted} maxLength={1800} onChange={event => setMuted(event.currentTarget.value)} /></Field>
-          {changed && <ActionRow submit disabled={busy}>Save</ActionRow>}
-        </form>
+        <Field id="x-interests" label="Show these topics first" hint="Separate them with commas, up to 20."><SavedInput id="x-interests" value={settings.interests.join(', ')} maxLength={1200} onSave={next => onSave({ interests: terms(next) })} /></Field>
+        <Field id="x-muted" label="Hide posts with these words" hint="Separate them with commas, up to 30. Hidden posts stay stored."><SavedInput id="x-muted" value={settings.mutedWords.join(', ')} maxLength={1800} onSave={next => onSave({ mutedWords: terms(next) })} /></Field>
       </DisclosureRow>
     </Section>
   );
@@ -900,10 +893,16 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
   const [result, setResult] = useState<XRefreshResult | null>(null);
   const [collecting, collect] = useTask();
   const people = useMemo(() => (page?.people ?? []).filter(person => `${person.name} ${person.username}`.toLowerCase().includes(peopleQuery.toLowerCase())), [page?.people, peopleQuery]);
+  // Every choice is sent together, so one made while another is still saving has to start from that one.
+  const saving = useRef<XSettings | null>(null);
   const saveSettings = async (changes: Partial<XSettings>, message = 'Saved.') => {
-    await api('/x/feed/settings', { method: 'PUT', body: { ...page!.settings, ...changes } });
-    // Stopping collection also stops the follow check that the account section describes.
-    await Promise.all([reload(), loadStatus(), loadAccount()]);
+    const next = { ...(saving.current ?? page!.settings), ...changes };
+    saving.current = next;
+    try {
+      await api('/x/feed/settings', { method: 'PUT', body: next });
+      // Stopping collection also stops the follow check that the account section describes.
+      await Promise.all([reload(), loadStatus(), loadAccount()]);
+    } finally { if (saving.current === next) saving.current = null; }
     bumpEpoch();
     announce(message);
   };
@@ -951,7 +950,7 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
           await Promise.all([reload(), loadStatus(), loadSources(), loadAccount()]);
           announce(refreshMessage(next));
         }} />
-        <WhatYouSee key={JSON.stringify([page.settings.interests, page.settings.mutedWords])} settings={page.settings} onSave={changes => saveSettings(changes)} />
+        <WhatYouSee settings={page.settings} onSave={changes => saveSettings(changes)} />
         <ListFold title="People" count={page.people.length} notes={[active < page.people.length && `${(page.people.length - active).toLocaleString()} quieted`]} find={page.people.length > 8 && <SearchBox value={peopleQuery} onChange={setPeopleQuery} placeholder="Find a person" />}
           hint="Star someone to move their posts up. Quieting hides someone's posts and keeps what's stored. It doesn't lower what you pay X, because everyone arrives in one shared request.">
           {people.map(person => <Person key={person.id} person={person} favorite={page.settings.favorites.includes(person.id)} favorites={page.settings.favorites} onSave={changes => saveSettings(changes)} onChanged={reload} embedded={embedded} />)}
