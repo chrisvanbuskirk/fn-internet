@@ -6,6 +6,7 @@ import tls from 'node:tls';
 import type { Readable } from 'node:stream';
 import { createGunzip, createInflate } from 'node:zlib';
 import { resolvePublicCandidates as resolveFeedCandidates, withAddressFallback, type PublicAddress } from './http.js';
+import { neverConnected } from './network.js';
 import {
   OPENAI_DEFAULT_VOICE,
   OPENAI_REALTIME_MODEL,
@@ -53,6 +54,8 @@ export class ProviderRefusedError extends ApiRequestError {
 export class ProviderBusyError extends ProviderRefusedError {}
 /** A server error or a dropped connection, which may be gone next time. */
 export class ProviderUnavailableError extends ApiRequestError {}
+/** No connection was ever made, so the provider got nothing and charged nothing. */
+export class ProviderUnreachedError extends ProviderUnavailableError { readonly neverConnected = true; }
 export class OAuthTokenError extends ApiRequestError {
   constructor(readonly reason: 'invalid_grant' | 'invalid_client' | 'access_denied' | 'request_failed') {
     super(reason === 'invalid_grant' ? 'Authorization expired or was revoked. Reconnect this account.' : reason === 'invalid_client' ? 'The provider rejected the OAuth client credentials.' : 'The provider could not complete authorization.');
@@ -542,6 +545,7 @@ async function requestJson(url: URL, parentSignal: AbortSignal, extraHeaders: Re
     if (timeout.aborted) throw new Error('Provider request timed out.');
     if (error instanceof ApiRequestError) throw error;
     // Native network errors can contain request URLs, headers, or credentials.
+    if (neverConnected(error)) throw new ProviderUnreachedError('Provider could not be reached.');
     throw new ProviderUnavailableError('Provider request failed.');
   }
 }

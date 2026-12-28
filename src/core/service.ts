@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, listBackups, pruneAutomaticBackups, secondCopyProblem } from './backups.js';
-import { FAULT_WORDS, libraryFault } from './failures.js';
+import { FAULT_WORDS, libraryFault, OfflineError } from './failures.js';
 import { DeviceAccess } from './devices.js';
 import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
@@ -24,6 +24,7 @@ import { X_THREAD_MAX_MICROS, X_THREAD_MAX_POSTS, X_THREAD_MAX_REPLIES } from '.
 import { Inbox } from './inbox.js';
 import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
 import { imageUrl } from '../connectors/images.js';
+import { neverConnected, networkWords } from '../connectors/network.js';
 import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { classifyPublicFetchError, extractPublicArticle, pageContents } from './pages.js';
 import { defaultElevenLabsCostMultiplier, ELEVENLABS_DEFAULT_MODEL, ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_MODEL_PATTERN, ELEVENLABS_PRESET_MODELS, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsModels, listElevenLabsVoices, OPENAI_DEFAULT_VOICE, OPENAI_REALTIME_MODEL, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsModelsFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechAudioMime, type SpeechModelOption, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
@@ -279,6 +280,17 @@ function usableItem(row: unknown): z.output<typeof incomingItem> | null {
  */
 const ONE_SERVICE: ReadonlySet<string> = new Set(['youtube', 'bluesky', 'mastodon']);
 export const DOWN_AFTER = 3;
+/** How many places are asked before this computer is taken to be offline, and how long an answer that it isn't holds. */
+const REACH_HOSTS = 4;
+const ONLINE_FOR_MS = 60_000;
+/** Where a kind of source is read from, for the ones that don't say it themselves. */
+const SERVICE_HOSTS: Readonly<Record<string, string>> = { youtube: 'www.youtube.com', bluesky: 'public.api.bsky.app', x: 'api.x.com' };
+function hostOf(source: Source): string | null {
+  const { url, instance } = source.config as { url?: unknown; instance?: unknown };
+  if (typeof instance === 'string') return instance;
+  if (typeof url === 'string' && URL.canParse(url)) return new URL(url).hostname;
+  return SERVICE_HOSTS[source.connectorId] ?? null;
+}
 /**
  * How many sources a refresh reads at once, by lane, and the lanes run side by side. Websites, podcasts, and YouTube's
  * feeds share one, because every feed is parsed in turn by one reader that lets only four wait (`MOST_WAITING` in
@@ -460,6 +472,13 @@ export class InternetService {
   speechVoicesFetcher: ElevenLabsVoicesFetcher = listElevenLabsVoices;
   /** Lists the user's ElevenLabs TTS models on explicit request. Replaced in tests so nothing really goes out. */
   speechModelsFetcher: ElevenLabsModelsFetcher = listElevenLabsModels;
+  /**
+   * Whether any of these hosts can be connected to. The app's own programs set it. Without it, as in a test, this computer
+   * is taken to be online.
+   */
+  reach: ((hosts: readonly string[]) => Promise<boolean>) | null = null;
+  /** Refreshes that stopped partway because this computer went offline. */
+  private readonly cutOff = new WeakSet<CollectionRun>();
   private readonly briefingAudio: BriefingAudioStore;
   /** Incremented whenever the local model endpoint or saved API key changes (not on model-only or search-provider edits) so stale probes/turns invalidate immediately. */
   private localModelGen = 0;
@@ -1340,6 +1359,15 @@ export class InternetService {
       const inserted = this.store.commitXPosts(identity.id,token,this.now(),reserved.days,reserved.limit,batch.returned,batch.newestId,posts, { run, people, filtered });
       return {status:'ok' as const,fetched:batch.returned,inserted,hasMore:batch.hasMore,budget:this.store.xBudget(identity.id,this.now())};
     } catch (error) {
+      if (neverConnected(error)) {
+        const message = 'X couldn\'t be reached. Nothing was sent to it, so nothing was charged, and the allowance is back.';
+        this.store.atomically(() => {
+          this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*POST_COST_MICROS);
+          this.store.xFeedError(identity.id,token,message);
+          finish('service_unavailable');
+        });
+        return {status:'error' as const,error:message,fetched:0,inserted:0,budget:this.store.xBudget(identity.id,this.now())};
+      }
       const code = error instanceof Error ? /HTTP (\d{3})/.exec(error.message)?.[1] : undefined;
       const why = code === '402' ? ' X says the developer account has no credit left.' : code === '401' || code === '403' ? ' X refused the sign-in or the app\'s access.' : code === '429' ? ' X asked the app to slow down.' : '';
       const message = `X collection could not finish${code ? ` (provider HTTP ${code})` : ''}.${why} Check your account access and X credit balance. The reserved allowance is retained to prevent uncertain requests from exceeding the local limit.`;
@@ -2204,6 +2232,8 @@ export class InternetService {
   async refresh() {
     const startedAt = this.now();
     const collection = collectionRun('schedule', 'due', startedAt);
+    // Asked before anything else, so an offline computer spends no X allowance and marks nothing as failed or tried.
+    if (await this.looksOffline(this.dueSources(startedAt).sources)) return { outcome: 'idle' as const, ok: false, accounts: [], items: [], offline: true };
     const accounts = await this.accountReconcileDue();
     const due = this.dueSources(this.now());
     const progress = this.watchRefresh('due', 'schedule', startedAt, due.sources, due.xFeed);
@@ -2213,8 +2243,24 @@ export class InternetService {
     const run = this.refreshLog({ id: collection.id, scope: 'due', by: 'schedule', startedAt, sources: due.sources, items, accounts });
     this.todayAfterRefresh('due', items);
     const retention = await this.retentionSweepDue();
-    await this.podcasts.scheduled();
-    return { outcome: syncOutcome(items, accounts.some(account => account.status === 'error')), ok: accounts.every(account => account.status !== 'error') && items.every(item => item.status !== 'error'), accounts, items, ...(run ? { run: run.id } : {}), ...(retention ? { retention } : {}) };
+    if (!this.cutOff.has(collection)) await this.podcasts.scheduled();
+    return { outcome: syncOutcome(items, accounts.some(account => account.status === 'error')), ok: accounts.every(account => account.status !== 'error') && items.every(item => item.status !== 'error'), accounts, items, ...(run ? { run: run.id } : {}), ...(retention ? { retention } : {}), ...(this.cutOff.has(collection) ? { offline: true } : {}) };
+  }
+
+  /**
+   * Whether this computer looks offline: none of a few places that answered last time can be connected to now. A site that
+   * has closed didn't answer last time, so it can't make a working connection look like none. Sources about to be read are
+   * asked first, so this rarely contacts anything the refresh wouldn't.
+   */
+  private async looksOffline(first: readonly Source[] = []): Promise<boolean> {
+    if (!this.reach) return false;
+    const hosts = new Set<string>();
+    for (const source of [...first, ...this.collectable()]) {
+      const host = source.lastSyncedAt && !source.lastError ? hostOf(source) : null;
+      if (host) hosts.add(host);
+      if (hosts.size === REACH_HOSTS) break;
+    }
+    return hosts.size > 0 && !(await this.reach([...hosts]));
   }
 
   /** Refreshes now, whatever the schedule says. */
@@ -2246,6 +2292,7 @@ export class InternetService {
       scope = section;
       sources = oldestFirst(this.collectable().filter(source => source.connectorId === section));
     } else sources = oldestFirst(this.collectable());
+    if (await this.looksOffline(sources)) throw new OfflineError();
     const collection = collectionRun(by, scope, startedAt);
     const progress = this.watchRefresh(scope, by, startedAt, sources, scope === 'all');
     let items: SyncResult[];
@@ -2873,6 +2920,15 @@ export class InternetService {
       } else done(result, 'x');
       sources = sources.filter(source=>source.connectorId!=='x');
     }
+    let onlineAt = -Infinity;
+    // Asked when a source couldn't be reached. Not for each one, because a library can hold many sites that have closed.
+    const wentOffline = async () => {
+      if (this.cutOff.has(run)) return true;
+      if (this.now() - onlineAt < ONLINE_FOR_MS) return false;
+      if (await this.looksOffline(sources)) this.cutOff.add(run);
+      else onlineAt = this.now();
+      return this.cutOff.has(run);
+    };
     const slowedDown = new Map<string, CollectionReason>();
     // By kind, how many sources that worked last time have failed in a row. One that was already failing says nothing about the service.
     const failing = new Map<string, number>();
@@ -2898,6 +2954,7 @@ export class InternetService {
       };
       // A person stopped this refresh. Anyone left stays due, and goes first next time.
       if (progress?.stopping) return wait('stopped');
+      if (this.cutOff.has(run)) return wait('offline');
       // The service is down or asked to slow down. Anyone left stays due, and goes first next time. One already being
       // asked when that was learned finishes as it would have.
       const held = slowedDown.get(source.connectorId);
@@ -2979,6 +3036,14 @@ export class InternetService {
       } catch (error) {
         if (error instanceof ProviderBusyError) slowedDown.set(source.connectorId, 'rate_limit_wait');
         failureReason = collectionFailure(error, failureReason);
+        // This computer's own connection went, which says nothing about the source, so it's due as if it was never tried.
+        if ((neverConnected(error) || failureReason === 'timeout') && await wentOffline()) {
+          this.store.atomically(() => {
+            this.store.syncPutBack(source.id, token, source.lastAttemptAt);
+            this.store.collection.finish(run.id, source.id, 'offline', this.now());
+          });
+          return done(result, section, fetching);
+        }
         if (ONE_SERVICE.has(source.connectorId) && source.lastError === null) {
           const inARow = (failing.get(source.connectorId) ?? 0) + 1;
           failing.set(source.connectorId, inARow);
@@ -2986,7 +3051,7 @@ export class InternetService {
           if (inARow >= DOWN_AFTER && !slowedDown.has(source.connectorId)) slowedDown.set(source.connectorId, 'service_wait');
         }
         const message = this.credentials.redact(error instanceof ProviderBusyError ? 'This service asked to slow down, so the rest waits for the next refresh.' : error instanceof z.ZodError ? 'Connector returned invalid content; existing items were preserved.'
-          : error instanceof Error ? error.message : 'Sync failed. Retry this source.', usedSecrets).slice(0, 500);
+          : networkWords(error) ?? (error instanceof Error ? error.message : 'Sync failed. Retry this source.'), usedSecrets).slice(0, 500);
         this.store.atomically(() => {
           this.store.syncError(source.id, token, message);
           this.store.collection.finish(run.id, source.id, failureReason, this.now());

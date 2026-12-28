@@ -56,7 +56,7 @@ export interface ServerInfo {
   tailscaleOrigin: string | null;
   tailscaleUserLocked?: boolean;
   startedAt?: string;
-  schedule: { hours: number[]; running: boolean; nextRunAt: string | null; lastRunAt: string | null; lastOk: boolean | null } | null;
+  schedule: { hours: number[]; running: boolean; nextRunAt: string | null; lastRunAt: string | null; lastOk: boolean | null; offlineSince?: string | null } | null;
 }
 export interface ServerStatus {
   state: 'starting' | 'running' | 'stopped' | 'failed';

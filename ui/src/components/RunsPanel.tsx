@@ -4,7 +4,7 @@ import { api } from '../lib/api.ts';
 import { agentApi } from '../lib/agent.ts';
 import { moment, plural } from '../lib/format.ts';
 import { runCounts, SCOPES } from '../lib/refresh.ts';
-import type { AutomationRun, Page, RefreshRun, ScheduleOverview } from '../lib/types.ts';
+import type { AutomationRun, Page, RefreshRun, ScheduleOverview, ServerInfo } from '../lib/types.ts';
 
 const EVERY_MS = 15_000;
 const SHOWN = 40;
@@ -22,6 +22,7 @@ export function RunsPanel({ onClose }: { onClose(): void }) {
   const [refreshes, setRefreshes] = useState<RefreshRun[] | null>(null);
   const [automations, setAutomations] = useState<AutomationRun[] | null>(null);
   const [scheduled, setScheduled] = useState<boolean | null>(null);
+  const [offlineSince, setOfflineSince] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   // Looks again every so often while it's open. Each look is a small local read, and runs come hours apart.
@@ -29,16 +30,18 @@ export function RunsPanel({ onClose }: { onClose(): void }) {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const look = async () => {
-      const [log, runs, overview] = await Promise.allSettled([
+      const [log, runs, overview, server] = await Promise.allSettled([
         api<Page<RefreshRun>>(`/refreshes?startedBy=schedule&limit=${SHOWN}`),
         agentApi<Page<AutomationRun>>(`/agent/automations/runs?limit=${SHOWN}`),
         api<ScheduleOverview>('/schedules/overview'),
+        api<ServerInfo>('/server'),
       ]);
       if (stopped) return;
       if (log.status === 'fulfilled') { setRefreshes(log.value.items); setProblem(null); } else setProblem('The refresh log could not be read.');
       // Another device can't reach automations, so it shows refreshes alone rather than an error.
       setAutomations(runs.status === 'fulfilled' ? runs.value.items : []);
       if (overview.status === 'fulfilled') setScheduled(overview.value.scheduled);
+      if (server.status === 'fulfilled') setOfflineSince(server.value.schedule?.offlineSince ?? null);
       timer = setTimeout(() => void look(), EVERY_MS);
     };
     void look();
@@ -62,6 +65,7 @@ export function RunsPanel({ onClose }: { onClose(): void }) {
           What ran on a schedule, newest first.{scheduled === false ? ' The schedule is off on this computer, so nothing runs by itself.' : ''}
           {' '}<a className="refresh-panel-link" href="#automations">Automations</a>{' · '}<a className="refresh-panel-link" href="#automations/collection">Collection history</a>
         </p>
+        {offlineSince && <p className="refresh-panel-sub" role="status">This computer has looked offline since {moment(offlineSince)}. Refreshing waits, and tries again every few minutes.</p>}
         {problem && <p className="error-text" role="alert">{problem}</p>}
         {loading ? <p className="refresh-panel-quiet">Loading…</p>
           : !entries.length ? <p className="refresh-panel-quiet">Nothing has run on a schedule yet.</p>

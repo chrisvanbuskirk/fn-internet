@@ -35,6 +35,7 @@ const descriptions: Record<CollectionReason, string> = {
   sent_elsewhere: 'The site kept answering with some other page than the article, which usually means it wants a sign-in.',
   no_browser: 'Google Chrome isn’t installed on this computer.',
   browser_busy: 'The app’s browser was already in use.',
+  offline: 'Waited because this computer lost its connection.',
 };
 
 export function collectionOutcome(event: CollectionEvent): { title: string; detail: string } {

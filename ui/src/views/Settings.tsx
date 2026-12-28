@@ -239,6 +239,7 @@ function ScheduleSection({ settings, info, onSettings }: { settings: HostSetting
   return (
     <Section id="settings-refresh" title="Refresh schedule" footer={<>
       <p>This is the default. Individual sources can override their schedule from their own Settings button.</p>
+      {info?.schedule?.offlineSince && <p>This computer has looked offline since {moment(info.schedule.offlineSince)}, so nothing was refreshed or marked as failed. It tries again every few minutes.</p>}
       {info?.schedule?.lastRunAt && <p className={info.schedule.lastOk ? undefined : 'error-text'}>Last run {moment(info.schedule.lastRunAt)}{info.schedule.lastOk ? '' : '. Some sources did not finish.'}</p>}
     </>}>
       <Switch icon={RefreshCw} label="Refresh automatically" hint="Checks due account lists, then collects whatever is due, while this computer is awake. Paused sources and X’s daily allowance still apply." checked={settings.refreshEnabled} disabled={busy}

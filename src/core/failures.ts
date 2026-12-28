@@ -6,6 +6,11 @@ export type LibraryFault = 'damaged' | 'full' | 'busy' | 'no-access';
 /** A refusal whose sentence is written for the person who asked, so an adapter can pass it on as it is. */
 export class RefusedError extends Error {}
 
+/** Nothing that was reachable before can be reached now, so a refresh didn't start, and everything is still due. */
+export class OfflineError extends RefusedError {
+  constructor() { super('This computer looks offline, so nothing was refreshed. Try again once it\'s connected.'); }
+}
+
 // SQLite's own result codes. The extended ones keep the plain code in their low byte.
 const SQLITE_FAULTS: Readonly<Record<number, LibraryFault>> = { 5: 'busy', 6: 'busy', 8: 'no-access', 10: 'no-access', 11: 'damaged', 13: 'full', 14: 'no-access', 23: 'no-access', 26: 'damaged' };
 const SYSTEM_FAULTS: Readonly<Record<string, LibraryFault>> = { ENOSPC: 'full', EDQUOT: 'full', EROFS: 'no-access', EIO: 'no-access' };
