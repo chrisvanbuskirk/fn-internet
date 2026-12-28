@@ -1,7 +1,7 @@
 import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Globe, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
 import type { ImageAskAttachment } from '../lib/image-viewer.ts';
-import { agentApi, agentFree, ask, askAgain, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, askAgain, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useAgentStatus, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
@@ -18,7 +18,7 @@ import { audioTime } from '../lib/podcasts.ts';
 import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
 import { SECTION_NAMES } from '../lib/refresh.ts';
 import { singleCitationKey, storedWorkingLabel, unlinkedSearchLinks, verifiedAnswerInlineOptions, workingLabel } from '../lib/live-turn.ts';
-import { notReadyReason } from '../lib/runtimes.ts';
+import { canRetryLiveExchange, notReadyReason } from '../lib/runtimes.ts';
 import { wasStopped } from '../../../src/core/stopped.ts';
 import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
@@ -937,13 +937,11 @@ export function AgentSettingsLink() {
   return <button type="button" className="text-btn" onClick={() => openSettings('agent')}>Open agent settings</button>;
 }
 
-/** An ask field puts a question that was never taken back in its box. Everywhere else, only Try again has it. */
-const KEEPS_ITS_WORDS = /^(?:item|section|note|home):/;
-
 /** The conversation for one item or section, shown in the same type as what it is about. */
-export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
+export function Answers({ threadKey, onOpen, onChanged, onAgain }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void; onAgain?: ((exchangeId: number) => void) | undefined }) {
   const { fail } = useApp();
   const thread = useThread(threadKey);
+  const status = useAgentStatus();
   const busy = useAgentBusy();
   const last = useRef<HTMLDivElement>(null);
   const prevCount = useRef(0);
@@ -964,9 +962,12 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
     return scheduleScrollToBottom(last, nearBottomRef, { fallbackIntoView: newTurn });
   }, [count, busy, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, repliesSig, attachSig, nearBottomRef]);
   if (!count) return repliesSig ? <div ref={last}><Replies threadKey={threadKey} /></div> : null;
-  // Only for the last question: an earlier one has been answered around since.
-  const again = latest && !busy && !latest.running && (latest.started || !KEEPS_ITS_WORDS.test(threadKey))
-    ? () => void askAgain(threadKey, latest.id).catch(fail)
+  // Only for the last question, when the runtime is ready and nothing irreversible already ran.
+  const again = latest && canRetryLiveExchange(latest, busy, threadKey, status.runtimes)
+    ? () => {
+      if (onAgain) onAgain(latest.id);
+      else void askAgain(threadKey, latest.id).catch(fail);
+    }
     : undefined;
   return (
     <section className="answers" aria-label="Answers" aria-live="polite">
@@ -981,13 +982,13 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
               <LiveProposalCard key={proposal.card.id} threadKey={threadKey} chatId={thread!.threadId} exchangeId={exchange.id} exchangeRunning={exchange.running} proposal={proposal} onChanged={onChanged} />
             ))}
             {exchange.running && <Working tool={exchange.tool ?? null} label={exchange.status} />}
-            {exchange.error && <AnswerEnded error={exchange.error} onAgain={index === count - 1 && !exchange.continuations?.length ? again : undefined} />}
-            {exchange.continuations?.map((continuation, at, all) => (
+            {exchange.error && <AnswerEnded error={exchange.error} onAgain={index === count - 1 ? again : undefined} />}
+            {exchange.continuations?.map(continuation => (
               <div key={continuation.id} className="answer answer-continuation">
                 {continuation.text && <AnswerText text={continuation.text} running={!continuation.complete} cited={continuation.citations} links={continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
                 <AnswerAttachments ready={continuation.complete} feeds={continuation.feeds} links={continuation.links} shows={continuation.shows} text={continuation.text} cited={continuation.citations} chatId={thread!.threadId} messageId={continuation.id} />
                 {!continuation.complete && !continuation.error && <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />}
-                {continuation.error && <AnswerEnded error={continuation.error} onAgain={index === count - 1 && at === all.length - 1 ? again : undefined} />}
+                {continuation.error && <AnswerEnded error={continuation.error} />}
                 {continuation.complete && continuation.text && (
                   <AnswerActions message={{ role: 'assistant', text: continuation.text, error: continuation.error, citations: continuation.citations, cards: [] }} rawText={continuation.text} noteTitle={exchange.question} speechId={`chat:${continuation.id}`} />
                 )}

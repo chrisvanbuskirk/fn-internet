@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { InternetService } from './service.js';
-import { AgentToolGate, MODEL_READABLE_CONNECTORS, NEVER_SHARED_AS_A_KIND, suggestedAddress, suggestedHandle, TOOLS, type AgentToolSpec } from './tools.js';
+import { AgentToolGate, MODEL_READABLE_CONNECTORS, NEVER_SHARED_AS_A_KIND, suggestedAddress, suggestedHandle, toolHasSideEffect, TOOLS, type AgentToolSpec } from './tools.js';
 import { mayHaveGoneOut } from './channel-types.js';
 import { searchTerms, windowChangeFor, type ChatPlace } from './store.js';
 import { writeChatExport } from './backups.js';
@@ -100,7 +100,7 @@ export type AgentEvent =
   | { type: 'started'; chatId: string; messageId: string; runtime: string; model: string | null }
   | { type: 'text'; text: string }
   | { type: 'progress'; text: string }
-  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean }
+  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean; sideEffect?: boolean }
   /** Replies the person can click, offered by the agent. Clicking one sends it as their answer. */
   | { type: 'replies'; replies: string[] }
   /** Shows the agent named, each with an add button. They're stored with the answer, and nothing is looked up until the person clicks one. */
@@ -1271,8 +1271,10 @@ export class Agent {
   }
 
   private shownMessage({ citations, ...message }: AgentMessage, proposals: AgentProposal[]) {
+    const hasSideEffects = message.tools.some(tool => tool.status === 'ok' && toolHasSideEffect(tool.name));
     return {
       ...message,
+      ...(hasSideEffects ? { hasSideEffects: true } : {}),
       citations: citations.map(cited => ({ ...cited, available: this.citationAvailable(cited.id, cited.seconds) })),
       proposals: proposals.filter(entry => entry.messageId === message.id),
     };
@@ -1548,6 +1550,9 @@ export class Agent {
       const images = parsed.scope?.kind === 'item' && parsed.scope.imageSlot
         ? [await this.loadTurnImage(parsed.scope.itemId, parsed.scope.imageSlot, controller.signal)]
         : undefined;
+      // Resolve available CLI search providers before creating the chat or inserting messages so a Stop click while
+      // probing CLI status leaves no orphaned chat or duplicate stored bubble before `started` is yielded.
+      const cliSearch = (await this.availableCliSearchProviders()).map(entry => entry.id);
       if (controller.signal.aborted) throw new AgentRequestError(409, STOPPED_BEFORE_FINISHING);
       const chat = existing ?? this.chats.chatCreate({ id: randomUUID(), title: automation ? automation.name : chatTitle(parsed.question), named: Boolean(automation), runtime: runtime.id, now: this.iso(), place, ...(automation ? { automationId: automation.id } : {}) });
       if (runtime.id === LOCAL_MODEL_RUNTIME_ID && currentEndpointId) {
@@ -1565,7 +1570,7 @@ export class Agent {
       if (existing && existing.messageCount === 0) this.chats.chatPlace(existing.id, place);
       this.chats.chatPrepare(chat.id, { runtime: runtime.id, model, title: chat.named || chat.messageCount > 0 ? undefined : chatTitle(parsed.question), now: this.iso() });
       const lease = leased;
-      const turn = { ...this.startTurn(parsed, chat.id, runtime, author, model), onThisComputer, digest, automation, ...(images ? { images } : {}) };
+      const turn = { ...this.startTurn(parsed, chat.id, runtime, author, model), onThisComputer, digest, automation, cliSearch, ...(images ? { images } : {}) };
       this.activeChatId = chat.id;
       this.activeMessageId = turn.messageId;
       signal?.removeEventListener('abort', onCallerAbort);
@@ -2274,7 +2279,7 @@ export class Agent {
     return items;
   }
 
-  private async *run(parsed: z.output<typeof askInput>, lease: { id: string; token: string }, runtime: AgentRuntime, controller: AbortController, signal: AbortSignal, turn: ReturnType<Agent['startTurn']> & { onThisComputer: boolean; digest?: PodcastDigestWindow; automation?: Pick<Automation, 'target' | 'scope' | 'lastRunAt' | 'lastSuccessAt' | 'podcastShows'>; images?: readonly TurnImage[] }): AsyncGenerator<AgentEvent> {
+  private async *run(parsed: z.output<typeof askInput>, lease: { id: string; token: string }, runtime: AgentRuntime, controller: AbortController, signal: AbortSignal, turn: ReturnType<Agent['startTurn']> & { onThisComputer: boolean; digest?: PodcastDigestWindow; automation?: Pick<Automation, 'target' | 'scope' | 'lastRunAt' | 'lastSuccessAt' | 'podcastShows'>; cliSearch: CliSearchProvider[]; images?: readonly TurnImage[] }): AsyncGenerator<AgentEvent> {
     const chatId = lease.id;
     const { messageId, earlier, said, decided } = turn;
     const queue = new EventQueue<AgentEvent>();
@@ -2314,7 +2319,8 @@ export class Agent {
     keeper.unref();
     const noteTool = (name: string, status: 'ok' | 'pending' | 'refused' | 'error') => {
       used.push({ name, status });
-      queue.push({ type: 'tool', name, status, ...(readStrangers ? { readUntrusted: true } : {}) });
+      const sideEffect = status === 'ok' && toolHasSideEffect(name);
+      queue.push({ type: 'tool', name, status, ...(readStrangers ? { readUntrusted: true } : {}), ...(sideEffect ? { sideEffect: true } : {}) });
       unsaved = true;
       keepProgress();
     };
@@ -2348,7 +2354,7 @@ export class Agent {
     let webSearchTotal = 0;
     const emittedProposalIds = new Set<string>();
     const maxCalls = heavyAutomation ? MAX_AUTOMATION_TOOL_CALLS : MAX_TOOL_CALLS;
-    let cliSearch: CliSearchProvider[] = [];
+    const cliSearch = turn.cliSearch;
 
     const callTool = async (name: unknown, args: unknown) => {
       if (controller.signal.aborted) return { status: 'refused', reason: 'This turn has ended.' };
@@ -2559,10 +2565,10 @@ export class Agent {
       if (controller.signal.aborted) return { code: 'stopped', message: answer ? STOPPED_BEFORE_FINISHING : STOPPED_BEFORE_ANSWERING };
       return answer || used.length ? null : { code: 'runtime_failed', message: 'The agent ended without answering.' };
     };
-    const save = (cited: CitedItem[]) => {
+    const save = (cited: CitedItem[], problem: { code: string; message: string } | null = endedEarly()) => {
       if (saved) return;
       const citations: AgentCitation[] = cited.map(({ id, title, sourceName, url, seconds }) => ({ id, title, sourceName, url, ...(seconds === undefined ? {} : { seconds }) }));
-      if (this.chats.messageFinish(messageId, chatId, { text: answer, citations, tools: used, feeds, links, shows, error: endedEarly()?.message ?? null }, this.iso())) {
+      if (this.chats.messageFinish(messageId, chatId, { text: answer, citations, tools: used, feeds, links, shows, error: problem?.message ?? null }, this.iso())) {
         saved = true;
       }
     };
@@ -2593,7 +2599,6 @@ export class Agent {
       if (parsed.scope?.kind === 'item') {
         try { itemConnectorId = this.service.itemRead(parsed.scope.itemId).connectorId; } catch { itemConnectorId = null; }
       }
-      cliSearch = (await this.availableCliSearchProviders()).map(entry => entry.id);
       if (controller.signal.aborted) return;
       const previousUserText = parsed.question.trim().length < 60
         ? [...earlier].reverse().find(message => message.role === 'user' && !message.readUntrusted)?.text
@@ -2647,9 +2652,10 @@ export class Agent {
       const rawAnswer = answer;
       if (answer) answer = normalizeShortCitations(answer, seenItemIds);
       const cited = answer ? this.citations(answer, gate) : [];
-      save(cited);
-      if (answer) yield { type: 'citations', items: cited, ...(answer !== rawAnswer ? { text: answer } : {}) };
+      // Evaluate once before saving so late cancellation after `citations` cannot make SQLite and the stream disagree.
       const problem = endedEarly();
+      save(cited, problem);
+      if (answer) yield { type: 'citations', items: cited, ...(answer !== rawAnswer ? { text: answer } : {}) };
       // Someone leaving isn't an error to send. The stored answer still says it was cut short.
       if (problem && (problem.code !== 'stopped' || controller.signal.reason === 'stopped')) yield { type: 'error', ...problem };
       // Release the in-process active lock and SQLite lease BEFORE yielding `done` so an immediate Yes click never hits busy.

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCcw, SlidersHorizontal, Undo2, X } from 'lucide-react';
-import { agentStatusChecked, FILL_MY_LIBRARY, refreshCited, setComposerDraft, useAgentStatus, useChosenRuntime, useThread } from '../lib/agent.ts';
+import { agentStatusChecked, askAgain, FILL_MY_LIBRARY, refreshCited, setComposerDraft, useAgentStatus, useChosenRuntime, useThread } from '../lib/agent.ts';
 import { api, itemImage } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { useApp, useTask } from '../lib/context.ts';
@@ -61,6 +61,7 @@ export function Home() {
   openRef.current = open;
   const agent = useAgentStatus();
   const { runtime, ready: runtimes } = useChosenRuntime(agent);
+  const hasReadyAgent = Boolean(runtime?.ready || runtimes.length > 0);
   // The empty state's buttons wait for the agent's status, so the main one never changes under a click.
   const agentChecked = agentStatusChecked(agent);
   const [nextChat, setNextChat] = useState(newChat);
@@ -351,7 +352,7 @@ export function Home() {
             </div>
           </Empty>
         ) : view.items.length === 0 && !(view.notes?.length) ? (
-          <Empty title="Nothing here yet" detail={runtime ? 'Add websites, shows, channels, or people, and they will appear on this page. Or tell the agent what you like.' : 'Add websites, shows, channels, or people, and they will appear on this page.'}><div className="empty-actions">{!agentChecked ? null : runtime ? <><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button><button type="button" className="btn" onClick={openOnboarding}>Setup guide</button></> : <><button type="button" className="btn btn-primary" onClick={openOnboarding}>Setup guide</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button></>}</div></Empty>
+          <Empty title="Nothing here yet" detail={hasReadyAgent ? 'Add websites, shows, channels, or people, and they will appear on this page. Or tell the agent what you like.' : 'Add websites, shows, channels, or people, and they will appear on this page.'}><div className="empty-actions">{!agentChecked ? null : hasReadyAgent ? <><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button><button type="button" className="btn" onClick={openOnboarding}>Setup guide</button></> : <><button type="button" className="btn btn-primary" onClick={openOnboarding}>Setup guide</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button></>}</div></Empty>
         ) : (
           <iframe key={view.design.id} ref={frame} className={`home-frame${cardWaiting ? ' is-waiting' : ''}`} title="Home page" sandbox="allow-scripts" src={homeFrame.address} onLoad={() => { drawn.current = ''; setFrameLoads(count => count + 1); }} />
         )}
@@ -386,7 +387,18 @@ export function Home() {
         <div className="home-ask">
           {shownChat && (
             <div className="home-answers">
-              <Answers threadKey={shownChat} onOpen={item => setOpen(item)} onChanged={() => void load().catch(fail)} />
+              <Answers
+                threadKey={shownChat}
+                onOpen={item => setOpen(item)}
+                onChanged={() => void load().catch(fail)}
+                onAgain={nextChat !== shownChat || threadTainted ? exchangeId => {
+                  const dest = nextChat !== shownChat ? nextChat : newChat();
+                  void askAgain(shownChat, exchangeId, dest, () => {
+                    setNextChat(dest);
+                    setShownChat(dest);
+                  }).catch(fail);
+                } : undefined}
+              />
               {!asking && !continuing && (
                 <div className="home-answers-bar">
                   {nextChat !== shownChat

@@ -27291,6 +27291,9 @@
               },
               "readUntrusted": {
                 "type": "boolean"
+              },
+              "sideEffect": {
+                "type": "boolean"
               }
             }
           },
@@ -28595,6 +28598,10 @@
           "readUntrusted": {
             "type": "boolean",
             "description": "This turn read text the app counts as strangers' words."
+          },
+          "hasSideEffects": {
+            "type": "boolean",
+            "description": "Present and true on an assistant message when at least one completed tool mutated state or spent money, so blindly retrying the whole prompt would repeat it."
           },
           "chosen": {
             "type": "boolean",

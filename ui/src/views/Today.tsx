@@ -16,7 +16,8 @@ const SECTIONS = [
 export function Today() {
   const { sources, status, epoch, fail, announce, navigate, openConnections, openOnboarding, refreshAll, refreshing, loadStatus } = useApp();
   const agentStatus = useAgentStatus();
-  const { runtime } = useChosenRuntime(agentStatus);
+  const { runtime, ready: runtimes } = useChosenRuntime(agentStatus);
+  const hasReadyAgent = Boolean(runtime?.ready || runtimes.length > 0);
   // The empty state's buttons wait for the agent's status, so the main one never changes under a click.
   const agentChecked = agentStatusChecked(agentStatus);
   const [edition, setEdition] = useState<DailyEdition | null>(null);
@@ -115,7 +116,7 @@ export function Today() {
           ? <Empty title="No matches" detail="Nothing in today’s selection matches. Show all sections and all items to see the rest." />
           : sources.length
           ? <Empty title="Nothing to read yet" detail="Refresh your feeds, then make a new selection."><button type="button" className="btn btn-primary" disabled={refreshing} onClick={() => void refreshAll()}>{refreshing ? 'Refreshing…' : 'Refresh feeds'}</button></Empty>
-          : <Empty title="Nothing here yet" detail={runtime ? 'Add websites, shows, channels, or people to start reading, or tell the agent what you like.' : 'Add websites, shows, channels, or people to start reading.'}><div className="empty-actions">{!agentChecked ? null : runtime ? <><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button><button type="button" className="btn" onClick={openOnboarding}>Setup guide</button></> : <><button type="button" className="btn btn-primary" onClick={openOnboarding}>Setup guide</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button></>}</div></Empty>
+          : <Empty title="Nothing here yet" detail={hasReadyAgent ? 'Add websites, shows, channels, or people to start reading, or tell the agent what you like.' : 'Add websites, shows, channels, or people to start reading.'}><div className="empty-actions">{!agentChecked ? null : hasReadyAgent ? <><button type="button" className="btn btn-primary" onClick={() => { setComposerDraft(FILL_MY_LIBRARY); navigate('agent'); }}>Fill my library</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button><button type="button" className="btn" onClick={openOnboarding}>Setup guide</button></> : <><button type="button" className="btn btn-primary" onClick={openOnboarding}>Setup guide</button><button type="button" className="btn" onClick={() => openConnections()}>Add content</button></>}</div></Empty>
       ) : null}
       foot={total > 0 && shown > 0 ? <p className="list-end">{filtering ? `${shown} of today’s ${total}.` : seen === total ? 'All caught up.' : `End of today’s ${total}.`}</p> : null}
     />
