@@ -46,7 +46,7 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.85.0';
+export const CONTRACT_VERSION = '1.86.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -643,8 +643,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           ]);
           if (signal.aborted) return;
         }
-        // Defer due automations while the computer looks offline or a scheduled refresh is still waiting to catch up after wake.
-        if (scheduler.status().offlineSince !== null || service.scheduleAnyDue()) return;
+        // Defer due automations while the computer looks offline, or until a refresh that's about to run has had its turn, such as after waking.
+        if (scheduler.status().offlineSince !== null || scheduler.waiting()) return;
         const own = new AbortController();
         const leave = () => own.abort(signal.reason);
         signal.addEventListener('abort', leave, { once: true });
@@ -1979,7 +1979,7 @@ async function main(args: string[]): Promise<void> {
   } });
   process.stderr.on('error', () => {});
   if (values.help) {
-    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH] [--list-backups] [--restore-backup NAME]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
+    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--automatic-backups] [--no-automatic-backups] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH] [--list-backups] [--restore-backup NAME]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
     return;
   }
   if (values['check-key-store'] !== undefined) {

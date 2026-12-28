@@ -215,6 +215,15 @@ export class RefreshScheduler {
     if (!this.options.anyDue()) this.retryAt = null;
   }
 
+  /**
+   * Whether a refresh is about to run: its hour has come, or it's to be tried again shortly. This isn't the same as
+   * something being due. What a refresh leaves for the next hour, such as X once the day's allowance is spent or a
+   * service that's down, stays due without another refresh coming for it.
+   */
+  waiting(): boolean {
+    return this.retryAt !== null || (this.due !== null && this.due <= this.now());
+  }
+
   status(): ScheduleStatus {
     return {
       hours: this.options.hours(), running: this.running,

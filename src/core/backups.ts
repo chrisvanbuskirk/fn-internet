@@ -38,10 +38,10 @@ function assertNotSymlinkFile(path: string, missingMessage: string): void {
   if (stat.isSymbolicLink() || !stat.isFile()) throw new RefusedError('Backup files must be regular files, not links.');
 }
 
-function assertRealDirectory(path: string): boolean {
+/** People keep copies on another drive by linking this folder there, so a link to a folder is one. False when there's none yet. */
+function assertDirectory(path: string): boolean {
   if (!existsSync(path)) return false;
-  const stat = lstatSync(path);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new RefusedError('The backups folder must be a real folder, not a link.');
+  if (!statSync(path).isDirectory()) throw new RefusedError('The backups folder must be a folder.');
   return true;
 }
 
@@ -53,7 +53,7 @@ function stamp(now: Date): string {
 function destination(dataDir: string, name: string, out: string | undefined): string {
   if (!out) {
     const folder = join(dataDir, FOLDER);
-    assertRealDirectory(folder);
+    assertDirectory(folder);
     privateDirectory(folder);
     return join(folder, name);
   }
@@ -168,7 +168,7 @@ export function pruneAutomaticBackups(folder: string, keep: number, protect?: st
 export function deleteBackup(dataDir: string, name: string): boolean {
   if (!isBackupFilename(name)) throw new RefusedError('Invalid backup file name.');
   const folder = join(dataDir, FOLDER);
-  if (!assertRealDirectory(folder)) return false;
+  if (!assertDirectory(folder)) return false;
   const path = join(folder, name);
   if (!existsSync(path)) return false;
   // A damaged library that was set aside can have its write-ahead log or journal beside it.
@@ -201,7 +201,7 @@ export function writeChatExport(lines: Iterable<unknown>, dataDir: string, now: 
 /** Files in the library's own folder. Copies written elsewhere with the CLI are the person's to keep track of. */
 export function listBackups(dataDir: string): BackupFile[] {
   const folder = join(dataDir, FOLDER);
-  if (!assertRealDirectory(folder)) return [];
+  if (!assertDirectory(folder)) return [];
   return readdirSync(folder).flatMap((name): BackupFile[] => {
     const found = NAMES.exec(name);
     if (!found) return [];
@@ -254,7 +254,10 @@ export function restoreBackup(file: string, to: string): RestoredLibrary {
 export function restoreLibrary(dataDir: string, name: string, now: Date): RestoredBackup {
   if (!isBackupFilename(name) || !name.endsWith('.sqlite')) throw new RefusedError('Choose one of the backups in the list.');
   const backupsDir = join(dataDir, FOLDER);
-  assertRealDirectory(backupsDir);
+  // The library is set aside by renaming it, so there's never a moment without a whole one, and a rename can't cross drives.
+  if (assertDirectory(backupsDir) && statSync(backupsDir).dev !== statSync(dataDir).dev) {
+    throw new RefusedError("The backups folder is on another drive, so the library can't be set aside there. Move the folder back beside the library, then restore again.");
+  }
   const source = join(backupsDir, name);
   assertNotSymlinkFile(source, 'That backup is no longer there.');
 

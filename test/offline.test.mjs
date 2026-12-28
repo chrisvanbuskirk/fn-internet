@@ -246,6 +246,25 @@ test('a refresh another program holds is tried a minute later, whatever the next
   assert.equal(calls, 2);
 });
 
+test('automations wait for a refresh that is about to run, and not for what a refresh left due', async t => {
+  const { service } = library(t);
+  const clock = { now: new Date(2026, 10, 2, 11, 58).getTime() };
+  service.scheduleAnyDue = () => true;
+  const runs = [];
+  service.refresh = async () => { runs.push('refresh'); return { ok: true }; };
+  const agent = { service: { setHostStatus() {}, runDueAutomation: async () => { runs.push('automations'); return null; }, close() {}, stop() {}, setPodcastAdDetector() {} }, token: 'x'.repeat(43) };
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: clock.now });
+  const server = createWebServer(service, { refreshHours: [7, 12, 19], agent, log: () => {} });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => closeWebServer(server));
+  const settle = async () => { for (let turn = 0; turn < 25; turn++) await new Promise(setImmediate); };
+  await settle();
+  for (let minute = 0; minute < 10; minute++) { t.mock.timers.tick(60_000); await settle(); }
+  assert.equal(runs[0], 'refresh', 'a refresh missed while the computer was off or asleep comes first');
+  assert.equal(runs.filter(run => run === 'refresh').length, 2, 'then the one at noon');
+  assert.ok(runs.filter(run => run === 'automations').length >= 8, `something is due the whole time, and automations still run: ${runs}`);
+});
+
 test('the API says the computer is offline with a code of its own, and shows it in the schedule', async t => {
   const { service, clock, network, add } = library(t);
   add('one');

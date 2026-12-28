@@ -8,6 +8,7 @@ import { PODCAST_DEFAULTS, podcastDetails, type PodcastTranscript } from './podc
 import { randomUUID } from 'node:crypto';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import type { Keep } from './retention.js';
@@ -313,22 +314,25 @@ function plainSnippet(text: string, terms: SearchTerm[]): Pick<AgentSearchHit, '
   return { snippet, highlights: highlights.sort((a, b) => a[0] - b[0]) };
 }
 
-/** A restored library goes back to keeping everything, fails closed on host permissions/endpoints/mirrors, and expires open cards. */
+/**
+ * A restored library goes back to keeping everything, fails closed on host permissions/endpoints/mirrors, and expires open
+ * cards. It keeps making automatic backups if it did, but only in its own folder: a second one may be another library's now.
+ */
 export function keepEverything(path: string): void {
   const db = new DatabaseSync(path);
   try {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
     if (tables.has('library_settings')) {
-      db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'podcast.%' OR key LIKE 'channel.%' OR key IN (?, ?, ?, ?, ?, ?, ?, ?)").run(
+      db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'podcast.%' OR key LIKE 'channel.%' OR key IN (?, ?, ?, ?, ?, ?, ?)").run(
         LIBRARY_ID,
         ONBOARDING_STATE,
-        BACKUP_SETTINGS,
         'agent.localModel',
         'agent.localModel.chatEndpoints',
         'agent.localModel.automationEndpoints',
         'agent.webSearch',
         'speech.settings',
       );
+      db.prepare("UPDATE library_settings SET value = json_remove(json_set(value, '$.copyTo', NULL, '$.lastAutoAt', NULL, '$.lastAutoError', NULL), '$.firstAt') WHERE key = ? AND json_valid(value)").run(BACKUP_SETTINGS);
       // Fail closed on agent sharing unless the live host library's current sharing settings are carried forward on in-app restore.
       db.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('agent.readable', '[]')").run();
     }
@@ -416,8 +420,9 @@ function assertNotRestoring(dataDir: string): void {
   if (!existsSync(lockPath)) return;
   try {
     const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
-    const stat = statSync(lockPath);
-    if (typeof raw.pid === 'number' && raw.pid !== process.pid && pidAlive(raw.pid) && Date.now() - stat.mtimeMs < STALE_RESTORE_LOCK_MS) {
+    const age = Date.now() - statSync(lockPath).mtimeMs;
+    // One from before this computer last started was left by a restore that lost power. Its process number may be anyone's now.
+    if (typeof raw.pid === 'number' && raw.pid !== process.pid && pidAlive(raw.pid) && age < Math.min(STALE_RESTORE_LOCK_MS, uptime() * 1000)) {
       throw new LibraryInUse('A backup restore is currently in progress on this library. Wait for it to finish, then try again.');
     }
     try { unlinkSync(lockPath); } catch { /* Cleaned up by owner or another opener. */ }
@@ -510,11 +515,13 @@ export function finishRestore(dataDir: string, options: { quarantineIfLibraryInt
   if (existsSync(restored)) {
     const aside = join(dataDir, 'backups', setAside);
     mkdirSync(join(dataDir, 'backups'), { recursive: true, mode: 0o700 });
-    const hasMain = existsSync(path);
-    if (hasMain) {
-      // The file goes first and every SQLite sidecar (-wal, -shm, -journal) follows under the set-aside name.
+    if (existsSync(path) || existsSync(aside)) {
+      // The file goes first and every SQLite sidecar (-wal, -shm, -journal) follows under the set-aside name, also when
+      // this was cut short after the file had gone. An empty log holds nothing, and would make a whole copy look like half of one.
       for (const part of DB_PARTS) {
-        if (existsSync(path + part) && !existsSync(aside + part)) renameSync(path + part, aside + part);
+        if (!existsSync(path + part) || existsSync(aside + part)) continue;
+        if (part && statSync(path + part).size === 0) rmSync(path + part, { force: true });
+        else renameSync(path + part, aside + part);
       }
     }
     // Remove any leftover sidecars (-wal, -shm, -journal) that could corrupt the newly placed database.

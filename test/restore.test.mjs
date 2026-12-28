@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -204,4 +204,71 @@ test('restore preserves current host permissions, endpoints, backup settings, an
   } finally {
     reopened.close();
   }
+});
+
+test('a library too damaged to read keeps making backups, in its own folder, and shares nothing', async t => {
+  const { dir } = await library(t);
+  const mirror = realpathSync(mkdtempSync(join(tmpdir(), 'fn-restore-mirror-')));
+  t.after(() => rmSync(mirror, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const service = openLibrary(dir);
+  service.backupSettingsSet({ schedule: 'daily', keep: 14, copyTo: mirror });
+  const backup = await service.backupCreate();
+  service.close();
+  writeFileSync(join(dir, FILE), Buffer.alloc(8192, 'x'));
+  restoreLibrary(dir, backup.name, new Date());
+
+  const restored = openLibrary(dir);
+  try {
+    assert.deepEqual(restored.backupSettings(), { schedule: 'daily', keep: 14, copyTo: null, lastAutoAt: null, lastAutoError: null });
+    assert.ok(await restored.backupAutoTick(), 'and the next one is made');
+  } finally { restored.close(); }
+  assert.deepEqual(read(join(dir, FILE), "SELECT value FROM library_settings WHERE key = 'agent.readable'"), [{ value: '[]' }]);
+  assert.equal(readdirSync(mirror).filter(name => name !== backup.name).length, 0, 'a second folder may be another library\'s by now');
+});
+
+test('a library is set aside with a log that holds something, and without an empty one', async t => {
+  const { dir, backup } = await library(t);
+  const done = restoreLibrary(dir, backup, new Date('2026-10-05T12:00:00.000Z'));
+  assert.deepEqual(readdirSync(join(dir, 'backups')).filter(name => name.startsWith(done.setAside)), [done.setAside], 'a whole library is one file, so it can be exported');
+
+  // Power lost after the library had moved and before its log had, with a note that's only in the log.
+  const open = openLibrary(dir);
+  open.noteSave({ title: 'Only in the log', body: 'Kept.' }, 'person');
+  const parts = ['', '-wal'].map(part => [part, readFileSync(join(dir, FILE + part))]);
+  open.close();
+  const setAside = 'fn-internet-before-restore-20261006-120000-000.sqlite';
+  mkdirSync(join(dir, RESTORING));
+  copyFileSync(join(dir, 'backups', backup), join(dir, RESTORING, FILE));
+  writeFileSync(join(dir, RESTORING, RESTORE_READY), JSON.stringify({ setAside }));
+  rmSync(join(dir, FILE));
+  writeFileSync(join(dir, 'backups', setAside), parts[0][1]);
+  writeFileSync(join(dir, `${FILE}-wal`), parts[1][1]);
+  assert.deepEqual(notes(dir), ['Before']);
+  assert.deepEqual(read(join(dir, 'backups', setAside), 'SELECT title FROM notes ORDER BY title').map(note => note.title), ['Before', 'Only in the log']);
+});
+
+test('a restore that lost power never locks a library, even once its process number is something else\'s', async t => {
+  const { dir } = await library(t);
+  const lock = join(dir, '.restore.lock');
+  writeFileSync(lock, JSON.stringify({ pid: process.ppid }));
+  assert.throws(() => openLibrary(dir), /restore is currently in progress/, 'one that may still be running does');
+  const beforeStarting = Date.now() / 1000 - uptime() - 60;
+  utimesSync(lock, beforeStarting, beforeStarting);
+  assert.deepEqual(notes(dir), ['After', 'Before']);
+  assert.equal(existsSync(lock), false);
+});
+
+test('a backups folder can be a link to another folder', { skip: process.platform === 'win32' }, async t => {
+  const { dir, backup } = await library(t);
+  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'fn-restore-linked-')));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  renameSync(join(dir, 'backups'), join(elsewhere, 'copies'));
+  symlinkSync(join(elsewhere, 'copies'), join(dir, 'backups'));
+  const service = openLibrary(dir);
+  const made = await service.backupCreate();
+  assert.deepEqual(service.backupList().items.map(file => file.name).sort(), [backup, made.name].sort());
+  assert.equal(service.backupDelete(made.name).deleted, true);
+  service.close();
+  assert.ok(restoreLibrary(dir, backup, new Date()).setAside);
+  assert.deepEqual(notes(dir), ['Before']);
 });
