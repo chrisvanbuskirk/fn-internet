@@ -2110,7 +2110,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'podcast_library',
-    description: 'Propose a change to the Podcasts defaults, which every show nobody set up on its own page follows: download hours (local 0–23; [] for none), latest episode count, downloading new episodes after the refresh that finds them, and transcript mode. Or to limitMiB, the storage ceiling for all podcast audio in the library, which holds automatic downloads and removes nothing. Unspecified choices stay as they are.',
+    description: 'Propose a change to the Podcasts defaults, which every show without its own download or transcript choices follows: download hours (local 0–23; [] for none), latest episode count, downloading new episodes after the refresh that finds them, and transcript mode. Or to limitMiB, the storage ceiling for all podcast audio in the library, which holds automatic downloads and removes nothing. Unspecified choices stay as they are.',
     inputSchema: podcastLibraryChange.safeExtend({ token: podcastToken }), annotations: { ...update, openWorldHint: true, idempotentHint: false }, effect: 'outbound', mcp: false, mcpRequest: true,
     agent: { offered: true, confirm: 'outbound', afterReading: true, ...podcastHere,
       prepare: ({ service }, input) => ({ ...input, token: input.token ?? service.podcasts.libraryToken() }),
@@ -2121,7 +2121,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         const d = preview.defaults;
         const library = context.service.podcasts.library();
         return { title: 'Podcasts defaults and storage', changes: [
-          `${library.following} of ${library.shows} shows follow these defaults. A show set up on its own page keeps its own settings.`,
+          `${library.following} of ${library.shows} shows follow these defaults. A show with its own download or transcript choices keeps them.`,
           d.hours.length ? `Download up to ${d.latest} newest episodes at hours ${d.hours.join(', ')} in this computer’s time zone, while automatic refresh is on.` : 'No download hours.',
           d.newEpisodes ? `When you add a show, download its newest playable episode on the first refresh. On later refreshes, download up to ${d.latest} newly found episodes at a time.` : 'Don’t download new episodes as they’re found.',
           `Transcripts after downloads: ${transcriptPolicy[d.transcripts]}.`,

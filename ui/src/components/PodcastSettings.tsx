@@ -3,7 +3,7 @@ import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { native } from '../lib/native.ts';
-import type { DownloadPreview, PodcastSettings as Settings, PodcastStatus } from '../lib/podcasts.ts';
+import type { DownloadPreview, PodcastLibrary, PodcastSettings as Settings, PodcastStatus } from '../lib/podcasts.ts';
 import { PodcastJobStatus } from './PodcastJobStatus.tsx';
 import { ScheduleEditor } from './ScheduleEditor.tsx';
 import { ActionRow, Row, Section } from './form.tsx';
@@ -43,6 +43,11 @@ export function PodcastSettings({ sourceId, includeExtras = true }: { sourceId: 
     try { setStatus(await api<PodcastStatus>(path, { method: 'PUT', body: { settings, token } })); announce('Podcast settings saved.'); }
     catch (error) { setPreview(await api<DownloadPreview>(`${path}/preview`, { method: 'POST', body: { settings } })); throw error; }
   };
+  /** A show whose choices are the same as the defaults follows them, so this only has to make them the same. */
+  const useDefaults = async () => {
+    const { defaults } = await api<PodcastLibrary>('/podcasts/library');
+    await save({ ...status!.settings, ...defaults });
+  };
   if (!status || !draft) return <Section title="Downloads"><p className="hint">Loading podcast settings…</p></Section>;
   return <>
     <Section title="Release alerts" footer="This computer shows one notification per refresh for the shows you select. Select the notification to open Podcasts.">
@@ -54,13 +59,14 @@ export function PodcastSettings({ sourceId, includeExtras = true }: { sourceId: 
     <Section title="Download schedule" footer={<>
       <p>Checking the feed above finds episodes. This schedule downloads their audio separately, while this computer is awake. Times follow this computer’s time zone.</p>
       <p>{status.lastRunAt ? `Last download check ${moment(status.lastRunAt)}.` : 'No scheduled downloads yet.'} Manually removed audio stays removed until you download that episode again.</p>
-      {status.followsDefaults && <p>This show follows the defaults in <a href="#settings/podcasts" onClick={event => { event.preventDefault(); openSettings('podcasts'); }}>Settings → Podcasts</a> until you change something here.</p>}
+      <p>{status.followsDefaults ? 'Download times, new episodes, how many, and transcripts follow the defaults in ' : 'This show has its own download times, new episodes, how many, and transcripts, in place of the defaults in '}<a href="#settings/podcasts" onClick={event => { event.preventDefault(); openSettings('podcasts'); }}>Settings → Podcasts</a>{status.followsDefaults ? ', until you change one here.' : '.'}</p>
     </>}>
       {(!scheduler || status.paused) && <p className="keep-warning">{status.paused ? 'This show is paused. Automatic downloads wait until you resume it.' : 'Automatic refresh is off in Settings. Scheduled downloads wait until it is on.'}</p>}
       <fieldset className="podcast-schedule form-sub" disabled={changed || busy}><ScheduleEditor id={`downloads-${sourceId}`} hours={status.settings.hours} inherited={[7]} canTurnOff nextAt={scheduler ? status.nextAt : null} onSave={hours => save({ ...status.settings, hours: hours ?? [] })} /></fieldset>
       <Switch label="Download new episodes when a refresh finds them" hint="The first refresh downloads the newest playable episode. Turning this on later applies to new releases." disabled={changed || busy} checked={status.settings.newEpisodes} onChange={next => void run(() => save({ ...status.settings, newEpisodes: next }))} />
       <Switch label="Add new episodes to Up Next and download them" disabled={changed || busy} checked={status.settings.queueNewEpisodes} onChange={next => void run(() => save({ ...status.settings, queueNewEpisodes: next }))} />
       {(status.settings.newEpisodes || status.settings.queueNewEpisodes) && <p className="hint">Up to {status.settings.latest} at a time, newest first. Apart from the newest one on the first refresh, episodes from before you added the show don’t download by themselves.</p>}
+      {!status.followsDefaults && <ActionRow disabled={changed || busy} onClick={() => void run(useDefaults)}>Use podcast defaults</ActionRow>}
       {changed && <p className="hint">Save or cancel the audio settings below before changing the download schedule.</p>}
     </Section>
     <Section title="Audio storage and transcripts" footer="Saved episodes, episodes in Up Next, today’s selection, and audio marked Keep offline are protected from automatic audio cleanup. Episode records, transcripts, and listening position follow the separate episode retention setting below. Cleanup runs with automatic refresh, or when you save these rules. Library backups keep transcripts and listening position, but exclude downloaded audio.">
