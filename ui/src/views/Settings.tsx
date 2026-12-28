@@ -282,12 +282,13 @@ function StorageSection() {
 }
 
 /** Everything the window holds came from the library that was here before, so it starts again on the one that is now. */
-const startOver = () => window.location.reload();
+const startOver = () => { void native.speechStop().catch(() => {}); window.location.reload(); };
 
 function BackupSection() {
   const { announce, epoch, fail, server } = useApp();
   const [data, setData] = useState<{ items: BackupFile[]; settings: BackupSettings } | null>(null);
   const [failed, setFailed] = useState(false);
+  const [showAllBackups, setShowAllBackups] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [confirmRestore, setConfirmRestore] = useState<string | null>(null);
   const [busy, run] = useTask();
@@ -359,7 +360,7 @@ function BackupSection() {
       )}
       <ActionRow icon={DatabaseBackup} disabled={busy} onClick={() => void run(async () => { const made = await agentApi<{ copyProblem?: string }>('/library/backups', { method: 'POST', body: {} }); await load(); announce(made.copyProblem ? 'Backed up here, but not to the second folder.' : 'Backed up.'); })}>Back up now</ActionRow>
       {inApp && <ActionRow icon={FolderOpen} onClick={() => void native.revealDataDir(false, true).catch(fail)}>Open backups folder</ActionRow>}
-      {libraryBackups.slice(0, 6).map(file => confirmRestore === file.name ? (
+      {(showAllBackups ? libraryBackups : libraryBackups.slice(0, 6)).map(file => confirmRestore === file.name ? (
         <ConfirmRestore key={file.name} file={file} busy={busy} onCancel={() => setConfirmRestore(null)} onRestore={() => void run(async () => {
           await native.restoreBackup(file.name);
           rememberRestored(file);
@@ -390,6 +391,11 @@ function BackupSection() {
           </div>
         </Row>
       ))}
+      {!showAllBackups && libraryBackups.length > 6 && (
+        <Row label={`${libraryBackups.length - 6} older ${libraryBackups.length - 6 === 1 ? 'backup' : 'backups'}`}>
+          <button type="button" className="btn btn-small" onClick={() => setShowAllBackups(true)}>Show all {libraryBackups.length}</button>
+        </Row>
+      )}
     </Section>
   );
 }

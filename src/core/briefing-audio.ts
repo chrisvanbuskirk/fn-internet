@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { SpeechAudioMime, SpeechProvider } from '../connectors/api-http.js';
 import { OPENAI_REALTIME_MAX_OUTPUT_TOKENS } from '../connectors/openai-realtime-speech.js';
 import { privateDirectory } from './credentials.js';
-import { openAudioRange } from './podcasts.js';
+import { AudioMissing, openAudioRange } from './podcasts.js';
 import { stripCodeFences, stripMarkdownLinks } from './speech-markdown.js';
 import { truncateUtf16 } from './youtube-chapters.js';
 
@@ -90,6 +90,15 @@ export function estimateSpeechCost(provider: SpeechProvider, chars: number, opti
   return `at most $${(ceilCents / 100).toFixed(2)} (${chars.toLocaleString('en-US')} characters, ${rateLabel})`;
 }
 
+/** Stable SHA-256 digest of a note's title and body so restored note revisions never play mismatched narration. */
+export function noteTextDigest(title: string, body: string): string {
+  return createHash('sha256').update(JSON.stringify([title, body])).digest('hex');
+}
+
+interface StoredAudioMeta extends NoteAudioMeta {
+  textDigest?: string;
+}
+
 /**
  * Private local storage for generated note audio briefings under `<dataDir>/audio/briefings/`.
  * File names are SHA-256 digests of the note ID so untrusted IDs can never traverse paths.
@@ -113,11 +122,11 @@ export class BriefingAudioStore {
     return join(this.dir, `${this.key(noteId)}.json`);
   }
 
-  meta(noteId: string): NoteAudioMeta | null {
+  meta(noteId: string, expectedTextDigest?: string): NoteAudioMeta | null {
     const meta = this.metaPath(noteId);
     if (!existsSync(meta)) return null;
     try {
-      const parsed = JSON.parse(readFileSync(meta, 'utf8')) as Partial<NoteAudioMeta>;
+      const parsed = JSON.parse(readFileSync(meta, 'utf8')) as Partial<StoredAudioMeta>;
       if (
         parsed.noteId !== noteId
         || (parsed.provider !== 'openai' && parsed.provider !== 'elevenlabs')
@@ -125,6 +134,9 @@ export class BriefingAudioStore {
         || typeof parsed.voice !== 'string'
         || typeof parsed.generatedAt !== 'string'
       ) return null;
+      if (expectedTextDigest && typeof parsed.textDigest === 'string' && parsed.textDigest !== expectedTextDigest) {
+        return null;
+      }
       const audio = this.audioPath(noteId, parsed.mime);
       if (!existsSync(audio)) return null;
       const size = statSync(audio).size;
@@ -144,7 +156,7 @@ export class BriefingAudioStore {
     }
   }
 
-  save(noteId: string, bytes: Buffer, meta: NoteAudioMeta): NoteAudioMeta {
+  save(noteId: string, bytes: Buffer, meta: NoteAudioMeta, textDigest?: string): NoteAudioMeta {
     privateDirectory(this.dir);
     const mime: SpeechAudioMime = meta.mime === 'audio/wav' ? 'audio/wav' : 'audio/mpeg';
     const audio = this.audioPath(noteId, mime);
@@ -153,14 +165,15 @@ export class BriefingAudioStore {
     const suffix = randomUUID();
     const tmpAudio = `${audio}.${suffix}.partial`;
     const tmpMeta = `${metaFile}.${suffix}.partial`;
-    const stored: NoteAudioMeta = { ...meta, noteId, mime, bytes: bytes.length };
+    const stored: StoredAudioMeta = { ...meta, noteId, mime, bytes: bytes.length, ...(textDigest ? { textDigest } : {}) };
     try {
       writeFileSync(tmpAudio, bytes, { mode: 0o600 });
       writeFileSync(tmpMeta, JSON.stringify(stored), { mode: 0o600 });
       renameSync(tmpAudio, audio);
       renameSync(tmpMeta, metaFile);
       try { unlinkSync(otherAudio); } catch { /* Previous format file may not exist. */ }
-      return stored;
+      const { textDigest: _ignored, ...publicMeta } = stored;
+      return publicMeta;
     } catch (error) {
       for (const file of [tmpAudio, tmpMeta]) {
         try { unlinkSync(file); } catch { /* Ignore cleanup failure. */ }
@@ -180,9 +193,9 @@ export class BriefingAudioStore {
     return removed;
   }
 
-  stream(noteId: string, range?: string) {
-    const existing = this.meta(noteId);
-    const mime: SpeechAudioMime = existing?.mime ?? 'audio/mpeg';
-    return openAudioRange(this.audioPath(noteId, mime), mime, range, 'No audio briefing has been generated for this note yet.');
+  stream(noteId: string, range?: string, expectedTextDigest?: string) {
+    const existing = this.meta(noteId, expectedTextDigest);
+    if (!existing) throw new AudioMissing('No audio briefing has been generated for this note yet.');
+    return openAudioRange(this.audioPath(noteId, existing.mime), existing.mime, range, 'No audio briefing has been generated for this note yet.');
   }
 }

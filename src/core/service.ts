@@ -6,18 +6,18 @@ import type { BackupSettings, CollectionReason, CollectionRun, ItemReferences, B
 import { citationParts } from './citations.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, renameSync } from 'node:fs';
+import { existsSync, renameSync, statfsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, listBackups, pruneAutomaticBackups, secondCopyProblem } from './backups.js';
-import { FAULT_WORDS, libraryFault, OfflineError } from './failures.js';
+import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, isUsableSqliteBackup, listBackups, pruneAutomaticBackups, secondCopyProblem } from './backups.js';
+import { FAULT_WORDS, knownReason, libraryFault, OfflineError } from './failures.js';
 import { DeviceAccess } from './devices.js';
-import { BACKUP_SETTINGS, CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
+import { BACKUP_SETTINGS, CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, LIBRARY_FILE, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
 import { ImageCache, KeptImages } from './images.js';
 import type { QueueChange, UpNextPlan } from './podcast-types.js';
-import { BriefingAudioStore, estimateSpeechCost, maxSpeechChars, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
+import { BriefingAudioStore, estimateSpeechCost, maxSpeechChars, noteTextDigest, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
 import { PodcastLibrary, AudioMissing, PodcastError } from './podcasts.js';
 import { Threads } from './threads.js';
 import { X_THREAD_MAX_MICROS, X_THREAD_MAX_POSTS, X_THREAD_MAX_REPLIES } from '../connectors/x.js';
@@ -510,7 +510,7 @@ export class InternetService {
     this.dataPath = resolve(dataDir);
     this.credentials = new CredentialStore(resolve(dataDir), accountOptions.keyStore ? { keyStore: accountOptions.keyStore } : {});
     this.accounts = new AccountManager(resolve(dataDir), { ...accountOptions, credentials: this.credentials });
-    this.store = new Store(resolve(dataDir));
+    this.store = new Store(resolve(dataDir), { now: this.now });
     this.podcasts = new PodcastLibrary(this.store, this.dataPath, this.now, () => this.todayIds(), () => this.elevenLabsApiKey());
     this.briefingAudio = new BriefingAudioStore(this.dataPath);
     this.images = new ImageCache(imageFetcher);
@@ -2849,19 +2849,25 @@ export class InternetService {
    */
   private removalBackupDue(removes: number): 'kept' | 'automatic' | null {
     if (removes < 1) return null;
+    if (this.store.settingGet(RETENTION_BACKED_UP) === undefined) return 'kept';
+    if (this.copiedWithinADay()) return null;
     const last = this.lastSweep();
-    if (this.store.settingGet(RETENTION_BACKED_UP) === undefined || (last !== null && this.now() - Date.parse(last.at) > BACKUP_AFTER_GAP_MS)) return 'kept';
-    return removes >= LARGE_REMOVAL && !this.copiedWithinADay() ? 'automatic' : null;
+    if (last !== null && this.now() - Date.parse(last.at) > BACKUP_AFTER_GAP_MS) return 'kept';
+    return removes >= LARGE_REMOVAL ? 'automatic' : null;
   }
 
-  /** A library that was set aside for a restore or an upgrade isn't a copy of this one as it is now. */
+  /** A library that was set aside for a restore or an upgrade, or an empty placeholder, isn't a usable copy of this library. */
   private copiedWithinADay(): boolean {
     let files: BackupFile[];
     // Making one says what's wrong with the folder.
     try { files = listBackups(this.dataPath); } catch { return false; }
     return files.some(file => {
       const age = this.now() - Date.parse(file.createdAt);
-      return file.kind === 'library' && !file.name.startsWith('fn-internet-before-') && age >= 0 && age < DAY_MS;
+      return file.kind === 'library'
+        && !file.name.startsWith('fn-internet-before-')
+        && age >= 0
+        && age < DAY_MS
+        && isUsableSqliteBackup(file.path);
     });
   }
 
@@ -3191,7 +3197,7 @@ export class InternetService {
     const terms = text === undefined ? null : searchTerms(text);
     if (terms?.length === 0) return { items: [], total: 0, limit, offset, nextOffset: null, nextAfter: null };
     const page = this.store.noteList({ terms, limit, offset, ...(after ? { after } : {}) });
-    return { ...page, items: page.items.map(note => this.briefingAudio.meta(note.id) ? { ...note, hasAudio: true } : note) };
+    return { ...page, items: page.items.map(note => this.briefingAudio.meta(note.id, noteTextDigest(note.title, note.body)) ? { ...note, hasAudio: true } : note) };
   }
 
   searchPodcastTranscripts(input: unknown) { return searchPodcastTranscripts(this.store, input); }
@@ -3204,7 +3210,7 @@ export class InternetService {
   noteRead(id: string): Note {
     const note = this.store.noteFind(id);
     if (!note) throw new Error('Note not found.');
-    return this.briefingAudio.meta(id) ? { ...note, hasAudio: true } : note;
+    return this.briefingAudio.meta(id, noteTextDigest(note.title, note.body)) ? { ...note, hasAudio: true } : note;
   }
 
   noteSave(input: unknown, createdBy: Note['createdBy']): Note {
@@ -3536,7 +3542,7 @@ export class InternetService {
     providers: SpeechProvider[];
     previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>>;
   } {
-    this.noteRead(id);
+    const note = this.noteRead(id);
     const providers = this.speechProvidersConfigured();
     const previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>> = {};
     for (const provider of providers) {
@@ -3553,12 +3559,12 @@ export class InternetService {
         };
       } catch { /* Empty note or unusable provider voice simply omits preview. */ }
     }
-    return { audio: this.briefingAudio.meta(id), providers, previews };
+    return { audio: this.briefingAudio.meta(id, noteTextDigest(note.title, note.body)), providers, previews };
   }
 
   noteAudioStream(id: string, range?: string) {
-    this.noteRead(id);
-    return this.briefingAudio.stream(id, range);
+    const note = this.noteRead(id);
+    return this.briefingAudio.stream(id, range, noteTextDigest(note.title, note.body));
   }
 
   noteAudioDelete(id: string): { deleted: boolean } {
@@ -3619,7 +3625,7 @@ export class InternetService {
         bytes: result.bytes.length,
         chars: preview.spoken.length,
         generatedAt: now,
-      });
+      }, noteTextDigest(after.note.title, after.note.body));
       this.store.noteTouch(id, now);
       return saved;
     } finally {
@@ -3971,6 +3977,15 @@ export class InternetService {
   }
 
   private backupRunning = false;
+  private backupQueue: Promise<unknown> = Promise.resolve();
+  private backupBackoffUntil = 0;
+  private backupBackoffMs = 15 * 60_000;
+  private onAutoBackupError: ((error: unknown) => void) | undefined;
+
+  /** Reports unexpected automatic backup failures to the server failure log. */
+  setAutoBackupFailureReporter(reporter: (error: unknown) => void): void {
+    this.onAutoBackupError = reporter;
+  }
 
   backupSettings(): BackupSettings {
     const raw = this.store.settingGet(BACKUP_SETTINGS) as Partial<BackupSettings> | undefined;
@@ -4002,31 +4017,61 @@ export class InternetService {
       lastAutoError: patch.copyTo !== undefined || patch.schedule !== undefined ? null : current.lastAutoError,
     };
     this.store.settingSet(BACKUP_SETTINGS, next);
+    this.backupBackoffUntil = 0;
+    this.backupBackoffMs = 15 * 60_000;
     return next;
+  }
+
+  /** Serializes backup creation so concurrent manual, pre-removal, and automatic backups never collide on filenames. */
+  private enqueueBackup<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.backupQueue.then(work, work);
+    this.backupQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  /** Checks available space before automatic backups so weekly copies never exhaust the boot volume. */
+  private assertAutomaticBackupSpace(): void {
+    try {
+      const dbBytes = statSync(join(this.dataPath, LIBRARY_FILE)).size;
+      const fs = statfsSync(this.dataPath);
+      const freeBytes = Number(fs.bavail) * Number(fs.bsize);
+      const needed = dbBytes + Math.min(512 * 1024 * 1024, Math.max(64 * 1024 * 1024, dbBytes));
+      if (Number.isFinite(freeBytes) && freeBytes < needed) {
+        throw Object.assign(new Error('Not enough free disk space for an automatic backup.'), { code: 'ENOSPC' });
+      }
+    } catch (error) {
+      if (libraryFault(error) === 'full') throw error;
+      // Ignore statfs quirks on virtual/unsupported filesystems; SQLite backup will still check on write.
+    }
   }
 
   /** A consistent, private copy of the whole library, chats included. Only the CLI may choose where it goes. */
   async backupCreate(out?: string, options?: { automatic?: boolean }): Promise<LibraryBackup> {
-    const now = new Date(this.now());
-    const backup = await createBackup(this.store, this.dataPath, now, out, options);
-    if (!out) {
-      const settings = this.backupSettings();
-      if (options?.automatic) {
-        pruneAutomaticBackups(join(this.dataPath, 'backups'), settings.keep);
+    return this.enqueueBackup(async () => {
+      const now = new Date(this.now());
+      const backup = await createBackup(this.store, this.dataPath, now, out, options);
+      if (!out) {
+        const settings = this.backupSettings();
+        if (options?.automatic) {
+          pruneAutomaticBackups(join(this.dataPath, 'backups'), settings.keep, backup.name);
+        }
+        if (!existsSync(backup.path)) {
+          throw new Error('The newly created backup file could not be verified on disk.');
+        }
+        let copyProblem: string | null = null;
+        if (settings.copyTo) {
+          try {
+            copyBackupToFolder(backup.path, settings.copyTo, this.dataPath);
+            if (options?.automatic) pruneAutomaticBackups(settings.copyTo, settings.keep, backup.name);
+          } catch (error) { copyProblem = secondCopyProblem(error); }
+        }
+        // The backup itself is made and checked by now. A second folder that's away, like a drive that isn't plugged in, is
+        // something to say beside it, never a reason to call it failed or to stop what it was made for.
+        if (copyProblem !== settings.lastAutoError) this.store.settingSet(BACKUP_SETTINGS, { ...this.backupSettings(), lastAutoError: copyProblem });
+        if (copyProblem) return { ...backup, copyProblem };
       }
-      let copyProblem: string | null = null;
-      if (settings.copyTo) {
-        try {
-          copyBackupToFolder(backup.path, settings.copyTo, this.dataPath);
-          if (options?.automatic) pruneAutomaticBackups(settings.copyTo, settings.keep);
-        } catch (error) { copyProblem = secondCopyProblem(error); }
-      }
-      // The backup itself is made and checked by now. A second folder that's away, like a drive that isn't plugged in, is
-      // something to say beside it, never a reason to call it failed or to stop what it was made for.
-      if (copyProblem !== settings.lastAutoError) this.store.settingSet(BACKUP_SETTINGS, { ...this.backupSettings(), lastAutoError: copyProblem });
-      if (copyProblem) return { ...backup, copyProblem };
-    }
-    return backup;
+      return backup;
+    });
   }
 
   backupList(): { items: BackupFile[]; settings: BackupSettings } {
@@ -4040,28 +4085,42 @@ export class InternetService {
   /** Runs an automatic backup when enabled and due (daily = 24h, weekly = 7d). */
   async backupAutoTick(): Promise<LibraryBackup | null> {
     if (this.backupRunning) return null;
+    const now = this.now();
+    if (now < this.backupBackoffUntil) return null;
     const settings = this.backupSettings();
     if (settings.schedule === 'off') return null;
     const intervalMs = settings.schedule === 'weekly' ? 7 * 86_400_000 : 86_400_000;
     if (settings.lastAutoAt === null) {
       // Only a new library has this, and it goes with the first copy or the first change to these settings.
+      // Ignore implausibly distant timestamps (e.g. a future-skewed system clock on creation) so backups are never frozen.
       const { firstAt } = (this.store.settingGet(BACKUP_SETTINGS) ?? {}) as { firstAt?: unknown };
-      if (typeof firstAt === 'string' && this.now() < Date.parse(firstAt)) return null;
+      if (typeof firstAt === 'string') {
+        const wait = Date.parse(firstAt) - now;
+        if (wait > 0 && wait <= DAY_MS) return null;
+      }
     }
     // A last time still to come means the clock was wrong then, and mustn't hold the next copy back until it arrives.
-    const since = settings.lastAutoAt ? this.now() - Date.parse(settings.lastAutoAt) : Number.NaN;
+    const since = settings.lastAutoAt ? now - Date.parse(settings.lastAutoAt) : Number.NaN;
     if (since >= 0 && since < intervalMs) return null;
     this.backupRunning = true;
     try {
+      this.assertAutomaticBackupSpace();
       const created = await this.backupCreate(undefined, { automatic: true });
       const latest = this.backupSettings();
       this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoAt: created.createdAt });
+      this.backupBackoffUntil = 0;
+      this.backupBackoffMs = 15 * 60_000;
       return created;
     } catch (error) {
-      const latest = this.backupSettings();
+      this.onAutoBackupError?.(error);
+      this.backupBackoffUntil = this.now() + this.backupBackoffMs;
+      this.backupBackoffMs = Math.min(this.backupBackoffMs * 4, DAY_MS);
       const fault = libraryFault(error);
-      const message = fault ? FAULT_WORDS[fault] : error instanceof Error ? error.message : 'Automatic backup failed.';
-      this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoError: message });
+      const message = fault ? FAULT_WORDS[fault] : (knownReason(error) ?? 'Automatic backup failed.');
+      try {
+        const latest = this.backupSettings();
+        this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoError: message });
+      } catch { /* Do not throw a secondary SQLITE_FULL if the disk is full. */ }
       return null;
     } finally {
       this.backupRunning = false;
@@ -4466,7 +4525,7 @@ export class InternetService {
       else if (change.kind === 'source') sources.push(change.source);
       else if (change.kind === 'episode') feed.episodes.push(change.episode);
       else if (change.kind === 'chat') feed.chats?.push(change.chat);
-      else if (change.kind === 'note') feed.notes.push(this.briefingAudio.meta(change.note.id) ? { ...change.note, hasAudio: true } : change.note);
+      else if (change.kind === 'note') feed.notes.push(this.briefingAudio.meta(change.note.id, noteTextDigest(change.note.title, change.note.body)) ? { ...change.note, hasAudio: true } : change.note);
       else feed.gone.push(change.gone);
     }
     feed.sources = this.sourceViews(sources);

@@ -37,16 +37,28 @@ export function ConfirmRestore({ file, broken = false, busy, onRestore, onCancel
   );
 }
 
-/** Rows for the newest backups, read from their folder without opening the library, for when it can't be opened to ask. */
+/** Rows for backups, read from their folder without opening the library, for when it can't be opened to ask. */
 export function RestoreList({ onRestored, onProblem }: { onRestored(): void | Promise<void>; onProblem(message: string): void }) {
   const [files, setFiles] = useState<OwnBackup[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
+  const load = useCallback(() => {
     let active = true;
-    void native.listBackups().then(items => { if (active) setFiles(items); }, () => { if (active) setFiles([]); });
+    setFiles(null);
+    setLoadError(null);
+    void native.listBackups().then(
+      items => { if (active) setFiles(items); },
+      error => {
+        if (!active) return;
+        setFiles([]);
+        setLoadError(typeof error === 'string' && error.trim() ? error : 'Could not read the backups folder.');
+      },
+    );
     return () => { active = false; };
   }, []);
+  useEffect(() => load(), [load]);
   const restore = useCallback(async (file: OwnBackup) => {
     setBusy(true);
     try { await native.restoreBackup(file.name); rememberRestored(file); setChosen(null); await onRestored(); }
@@ -54,12 +66,27 @@ export function RestoreList({ onRestored, onProblem }: { onRestored(): void | Pr
     finally { setBusy(false); }
   }, [onProblem, onRestored]);
   if (!files) return <Row label="Looking for backups…" />;
+  if (loadError) {
+    return (
+      <Row label="Could not read the backups folder" hint={loadError}>
+        <button type="button" className="btn btn-small" onClick={() => void load()}>Try again</button>
+      </Row>
+    );
+  }
   if (!files.length) return <Row label="No backups to go back to" hint="There are none in this library’s folder." />;
   const file = files.find(entry => entry.name === chosen);
   if (file) return <ConfirmRestore file={file} broken busy={busy} onCancel={() => setChosen(null)} onRestore={() => void restore(file)} />;
-  return <>{files.slice(0, 5).map(entry => (
-    <Row key={entry.name} label={moment(entry.createdAt)} hint={`${backupKind(entry)} · ${sizeText(entry.bytes)}`}>
-      <button type="button" className="btn btn-small" aria-label={`Restore the backup from ${moment(entry.createdAt)}`} onClick={() => setChosen(entry.name)}>Restore…</button>
-    </Row>
-  ))}</>;
+  const visible = showAll ? files : files.slice(0, 5);
+  return <>
+    {visible.map(entry => (
+      <Row key={entry.name} label={moment(entry.createdAt)} hint={`${backupKind(entry)} · ${sizeText(entry.bytes)}`}>
+        <button type="button" className="btn btn-small" aria-label={`Restore the backup from ${moment(entry.createdAt)}`} onClick={() => setChosen(entry.name)}>Restore…</button>
+      </Row>
+    ))}
+    {!showAll && files.length > 5 && (
+      <Row label={`${files.length - 5} older ${files.length - 5 === 1 ? 'backup' : 'backups'}`}>
+        <button type="button" className="btn btn-small" onClick={() => setShowAll(true)}>Show all {files.length}</button>
+      </Row>
+    )}
+  </>;
 }

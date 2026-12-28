@@ -7,13 +7,13 @@ import { CHAT_ORIGINS, MAX_ITEM_TEXT } from './types.js';
 import { PODCAST_DEFAULTS, podcastDetails, type PodcastTranscript } from './podcast-types.js';
 import { randomUUID } from 'node:crypto';
 import type { PodcastDigestWindow } from './podcast-digest.js';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import type { Keep } from './retention.js';
 import { automationScopeSchema, type Automation, type AutomationScope } from './automations.js';
 import { citationParts } from './citations.js';
-import { libraryFault } from './failures.js';
+import { libraryFault, RefusedError } from './failures.js';
 import { BLOGROLL_EXCLUDED_HOSTS, extractItemLinks, normalizeLink } from './links.js';
 import { postDetails, postWords, type PostDetails } from './posts.js';
 import { xFeedSettings, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
@@ -313,17 +313,34 @@ function plainSnippet(text: string, terms: SearchTerm[]): Pick<AgentSearchHit, '
   return { snippet, highlights: highlights.sort((a, b) => a[0] - b[0]) };
 }
 
-/** A restored library goes back to keeping everything, so its first refresh can't remove what it was restored to get back. */
+/** A restored library goes back to keeping everything, fails closed on host permissions/endpoints/mirrors, and expires open cards. */
 export function keepEverything(path: string): void {
   const db = new DatabaseSync(path);
   try {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
-    if (tables.has('library_settings')) db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'podcast.%' OR key IN (?, ?)").run(LIBRARY_ID, ONBOARDING_STATE);
+    if (tables.has('library_settings')) {
+      db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'podcast.%' OR key LIKE 'channel.%' OR key IN (?, ?, ?, ?, ?, ?, ?, ?)").run(
+        LIBRARY_ID,
+        ONBOARDING_STATE,
+        BACKUP_SETTINGS,
+        'agent.localModel',
+        'agent.localModel.chatEndpoints',
+        'agent.localModel.automationEndpoints',
+        'agent.webSearch',
+        'speech.settings',
+      );
+      // Fail closed on agent sharing unless the live host library's current sharing settings are carried forward on in-app restore.
+      db.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('agent.readable', '[]')").run();
+    }
     if (tables.has('podcast_release_alerts')) db.exec('DELETE FROM podcast_release_alerts');
     if (tables.has('podcast_jobs')) db.exec('DELETE FROM podcast_jobs');
     if (tables.has('podcast_episodes')) db.exec('UPDATE podcast_episodes SET file = NULL, bytes = 0, mime = NULL, downloaded_at = NULL');
     if (tables.has('podcast_garbage')) db.exec('DELETE FROM podcast_garbage');
     if (db.prepare('PRAGMA table_info(sources)').all().some(column => column.name === 'retention')) db.exec('UPDATE sources SET retention = NULL');
+    // Pause individual per-source X sources by default when no shared X feed state is present so an old backup can't trigger unbudgeted paid reads.
+    if (tables.has('sources') && (!tables.has('x_feed_state') || Number(db.prepare('SELECT COUNT(*) AS c FROM x_feed_state').get()?.c ?? 0) === 0)) {
+      db.exec("UPDATE sources SET enabled = 0 WHERE connector_id = 'x'");
+    }
     // A restored copy makes no model requests by itself until a person turns its automations back on.
     if (tables.has('automations')) db.exec('UPDATE automations SET enabled = 0');
     // What a device sent before is another library's answer now.
@@ -340,7 +357,8 @@ export function keepEverything(path: string): void {
     if (xFeedCols.has('lease_token') && xFeedCols.has('lease_until')) db.exec('UPDATE x_feed_state SET lease_token = NULL, lease_until = NULL');
     const chatCols = cols('agent_chats');
     if (chatCols.has('turn_token') && chatCols.has('turn_until')) db.exec('UPDATE agent_chats SET turn_token = NULL, turn_until = NULL');
-    if (tables.has('agent_proposals')) db.exec("UPDATE agent_proposals SET status = 'failed', outcome = 'Interrupted before restore.' WHERE status = 'working'");
+    // Expire both open and working proposals so a previously backed-up confirmation card can never be applied a second time after restore.
+    if (tables.has('agent_proposals')) db.exec("UPDATE agent_proposals SET status = 'failed', outcome = 'Expired when library was restored.' WHERE status IN ('open', 'working')");
   } finally {
     db.close();
   }
@@ -383,22 +401,74 @@ export interface ItemTotals { items: number; saved: number; bytes: number; oldes
 /** Something else has this library open. */
 export class LibraryInUse extends Error {}
 
+const RESTORE_LOCK_FILE = '.restore.lock';
+const STALE_RESTORE_LOCK_MS = 2 * 60 * 60_000;
+
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error instanceof Error && 'code' in error && error.code === 'EPERM'; }
+}
+
+/** Checks whether another live process currently holds the cross-process restore lock. */
+function assertNotRestoring(dataDir: string): void {
+  const lockPath = join(dataDir, RESTORE_LOCK_FILE);
+  if (!existsSync(lockPath)) return;
+  try {
+    const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
+    const stat = statSync(lockPath);
+    if (typeof raw.pid === 'number' && raw.pid !== process.pid && pidAlive(raw.pid) && Date.now() - stat.mtimeMs < STALE_RESTORE_LOCK_MS) {
+      throw new LibraryInUse('A backup restore is currently in progress on this library. Wait for it to finish, then try again.');
+    }
+    try { unlinkSync(lockPath); } catch { /* Cleaned up by owner or another opener. */ }
+  } catch (error) {
+    if (error instanceof LibraryInUse) throw error;
+    try {
+      if (Date.now() - statSync(lockPath).mtimeMs >= STALE_RESTORE_LOCK_MS) unlinkSync(lockPath);
+    } catch { /* Missing or unreadable. */ }
+  }
+}
+
+/** Acquires an exclusive cross-process restore lockfile honored by every Store opener and restore call. */
+export function acquireRestoreLock(dataDir: string): () => void {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const lockPath = join(dataDir, RESTORE_LOCK_FILE);
+  const payload = JSON.stringify({ pid: process.pid, at: new Date().toISOString() });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      try { writeFileSync(fd, payload, 'utf8'); } finally { closeSync(fd); }
+      return () => { try { unlinkSync(lockPath); } catch { /* Best effort. */ } };
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+      assertNotRestoring(dataDir);
+      // If the stale lock was removed, loop once more to acquire it.
+    }
+  }
+  throw new LibraryInUse('A backup restore is currently in progress on this library. Wait for it to finish, then try again.');
+}
+
 /**
  * Keeps every other process out of a library while something changes how its keys are kept, and refuses if one is
  * already in it. Every server, scheduled job, CLI command, and MCP client has this database open in WAL mode for as long
  * as it runs, which holds a shared lock whatever version it is, so this needs nothing from them, and the system lets go
  * if this process dies. A library with no database has nothing to hold, and this doesn't make one.
  */
-export function holdLibrary(dataDir: string): () => void {
+export function holdLibrary(dataDir: string, options: { checkpoint?: boolean; onHeld?: (db: DatabaseSync) => void } = {}): () => void {
   const path = join(dataDir, LIBRARY_FILE);
   if (!existsSync(path)) return () => undefined;
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(path);
     db.exec('PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;');
+    if (options.checkpoint) {
+      try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* Best effort on healthy WAL. */ }
+    }
+    options.onHeld?.(db);
   } catch (error) {
     db?.close();
-    if (error instanceof Error && 'errcode' in error && (error.errcode === 5 || error.errcode === 6)) throw new LibraryInUse('Something else is using this library: the app, a server, a scheduled job, a CLI command, or an MCP client. Quit it first, then run this again.');
+    const code = error instanceof Error && 'errcode' in error && typeof error.errcode === 'number' ? (error.errcode & 0xff) : null;
+    if (code === 5 || code === 6) throw new LibraryInUse('Something else is using this library: the app, a server, a scheduled job, a CLI command, or an MCP client. Quit it first, then run this again.');
     throw new Error("Could not check whether something else is using this library, so nothing was changed.", { cause: error });
   }
   const held = db;
@@ -410,44 +480,180 @@ export const RESTORING = 'restoring';
 /** Written last, once the restored copy is whole, checked, and opens. It names where the library it replaces goes. */
 export const RESTORE_READY = 'ready.json';
 const SET_ASIDE = /^fn-internet-before-restore-\d{8}-\d{6}-\d{3}\.sqlite$/;
+const DB_PARTS = ['', '-wal', '-shm', '-journal'] as const;
 
 /**
  * Puts a restored copy that's ready in the place of the library, which goes whole into the backups folder first. Each
  * step is a rename and says by itself whether it's done, so a restore that was cut short is finished the next time the
  * library is opened, and there's never a moment when neither copy exists. Without a copy that's ready it does nothing.
  */
-export function finishRestore(dataDir: string): void {
+export function finishRestore(dataDir: string, options: { quarantineIfLibraryIntact?: boolean } = {}): void {
   const staging = join(dataDir, RESTORING);
   const ready = join(staging, RESTORE_READY);
   if (!existsSync(ready)) return;
-  const { setAside } = JSON.parse(readFileSync(ready, 'utf8')) as { setAside: unknown };
-  if (typeof setAside !== 'string' || !SET_ASIDE.test(setAside)) throw new Error('A restore stopped part way, and what it left can\'t be read. Nothing was changed.');
   const path = join(dataDir, LIBRARY_FILE);
+  let setAside: unknown;
+  try {
+    const parsed = JSON.parse(readFileSync(ready, 'utf8')) as { setAside?: unknown } | null;
+    setAside = parsed && typeof parsed === 'object' ? parsed.setAside : undefined;
+  } catch {
+    setAside = undefined;
+  }
+  if (typeof setAside !== 'string' || !SET_ASIDE.test(setAside)) {
+    if (options.quarantineIfLibraryIntact && existsSync(path)) {
+      try { rmSync(staging, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Best effort. */ }
+      return;
+    }
+    throw new RefusedError('A restore stopped part way, and what it left can\'t be read. Nothing was changed.');
+  }
   const restored = join(staging, LIBRARY_FILE);
   if (existsSync(restored)) {
     const aside = join(dataDir, 'backups', setAside);
-    // The file goes first and what's left in its write-ahead log follows, under the name SQLite looks for beside it.
-    for (const part of ['', '-wal', '-shm']) if (existsSync(path + part) && !existsSync(aside + part)) renameSync(path + part, aside + part);
+    mkdirSync(join(dataDir, 'backups'), { recursive: true, mode: 0o700 });
+    const hasMain = existsSync(path);
+    if (hasMain) {
+      // The file goes first and every SQLite sidecar (-wal, -shm, -journal) follows under the set-aside name.
+      for (const part of DB_PARTS) {
+        if (existsSync(path + part) && !existsSync(aside + part)) renameSync(path + part, aside + part);
+      }
+    }
+    // Remove any leftover sidecars (-wal, -shm, -journal) that could corrupt the newly placed database.
+    for (const part of ['-wal', '-shm', '-journal'] as const) {
+      if (existsSync(path + part)) rmSync(path + part, { force: true });
+    }
+    if (existsSync(path)) {
+      throw new RefusedError('Could not move the existing library aside before placing the restored backup.');
+    }
     renameSync(restored, path);
   }
   try { rmSync(staging, { recursive: true, force: true, maxRetries: 3 }); } catch { /* The library is in place, and the next opening tidies this. */ }
 }
 
+const HOST_SETTING_KEYS = [
+  'agent.localModel',
+  'channel.mastodon.account',
+  'channel.x',
+  'channel.bluesky',
+  'channel.mastodon',
+  'agent.readable',
+  'agent.webSearch',
+  'speech.settings',
+  BACKUP_SETTINGS,
+] as const;
+
 /**
- * What was spent on X stays counted when an older library comes back, so a restore can't open the day's allowance again.
- * `from` is the library being replaced. One that can't be read has nothing to tell, and doesn't stop a restore.
+ * Carries forward current host authorization, endpoint bindings, backup mirror configuration, X spending/controls,
+ * and reconciliation timestamps from the live library into a staged restore so rolling back content never leaks
+ * credentials to old endpoints, re-enables revoked permissions, or bypasses X spending controls.
+ * Fails closed on SQLITE_BUSY/SQLITE_LOCKED; skips cleanly only when `from` is missing or damaged.
  */
-export function carryXSpending(from: string, to: string): void {
-  let spent: Record<string, unknown>[];
+export function carryHostState(from: string | DatabaseSync, to: string): void {
+  const ownsFrom = typeof from === 'string';
+  if (ownsFrom && !existsSync(from)) return;
+  let spent: Record<string, unknown>[] = [];
+  let xFeedRows: Record<string, unknown>[] = [];
+  let hasXFeedTable = false;
+  let reconcileRows: Record<string, unknown>[] = [];
+  let hostSettings = new Map<string, string | null>();
+  let channelAttempts: { key: string; value: string }[] = [];
+  let disabledXSources = false;
+  let fromDb: DatabaseSync | undefined;
   try {
-    const db = new DatabaseSync(from);
-    try { spent = db.prepare('SELECT account_id, day, used_micros FROM x_post_budget').all(); } finally { db.close(); }
-  } catch { return; }
+    fromDb = ownsFrom ? new DatabaseSync(from, { readOnly: true }) : from;
+    const tables = new Set(fromDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
+    if (tables.has('x_post_budget')) {
+      spent = fromDb.prepare('SELECT account_id, day, used_micros FROM x_post_budget').all();
+    }
+    if (tables.has('x_feed_state')) {
+      hasXFeedTable = true;
+      xFeedRows = fromDb.prepare('SELECT account_id, settings, cursor, last_checked_at, last_attempt_at, last_error FROM x_feed_state').all();
+    }
+    if (tables.has('account_reconciliation')) {
+      reconcileRows = fromDb.prepare('SELECT provider, account_id, last_checked_at, last_attempt_at, next_check_at, last_error FROM account_reconciliation').all();
+    }
+    if (tables.has('sources')) {
+      const enabledX = Number(fromDb.prepare("SELECT COUNT(*) AS c FROM sources WHERE connector_id = 'x' AND enabled = 1 AND removed_at IS NULL").get()?.c ?? 0);
+      disabledXSources = enabledX === 0;
+    }
+    if (tables.has('library_settings')) {
+      const readSetting = fromDb.prepare('SELECT value FROM library_settings WHERE key = ?');
+      for (const key of HOST_SETTING_KEYS) {
+        const row = readSetting.get(key) as { value?: unknown } | undefined;
+        hostSettings.set(key, typeof row?.value === 'string' ? row.value : null);
+      }
+      channelAttempts = (fromDb.prepare("SELECT key, value FROM library_settings WHERE key LIKE 'channel.%.attempts.%'").all() as { key: unknown; value: unknown }[])
+        .map(row => ({ key: String(row.key), value: String(row.value) }));
+    }
+  } catch (error) {
+    if (libraryFault(error) === 'busy') throw error;
+    // A damaged or pre-schema live DB cannot supply current host state; keepEverything's closed defaults stand.
+    return;
+  } finally {
+    if (ownsFrom) {
+      try { fromDb?.close(); } catch { /* Best effort. */ }
+    }
+  }
+
   const db = new DatabaseSync(to);
   try {
-    const add = db.prepare('INSERT INTO x_post_budget(account_id, day, used_micros) VALUES (?, ?, ?) ON CONFLICT(account_id, day) DO UPDATE SET used_micros = MAX(used_micros, excluded.used_micros)');
-    for (const row of spent) add.run(String(row.account_id), String(row.day), Number(row.used_micros));
-  } finally { db.close(); }
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
+    if (tables.has('x_post_budget') && spent.length) {
+      const add = db.prepare('INSERT INTO x_post_budget(account_id, day, used_micros) VALUES (?, ?, ?) ON CONFLICT(account_id, day) DO UPDATE SET used_micros = MAX(used_micros, excluded.used_micros)');
+      for (const row of spent) add.run(String(row.account_id), String(row.day), Number(row.used_micros));
+    }
+    if (tables.has('x_feed_state') && hasXFeedTable) {
+      if (xFeedRows.length) {
+        const upsertFeed = db.prepare('INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error, lease_token, lease_until) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)');
+        for (const row of xFeedRows) {
+          upsertFeed.run(
+            String(row.account_id),
+            String(row.settings),
+            row.cursor === null ? null : String(row.cursor),
+            row.last_checked_at === null ? null : String(row.last_checked_at),
+            row.last_attempt_at === null ? null : String(row.last_attempt_at),
+            row.last_error === null ? null : String(row.last_error),
+          );
+        }
+      }
+      if (disabledXSources && tables.has('sources')) {
+        db.exec("UPDATE sources SET enabled = 0 WHERE connector_id = 'x'");
+      }
+    }
+    if (tables.has('account_reconciliation') && reconcileRows.length) {
+      const upsertRec = db.prepare('INSERT OR REPLACE INTO account_reconciliation(provider, account_id, last_checked_at, last_attempt_at, next_check_at, last_error) VALUES (?, ?, ?, ?, ?, ?)');
+      for (const row of reconcileRows) {
+        upsertRec.run(
+          String(row.provider),
+          String(row.account_id),
+          row.last_checked_at === null ? null : String(row.last_checked_at),
+          row.last_attempt_at === null ? null : String(row.last_attempt_at),
+          row.next_check_at === null ? null : String(row.next_check_at),
+          row.last_error === null ? null : String(row.last_error),
+        );
+      }
+    }
+    if (tables.has('library_settings')) {
+      const set = db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)');
+      const del = db.prepare('DELETE FROM library_settings WHERE key = ?');
+      for (const [key, value] of hostSettings) {
+        if (value !== null) set.run(key, value);
+        else if (key === 'agent.readable') del.run(key); // Current library had default sharing (no explicit override).
+        else del.run(key);
+      }
+      for (const row of channelAttempts) {
+        const existing = db.prepare('SELECT value FROM library_settings WHERE key = ?').get(row.key) as { value?: unknown } | undefined;
+        const maxCount = Math.max(Number(existing?.value ?? 0) || 0, Number(row.value) || 0);
+        set.run(row.key, JSON.stringify(maxCount));
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/** Kept as an export alias for callers/tests referencing X spending carryover directly. */
+export function carryXSpending(from: string, to: string): void {
+  carryHostState(from, to);
 }
 
 /** How many copies made before an upgrade are kept. Each is a whole library, so older ones go as new ones arrive. */
@@ -498,9 +704,11 @@ export class Store {
   /** Set when opening this library upgraded it: the version it was at, and where the copy from before is. */
   readonly upgradedFrom: { version: number; backup: string } | null = null;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options: { now?: () => number; skipUpgradeBackup?: boolean } = {}) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    finishRestore(dataDir);
+    assertNotRestoring(dataDir);
+    finishRestore(dataDir, { quarantineIfLibraryIntact: true });
+    const now = options.now ?? Date.now;
     const path = join(dataDir, LIBRARY_FILE);
     const former = join(dataDir, FORMER_LIBRARY_FILE);
     // The file itself goes last, so stopping part way leaves a library this still finds and finishes renaming.
@@ -535,7 +743,7 @@ export class Store {
     }
     this.db.exec('PRAGMA journal_mode = WAL;');
     // A new library has nothing to lose. One that exists is copied before any step changes it.
-    if (version > 0 && version < SCHEMA_VERSION) {
+    if (version > 0 && version < SCHEMA_VERSION && !options.skipUpgradeBackup) {
       try { this.upgradedFrom = { version, backup: backupBeforeUpgrade(this.db, dataDir, version) }; }
       catch (error) { this.db.close(); throw error; }
     }
@@ -546,12 +754,12 @@ export class Store {
         const current = readVersion();
         if (current === 0) {
           this.db.exec(SCHEMA);
-          this.db.prepare('INSERT INTO home_designs(page_id, name, created_at) VALUES (?, ?, ?)').run(HOME_FIRST_DESIGN, 'Home page', new Date().toISOString());
+          this.db.prepare('INSERT INTO home_designs(page_id, name, created_at) VALUES (?, ?, ?)').run(HOME_FIRST_DESIGN, 'Home page', new Date(now()).toISOString());
           // Only newly created libraries opt in when local transcription is set up, and start onboarding pending.
           this.settingSet(PODCAST_DEFAULTS, { transcripts: 'prefer-local' });
           this.settingSet(ONBOARDING_STATE, { status: 'pending', step: null, selectedKinds: [], selectedSocial: [], completedAt: null });
           // Weekly copies from the start. The first is a day in, when there's something to keep. A library that already exists stays as it was set.
-          this.settingSet(BACKUP_SETTINGS, { schedule: 'weekly', keep: 7, copyTo: null, lastAutoAt: null, lastAutoError: null, firstAt: new Date(Date.now() + 86_400_000).toISOString() });
+          this.settingSet(BACKUP_SETTINGS, { schedule: 'weekly', keep: 7, copyTo: null, lastAutoAt: null, lastAutoError: null, firstAt: new Date(now() + 86_400_000).toISOString() });
           this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
           version = SCHEMA_VERSION;
         } else {

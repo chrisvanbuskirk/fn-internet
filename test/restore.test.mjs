@@ -147,3 +147,61 @@ test('the server lists and restores backups for a window whose library won\'t op
   assert.deepEqual([done.code, done.answer.ok, done.answer.restored], [0, true, backup]);
   assert.deepEqual(notes(dir), ['Before']);
 });
+
+test('restore preserves current host permissions, endpoints, backup settings, and X controls, expires open cards, and invalidates stale note audio', async t => {
+  const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-restore-hardening-'))));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const mirror = realpathSync(mkdtempSync(join(tmpdir(), 'fn-restore-mirror-')));
+  t.after(() => rmSync(mirror, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  const first = openLibrary(dir);
+  const note = first.noteSave({ title: 'Brief', body: 'Old text' }, 'person');
+  first.sendingSet({ x: true });
+  first.backupSettingsSet({ schedule: 'weekly', copyTo: mirror });
+  const copy = await first.backupCreate();
+  // Create an open proposal directly in the backed-up DB and verify restore expires it.
+  const copyDb = new DatabaseSync(copy.path);
+  copyDb.prepare("INSERT INTO agent_chats(id, title, named, runtime, archived, created_at, updated_at) VALUES ('c1', 'Chat', 0, 'claude-code', 0, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')").run();
+  copyDb.prepare("INSERT INTO agent_proposals(id, chat_id, message_id, tool, input, digest, level, title, changes, status, created_at, expires_at) VALUES ('p1', 'c1', 'm1', 'note_save', '{}', 'abcd', 'write', 'Save note', '[]', 'open', '2026-10-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z')").run();
+  copyDb.close();
+
+  // Revoke X sending and mirror folder, edit note, and save narration for the edited note.
+  first.sendingSet({ x: false });
+  first.backupSettingsSet({ schedule: 'off', copyTo: null });
+  first.noteSave({ id: note.id, title: 'Brief', body: 'New text' }, 'person');
+  first.briefingAudio.save(note.id, Buffer.from('fake-audio-new'), {
+    noteId: note.id,
+    provider: 'openai',
+    voice: 'alloy',
+    mime: 'audio/wav',
+    bytes: 14,
+    chars: 8,
+    generatedAt: new Date().toISOString(),
+  }, (await import('../dist/core/briefing-audio.js')).noteTextDigest('Brief', 'New text'));
+  first.close();
+
+  // Corrupt ready.json beside an intact library must not brick startup or restore.
+  mkdirSync(join(dir, RESTORING), { recursive: true });
+  writeFileSync(join(dir, RESTORING, RESTORE_READY), '{');
+
+  // Leftover hot rollback journal must be moved aside and never corrupt the restored DB.
+  writeFileSync(join(dir, `${FILE}-journal`), 'corrupt-journal-bytes');
+
+  restoreLibrary(dir, copy.name, new Date('2026-10-05T12:00:00.000Z'));
+  assert.equal(existsSync(join(dir, `${FILE}-journal`)), false);
+  assert.deepEqual(read(join(dir, FILE), 'PRAGMA integrity_check'), [{ integrity_check: 'ok' }]);
+  assert.equal(read(join(dir, FILE), "SELECT status FROM agent_proposals WHERE id = 'p1'")[0].status, 'failed');
+
+  const reopened = openLibrary(dir);
+  try {
+    assert.equal(reopened.sendingStatus().x.allowed, false, 'revoked X sending stays revoked');
+    assert.deepEqual(reopened.backupSettings().copyTo, null, 'disconnected mirror folder stays disconnected');
+    assert.equal(reopened.backupSettings().schedule, 'off', 'disabled backup schedule stays disabled');
+    const restoredNote = reopened.noteRead(note.id);
+    assert.equal(restoredNote.body, 'Old text');
+    assert.equal(restoredNote.hasAudio, undefined, 'narration from newer revision is rejected');
+    assert.throws(() => reopened.noteAudioStream(note.id), /No audio briefing/);
+  } finally {
+    reopened.close();
+  }
+});

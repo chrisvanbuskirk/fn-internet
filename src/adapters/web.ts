@@ -566,6 +566,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   const log = options.log ? failureLog(options.log) : null;
   const reportFailure = (what: string, error: unknown) => log?.(failureLine(what, error, text => service.withoutSecrets(text)));
   service.setCredentialStoreFailureReporter(error => reportFailure('Credential store', error));
+  service.setAutoBackupFailureReporter(error => reportFailure('Automatic backup', error));
   const pending = new Set<Promise<void>>();
   const track = (work: Promise<void>) => {
     pending.add(work);
@@ -1971,7 +1972,7 @@ async function main(args: string[]): Promise<void> {
     'data-dir': { type: 'string' }, port: { type: 'string' }, 'tailscale-origin': { type: 'string' }, 'tailscale-user': { type: 'string' },
     'refresh-hours': { type: 'string' }, desktop: { type: 'boolean' }, 'dev-origin': { type: 'string' },
     'podcast-ffmpeg': { type: 'string' }, 'podcast-ffprobe': { type: 'string' }, 'podcast-whisper': { type: 'string' }, 'podcast-model': { type: 'string' },
-    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'no-automatic-backups': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, 'list-backups': { type: 'boolean' }, 'restore-backup': { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'automatic-backups': { type: 'boolean' }, 'no-automatic-backups': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, 'list-backups': { type: 'boolean' }, 'restore-backup': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   process.stderr.on('error', () => {});
   if (values.help) {
@@ -2081,7 +2082,7 @@ async function main(args: string[]): Promise<void> {
     appOrigins: values.desktop ? [desktopAppOrigin(), ...(values['dev-origin'] ? [values['dev-origin']] : [])] : [],
     log: line => { writeStderr(line); },
     // Not in a development window or an explicit no-refresh test launch, so a copied library can never rotate the real mirror folder.
-    automaticBackups: Boolean(values.desktop && !values['dev-origin'] && !values['no-automatic-backups'] && !process.env.FN_INTERNET_NO_REFRESH),
+    automaticBackups: Boolean((values.desktop || values['automatic-backups']) && !values['dev-origin'] && !values['no-automatic-backups'] && !process.env.FN_INTERNET_NO_REFRESH),
     ...(values.desktop ? { onPendingSignIn: (id: string | null) => desktopEvent({ event: 'pending-sign-in', id }) } : {}),
   });
   try {
