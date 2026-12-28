@@ -507,13 +507,13 @@ export function SectionRefresh({ section, bare, onSaved }: { section: SectionSch
       : null
     : undefined;
   const editor = (
-    <ScheduleEditor icon={Clock} id={`refresh-${section}`} hours={schedule.hours} inherited={standard} sameLabel="Same as default" canTurnOff nextAt={schedule.nextAt} extraHint={xExtraHint} onSave={async hours => {
+    <ScheduleEditor icon={Clock} id={`refresh-${section}`} {...(section === 'podcast' ? { label: 'Check feeds' } : {})} hours={schedule.hours} inherited={standard} sameLabel="Same as default" canTurnOff nextAt={schedule.nextAt} extraHint={xExtraHint} onSave={async hours => {
       take(await api<Schedules>(`/schedules/sections/${section}`, { method: 'PUT', body: { hours } }));
       await Promise.all([loadSources(), onSaved?.()]);
       announce(`${SECTION_NAMES[section]} schedule saved.`);
     }} />
   );
-  return bare ? editor : <Section title="Refresh">{editor}</Section>;
+  return bare ? editor : <Section id={`settings-${section}-refresh`} title="Refresh">{editor}</Section>;
 }
 
 export function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
@@ -823,7 +823,7 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
     </>
   );
   return (
-    <Section title="Collecting" footer={running
+    <Section id="settings-x-collecting" title="Collecting" footer={running
       ? "The most you'll pay X for posts in a day, including anything the agent does on your account. A check reads at most 50 posts, so a busy timeline can leave gaps. Checking who you follow is billed separately. X's billing console has the real total."
       : `Posts aren't being collected, so X isn't charging for them. Collecting reads one shared timeline of the ${plural(page.people.length, 'person', 'people')} you follow, up to 50 recent posts at a time, so a busy timeline can leave gaps. You can pause anyone afterward.${followCheck ? ` While this is on, the schedule also checks who you follow every week, billed separately, at most ${moneyMicros(followCheck.mostMicros)} a check.` : ''}`}>
       {running ? <>

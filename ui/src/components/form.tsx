@@ -95,9 +95,9 @@ export function LinkRow({ href, url, onClick, children, detail, icon }: { href?:
 }
 
 /** A row that shows more rows under it when opened. Its summary reads as a row with a chevron. */
-export function DisclosureRow({ summary, open, icon, children }: { summary: ReactNode; open?: boolean; icon?: RowIcon; children: ReactNode }) {
+export function DisclosureRow({ id, summary, open, icon, children }: { id?: string; summary: ReactNode; open?: boolean; icon?: RowIcon; children: ReactNode }) {
   return (
-    <details className={iconic('form-sub form-disclosure', icon)} open={open}>
+    <details id={id} className={iconic('form-sub form-disclosure', icon)} open={open}>
       <summary>{icon && <Glyph icon={icon} />}{summary}</summary>
       {children}
     </details>

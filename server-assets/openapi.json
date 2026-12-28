@@ -21763,7 +21763,7 @@
           },
           "paused": {
             "type": "boolean",
-            "description": "True when an automatic job is waiting because automatic refresh is off."
+            "description": "True when an automatic job is waiting because scheduled work is off."
           }
         },
         "required": [
@@ -30025,6 +30025,11 @@
             ],
             "format": "date-time"
           },
+          "sourcesWithOwn": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many of its sources have hours of their own, which these don't change. Always 0 for X while everyone there is one shared request."
+          },
           "xMostPerDayMicros": {
             "type": "integer",
             "description": "On X, while collection is on: the most these checks can cost per day for posts, in millionths of a dollar. The daily allowance still applies."
@@ -30569,6 +30574,11 @@
                     "section",
                     "default"
                   ]
+                },
+                "sourcesWithOwn": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "How many of its sources have a keep rule of their own, which this one doesn't change. Always 0 for X, where everyone is one feed."
                 },
                 "stored": {
                   "$ref": "#/components/schemas/ItemTotals"

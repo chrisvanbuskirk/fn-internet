@@ -2095,10 +2095,10 @@ export const TOOLS: readonly ToolDefinition[] = [
         if (Object.keys(input.settings).every(key => key === 'notify')) return { title: `Release alerts for ${quoted(context.service.sourceRead(input.sourceId).name)}`,
           changes: [s.notify ? 'Show a desktop notification when a refresh finds new episodes. Selected shows share one notification per refresh.' : 'Turn off desktop release alerts for this show.'] };
         return { title: `Podcast settings for ${quoted(context.service.sourceRead(input.sourceId).name)}`, changes: [
-          s.hours.length ? `Download up to ${s.latest} newest episodes at hours ${s.hours.join(', ')} in this computer’s time zone, while automatic refresh is on and this show is enabled.` : s.newEpisodes || s.queueNewEpisodes ? 'No scheduled download hours.' : 'Download only when asked. Stop automatic jobs for this show.',
+          s.hours.length ? `Download up to ${s.latest} newest episodes at hours ${s.hours.join(', ')} in this computer’s time zone, while scheduled work is on and this show is enabled.` : s.newEpisodes || s.queueNewEpisodes ? 'No scheduled download hours.' : 'Download only when asked. Stop automatic jobs for this show.',
           s.notify ? 'Notify on this computer when a refresh finds new episodes of this show.' : 'Release alerts for this show are off.',
-          s.queueNewEpisodes ? 'Add new episodes to Up Next and download their audio while automatic refresh is on.' : 'Leave new episodes out of Up Next.',
-          s.newEpisodes ? `On the show’s first refresh, download its newest playable episode. On later refreshes, download up to ${s.latest} newly found episodes at a time while automatic refresh is on and this show is enabled.` : s.queueNewEpisodes ? 'Download newly queued episodes as they’re found.' : 'Don’t download new episodes as they’re found.',
+          s.queueNewEpisodes ? 'Add new episodes to Up Next and download their audio while scheduled work is on.' : 'Leave new episodes out of Up Next.',
+          s.newEpisodes ? `On the show’s first refresh, download its newest playable episode. On later refreshes, download up to ${s.latest} newly found episodes at a time while scheduled work is on and this show is enabled.` : s.queueNewEpisodes ? 'Download newly queued episodes as they’re found.' : 'Don’t download new episodes as they’re found.',
           `Keep audio ${s.keepDays === null ? 'without an age limit' : `for ${s.keepDays} days after downloading`}; storage limit ${s.maxMiB} MiB; ${s.removePlayed ? 'remove' : 'keep'} finished audio.`,
           `Transcripts after downloads: ${transcriptPolicy[s.transcripts]}.`,
           `Remove ${preview.removes} audio files (${preview.bytes} bytes) now. Future cleanup follows these rules. Saved, Today and Keep offline audio stay. Episode records, transcripts and progress stay.`,
@@ -2122,7 +2122,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         const library = context.service.podcasts.library();
         return { title: 'Podcasts defaults and storage', changes: [
           `${library.following} of ${library.shows} shows follow these defaults. A show with its own download or transcript choices keeps them.`,
-          d.hours.length ? `Download up to ${d.latest} newest episodes at hours ${d.hours.join(', ')} in this computer’s time zone, while automatic refresh is on.` : 'No download hours.',
+          d.hours.length ? `Download up to ${d.latest} newest episodes at hours ${d.hours.join(', ')} in this computer’s time zone, while scheduled work is on.` : 'No download hours.',
           d.newEpisodes ? `When you add a show, download its newest playable episode on the first refresh. On later refreshes, download up to ${d.latest} newly found episodes at a time.` : 'Don’t download new episodes as they’re found.',
           `Transcripts after downloads: ${transcriptPolicy[d.transcripts]}.`,
           `Automatic downloads stop when podcast audio for the whole library reaches ${Math.round(preview.limitMiB / 1024 * 10) / 10} GiB. Nothing is removed.`,
@@ -3629,7 +3629,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'app_settings',
-    description: 'Change how the app runs: whether scheduled refresh runs at all, whether it keeps running with the window closed, its appearance, or its text size as a percentage, where 100 is the usual size. Only these can be changed this way. Use schedule_set for when things refresh. Appearance or text size alone can apply at once in a clean chat when explicitly asked; refresh or keep-running changes always wait for confirmation.',
+    description: 'Change how the app runs: whether scheduled work runs at all (refreshes, account checks, podcast downloads, automations, watched conversations, and cleanup, together), whether it keeps running with the window closed, its appearance, or its text size as a percentage, where 100 is the usual size. Only these can be changed this way. Use schedule_set for when things refresh. Appearance or text size alone can apply at once in a clean chat when explicitly asked; refresh or keep-running changes always wait for confirmation.',
     inputSchema: z.strictObject({
       refreshEnabled: z.boolean().optional(),
       keepRunning: z.boolean().optional(), theme: z.enum(['system', 'light', 'dark']).optional(),
@@ -3642,7 +3642,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       atOnce: (_context, { refreshEnabled, keepRunning, theme, textSize }, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && !readStrangers && refreshEnabled === undefined && keepRunning === undefined && (theme !== undefined || textSize !== undefined) && !NEGATED_REQUEST.test(latest) && ASKED_APPEARANCE.test(latest),
       card: ({ service }, { refreshEnabled, keepRunning, theme, textSize }) => {
         const changes: string[] = [];
-        if (refreshEnabled !== undefined) changes.push(refreshEnabled ? 'Refresh on a schedule.' : 'Stop refreshing on a schedule.');
+        if (refreshEnabled !== undefined) changes.push(refreshEnabled ? 'Run scheduled work: refreshes, podcast downloads, automations, and cleanup.' : 'Stop all scheduled work: refreshes, podcast downloads, automations, and cleanup. Automatic backups still run.');
         if (refreshEnabled === true) changes.push(...scheduleCost(service));
         if (keepRunning !== undefined) changes.push(keepRunning ? 'Keep running with the window closed.' : 'Quit when the window closes. Other devices lose access until it is opened again.');
         if (theme) changes.push(theme === 'system' ? 'Follow the system appearance.' : `Stay ${theme}.`);

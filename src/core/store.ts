@@ -2014,6 +2014,12 @@ export class Store {
     return page(rows.map(sourceFromRow), total, limit, offset);
   }
 
+  /** How many sources of each kind have hours, or a keep rule, of their own. */
+  ownRules(): Map<string, { hours: number; keep: number }> {
+    const rows = this.db.prepare('SELECT connector_id, COUNT(schedule) AS hours, COUNT(retention) AS keep FROM sources WHERE removed_at IS NULL GROUP BY connector_id').all();
+    return new Map(rows.map(row => [String(row.connector_id), { hours: Number(row.hours), keep: Number(row.keep) }]));
+  }
+
   allSources(): Source[] {
     return this.db.prepare('SELECT * FROM sources WHERE removed_at IS NULL ORDER BY created_at, id').all().map(sourceFromRow);
   }

@@ -1,7 +1,7 @@
 import { PauseCircle } from 'lucide-react';
 import { jobStatusLabel, type PodcastJob } from '../lib/podcasts.ts';
 
-/** Live status row with spinner and determinate/indeterminate progress bar, or calm paused state when automatic refresh is off. */
+/** Live status row with spinner and determinate/indeterminate progress bar, or calm paused state when scheduled work is off. */
 export function PodcastJobStatus({ job, busy, onCancel, onStartNow, compact = false }: {
   job: PodcastJob;
   busy?: boolean;

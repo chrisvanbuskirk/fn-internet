@@ -41,7 +41,7 @@ export function PodcastLibrarySettings() {
     <Section title="Defaults for every show" footer={<>
       <p>{library.following} of {library.shows} {library.shows === 1 ? 'show follows' : 'shows follow'} these. A show with its own choices keeps them until you choose Use podcast defaults in its settings. How long audio stays is set on each show, because it removes things.</p>
     </>}>
-      <fieldset className="podcast-schedule form-sub" disabled={busy}><ScheduleEditor id="downloads-default" hours={d.hours} inherited={[7]} canTurnOff nextAt={null} onSave={hours => save({ defaults: { hours: hours ?? [] } })} /></fieldset>
+      <fieldset className="podcast-schedule form-sub" disabled={busy}><ScheduleEditor id="downloads-default" label="Check for downloads" hours={d.hours} inherited={[7]} canTurnOff nextAt={null} onSave={hours => save({ defaults: { hours: hours ?? [] } })} /></fieldset>
       <Switch label="Download new episodes when a refresh finds them" hint="A newly added show starts with its newest playable episode." disabled={busy} checked={d.newEpisodes} onChange={next => void save({ defaults: { newEpisodes: next } })} />
       <form className="form-sub" onSubmit={event => { event.preventDefault(); if (latestChanged) void save({ defaults: { latest: latestValue } }); }}>
         <Row label="Episodes to download" htmlFor="latest-default" hint="At each download, consider only this many newest episodes.">

@@ -76,6 +76,12 @@ export function hourLabel(hour: number): string {
   return `${hour % 12 === 0 ? 12 : hour % 12}${suffix}`;
 }
 
+/** "7am, 12pm, 7pm", as a schedule reads. */
+export const hoursText = (hours: readonly number[]) => hours.length ? hours.map(hourLabel).join(', ') : 'only when you ask';
+
+export const KEEP_PRESETS: Record<number, string> = { 7: '7 days', 30: '30 days', 90: '90 days', 180: '6 months', 365: '1 year' };
+export const keepText = (keep: 'all' | number) => keep === 'all' ? 'Everything' : KEEP_PRESETS[keep] ?? plural(keep, 'day');
+
 /** Rough reading-time label for full article text, omitted for very short excerpts. */
 export function readingTime(text: string | null | undefined, minWords = 80): string | null {
   if (!text) return null;

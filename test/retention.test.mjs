@@ -432,6 +432,7 @@ test('the HTTP API reads and changes retention, and keeping less stays on this c
   assert.deepEqual(titles(source), ['new']);
 
   assert.equal((await call(path, 'PUT', { keep: 90 }, tailnet)).json.effectiveKeep, 90, 'keeping longer can come from another device');
+  assert.deepEqual((await call('/retention')).json.sections.filter(row => row.sourcesWithOwn).map(row => [row.id, row.sourcesWithOwn]), [['rss', 1]], 'the group says who goes their own way');
   assert.equal((await call('/retention/sections/rss', 'PUT', { keep: 'all' }, tailnet)).json.sections.find(row => row.id === 'rss').keep, 'all');
   assert.equal((await call('/retention/sections/rss', 'PUT', { keep: null })).json.sections.find(row => row.id === 'rss').from, 'default');
 });
