@@ -506,7 +506,12 @@ export class Store {
     // The file itself goes last, so stopping part way leaves a library this still finds and finishes renaming.
     if (!existsSync(path) && existsSync(former)) for (const part of ['-wal', '-shm', '']) if (existsSync(former + part)) renameSync(former + part, path + part);
     this.db = new DatabaseSync(path);
-    chmodSync(path, 0o600);
+    try {
+      chmodSync(path, 0o600);
+    } catch (error) {
+      try { this.db.close(); } catch { /* Best effort. */ }
+      throw error;
+    }
     this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
     // X's hidden words, asked in SQL so a list's total, its pages, and what it marks read all agree. The words come as JSON.
     let hiding: { words: string; test(text: string): boolean } | null = null;
@@ -553,7 +558,11 @@ export class Store {
           this.db.exec('COMMIT;');
           version = current;
         }
-      } catch (error) { this.db.exec('ROLLBACK'); this.db.close(); throw error; }
+      } catch (error) {
+        try { this.db.exec('ROLLBACK'); } catch { /* SQLite may have already rolled back on SQLITE_FULL/CORRUPT/IOERR. */ }
+        try { this.db.close(); } catch { /* Best effort. */ }
+        throw error;
+      }
     }
     // One step for each version an existing library is behind, each whole or not at all, so stopping part way leaves a
     // library at a version this can pick up from. Recheck PRAGMA user_version under the write lock in case another process
@@ -571,7 +580,11 @@ export class Store {
         if (!step) throw new Error(`There is no step to version ${next}.`);
         step(this.db);
         this.db.exec(`PRAGMA user_version = ${next}; COMMIT;`);
-      } catch (error) { this.db.exec('ROLLBACK'); this.db.close(); throw error; }
+      } catch (error) {
+        try { this.db.exec('ROLLBACK'); } catch { /* SQLite may have already rolled back on SQLITE_FULL/CORRUPT/IOERR. */ }
+        try { this.db.close(); } catch { /* Best effort. */ }
+        throw error;
+      }
     }
     // The change sequence's one row, and the library's ID, which a restored copy is given anew so a client that kept up
     // with the original starts again. Read first, so opening a library that has both writes nothing.

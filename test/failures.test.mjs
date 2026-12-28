@@ -201,3 +201,20 @@ test('a backup that finds no room blames the disk, not the file', async t => {
   assert.equal(await service.backupAutoTick(), null);
   assert.equal(service.backupSettings().lastAutoError, FAULT_WORDS.full);
 });
+
+test('failureLine redacts multiline stack injections, malformed credential URLs, Bearer tokens, and preserves causes', () => {
+  const secret = 'SUPER-SECRET-KEY-987654';
+  const multiline = new Error(`Failed\n    at ${secret} (fake.js:1:1)\nhttps://user:p@ss@host.example.com/secret?token=tok123\nhttps://user:pa?ss@host.example.com/secret\nBearer my-bearer-secret-value`);
+  const line = failureLine('GET /api/v1/status', multiline, text => text.replaceAll(secret, '[redacted]'));
+  for (const leaked of [secret, 'p@ss', 'pa?ss', 'tok123', 'my-bearer-secret-value', '\n']) {
+    assert.ok(!line.includes(leaked), `must not leak ${leaked}: ${line}`);
+  }
+  assert.match(line, /https:\/\/host\.example\.com/);
+
+  const wrapped = new Error('Could not open library.', { cause: Object.assign(new Error('permission denied'), { code: 'EACCES' }) });
+  assert.equal(startFailure(wrapped).code, 'library_no_access');
+  assert.match(failureLine('Starting', wrapped), /caused by Error EACCES: permission denied/);
+  assert.equal(libraryFault(sqlite(3)), 'no-access');
+  assert.equal(libraryFault(sqlite(15)), 'busy');
+  assert.equal(libraryFault(system('ENODEV')), 'no-access');
+});

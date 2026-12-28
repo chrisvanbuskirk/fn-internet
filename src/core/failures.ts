@@ -12,16 +12,26 @@ export class OfflineError extends RefusedError {
 }
 
 // SQLite's own result codes. The extended ones keep the plain code in their low byte.
-const SQLITE_FAULTS: Readonly<Record<number, LibraryFault>> = { 5: 'busy', 6: 'busy', 8: 'no-access', 10: 'no-access', 11: 'damaged', 13: 'full', 14: 'no-access', 23: 'no-access', 26: 'damaged' };
-const SYSTEM_FAULTS: Readonly<Record<string, LibraryFault>> = { ENOSPC: 'full', EDQUOT: 'full', EROFS: 'no-access', EIO: 'no-access' };
+const SQLITE_FAULTS: Readonly<Record<number, LibraryFault>> = { 3: 'no-access', 5: 'busy', 6: 'busy', 8: 'no-access', 10: 'no-access', 11: 'damaged', 13: 'full', 14: 'no-access', 15: 'busy', 23: 'no-access', 26: 'damaged' };
+const SYSTEM_FAULTS: Readonly<Record<string, LibraryFault>> = { ENOSPC: 'full', EDQUOT: 'full', EROFS: 'no-access', EIO: 'no-access', ENXIO: 'no-access', ENODEV: 'no-access', ESTALE: 'no-access' };
+const ACCESS_CODES: ReadonlySet<string> = new Set(['EACCES', 'EPERM']);
 
 const errorCode = (error: unknown): string | null => error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : null;
 
+function hasSystemCode(error: unknown, codes: ReadonlySet<string>, seen = new Set<unknown>()): boolean {
+  if (!(error instanceof Error) || seen.has(error) || seen.size >= 8) return false;
+  seen.add(error);
+  const code = errorCode(error);
+  if (code !== null && codes.has(code)) return true;
+  return error.cause !== undefined && hasSystemCode(error.cause, codes, seen);
+}
+
 /** Names a full disk, a damaged file, a busy library, or one that can't be written to, or null for anything else. */
-export function libraryFault(error: unknown): LibraryFault | null {
-  if (!(error instanceof Error)) return null;
+export function libraryFault(error: unknown, seen = new Set<unknown>()): LibraryFault | null {
+  if (!(error instanceof Error) || seen.has(error) || seen.size >= 8) return null;
+  seen.add(error);
   const fault = 'errcode' in error && typeof error.errcode === 'number' ? SQLITE_FAULTS[error.errcode & 0xff] : SYSTEM_FAULTS[errorCode(error) ?? ''];
-  return fault ?? (error.cause === undefined ? null : libraryFault(error.cause));
+  return fault ?? (error.cause === undefined ? null : libraryFault(error.cause, seen));
 }
 
 /** What a person is told when something they asked for met one of these. Each says what to do next. */
@@ -54,7 +64,7 @@ const START_CODES: Readonly<Record<LibraryFault, StartFailure['code']>> = { dama
  */
 export function startFailure(error: unknown): StartFailure {
   const written = appWrote(error);
-  const fault = libraryFault(error) ?? (['EACCES', 'EPERM'].includes(errorCode(error) ?? '') ? 'no-access' : null);
+  const fault = libraryFault(error) ?? (hasSystemCode(error, ACCESS_CODES) ? 'no-access' : null);
   if (fault) return { code: START_CODES[fault], message: written ? oneLine((error as Error).message) : START_WORDS[fault] };
   return { code: 'startup_failed', message: written ? oneLine((error as Error).message) : null };
 }
@@ -69,24 +79,75 @@ function appWrote(error: unknown): boolean {
 /** What the app wrote about a failure, or a plain sentence for a library that can't be used, or null when there's neither. */
 export function knownReason(error: unknown): string | null {
   if (appWrote(error)) return oneLine((error as Error).message);
-  const fault = libraryFault(error);
+  const fault = libraryFault(error) ?? (hasSystemCode(error, ACCESS_CODES) ? 'no-access' : null);
   return fault && FAULT_WORDS[fault];
 }
 
 /** The same for a terminal or a program, which would rather have a raw message than none. */
 export function plainReason(error: unknown, otherwise: string): string {
-  return libraryFault(error) ? knownReason(error)! : error instanceof Error ? error.message : otherwise;
+  const fault = libraryFault(error) ?? (hasSystemCode(error, ACCESS_CODES) ? 'no-access' : null);
+  return fault ? knownReason(error)! : error instanceof Error ? error.message : otherwise;
 }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
-/** The first line of a stack that says where, as a function and a file's own name, without the folders it's in. */
-function whereabouts(stack: string | undefined): string {
-  for (const line of stack?.split('\n') ?? []) {
-    const found = /^\s+at (?:(.+) \()?(?:.*[\\/])?([^\\/()]+:\d+):\d+\)?$/.exec(line);
-    if (found) return ` at ${found[1] ? `${found[1]} ` : ''}(${found[2]})`;
+/** Strips credentials, paths, and queries from URL-like spans, even with `@` or `?` inside passwords or quotes. */
+function scrubUrls(text: string): string {
+  return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^\s"'<>`]+)/gi, (_match, scheme: string, rest: string) => {
+    const clean = rest.replace(/[),.;:!?]+$/, '');
+    const suffix = rest.slice(clean.length);
+    try {
+      const parsed = new URL(`${scheme}${clean}`);
+      if (parsed.host) return `${parsed.protocol}//${parsed.host}${suffix}`;
+    } catch { /* Fall back to manual userinfo/path stripping for malformed credential URLs. */ }
+    const slash = clean.indexOf('/');
+    const authority = slash >= 0 ? clean.slice(0, slash) : clean;
+    const at = authority.lastIndexOf('@');
+    const hostPart = at >= 0 ? authority.slice(at + 1) : authority.split(/[?#]/)[0]!;
+    const host = hostPart.replace(/[^\w.:\-[\]]+.*$/, '');
+    return `${scheme}${host || '[redacted]'}${suffix}`;
+  });
+}
+
+function scrubGenericSecrets(text: string): string {
+  return scrubUrls(text)
+    .replace(/\b(Bearer|Basic)\s+[^\s'",;)}\]]+/gi, '$1 [redacted]')
+    .replace(/\bfn[adr]_[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+    .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|password|passwd|secret)=([^\s&'",;)}\]]+)/gi, '$1=[redacted]');
+}
+
+function sanitizeText(text: string, redact: (value: string) => string, maxChars: number): string {
+  const home = homedir();
+  let safe = redact(text);
+  if (home.length > 1) safe = safe.split(home).join('~');
+  safe = redact(scrubGenericSecrets(safe));
+  return oneLine(safe).slice(0, maxChars);
+}
+
+/** The first stack frame after `error.message` lines, by function and file basename only. */
+function whereabouts(error: Error): string {
+  if (typeof error.stack !== 'string') return '';
+  const skip = Math.max(1, error.message.split('\n').length);
+  for (const line of error.stack.split('\n').slice(skip)) {
+    const found = /^\s+at (?:([A-Za-z0-9_.$<>[\] ]{1,80}) \()?(?:.*[\\/])?([A-Za-z0-9._-]{1,80}:\d+):\d+\)?$/.exec(line);
+    if (found) return ` at ${found[1] ? `${found[1].trim()} ` : ''}(${found[2]})`;
   }
   return '';
+}
+
+function causeTrail(error: Error, redact: (text: string) => string): string {
+  const parts: string[] = [];
+  const seen = new Set<unknown>([error]);
+  let current: unknown = error.cause;
+  while (current instanceof Error && !seen.has(current) && parts.length < 2) {
+    seen.add(current);
+    const code = 'errcode' in current && typeof current.errcode === 'number' ? `SQLite ${current.errcode}` : errorCode(current);
+    const kind = current.name === 'Error' ? current.constructor.name : current.name;
+    const text = sanitizeText(current.message, redact, 120);
+    parts.push(`${kind}${code ? ` ${code}` : ''}${text ? `: ${text}` : ''}`);
+    current = current.cause;
+  }
+  return parts.length ? ` (caused by ${parts.join(' -> ')})` : '';
 }
 
 /**
@@ -97,12 +158,11 @@ function whereabouts(stack: string | undefined): string {
 export function failureLine(what: string, error: unknown, redact: (text: string) => string = text => text): string {
   if (!(error instanceof Error)) return `${what}: something that isn't an error was thrown`;
   const code = 'errcode' in error && typeof error.errcode === 'number' ? `SQLite ${error.errcode}` : errorCode(error);
-  const home = homedir();
-  let text = redact(error.message);
-  if (home.length > 1) text = text.split(home).join('~');
-  text = oneLine(text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)(?:[^\s/?#'"@]*@)?([^\s/?#'"]+)[^\s'"]*/gi, '$1$2')).slice(0, 300);
+  const text = sanitizeText(error.message, redact, 300);
   const kind = error.name === 'Error' ? error.constructor.name : error.name;
-  return `${what}: ${kind}${code ? ` ${code}` : ''}: ${text || 'no message'}${whereabouts(error.stack)}`;
+  const where = whereabouts(error);
+  const line = `${what}: ${kind}${code ? ` ${code}` : ''}: ${text || 'no message'}${causeTrail(error, redact)}${where}`;
+  return oneLine(redact(scrubGenericSecrets(line)));
 }
 
 /** The parts of an address that are the API's own words, with anything that names a thing in the library left out. */

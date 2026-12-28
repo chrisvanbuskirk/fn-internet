@@ -59,7 +59,7 @@ export interface ServerInfo {
   schedule: { hours: number[]; running: boolean; nextRunAt: string | null; lastRunAt: string | null; lastOk: boolean | null; offlineSince?: string | null } | null;
 }
 export interface ServerStatus {
-  state: 'starting' | 'running' | 'stopped' | 'failed';
+  state: 'starting' | 'restoring' | 'running' | 'stopped' | 'failed';
   port: number;
   url: string;
   dataDir: string | null;

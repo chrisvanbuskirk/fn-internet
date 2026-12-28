@@ -144,6 +144,7 @@ pub struct ServerPaths {
     pub binary: PathBuf,
     pub data_dir: Option<PathBuf>,
     pub log: PathBuf,
+    pub no_automatic_backups: bool,
 }
 
 #[derive(Clone)]
@@ -210,19 +211,38 @@ fn agent_token(event: &serde_json::Value) -> Option<String> {
     event["agentToken"].as_str().filter(|token| token.len() >= 32 && token.len() <= 128 && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')).map(str::to_string)
 }
 
-fn open_log(path: &Path) -> io::Result<File> {
+fn open_log(path: &Path, rotate: bool) -> io::Result<File> {
     if let Some(directory) = path.parent() {
         crate::settings::private_directory(directory)?;
     }
-    let oversized = fs::metadata(path).map(|meta| meta.len() > MAX_LOG_BYTES).unwrap_or(false);
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "log path is a symlink"));
+        }
+        if rotate && meta.len() > MAX_LOG_BYTES {
+            let previous = path.with_extension("log.1");
+            if fs::symlink_metadata(&previous).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+                let _ = fs::remove_file(&previous);
+            }
+            let _ = fs::rename(path, &previous);
+        }
+    }
     let mut options = OpenOptions::new();
-    options.create(true).append(!oversized).write(true).truncate(oversized);
+    options.create(true).append(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        #[cfg(target_os = "macos")]
+        options.custom_flags(libc::O_NOFOLLOW);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
 }
 
 impl ServerManager {
@@ -328,12 +348,16 @@ impl ServerManager {
             return Ok(());
         }
         let version = self.app.package_info().version.to_string();
+        let mut args = arguments(settings, &version, self.paths.data_dir.as_deref());
+        if self.paths.no_automatic_backups {
+            args.push("--no-automatic-backups".into());
+        }
         let mut command = Command::new(&self.paths.binary);
         command
-            .args(arguments(settings, &version, self.paths.data_dir.as_deref()))
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(open_log(&self.paths.log).map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
+            .stderr(open_log(&self.paths.log, true).map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -433,19 +457,20 @@ impl ServerManager {
                     inner.status.state == "starting" && started_at.elapsed() >= STARTUP_TIMEOUT
                 };
                 if hung_starting {
-                    let timed_out_run = {
+                    let (timed_out_run, error_code) = {
                         let mut inner = self.inner.lock().unwrap();
                         if inner.generation != generation || inner.status.state != "starting" {
                             return;
                         }
-                        inner.status.error = Some("startup_timeout".into());
-                        inner.run.take()
+                        let code = inner.status.error.clone().unwrap_or_else(|| "startup_timeout".into());
+                        inner.status.error = Some(code.clone());
+                        (inner.run.take(), code)
                     };
                     if let Some(run) = timed_out_run {
                         terminate_run(run);
                     }
                     join_reader(reader.take());
-                    self.fail(generation, "startup_timeout");
+                    self.fail(generation, &error_code);
                     return;
                 }
                 continue;
@@ -503,7 +528,7 @@ impl ServerManager {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(open_log(&self.paths.log).map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
+            .stderr(open_log(&self.paths.log, false).map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -539,20 +564,46 @@ impl ServerManager {
     }
 
     /// Puts one of the library's own backups in its place, with the server stopped so nothing has the library open, and
-    /// starts it again either way. The server decides everything about it: this only makes the room and passes a name.
+    /// starts it again when restored (or when invoked from a running server). From a failed Boot screen, a rejected backup
+    /// keeps the failed status intact so the user sees the restore error instead of silently booting the unmodified library.
     pub fn restore_backup(&self, settings: &Settings, name: &str) -> Result<serde_json::Value, String> {
         let _lifecycle = self.lifecycle.lock().unwrap();
+        let previous = self.inner.lock().unwrap().status.clone();
+        let was_failed = previous.state == "failed";
         self.stop_locked();
         let status = {
             let mut inner = self.inner.lock().unwrap();
-            inner.status.state = "starting".into();
+            inner.status.state = "restoring".into();
             inner.status.error = None;
             inner.status.error_detail = None;
             inner.status.clone()
         };
         self.publish(status);
         let result = self.ask(&["--restore-backup", name], RESTORE_TIMEOUT, "That backup could not be restored. The log has the details.");
-        self.start_locked(settings);
+        let ready_armed = self
+            .paths
+            .data_dir
+            .as_deref()
+            .or_else(|| previous.data_dir.as_deref().map(Path::new))
+            .map(|dir| dir.join("restoring").join("ready.json").exists())
+            .unwrap_or(false);
+        if result.is_ok() || ready_armed {
+            self.start_locked(settings);
+            if result.is_err() {
+                return Err("The restore took longer than expected, but the replacement was ready and is finishing now.".into());
+            }
+        } else if was_failed {
+            let restored_failure = {
+                let mut inner = self.inner.lock().unwrap();
+                inner.status.state = "failed".into();
+                inner.status.error = previous.error;
+                inner.status.error_detail = previous.error_detail;
+                inner.status.clone()
+            };
+            self.publish(restored_failure);
+        } else {
+            self.start_locked(settings);
+        }
         result
     }
 
@@ -741,5 +792,38 @@ mod tests {
         let (restart, error) = crashed.finish_exit(1).unwrap();
         assert_eq!(error, "crashed");
         assert_eq!(restart, None);
+    }
+
+    #[test]
+    fn open_log_rotates_only_on_server_start_and_refuses_symlinks() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        // Write > 5 MiB so rotation triggers only when `rotate = true`.
+        let payload = vec![b'a'; (MAX_LOG_BYTES as usize) + 64];
+        fs::write(&log, &payload).unwrap();
+
+        // Read-only ask() path (`rotate = false`) must append without truncating existing crash diagnostics.
+        {
+            let mut file = open_log(&log, false).unwrap();
+            file.write_all(b"tail\n").unwrap();
+        }
+        assert_eq!(fs::metadata(&log).unwrap().len(), payload.len() as u64 + 5);
+        assert!(!log.with_extension("log.1").exists());
+
+        // Main server spawn (`rotate = true`) rotates to server.log.1 and opens a fresh appendable server.log.
+        {
+            let mut file = open_log(&log, true).unwrap();
+            file.write_all(b"fresh\n").unwrap();
+        }
+        assert_eq!(fs::read_to_string(&log).unwrap(), "fresh\n");
+        assert_eq!(fs::metadata(log.with_extension("log.1")).unwrap().len(), payload.len() as u64 + 5);
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("linked.log");
+            std::os::unix::fs::symlink(dir.path().join("target.log"), &link).unwrap();
+            assert!(open_log(&link, false).is_err());
+        }
     }
 }

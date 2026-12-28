@@ -394,9 +394,18 @@ async fn export_backup_file(window: tauri::WebviewWindow, app: AppHandle, name: 
         return Err("Invalid backup file name.".to_string());
     }
     let dir = server::from_app(&app).data_dir().ok_or("The library folder is not known yet.")?;
-    let source = dir.join("backups").join(&name);
-    if !source.is_file() {
-        return Err("That backup file no longer exists.".to_string());
+    let backups_dir = dir.join("backups");
+    let backups_meta = std::fs::symlink_metadata(&backups_dir).map_err(|_| "That backup file no longer exists.".to_string())?;
+    if backups_meta.file_type().is_symlink() || !backups_meta.is_dir() {
+        return Err("The backups folder cannot be read safely.".to_string());
+    }
+    let source = backups_dir.join(&name);
+    let source_meta = std::fs::symlink_metadata(&source).map_err(|_| "That backup file no longer exists.".to_string())?;
+    if source_meta.file_type().is_symlink() || !source_meta.is_file() {
+        return Err("That backup file cannot be exported safely.".to_string());
+    }
+    if name.starts_with("fn-internet-before-restore-") && backups_dir.join(format!("{name}-wal")).exists() {
+        return Err("This set-aside library also has a write-ahead log file. Use Open folder to copy both files together.".to_string());
     }
     let ext = if name.ends_with(".ndjson") { "ndjson" } else { "sqlite" };
     let Some(target) = rfd::AsyncFileDialog::new()
@@ -465,6 +474,7 @@ fn tray_label(status: &ServerStatus) -> String {
     match status.state.as_str() {
         "running" => format!("Server running on port {}", status.port),
         "starting" => "Server starting…".to_string(),
+        "restoring" => "Restoring backup…".to_string(),
         "failed" => "Server needs attention".to_string(),
         _ => "Server stopped".to_string(),
     }
@@ -599,7 +609,7 @@ pub fn run() {
             let settings = overrides.effective(&saved);
             let data_dir = std::env::var_os("FN_INTERNET_DATA_DIR").map(PathBuf::from).or(development);
             let binary = server::bundled_binary()?;
-            let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log }, &settings);
+            let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log, no_automatic_backups: overrides.no_refresh }, &settings);
             server.start(&settings);
             app.manage(Pane::default());
             let app_version = app.package_info().version.to_string();

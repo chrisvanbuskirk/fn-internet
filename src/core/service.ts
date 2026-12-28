@@ -983,6 +983,8 @@ export class InternetService {
   credentialMode() { return this.credentials.mode(); }
   /** Text from an error nobody planned for, with every saved key taken out, for the log. */
   withoutSecrets(text: string): string { return this.credentials.redact(text); }
+  /** Wires OS credential-store load/unlock failures into the server failure log without leaking secrets. */
+  setCredentialStoreFailureReporter(reporter: (error: unknown) => void): void { this.credentials.setStoreFailureReporter(reporter); }
   /** Moves plain key files into encrypted ones. Only a person on this computer starts this. */
   credentialMigrate(waitMs?: number) { return this.credentials.migrate(waitMs); }
   /** Finishes a move a person began, if something stopped it. */

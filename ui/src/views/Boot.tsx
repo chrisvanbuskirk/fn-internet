@@ -17,14 +17,23 @@ const FAILURES: Record<string, { title: string; detail: string }> = {
   crashed: { title: 'The server stopped', detail: 'Your library is safe on disk. Try again, and check the log if this keeps happening.' },
 };
 
-/** Failures that going back to a backup can get past. A taken port or a full disk would meet the restored library too. */
-const RESTORABLE = ['library_damaged', 'startup_failed', 'startup_timeout', 'crashed'];
+/** Only database-related failures warrant offering backup recovery; credential or newer-version faults do not. */
+function restoreOffer(server: ServerStatus | null): 'primary' | 'secondary' | 'none' {
+  if (!server || server.state !== 'failed') return 'none';
+  if (server.error === 'library_damaged') return 'primary';
+  if (!['startup_failed', 'startup_timeout', 'crashed'].includes(server.error ?? 'crashed')) return 'none';
+  const detail = server.errorDetail ?? '';
+  if (/credential|newer version|first release|permission|mode 0700|mode 0600|symbolic link/i.test(detail)) return 'none';
+  return 'secondary';
+}
 
 export function Boot({ server, onChange }: { server: ServerStatus | null; onChange(status: ServerStatus): void }) {
   const [port, setPort] = useState(server?.port ?? 4317);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [showRestore, setShowRestore] = useState(false);
   const failure = server?.state === 'failed' ? FAILURES[server.error ?? 'crashed'] ?? FAILURES.crashed! : null;
+  const offer = restoreOffer(server);
   const act = async (work: () => Promise<unknown>) => {
     setBusy(true);
     setProblem(null);
@@ -37,7 +46,7 @@ export function Boot({ server, onChange }: { server: ServerStatus | null; onChan
   const restored = useCallback(async () => { setProblem(null); onChange(await native.serverStatus()); }, [onChange]);
   return (
     <div className="boot" data-tauri-drag-region>
-      {!failure && <p className="boot-wait"><span className="spinner" aria-hidden="true" />Starting…</p>}
+      {!failure && <p className="boot-wait"><span className="spinner" aria-hidden="true" />{server?.state === 'restoring' ? 'Restoring backup…' : 'Starting…'}</p>}
       {failure && (
         <div className="boot-card">
           <h1>{failure.title}</h1>
@@ -52,9 +61,14 @@ export function Boot({ server, onChange }: { server: ServerStatus | null; onChan
           <div className="actions">
             <button type="button" className="btn" disabled={busy} onClick={() => void act(() => native.restartServer())}><RotateCw size={14} />Try again</button>
             <button type="button" className="btn" onClick={() => void native.revealLogs()}><FileText size={14} />Show log</button>
+            {offer === 'secondary' && !showRestore && (
+              <button type="button" className="btn" disabled={busy} onClick={() => setShowRestore(true)}>Restore a backup…</button>
+            )}
           </div>
           {problem && <p className="error-text" role="alert">{problem}</p>}
-          {RESTORABLE.includes(server?.error ?? 'crashed') && <Section title="Go back to a backup"><RestoreList onProblem={setProblem} onRestored={restored} /></Section>}
+          {(offer === 'primary' || (offer === 'secondary' && showRestore)) && (
+            <Section title="Go back to a backup"><RestoreList onProblem={setProblem} onRestored={restored} /></Section>
+          )}
         </div>
       )}
     </div>
