@@ -115,6 +115,11 @@ export function HomeThemes({ appearance, compact = false }: { appearance: Theme;
   const which = view.designs.length > 1 ? ` It goes on ${view.design.name}, the design showing now.` : '';
   return (
     <>
+      {!compact && (
+        <div id="settings-home-schedule">
+          <HomeSchedule starters={view.starters} onChanged={() => { load(); bumpEpoch(); }} />
+        </div>
+      )}
       <Section title="Themes" footer={compact
         ? 'Pick a theme for Home. You can change or customize it later from Home or Settings.'
         : ((current ? 'Pick a theme for Home. Remix one to have the agent change it the way you ask, and Undo on Home goes back.'
@@ -127,11 +132,6 @@ export function HomeThemes({ appearance, compact = false }: { appearance: Theme;
           ))}
         </div>
       </Section>
-      {!compact && (
-        <div id="settings-home-schedule">
-          <HomeSchedule starters={view.starters} onChanged={() => { load(); bumpEpoch(); }} />
-        </div>
-      )}
     </>
   );
 }

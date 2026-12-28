@@ -1104,6 +1104,12 @@ body:has(.excerpt-sheet[open], .device-sheet[open], .sheet-backdrop) .browser-st
 .form-link-detail { margin-left: auto; color: var(--text-2); font-size: 12px }
 .form-link > svg { flex: none }
 
+.form-find { display: flex }
+.form-find .search input { background: var(--sunk) }
+/* A folded list keeps its rows' own padding and hairlines. */
+.form-sub > .has-link { padding: 0 }
+.form-sub > .has-link > .form-item { min-height: 44px; padding: 11px 16px }
+.form-sub > .has-face { --inset: 57px }
 .form-disclosure > summary { display: flex; align-items: center; gap: 8px; font-size: 13px }
 .form-disclosure > summary:hover { background: var(--hover) }
 .form-disclosure > summary::after { content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px 0 auto; border-right: 1.5px solid var(--text-3); border-bottom: 1.5px solid var(--text-3); transform: rotate(-45deg); transition: transform .12s }
