@@ -2,12 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api.ts';
 import { useApp } from '../../lib/context.ts';
 import { plural } from '../../lib/format.ts';
+import type { WizardCollectTarget } from '../../lib/setup-collect.ts';
 import type { RefreshProgress, SyncResult } from '../../lib/types.ts';
 import { ReadyIllustration, WizardIcon } from './WizardIcons.tsx';
-
-export type WizardCollectTarget =
-  | { id: string; kind: 'source'; sourceId: string; name: string }
-  | { id: string; kind: 'section'; section: 'bluesky' | 'mastodon'; name: string };
 
 interface RowState {
   status: 'pending' | 'running' | 'done' | 'error';
