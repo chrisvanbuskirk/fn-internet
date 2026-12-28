@@ -13326,8 +13326,8 @@
     "/agent/local-model/test": {
       "post": {
         "operationId": "testLocalModelConfig",
-        "summary": "Test connectivity and discover models on the configured local or Tailscale server",
-        "description": "Host computer only; does not accept Idempotency-Key. Resolves the host with DNS pinning to confirm it stays on loopback, private LAN, or Tailscale (requiring https:// outside loopback), then calls GET /models.",
+        "summary": "Test the configured local or Tailscale server, and whether its model can answer",
+        "description": "Host computer only; does not accept Idempotency-Key. Resolves the host with DNS pinning to confirm it stays on loopback, private LAN, or Tailscale (requiring https:// outside loopback), calls GET /models, and has the default model answer a tiny question with the agent's own instructions and tools, which can take two minutes if the model has to load. It stops at the first words or tool call, runs no tool, and sends nothing from the library. `ok` is false when the model can't answer, and `message` says why, with what the server said.",
         "parameters": [
           {
             "name": "X-Fn-Internet-Agent",

@@ -369,14 +369,9 @@ export function LocalModelPanel() {
         });
         applyLoaded(saved, true);
         setApiKey('');
-        try {
-          const probe = await agentApi<LocalModelTestResult>('/agent/local-model/test', { method: 'POST', body: {} });
-          setTestResult(probe);
-          announce(`Local model saved. ${probe.message}`);
-        } finally {
-          refreshAgentStatus();
-          bumpEpoch();
-        }
+        announce('Local model saved.');
+        await runTest(runConnectionTest);
+        bumpEpoch();
       } catch (error) {
         setProblem(error instanceof Error ? error.message : 'Could not save the local model server.');
       }
@@ -405,6 +400,11 @@ export function LocalModelPanel() {
         if (patch.searchProvider !== undefined) setSearchProvider(saved.searchProvider ?? '');
         refreshAgentStatus();
         announce(notice);
+        // What the last test said was about another model.
+        if (patch.defaultModel !== undefined) {
+          setTestResult(null);
+          await runTest(runConnectionTest);
+        }
       } catch (error) {
         setProblem(error instanceof Error ? error.message : 'Could not update local model settings.');
         if (patch.defaultModel !== undefined) setDefaultModel(config.defaultModel ?? '');
@@ -476,12 +476,12 @@ export function LocalModelPanel() {
           }
         >
           <div className="form-sub">
-            {testResult && (
+            {testResult && !testing && (
               <StatusRow state={testResult.ok ? 'on' : 'problem'} hint={`Tested ${moment(testResult.checkedAt)}`}>
                 {testResult.message}
               </StatusRow>
             )}
-            {!testResult && config.configured && config.status.checkedAt && (
+            {!testResult && !testing && config.configured && config.status.checkedAt && (
               <StatusRow state={state} hint={`Checked ${moment(config.status.checkedAt)}`}>
                 {config.status.problem ?? `Connected to ${host} (${config.status.models.length} ${config.status.models.length === 1 ? 'model' : 'models'}).`}
               </StatusRow>
@@ -493,13 +493,14 @@ export function LocalModelPanel() {
               <Field
                 id="local-model-url"
                 label="Server URL"
-                hint="Use https:// for Tailscale or LAN servers (for example, https://your-mac.tailnet.ts.net/v1), or http://127.0.0.1:1234/v1 on this computer. /v1 is added automatically if omitted."
+                hint="On this computer, Ollama is usually localhost:11434 and LM Studio localhost:1234. A server on your network or tailnet needs https://, such as https://your-mac.tailnet.ts.net. Load a model that can use tools, with a context of 16,000 tokens or more."
               >
                 <input
                   id="local-model-url"
-                  type="url"
+                  inputMode="url"
                   value={baseUrl}
-                  placeholder="https://your-mac.tailnet.ts.net/v1"
+                  placeholder="http://localhost:11434"
+                  autoCapitalize="none"
                   maxLength={512}
                   autoComplete="off"
                   spellCheck={false}
@@ -539,6 +540,7 @@ export function LocalModelPanel() {
                   <select
                     id="local-model-default"
                     value={defaultModel}
+                    disabled={saving || testing}
                     onChange={event => {
                       const next = event.currentTarget.value;
                       setDefaultModel(next);
@@ -606,7 +608,8 @@ export function LocalModelPanel() {
                 Manage search API keys
               </ActionRow>
               {problem && <p className="error-text" role="alert">{problem}</p>}
-              <ActionRow submit disabled={saving || testing}>{saving ? 'Saving…' : 'Save and test'}</ActionRow>
+              {testing && <StatusRow state="off">Asking the model a test question. One that has to load first can take a minute or two.</StatusRow>}
+              <ActionRow submit disabled={saving || testing}>{testing ? 'Testing…' : saving ? 'Saving…' : 'Save and test'}</ActionRow>
             </form>
             {config.configured && (
               <ActionRow disabled={saving || testing || isDirty} onClick={() => void runTest(runConnectionTest)} detail={isDirty ? 'Save first' : 'Local / Tailscale'}>
