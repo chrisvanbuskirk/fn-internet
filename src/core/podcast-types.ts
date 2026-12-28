@@ -39,7 +39,8 @@ export const podcastSettingsChange = podcastSettingsPatch.refine(value => Object
 export type PodcastSettings = z.infer<typeof podcastSettings>;
 
 /** The download and transcript choices a show follows until someone sets it up on its own page. Nothing that removes. */
-export type PodcastDefaults = Pick<PodcastSettings, 'hours' | 'latest' | 'newEpisodes' | 'transcripts'>;
+export const PODCAST_DEFAULT_KEYS = ['hours', 'latest', 'newEpisodes', 'transcripts'] as const satisfies readonly (keyof PodcastSettings)[];
+export type PodcastDefaults = Pick<PodcastSettings, typeof PODCAST_DEFAULT_KEYS[number]>;
 /** The least, most, and standard storage for all podcast audio in a library, in MiB. 20 GiB, as the owner chose. */
 export const PODCAST_LIBRARY_MIB = { least: 1024, most: 1_048_576, standard: 20_480 } as const;
 export const PODCAST_AUTO_CHAPTERS = 'podcast.autoChapters';

@@ -11,7 +11,7 @@ import { Switch } from './ui.tsx';
 const GiB = 1024;
 
 /**
- * The Podcasts defaults, which every show nobody set up on its own page follows, and one storage ceiling for all podcast
+ * The Podcasts defaults, which every show without download or transcript choices of its own follows, and one storage ceiling for all podcast
  * audio. The core decides what each means. This only shows them and saves what the person changes.
  */
 export function PodcastLibrarySettings() {
@@ -39,7 +39,7 @@ export function PodcastLibrarySettings() {
   const limitChanged = Number.isInteger(limitValue) && limitValue >= 1 && limitValue <= 1024 && limitValue * GiB !== library.limitMiB;
   return <>
     <Section title="Defaults for every show" footer={<>
-      <p>{library.following} of {library.shows} {library.shows === 1 ? 'show follows' : 'shows follow'} these. A show you set up on its own page keeps its own settings. How long audio stays is set on each show, because it removes things.</p>
+      <p>{library.following} of {library.shows} {library.shows === 1 ? 'show follows' : 'shows follow'} these. A show with its own choices keeps them until you choose Use podcast defaults in its settings. How long audio stays is set on each show, because it removes things.</p>
     </>}>
       <fieldset className="podcast-schedule form-sub" disabled={busy}><ScheduleEditor id="downloads-default" hours={d.hours} inherited={[7]} canTurnOff nextAt={null} onSave={hours => save({ defaults: { hours: hours ?? [] } })} /></fieldset>
       <Switch label="Download new episodes when a refresh finds them" hint="A newly added show starts with its newest playable episode." disabled={busy} checked={d.newEpisodes} onChange={next => void save({ defaults: { newEpisodes: next } })} />

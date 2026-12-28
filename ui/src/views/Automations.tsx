@@ -319,7 +319,7 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
               <span className="hint">{hoursText(item.hours)}</span>
             </LinkRow>
           ) : item.kind === 'section' ? (
-            <LinkRow key={`section:${item.section}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#settings/${CONNECTION_SETTINGS[item.section] ?? 'library'}`} onClick={event => { event.preventDefault(); openSettings((CONNECTION_SETTINGS[item.section] ?? 'library') as never); }} detail={nextText(item.nextAt)}>
+            <LinkRow key={`section:${item.section}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#settings/${CONNECTION_SETTINGS[item.section] ?? 'library'}`} onClick={event => { event.preventDefault(); openSettings((CONNECTION_SETTINGS[item.section] ?? 'library') as never, item.section === 'rss' ? 'settings-websites' : undefined); }} detail={nextText(item.nextAt)}>
               <span className="form-link-title">{SECTION_NAMES[item.section]}</span>
               <span className="hint">{item.from === 'default' ? 'Same as default' : hoursText(item.hours)}</span>
             </LinkRow>

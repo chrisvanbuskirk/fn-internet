@@ -77,13 +77,14 @@ test('settingsSectionFromHash maps every alias, fallback, and migrated account/p
     ['#connection/bluesky', 'account-bluesky'],
     ['#connection/mastodon', 'account-mastodon'],
     ['#connection/podcasts', 'podcasts'],
+    ['#connection/websites', 'library'],
   ];
   for (const [input, expected] of cases) {
     assert.equal(settingsSectionFromHash(input), expected, `expected ${input} -> ${expected}`);
   }
 
   // Empty, content views, and per-source pages are not Settings modal routes.
-  for (const nonSettings of ['', '#', '   ', '#today', '#connections', '#connection/websites', '#connection/source/rss-1']) {
+  for (const nonSettings of ['', '#', '   ', '#today', '#connections', '#connection/source/rss-1']) {
     assert.equal(settingsSectionFromHash(nonSettings), null, `expected ${nonSettings} -> null`);
   }
 });

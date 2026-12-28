@@ -477,6 +477,46 @@ test('shows nobody set up follow the Podcasts defaults, and a show set up on its
   assert.deepEqual(service.podcasts.settings(one.id).hours, []);
 });
 
+test('a switch that has no default leaves a show following the defaults, and a show can go back to them', async t => {
+  const { service, sources } = await library(t);
+  const [one, two] = sources;
+  const show = service.podcasts;
+  // As the window saves: every setting, with one changed.
+  show.configure(one.id, { ...show.settings(one.id), queueNewEpisodes: true });
+  assert.equal(show.status(one.id).followsDefaults, true, 'Up Next is not one of the defaults');
+  show.setLibrary({ defaults: { transcripts: 'publisher' } });
+  assert.equal(show.settings(one.id).transcripts, 'publisher', 'so a change to the defaults still reaches it');
+  assert.equal(show.settings(one.id).queueNewEpisodes, true, 'and its own switch stays');
+
+  show.configure(two.id, { ...show.settings(two.id), newEpisodes: true });
+  assert.equal(show.status(two.id).followsDefaults, false);
+  show.setLibrary({ defaults: { latest: 5 } });
+  assert.equal(show.settings(two.id).latest, 3, 'a show with a choice of its own keeps all four');
+  show.configure(two.id, { ...show.settings(two.id), ...show.library().defaults });
+  assert.equal(show.status(two.id).followsDefaults, true, 'saving the same choices as the defaults follows them again');
+  assert.equal(show.library().following, 2);
+  show.setLibrary({ defaults: { latest: 4 } });
+  assert.equal(show.settings(two.id).latest, 4);
+});
+
+test('a show set up before by one switch, with a copy of the defaults, goes back to following them', async t => {
+  const { service, sources } = await library(t);
+  const [one] = sources;
+  const { notify: _notify, ...copied } = service.podcasts.settings(one.id);
+  service.store.settingSet(`podcast.settings.${one.id}`, copied);
+  assert.equal(service.podcasts.status(one.id).followsDefaults, false, 'nothing changes until someone asks');
+  service.podcasts.configure(one.id, { ...service.podcasts.settings(one.id), ...service.podcasts.library().defaults });
+  assert.equal(service.podcasts.status(one.id).followsDefaults, true);
+});
+
+test('raising how many the defaults take reaches out when a show following them queues new episodes', async t => {
+  const { service, sources } = await library(t);
+  assert.equal(service.podcasts.libraryPreview({ defaults: { latest: 9 } }).reachesOut, false);
+  service.podcasts.configure(sources[0].id, { ...service.podcasts.settings(sources[0].id), queueNewEpisodes: true });
+  assert.equal(service.podcasts.status(sources[0].id).followsDefaults, true);
+  assert.equal(service.podcasts.libraryPreview({ defaults: { latest: 9 } }).reachesOut, true);
+});
+
 test('the library ceiling holds automatic downloads, lets one someone asks for run, and removes nothing', async t => {
   const { service, sources, item, requests } = await library(t);
   assert.equal(service.podcasts.library().limitMiB, 20 * 1024, '20 GiB unless changed');

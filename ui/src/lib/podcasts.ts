@@ -22,10 +22,10 @@ export interface TranscriptionStatus { available: boolean; ffmpeg: boolean; whis
 export interface PodcastStatus {
   sourceId: string; settings: PodcastSettings; paused: boolean; nextAt: string | null; lastRunAt: string | null;
   storage: { downloads: number; bytes: number; pinned: number; transcripts: number; readyToTranscribe?: number }; jobs: PodcastJob[]; transcription: TranscriptionStatus; maxFileMiB: number;
-  /** True while nobody has set this show up on its own page, so it follows the Podcasts defaults. */
+  /** True while the show has no download or transcript choices of its own, so they're the Podcasts defaults. */
   followsDefaults: boolean;
 }
-/** What every show follows until it's set up on its own page. */
+/** What every show follows until it has a choice of its own here. */
 export type PodcastDefaults = Pick<PodcastSettings, 'hours' | 'latest' | 'newEpisodes' | 'transcripts'>;
 /** The Podcasts defaults, and one storage ceiling for all podcast audio, in MiB. */
 export interface PodcastLibrary { defaults: PodcastDefaults; limitMiB: number; autoChapters?: boolean; bytes: number; full: boolean; shows: number; following: number; transcription: TranscriptionStatus }

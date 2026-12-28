@@ -22171,7 +22171,7 @@
           },
           "followsDefaults": {
             "type": "boolean",
-            "description": "True while nobody has set this show up on its own page, so its download and transcript choices are the Podcasts defaults."
+            "description": "True while the show has no download or transcript choices of its own, so they are the Podcasts defaults. A show whose choices are saved the same as the defaults follows them."
           }
         },
         "required": [

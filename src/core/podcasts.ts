@@ -8,7 +8,7 @@ import { uploadElevenLabsSpeechToText, type ElevenLabsTranscriber } from '../con
 import { privateDirectory } from './credentials.js';
 import { podcastAudio } from './podcast-audio.js';
 import { isDue, nextRun } from './schedule.js';
-import { PODCAST_AUTO_CHAPTERS, PODCAST_DEFAULTS, PODCAST_LIBRARY_MIB, UP_NEXT_LIMIT, queueChange, upNextPlanInput, type QueueChange, type UpNext, type UpNextPlan, podcastLibraryChange, podcastSettings, podcastSettingsChange, podcastSettingsPatch, transcriptSpeakersPatch, type PodcastDefaults, type PodcastSettings, type PodcastJob, type PodcastJobKind, type PodcastJobStage, type PodcastTranscriptOrigin, type PodcastTranscriptProvider, type TranscriptSegment } from './podcast-types.js';
+import { PODCAST_AUTO_CHAPTERS, PODCAST_DEFAULT_KEYS, PODCAST_DEFAULTS, PODCAST_LIBRARY_MIB, UP_NEXT_LIMIT, queueChange, upNextPlanInput, type QueueChange, type UpNext, type UpNextPlan, podcastLibraryChange, podcastSettings, podcastSettingsChange, podcastSettingsPatch, transcriptSpeakersPatch, type PodcastDefaults, type PodcastSettings, type PodcastJob, type PodcastJobKind, type PodcastJobStage, type PodcastTranscriptOrigin, type PodcastTranscriptProvider, type TranscriptSegment } from './podcast-types.js';
 import { elevenLabsKeyterms, ffmpegExecutable, ffprobeExecutable, parseElevenLabsTranscript, parseTranscript, podcastTools, transcribePodcast, transcriptionStatus, type PodcastTranscriber } from './podcast-transcripts.js';
 import { PLAYBACK_DEFAULTS, type EpisodePlayback, type PlaybackPatch, type PlaybackPreferences, type ShowPlayback } from './podcast-playback.js';
 import { playbackChange } from './podcast-types.js';
@@ -244,10 +244,14 @@ export class PodcastLibrary {
     const silenceState = !result ? 'off' : result.spans !== null ? 'ready' : result.failed ? 'failed' : ffmpegExecutable(this.tools) ? 'pending' : 'unavailable';
     return { sourceId: item.sourceId, settings, silenceState, silences: result?.spans ?? [] };
   }
-  /** A show's own settings, or the Podcasts defaults until someone sets it up on its own page. */
+  /** What's stored for a show. The choices the Podcasts defaults make are in it only once the show makes its own. */
+  private ownSettings(id: string): Partial<PodcastSettings> {
+    return (this.store.settingGet(`podcast.settings.${id}`) ?? {}) as Partial<PodcastSettings>;
+  }
+  /** A show's own settings, with the Podcasts defaults for the choices they make until the show makes its own. */
   settings(id: string): PodcastSettings {
     this.source(id);
-    return { ...podcastSettings.parse(this.store.settingGet(`podcast.settings.${id}`) ?? this.defaults()), notify: this.store.podcasts.notifyEnabled(id) };
+    return { ...podcastSettings.parse({ ...(this.followsDefaults(id) ? this.defaults() : {}), ...this.ownSettings(id) }), notify: this.store.podcasts.notifyEnabled(id) };
   }
   private relatedRows(id: string) {
     this.source(id);
@@ -265,8 +269,11 @@ export class PodcastLibrary {
     const refresh = this.store.podcasts.pendingRelease(this.now());
     return refresh ? this.store.atomically(() => this.store.podcasts.takeRelease(refresh)) : null;
   }
-  /** Whether a show follows the Podcasts defaults, because nobody set it up on its own page. */
-  followsDefaults(id: string): boolean { return this.store.settingGet(`podcast.settings.${id}`) === undefined; }
+  /** Whether a show follows the Podcasts defaults, because nobody gave it download or transcript choices of its own. */
+  followsDefaults(id: string): boolean {
+    const own = this.ownSettings(id);
+    return !PODCAST_DEFAULT_KEYS.some(key => key in own);
+  }
   /** The Podcasts defaults. A damaged row is no defaults, never an error, so no show stops working over it. */
   defaults(): PodcastDefaults {
     const stored = podcastSettings.safeParse(this.store.settingGet(PODCAST_DEFAULTS) ?? {});
@@ -295,8 +302,9 @@ export class PodcastLibrary {
     const change = podcastLibraryChange.parse(input);
     const current = this.defaults();
     const defaults: PodcastDefaults = { ...current, ...change.defaults, hours: [...new Set(change.defaults?.hours ?? current.hours)].sort((a, b) => a - b) };
+    const queues = () => this.store.allSources().some(source => source.connectorId === 'podcast' && this.followsDefaults(source.id) && this.ownSettings(source.id).queueNewEpisodes);
     const reachesOut = defaults.hours.some(hour => !current.hours.includes(hour)) ||
-      ((defaults.hours.length > 0 || defaults.newEpisodes) && defaults.latest > current.latest) ||
+      (defaults.latest > current.latest && (defaults.hours.length > 0 || defaults.newEpisodes || queues())) ||
       (defaults.newEpisodes && !current.newEpisodes) || (defaults.transcripts !== 'manual' && defaults.transcripts !== current.transcripts);
     return { defaults, limitMiB: change.limitMiB ?? this.libraryLimit(), autoChapters: change.autoChapters ?? this.autoChapters(), reachesOut, following: this.library().following };
   }
@@ -712,7 +720,11 @@ export class PodcastLibrary {
       if (this.alertsOnly(current, settings, change)) return false;
       for (const file of this.candidates(id, settings, false)) this.store.podcasts.forgetFile(file.itemId);
       const { notify: _notify, ...audio } = settings;
-      this.store.settingSet(`podcast.settings.${id}`, audio);
+      // One switch on a show must not cut it off from the defaults, so their choices are kept only where the show's differ.
+      const { hours, latest, newEpisodes, transcripts, ...rest } = audio;
+      const defaults = this.defaults();
+      const follows = PODCAST_DEFAULT_KEYS.every(key => JSON.stringify(audio[key]) === JSON.stringify(defaults[key]));
+      this.store.settingSet(`podcast.settings.${id}`, follows ? rest : { hours, latest, newEpisodes, transcripts, ...rest });
       // A changed schedule starts from now, so enabling it never downloads an old missed slot immediately.
       this.store.settingSet(`podcast.last.${id}`, new Date(this.now()).toISOString());
       this.store.podcasts.cancelAutomatic(id);
