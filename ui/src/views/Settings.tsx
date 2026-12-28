@@ -6,6 +6,7 @@ import { useApp, useTask } from '../lib/context.ts';
 import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
+import { tailnetConflict } from '../lib/tailnet.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
 import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
@@ -582,7 +583,7 @@ function TailnetSection({ settings, info, onSettings, onPairQr }: {
       )}
       {missing && <p className="error-text">The Tailscale route is missing. Share again to restore it.</p>}
       {status?.funnel && <p className="error-text">This route is also public through Tailscale Funnel. fn internet has no login of its own. Turn Funnel off in Tailscale.</p>}
-      {status?.conflict && <p className="error-text">Another service uses HTTPS port {settings.tailnetPort} on this computer. Nothing was changed.</p>}
+      {status?.conflict && <p className="error-text">{tailnetConflict(settings.tailnetPort, status.conflictTarget)}</p>}
       {consent && <p className="hint">Tailscale Serve must be approved once for this tailnet. <ExternalLink url={consent}>Approve in Tailscale</ExternalLink> Then share again.</p>}
       {status && !status.installed && <LinkRow url="https://tailscale.com/download" icon={Download}>Get Tailscale</LinkRow>}
       {ready && !status?.conflict && (!sharing || !status?.served) && <ActionRow icon={Share2} disabled={busy} onClick={() => void run(async () => {
@@ -773,7 +774,7 @@ function KeysSection() {
   const [choosing, setChoosing] = useState(false);
   useEffect(() => { void loadKeys().catch(() => {}); }, [epoch, loadKeys]);
   if (!keys) return null;
-  const { tag, on, detail } = keysRow(keys);
+  const { tag, on, detail } = keysRow(keys, inApp && import.meta.env.DEV);
   return (
     <Section id="settings-keys" title="Saved keys">
       <StatusRow state={on ? 'on' : STOPPED_KEYS.has(keys.state) ? 'problem' : 'off'} hint={detail}>{tag}</StatusRow>
