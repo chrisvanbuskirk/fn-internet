@@ -996,7 +996,11 @@ export class PodcastLibrary {
   }
   hours() { return [...new Set(this.store.allSources().filter(source => source.connectorId === 'podcast' && source.enabled).flatMap(source => this.settings(source.id).hours))]; }
   anyDue() { return this.store.allSources().some(source => source.connectorId === 'podcast' && source.enabled && this.due(source.id)); }
-  private due(id: string) { const since = this.store.settingGet(`podcast.last.${id}`); return isDue(this.settings(id).hours, typeof since === 'string' ? Date.parse(since) : this.now(), this.now()); }
+  /** A show added since the defaults were chosen counts from when it was added, so its first time isn't missed. */
+  private due(id: string) {
+    const last = this.store.settingGet(`podcast.last.${id}`);
+    return isDue(this.settings(id).hours, Date.parse(typeof last === 'string' ? last : this.source(id).createdAt), this.now());
+  }
   async scheduled() {
     for (const source of this.store.allSources().filter(source => source.connectorId === 'podcast')) {
       // Cleanup follows explicitly chosen rules even when downloads are paused.

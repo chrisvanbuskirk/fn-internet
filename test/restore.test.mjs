@@ -272,3 +272,83 @@ test('a backups folder can be a link to another folder', { skip: process.platfor
   assert.ok(restoreLibrary(dir, backup, new Date()).setAside);
   assert.deepEqual(notes(dir), ['Before']);
 });
+
+/** What a restore in the app does with every setting a library stores, by its key or the start of it. */
+const SETTINGS = {
+  // As they are now, because they're what a person allows or this computer has.
+  now: ['agent.localModel', 'agent.readable', 'agent.webSearch', 'backup.settings', 'channel.', 'channel.mastodon.account', 'speech.settings'],
+  // As they are now, with the backup filling in what the library in use never had.
+  filled: ['podcast.autoChapters', 'podcast.checked.', 'podcast.defaults', 'podcast.last.', 'podcast.libraryMaxMiB', 'podcast.noTranscript.', 'podcast.playback.defaults', 'podcast.settings.'],
+  // The same, one chat or automation at a time.
+  bindings: ['agent.localModel.chatEndpoints', 'agent.localModel.automationEndpoints'],
+  backup: ['home.choice', 'home.schedule', 'home.schedule.before', 'rss.fullText.', 'schedule.default', 'schedule.section.'],
+  // Left out on purpose: keep limits, setup, which reads as finished without it, and what podcast jobs were asked for, because the jobs go.
+  gone: ['onboarding.state', 'podcast.elevenlabsDispatched.', 'podcast.provider.', 'podcast.request.', 'retention.backedUp', 'retention.default', 'retention.lastSweep', 'retention.section.', 'retention.sweptOn'],
+  // A restored library is another library to a phone.
+  fresh: ['library.id'],
+};
+const PODCASTS = SETTINGS.filled.filter(key => key !== 'podcast.noTranscript.');
+const named = key => key === 'channel.' ? 'channel.x' : key.endsWith('.') ? `${key}one` : key;
+
+test('every setting the library stores has a place in the list above', () => {
+  const core = fileURLToPath(new URL('../src/core/', import.meta.url));
+  const source = readdirSync(core).filter(name => name.endsWith('.ts')).map(name => readFileSync(join(core, name), 'utf8')).join('\n');
+  const constants = new Map([...source.matchAll(/const ([A-Z][A-Z_]+) = '([^']+)'/g)].map(([, name, value]) => [name, value]));
+  const written = new Set();
+  for (const [, given] of source.matchAll(/settingSet\(([^,]+),/g)) {
+    // Inside the store itself, and the count of messages sent, which another test here covers.
+    if (/^key(: string)?$/.test(given)) continue;
+    if (given === 'allowedKey(channel)') { written.add('channel.'); continue; }
+    if (given === 'dispatchKey') { written.add('podcast.elevenlabsDispatched.'); continue; }
+    const key = /^[A-Z_]+$/.test(given) ? constants.get(given)
+      : given.replace(/^['`]|['`]$/g, '').replace(/\$\{([A-Z_]+)\}/g, (_, name) => constants.get(name)).replace(/\$\{.*$/, '');
+    assert.match(String(key), /^[a-z]+\.[A-Za-z.]+$/, `can't tell which setting ${given} is`);
+    written.add(key);
+  }
+  written.add('library.id');
+  const listed = Object.values(SETTINGS).flat();
+  assert.deepEqual([...written].sort(), [...listed].sort(), 'a new setting needs a decision about restores: keep it, carry it, or say why it goes');
+});
+
+/** A backup whose settings all say "backup", and the library since, whose settings all say "now". */
+async function settled(t) {
+  const { dir, backup } = await library(t);
+  const fill = (path, value) => {
+    const db = new DatabaseSync(path);
+    const set = db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)');
+    for (const key of Object.values(SETTINGS).flat()) {
+      if (SETTINGS.bindings.includes(key)) set.run(key, JSON.stringify({ both: value, [value]: value }));
+      else set.run(named(key), JSON.stringify(value));
+    }
+    for (const key of [...SETTINGS.filled, 'channel.']) set.run(`${key}only-${value}`, JSON.stringify(value));
+    db.close();
+  };
+  fill(join(dir, 'backups', backup), 'backup');
+  fill(join(dir, FILE), 'now');
+  const settings = () => Object.fromEntries(read(join(dir, FILE), 'SELECT key, value FROM library_settings').map(row => [row.key, JSON.parse(row.value)]));
+  return { dir, backup, settings };
+}
+
+test('a restore in the app drops no setting silently', async t => {
+  const { dir, backup, settings } = await settled(t);
+  restoreLibrary(dir, backup, new Date());
+  const after = settings();
+  for (const key of [...SETTINGS.now, ...SETTINGS.filled]) assert.equal(after[named(key)], 'now', key);
+  for (const key of SETTINGS.backup) assert.equal(after[named(key)], 'backup', key);
+  for (const key of SETTINGS.gone) assert.equal(after[named(key)], undefined, key);
+  for (const key of SETTINGS.filled) assert.deepEqual([after[`${key}only-now`], after[`${key}only-backup`]], ['now', 'backup'], key);
+  for (const key of SETTINGS.bindings) assert.deepEqual(after[key], { both: 'now', now: 'now', backup: 'backup' }, key);
+  assert.equal(after['channel.only-backup'], undefined, 'sending someone allowed back then is not allowed again');
+  assert.match(after['library.id'], /^[0-9a-f-]{36}$/);
+});
+
+test('beside a library too damaged to read, podcast choices start again and chats still know their local model server', async t => {
+  const { dir, backup, settings } = await settled(t);
+  writeFileSync(join(dir, FILE), Buffer.alloc(8192, 'x'));
+  restoreLibrary(dir, backup, new Date());
+  const after = settings();
+  for (const key of PODCASTS) assert.equal(after[named(key)], undefined, key);
+  assert.equal(after['podcast.noTranscript.one'], 'backup', 'a transcript someone removed is not made again');
+  for (const key of SETTINGS.bindings) assert.deepEqual(after[key], { both: 'backup', backup: 'backup' }, key);
+  assert.equal(after['agent.localModel'], undefined);
+});

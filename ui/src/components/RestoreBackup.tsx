@@ -28,8 +28,10 @@ export function ConfirmRestore({ file, broken = false, busy, onRestore, onCancel
       <p>{broken
         ? `The library goes back to how it was on ${moment(file.createdAt)}. The one that won’t open is kept in the backups folder, in case anything can still be read from it.`
         : `The library goes back to how it was on ${moment(file.createdAt)}, without anything added since. The one you have now is set aside whole in this list, and restoring that brings it back.`}</p>
-      <p>Saved keys and paired devices stay. Keep limits and automations are turned off until you choose them again, and downloaded episodes need downloading again.</p>
-      {broken && <p>What’s shared with the agent, the local model, voices, sending from your accounts, and the second backup folder may need choosing again too.</p>}
+      <p>{broken
+        ? 'Saved keys and paired devices stay.'
+        : 'Saved keys and paired devices stay, and so do your current choices for podcasts, voices, the local model, backups, sending from your accounts, and what’s shared with the agent.'} Keep limits and automations are turned off until you choose them again, and downloaded episodes need downloading again.</p>
+      {broken && <p>Podcast choices, voices, the local model, what’s shared with the agent, sending from your accounts, and the second backup folder may need choosing again too.</p>}
       <div className="form-buttons">
         <button type="button" className="btn" disabled={busy} autoFocus onClick={onCancel}>Cancel</button>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={onRestore}>{busy ? 'Restoring…' : 'Restore'}</button>

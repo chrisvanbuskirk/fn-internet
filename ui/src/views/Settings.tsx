@@ -773,7 +773,7 @@ function KeysSection() {
   const [choosing, setChoosing] = useState(false);
   useEffect(() => { void loadKeys().catch(() => {}); }, [epoch, loadKeys]);
   if (!keys) return null;
-  const { tag, on, detail } = keysRow(keys);
+  const { tag, on, detail } = keysRow(keys, inApp && import.meta.env.DEV);
   return (
     <Section id="settings-keys" title="Saved keys">
       <StatusRow state={on ? 'on' : STOPPED_KEYS.has(keys.state) ? 'problem' : 'off'} hint={detail}>{tag}</StatusRow>
