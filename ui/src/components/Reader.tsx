@@ -12,6 +12,7 @@ import type { Item, SectionFilter } from '../lib/types.ts';
 import { Answers, AskField } from './Ask.tsx';
 import { ChatSoFar } from './StoredChat.tsx';
 import { Avatar, Detail, kindOf, Picture, type ItemTextPatch } from './ItemPane.tsx';
+export type { ItemTextPatch } from './ItemPane.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from './Menu.tsx';
 import { PageBeside } from './PagePane.tsx';
 import { Face, PostInList, PostNetwork, postFace } from './Post.tsx';

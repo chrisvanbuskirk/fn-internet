@@ -15,7 +15,7 @@ import { useSpeech } from '../lib/speech.tsx';
 import { settledMessages } from '../lib/live-turn.ts';
 import { notReadyReason } from '../lib/runtimes.ts';
 import type { AgentChat, AgentRuntimeStatus, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
-import { AgentSettingsLink, Answers, AskField, BusyElsewhere, FirstUseNotice, ModelMenu, NotReady, runtimeChoices, RuntimeSelect, runtimeTooltip, scheduleScrollToBottom, useCopy, useStickToBottom } from '../components/Ask.tsx';
+import { AgentSettingsLink, Answers, AskField, BusyElsewhere, FirstUseNotice, NotReady, runtimeChoices, RuntimeFooter, scheduleScrollToBottom, useCopy, useStickToBottom } from '../components/Ask.tsx';
 import { ChatSoFar, loadChat, Message, messageCopy, useStoredChatPoll } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { useMentions } from '../components/Mentions.tsx';
@@ -138,11 +138,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
       <BusyElsewhere />
       {!runtime.ready && <NotReady runtime={runtime} />}
       <p className="ask-state">
-        {!chat?.runtime && switcherChoices.length > 1
-          ? <RuntimeSelect runtime={runtime} choices={switcherChoices} disabled={busy} title={runtimeTooltip(runtime)} />
-          : <span title={runtimeTooltip(runtime)}>{runtime.name}</span>}
-        {runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />}
-        {runtime.ready && runtime.method === 'apiKey' && <span title="API key, billed to that key"> · API key</span>}
+        <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!chat?.runtime} model={model} onModelChange={setModel} busy={busy} />
       </p>
     </form>
   );

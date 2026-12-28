@@ -10,7 +10,7 @@ import { SHOW_CHOICES, sectionChoices, type Show } from '../lib/list-filter.ts';
 import type { Item, ItemPage, SectionFilter } from '../lib/types.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { CollectButton } from '../components/CollectButton.tsx';
-import { Reader } from '../components/Reader.tsx';
+import { Reader, type ItemTextPatch } from '../components/Reader.tsx';
 import { Empty, Picker, SearchBox, Segmented } from '../components/ui.tsx';
 
 const SECTIONS: Partial<Record<View, { title: string; connector?: string; noun: string; empty: string }>> = {
@@ -68,7 +68,7 @@ export function Archive() {
     if (keep) return { ...current, items: current.items.map(item => item.id === updated.id ? { ...item, ...updated } : item) };
     return { ...current, items: current.items.filter(item => item.id !== updated.id), total: Math.max(0, current.total - 1), nextOffset: current.nextOffset === null ? null : Math.max(0, current.nextOffset - 1) };
   }), [saved, setData, unreadOnly]);
-  const onPatch = useCallback((patch: Pick<Item, 'id'> & Partial<Pick<Item, 'hasText' | 'textWhole' | 'textTruncated'>>) => setData(current => (
+  const onPatch = useCallback((patch: ItemTextPatch) => setData(current => (
     current ? { ...current, items: current.items.map(item => item.id === patch.id ? { ...item, ...patch } : item) } : current
   )), [setData]);
 

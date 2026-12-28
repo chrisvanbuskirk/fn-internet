@@ -72,7 +72,6 @@ function usePlayback() {
     setDurationState(next);
   }, []);
   const currentTime = useCallback(() => timeRef.current, []);
-  const currentDuration = useCallback(() => durationRef.current, []);
   const speed = track?.detail.playback?.settings.speed ?? 1;
   const skipSponsors = track?.detail.playback?.settings.skipSponsors ?? false;
   const chosenTime = useRef<number | null>(null);
@@ -536,12 +535,12 @@ function usePlayback() {
   const sleepTimerLabel = sleepTimerShortLabel(sleepTimer);
   // Keep high-frequency time ticks in their own context while keeping low-frequency duration and scrub updates here.
   const playbackValue = useMemo(() => ({
-    excerpt, setExcerpt, track, playing, duration, seekTick, currentTime, currentDuration, speed, setSpeed, skipSponsors, setSkipSponsors,
+    excerpt, setExcerpt, track, playing, duration, seekTick, currentTime, speed, setSpeed, skipSponsors, setSkipSponsors,
     volume, setVolume, sleepTimer, sleepTimerLabel, setSleepTimer, extendSleepTimer: addSleepTime, savedProgress, queue,
     recent, change, refreshQueue, refreshRecent, waiting, play, pause, openPassage, passage, toggle, seek, skipAd, stop,
     markCompleted, panel, setPanel, updateDetail,
   }), [
-    excerpt, track, playing, duration, seekTick, currentTime, currentDuration, speed, setSpeed, skipSponsors, setSkipSponsors,
+    excerpt, track, playing, duration, seekTick, currentTime, speed, setSpeed, skipSponsors, setSkipSponsors,
     volume, sleepTimer, sleepTimerLabel, setSleepTimer, addSleepTime, savedProgress, queue,
     recent, change, refreshQueue, refreshRecent, waiting, play, pause, openPassage, passage, toggle, seek, skipAd, stop,
     markCompleted, panel, updateDetail,

@@ -5,7 +5,7 @@ import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import type { Item } from '../lib/types.ts';
 import type { CuratedReadingList } from '../lib/ui-actions.ts';
-import { Reader } from './Reader.tsx';
+import { Reader, type ItemTextPatch } from './Reader.tsx';
 import { Empty } from './ui.tsx';
 
 /**
@@ -28,10 +28,7 @@ export function AgentReadingList({ list, onClose }: { list: CuratedReadingList; 
     return () => { current = false; };
   }, [list.id, list.ids]);
 
-  const onChange = useCallback((updated: Item) => {
-    setItems(current => current ? current.map(item => item.id === updated.id ? { ...item, ...updated } : item) : current);
-  }, []);
-  const onPatch = useCallback((patch: Pick<Item, 'id'> & Partial<Pick<Item, 'hasText' | 'textWhole' | 'textTruncated'>>) => {
+  const mergeItem = useCallback((patch: Item | ItemTextPatch) => {
     setItems(current => current ? current.map(item => item.id === patch.id ? { ...item, ...patch } : item) : current);
   }, []);
 
@@ -81,8 +78,8 @@ export function AgentReadingList({ list, onClose }: { list: CuratedReadingList; 
         </>
       }
       sections={[{ id: 'agent-list', items: items ?? [] }]}
-      onChange={onChange}
-      onPatch={onPatch}
+      onChange={mergeItem}
+      onPatch={mergeItem}
       empty={items ? <Empty title="No items available" detail="Those items are no longer in your library." /> : null}
       foot={items && items.length > 0 ? <p className="list-end">Curated reading list from the agent.</p> : null}
     />

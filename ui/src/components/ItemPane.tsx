@@ -188,9 +188,9 @@ function RelatedShares({ itemId, onOpenItem }: { itemId: string; onOpenItem?: ((
   );
 }
 
-/** The open item, wherever it was opened from. */
 export type ItemTextPatch = Pick<Item, 'id'> & Partial<Pick<Item, 'hasText' | 'textWhole' | 'textTruncated'>>;
 
+/** The open item, wherever it was opened from. */
 export function Detail({ item, onToggle, onUpdate, onOpen, onOpenOutside, onOpenItem, onLink, onContextMenu, onAskSelection, onAskImage, answers, onBack, backLabel = 'Answer', onClose }: { item: Item | EditionItem; onToggle(item: Item, field: 'read' | 'saved'): void; /** Merges fetched text metadata in place without overwriting concurrent read/saved state or reloading an unread list. */ onUpdate?: ((patch: ItemTextPatch) => void) | undefined; onOpen(item: Item): void; onOpenOutside(item: Item): void; onOpenItem?: ((id: string) => void) | undefined; /** Where a link in a post opens: beside the list where the pane can show it, otherwise the Browser view. */ onLink?: ((href: string) => void) | undefined; /** Opens story actions on right-click when no text is highlighted. */ onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined; /** Sends a highlighted passage to Ask. */ onAskSelection?: ((excerpt: string) => void) | undefined; /** Attaches an inspected image or prefills Ask about it. */ onAskImage?: ((request: ImageAskRequest) => void) | undefined; answers?: ReactNode; onBack?: (() => void) | undefined; /** What going back returns to. */ backLabel?: string | undefined; onClose?: (() => void) | undefined }) {
   const kind = kindOf(item);
   const when = item.publishedAt ?? item.fetchedAt;
@@ -214,8 +214,6 @@ export function Detail({ item, onToggle, onUpdate, onOpen, onOpenOutside, onOpen
   const [lightbox, setLightbox] = useState<{ images: LightboxImage[]; index: number } | null>(null);
   useEffect(() => {
     fetchSeq.current += 1;
-    textController.current?.abort();
-    textController.current = null;
     setWhole(null);
     wholeRef.current = null;
     setFetchNote(null);

@@ -1206,14 +1206,22 @@ export const AskField = forwardRef<HTMLInputElement, {
       {!runtime.ready && <NotReady runtime={runtime} />}
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
       <p className="ask-state">
-        {switcherChoices.length > 1 && !kept
-          ? <RuntimeSelect runtime={runtime} choices={switcherChoices} disabled={busy} title={runtimeTooltip(runtime)} />
-          : <span title={runtimeTooltip(runtime)}>{runtime.name}</span>}
-        {runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />}
-        {runtime.ready && runtime.method === 'apiKey' && <span title="API key, billed to that key"> · API key</span>}
+        <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!kept} model={model} onModelChange={setModel} busy={busy} />
         {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
         {newChat && !busy && <> · {newChat}</>}
       </p>
     </form>
   );
 });
+
+/** Quiet runtime, model, and API-key indicator shared by AskField and the Agent composer. */
+export function RuntimeFooter({ runtime, choices, canSwitch, model, onModelChange, busy }: { runtime: AgentRuntimeStatus; choices: AgentRuntimeStatus[]; canSwitch: boolean; model: string | null; onModelChange(model: string | null): void; busy: boolean }) {
+  const tip = runtimeTooltip(runtime);
+  return <>
+    {canSwitch && choices.length > 1
+      ? <RuntimeSelect runtime={runtime} choices={choices} disabled={busy} title={tip} />
+      : <span title={tip}>{runtime.name}</span>}
+    {runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={onModelChange} />}
+    {runtime.ready && runtime.method === 'apiKey' && <span title="API key, billed to that key"> · API key</span>}
+  </>;
+}

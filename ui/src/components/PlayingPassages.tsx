@@ -22,13 +22,13 @@ export function PlayingPassages({ kind, segments, speakers, active, followIndex,
 
   useEffect(() => {
     if (!follow || target < 0) return;
-    setPage(Math.min(maxPage, Math.floor(target / PAGE)));
+    setPage(visiblePage);
     const view = list.current;
-    const cue = view?.querySelector<HTMLElement>('[aria-current="time"], [data-follow-target="true"]');
+    const cue = view?.querySelector<HTMLElement>('[data-follow-target="true"]');
     if (!view || !cue) return;
     const row = cue.getBoundingClientRect(), bounds = view.getBoundingClientRect();
     if (row.top < bounds.top || row.bottom > bounds.bottom) view.scrollTop += row.top - bounds.top - view.clientHeight / 3;
-  }, [target, follow, maxPage]);
+  }, [target, follow, visiblePage]);
 
   const browse = (next: number) => {
     setFollow(false);
