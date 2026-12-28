@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, X as Close } from 'lucide-react';
-import { api, setApiBase } from './lib/api.ts';
+import { api, ApiError, setApiBase } from './lib/api.ts';
 import { keysBanner, keysMayChange } from './lib/keys.ts';
 import { AppContext, useApp, type AppContextValue, type Route, type SidePanel } from './lib/context.ts';
 import { routeFromHash } from './lib/routes.ts';
@@ -40,6 +40,7 @@ import { ConnectionDetail } from './views/ConnectionDetail.tsx';
 import { ConnectionsModal } from './components/ConnectionsModal.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
 import { OnboardingSaver, type OnboardingPatch } from './lib/onboarding.ts';
+import { collectPicks } from './lib/setup-collect.ts';
 import { useOpenItem } from './lib/open-item.ts';
 import { takeRestored } from './components/RestoreBackup.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
@@ -49,6 +50,18 @@ import { MentionsView } from './views/Mentions.tsx';
 
 const parseRoute = () => routeFromHash(location.hash);
 const isOverlayHash = (hash: string) => settingsSectionFromHash(hash) !== null || connectionsSectionFromHash(hash) !== null || sourceSettingsIdFromHash(hash) !== null;
+
+/** The sources, a page at a time. */
+async function everySource(): Promise<PublicSource[]> {
+  const rows: PublicSource[] = [];
+  let offset: number | null = 0;
+  while (offset !== null) {
+    const page: { items: PublicSource[]; nextOffset: number | null } = await api(`/sources?limit=100&offset=${offset}`);
+    rows.push(...page.items);
+    offset = page.nextOffset;
+  }
+  return rows;
+}
 
 /** Wires safe local UI actions from the agent (`ui_open_item`, `ui_open_note`, `ui_open_view`) into app navigation and playback. */
 function UiActionBridge() {
@@ -286,17 +299,6 @@ export function App() {
     setOnboardingSuspended(false);
   }, []);
 
-  const completeOnboarding = useCallback(() => {
-    closeOnboarding();
-    persistOnboarding({ status: 'completed', step: 'finish' });
-    navigate(homeFrame?.available ? 'home' : 'today');
-  }, [closeOnboarding, homeFrame?.available, navigate, persistOnboarding]);
-
-  const skipOnboarding = useCallback(() => {
-    closeOnboarding();
-    persistOnboarding({ status: 'skipped' });
-  }, [closeOnboarding, persistOnboarding]);
-
   // An item cited in setup's chat, or a reading link on a page shown in setup, opens with setup set aside, still in
   // progress. The Setup guide in Settings, or the next launch, picks it up at the same step.
   const setAsideOnboarding = useCallback((destination?: { hash: string; item?: string }) => {
@@ -343,14 +345,7 @@ export function App() {
   onboardingFailRef.current = fail;
 
   const loadSources = useCallback(async () => {
-    const rows: PublicSource[] = [];
-    let offset: number | null = 0;
-    while (offset !== null) {
-      const page: { items: PublicSource[]; nextOffset: number | null } = await api(`/sources?limit=100&offset=${offset}`);
-      rows.push(...page.items);
-      offset = page.nextOffset;
-    }
-    setSources(rows);
+    setSources(await everySource());
   }, []);
 
   const loadStatus = useCallback(async (): Promise<boolean> => {
@@ -421,6 +416,39 @@ export function App() {
   const refreshAll = useCallback(() => collect({}), [collect]);
   const refreshSection = useCallback((section: string, label: string) => collect({ section }, label), [collect]);
   const refreshSource = useCallback((sourceId: string, label: string) => collect({ sourceId }, label), [collect]);
+
+  // Setup closed before its last step collected what was picked, so the app does it, and shows each as it comes in.
+  const collectSetupPicks = useCallback(async () => {
+    setRefreshingLocally(true);
+    try {
+      const items = await collectPicks({
+        sources: everySource,
+        syncing: async () => (await api<Status>('/status')).syncing,
+        sync: body => api<SyncResponse>('/sync', { method: 'POST', body }),
+        busy: error => error instanceof ApiError && error.code === 'busy',
+        collected: () => Promise.all([loadStatus(), loadSources()]),
+      });
+      if (items.length) reportSync({ ok: items.every(item => item.status === 'ok'), items, failures: [], run: null }, 'What you picked');
+    } catch (value) {
+      fail(value);
+    } finally {
+      setRefreshingLocally(false);
+      void loadStatus().catch(() => {});
+    }
+  }, [fail, loadSources, loadStatus, reportSync]);
+
+  const completeOnboarding = useCallback((collected: boolean) => {
+    closeOnboarding();
+    persistOnboarding({ status: 'completed', step: 'finish' });
+    navigate(homeFrame?.available ? 'home' : 'today');
+    if (!collected) void collectSetupPicks();
+  }, [closeOnboarding, collectSetupPicks, homeFrame?.available, navigate, persistOnboarding]);
+
+  const skipOnboarding = useCallback(() => {
+    closeOnboarding();
+    persistOnboarding({ status: 'skipped' });
+    void collectSetupPicks();
+  }, [closeOnboarding, collectSetupPicks, persistOnboarding]);
 
   // Once a refresh the window lost track of has ended, say how it went, from the refresh log.
   useEffect(() => {

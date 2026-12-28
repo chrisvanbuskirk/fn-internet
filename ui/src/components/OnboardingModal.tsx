@@ -7,9 +7,10 @@ import {
   clampOnboardingStep, KIND_META, nextOnboardingStep, ONBOARDING_KIND_ORDER,
   onboardingSteps, prevOnboardingStep, type OnboardingPatch, type WizardStepId,
 } from '../lib/onboarding.ts';
+import { collectTargets, type WizardCollectTarget } from '../lib/setup-collect.ts';
 import type { Catalog, ConnectorInfo, Item, OnboardingKind, OnboardingState, PublicSource } from '../lib/types.ts';
 import { PickContentStep } from './onboarding/ContentSteps.tsx';
-import { FinishStep, type WizardCollectTarget } from './onboarding/FinishStep.tsx';
+import { FinishStep } from './onboarding/FinishStep.tsx';
 import { HelperStep } from './onboarding/HelperStep.tsx';
 import { PeopleStep } from './onboarding/PeopleStep.tsx';
 import { KindIcon, WelcomeIllustration, WizardIcon } from './onboarding/WizardIcons.tsx';
@@ -28,7 +29,8 @@ export function OnboardingModal({
 }: {
   initialState: OnboardingState;
   onPersist(patch: OnboardingPatch): void;
-  onComplete(): void;
+  /** `collected` is false when the app was opened before the last step had collected everything. */
+  onComplete(collected: boolean): void;
   /** Sets setup aside, still in progress, and opens a cited item in the app. */
   onSetAside(destination?: { hash: string; item?: string }): void;
   onSkip(): void;
@@ -127,35 +129,11 @@ export function OnboardingModal({
     [sources],
   );
 
-  const buildFinishTargets = useCallback((): WizardCollectTarget[] => {
-    const targets: WizardCollectTarget[] = addedSources.map(source => ({
-      id: `source:${source.id}`,
-      kind: 'source',
-      sourceId: source.id,
-      name: source.name,
-    }));
-    const uncollectedBluesky = sources.filter(source => source.connectorId === 'bluesky' && source.enabled && (!baselineSourceIdsRef.current.has(source.id) || source.lastSyncedAt === null)).length;
-    const uncollectedMastodon = sources.filter(source => source.connectorId === 'mastodon' && source.enabled && (!baselineSourceIdsRef.current.has(source.id) || source.lastSyncedAt === null)).length;
-    const bskyTotal = Math.max(blueskyCount, uncollectedBluesky);
-    const mastoTotal = Math.max(mastodonCount, uncollectedMastodon);
-    if (bskyTotal > 0) {
-      targets.push({
-        id: 'section:bluesky',
-        kind: 'section',
-        section: 'bluesky',
-        name: `${plural(bskyTotal, 'person', 'people')} on Bluesky`,
-      });
-    }
-    if (mastoTotal > 0) {
-      targets.push({
-        id: 'section:mastodon',
-        kind: 'section',
-        section: 'mastodon',
-        name: `${plural(mastoTotal, 'person', 'people')} on Mastodon`,
-      });
-    }
-    return targets;
-  }, [addedSources, blueskyCount, mastodonCount, sources]);
+  const buildFinishTargets = useCallback((): WizardCollectTarget[] => collectTargets(
+    sources,
+    source => !baselineSourceIdsRef.current.has(source.id) || source.lastSyncedAt === null,
+    { bluesky: blueskyCount, mastodon: mastodonCount },
+  ), [blueskyCount, mastodonCount, sources]);
 
   // If resuming directly on 'finish', freeze targets once.
   const initializedFinishRef = useRef(false);
@@ -370,7 +348,7 @@ export function OnboardingModal({
             disabled={primaryDisabled}
             onClick={() => {
               if (next) goTo(next);
-              else onComplete();
+              else onComplete(finishDone);
             }}
           >
             {primaryLabel}

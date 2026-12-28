@@ -315,15 +315,15 @@ export function Home() {
   return (
     <div className="home">
       <div className="home-line" data-tauri-drag-region>
-        <strong>Home</strong>
+        <strong title={`${AUTHORS[view.author] ?? view.author}${view.changedAt ? `, changed ${ago(view.changedAt)} ago` : ''}`}>Home</strong>
         {view.designs.length > 1 && (
           <select aria-label="Design" value={view.design.id} disabled={busy} title="Show another design until the schedule's next time" onChange={event => void change('/home/choose', { design: event.target.value })}>
             {view.designs.map(design => <option key={design.id} value={design.id}>{design.name}</option>)}
           </select>
         )}
         {view.next && view.changesAt && <span>Until {clockOf(view.changesAt)}, then {view.next.name}</span>}
-        <span title={view.changedAt ?? undefined}>{AUTHORS[view.author] ?? view.author}</span>
-        {view.changedAt && <span>Changed {ago(view.changedAt)} ago</span>}
+        <span className="home-by" title={view.changedAt ?? undefined}>{AUTHORS[view.author] ?? view.author}</span>
+        {view.changedAt && <span className="home-by">Changed {ago(view.changedAt)} ago</span>}
         {view.afterReading && <span className="home-marked">Changed after reading</span>}
         <span className="spacer" data-tauri-drag-region />
         {!view.chosen && <button type="button" className="btn btn-small" disabled={busy} title="The app opens to Home once you've chosen a page." onClick={() => void change('/home/use', { starter: starter?.id ?? view.starters[0]!.id })}>Open the app here</button>}
