@@ -861,6 +861,8 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .row-confirm { flex-direction: column; gap: 9px; background: var(--error-soft) }
 .row-confirm .row-title { -webkit-line-clamp: 3 }
 select.ask-runtime { width: auto; height: auto; padding: 0 2px; border: 0; background: none; color: inherit; font-size: inherit }
+/* The other menus show focus on their border. These have none. */
+select.ask-runtime:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
 
 /* Podcast playback and the per-show storage controls share the reader's quiet surfaces. */
 .podcast-player { margin-block: 20px; padding-block: 16px; border-block: 1px solid var(--line); min-width: 0; }

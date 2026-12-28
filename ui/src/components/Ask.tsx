@@ -534,6 +534,16 @@ export function ProposalCard({ card, state: given, decision, message, notice, ap
   }, [card.expiresAt, state]);
   const until = state === 'open' ? runsOut(card.expiresAt) : null;
   const open = state === 'open' || state === 'working';
+  // Yes and No can't be pressed once one is, and then they go. Focus stays on the card, so the keyboard carries on from it.
+  const root = useRef<HTMLDivElement>(null);
+  const chose = useRef(false);
+  const choose = (choice: 'apply' | 'decline') => { chose.current = true; onChoose(choice); };
+  useEffect(() => {
+    if (state === 'open' || !chose.current) return;
+    if (state !== 'working') chose.current = false;
+    const at = document.activeElement;
+    if (!at || at === document.body || (at instanceof HTMLButtonElement && at.disabled && root.current?.contains(at))) root.current?.focus({ preventScroll: true });
+  }, [state]);
   const isWebSearch = isWebSearchCard(card);
   const level = isWebSearch && card.level === 'outbound' ? 'Web search' : LEVEL_LABEL[card.level];
   const isAudioCost = !isWebSearch && card.level === 'cost' && /audio/i.test(card.title);
@@ -550,7 +560,7 @@ export function ProposalCard({ card, state: given, decision, message, notice, ap
     } catch (error) { fail(error); } finally { setRemovingAudio(false); }
   };
   return (
-    <div className={`proposal proposal-${card.level} is-${state}`}>
+    <div ref={root} tabIndex={-1} role="group" aria-label={card.title} className={`proposal proposal-${card.level} is-${state}`}>
       {level && <p className="proposal-cost-label">{level}</p>}
       <p className="proposal-title">{card.title.replace(/[.!?]?$/, '?')}</p>
       {card.afterReading && open && (isWebSearch
@@ -565,13 +575,13 @@ export function ProposalCard({ card, state: given, decision, message, notice, ap
               className="reply reply-yes"
               disabled={state === 'working' || applyDisabled}
               title={applyDisabled ? 'Waiting for the current answer to finish…' : undefined}
-              onClick={() => onChoose('apply')}
+              onClick={() => choose('apply')}
             >
               {applying
                 ? <><RefreshCw size={13} className="spinning" aria-hidden="true" /> {isAudioCost ? 'Generating audio…' : isWebSearch ? 'Searching…' : 'Working…'}</>
                 : card.level === 'cost' ? 'Yes, approve the cost' : card.level === 'send' ? 'Yes, send it' : card.level === 'removes' ? 'Yes, remove them' : 'Yes'}
             </button>
-            <button type="button" className="reply" disabled={state === 'working'} onClick={() => onChoose('decline')}>
+            <button type="button" className="reply" disabled={state === 'working'} onClick={() => choose('decline')}>
               {declining ? 'Declining…' : 'No'}
             </button>
           </div>

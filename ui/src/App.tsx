@@ -682,6 +682,7 @@ export function App() {
         const target = event.target as HTMLElement | null;
         if (target && (['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable)) return;
         event.preventDefault();
+        captureFocus();
         setPaletteOpen(false);
         setShortcutsOpen(open => !open);
         return;
@@ -697,6 +698,7 @@ export function App() {
       if (event.key.toLowerCase() === 'k') {
         if (onboardingSuspended) return;
         event.preventDefault();
+        captureFocus();
         setShortcutsOpen(false);
         setPaletteOpen(open => !open);
         return;
@@ -775,7 +777,7 @@ export function App() {
           <Sidebar
             availableUpdateVersion={inApp && update?.status === 'available' ? update.version : null}
             onInstallUpdate={() => void native.installUpdate().catch(fail)}
-            onOpenPalette={() => setPaletteOpen(true)}
+            onOpenPalette={() => { captureFocus(); setPaletteOpen(true); }}
           />
           <div className="content">
             {showUpdateBanner && update && (
