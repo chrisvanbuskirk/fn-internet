@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { createAgent, createService } from '../index.js';
 import type { Agent } from '../core/agent.js';
+import { plainReason } from '../core/failures.js';
 import type { InternetService } from '../core/service.js';
 import { PROGRAM_HIDDEN_CONNECTORS, TOOLS } from '../core/tools.js';
 
@@ -41,7 +42,7 @@ async function result(changes: boolean, operation: () => unknown | Promise<unkno
   } catch (error) {
     return {
       isError: true,
-      content: [{ type: 'text' as const, text: JSON.stringify({ error: error instanceof Error ? error.message : 'Operation failed.' }) }],
+      content: [{ type: 'text' as const, text: JSON.stringify({ error: plainReason(error, 'Operation failed.') }) }],
     };
   }
 }
@@ -82,7 +83,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     process.once('SIGTERM', shutdown);
     process.stdin.once('end', shutdown);
   } catch (error) {
-    process.stderr.write(`${JSON.stringify({ error: error instanceof Error ? error.message : 'MCP startup failed.' })}\n`);
+    process.stderr.write(`${JSON.stringify({ error: plainReason(error, 'MCP startup failed.') })}\n`);
     process.exitCode = 1;
   }
 }

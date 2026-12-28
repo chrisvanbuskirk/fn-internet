@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { restoreBackup, writeChatExport } from '../core/backups.js';
 import { CredentialStore, type CredentialForget } from '../core/credentials.js';
+import { plainReason } from '../core/failures.js';
 import { holdLibrary } from '../core/store.js';
 import { createAgent, createService } from '../index.js';
 import { refuseIfServedElsewhere } from './installed-jobs.js';
@@ -723,7 +724,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (result !== undefined) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     if (result && typeof result === 'object' && 'ok' in result && result.ok === false) process.exitCode = 1;
   } catch (error) {
-    process.stderr.write(`${JSON.stringify({ error: error instanceof Error ? error.message : 'Command failed.' })}\n`);
+    process.stderr.write(`${JSON.stringify({ error: plainReason(error, 'Command failed.') })}\n`);
     process.exitCode = 1;
   }
   // A prompt nobody has answered would otherwise keep this process open.

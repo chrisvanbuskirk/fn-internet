@@ -350,7 +350,7 @@ function BackupSection() {
           </div>
         </Row>
       )}
-      <ActionRow icon={DatabaseBackup} disabled={busy} onClick={() => void run(async () => { await agentApi('/library/backups', { method: 'POST', body: {} }); await load(); announce('Backed up.'); })}>Back up now</ActionRow>
+      <ActionRow icon={DatabaseBackup} disabled={busy} onClick={() => void run(async () => { const made = await agentApi<{ copyProblem?: string }>('/library/backups', { method: 'POST', body: {} }); await load(); announce(made.copyProblem ? 'Backed up here, but not to the second folder.' : 'Backed up.'); })}>Back up now</ActionRow>
       {inApp && <ActionRow icon={FolderOpen} onClick={() => void native.revealDataDir(false, true).catch(fail)}>Open backups folder</ActionRow>}
       {libraryBackups.slice(0, 6).map(file => (
         <Row key={file.name} label={moment(file.createdAt)} hint={`${file.automatic ? 'Automatic' : file.name.includes('before-upgrade') ? 'Pre-upgrade' : 'Manual'} · ${sizeText(file.bytes)}`}>

@@ -63,7 +63,7 @@ export interface ServerStatus {
   port: number;
   url: string;
   dataDir: string | null;
-  error: 'port_in_use' | 'startup_failed' | 'startup_timeout' | 'missing_binary' | 'crashed' | null;
+  error: 'port_in_use' | 'startup_failed' | 'library_damaged' | 'disk_full' | 'library_in_use' | 'library_no_access' | 'startup_timeout' | 'missing_binary' | 'crashed' | null;
   errorDetail?: string | null;
   version: string;
 }

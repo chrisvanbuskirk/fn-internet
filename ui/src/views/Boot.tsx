@@ -6,7 +6,11 @@ import type { ServerStatus } from '../lib/types.ts';
 const FAILURES: Record<string, { title: string; detail: string }> = {
   port_in_use: { title: 'Port in use', detail: 'Another program is using the server’s port. An older background copy of the fn internet server may still be running. Stop it, or choose another port.' },
   missing_binary: { title: 'Server missing', detail: 'This copy of the app is incomplete. Reinstall it. Your library was not touched.' },
-  startup_failed: { title: 'The server could not start', detail: 'Your library was not changed. Check the message below or open the log for details.' },
+  startup_failed: { title: 'The server could not start', detail: 'Something unexpected stopped it. Try again, and open the log to see what it was if this keeps happening.' },
+  library_damaged: { title: 'This library is damaged', detail: "Its file can't be opened. Backups are in the backups folder inside the library's folder." },
+  disk_full: { title: 'The disk is full', detail: 'There is no room to open this library. Make some room, then try again.' },
+  library_in_use: { title: 'The library is in use', detail: 'Another program has this library open. Quit it, then try again.' },
+  library_no_access: { title: "The library can't be reached", detail: "Its folder couldn't be read or written. Check that its disk is connected, then try again." },
   startup_timeout: { title: 'The server took too long to start', detail: 'Startup did not finish in time. Try again, or open the log to see where it stopped.' },
   crashed: { title: 'The server stopped', detail: 'Your library is safe on disk. Try again, and check the log if this keeps happening.' },
 };

@@ -17,6 +17,8 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+/// The longest sentence the window shows about why the server didn't start.
+const MAX_ERROR_DETAIL: usize = 300;
 const DEV_ORIGIN: &str = "http://localhost:1420";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,7 +29,8 @@ pub struct ServerStatus {
     pub port: u16,
     pub url: String,
     pub data_dir: Option<String>,
-    /// port_in_use, startup_failed, startup_timeout, missing_binary, or crashed.
+    /// What the server said stopped it (port_in_use, startup_failed, library_damaged, disk_full, library_in_use, or
+    /// library_no_access), or what the shell saw: startup_timeout, missing_binary, or crashed.
     pub error: Option<String>,
     pub error_detail: Option<String>,
     pub version: String,
@@ -65,11 +68,11 @@ impl Inner {
             return None;
         }
         self.run = None;
-        let error = self.status.error.clone().unwrap_or_else(|| "crashed".to_string());
-        // A busy port or deterministic startup failure needs a person's decision; retrying only loops.
-        if error == "port_in_use" || error == "startup_failed" || error == "startup_timeout" {
+        // A server that said why it stopped needs a person's decision, like one that never got started; retrying only loops.
+        if let Some(error) = self.status.error.clone().filter(|error| error != "crashed") {
             return Some((None, error));
         }
+        let error = "crashed".to_string();
         let now = Instant::now();
         self.crash_times.retain(|at| now.saturating_duration_since(*at) < CRASH_WINDOW);
         let restart = (self.crash_times.len() as u32) < MAX_RESTARTS;
@@ -368,7 +371,7 @@ impl ServerManager {
                     inner.status.error = event["code"].as_str().map(str::to_string);
                     inner.status.error_detail = event["message"]
                         .as_str()
-                        .map(|text| text.chars().filter(|c| !c.is_control()).take(240).collect::<String>())
+                        .map(|text| text.chars().filter(|c| !c.is_control()).take(MAX_ERROR_DETAIL).collect::<String>())
                         .filter(|text| !text.is_empty());
                 }
                 Some("podcast-release") if inner.status.state == "running" => {
@@ -634,10 +637,12 @@ mod tests {
         // Stale generation is ignored.
         assert_eq!(inner.lock().unwrap().finish_exit(99), None);
 
-        // Deterministic startup failures do not loop.
-        let mut startup = test_inner(1);
-        startup.status.error = Some("startup_failed".into());
-        assert_eq!(startup.finish_exit(1), Some((None, "startup_failed".into())));
+        // A server that said why it couldn't start does not loop, whatever the reason is called.
+        for reason in ["startup_failed", "library_damaged", "disk_full", "library_in_use", "library_no_access", "startup_timeout"] {
+            let mut startup = test_inner(1);
+            startup.status.error = Some(reason.into());
+            assert_eq!(startup.finish_exit(1), Some((None, reason.into())));
+        }
 
         // An exit with no reported error classifies as crashed and retries up to MAX_RESTARTS within the window.
         let mut crashed = test_inner(1);

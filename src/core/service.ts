@@ -10,7 +10,8 @@ import { existsSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, listBackups, pruneAutomaticBackups } from './backups.js';
+import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, listBackups, pruneAutomaticBackups, secondCopyProblem } from './backups.js';
+import { FAULT_WORDS, libraryFault } from './failures.js';
 import { DeviceAccess } from './devices.js';
 import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
@@ -959,6 +960,8 @@ export class InternetService {
   /** Call before anything that saves a key, because it can make this library's key, and that can't happen mid-request without blocking. */
   prepareCredentials(waitMs?: number, options?: { thisComputer?: boolean }): Promise<void> { return this.credentials.prepare(waitMs, options); }
   credentialMode() { return this.credentials.mode(); }
+  /** Text from an error nobody planned for, with every saved key taken out, for the log. */
+  withoutSecrets(text: string): string { return this.credentials.redact(text); }
   /** Moves plain key files into encrypted ones. Only a person on this computer starts this. */
   credentialMigrate(waitMs?: number) { return this.credentials.migrate(waitMs); }
   /** Finishes a move a person began, if something stopped it. */
@@ -3924,17 +3927,17 @@ export class InternetService {
       if (options?.automatic) {
         pruneAutomaticBackups(join(this.dataPath, 'backups'), settings.keep);
       }
+      let copyProblem: string | null = null;
       if (settings.copyTo) {
         try {
           copyBackupToFolder(backup.path, settings.copyTo, this.dataPath);
           if (options?.automatic) pruneAutomaticBackups(settings.copyTo, settings.keep);
-          if (settings.lastAutoError) this.store.settingSet('backup.settings', { ...settings, lastAutoError: null });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : 'Could not copy the backup to the chosen folder.';
-          this.store.settingSet('backup.settings', { ...settings, lastAutoError: message });
-          if (!options?.automatic) throw new AccountError(message);
-        }
+        } catch (error) { copyProblem = secondCopyProblem(error); }
       }
+      // The backup itself is made and checked by now. A second folder that's away, like a drive that isn't plugged in, is
+      // something to say beside it, never a reason to call it failed or to stop what it was made for.
+      if (copyProblem !== settings.lastAutoError) this.store.settingSet('backup.settings', { ...this.backupSettings(), lastAutoError: copyProblem });
+      if (copyProblem) return { ...backup, copyProblem };
     }
     return backup;
   }
@@ -3963,7 +3966,8 @@ export class InternetService {
       return created;
     } catch (error) {
       const latest = this.backupSettings();
-      const message = error instanceof Error ? error.message : 'Automatic backup failed.';
+      const fault = libraryFault(error);
+      const message = fault ? FAULT_WORDS[fault] : error instanceof Error ? error.message : 'Automatic backup failed.';
       this.store.settingSet('backup.settings', { ...latest, lastAutoError: message });
       return null;
     } finally {

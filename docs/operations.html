@@ -139,6 +139,7 @@ launchctl bootout "gui/$(id -u)/com.fn-internet.refresh"
 <li>It leaves out downloaded podcast audio (<code>podcast-media/</code>), generated note audio briefings (<code>audio/briefings/</code>), and people pictures (<code>images/people/</code>) so backups stay small.</li>
 <li>A chat you delete stays in the copies made before you deleted it.</li>
 <li>In the desktop app, you can turn on automatic daily or weekly backups (keeping the last 7, 14, or 30 copies, with an optional mirror folder such as iCloud Drive or an external drive) under <strong>Settings → Refresh &amp; Storage</strong> while scheduled refresh is on. Safety backups are also created automatically before the first time a retention rule removes anything, before a removal after a month without a clean up, and before any schema upgrade. Manual backups you create yourself are never removed.</li>
+<li>If the mirror folder can't be reached, such as a drive that isn't plugged in, the backup is still made in the library's own folder and counts as one. Settings says the second copy is missing, and the next backup tries that folder again.</li>
 <li><code>backup restore</code> puts the restored library back to keeping everything, so its first refresh can't remove what you restored it to get back. Choose your limits again when you're ready. A library copied by hand keeps its rules, so its first refresh applies them.</li>
 <li>Items that a retention rule removed stay in the copies made before that.</li>
 </ul>
@@ -247,6 +248,9 @@ PY
 <table>
 <thead><tr><th>Symptom</th><th>Check</th><th>Action</th></tr></thead>
 <tbody><tr><td>Loopback API unavailable</td><td>Web LaunchAgent state, executable/checkout path, error log, port ownership</td><td>Correct the specific job/build issue; do not kill an unidentified process using the port</td></tr>
+<tr><td>"This library's file is damaged"</td><td>The disk the library is on, and the copies in <code>backups/</code> inside its folder</td><td>Stop everything using the library, then <a href="#consistent-private-backups">restore a backup into a new folder</a>. Never copy a backup over the open library, because what's left in its <code>-wal</code> file would be written onto it</td></tr>
+<tr><td>"The disk this library is on is full"</td><td>Free space on that disk</td><td>Make room and try again. Nothing already saved is lost, and the app carries on by itself</td></tr>
+<tr><td>"The local server could not complete this request"</td><td>The server log, or <code>web.error.log</code> for the web job, which has one line for it with the kind of error</td><td>Report that line. Saved keys are already taken out of it</td></tr>
 <tr><td>Loopback works, phone cannot connect</td><td>Device Tailscale connection, Serve route, tailnet access, exact HTTPS origin</td><td>Repair that layer and retain private Serve; do not enable Funnel</td></tr>
 <tr><td>Refresh job is not running</td><td>Last exit status and latest result timestamps</td><td>Idle between scheduled runs is normal; trigger one intended run if needed</td></tr>
 <tr><td>Refresh exited nonzero but some feeds updated</td><td>Aggregate <code>ok</code> and individual account/source results</td><td>Address failed entries; successful sources and existing content are retained</td></tr>
