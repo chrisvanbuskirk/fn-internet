@@ -343,7 +343,7 @@ test('only this computer starts a watch, and only where the schedule runs', asyn
   assert.equal((await call(path, 'POST', { 'x-forwarded-for': '100.64.0.2', ...otherComputer })).status, 403);
   const off = await call(path, 'POST');
   assert.equal(off.status, 409, 'a server started with refresh off never reads by itself');
-  assert.match(off.data.error, /Refresh automatically/);
+  assert.match(off.data.error, /Run scheduled work/);
   assert.equal(f.calls.filter(call => call.pathname.endsWith('getPostThread')).length, 0);
   assert.equal((await call(path, 'DELETE')).status, 403, 'stopping needs the marker, like any change');
   assert.equal((await call(path, 'DELETE', { 'x-fn-internet': '1' })).status, 200, 'stopping is always allowed');

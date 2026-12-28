@@ -78,7 +78,7 @@ export function elevenLabsEstimate(seconds: number): string {
 }
 export function jobStatusLabel(job: PodcastJob): string {
   if (job.paused) {
-    return job.kind === 'download' ? 'Automatic download paused (automatic refresh is off)' : 'Automatic transcript paused (automatic refresh is off)';
+    return job.kind === 'download' ? 'Automatic download paused (scheduled work is off)' : 'Automatic transcript paused (scheduled work is off)';
   }
   if (job.state === 'queued') {
     if (job.kind === 'download') return 'Download queued…';

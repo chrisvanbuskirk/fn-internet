@@ -307,7 +307,7 @@ export interface DevicePairing { code: string; expiresAt: string; canApprove: bo
 export interface SourceRemoval { sourceId: string; removes: number; saved: number; backupFirst: boolean; paidPosts: boolean; managedBy: string | null }
 export type Keep = 'all' | number;
 export interface ItemTotals { items: number; saved: number; bytes: number; oldestAt: string | null }
-export interface SectionRetention { id: SectionSchedule['id']; keep: Keep | null; effectiveKeep: Keep; from: 'section' | 'default'; stored: ItemTotals }
+export interface SectionRetention { id: SectionSchedule['id']; keep: Keep | null; effectiveKeep: Keep; from: 'section' | 'default'; sourcesWithOwn?: number; stored: ItemTotals }
 export interface RetentionStatus {
   default: { keep: Keep };
   sections: SectionRetention[];
@@ -316,7 +316,7 @@ export interface RetentionStatus {
 }
 export interface SourceRetention { sourceId: string; section: string; keep: Keep | null; effectiveKeep: Keep; inheritedKeep: Keep; from: 'source' | 'section' | 'default'; shared: boolean; stored: ItemTotals }
 export interface RetentionPreview { before: Keep; after: Keep; keepsLess: boolean; removes: number; backupFirst: boolean; paidPosts: boolean }
-export interface SectionSchedule { id: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon'; hours: number[] | null; effectiveHours: number[]; from: 'section' | 'default'; nextAt: string | null; xMostPerDayMicros?: number; postsPerCheck?: number }
+export interface SectionSchedule { id: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon'; hours: number[] | null; effectiveHours: number[]; from: 'section' | 'default'; nextAt: string | null; sourcesWithOwn?: number; xMostPerDayMicros?: number; postsPerCheck?: number }
 export interface Schedules { default: { hours: number[]; nextAt: string | null }; sections: SectionSchedule[] }
 export type ScheduledJob =
   | { kind: 'refresh'; hours: number[]; nextAt: string | null }

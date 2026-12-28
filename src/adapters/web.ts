@@ -1816,7 +1816,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           z.object({}).strict().parse(await readJson(req));
           requireHere('A conversation can only be watched from the computer running fn internet.');
           if (service.threadRequiresConfirmation(id)) throw new HttpError(409, "Watching conversations isn't available for X because X charges for every post returned.", 'not_allowed');
-          if (!scheduler) throw new HttpError(409, 'Watching a conversation needs Refresh automatically on, in Settings.', 'not_set_up');
+          if (!scheduler) throw new HttpError(409, 'Watching a conversation needs Run scheduled work on, in Settings.', 'not_set_up');
           json(res, 200, await service.threadWatch(id));
         } else if (/^\/api\/thread-posts\/[^/]+\/images\/[^/]+$/.test(path)) {
           const parts = path.split('/');

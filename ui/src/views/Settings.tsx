@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
+import { groupRules, type GroupRule } from '../lib/group-rules.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
+import type { SettingsSection } from '../lib/settings-nav.ts';
 import { tailnetConflict } from '../lib/tailnet.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
@@ -228,7 +230,7 @@ export function PodcastsPane({ host }: { host: HostState }) {
 }
 
 function ScheduleSection({ settings, info, onSettings }: { settings: HostSettings; info: ServerInfo | null; onSettings(next: HostSettings): void }) {
-  const { announce, epoch, fail, server } = useApp();
+  const { announce, epoch, fail, loadSources, server } = useApp();
   const [schedules, setSchedules] = useState<Schedules | null>(null);
   const [busy, run] = useTask();
   useEffect(() => {
@@ -238,16 +240,17 @@ function ScheduleSection({ settings, info, onSettings }: { settings: HostSetting
     return () => { active = false; };
   }, [epoch, fail, server.state]);
   return (
-    <Section id="settings-refresh" title="Refresh schedule" footer={<>
-      <p>This is the default. Websites can have their own below, the others on their own page here, and one source in its settings.</p>
+    <Section id="settings-refresh" title="Schedule" footer={<>
+      <p>These hours are the default for every group below. Changing the switch restarts the server, which ends an answer or an account sign-in in progress.</p>
       {info?.schedule?.offlineSince && <p>This computer has looked offline since {moment(info.schedule.offlineSince)}, so nothing was refreshed or marked as failed. It tries again every few minutes.</p>}
       {info?.schedule?.lastRunAt && <p className={info.schedule.lastOk ? undefined : 'error-text'}>Last run {moment(info.schedule.lastRunAt)}{info.schedule.lastOk ? '' : '. Some sources did not finish.'}</p>}
     </>}>
-      <Switch icon={RefreshCw} label="Refresh automatically" hint="Checks due account lists, then collects whatever is due, while this computer is awake. Paused sources and X’s daily allowance still apply." checked={settings.refreshEnabled} disabled={busy}
-        onChange={next => void run(async () => { onSettings(await native.updateSettings({ refreshEnabled: next })); announce(next ? 'Scheduled refresh is on.' : 'Scheduled refresh is off.'); })} />
-      {schedules && <ScheduleEditor id="default-schedule" icon={Clock} hours={schedules.default.hours} inherited={schedules.default.hours} nextAt={settings.refreshEnabled ? info?.schedule?.nextRunAt ?? schedules.default.nextAt : null} onSave={async hours => {
+      <Switch icon={RefreshCw} label="Run scheduled work" hint="Refreshes, account checks, podcast downloads, automations, watched conversations, daily cleanup, and the check for agent updates, while this computer is awake. Off stops all of them. Automatic backups still run." checked={settings.refreshEnabled} disabled={busy}
+        onChange={next => void run(async () => { onSettings(await native.updateSettings({ refreshEnabled: next })); announce(next ? 'Scheduled work is on.' : 'Scheduled work is off.'); })} />
+      {schedules && <ScheduleEditor id="default-schedule" label="Refresh" icon={Clock} hours={schedules.default.hours} inherited={schedules.default.hours} nextAt={settings.refreshEnabled ? info?.schedule?.nextRunAt ?? schedules.default.nextAt : null} onSave={async hours => {
         setSchedules(await api<Schedules>('/schedules/default', { method: 'PUT', body: { hours } }));
         onSettings({ ...settings });
+        await loadSources();
         announce('Schedule saved.');
       }} />}
     </Section>
@@ -267,7 +270,7 @@ function StorageSection() {
   const { storage, lastSweep } = status;
   return (
     <Section id="settings-storage" title="Storage" footer={<>
-      <p>This is the default, and the same places can have their own.</p>
+      <p>This is the default for every group below.</p>
       <p>The library is {sizeText(storage.fileBytes)}, with {plural(storage.items, 'item')}, {storage.saved.toLocaleString()} saved.{storage.backups ? ` Backups take another ${sizeText(storage.backupBytes)}, and still hold anything removed after they were made.` : ''}</p>
       {lastSweep && <p className={lastSweep.failed ? 'error-text' : undefined}>{lastSweep.failed ? `Couldn't clean up ${moment(lastSweep.at)}, so nothing was removed. It tries again at the next refresh.` : `Last cleaned up ${moment(lastSweep.at)}. ${lastSweep.removed ? `Removed ${plural(lastSweep.removed, 'item')}.` : 'Nothing to remove.'}`}</p>}
     </>}>
@@ -282,15 +285,48 @@ function StorageSection() {
   );
 }
 
-/** What Websites do instead of the defaults above. Every other kind of source has a page here for this, and Websites don't. */
-function WebsitesSection() {
-  const { sources } = useApp();
-  const count = sources.filter(source => source.connectorId === 'rss').length;
-  if (!count) return null;
+/** Where each group's rules are changed. Websites have no page of their own, so theirs open in the list. */
+const GROUP_PAGES: Partial<Record<GroupRule['id'], { section: SettingsSection; hash: string; anchor: string }>> = {
+  podcast: { section: 'podcasts', hash: 'settings/podcasts', anchor: 'settings-podcast-refresh' },
+  youtube: { section: 'account-youtube', hash: 'settings/accounts/youtube', anchor: 'settings-youtube-refresh' },
+  x: { section: 'account-x', hash: 'settings/accounts/x', anchor: 'settings-x-collecting' },
+  bluesky: { section: 'account-bluesky', hash: 'settings/accounts/bluesky', anchor: 'settings-bluesky-refresh' },
+  mastodon: { section: 'account-mastodon', hash: 'settings/accounts/mastodon', anchor: 'settings-mastodon-refresh' },
+};
+
+/** The rules in force for each group, in one place, and the way to change each. */
+function GroupsSection({ scheduled }: { scheduled: boolean }) {
+  const { epoch, fail, openSettings, server, sources, status } = useApp();
+  const [rules, setRules] = useState<{ schedules: Schedules; retention: RetentionStatus } | null>(null);
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void Promise.all([api<Schedules>('/schedules'), api<RetentionStatus>('/retention')])
+      .then(([schedules, retention]) => { if (active) setRules({ schedules, retention }); }).catch(error => { if (active) fail(error); });
+    return () => { active = false; };
+  }, [epoch, fail, server.state, sources, status]);
+  if (!rules) return null;
+  const counts: Record<string, number> = {};
+  for (const source of sources) counts[source.connectorId] = (counts[source.connectorId] ?? 0) + 1;
+  const groups = groupRules(rules.schedules, rules.retention, counts, status?.collecting ?? []);
+  if (!groups.length) return null;
+  const line = (group: GroupRule): ReactNode => <>
+    <span className="form-link-title">{group.name}</span>
+    <span className="hint">{group.rule}</span>
+    {group.exceptions && <span className="hint">{group.exceptions}</span>}
+  </>;
   return (
-    <Section id="settings-websites" title="Websites" footer={`For ${count === 1 ? 'your website' : `all ${count.toLocaleString()} websites`}, unless one has its own in its settings.`}>
-      <SectionRefresh section="rss" bare />
-      <SectionKeep section="rss" bare />
+    <Section id="settings-groups" title="By group" footer={<p>{scheduled ? '' : 'Scheduled work is off, so none of these runs by itself. '}A group follows the defaults above until you give it its own, and one source can have its own in its settings.</p>}>
+      {groups.map(group => {
+        const page = GROUP_PAGES[group.id];
+        const icon = CONNECTION_ICONS[group.id];
+        return page
+          ? <LinkRow key={group.id} icon={icon} href={`#${page.hash}`} detail={group.from} onClick={event => { event.preventDefault(); openSettings(page.section, page.anchor); }}>{line(group)}</LinkRow>
+          : <DisclosureRow key={group.id} id="settings-websites" icon={icon} summary={<><span className="form-link-text">{line(group)}</span><span className="form-link-detail">{group.from}</span></>}>
+              <SectionRefresh section="rss" bare />
+              <SectionKeep section="rss" bare />
+            </DisclosureRow>;
+      })}
     </Section>
   );
 }
@@ -416,7 +452,7 @@ export function LibraryPane({ host }: { host: HostState }) {
     <div className="settings-embedded">
       {host.settings && <ScheduleSection settings={host.settings} info={host.info} onSettings={host.setSettings} />}
       <StorageSection />
-      <WebsitesSection />
+      <GroupsSection scheduled={host.settings?.refreshEnabled !== false} />
       <Section id="settings-library" title="Library" footer="Holds your database and provider keys. Include this folder in your backups.">
         <Row label="Folder" icon={Folder} stacked><code className="path">{server.dataDir ?? 'Not known yet'}</code></Row>
         <Row label="Sources" icon={Rss}>{status?.sourceCount ?? '—'}</Row>

@@ -2,14 +2,11 @@ import { useEffect, useState } from 'react';
 import { CalendarDays } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
-import { plural, sizeText } from '../lib/format.ts';
+import { KEEP_PRESETS, keepText, plural, sizeText } from '../lib/format.ts';
 import type { ItemTotals, Keep, RetentionPreview } from '../lib/types.ts';
 import { Row, type RowIcon } from './form.tsx';
 
-const PRESETS: Record<number, string> = { 7: '7 days', 30: '30 days', 90: '90 days', 180: '6 months', 365: '1 year' };
 const MAX_DAYS = 36_500;
-
-export const keepText = (keep: Keep) => keep === 'all' ? 'Everything' : PRESETS[keep] ?? plural(keep, 'day');
 
 export function storedText({ items, saved, bytes }: ItemTotals): string {
   if (!items) return 'Nothing stored yet.';
@@ -39,7 +36,7 @@ export function KeepEditor({ id, target, keep, inherited, sameLabel, icon, onSav
       .then(next => { if (current) setPreview(next); }).catch(fail);
     return () => { current = false; };
   }, [attempts, body, changed, complete, epoch, fail]);
-  const choice = custom ? 'custom' : draft === null ? 'same' : draft === 'all' ? 'all' : PRESETS[draft] ? String(draft) : 'custom';
+  const choice = custom ? 'custom' : draft === null ? 'same' : draft === 'all' ? 'all' : KEEP_PRESETS[draft] ? String(draft) : 'custom';
   const pick = (next: string) => {
     setCustom(next === 'custom');
     if (next === 'same') setDraft(null);
@@ -54,7 +51,7 @@ export function KeepEditor({ id, target, keep, inherited, sameLabel, icon, onSav
         <select id={id} value={choice} disabled={busy} onChange={event => pick(event.currentTarget.value)}>
           {sameLabel && <option value="same">{sameLabel} ({keepText(inherited).toLowerCase()})</option>}
           <option value="all">Everything</option>
-          {Object.entries(PRESETS).map(([days, label]) => <option key={days} value={days}>{label}</option>)}
+          {Object.entries(KEEP_PRESETS).map(([days, label]) => <option key={days} value={days}>{label}</option>)}
           <option value="custom">A number of days</option>
         </select>
       </Row>

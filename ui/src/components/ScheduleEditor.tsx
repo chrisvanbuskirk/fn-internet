@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useTask } from '../lib/context.ts';
-import { hourLabel, moment } from '../lib/format.ts';
+import { hourLabel, hoursText, moment } from '../lib/format.ts';
 import { Row, type RowIcon } from './form.tsx';
 
 const PRESETS: Record<string, { label: string; hours: number[] }> = {
   once: { label: 'Once a day', hours: [7] },
   twice: { label: 'Twice a day', hours: [7, 19] },
+  three: { label: 'Three times a day', hours: [7, 12, 19] },
   four: { label: 'Four times a day', hours: [7, 12, 17, 22] },
 };
 
@@ -16,8 +17,6 @@ function choiceFor(hours: number[] | null): string {
   if (!hours.length) return 'off';
   return Object.entries(PRESETS).find(([, preset]) => same(preset.hours, hours))?.[0] ?? 'custom';
 }
-
-const hoursText = (hours: readonly number[]) => hours.length ? hours.map(hourLabel).join(', ') : 'only when you ask';
 
 /**
  * Shared 24-hour pill selector used across Refresh schedules (default, X, websites, podcasts, YouTube,
@@ -53,8 +52,8 @@ export function HourPicker({
   );
 }
 
-/** Picks hours of the day, as rows of a grouped form. `sameLabel` offers following the level above, and `canTurnOff` offers only when asked. */
-export function ScheduleEditor({ id, hours, inherited, sameLabel, canTurnOff, nextAt, icon, extraHint, onSave }: { id: string; hours: number[] | null; inherited: number[]; sameLabel?: string; canTurnOff?: boolean; nextAt: string | null; icon?: RowIcon; extraHint?: ((hours: readonly number[]) => string | null) | undefined; onSave(hours: number[] | null): Promise<void> }) {
+/** Picks hours of the day, as rows of a grouped form. The hours of a ready-made choice are in its line of text, so the clock only opens for choosing them by hand. `sameLabel` offers following the level above, and `canTurnOff` offers only when asked. */
+export function ScheduleEditor({ id, label = 'How often', hours, inherited, sameLabel, canTurnOff, nextAt, icon, extraHint, onSave }: { id: string; label?: string; hours: number[] | null; inherited: number[]; sameLabel?: string; canTurnOff?: boolean; nextAt: string | null; icon?: RowIcon; extraHint?: ((hours: readonly number[]) => string | null) | undefined; onSave(hours: number[] | null): Promise<void> }) {
   const [draft, setDraft] = useState(hours);
   const [custom, setCustom] = useState(false);
   const [busy, run] = useTask();
@@ -83,7 +82,7 @@ export function ScheduleEditor({ id, hours, inherited, sameLabel, canTurnOff, ne
   ].filter(Boolean).join(' · ');
   return (
     <>
-      <Row label="How often" htmlFor={id} icon={icon} hint={summary}>
+      <Row label={label} htmlFor={id} icon={icon} hint={summary}>
         <select id={id} value={choice} onChange={event => pick(event.currentTarget.value)}>
           {sameLabel && <option value="same">{sameLabel} ({hoursText(inherited)})</option>}
           {Object.entries(PRESETS).map(([value, preset]) => <option key={value} value={value}>{preset.label}</option>)}
@@ -91,7 +90,7 @@ export function ScheduleEditor({ id, hours, inherited, sameLabel, canTurnOff, ne
           {canTurnOff && <option value="off">Only when I ask</option>}
         </select>
       </Row>
-      {choice !== 'same' && choice !== 'off' && (
+      {choice === 'custom' && (
         <div className="hour-grid-row">
           <HourPicker hours={shown} disabled={busy} label="Refresh hours" onToggle={toggle} />
         </div>

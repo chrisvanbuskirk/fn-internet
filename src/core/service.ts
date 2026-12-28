@@ -2600,12 +2600,15 @@ export class InternetService {
     const now = this.now();
     const standard = this.scheduleDefault();
     const nextAt = (hours: readonly number[]) => { const next = nextRun(hours, now); return next === null ? null : new Date(next).toISOString(); };
+    const own = this.store.ownRules();
+    // Hours left on someone on X do nothing while everyone there is one shared request.
+    const ownHours = (section: ScheduleSection) => section === 'x' && this.store.xFeedConfigured() ? 0 : own.get(section)?.hours ?? 0;
     return {
       default: { hours: standard, nextAt: nextAt(standard) },
       sections: SCHEDULE_SECTIONS.map(section => {
         const schedule = this.sectionSchedule(section);
         const paidChecks = section === 'x' && this.xExposure().mode === 'feed' ? schedule.effectiveHours.length : 0;
-        return { id: section, ...schedule, nextAt: nextAt(schedule.effectiveHours), ...(paidChecks ? { xMostPerDayMicros: paidChecks * POSTS_PER_CHECK * POST_COST_MICROS, postsPerCheck: POSTS_PER_CHECK } : {}) };
+        return { id: section, ...schedule, nextAt: nextAt(schedule.effectiveHours), sourcesWithOwn: ownHours(section), ...(paidChecks ? { xMostPerDayMicros: paidChecks * POSTS_PER_CHECK * POST_COST_MICROS, postsPerCheck: POSTS_PER_CHECK } : {}) };
       }),
     };
   }
@@ -2831,9 +2834,11 @@ export class InternetService {
   retentionStatus() {
     const backups = this.backupList().items.filter(file => file.kind === 'library');
     const { items, saved } = this.store.itemTotals();
+    const own = this.store.ownRules();
     return {
       default: { keep: this.keepDefault() },
-      sections: SCHEDULE_SECTIONS.map(section => ({ id: section, ...this.sectionKeep(section), stored: this.store.itemTotals({ connectorId: section }) })),
+      // Everyone on X is one feed, so nobody there has a rule of their own.
+      sections: SCHEDULE_SECTIONS.map(section => ({ id: section, ...this.sectionKeep(section), sourcesWithOwn: section === 'x' ? 0 : own.get(section)?.keep ?? 0, stored: this.store.itemTotals({ connectorId: section }) })),
       storage: { ...this.store.libraryBytes(), items, saved, backups: backups.length, backupBytes: backups.reduce((total, file) => total + file.bytes, 0) },
       lastSweep: this.lastSweep(),
     };
