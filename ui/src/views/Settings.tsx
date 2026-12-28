@@ -206,26 +206,22 @@ export function PodcastsPane({ host }: { host: HostState }) {
           </div>
         </div>
       )}
-      <div id="settings-podcasts-defaults">
-        <PodcastLibrarySettings />
-      </div>
+      <PodcastLibrarySettings />
       {host.settings && <PodcastToolsSection settings={host.settings} onSettings={host.setSettings} />}
-      <div id="settings-podcasts-section">
-        <SectionOverview
-          section="podcast"
-          one="show"
-          empty="No shows yet. Add podcasts from Connections to configure per-show schedules and downloads."
-          action={<ActionRow onClick={() => openConnections('podcasts')}>Add a show</ActionRow>}
-        />
-        {count > 0 && (
-          <>
-            <Latest path="/items?connectorId=podcast&limit=3" read="podcasts" />
-            <SectionRefresh section="podcast" />
-            <SectionKeep section="podcast" />
-            <ChildList title="Shows" connectorId="podcast" parent="podcasts" embedded />
-          </>
-        )}
-      </div>
+      <SectionOverview
+        section="podcast"
+        one="show"
+        empty="No shows yet. Add podcasts from Connections to configure per-show schedules and downloads."
+        action={<ActionRow onClick={() => openConnections('podcasts')}>Add a show</ActionRow>}
+      />
+      {count > 0 && (
+        <>
+          <Latest path="/items?connectorId=podcast&limit=3" read="podcasts" />
+          <SectionRefresh section="podcast" />
+          <SectionKeep section="podcast" />
+          <ChildList title="Shows" connectorId="podcast" parent="podcasts" embedded />
+        </>
+      )}
     </div>
   );
 }

@@ -211,7 +211,7 @@ function AccountCard({
     </Section>
   );
   return (
-    <Section title="Account" footer={`${provider.permission}${account.connected ? ` ${cost ? followCost(cost) : provider.note}` : ''}`}>
+    <Section id={`settings-${account.provider}-account`} title="Account" footer={`${provider.permission}${account.connected ? ` ${cost ? followCost(cost) : provider.note}` : ''}`}>
       <StatusRow state={statusState} hint={statusHint}>{statusText}</StatusRow>
       {account.connected && rec.lastError && !check && <p className="error-text">The last check{rec.lastAttemptAt ? `, ${moment(rec.lastAttemptAt)},` : ''} did not finish. {rec.lastError}</p>}
       {account.connected && canRead && <ActionRow disabled={membershipBusy} onClick={() => void reconcile()}>{membershipBusy ? 'Checking…' : `Check ${provider.noun}${cost ? `, at most ${moneyMicros(cost.mostMicros)}` : ''}`}</ActionRow>}
@@ -270,7 +270,7 @@ function BlueskyCard({ account, onChanged }: { account: BlueskyStatus; onChanged
     </form>
   );
   return (
-    <Section title="Account" footer="Collecting reads public profiles, follows, and posts, with no password.">
+    <Section id="settings-bluesky-account" title="Account" footer="Collecting reads public profiles, follows, and posts, with no password.">
       <StatusRow state={connected ? 'on' : 'off'} hint={connected ? `${account.followingCount} follows · ${account.includedSources} included${account.reconciliation.lastCheckedAt ? ` · checked ${moment(account.reconciliation.lastCheckedAt)}` : ''}` : undefined}>
         {connected ? `Connected as @${account.account?.username}` : 'No password or key needed'}
       </StatusRow>
@@ -364,7 +364,7 @@ function XAccess() {
   if (!sending) return null;
   const { x } = sending;
   return (
-    <Section title="Agent" footer={ACCESS_HINT}>
+    <Section id="settings-x-agent" title="Agent" footer={ACCESS_HINT}>
       <Switch label="Use my X account" hint={x.connected ? `As @${x.username ?? 'your account'}. You pay X for every request: about $0.005 to read a post, $0.015 to post, $0.20 to post a link. Reading runs without a click, within your daily allowance. At most ${x.dailyLimit} clicks a day.` : 'Connect X first.'} checked={x.allowed} disabled={busy} onChange={next => void run(async () => setSending(await agentApi<AgentSending>('/agent/sending', { method: 'PATCH', body: { x: next } })))} />
       {x.connected && !x.fullAccess && <p className="hint">X is only connected for reading right now. Your X app needs read and write permission in X's developer console.</p>}
       {x.connected && !x.fullAccess && <ActionRow disabled={busy} onClick={() => void run(async () => { await reconnectX(); announce('Finish in your browser, then come back.'); })}>Reconnect X with full access</ActionRow>}
@@ -380,7 +380,7 @@ function BlueskyAccess() {
   if (!sending) return null;
   const { bluesky } = sending;
   return (
-    <Section title="Agent" footer={ACCESS_HINT}>
+    <Section id="settings-bluesky-agent" title="Agent" footer={ACCESS_HINT}>
       <Switch label="Use my Bluesky account" hint={bluesky.connected ? `As @${bluesky.username}. At most ${bluesky.dailyLimit} clicks a day.` : 'Connect your Bluesky profile first.'} checked={bluesky.allowed} disabled={busy} onChange={next => void run(async () => setSending(await agentApi<AgentSending>('/agent/sending', { method: 'PATCH', body: { bluesky: next } })))} />
       <DisclosureRow summary={bluesky.appPassword ? 'Change app password' : 'Add an app password'}>
         <form className="form-sub" onSubmit={event => { event.preventDefault(); if (password.trim().length >= 8) void run(async () => {
@@ -546,7 +546,7 @@ export function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNa
 
 const removedText = (removed: number) => removed ? `Removed ${plural(removed, 'stored item')}.` : 'Saved.';
 
-export function SectionKeep({ section, bare }: { section: SectionSchedule['id']; bare?: boolean }) {
+export function SectionKeep({ section, id, bare }: { section: SectionSchedule['id']; id?: string; bare?: boolean }) {
   const { announce, bumpEpoch, epoch, fail, loadSources, loadStatus } = useApp();
   const [status, setStatus] = useState<RetentionStatus | null>(null);
   useEffect(() => { void api<RetentionStatus>('/retention').then(setStatus).catch(fail); }, [epoch, fail]);
@@ -561,7 +561,7 @@ export function SectionKeep({ section, bare }: { section: SectionSchedule['id'];
       announce(removedText(next.removed));
     }} />
   );
-  return bare ? editor : <Section title="Keep" footer={storedText(row.stored)}>{editor}</Section>;
+  return bare ? editor : <Section id={id} title="Keep" footer={storedText(row.stored)}>{editor}</Section>;
 }
 
 export function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
@@ -631,9 +631,9 @@ export function SourceRemove({ sourceId, name, back, onRemoved }: { sourceId: st
 }
 
 /** Everyone a section collects from, folded into one row that says how many, and what needs a look. */
-function ListFold({ title, count, notes, find, hint, children }: { title: string; count: number; notes: (string | false)[]; find?: ReactNode; hint?: string; children: ReactNode }) {
+function ListFold({ id, title, count, notes, find, hint, children }: { id?: string; title: string; count: number; notes: (string | false)[]; find?: ReactNode; hint?: string; children: ReactNode }) {
   return (
-    <Section>
+    <Section id={id}>
       <DisclosureRow summary={<Folded title={title} detail={[count.toLocaleString(), ...notes.filter(Boolean)].join(' · ')} />}>
         {hint && <p className="hint">{hint}</p>}
         {find && <div className="form-find">{find}</div>}
@@ -753,7 +753,7 @@ const terms = (value: string) => [...new Set(value.split(',').map(term => term.t
 function WhatYouSee({ settings, onSave }: { settings: XSettings; onSave(changes: Partial<XSettings>): Promise<void> }) {
   const [startsOpen] = useState(Boolean(settings.interests.length || settings.mutedWords.length));
   return (
-    <Section title="What you see" footer="Newer posts come first, with a boost for your favorites and these topics, and a mix of people so no one fills the list. Likes and views don't count. You can also ask the agent, such as “hide posts about elections on X” or “quiet @someone”, and it changes this for you, with Undo.">
+    <Section id="settings-x-view" title="What you see" footer="Newer posts come first, with a boost for your favorites and these topics, and a mix of people so no one fills the list. Likes and views don't count. You can also ask the agent, such as “hide posts about elections on X” or “quiet @someone”, and it changes this for you, with Undo.">
       <DisclosureRow summary="Topics and hidden words" open={startsOpen}>
         <Field id="x-interests" label="Show these topics first" hint="Separate them with commas, up to 20."><SavedInput id="x-interests" value={settings.interests.join(', ')} maxLength={1200} onSave={next => onSave({ interests: terms(next) })} /></Field>
         <Field id="x-muted" label="Hide posts with these words" hint="Separate them with commas, up to 30. Hidden posts stay stored."><SavedInput id="x-muted" value={settings.mutedWords.join(', ')} maxLength={1800} onSave={next => onSave({ mutedWords: terms(next) })} /></Field>
@@ -951,11 +951,11 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
           announce(refreshMessage(next));
         }} />
         <WhatYouSee settings={page.settings} onSave={changes => saveSettings(changes)} />
-        <ListFold title="People" count={page.people.length} notes={[active < page.people.length && `${(page.people.length - active).toLocaleString()} quieted`]} find={page.people.length > 8 && <SearchBox value={peopleQuery} onChange={setPeopleQuery} placeholder="Find a person" />}
+        <ListFold id="settings-x-people" title="People" count={page.people.length} notes={[active < page.people.length && `${(page.people.length - active).toLocaleString()} quieted`]} find={page.people.length > 8 && <SearchBox value={peopleQuery} onChange={setPeopleQuery} placeholder="Find a person" />}
           hint="Star someone to move their posts up. Quieting hides someone's posts and keeps what's stored. It doesn't lower what you pay X, because everyone arrives in one shared request.">
           {people.map(person => <Person key={person.id} person={person} favorite={page.settings.favorites.includes(person.id)} favorites={page.settings.favorites} onSave={changes => saveSettings(changes)} onChanged={reload} embedded={embedded} />)}
         </ListFold>
-        <SectionKeep section="x" />
+        <SectionKeep section="x" id="settings-x-keep" />
       </>}
       {hasPeople ? [agentGroup, accountGroup] : [accountGroup, agentGroup]}
     </DetailPage>
@@ -1011,7 +1011,7 @@ export function YouTubeTakeoutImport({ onChanged }: { onChanged?(): Promise<void
   });
 
   return (
-    <Section title="Import from Google Takeout" footer="This opens Google Takeout with only YouTube selected. Click All YouTube data included, click Deselect all, check only subscriptions, then click Next step and Create export. Wait a few minutes for Google's email, then choose the Takeout .zip or subscriptions.csv here. Channels collect through public feeds with no Google account or API key.">
+    <Section id="settings-youtube-import" title="Import from Google Takeout" footer="This opens Google Takeout with only YouTube selected. Click All YouTube data included, click Deselect all, check only subscriptions, then click Next step and Create export. Wait a few minutes for Google's email, then choose the Takeout .zip or subscriptions.csv here. Channels collect through public feeds with no Google account or API key.">
       <LinkRow url="https://takeout.google.com/takeout/custom/youtube">Open Google Takeout (YouTube)</LinkRow>
       <Row label="Takeout .zip or subscriptions.csv" htmlFor="youtube-takeout-csv" stacked>
         <input id="youtube-takeout-csv" type="file" accept=".csv,.zip,text/csv,application/zip,application/x-zip-compressed" disabled={busy} onChange={event => { void choose(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} />
@@ -1173,7 +1173,7 @@ export function MastodonPage({ embedded, onNavigate }: { embedded?: boolean; onN
     </form>
   );
   const accountGroup = (connected || form) && (
-    <Section title="Account" footer={connected && account ? 'Collecting reads public posts through your server. Followers-only posts and direct messages stay there.' : undefined}>
+    <Section id="settings-mastodon-account" title="Account" footer={connected && account ? 'Collecting reads public posts through your server. Followers-only posts and direct messages stay there.' : undefined}>
       {connected && account && <MastodonFollows account={account} onChanged={onChanged} />}
       {form && (connected ? <DisclosureRow summary="Change account or token">{form}</DisclosureRow> : form)}
     </Section>
@@ -1190,7 +1190,7 @@ export function MastodonPage({ embedded, onNavigate }: { embedded?: boolean; onN
       </>}
       {!has && accountGroup}
       {connected && mastodon && (
-        <Section title="Agent" footer={ACCESS_HINT}>
+        <Section id="settings-mastodon-agent" title="Agent" footer={ACCESS_HINT}>
           <Switch label="Use my Mastodon account" hint={mastodon.connected ? `As @${mastodon.username}. At most ${mastodon.dailyLimit} clicks a day.` : 'Connect your account below first.'} checked={mastodon.allowed} disabled={busy} onChange={next => void run(async () => setSending(await agentApi<AgentSending>('/agent/sending', { method: 'PATCH', body: { mastodon: next } })))} />
         </Section>
       )}

@@ -367,7 +367,7 @@ export function ReadAloudSettings() {
       {chosen === 'elevenlabs' && hasElevenLabs && <ElevenLabsVoiceControl />}
       {(hasOpenAi || hasElevenLabs) && confirmInSight && <CloudSpeechConfirmControl />}
       {others.length > 0 && (
-        <DisclosureRow id="settings-cloud-voices" icon={Volume2} summary={<span className="form-link-text"><span className="form-link-title">{others.map(([, name]) => name).join(' and ')} voices</span><span className="hint">For one article, or a note’s audio, when you pick {others.length > 1 ? 'one of them' : 'it'} there.</span></span>}>
+        <DisclosureRow icon={Volume2} summary={<span className="form-link-text"><span className="form-link-title">{others.map(([, name]) => name).join(' and ')} voices</span><span className="hint">For one article, or a note’s audio, when you pick {others.length > 1 ? 'one of them' : 'it'} there.</span></span>}>
           {others.map(([id]) => id === 'openai' ? <OpenAiVoiceControl key={id} /> : <ElevenLabsVoiceControl key={id} />)}
           {!confirmInSight && <CloudSpeechConfirmControl />}
         </DisclosureRow>
