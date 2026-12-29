@@ -18,7 +18,7 @@ Content comes by reference. You never copy a title or summary. You point at it, 
 - A pinned item, only when the person asked for that exact item: <article data-item="ID">...</article>.
 - Inside any of those, these get filled, and an element with data-field must be empty: data-field="title", summary, source, author, age, kind, section, reason, duration (podcast length), progress (listening status), folder (source folder), has-text ("Full text" when whole text is stored), or has-transcript ("Transcript" when a podcast transcript is stored). <img data-field="image" alt=""> shows the item's picture if it has one, and goes away if not.
 - data-if="image", or any other field's name, keeps an element only when the item has that field.
-- data-open on an element makes a click open that item. Interactive buttons: <button data-action="save">Save</button> saves it, <button data-action="read">Mark read</button> marks it seen, and <button data-action="ask">Ask</button> opens the item ready to ask about it. Nothing else is interactive.
+- data-open on an element makes a click open that item. Interactive buttons: <button data-action="save">Save</button> saves it, <button data-action="read">Mark read</button> marks it read, and <button data-action="ask">Ask</button> opens the item ready to ask about it. Nothing else is interactive.
 - The app sets these for you to style: data-kind (article, video, podcast, or post), data-read, data-saved, and data-has-image on each item, data-long="true" on a long title, and aria-pressed on the save button. Use them, because a post's words are often long and a title can be any length.
 - Sensitive pictures and anything under a content warning are left out for you, with a short fixed line in their place.
 

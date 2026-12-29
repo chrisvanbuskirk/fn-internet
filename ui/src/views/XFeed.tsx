@@ -30,7 +30,7 @@ export function XFeed({ title, tools, query, favoriteOnly, unreadOnly }: { title
   if (unreadOnly) params.set('unread', 'true');
   if (favoriteOnly) params.set('favorite', 'true');
   const { data: page, setData, loadMore, reload } = usePage<XFeedPage>(`/x/feed?${params}`);
-  // One shared request for everyone you follow, within the day's allowance, the same as Collect now on X's page.
+  // One shared request for everyone you follow, within the day's allowance, the same as Refresh now on X's page.
   const active = page?.people.filter(person => person.enabled).length ?? 0;
   const stopped = !page?.account.connected ? 'Connect X first.' : !page.settings.enabled ? 'Collection is off. Start it in X settings.' : !active ? 'Everyone is quieted.' : null;
   const collect = async () => {
@@ -87,10 +87,10 @@ export function XFeed({ title, tools, query, favoriteOnly, unreadOnly }: { title
         detail={`@${page.account.account?.username}`}
         below={<>
           <Segmented<Mode> label="Order" value={mode} options={MODES} onChange={setMode} />
-          <span className="net-strip-note" title={`${plural(page.people.length, 'person', 'people')}, ${active} collecting`}>{page.lastCheckedAt ? refreshedText(page.lastCheckedAt) : 'Not collected yet'}</span>
+          <span className="net-strip-note" title={`${plural(page.people.length, 'person', 'people')}, ${active} collecting`}>{page.lastCheckedAt ? refreshedText(page.lastCheckedAt) : 'Not refreshed yet'}</span>
         </>}
       >
-        <button type="button" className="icon-btn" disabled={collecting || Boolean(stopped)} title={stopped ?? (collecting ? 'Collecting…' : 'Collect X now, within today’s allowance')} aria-label="Collect X now" onClick={() => void collect()}>
+        <button type="button" className="icon-btn" disabled={collecting || Boolean(stopped)} title={stopped ?? (collecting ? 'Refreshing…' : 'Refresh X now, within today’s allowance')} aria-label="Refresh X now" onClick={() => void collect()}>
           <RefreshCw size={15} className={collecting ? 'spinning' : ''} />
         </button>
         {settings}
@@ -121,7 +121,7 @@ export function XFeed({ title, tools, query, favoriteOnly, unreadOnly }: { title
       ask={agent.readable.includes('x') ? { section: 'x', label: 'X', filter: screenFilter } : undefined}
       empty={filtering
         ? <Empty title={unreadOnly && !query ? 'All read' : 'No matches'} detail={unreadOnly && !query ? 'Nothing here is unread.' : 'Try other words, or show everyone.'} />
-        : page.settings.enabled ? <Empty title={active ? 'No posts yet' : 'Everyone is quieted'} detail={active ? 'Use Collect to read your following timeline, up to 50 posts per request.' : 'Include people in X settings.'} /> : null}
+        : page.settings.enabled ? <Empty title={active ? 'No posts yet' : 'Everyone is quieted'} detail={active ? 'Refresh to read your following timeline, up to 50 posts per request.' : 'Include people in X settings.'} /> : null}
       onEndReached={page.nextOffset !== null ? () => void loadMore() : undefined}
     />
   );

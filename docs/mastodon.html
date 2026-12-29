@@ -120,7 +120,7 @@ node dist/adapters/cli.js inbox update NOTIFICATION_ID --done true
 <tbody><tr><td><code>GET /mastodon/connection</code></td><td>The connected account, follow and included counts, last and next check, and any error. Never the token</td></tr>
 <tr><td><code>POST /mastodon/reconcile</code> with <code>{}</code></td><td>Force one complete check. Returns <code>ok</code>, <code>skipped</code>, or <code>error</code></td></tr>
 <tr><td><code>POST /mastodon/refresh</code> with <code>{}</code></td><td>Check follows when due, then collect enabled Mastodon people only</td></tr>
-<tr><td><code>POST /sync</code> with <code>{ "section": "mastodon" }</code></td><td>Collect Mastodon now, without checking follows</td></tr>
+<tr><td><code>POST /sync</code> with <code>{ "section": "mastodon" }</code></td><td>Refresh Mastodon now, without checking follows</td></tr>
 <tr><td><code>GET /items?connectorId=mastodon</code></td><td>Stored posts</td></tr>
 <tr><td><code>GET /items/{id}/thread</code></td><td>The conversation as far as it's been read. Never fetches</td></tr>
 <tr><td><code>POST /items/{id}/thread</code> with <code>{}</code></td><td>Read the conversation through your server, within the limits</td></tr>

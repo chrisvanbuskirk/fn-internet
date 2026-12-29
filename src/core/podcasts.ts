@@ -512,7 +512,7 @@ export class PodcastLibrary {
     const change = queueChange.parse(input);
     return this.store.atomically(() => {
       const queue = this.upNext();
-      if (change.revision && change.revision !== queue.revision) throw new PodcastError('Up Next changed. Read the queue again.', 'stale');
+      if (change.revision && change.revision !== queue.revision) throw new PodcastError('Up Next changed. Read it again.', 'stale');
       const preview = this.upNextPreview(change, queue);
       if (approval && approval !== preview.token) throw new PodcastError('Up Next or this episode changed. Request a new approval.', 'stale');
       const before = queue.items.map(row => row.id);

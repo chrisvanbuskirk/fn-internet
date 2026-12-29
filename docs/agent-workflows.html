@@ -315,7 +315,7 @@ node dist/adapters/cli.js --data-dir OTHER_LIBRARY chat import --in chats.ndjson
 <p>The agent can read what's in the library and how the app is set up, and it proposes everything else as a card. Reads go straight to the provider running the agent, so they count as sharing with it.</p>
 <table>
 <thead><tr><th>Card</th><th>Applies to</th></tr></thead>
-<tbody><tr><td>One click</td><td>Marking items seen or saved, keeping a note, renaming or archiving a chat, an export or a backup</td></tr>
+<tbody><tr><td>One click</td><td>Marking items read or saved, keeping a note, renaming or archiving a chat, an export or a backup</td></tr>
 <tr><td>Review</td><td>Pausing a source, changing its weight, or moving it to a folder, marking a matching set of unread items read (<code>items_mark_read</code>), adding a directory entry, rebuilding Today, how the app runs</td></tr>
 <tr><td>Reaches out</td><td>Adding an address you gave it, saving a public URL to Saved (<code>item_save_url</code>), opening a page in the Browser view, confirmed CLI-delegated web searches (<code>web_search</code>), connecting a public Bluesky profile, free follow checks, a refresh that reads nothing paid, a mute or bookmark on Bluesky or Mastodon</td></tr>
 <tr><td>Costs money</td><td>Anything that reads paid X data, turning on or raising X collection, a schedule that would read it, a mute or bookmark on X, confirmed paid web searches (<code>web_search</code>), generating a note audio briefing (<code>note_to_audio</code>)</td></tr>

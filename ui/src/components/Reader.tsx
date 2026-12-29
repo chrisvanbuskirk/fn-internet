@@ -302,7 +302,7 @@ export function Reader({ head, banner, sections: given, onChange, onPatch, empty
     const source = sources.find(entry => entry.id === item.sourceId);
     const canAskItem = Boolean(runtime && agent.readable.includes(item.connectorId));
     const entries: (MenuEntry | typeof SEPARATOR)[] = [
-      { label: item.read ? 'Mark unread' : 'Mark seen', icon: <Check size={14} />, onSelect: () => toggle(item, 'read') },
+      { label: item.read ? 'Mark unread' : 'Mark read', icon: <Check size={14} />, onSelect: () => toggle(item, 'read') },
       { label: item.saved ? 'Remove from Saved' : 'Save', icon: <Bookmark size={14} />, onSelect: () => toggle(item, 'saved') },
     ];
     if (unreadAbove > 0) {

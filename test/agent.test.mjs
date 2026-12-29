@@ -335,7 +335,7 @@ test('each kind of proposal gets a card written from stored data, not from the m
   const events = await play(new Agent(service, { runtimes: [new ScriptedRuntime([proposals])], readable: ['rss', 'youtube'] }), question(open));
   const cards = ofType(events, 'proposal').map(event => event.proposal);
   assert.deepEqual(cards.map(({ level, title, changes }) => ({ level, title, changes })), [
-    { level: 'one_click', title: '“rss-feed story”', changes: ['Remove it from Saved.', 'Mark it as seen.'] },
+    { level: 'one_click', title: '“rss-feed story”', changes: ['Remove it from Saved.', 'Mark it read.'] },
     { level: 'review', title: 'Change “rss-feed”', changes: ['Pause it. Its stored items stay in the library.', 'Set its ranking weight to 3.'] },
     { level: 'review', title: 'Change “youtube-feed”', changes: ['Set its ranking weight to 3.'] },
     { level: 'review', title: 'Add BBC News', changes: ['World and UK news. It will be fetched on the schedule.'] },

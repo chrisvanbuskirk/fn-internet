@@ -66,7 +66,7 @@ export function Conversation({ item, onOpenItem, onInspectImage }: { item: Item;
               <PostInThread post={node.post} at={node.publishedAt} pictures={slot => threadImage(node.ref, slot)} onLink={onLink} onInspectImage={onInspectImage} />
               <span className="thread-actions">
                 <button type="button" className="btn btn-small" onClick={() => open(node)}>{node.item && onOpenItem ? 'Open' : `Open on ${provider}`}</button>
-                {node.item && <span className="hint">In your library{node.item.read ? ' · Seen' : ''}{node.item.saved ? ' · Saved' : ''}</span>}
+                {node.item && <span className="hint">In your library{node.item.read ? ' · Read' : ''}{node.item.saved ? ' · Saved' : ''}</span>}
               </span>
             </div>
             : <p className="thread-gap">{node.kind === 'removed' ? 'Removed from your library' : 'Unavailable'}</p>}

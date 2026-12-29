@@ -77,7 +77,7 @@ test('collecting X posts is a cost card that says the most it can cost, and runs
   const calls = connected(service);
   service.agentStore().xFeedConfigured = () => true;
   const { agent, proposal } = await propose(service, [{ name: 'x_feed_refresh', args: {} }], { level: 'cost' });
-  assert.equal(proposal.title, 'Collect X posts now');
+  assert.equal(proposal.title, 'Refresh X now');
   assert.match(proposal.changes.join(' '), /\$0\.005 per post/);
   assert.match(proposal.changes.join(' '), /at most/);
   assert.deepEqual(calls, [], 'nothing was read before the click');

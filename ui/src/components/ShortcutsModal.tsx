@@ -23,7 +23,7 @@ const GROUPS: readonly ShortcutGroup[] = [
       { keys: [`${MOD}6`], label: 'Agent' },
       { keys: [`${MOD}7`], label: 'Browser' },
       { keys: [`${MOD}[`, `${MOD}]`], label: 'Back and forward' },
-      { keys: [`${MOD}R`], label: 'Collect now' },
+      { keys: [`${MOD}R`], label: 'Refresh now' },
       { keys: ['?'], label: 'Keyboard shortcuts' },
     ],
   },
@@ -32,7 +32,7 @@ const GROUPS: readonly ShortcutGroup[] = [
     items: [
       { keys: ['J', '↓'], label: 'Next item' },
       { keys: ['K', '↑'], label: 'Previous item' },
-      { keys: ['M'], label: 'Toggle seen / unread' },
+      { keys: ['M'], label: 'Mark read or unread' },
       { keys: ['S'], label: 'Toggle saved' },
       { keys: ['O'], label: 'Open beside list' },
       { keys: ['V'], label: 'Open in your browser' },

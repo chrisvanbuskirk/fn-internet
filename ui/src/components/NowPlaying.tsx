@@ -46,8 +46,8 @@ export function NowPlaying() {
   </aside>;
 
   const count = p.queue?.items.length ?? 0;
-  return <aside className="now-playing" aria-label={p.track ? 'Now Playing' : 'Podcast Queue'}>
-    <div className="now-playing-top" data-tauri-drag-region><h2>{p.track ? 'Now Playing' : 'Queue'}</h2><button type="button" className="icon-btn" aria-label="Close queue" onClick={close}><X size={15} /></button></div>
+  return <aside className="now-playing" aria-label={p.track ? 'Now Playing' : 'Up Next'}>
+    <div className="now-playing-top" data-tauri-drag-region><h2>{p.track ? 'Now Playing' : 'Up Next'}</h2><button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={close}><X size={15} /></button></div>
     <div className="segmented now-playing-tabs" role="group" aria-label="Show">
       {TABS.map(([id, label]) => <button key={id} type="button" aria-pressed={panel === id} disabled={id !== 'queue' && !p.track} onClick={() => setPanel(id)}>
         {label}{id === 'queue' && count > 0 && <span className="tab-count">{count}</span>}</button>)}

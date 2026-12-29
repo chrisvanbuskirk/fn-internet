@@ -235,3 +235,12 @@ test('searchSourceSettings finds individual content sources by name, folder, kin
   assert.match(searchSourceSettings('veritasium', sample)[0].description, /Paused/);
   assert.equal(searchSourceSettings('a', sample, 2).length, 2);
 });
+
+test('each action has one name: Read, Refresh, and Up Next', () => {
+  const read = folder => readdirSync(new URL(`../ui/src/${folder}/`, import.meta.url)).filter(name => /\.tsx?$/.test(name))
+    .map(name => [name, readFileSync(new URL(`../ui/src/${folder}/${name}`, import.meta.url), 'utf8')]);
+  // Collecting is whether something is followed, and a job can be queued. Neither is a button.
+  for (const [name, code] of [...read('views'), ...read('components'), ...read('lib')]) {
+    for (const old of [/Mark seen/, /' · Seen'/, /\} seen`/, /Collect (?:now|posts|folder)\b/, /[`'"]Collect \$\{/, /\/>Queue\b/, /['"]Queue['"]/, /Podcast queue/i]) assert.doesNotMatch(code, old, `${name} uses the old name`);
+  }
+});
