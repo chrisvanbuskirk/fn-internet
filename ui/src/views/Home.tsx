@@ -11,7 +11,7 @@ import { clockOf, useHomeSwitch } from '../lib/home-schedule.ts';
 import { native } from '../lib/native.ts';
 import { useReadAgain } from '../lib/read-again.ts';
 import { onThemeChange, storedTheme } from '../lib/theme.ts';
-import type { HomeMore, HomeSchedule as Schedule, HomeVersion, HomeView, Item, ServerInfo } from '../lib/types.ts';
+import type { HomeMore, HomeSchedule as Schedule, HomeView, Item, ServerInfo } from '../lib/types.ts';
 import { Answers, AskField, Working } from '../components/Ask.tsx';
 import { ChatSoFar } from '../components/StoredChat.tsx';
 import { Detail } from '../components/ItemPane.tsx';
@@ -45,7 +45,6 @@ export function Home() {
   const { epoch, fail, announce, homeFrame, loadStatus, navigate, openConnections, openOnboarding, openSettings, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen } = useApp();
   const modalOpen = settingsOpen || connectionsOpen || sourceSettingsOpen || onboardingOpen;
   const [view, setView] = useState<HomeView | null>(null);
-  const [versions, setVersions] = useState<HomeVersion[]>([]);
   const [open, setOpen] = useState<Item | null>(null);
   // A count, because the frame comes and goes with a page that can't be shown, and each new one has to be drawn in.
   const [frameLoads, setFrameLoads] = useState(0);
@@ -79,12 +78,20 @@ export function Home() {
       setNextChat(newChat());
     }
   }, [asking, nextChat, shownChat, threadTainted]);
+  // An open item has the one Ask field. Home's waits under it with its draft, and its answers go too, unless one is on its
+  // way, a card needs a choice, or the item was opened from them: then they stay until the item closes.
+  const answerDue = asking || continuing || cardWaiting;
+  const [answersStay, setAnswersStay] = useState(false);
+  useEffect(() => { if (!open) setAnswersStay(false); else if (answerDue) setAnswersStay(true); }, [answerDue, open]);
+  const answersShown = !open || answerDue || answersStay;
   const askField = useRef<HTMLInputElement>(null);
   // Remix in Settings comes here to ask for changes, so the field is ready for them (both on mount and when already on Home).
   useEffect(() => { if (runtime && takeAskOnHome()) askField.current?.focus(); }, [runtime]);
   useEffect(() => {
     const onAsk = () => {
-      if (runtime && takeAskOnHome()) requestAnimationFrame(() => askField.current?.focus());
+      if (!runtime || !takeAskOnHome()) return;
+      setOpen(null);
+      requestAnimationFrame(() => askField.current?.focus());
     };
     window.addEventListener(HOME_ASK_EVENT, onAsk);
     return () => window.removeEventListener(HOME_ASK_EVENT, onAsk);
@@ -92,9 +99,7 @@ export function Home() {
 
   const post = useCallback((message: Record<string, unknown>) => { frame.current?.contentWindow?.postMessage(message, '*'); }, []);
   const load = useCallback(async () => {
-    const [next, list] = await Promise.all([api<HomeView>('/home'), api<{ items: HomeVersion[] }>('/home/versions')]);
-    setView(next);
-    setVersions(list.items);
+    setView(await api<HomeView>('/home'));
   }, []);
   useEffect(() => { void load().catch(fail); }, [epoch, fail, load]);
   // The old page stays up until the turn ends, and then the new one takes its place.
@@ -112,7 +117,6 @@ export function Home() {
     setOpen(null);
     setTryAgain(false);
     setView(await api<HomeView>(path, { method: 'POST', body }));
-    setVersions((await api<{ items: HomeVersion[] }>('/home/versions')).items);
   }), [run]);
 
   const blocked = !view || view.problem !== null || (view.unfinished && !tryAgain) || (view.items.length === 0 && !(view.notes?.length));
@@ -319,39 +323,25 @@ export function Home() {
 
   if (!view || !homeFrame?.available) return <div className="home" />;
   const starter = view.starters.find(entry => entry.name === view.label && view.author === 'starter');
-  const written = versions.filter(entry => entry.author !== 'starter');
   return (
-    <div className="home">
+    <div className={`home${open ? ' has-item' : ''}`}>
       <div className="home-line" data-tauri-drag-region>
-        <strong title={`${AUTHORS[view.author] ?? view.author}${view.changedAt ? `, changed ${ago(view.changedAt)} ago` : ''}`}>Home</strong>
+        <strong title={`${view.label}. ${AUTHORS[view.author] ?? view.author}${view.changedAt ? `, changed ${ago(view.changedAt)} ago` : ''}`}>Home</strong>
         {view.designs.length > 1 && (
           <select aria-label="Design" value={view.design.id} disabled={busy} title="Show another design until the schedule's next time" onChange={event => void change('/home/choose', { design: event.target.value })}>
             {view.designs.map(design => <option key={design.id} value={design.id}>{design.name}</option>)}
           </select>
         )}
         {view.next && view.changesAt && <span>Until {clockOf(view.changesAt)}, then {view.next.name}</span>}
-        <span className="home-by" title={view.changedAt ?? undefined}>{AUTHORS[view.author] ?? view.author}</span>
-        {view.changedAt && <span className="home-by">Changed {ago(view.changedAt)} ago</span>}
         {view.afterReading && <span className="home-marked">Changed after reading</span>}
         <span className="spacer" data-tauri-drag-region />
         {!view.chosen && <button type="button" className="btn btn-small" disabled={busy} title="The app opens to Home once you've chosen a page." onClick={() => void change('/home/use', { starter: starter?.id ?? view.starters[0]!.id })}>Open the app here</button>}
-        <select aria-label="Theme" value={starter?.id ?? ''} disabled={busy} onChange={event => { if (event.target.value) void change('/home/use', { starter: event.target.value }); }}>
-          {!starter && <option value="">{view.label}</option>}
-          {view.starters.map(entry => <option key={entry.id} value={entry.id} title={entry.description}>{entry.name}</option>)}
-        </select>
-        {/* Pages you or the agent wrote, which no theme has. With none, the theme menu is the whole choice. */}
-        {written.length > 0 && (
-          <select aria-label="Pages you or the agent wrote" title="Pages you or the agent wrote" value={written.some(entry => entry.current) ? view.version : ''} disabled={busy} onChange={event => { if (event.target.value) void change('/home/use', { version: Number(event.target.value) }); }}>
-            {!written.some(entry => entry.current) && <option value="">Written pages</option>}
-            {written.map(entry => <option key={entry.id} value={entry.id}>{entry.name}, {ago(entry.createdAt)}</option>)}
-          </select>
-        )}
-        <button type="button" className="icon-btn" disabled={busy} title="Pick today's items again, for Home and Today" aria-label="Refill" onClick={() => void change('/home/refill')}><RefreshCcw size={15} /></button>
+        <button type="button" className="icon-btn" disabled={busy} title="New selection, for Home and Today" aria-label="New selection" onClick={() => void change('/home/refill')}><RefreshCcw size={15} /></button>
         <button type="button" className="icon-btn" disabled={busy || !view.canUndo} title={view.designs.length > 1 ? `Undo the last change to ${view.design.name}` : 'Undo'} aria-label="Undo" onClick={() => void change('/home/undo')}><Undo2 size={15} /></button>
         <button type="button" className="btn btn-small" title="Home themes and schedule" onClick={() => openSettings('home')}><SlidersHorizontal size={13} />Settings</button>
       </div>
       <div className="home-body">
-        {asking && <Working tool={thread?.exchanges.at(-1)?.tool ?? null} className="home-working" size={40} />}
+        {asking && !open && <Working tool={thread?.exchanges.at(-1)?.tool ?? null} className="home-working" size={40} />}
         {view.problem ? (
           <Empty title="Home isn't being shown" detail={view.problem}>
             <div className="actions">
@@ -401,12 +391,12 @@ export function Home() {
         )}
       </div>
       {runtime && (
-        <div className="home-ask">
+        <div className="home-ask" hidden={open !== null && !(shownChat && answersShown)}>
           {shownChat && (
-            <div className="home-answers">
+            <div className="home-answers" hidden={!answersShown}>
               <Answers
                 threadKey={shownChat}
-                onOpen={item => setOpen(item)}
+                onOpen={item => { setAnswersStay(true); setOpen(item); }}
                 onChanged={() => void load().catch(fail)}
                 onAgain={nextChat !== shownChat || threadTainted ? exchangeId => {
                   const dest = nextChat !== shownChat ? nextChat : newChat();
@@ -429,7 +419,9 @@ export function Home() {
               )}
             </div>
           )}
-          <AskField ref={askField} runtime={runtime} choices={runtimes} threadKey={nextChat} scope={{ kind: 'home' }} placeholder="Ask for any change to this page…" className="ask-bar" showNotice onAsked={() => { setShownChat(nextChat); }} />
+          <div hidden={open !== null}>
+            <AskField ref={askField} runtime={runtime} choices={runtimes} threadKey={nextChat} scope={{ kind: 'home' }} placeholder="Ask for any change to this page…" className="ask-bar" showNotice onAsked={() => { setShownChat(nextChat); }} />
+          </div>
         </div>
       )}
     </div>

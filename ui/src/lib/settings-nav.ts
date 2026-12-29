@@ -86,7 +86,7 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
     id: 'home',
     group: 'app',
     label: 'Home',
-    subtitle: 'Themes and daily design schedule',
+    subtitle: 'Themes, written pages, and the daily schedule',
   },
   {
     id: 'podcasts',
@@ -164,6 +164,7 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // Home
   { section: 'home', label: 'Home themes', description: 'Choose or remix a starter Home design', keywords: ['home', 'theme', 'themes', 'layout', 'newspaper', 'broadsheet', 'editorial', 'cards', 'starter', 'page', 'remix'], anchor: 'settings-home-themes' },
+  { section: 'home', label: 'Written Home pages', description: 'Go back to a page you or the agent wrote', keywords: ['home', 'page', 'pages', 'written', 'agent', 'version', 'versions', 'earlier'], anchor: 'settings-home-pages' },
   { section: 'home', label: 'Home schedule & designs', description: 'Switch Home designs by time of day, and create, rename, or remove designs', keywords: ['home', 'morning', 'evening', 'schedule', 'designs', 'new design', 'rename', 'remove', 'undo', 'clock', 'time of day'], anchor: 'settings-home-schedule' },
 
   // Refresh & Storage
