@@ -1375,13 +1375,15 @@ export class Agent {
       );
     }
     const confirmedEndpoint = Boolean(currentEndpointId && confirmLocalModelEndpoint === currentEndpointId);
-    // Reassociating a restored or server-mismatched local-model automation requires explicit confirmation of the current
-    // destination endpointId; ordinary field updates (including { enabled: true, model: null }) can never silently rebind it.
+    // Moving an automation from one local model server to another requires explicit confirmation of the current destination
+    // endpointId; ordinary field updates (including { enabled: true, model: null }) can never silently rebind it. One that has
+    // never belonged to a server isn't moving, and takes the current one on its first run there.
     if (
       change.enabled === true
       && !confirmedEndpoint
       && currentEndpointId
-      && (after.runtime === LOCAL_MODEL_RUNTIME_ID || (after.runtime === null && existingBound !== null))
+      && (after.runtime === LOCAL_MODEL_RUNTIME_ID || after.runtime === null)
+      && existingBound !== null
       && existingBound !== currentEndpointId
     ) {
       throw new AgentRequestError(
@@ -1515,7 +1517,7 @@ export class Agent {
     const mismatch = Boolean(
       currentEndpointId
       && (automation.runtime === LOCAL_MODEL_RUNTIME_ID || automation.runtime === null)
-      && boundEndpoint !== currentEndpointId,
+      && boundEndpoint && boundEndpoint !== currentEndpointId,
     );
     return {
       ...automation,
@@ -1584,8 +1586,9 @@ export class Agent {
           }
         }
         if (automation) {
+          // One that has never belonged to a local model server takes this one, on its first run there.
           const boundAutomationEndpoint = this.service.localModelAutomationEndpointGet(automation.id);
-          if (boundAutomationEndpoint !== currentEndpointId) {
+          if (boundAutomationEndpoint && boundAutomationEndpoint !== currentEndpointId) {
             throw new AgentRequestError(
               409,
               'The local model server changed since this automation was saved. Confirm the current local model server on the automation before running it.',

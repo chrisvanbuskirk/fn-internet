@@ -81,7 +81,7 @@ export interface AutomationView extends Automation {
   /** Cards its runs made that are still waiting for the person. */
   waiting: number;
   runs: number;
-  /** True when the configured local-model server differs from (or is unbound for) this automation. */
+  /** True when the configured local-model server isn't the one this automation belongs to. One that has never run there belongs to none. */
   localModelEndpointMismatch?: boolean;
   /** Current local-model endpoint ID to pass back in `confirmLocalModelEndpoint` when explicitly approving a server change. */
   localModelEndpointId?: string | null;

@@ -2057,6 +2057,33 @@ test('failed endpoint save never leaks replacement bearer key onto previous serv
   assert.equal(service.localModelApiKeyStatus().value, undefined, 'Server B key must NEVER be returned for Server A');
 });
 
+test('an automation that has never belonged to a local model server takes the current one on its first run, and says nothing changed', async t => {
+  const service = makeService(t);
+  const stubLocal = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({ id: 'local-model', name: 'Local model', provider: 'Local', dataUrl: '', ready: true, version: null, method: null, plan: null, versionChecked: true, problem: null }),
+    async *turn() { yield { type: 'text', text: 'ok' }; },
+  };
+  const agent = new Agent(service, { runtimes: [stubLocal] });
+  const draft = { instruction: 'Summarize today.', target: 'chat', enabled: false, hours: [7], days: [1] };
+  // Made before there was a server, which is also how an older version left one that hadn't run yet.
+  const made = [null, 'local-model'].map(runtime => agent.createAutomation({ ...draft, name: `Brief ${runtime}`, runtime }));
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:11434/v1' });
+  const { endpointId } = service.localModelSettings();
+  for (const { id, name } of made) {
+    assert.equal(service.localModelAutomationEndpointGet(id), null, name);
+    assert.equal(agent.readAutomation(id).automation.localModelEndpointMismatch, undefined, name);
+    assert.equal(agent.updateAutomation(id, { enabled: true }).enabled, true, name);
+    await (await agent.startAutomation(id, new AbortController().signal)).finished;
+    assert.equal(service.localModelAutomationEndpointGet(id), endpointId, `${name} belongs to the server it ran on`);
+  }
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1' });
+  for (const { id, name } of made) {
+    assert.equal(agent.readAutomation(id).automation.localModelEndpointMismatch, true, name);
+    await assert.rejects(() => agent.startAutomation(id, new AbortController().signal), /local model server changed/i);
+  }
+});
+
 test('local-model automations stay bound across ordinary edits and Automatic renames, and require explicit endpoint confirmation across servers', async t => {
   const service = makeService(t);
   await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:11434/v1' });
@@ -2105,13 +2132,11 @@ test('local-model automations stay bound across ordinary edits and Automatic ren
   assert.equal(rebound.localModelEndpointMismatch, undefined);
   assert.equal(service.localModelAutomationEndpointGet(auto.id), serverB);
 
-  // A restored/unbound Automatic automation with lastRunAt: null must still be refused on local-model until confirmed.
-  service.localModelAutomationEndpointDelete(auto.id);
-  const viewUnbound = agent.readAutomation(auto.id).automation;
-  assert.equal(viewUnbound.localModelEndpointMismatch, true);
-  assert.equal(viewUnbound.localModelEndpointId, serverB);
+  // Bound to another server, it's refused on a run too, until the current one is confirmed.
+  service.localModelAutomationEndpointSet(auto.id, serverA);
+  const moved = agent.readAutomation(auto.id).automation;
+  assert.deepEqual([moved.localModelEndpointMismatch, moved.localModelEndpointId], [true, serverB]);
   await assert.rejects(() => agent.startAutomation(auto.id, new AbortController().signal), /local model server changed/i);
-  // Explicit confirmation recovers an unbound Automatic automation too (M-04).
   agent.updateAutomation(auto.id, { confirmLocalModelEndpoint: serverB });
   assert.equal(service.localModelAutomationEndpointGet(auto.id), serverB);
 

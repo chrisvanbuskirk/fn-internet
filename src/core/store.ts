@@ -329,7 +329,53 @@ export function forgetPodcastChoices(path: string): void {
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'library_settings'").get()) return;
     db.exec("DELETE FROM library_settings WHERE key LIKE 'podcast.%' AND key NOT LIKE 'podcast.noTranscript.%'");
+    // A copy from an older version may not have these yet.
+    const columns = new Set(db.prepare('PRAGMA table_info(sources)').all().map(column => String(column.name)));
+    if (columns.has('podcast_playback')) db.exec("UPDATE sources SET podcast_playback = NULL WHERE connector_id = 'podcast'");
+    if (columns.has('podcast_notify')) db.exec("UPDATE sources SET podcast_notify = 0 WHERE connector_id = 'podcast'");
   } finally { db.close(); }
+}
+
+interface LiveShow { id: string; url: string | null; playback: string | null; notify: number; removed: boolean }
+const SHOW_URL = "CASE WHEN json_valid(config) THEN json_extract(config, '$.url') ELSE NULL END";
+const SHOW_CHOICES = ['podcast.settings.', 'podcast.last.', 'podcast.checked.'] as const;
+
+/**
+ * Podcast choices stay as they are in the library in use, an unset one included, so a restore never brings back downloads or
+ * clean up someone has turned off since. A show it never had keeps what the backup says, and so does everything it leaves
+ * unset when it has no shows at all, such as a new library in a lost one's place. `shows` is null when they couldn't be
+ * read, and then nothing comes from the backup. A transcript someone removed stays removed either way.
+ */
+function carryPodcastChoices(db: DatabaseSync, shows: readonly LiveShow[] | null, choices: readonly { key: string; value: string }[]): void {
+  const live = new Map(choices.map(row => [row.key, row.value]));
+  const set = db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)');
+  if (shows?.length === 0) {
+    for (const [key, value] of live) set.run(key, value);
+    return;
+  }
+  const byId = new Map((shows ?? []).map(show => [show.id, show]));
+  const byUrl = new Map((shows ?? []).flatMap(show => show.url ? [[show.url, show] as const] : []));
+  const fromBackup = new Set<string>();
+  const update = db.prepare('UPDATE sources SET podcast_playback = ?, podcast_notify = ? WHERE id = ?');
+  for (const row of db.prepare(`SELECT id, ${SHOW_URL} AS url, podcast_notify FROM sources WHERE connector_id = 'podcast'`).all()) {
+    const id = String(row.id);
+    const same = byId.get(id) ?? (typeof row.url === 'string' ? byUrl.get(row.url) : undefined);
+    if (shows && !same) {
+      for (const choice of SHOW_CHOICES) fromBackup.add(choice + id);
+      continue;
+    }
+    // Removing a show turns its alerts off by itself, so that says nothing about what someone wants when it's back.
+    update.run(same?.playback ?? null, same?.removed ? Number(row.podcast_notify) : same?.notify ?? 0, id);
+    if (same && same.id !== id) for (const choice of SHOW_CHOICES) {
+      const value = live.get(choice + same.id);
+      if (value !== undefined) live.set(choice + id, value);
+    }
+  }
+  const forget = db.prepare('DELETE FROM library_settings WHERE key = ?');
+  for (const { key } of db.prepare("SELECT key FROM library_settings WHERE key LIKE 'podcast.%' AND key NOT LIKE 'podcast.noTranscript.%'").all()) {
+    if (!fromBackup.has(String(key))) forget.run(String(key));
+  }
+  for (const [key, value] of live) set.run(key, value);
 }
 
 const X_BUDGET_LOCKED = 'x.budgetLocked';
@@ -535,8 +581,6 @@ export function keepEverything(path: string): void {
         'speech.settings',
       );
       db.exec(`DELETE FROM library_settings WHERE ${PODCAST_JOB_KEYS}`);
-      // Clear backup podcast download/chapter/cleanup policies so a restore never fails open when the live library leaves them unset.
-      db.exec("DELETE FROM library_settings WHERE key LIKE 'podcast.%' AND key NOT LIKE 'podcast.noTranscript.%'");
       db.prepare("UPDATE library_settings SET value = json_remove(json_set(value, '$.copyTo', NULL, '$.lastAutoAt', NULL, '$.lastAutoError', NULL), '$.firstAt') WHERE key = ? AND json_valid(value)").run(BACKUP_SETTINGS);
       // Fail closed on agent sharing and X scheduled collection unless live host settings are carried forward on in-app restore.
       db.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('agent.readable', '[]')").run();
@@ -548,8 +592,6 @@ export function keepEverything(path: string): void {
     if (tables.has('podcast_garbage')) db.exec('DELETE FROM podcast_garbage');
     const sourceColumns = tables.has('sources') ? new Set(db.prepare('PRAGMA table_info(sources)').all().map(column => String(column.name))) : new Set<string>();
     if (sourceColumns.has('retention')) db.exec('UPDATE sources SET retention = NULL');
-    if (sourceColumns.has('podcast_notify')) db.exec("UPDATE sources SET podcast_notify = 0 WHERE connector_id = 'podcast'");
-    if (sourceColumns.has('podcast_playback')) db.exec("UPDATE sources SET podcast_playback = NULL WHERE connector_id = 'podcast'");
     let derivedBudgetLock: XBudgetLock | null = null;
     if (tables.has('x_post_budget')) {
       // Read rowid and used_micros as TEXT so oversized 64-bit SQLite integers never throw ERR_OUT_OF_RANGE.
@@ -798,7 +840,7 @@ const HOST_SETTING_KEYS = [
  * Carries forward current host authorization, endpoint bindings, backup mirror configuration, X spending/controls,
  * and reconciliation timestamps from the live library into a staged restore so rolling back content never leaks
  * credentials to old endpoints, re-enables revoked permissions, or bypasses X spending controls. Podcast choices stay as
- * they are now too, and the backup fills in only what the live library never had.
+ * they are now too, and `carryPodcastChoices` says when the backup fills in.
  * Fails closed on SQLITE_BUSY/SQLITE_LOCKED; skips cleanly, and returns false, only when `from` is damaged.
  */
 export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
@@ -815,7 +857,7 @@ export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
   let liveScheduleDefault: { present: boolean; value: unknown } = { present: false, value: undefined };
   let channelAttempts: { key: string; value: string }[] = [];
   let podcastChoices: { key: string; value: string }[] = [];
-  let podcastSourcePrefs: { id: string; url: string | null; playback: string | null; notify: number }[] = [];
+  let shows: LiveShow[] | null = null;
   let disabledXSources = false;
   const readSection = (fn: () => void): boolean => {
     try { fn(); return true; }
@@ -879,12 +921,13 @@ export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
     readSection(() => {
       const fromSourceCols = new Set(fromDb.prepare('PRAGMA table_info(sources)').all().map(column => String(column.name)));
       if (fromSourceCols.has('podcast_playback') && fromSourceCols.has('podcast_notify')) {
-        podcastSourcePrefs = (fromDb.prepare("SELECT id, CASE WHEN json_valid(config) THEN json_extract(config, '$.url') ELSE NULL END AS url, podcast_playback, podcast_notify FROM sources WHERE connector_id = 'podcast'").all() as Record<string, unknown>[])
+        shows = (fromDb.prepare(`SELECT id, ${SHOW_URL} AS url, podcast_playback, podcast_notify, removed_at FROM sources WHERE connector_id = 'podcast'`).all() as Record<string, unknown>[])
           .map(row => ({
             id: String(row.id),
             url: typeof row.url === 'string' ? row.url : null,
             playback: typeof row.podcast_playback === 'string' ? row.podcast_playback : null,
             notify: Number(row.podcast_notify) ? 1 : 0,
+            removed: row.removed_at !== null,
           }));
       }
     });
@@ -974,21 +1017,6 @@ export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
         );
       }
     }
-    if (targetTables.has('sources') && podcastSourcePrefs.length && hasLibrarySettings) {
-      const toSourceCols = new Set(db.prepare('PRAGMA table_info(sources)').all().map(column => String(column.name)));
-      if (toSourceCols.has('podcast_playback') && toSourceCols.has('podcast_notify')) {
-        const byId = new Map(podcastSourcePrefs.map(row => [row.id, row]));
-        const byUrl = new Map(podcastSourcePrefs.filter(row => row.url).map(row => [row.url!, row]));
-        const toShows = db.prepare("SELECT id, CASE WHEN json_valid(config) THEN json_extract(config, '$.url') ELSE NULL END AS url FROM sources WHERE connector_id = 'podcast'").all() as Record<string, unknown>[];
-        const updateShow = db.prepare('UPDATE sources SET podcast_playback = ?, podcast_notify = ? WHERE id = ?');
-        for (const show of toShows) {
-          const id = String(show.id);
-          const url = typeof show.url === 'string' ? show.url : null;
-          const live = byId.get(id) ?? (url ? byUrl.get(url) : undefined);
-          if (live) updateShow.run(live.playback, live.notify, id);
-        }
-      }
-    }
     if (targetTables.has('library_settings') && hasLibrarySettings) {
       const set = db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)');
       const del = db.prepare('DELETE FROM library_settings WHERE key = ?');
@@ -1022,7 +1050,7 @@ export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
         const maxCount = Math.max(Number(existing?.value ?? 0) || 0, Number(row.value) || 0);
         set.run(row.key, JSON.stringify(maxCount));
       }
-      for (const row of podcastChoices) set.run(row.key, row.value);
+      carryPodcastChoices(db, shows, podcastChoices);
       const survivingIds: Record<typeof LOCAL_MODEL_BINDINGS[number], Set<string>> = {
         'agent.localModel.chatEndpoints': targetTables.has('agent_chats')
           ? new Set(db.prepare('SELECT id FROM agent_chats').all().map(row => String(row.id)))
