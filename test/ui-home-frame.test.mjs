@@ -1,5 +1,6 @@
 // What the window takes from Home's frame. A page can put an invisible button over anything.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { askOnHome, MORE_BATCHES, MORE_GAP_MS, moreWait, picturesIn, readFrameMessage, takeAskOnHome } from '../ui/src/lib/home-frame.ts';
 
@@ -62,4 +63,13 @@ test('Remix opens Home ready to ask, once', () => {
   askOnHome();
   assert.equal(takeAskOnHome(), true);
   assert.equal(takeAskOnHome(), false, 'and coming back to Home later doesn\'t take the keyboard');
+});
+
+test('Home has one menu, for its designs, and an open item has the only Ask field', () => {
+  const home = readFileSync(new URL('../ui/src/views/Home.tsx', import.meta.url), 'utf8');
+  assert.deepEqual([...home.matchAll(/<select aria-label="([^"]+)"/g)].map(match => match[1]), ['Design'], 'themes and written pages are in Settings');
+  assert.equal([...home.matchAll(/<select/g)].length, 1);
+  const fields = [...home.matchAll(/<AskField /g)];
+  assert.equal(fields.length, 2, 'the item\'s, and Home\'s');
+  assert.match(home, /<div hidden=\{open !== null\}>\s*<AskField ref=\{askField\}/, 'Home\'s waits, with its draft, while an item is open');
 });

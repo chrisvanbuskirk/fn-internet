@@ -6,6 +6,7 @@ import { ranOut, runsOut } from '../lib/card-expiry.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
+import { askOnHome } from '../lib/home-frame.ts';
 import { native } from '../lib/native.ts';
 import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchLink, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
 import { api, noteAudioUrl } from '../lib/api.ts';
@@ -636,7 +637,8 @@ export function Replies({ threadKey }: { threadKey: string }) {
   const busy = useAgentBusy();
   const offered = thread?.replies;
   if (!offered || busy || thread.exchanges.some(exchange => exchange.running)) return null;
-  const typeOwn = () => (document.querySelector<HTMLElement>(`[data-ask-field="${CSS.escape(threadKey)}"]`) ?? document.querySelector<HTMLElement>('[data-ask-field]'))?.focus();
+  // Home's field is out of the way while an item is open, and Home brings it back.
+  const typeOwn = () => threadKey.startsWith('home:') ? askOnHome() : (document.querySelector<HTMLElement>(`[data-ask-field="${CSS.escape(threadKey)}"]`) ?? document.querySelector<HTMLElement>('[data-ask-field]'))?.focus();
   return (
     <div className="replies" role="group" aria-label="Suggested replies">
       {offered.replies.map(reply => <button key={reply} type="button" className="reply" onClick={() => void agentFree().then(free => { if (free) void ask(threadKey, offered.scope, reply, offered.runtime, offered.model, true); })}>{reply}</button>)}

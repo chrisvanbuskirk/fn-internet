@@ -967,7 +967,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       card: ({ service }, { times }) => ({ title: 'Change Home\'s schedule', changes: times.length
         ? [...[...times].sort((a, b) => parseClock(a.at) - parseClock(b.at)).map(time => `From ${clockLabel(parseClock(time.at))}: ${homeDesignLabel(service, time.design)}.`), 'Each design shows until the next time. Undo is in Home\'s schedule.']
         : ['No schedule. The design showing stays. Undo is in Home\'s schedule.'] }),
-      done: () => 'Home\'s schedule changed. Undo is in its schedule above the page.',
+      done: () => 'Home\'s schedule changed. Undo is in Settings, Home.',
     },
     run: ({ service }, { times }) => service.homeScheduleSet({ times }),
   }),

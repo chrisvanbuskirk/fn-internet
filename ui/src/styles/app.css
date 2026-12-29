@@ -313,7 +313,7 @@ main { flex: 1; min-height: 0 }
 .working { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--text-2); font-size: 12.5px }
 .working-stop { margin-left: 4px; font-size: 12px }
 .orbit { flex: none }
-.home-answers .turn > .answer > .working { display: none }
+.home:not(.has-item) .home-answers .turn > .answer > .working { display: none }
 .home-working { position: absolute; top: 12px; right: 14px; z-index: 2; display: flex; align-items: center; gap: 10px; margin: 0; padding: 6px 16px 6px 6px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--bg); color: var(--text); font-size: 13px; font-weight: 500; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); pointer-events: none }
 .home-pane { position: absolute; inset: 0 0 0 auto; width: min(560px, 82%); border-left: 1px solid var(--line-strong); box-shadow: -12px 0 32px rgba(0, 0, 0, .14) }
 .home-time input[type="time"] { width: 132px; height: 28px; border-radius: 7px; font-variant-numeric: tabular-nums }
@@ -646,8 +646,6 @@ html[data-platform="mac"] .side-top { padding-left: 76px }
   html[data-platform="mac"] .side-top { padding-left: 0 }
   html[data-platform="mac"] .browser-bar { padding-left: 30px }
   .side-scroll { padding-inline: 6px }
-  /* Who made the page, and when, gives way to the buttons. Pointing at the title still says it. */
-  .home-line > .home-by { display: none }
   .side-foot { padding-inline: 6px }
 }
 
@@ -1131,7 +1129,7 @@ a.form-item:focus-visible { outline-offset: -3px; border-radius: 9px }
 .form-item.is-paused .form-item-text strong { color: var(--text-2); font-weight: 450 }
 .form-item .person-state { flex: none }
 
-.form-group > .themes { grid-template-columns: repeat(auto-fill, minmax(min(188px, 100%), 1fr)); gap: 12px; margin: 0; padding: 16px }
+.form-group > .themes { grid-template-columns: repeat(auto-fill, minmax(min(176px, 100%), 1fr)); gap: 12px; margin: 0; padding: 16px }
 .form-group .theme-card { background: var(--bg) }
 .form-group > .podcast-jobs { display: grid; gap: 6px }
 .form-group > .podcast-jobs h3 { font-size: 13px; font-weight: 500 }
