@@ -16,12 +16,14 @@ export function useWaitingCards(epoch: number): WaitingCards {
   const [cards, setCards] = useState(NONE);
   useEffect(() => {
     let current = true;
+    let seq = 0;
     const count = () => {
       if (document.visibilityState === 'hidden') return;
+      const request = ++seq;
       // The chat list leaves out an automation's runs, which its own page counts.
       void Promise.all([agentApi<Page<AgentChat>>('/agent/chats?limit=100&waiting=true'), agentApi<AutomationList>('/agent/automations')])
         .then(([chats, automations]) => {
-          if (!current) return;
+          if (!current || request !== seq) return;
           const next = { chats: sum(chats.items), automations: sum(automations.items) };
           setCards(shown => shown.chats === next.chats && shown.automations === next.automations ? shown : next);
         })

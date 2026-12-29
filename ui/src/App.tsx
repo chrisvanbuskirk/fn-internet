@@ -21,7 +21,7 @@ import { AgentReadingList } from './components/AgentReadingList.tsx';
 import { CommandPalette } from './components/CommandPalette.tsx';
 import { ShortcutsModal } from './components/ShortcutsModal.tsx';
 import { closeAgentReadingList, setUiActionHandler, useAgentReadingList } from './lib/ui-actions.ts';
-import { onTurnEnded } from './lib/live-turn.ts';
+import { onItemsChanged, onTurnEnded } from './lib/live-turn.ts';
 import { libraryMoved, refreshFor, syncMessage, type Seen } from './lib/refresh.ts';
 import type { HomeView, KeysStatus, OnboardingState, OnboardingView, Page, PublicSource, RefreshRun, RefreshRunDetail, ServerStatus, SignInRequest, Status, SyncResponse, UpdateState } from './lib/types.ts';
 import { DeviceSignIn } from './components/DeviceSignIn.tsx';
@@ -40,7 +40,7 @@ import { ConnectionDetail } from './views/ConnectionDetail.tsx';
 import { ConnectionsModal } from './components/ConnectionsModal.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
 import { OnboardingSaver, type OnboardingPatch } from './lib/onboarding.ts';
-import { collectPicks } from './lib/setup-collect.ts';
+import { collectPicks, loadOnboardingPicks, removeOnboardingPick, type SetupSessionPicks } from './lib/setup-collect.ts';
 import { useOpenItem } from './lib/open-item.ts';
 import { takeRestored } from './components/RestoreBackup.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
@@ -111,6 +111,7 @@ export function App() {
   const scrollNonce = useRef(0);
   const [sourceSettingsId, setSourceSettingsId] = useState<string | null>(() => initialSourceOverlay);
   const [onboardingState, setOnboardingState] = useState<OnboardingState | null>(null);
+  const [libraryId, setLibraryId] = useState<string | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   // Setup set aside while Settings or Connections, opened from it, is showing. It comes back when the last of them
   // closes, however they close. Only Skip setup and the last step's button end setup.
@@ -137,6 +138,7 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [peopleUnread, setPeopleUnread] = useState(0);
   const [sources, setSources] = useState<PublicSource[]>([]);
+  const [sourcesLoaded, setSourcesLoaded] = useState(false);
   // A refresh's message links to its place in the log, which has what the message leaves out.
   const [error, setError] = useState<{ message: string; details?: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -187,6 +189,8 @@ export function App() {
     location.replace(`#${currentEntry(next).hash}`);
   }, [moveTrail]);
   const navigate = useCallback((hash: string, options?: { replace?: boolean; item?: string }) => {
+    // Navigating to a new destination supersedes restoring focus to the button that opened a modal.
+    returnFocusRef.current = null;
     closeAgentReadingList();
     setSettingsModal(null);
     setConnectionsModal(null);
@@ -333,8 +337,12 @@ export function App() {
       closeSettings();
       // Setup set aside comes back when Settings closes, and it's the whole task.
       if (!onboardingSuspendedRef.current) { captureFocus(); setShortcutsOpen(true); }
-    } else navigate(hash);
-  }, [captureFocus, closeSettings, navigate, openConnections]);
+    } else {
+      // Navigating to a non-modal view sets suspended setup aside rather than bouncing back into it.
+      if (onboardingSuspendedRef.current) closeOnboarding();
+      navigate(hash);
+    }
+  }, [captureFocus, closeOnboarding, closeSettings, navigate, openConnections]);
 
   const closeSourceSettings = useCallback(() => {
     setSourceSettingsId(null);
@@ -356,6 +364,7 @@ export function App() {
 
   const loadSources = useCallback(async () => {
     setSources(await everySource());
+    setSourcesLoaded(true);
   }, []);
 
   const loadStatus = useCallback(async (): Promise<boolean> => {
@@ -367,9 +376,15 @@ export function App() {
     const nextSeen: Seen = { syncing: next.syncing, lastSyncedAt: next.lastSyncedAt, total: next.total, sourceCount: next.sourceCount };
     const moved = libraryMoved(seen.current, nextSeen);
     seen.current = nextSeen;
+    if (next.libraryId) {
+      setLibraryId(next.libraryId);
+      serverLibraryKeyRef.current = next.libraryId;
+    }
     setStatus(next);
     // What People shows as unread is the core's count of its own list, read whenever the library's counts are.
-    void api<{ total: number }>('/people/posts?unread=true&limit=1').then(page => setPeopleUnread(page.total)).catch(() => {});
+    void api<{ total: number }>('/people/posts?unread=true&limit=1')
+      .then(page => { if (seq === statusSeq.current) setPeopleUnread(page.total); })
+      .catch(() => {});
     // Scheduled and other clients' refreshes run on the server, so follow them while they last.
     if (next.syncing) statusTimer.current = setTimeout(() => void loadStatus().catch(() => {}), 1500);
     // Every view loads again, as changing sections would, so what a refresh brought shows wherever the person is.
@@ -428,37 +443,77 @@ export function App() {
   const refreshSource = useCallback((sourceId: string, label: string) => collect({ sourceId }, label), [collect]);
 
   // Setup closed before its last step collected what was picked, so the app does it, and shows each as it comes in.
-  const collectSetupPicks = useCallback(async () => {
+  const collectingSetupRef = useRef(false);
+  const queuedSetupPicksRef = useRef<{ picks: SetupSessionPicks; libraryKey: string } | null>(null);
+  const serverLibraryKeyRef = useRef('default');
+  if (libraryId) serverLibraryKeyRef.current = libraryId;
+  else if (server?.dataDir || server?.url) serverLibraryKeyRef.current = server.dataDir || server.url || 'default';
+  const collectSetupPicks = useCallback(async (picks: SetupSessionPicks, explicitLibraryKey?: string) => {
+    if (picks.sourceIds.length === 0) return;
+    const batchKey = explicitLibraryKey || serverLibraryKeyRef.current;
+    if (collectingSetupRef.current) {
+      const prev = queuedSetupPicksRef.current;
+      queuedSetupPicksRef.current = {
+        libraryKey: batchKey,
+        picks: {
+          sourceIds: [...new Set([...(prev?.libraryKey === batchKey ? prev.picks.sourceIds : []), ...picks.sourceIds])],
+        },
+      };
+      return;
+    }
+    collectingSetupRef.current = true;
     setRefreshingLocally(true);
     try {
-      const items = await collectPicks({
-        sources: everySource,
-        syncing: async () => (await api<Status>('/status')).syncing,
-        sync: body => api<SyncResponse>('/sync', { method: 'POST', body }),
-        busy: error => error instanceof ApiError && error.code === 'busy',
-        collected: () => Promise.all([loadStatus(), loadSources()]),
-      });
-      if (items.length) reportSync({ ok: items.every(item => item.status === 'ok'), items, failures: [], run: null }, 'What you picked');
-    } catch (value) {
-      fail(value);
+      let next: { picks: SetupSessionPicks; libraryKey: string } | null = { picks, libraryKey: batchKey };
+      while (next) {
+        const batch = next.picks;
+        const key = next.libraryKey;
+        try {
+          const items = await collectPicks({
+            sources: everySource,
+            source: id => api<PublicSource>(`/sources/${encodeURIComponent(id)}`).catch(error => (
+              error instanceof ApiError && error.status === 404 ? null : Promise.reject(error)
+            )),
+            syncing: async () => (await api<Status>('/status')).syncing,
+            sync: body => api<SyncResponse>('/sync', { method: 'POST', body }),
+            busy: error => error instanceof ApiError && error.code === 'busy',
+            collected: () => Promise.all([loadStatus(), loadSources()]),
+            onResolved: sourceId => {
+              removeOnboardingPick(typeof localStorage !== 'undefined' ? localStorage : null, key, sourceId);
+            },
+          }, batch);
+          if (items.length) reportSync({ ok: items.every(item => item.status === 'ok'), items, failures: items.filter(item => item.status === 'error'), run: null }, 'What you picked');
+        } catch (value) {
+          fail(value);
+        }
+        next = queuedSetupPicksRef.current;
+        queuedSetupPicksRef.current = null;
+      }
     } finally {
+      collectingSetupRef.current = false;
       setRefreshingLocally(false);
       void loadStatus().catch(() => {});
     }
   }, [fail, loadSources, loadStatus, reportSync]);
 
-  const completeOnboarding = useCallback((collected: boolean) => {
+  const completeOnboarding = useCallback((collected: boolean, picks: SetupSessionPicks) => {
     closeOnboarding();
     persistOnboarding({ status: 'completed', step: 'finish' });
     navigate(homeFrame?.available ? 'home' : 'today');
-    if (!collected) void collectSetupPicks();
+    if (!collected) void collectSetupPicks(picks);
   }, [closeOnboarding, collectSetupPicks, homeFrame?.available, navigate, persistOnboarding]);
 
-  const skipOnboarding = useCallback(() => {
+  const skipOnboarding = useCallback((picks: SetupSessionPicks) => {
     closeOnboarding();
     persistOnboarding({ status: 'skipped' });
-    void collectSetupPicks();
+    void collectSetupPicks(picks);
   }, [closeOnboarding, collectSetupPicks, persistOnboarding]);
+
+  // Keep sidebar unread and saved counts in sync whenever agent saves, marks, or Undo completes.
+  useEffect(() => {
+    if (server?.state !== 'running') return;
+    return onItemsChanged(() => { void loadStatus().catch(() => {}); });
+  }, [loadStatus, server?.state]);
 
   // Once a refresh the window lost track of has ended, say how it went, from the refresh log.
   useEffect(() => {
@@ -489,6 +544,7 @@ export function App() {
       setServer(next);
       setApiBase(next.url);
       if (next.state === 'running') setEpoch(value => value + 1);
+      else { setSourcesLoaded(false); setLibraryId(null); }
     };
     const stop = native.onServerStatus(apply);
     void native.serverStatus().then(apply);
@@ -615,8 +671,17 @@ export function App() {
     void api<OnboardingView>('/onboarding')
       .then(view => {
         if (!active || onboardingShownRef.current || onboardingSaver.busy) return;
+        if (view.libraryId) {
+          setLibraryId(view.libraryId);
+          serverLibraryKeyRef.current = view.libraryId;
+        }
         setOnboardingState(view.state);
-        if (!view.shouldShow) return;
+        if (!view.shouldShow) {
+          const key = view.libraryId || serverLibraryKeyRef.current;
+          const pendingIds = loadOnboardingPicks(typeof localStorage !== 'undefined' ? localStorage : null, key);
+          if (pendingIds.length > 0) void collectSetupPicks({ sourceIds: pendingIds }, key);
+          return;
+        }
         onboardingShownRef.current = true;
         captureFocus();
         // Opened at an address for Settings or Connections, setup waits until that closes.
@@ -630,7 +695,7 @@ export function App() {
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [captureFocus, onboardingSaver, server?.state, server?.url]);
+  }, [captureFocus, collectSetupPicks, onboardingSaver, server?.state, server?.url]);
 
   // Make the background shell inert while a modal sheet is open, and restore focus when all modals close.
   useEffect(() => {
@@ -713,17 +778,17 @@ export function App() {
         setPaletteOpen(open => !open);
         return;
       }
-      if (event.key === ',') { event.preventDefault(); setPaletteOpen(false); if (settingsOpenRef.current) closeSettings(); else openSettings(); return; }
-      if (event.key === 'r') { event.preventDefault(); setPaletteOpen(false); void refreshRef.current(); }
+      if (event.key === ',') { event.preventDefault(); setPaletteOpen(false); setShortcutsOpen(false); if (settingsOpenRef.current) closeSettings(); else openSettings(); return; }
+      if (event.key === 'r') { event.preventDefault(); setPaletteOpen(false); setShortcutsOpen(false); void refreshRef.current(); }
       // In a browser these are the browser's own, and it does the same thing with them.
       const size = inApp ? textSizeKey(event.key) : null;
       if (size) { event.preventDefault(); chooseTextSize(stepTextSize(textSize(), size)); }
-      if (event.key === '[' || event.key === ']') { event.preventDefault(); setPaletteOpen(false); step(event.key === '[' ? -1 : 1); }
-      if (event.key === '4') { event.preventDefault(); setPaletteOpen(false); if (connectionsOpenRef.current) closeConnections(); else openConnections(); return; }
-      if (event.key === '5') { event.preventDefault(); setPaletteOpen(false); openSettings(); return; }
+      if (event.key === '[' || event.key === ']') { event.preventDefault(); returnFocusRef.current = null; setPaletteOpen(false); setShortcutsOpen(false); step(event.key === '[' ? -1 : 1); }
+      if (event.key === '4') { event.preventDefault(); setPaletteOpen(false); setShortcutsOpen(false); if (connectionsOpenRef.current) closeConnections(); else openConnections(); return; }
+      if (event.key === '5') { event.preventDefault(); setPaletteOpen(false); setShortcutsOpen(false); openSettings(); return; }
       const place = ['today', 'everything', 'saved', 'connections', 'settings', 'agent', 'browser'][Number(event.key) - 1];
-      if (place) { event.preventDefault(); setPaletteOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
-      if (event.key === '0') { event.preventDefault(); setPaletteOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
+      if (place) { event.preventDefault(); returnFocusRef.current = null; setPaletteOpen(false); setShortcutsOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = place; return; }
+      if (event.key === '0') { event.preventDefault(); returnFocusRef.current = null; setPaletteOpen(false); setShortcutsOpen(false); setSettingsModal(null); setConnectionsModal(null); setSourceSettingsId(null); location.hash = 'home'; }
     };
     const onContext = (event: MouseEvent) => {
       if (event.defaultPrevented) return;
@@ -755,8 +820,8 @@ export function App() {
   // A link to a person from anywhere else, such as an answer's citation, names their source. Their page is in People.
   const personOpen = route.view === 'source' && sources.some(source => source.id === route.sourceId && isNetwork(source.connectorId));
   const value = useMemo<AppContextValue | null>(() => server && {
-    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, peopleUnread, sources, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSettings, openPlace, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, openOnboarding, bumpEpoch, openSignal,
-  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, onboardingOpen, openConnections, openOnboarding, openPlace, openSettings, openSignal, openSourceSettings, panel, peopleUnread, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, status]);
+    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, peopleUnread, sources, sourcesLoaded, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSettings, openPlace, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, openOnboarding, bumpEpoch, openSignal,
+  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, onboardingOpen, openConnections, openOnboarding, openPlace, openSettings, openSignal, openSourceSettings, panel, peopleUnread, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, sourcesLoaded, status]);
 
   if (!server || !value) return <Boot server={null} onChange={setServer} />;
   // First start or a failure only takes over the window until a library is available.
@@ -777,6 +842,7 @@ export function App() {
       {showWizard ? (
         <OnboardingModal
           initialState={onboardingState}
+          libraryId={libraryId ?? status?.libraryId ?? server.dataDir ?? server.url ?? 'default'}
           onPersist={persistOnboarding}
           onComplete={completeOnboarding}
           onSetAside={setAsideOnboarding}
@@ -836,7 +902,7 @@ export function App() {
         </div>
       )}
       {server.state === 'running' && <DeviceSignIn key={server.url} onApproved={setApprovedDevice} />}
-      {paletteOpen && !showWizard && !onboardingSuspended && <CommandPalette onClose={() => setPaletteOpen(false)} onOpenShortcuts={() => setShortcutsOpen(true)} />}
+      {paletteOpen && !showWizard && !onboardingSuspended && <CommandPalette onClose={navigating => { if (navigating) returnFocusRef.current = null; setPaletteOpen(false); }} onOpenShortcuts={() => setShortcutsOpen(true)} />}
       {shortcutsOpen && !showWizard && !onboardingSuspended && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       <PodcastExcerpt />
       {connectionsModal && (

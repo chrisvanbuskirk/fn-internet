@@ -37,7 +37,7 @@ import { ChannelAccess } from './channels.js';
 import { fetchXHome } from '../connectors/x-home.js';
 import { DAY_MS, DEFAULT_KEEP, keepCutoff, keepsLess, MAX_KEEP_DAYS, withinKeep, type Keep } from './retention.js';
 import { atSlot, DEFAULT_REFRESH_HOURS, clockLabel, HOME_TIMES_MAX, homeDay, homeSlot, nextClock, homeTimesRefusal, isDue, nextRun, parseClock, SCHEDULE_SECTIONS, type HomeTime, type ScheduleSection } from './schedule.js';
-import { budgetDay, POST_COST_MICROS, POSTS_PER_CHECK, rankXItems, X_COOLDOWN_MS, xFeedSettings, xFollowCheck, type XFeedSettings } from './x-feed.js';
+import { budgetDay, POST_COST_MICROS, POSTS_PER_CHECK, rankXItems, X_COOLDOWN_MS, xFeedSettings, xFeedSettingsPatch, xFeedSettingsRevision, xFollowCheck, type XFeedSettings, type XFeedSettingsPatch } from './x-feed.js';
 import { CATALOG, CATALOG_SECTIONS } from './catalog.js';
 import { directoryAddInput, DirectorySearch, DirectorySearchError, ONLINE_DIRECTORIES, onlineDirectories, podcastReader, type DirectoryKind, type DirectorySearchInput, type DirectoryTopInput } from './directory-search.js';
 import { lookUpYoutubeChannel, youtubeChannelFeed, youtubeChannelFromFeed, type YoutubeAuth } from '../connectors/youtube-search.js';
@@ -172,7 +172,6 @@ const webSearchSettingsInput = z.object({
 );
 const LOCAL_MODEL_CHAT_ENDPOINTS = 'agent.localModel.chatEndpoints';
 const LOCAL_MODEL_AUTOMATION_ENDPOINTS = 'agent.localModel.automationEndpoints';
-const MAX_CHAT_ENDPOINT_BINDINGS = 200;
 
 const personPosition = (person: { name: string; id: string }) => Buffer.from(JSON.stringify([person.name.toLowerCase(), person.id]), 'utf8').toString('base64url');
 /** Where to continue a list of people kept newest post first. Someone with no posts yet has no time, and comes last. */
@@ -237,6 +236,12 @@ const changesInput = z.object({ since: z.string().max(80).optional(), limit: z.n
 export class ChangesError extends Error {}
 /** A day's selection that can't be picked again, because it isn't a day that's kept. */
 export class EditionError extends Error {}
+export class ThisComputerOnlyError extends Error {
+  override name = 'ThisComputerOnlyError';
+}
+export class StaleStateError extends Error {
+  override name = 'StaleStateError';
+}
 
 /** How long a device's `Idempotency-Key` holds its first answer. */
 export const REQUEST_KEY_HOURS = 24;
@@ -600,7 +605,7 @@ export class InternetService {
 
   close(): void { this.podcasts.close(); this.store.close(); }
 
-  status(): LibraryStatus { return { ...this.store.status(), collecting: this.collecting() }; }
+  status(): LibraryStatus { return { ...this.store.status(), collecting: this.collecting(), libraryId: this.store.libraryId() }; }
 
   onboardingGet(onThisComputer: boolean): OnboardingView {
     const raw = this.store.settingGet(ONBOARDING_STATE);
@@ -613,7 +618,7 @@ export class InternetService {
       state.status === 'in_progress'
       || (state.status === 'pending' && counts.sourceCount === 0 && counts.total === 0)
     );
-    return { state, shouldShow };
+    return { state, shouldShow, libraryId: this.store.libraryId() };
   }
 
   onboardingUpdate(input: unknown): OnboardingView {
@@ -833,23 +838,50 @@ export class InternetService {
     };
   }
 
-  /** Adds or takes away X's hidden words or topics, leaving the rest of the list as it is. Local, free, and nothing is removed. */
+  /** Adds or takes away X's hidden words or topics atomically, leaving the rest of the list intact on both forward and Undo operations. */
   xWords(input: unknown): { list: XWordList; added: string[]; removed: string[]; total: number; undo: string } {
     const term = z.string().trim().min(1).max(60);
     const { list, add, remove } = z.object({ list: z.enum(['hidden', 'topics']), add: z.array(term).max(10).default([]), remove: z.array(term).max(10).default([]) })
       .strict().refine(value => value.add.length + value.remove.length > 0, 'Provide a word to add or remove.').parse(input);
     const { key, most, label } = X_WORD_LISTS[list];
-    const current = this.xFeed().settings;
-    const had = current[key];
-    const going = new Set(remove.map(word => word.toLowerCase()));
-    const kept = had.filter(word => !going.has(word.toLowerCase()));
-    const known = new Set(kept.map(word => word.toLowerCase()));
-    const added = [...new Map(add.map(word => [word.toLowerCase(), word])).values()].filter(word => !known.has(word.toLowerCase()));
-    if (kept.length + added.length > most) throw new AccountError(`X keeps up to ${most} ${label}. Take some away first.`);
-    this.xFeedConfigure({ ...current, [key]: [...kept, ...added] });
+    const identity = this.accounts.accountIdentity('x');
+    if (!identity) throw new AccountError('Connect your X account before changing X words.');
+    this.accounts.assertIdentity('x', identity);
+    const accountId = identity.id;
+    const { added, removed, total } = this.store.atomically(() => {
+      const current = this.store.xFeedState(accountId).settings;
+      const had = current[key];
+      const going = new Set(remove.map(word => word.toLowerCase()));
+      const kept = had.filter(word => !going.has(word.toLowerCase()));
+      const known = new Set(kept.map(word => word.toLowerCase()));
+      const nextAdded = [...new Map(add.map(word => [word.toLowerCase(), word])).values()].filter(word => !known.has(word.toLowerCase()));
+      const nextRemoved = had.filter(word => going.has(word.toLowerCase()));
+      if (kept.length + nextAdded.length > most) throw new AccountError(`X keeps up to ${most} ${label}. Take some away first.`);
+      const nextList = [...kept, ...nextAdded];
+      this.store.xConfigure(accountId, { ...current, [key]: nextList }, false);
+      return { added: nextAdded, removed: nextRemoved, total: nextList.length };
+    });
     return {
-      list, added, removed: had.filter(word => going.has(word.toLowerCase())), total: kept.length + added.length,
-      undo: this.undoKeep(`Changed X's ${label}.`, () => { this.xFeedConfigure({ ...this.xFeed().settings, [key]: had }); }),
+      list, added, removed, total,
+      undo: this.undoKeep(`Changed X's ${label}.`, () => {
+        const currentIdentity = this.accounts.accountIdentity('x');
+        if (!currentIdentity || currentIdentity.id !== accountId) {
+          throw new AccountError('Your X account changed, so that edit can no longer be taken back here.');
+        }
+        this.accounts.assertIdentity('x', currentIdentity);
+        this.store.atomically(() => {
+          const current = this.store.xFeedState(accountId).settings;
+          const nowList = current[key];
+          const removeLower = new Set(added.map(word => word.toLowerCase()));
+          const remaining = nowList.filter(word => !removeLower.has(word.toLowerCase()));
+          const present = new Set(remaining.map(word => word.toLowerCase()));
+          const restored = removed.filter(word => !present.has(word.toLowerCase()));
+          if (remaining.length + restored.length > most) {
+            throw new AccountError(`X keeps up to ${most} ${label}. Remove one before undoing.`);
+          }
+          this.store.xConfigure(accountId, { ...current, [key]: [...remaining, ...restored] }, false);
+        });
+      }),
     };
   }
 
@@ -1066,7 +1098,7 @@ export class InternetService {
   localModelSettings(): LocalModelSettings | null {
     const raw = this.store.settingGet(LOCAL_MODEL_SETTING);
     if (!raw || typeof raw !== 'object') return null;
-    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; searchProvider?: unknown; endpointId?: unknown };
+    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; searchProvider?: unknown; endpointId?: unknown; keyBoundEndpointId?: unknown };
     const baseUrl = typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '';
     if (!baseUrl) return null;
     const defaultModel = typeof record.defaultModel === 'string' && record.defaultModel.trim()
@@ -1079,7 +1111,12 @@ export class InternetService {
     const endpointId = typeof record.endpointId === 'string' && record.endpointId.trim()
       ? record.endpointId.trim()
       : createHash('sha256').update(baseUrl).digest('hex').slice(0, 16);
-    return { baseUrl, defaultModel, searchProvider, endpointId };
+    const keyBoundEndpointId = record.keyBoundEndpointId === null
+      ? null
+      : typeof record.keyBoundEndpointId === 'string' && record.keyBoundEndpointId.trim()
+        ? record.keyBoundEndpointId.trim()
+        : undefined;
+    return { baseUrl, defaultModel, searchProvider, endpointId, ...(keyBoundEndpointId !== undefined ? { keyBoundEndpointId } : {}) };
   }
 
   /** Explicitly saved default search provider for local models (even if currently unavailable), or null if set to Ask in chat. */
@@ -1097,12 +1134,16 @@ export class InternetService {
     return this.configuredSearchProviders().includes(chosen) ? chosen : null;
   }
 
-  /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked or unreadable. */
-  localModelApiKeyStatus(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean } {
+  /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked, unreadable, or unbound to the current endpoint. */
+  localModelApiKeyStatus(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean; unbound?: boolean } {
+    const settings = this.localModelSettings();
+    const isUnbound = (configured: boolean): boolean =>
+      configured && (!settings || (settings.keyBoundEndpointId !== undefined && settings.keyBoundEndpointId !== settings.endpointId));
     if (this.credentials.locked()) {
       try {
         const status = this.credentials.status('localModel.apiKey');
-        return { value: undefined, configured: status.configured, locked: status.configured, unreadable: false };
+        const unbound = isUnbound(status.configured);
+        return { value: undefined, configured: status.configured, locked: status.configured && !unbound, unreadable: false, ...(unbound ? { unbound: true } : {}) };
       } catch {
         return { value: undefined, configured: false, locked: false, unreadable: true };
       }
@@ -1110,6 +1151,9 @@ export class InternetService {
     try {
       const status = this.credentials.status('localModel.apiKey');
       if (!status.configured) return { value: undefined, configured: false, locked: false, unreadable: false };
+      if (isUnbound(true)) {
+        return { value: undefined, configured: true, locked: false, unreadable: false, unbound: true };
+      }
       const value = this.credentials.get('localModel.apiKey');
       return { value, configured: true, locked: false, unreadable: false };
     } catch {
@@ -1178,13 +1222,17 @@ export class InternetService {
     }
 
     const trimmedUrl = parsed.baseUrl === null ? '' : parsed.baseUrl.trim();
+    if (!trimmedUrl && typeof validatedSecret === 'string') {
+      throw new LocalModelConfigError('Enter a server URL before saving an API key.', 'baseUrl');
+    }
+    const normalized = trimmedUrl ? parseLocalModelUrl(trimmedUrl).href : '';
+    if (typeof validatedSecret === 'string') {
+      await this.prepareCredentials(undefined, { thisComputer: true });
+    }
     const existing = this.localModelSettings();
     const existingKey = this.localModelApiKeyStatus();
 
     if (!trimmedUrl) {
-      if (typeof validatedSecret === 'string') {
-        throw new LocalModelConfigError('Enter a server URL before saving an API key.', 'baseUrl');
-      }
       const hadConfigOrKey = Boolean(existing || existingKey.configured || existingKey.unreadable);
       // Always clear any stored bearer key when disconnecting so it cannot be re-sent to a different server later.
       if (existingKey.configured || existingKey.unreadable || validatedSecret === null) {
@@ -1193,30 +1241,16 @@ export class InternetService {
       this.store.settingRemove(LOCAL_MODEL_SETTING);
       if (hadConfigOrKey) this.localModelGen += 1;
     } else {
-      const normalized = parseLocalModelUrl(trimmedUrl).href;
       const urlChanged = Boolean(existing && existing.baseUrl !== normalized);
-      // Never silently reuse an existing bearer token against a different server URL.
-      if (urlChanged && (existingKey.configured || existingKey.unreadable) && validatedSecret === undefined) {
+      const unboundKey = Boolean((!existing || existingKey.unbound) && (existingKey.configured || existingKey.unreadable));
+      // Never silently reuse an existing bearer token against a different or newly configured server URL.
+      if ((urlChanged || unboundKey) && (existingKey.configured || existingKey.unreadable) && validatedSecret === undefined) {
         throw new LocalModelConfigError(
-          'When changing the server URL, enter the new server API key or remove the saved key first.',
+          unboundKey
+            ? 'A saved API key from an earlier server is still on this computer. Enter this server’s API key or remove the saved key first.'
+            : 'When changing the server URL, enter the new server API key or remove the saved key first.',
           'apiKey',
         );
-      }
-
-      // Apply credential changes before updating the endpoint URL so a failed key write never leaves the new URL active with the old key.
-      let keyChanged = false;
-      if (validatedSecret === null) {
-        keyChanged = existingKey.configured || existingKey.unreadable;
-        if (keyChanged) this.credentials.remove('localModel.apiKey');
-      } else if (typeof validatedSecret === 'string') {
-        const prevSecret = existingKey.configured ? (() => {
-          try { return this.credentials.get('localModel.apiKey'); } catch { return null; }
-        })() : null;
-        keyChanged = existingKey.unreadable || prevSecret !== validatedSecret;
-        if (keyChanged) {
-          await this.prepareCredentials(undefined, { thisComputer: true });
-          this.credentials.set('localModel.apiKey', validatedSecret);
-        }
       }
 
       const nextDefault = validatedDefault !== undefined
@@ -1226,16 +1260,88 @@ export class InternetService {
       const nextSearchProvider = validatedSearchProvider !== undefined
         ? validatedSearchProvider
         : (existing?.searchProvider ?? null);
-      const endpointOrAuthChanged = !existing || urlChanged || keyChanged;
       const endpointId = !urlChanged && existing?.endpointId ? existing.endpointId : randomUUID();
-      this.store.settingSet(LOCAL_MODEL_SETTING, {
+      const keptBoundKey = validatedSecret === undefined && !urlChanged && !unboundKey && existingKey.configured;
+      const nextSettingsBase: LocalModelSettings = {
         baseUrl: normalized,
         defaultModel: nextDefault,
         searchProvider: nextSearchProvider,
         endpointId,
-      });
-      if (endpointOrAuthChanged) {
+        keyBoundEndpointId: keptBoundKey ? endpointId : null,
+      };
+      const prevSecret = existing && existingKey.configured && !existingKey.unbound ? (() => {
+        try { return this.credentials.get('localModel.apiKey'); } catch { return null; }
+      })() : null;
+      const keyChanged = validatedSecret === null
+        ? (existingKey.configured || existingKey.unreadable)
+        : typeof validatedSecret === 'string'
+          ? (existingKey.unreadable || unboundKey || prevSecret !== validatedSecret)
+          : false;
+      const endpointOrAuthChanged = !existing || urlChanged || keyChanged;
+
+      // Never attach a replacement key to the old endpoint if the DB write fails, and never leave an old or orphaned key
+      // usable on a new endpoint if credential persistence or rollback fails:
+      // 1) Quarantine/remove any prior or orphaned key first when changing URLs or clearing unbound keys.
+      // 2) Persist endpoint settings with keyBoundEndpointId: null.
+      // 3) Persist the replacement key.
+      // 4) Bind keyBoundEndpointId: endpointId only after both endpoint and key are durable.
+      if (validatedSecret === null && (existingKey.configured || existingKey.unreadable)) {
+        this.credentials.remove('localModel.apiKey');
         this.localModelGen += 1;
+        try {
+          this.store.settingSet(LOCAL_MODEL_SETTING, nextSettingsBase);
+        } catch (error) {
+          if (existing && prevSecret) {
+            try { this.credentials.set('localModel.apiKey', prevSecret); } catch { /* Fail closed without key. */ }
+          }
+          throw error;
+        }
+      } else if (typeof validatedSecret === 'string') {
+        if ((urlChanged || unboundKey) && (existingKey.configured || existingKey.unreadable)) {
+          this.credentials.remove('localModel.apiKey');
+          this.localModelGen += 1;
+        }
+        try {
+          this.store.settingSet(LOCAL_MODEL_SETTING, nextSettingsBase);
+        } catch (error) {
+          if (urlChanged && existing && prevSecret) {
+            try { this.credentials.set('localModel.apiKey', prevSecret); } catch { /* Fail closed without key. */ }
+          }
+          throw error;
+        }
+        try {
+          if (keyChanged || urlChanged || unboundKey) this.credentials.set('localModel.apiKey', validatedSecret);
+        } catch (error) {
+          // Roll back endpoint settings explicitly UNBOUND (keyBoundEndpointId: null) so a partially written replacement
+          // credential on disk can NEVER be treated as bound to `existing` unless `prevSecret` is durably restored and verified.
+          let rolledBack = false;
+          try {
+            if (existing) this.store.settingSet(LOCAL_MODEL_SETTING, { ...existing, keyBoundEndpointId: null });
+            else this.store.settingRemove(LOCAL_MODEL_SETTING);
+            rolledBack = true;
+          } catch { /* Fail closed: keyBoundEndpointId stays null. */ }
+          if (rolledBack && existing && prevSecret) {
+            let restored = false;
+            try {
+              this.credentials.set('localModel.apiKey', prevSecret);
+              restored = this.credentials.get('localModel.apiKey') === prevSecret;
+            } catch { /* Leave unbound and remove best-effort below. */ }
+            if (restored) {
+              try { this.store.settingSet(LOCAL_MODEL_SETTING, { ...existing, keyBoundEndpointId: existing.endpointId }); } catch { /* Fail closed unbound. */ }
+            } else {
+              try { this.credentials.remove('localModel.apiKey'); } catch { /* Fail closed unbound. */ }
+            }
+          } else {
+            try { this.credentials.remove('localModel.apiKey'); } catch { /* Fail closed unbound. */ }
+          }
+          this.localModelGen += 1;
+          throw error;
+        }
+        this.store.settingSet(LOCAL_MODEL_SETTING, { ...nextSettingsBase, keyBoundEndpointId: endpointId });
+        if (endpointOrAuthChanged) this.localModelGen += 1;
+      } else {
+        this.store.settingSet(LOCAL_MODEL_SETTING, nextSettingsBase);
+        if (endpointOrAuthChanged) this.localModelGen += 1;
       }
     }
   }
@@ -1250,12 +1356,22 @@ export class InternetService {
 
   localModelChatEndpointSet(chatId: string, endpointId: string): void {
     const raw = this.store.settingGet(LOCAL_MODEL_CHAT_ENDPOINTS);
+    const liveChats = new Set(this.store.chatIds());
+    liveChats.add(chatId);
     const entries = raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? Object.entries(raw as Record<string, unknown>).filter(([k, v]) => k !== chatId && typeof v === 'string' && v.length > 0)
+      ? Object.entries(raw as Record<string, unknown>).filter(([k, v]) => k !== chatId && liveChats.has(k) && typeof v === 'string' && v.length > 0)
       : [];
     entries.push([chatId, endpointId]);
-    const trimmed = entries.slice(-MAX_CHAT_ENDPOINT_BINDINGS);
-    this.store.settingSet(LOCAL_MODEL_CHAT_ENDPOINTS, Object.fromEntries(trimmed));
+    this.store.settingSet(LOCAL_MODEL_CHAT_ENDPOINTS, Object.fromEntries(entries));
+  }
+
+  localModelChatEndpointDelete(chatId: string): void {
+    const raw = this.store.settingGet(LOCAL_MODEL_CHAT_ENDPOINTS);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const next = { ...(raw as Record<string, unknown>) };
+    if (!(chatId in next)) return;
+    delete next[chatId];
+    this.store.settingSet(LOCAL_MODEL_CHAT_ENDPOINTS, next);
   }
 
   localModelAutomationEndpointGet(id: string): string | null {
@@ -1314,30 +1430,96 @@ export class InternetService {
     const ranked = rankXItems(candidates,state.settings,this.store.xSavedSources(),this.now(),parsed.mode==='latest');
     const items = ranked.slice(parsed.offset,parsed.offset+parsed.limit);
     return { items, total: ranked.length, limit: parsed.limit, offset: parsed.offset, nextOffset: parsed.offset+items.length<ranked.length ? parsed.offset+items.length : null,
-      account, people, settings: state.settings, budget: this.store.xBudget(accountId,this.now()), spent: this.xSpent(accountId), lastCheckedAt:state.lastCheckedAt, lastAttemptAt:state.lastAttemptAt, lastError:state.lastError, mode:parsed.mode };
+      account, people, settings: state.settings, settingsRevision: xFeedSettingsRevision(accountId, state.settings), budget: this.store.xBudget(accountId,this.now()), spent: this.xSpent(accountId), lastCheckedAt:state.lastCheckedAt, lastAttemptAt:state.lastAttemptAt, lastError:state.lastError, mode:parsed.mode };
   }
 
-  xFeedConfigure(input: XFeedSettings & { activateFollows?: boolean }) {
-    const {activateFollows,...settings} = xFeedSettings.extend({activateFollows:z.boolean().default(false)}).parse(input);
+  xFeedConfigure(input: XFeedSettings & { activateFollows?: boolean; expectedRevision?: string }, guard: { onThisComputer?: boolean } = {}) {
+    const { activateFollows, expectedRevision, ...settings } = xFeedSettings.extend({
+      activateFollows: z.boolean().default(false),
+      expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    }).parse(input);
     const identity = this.accounts.accountIdentity('x');
     if (!identity) throw new AccountError('Connect your X account before starting collection.');
-    // Reconciliation can make a prior favorite absent; retain that preference for a future refollow.
-    const ids = new Set([...this.store.xSources(identity.id).map(source=>source.id), ...this.store.xFeedState(identity.id).settings.favorites]);
-    if (settings.favorites.some(id=>!ids.has(id))) throw new AccountError('Choose favorites from the connected account’s follows.');
-    settings.favorites = [...new Set(settings.favorites)];
-    settings.interests = [...new Map(settings.interests.map(term=>[term.toLowerCase(),term])).values()];
-    settings.mutedWords = [...new Map(settings.mutedWords.map(term=>[term.toLowerCase(),term])).values()];
-    this.accounts.assertIdentity('x',identity);
-    this.store.xConfigure(identity.id,settings,activateFollows);
+    this.accounts.assertIdentity('x', identity);
+    const onThisComputer = guard.onThisComputer ?? true;
+    this.store.atomically(() => {
+      const current = this.store.xFeedState(identity.id).settings;
+      if (expectedRevision !== undefined && xFeedSettingsRevision(identity.id, current) !== expectedRevision) {
+        throw new StaleStateError('X settings changed in another window or device. Reload and try again.');
+      }
+      if (!onThisComputer && settings.dailyBudgetCents > Math.max(100, current.dailyBudgetCents)) {
+        throw new ThisComputerOnlyError('A daily allowance above this can only be set on this computer.');
+      }
+      if (!onThisComputer && settings.enabled && this.xCollectingStartsFollowCheck()) {
+        throw new ThisComputerOnlyError('This brings back X\'s weekly follow check, which is outside the daily allowance, so it can only be done on this computer.');
+      }
+      // Reconciliation can make a prior favorite absent; retain that preference for a future refollow.
+      const ids = new Set([...this.store.xSources(identity.id).map(source => source.id), ...current.favorites]);
+      if (settings.favorites.some(id => !ids.has(id))) throw new AccountError('Choose favorites from the connected account’s follows.');
+      settings.favorites = [...new Set(settings.favorites)];
+      settings.interests = [...new Map(settings.interests.map(term => [term.toLowerCase(), term])).values()];
+      settings.mutedWords = [...new Map(settings.mutedWords.map(term => [term.toLowerCase(), term])).values()];
+      this.store.xConfigure(identity.id, settings, activateFollows);
+    });
     return this.xFeed();
   }
 
-  xFeedRefresh(options: { force?: boolean; limit?: number } = {}, by: RefreshStartedBy = 'app') {
+  /** Atomically updates only the supplied X settings fields so ranking edits never overwrite concurrent budget or collection changes. */
+  xFeedPatch(input: XFeedSettingsPatch, guard: { onThisComputer?: boolean } = {}) {
+    const parsed = xFeedSettingsPatch.parse(input);
+    const identity = this.accounts.accountIdentity('x');
+    if (!identity) throw new AccountError('Connect your X account before starting collection.');
+    this.accounts.assertIdentity('x', identity);
+    const onThisComputer = guard.onThisComputer ?? true;
+    this.store.atomically(() => {
+      const current = this.store.xFeedState(identity.id).settings;
+      if (parsed.expectedRevision !== undefined && xFeedSettingsRevision(identity.id, current) !== parsed.expectedRevision) {
+        throw new StaleStateError('X settings changed in another window or device. Reload and try again.');
+      }
+      if (!onThisComputer && parsed.dailyBudgetCents !== undefined && parsed.dailyBudgetCents > Math.max(100, current.dailyBudgetCents)) {
+        throw new ThisComputerOnlyError('A daily allowance above this can only be set on this computer.');
+      }
+      if (!onThisComputer && parsed.enabled === true && this.xCollectingStartsFollowCheck()) {
+        throw new ThisComputerOnlyError('This brings back X\'s weekly follow check, which is outside the daily allowance, so it can only be done on this computer.');
+      }
+      const ids = new Set([...this.store.xSources(identity.id).map(source => source.id), ...current.favorites]);
+      let favorites = current.favorites;
+      if (parsed.favorites !== undefined) {
+        if (parsed.favorites.some(id => !ids.has(id))) throw new AccountError('Choose favorites from the connected account’s follows.');
+        favorites = [...new Set(parsed.favorites)];
+      } else if (parsed.favorite !== undefined) {
+        if (parsed.favorite.value && !ids.has(parsed.favorite.id)) throw new AccountError('Choose favorites from the connected account’s follows.');
+        favorites = parsed.favorite.value
+          ? [...new Set([...current.favorites, parsed.favorite.id])]
+          : current.favorites.filter(id => id !== parsed.favorite!.id);
+        if (favorites.length > 500) throw new AccountError('X keeps up to 500 favorite people.');
+      }
+      const merged: XFeedSettings = {
+        enabled: parsed.enabled ?? current.enabled,
+        dailyBudgetCents: parsed.dailyBudgetCents ?? current.dailyBudgetCents,
+        favorites,
+        interests: parsed.interests !== undefined
+          ? [...new Map(parsed.interests.map(term => [term.toLowerCase(), term])).values()]
+          : current.interests,
+        mutedWords: parsed.mutedWords !== undefined
+          ? [...new Map(parsed.mutedWords.map(term => [term.toLowerCase(), term])).values()]
+          : current.mutedWords,
+      };
+      this.store.xConfigure(identity.id, merged, Boolean(parsed.activateFollows));
+    });
+    return this.xFeed();
+  }
+
+  xFeedRefresh(options: { force?: boolean; limit?: number; expectedRevision?: string } = {}, by: RefreshStartedBy = 'app') {
     return this.collectX(options, collectionRun(by, 'x', this.now()), []);
   }
 
-  private async collectX(options: { force?: boolean; limit?: number }, run: CollectionRun, chosen: Source[]) {
-    const {force,limit} = z.object({force:z.boolean().default(false),limit:z.number().int().min(5).max(50).default(50)}).strict().parse(options);
+  private async collectX(options: { force?: boolean; limit?: number; expectedRevision?: string }, run: CollectionRun, chosen: Source[]) {
+    const { force, limit, expectedRevision } = z.object({
+      force: z.boolean().default(false),
+      limit: z.number().int().min(5).max(50).default(50),
+      expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    }).strict().parse(options);
     const identity = this.accounts.accountIdentity('x');
     const people = identity ? this.store.xSources(identity.id).filter(source => source.enabled) : [];
     const unavailable = this.credentials.locked() ? 'credentials_locked' : 'not_connected';
@@ -1357,7 +1539,11 @@ export class InternetService {
       return {status:'skipped' as const,reason:'not_connected',fetched:0,inserted:0};
     }
     const token = randomUUID();
-    const reserved = this.store.reserveXPosts(identity.id,token,this.now(),force,limit);
+    const reserved = this.store.reserveXPosts(identity.id, token, this.now(), force, limit, expectedRevision);
+    if (reserved.reason === 'stale') {
+      this.store.atomically(() => finish('failed'));
+      throw new StaleStateError('X account or settings changed since this refresh was approved. Ask again before collecting.');
+    }
     if (reserved.reason) {
       const reason = reserved.reason;
       this.store.atomically(() => finish(reason));
@@ -1547,9 +1733,9 @@ export class InternetService {
       assertCurrent();
       // No await between this last identity check and the atomic source commit.
       spec.beforeCommit?.();
-      const counts = this.store.commitReconciliation(proposals, spec.provider, spec.accountId, token, new Date(this.now()), spec.intervalHours, spec.adoptExisting);
+      const { addedSourceIds, ...counts } = this.store.commitReconciliation(proposals, spec.provider, spec.accountId, token, new Date(this.now()), spec.intervalHours, spec.adoptExisting);
       spec.afterCommit?.();
-      return { ...empty, ...counts, total: proposals.length, ...spec.timing(), status: 'ok' };
+      return { ...empty, ...counts, ...(addedSourceIds.length ? { addedSourceIds } : {}), total: proposals.length, ...spec.timing(), status: 'ok' };
     } catch (cause) {
       if (!spec.force && !fetchedAnyPage && neverConnected(cause) && await this.looksOffline()) {
         this.store.reconciliationPutBack(spec.provider, spec.accountId, token, prevReconcile.lastAttemptAt, prevReconcile.nextCheckAt);
@@ -1658,6 +1844,14 @@ export class InternetService {
   }
 
   credentialSet(id: string, secret: string): CredentialStatus {
+    if (id === 'localModel.apiKey') {
+      const current = this.localModelSettings();
+      if (!current) throw new LocalModelConfigError('Configure a local or Tailscale server URL before saving its API key.', 'baseUrl');
+      const status = this.credentials.set(id, secret);
+      this.store.settingSet(LOCAL_MODEL_SETTING, { ...current, keyBoundEndpointId: current.endpointId });
+      this.onCredentialChanged(id);
+      return status;
+    }
     const status = this.credentials.set(id, secret);
     if (id === 'mastodon.accessToken') this.channels.forgetMastodon();
     this.onCredentialChanged(id);
@@ -1665,6 +1859,10 @@ export class InternetService {
   }
   credentialRemove(id: string): CredentialStatus {
     const status = this.credentials.remove(id);
+    if (id === 'localModel.apiKey') {
+      const current = this.localModelSettings();
+      if (current) this.store.settingSet(LOCAL_MODEL_SETTING, { ...current, keyBoundEndpointId: null });
+    }
     this.onCredentialChanged(id);
     return status;
   }
@@ -1905,7 +2103,7 @@ export class InternetService {
     return { added, existing, items };
   }
 
-  sourceAdd(input: { connectorId: string; name: string; config: Record<string, unknown>; weight?: number; folder?: string | null }): Source {
+  sourceAddTracked(input: { connectorId: string; name: string; config: Record<string, unknown>; weight?: number; folder?: string | null }): { source: Source; created: boolean } {
     const parsed = z.object({
       connectorId: z.string().min(1).max(100), name: z.string().trim().min(1).max(200),
       config: z.record(z.string(), z.unknown()), weight: z.number().min(0).max(10).default(1),
@@ -1916,7 +2114,11 @@ export class InternetService {
     if (parsed.connectorId === 'mastodon') throw new AccountError('Mastodon people come from who your account follows. Follow them there, then check follows.');
     // A site's sections are added on its own page, on this computer, to a site a person already added there.
     if (parsed.connectorId === 'site') throw new AccountError('A site you sign in to is added on this computer, under Sites.');
-    return this.store.sourceAdd({ ...parsed, config: connector.configSchema.parse(parsed.config) });
+    return this.store.sourceAddTracked({ ...parsed, config: connector.configSchema.parse(parsed.config) });
+  }
+
+  sourceAdd(input: { connectorId: string; name: string; config: Record<string, unknown>; weight?: number; folder?: string | null }): Source {
+    return this.sourceAddTracked(input).source;
   }
 
   /** `query` keeps sources whose name has every one of its words, `connectorId` keeps one kind, and `folder` keeps one folder. */
@@ -2232,10 +2434,15 @@ export class InternetService {
     if (known) return { status: 'added' as const, existing: true, source: this.store.sourceGet(known) };
     const checked = await checkFoundFeed(address, podcastReader, this.feedFetcher);
     if (checked.status === 'refused') return checked;
-    const moved = this.feedSources().get(new URL(checked.url).href);
-    if (moved) return { status: 'added' as const, existing: true, source: this.store.sourceGet(moved) };
-    // Keeps the address the directory gave, which is how the next search recognizes it, and a refresh follows any redirect.
-    return { status: 'added' as const, existing: false, source: this.sourceAdd({ connectorId, name: checked.name, config: { url: address } }) };
+    const resolved = new URL(checked.url).href;
+    // Check both addresses and derive ownership atomically from sourceAddTracked so concurrent additions during a redirect never report existing: false.
+    return this.store.atomically(() => {
+      const feeds = this.feedSources();
+      const existingId = feeds.get(address) ?? feeds.get(resolved);
+      if (existingId) return { status: 'added' as const, existing: true, source: this.store.sourceGet(existingId) };
+      const { source, created } = this.sourceAddTracked({ connectorId, name: checked.name, config: { url: address } });
+      return { status: 'added' as const, existing: !created, source };
+    });
   }
 
   /**
@@ -2253,7 +2460,8 @@ export class InternetService {
     try { name = await lookUpYoutubeChannel({ channelId, auth, signal: AbortSignal.timeout(15_000), fetcher: this.providerApi }); }
     catch { return { status: 'refused' as const, message: 'YouTube didn\'t answer. Try again.' }; }
     if (!name) return { status: 'refused' as const, message: 'YouTube has no public channel with that ID.' };
-    return { status: 'added' as const, existing: false, source: this.sourceAdd({ connectorId: 'youtube', name, config: { channelId } }) };
+    const { source, created } = this.sourceAddTracked({ connectorId: 'youtube', name, config: { channelId } });
+    return { status: 'added' as const, existing: !created, source };
   }
 
   catalogEntry(id: string) {
@@ -2885,27 +3093,37 @@ export class InternetService {
     return { before, after, keepsLess: less, removes, backupFirst: this.removalBackupDue(removes) !== null, paidPosts };
   }
 
-  /** Makes a change, and removes what it says should go. Removing more than the caller agreed to is refused, so a count can't go stale on someone. */
-  async retentionSet(input: unknown, agreedRemovals = 0) {
+  /** Makes a change, and removes what it says should go. Removing more than the caller agreed to, inheriting a different effective keep rule than previewed, or turning a non-removal approval into a tightening change is refused atomically. */
+  async retentionSet(input: unknown, agreedRemovals = 0, options: { expectedAfter?: Keep; onThisComputer?: boolean; allowKeepsLess?: boolean } = {}) {
     const change = retentionChange.parse(input);
-    const agreed = () => {
+    const onThisComputer = options.onThisComputer ?? true;
+    const check = () => {
       const preview = this.retentionPreview(change);
+      if (!onThisComputer && preview.keepsLess) {
+        throw new ThisComputerOnlyError('Keeping less removes stored items, so it can only be changed on this computer.');
+      }
+      if (options.allowKeepsLess === false && preview.keepsLess) {
+        throw new StaleStateError('This change would now keep less than before. Review a fresh removal confirmation before saving.');
+      }
+      if (options.expectedAfter !== undefined && preview.after !== options.expectedAfter) {
+        throw new StaleStateError('The effective keep rule changed before you saved. Review what it keeps, then save again.');
+      }
       if (preview.removes > agreedRemovals) throw new AccountError(`That would remove ${preview.removes.toLocaleString('en-US')} stored ${preview.removes === 1 ? 'item' : 'items'}, so nothing changed. Check what it would remove, then agree to that number.`);
       return preview;
     };
     // Before the rule changes, so a failed backup leaves everything as it was.
-    await this.removalBackup(agreed().removes);
-    // The backup takes a moment, and more can arrive or age while it runs.
-    const preview = agreed();
-    const removed = this.store.atomically(() => {
+    await this.removalBackup(check().removes);
+    // Re-check inside the write transaction so a concurrent default-retention change can never slip through unconfirmed.
+    const { removed, keepsLess: didKeepLess } = this.store.atomically(() => {
+      const preview = check();
       const count = preview.keepsLess ? this.removeItems(this.store.allSources().filter(source => this.keepFor(source).keep !== this.keepFor(source, change).keep), change) : 0;
       if (change.scope === 'default') this.store.settingSet(RETENTION_DEFAULT, change.keep);
       else if (change.scope === 'source') this.store.sourceRetentionSet(change.sourceId, change.keep);
       else if (change.keep === null) this.store.settingRemove(`${RETENTION_SECTION}${change.section}`);
       else this.store.settingSet(`${RETENTION_SECTION}${change.section}`, change.keep);
-      return count;
+      return { removed: count, keepsLess: preview.keepsLess };
     });
-    if (preview.keepsLess) this.finishRemoval(removed);
+    if (didKeepLess) this.finishRemoval(removed);
     return { ...(change.scope === 'source' ? this.sourceRetentionRead(change.sourceId) : this.retentionStatus()), removed };
   }
 
@@ -2917,17 +3135,24 @@ export class InternetService {
     return { sourceId: source.id, removes, saved, backupFirst: this.removalBackupDue(removes) !== null, paidPosts: removes > 0 && source.connectorId === 'x', managedBy: this.store.sourceManagedBy(source.id) };
   }
 
-  /** Takes a source out of the library, with what it collected except what was saved. Removing more than was agreed to is refused. */
-  async sourceRemove(id: string, agreedRemovals = 0) {
+  /** Takes a source out of the library, with what it collected except what was saved. Removing more than was agreed to or removing a recreated source when expectedCreatedAt mismatches is refused. */
+  async sourceRemove(id: string, agreedRemovals = 0, expectedCreatedAt?: string) {
     const agreed = () => {
+      const source = this.store.sourceGet(id);
+      if (expectedCreatedAt !== undefined && source.createdAt !== expectedCreatedAt) {
+        throw new StaleStateError('This source changed since you added it, so nothing was removed.');
+      }
       const preview = this.sourceRemovalPreview(id);
       if (preview.removes > agreedRemovals) throw new AccountError(`That would remove ${preview.removes.toLocaleString('en-US')} stored ${preview.removes === 1 ? 'item' : 'items'}, so nothing changed. Check what it would remove, then agree to that number.`);
       return preview;
     };
     await this.removalBackup(agreed().removes);
-    // The backup takes a moment, and more can arrive while it runs.
-    const { saved } = agreed();
-    const removed = this.store.sourceRemove(id, new Date(this.now()).toISOString());
+    // The backup takes a moment, and more can arrive or another window can replace the source while it runs.
+    const { saved, removed } = this.store.atomically(() => {
+      const { saved } = agreed();
+      const removed = this.store.sourceRemove(id, new Date(this.now()).toISOString());
+      return { saved, removed };
+    });
     this.compactIfWorthwhile(removed);
     this.podcasts.cleanFiles();
     try { this.faces.forget(id); } catch { /* Only a cached picture, which is never served for a removed source. */ }
@@ -3310,9 +3535,10 @@ export class InternetService {
     return this.channels.connectMastodon(instance);
   }
 
-  /** What the allowance counted over the last week and month, which includes a failed request's kept reservation. It's the app's own count, not X's bill. */
+  /** What the allowance counted over the last week and month through today, which includes a failed request's kept reservation. It's the app's own count, not X's bill. */
   private xSpent(accountId: string): { last7DaysMicros: number; last30DaysMicros: number } {
-    const since = (days: number) => this.store.xSpentSince(accountId, budgetDay(this.now() - (days - 1) * DAY_MS));
+    const today = budgetDay(this.now());
+    const since = (days: number) => this.store.xSpentSince(accountId, budgetDay(this.now() - (days - 1) * DAY_MS), today);
     return { last7DaysMicros: since(7), last30DaysMicros: since(30) };
   }
 

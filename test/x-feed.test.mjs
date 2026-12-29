@@ -5,8 +5,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import http from 'node:http';
 import {InternetService} from '../dist/core/service.js';
+import {Agent} from '../dist/core/agent.js';
+import {ScriptedRuntime} from './fixtures/scripted-runtime.mjs';
 import {createXConnector} from '../dist/connectors/x.js';
-import {rankXItems,xFeedSettings,xFollowCheck,budgetDay} from '../dist/core/x-feed.js';
+import {rankXItems,xFeedSettings,xFeedSettingsRevision,xFollowCheck,budgetDay} from '../dist/core/x-feed.js';
+import {TOOLS} from '../dist/core/tools.js';
 import {createWebServer,closeWebServer} from '../dist/adapters/web.js';
 import { plainLibrary } from './fixtures/plain-library.mjs';
 
@@ -201,4 +204,294 @@ test('a person enabled during a shared X request gets an outcome for the post th
   assert.equal((await pending).inserted, 3);
   const [event] = f.service.collectionLog({ sourceId: person.id }).items;
   assert.deepEqual([event.reason, event.found, event.inserted], ['checked', 1, 1]);
+});
+
+test('PATCH /api/v1/x/feed/settings updates ranking or a single favorite atomically without restoring stale budget or collection state', async t => {
+  const f = await fixture(t);
+  f.service.xFeedConfigure({ ...xFeedSettings.parse({}), enabled: true, dailyBudgetCents: 1000, activateFollows: true });
+  const people = f.service.xFeed().people;
+  // Another client stops collection and lowers the daily allowance to $0.50.
+  f.service.xFeedPatch({ enabled: false, dailyBudgetCents: 50 });
+
+  const server = createWebServer(f.service);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => closeWebServer(server));
+  const patch = async body => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/x/feed/settings`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'x-fn-internet': '1' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+
+  // Editing topics sends only { interests } and must keep collection stopped and budget at $0.50.
+  const topics = await patch({ interests: ['systems'] });
+  assert.equal(topics.status, 200);
+  assert.equal(topics.body.settings.enabled, false);
+  assert.equal(topics.body.settings.dailyBudgetCents, 50);
+  assert.deepEqual(topics.body.settings.interests, ['systems']);
+
+  // Two single-person favorite toggles preserve each other and existing topics.
+  assert.equal((await patch({ favorite: { id: people[0].id, value: true } })).status, 200);
+  const both = await patch({ favorite: { id: people[1].id, value: true } });
+  assert.equal(both.status, 200);
+  assert.deepEqual(both.body.settings.favorites.sort(), [people[0].id, people[1].id].sort());
+  assert.deepEqual(both.body.settings.interests, ['systems']);
+
+  // Removing one favorite leaves the other intact.
+  const removed = await patch({ favorite: { id: people[0].id, value: false } });
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.body.settings.favorites, [people[1].id]);
+
+  // Empty patch, activateFollows alone, and simultaneous favorite/favorites are rejected with 400.
+  assert.equal((await patch({})).status, 400);
+  assert.equal((await patch({ activateFollows: true })).status, 400);
+  assert.equal((await patch({ favorite: { id: people[0].id, value: true }, favorites: [people[0].id] })).status, 400);
+
+  // Full PUT honors expectedRevision to prevent stale overwrite of newer allowance or favorites.
+  const rev = f.service.xFeed().settingsRevision;
+  assert.equal(typeof rev, 'string');
+  f.service.xFeedPatch({ dailyBudgetCents: 25 });
+  const put = async body => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/x/feed/settings`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-fn-internet': '1' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const stalePut = await put({ ...f.service.xFeed().settings, dailyBudgetCents: 1000, expectedRevision: rev });
+  assert.equal(stalePut.status, 409);
+  assert.equal(stalePut.body.code, 'stale');
+  assert.equal(f.service.xFeed().settings.dailyBudgetCents, 25);
+
+  const freshPut = await put({ ...f.service.xFeed().settings, interests: ['security'], expectedRevision: f.service.xFeed().settingsRevision });
+  assert.equal(freshPut.status, 200);
+  assert.deepEqual(freshPut.body.settings.interests, ['security']);
+
+  // Non-host authorization check runs inside the write transaction.
+  assert.throws(
+    () => f.service.xFeedPatch({ dailyBudgetCents: 500 }, { onThisComputer: false }),
+    error => error.name === 'ThisComputerOnlyError',
+  );
+  assert.equal(f.service.xFeed().settings.dailyBudgetCents, 25);
+
+  // Account-bound revisions differ across accounts even when settings are identical.
+  assert.notEqual(
+    xFeedSettingsRevision('acct-a', f.service.xFeed().settings),
+    xFeedSettingsRevision('acct-b', f.service.xFeed().settings),
+  );
+
+  // Agent x_feed_settings tool uses scoped xFeedPatch so ranking edits never resurrect stopped collection or old budgets.
+  const tool = TOOLS.find(entry => entry.name === 'x_feed_settings');
+  const toolResult = tool.run({ service: f.service, onThisComputer: true }, { interests: ['databases'] });
+  assert.equal(toolResult.settings.enabled, false);
+  assert.equal(toolResult.settings.dailyBudgetCents, 25);
+  assert.deepEqual(toolResult.settings.interests, ['databases']);
+
+  // xWords Undo applies an inverse diff atomically so undoing an earlier edit preserves subsequent and concurrent additions.
+  f.service.xFeedPatch({ interests: [] });
+  const first = f.service.xWords({ list: 'topics', add: ['One'] });
+  f.service.xWords({ list: 'topics', add: ['Two'] });
+  assert.deepEqual(f.service.xFeed().settings.interests, ['One', 'Two']);
+  let atomicDepth = 0;
+  const origAtomically = f.service.store.atomically.bind(f.service.store);
+  f.service.store.atomically = fn => {
+    atomicDepth += 1;
+    try { return origAtomically(fn); }
+    finally { atomicDepth -= 1; }
+  };
+  const origXConfigure = f.service.store.xConfigure.bind(f.service.store);
+  let sawAtomicUndo = false;
+  f.service.store.xConfigure = (...args) => {
+    if (atomicDepth > 0) sawAtomicUndo = true;
+    return origXConfigure(...args);
+  };
+  f.service.undo(first.undo);
+  f.service.store.atomically = origAtomically;
+  f.service.store.xConfigure = origXConfigure;
+  assert.equal(sawAtomicUndo, true, 'xWords Undo must compute and write inside a single store.atomically transaction');
+  assert.deepEqual(f.service.xFeed().settings.interests, ['Two'], 'undoing One must preserve Two');
+
+  // H-06 desktop stale Start: PATCH with expectedRevision rejects when allowance changed concurrently.
+  f.service.xFeedPatch({ enabled: false, dailyBudgetCents: 1000 });
+  const startRev = f.service.xFeed().settingsRevision;
+  f.service.xFeedPatch({ dailyBudgetCents: 25 });
+  const staleStart = await patch({ enabled: true, dailyBudgetCents: 1000, activateFollows: false, expectedRevision: startRev });
+  assert.equal(staleStart.status, 409);
+  assert.equal(staleStart.body.code, 'stale');
+  assert.equal(f.service.xFeed().settings.enabled, false);
+  assert.equal(f.service.xFeed().settings.dailyBudgetCents, 25);
+});
+
+test('agent x_feed_settings cost card binds reviewed account and revision so switching X accounts refuses the old card (H-06)', async t => {
+  let activeAccount = { id: '1001', username: 'alice', name: 'Alice' };
+  const dir = plainLibrary(mkdtempSync(join(tmpdir(), 'li-x-acct-switch-')));
+  const api = async value => {
+    const url = new URL(value);
+    if (url.pathname === '/2/users/me') return { data: activeAccount };
+    if (url.pathname.endsWith('/following')) return { data: [{ id: '1', username: 'avery', name: 'Avery' }] };
+    return { data: [], meta: { result_count: 0 } };
+  };
+  const service = new InternetService(dir, [createXConnector(api)], {
+    apiFetcher: api,
+    tokenFetcher: async () => ({ token_type: 'bearer', access_token: 'tok-secret', refresh_token: 'ref-secret', expires_in: 360000, scope: 'tweet.read users.read follows.read offline.access' }),
+  });
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  service.accountConfigure('x', { clientId: 'fixture-client', clientSecret: 'fixture-client-secret' });
+  const connectCurrent = async () => {
+    const auth = service.accountAuthorize('x', 'http://127.0.0.1:4317/api/v1/accounts/x/callback');
+    await service.accountCallback('x', { state: auth.state, code: 'code' }, 'http://127.0.0.1:4317/api/v1/accounts/x/callback');
+  };
+  await connectCurrent();
+  service.xFeedPatch({ enabled: false, dailyBudgetCents: 50 });
+
+  // Prepare an x_feed_settings cost card on Account A (@alice) to enable collection at $10/day.
+  const runtime = new ScriptedRuntime([[{ call: { name: 'x_feed_settings', args: { enabled: true, dailyBudgetCents: 1000 } } }]]);
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const run = await agent.begin({ question: 'Turn on X collection with a $10 daily allowance' });
+  const proposals = [];
+  for await (const event of run(AbortSignal.timeout(5000))) {
+    if (event.type === 'proposal') proposals.push(event.proposal);
+  }
+  assert.equal(proposals.length, 1);
+  assert.equal(proposals[0].level, 'cost');
+  assert.ok(proposals[0].changes.some(line => line.includes('@alice')), 'card must name the reviewed account');
+
+  // Switch connected X account to Account B (@bob) with identical disabled/$0.50 initial settings.
+  activeAccount = { id: '2002', username: 'bob', name: 'Bob' };
+  await connectCurrent();
+  service.xFeedPatch({ enabled: false, dailyBudgetCents: 50 });
+
+  // Approving Account A's card on the host must be refused, leaving Account B disabled at $0.50.
+  const outcome = await agent.decide(proposals[0].id, { digest: proposals[0].digest, decision: 'apply' }, 'person');
+  assert.equal(outcome.status, 'failed');
+  assert.equal(service.xFeed().settings.enabled, false);
+  assert.equal(service.xFeed().settings.dailyBudgetCents, 50);
+
+  // Legacy unexpired X spending proposals saved without expectedRevision must ALSO be refused (H-06).
+  const legacyRuntime = new ScriptedRuntime([[{ call: { name: 'x_feed_settings', args: { enabled: true, dailyBudgetCents: 1000 } } }]]);
+  const legacyAgent = new Agent(service, { runtimes: [legacyRuntime] });
+  const legacyRun = await legacyAgent.begin({ question: 'Enable X collection at $10' });
+  const legacyCards = [];
+  for await (const event of legacyRun(AbortSignal.timeout(5000))) {
+    if (event.type === 'proposal') legacyCards.push(event.proposal);
+  }
+  assert.equal(legacyCards.length, 1);
+  // Rewrite the stored action & digest to simulate a pre-Round-4 legacy proposal lacking expectedRevision.
+  const { createHash } = await import('node:crypto');
+  const legacyArgs = { enabled: true, dailyBudgetCents: 1000 };
+  const legacyDigest = createHash('sha256').update(JSON.stringify(['x_feed_settings', legacyArgs])).digest('hex');
+  service.store.db.prepare('UPDATE agent_proposals SET input = ?, digest = ? WHERE id = ?')
+    .run(JSON.stringify(legacyArgs), legacyDigest, legacyCards[0].id);
+  const legacyOutcome = await legacyAgent.decide(legacyCards[0].id, { digest: legacyDigest, decision: 'apply' }, 'person');
+  assert.equal(legacyOutcome.status, 'failed', 'legacy unbound X spending card must be refused');
+  assert.equal(service.xFeed().settings.enabled, false);
+
+  // Deduplication: two identical X spending tool calls in one turn produce ONE open proposal, and activateFollows alone (true OR false) is refused.
+  const dedupRuntime = new ScriptedRuntime([[
+    { call: { name: 'x_feed_settings', args: { enabled: true, dailyBudgetCents: 1000 } } },
+    { call: { name: 'x_feed_settings', args: { enabled: true, dailyBudgetCents: 1000 } } },
+    { call: { name: 'x_feed_settings', args: { activateFollows: true } } },
+    { call: { name: 'x_feed_settings', args: { activateFollows: false } } },
+  ]]);
+  const dedupAgent = new Agent(service, { runtimes: [dedupRuntime] });
+  const dedupRun = await dedupAgent.begin({ question: 'Turn on X collection at $10' });
+  const dedupCards = [];
+  for await (const event of dedupRun(AbortSignal.timeout(5000))) {
+    if (event.type === 'proposal') dedupCards.push(event.proposal);
+  }
+  assert.equal(dedupCards.length, 1, 'identical X spending calls must deduplicate to a single proposal');
+  assert.equal(dedupRuntime.results[2].status, 'refused', 'activateFollows: true alone must be refused before offering a card');
+  assert.equal(dedupRuntime.results[3].status, 'refused', 'activateFollows: false alone must be refused before offering a card');
+
+  // Paid x_feed_refresh cards bind the reviewed X account and revision; switching accounts or replaying a legacy unbound card refuses with 0 spend (H-06).
+  // Also verify accountReconcile('x') reports newly created paused X sources in addedSourceIds (M-05).
+  let homeCalls = 0;
+  const xApi = async value => {
+    const url = new URL(value);
+    if (url.pathname === '/2/users/me') return { data: activeAccount };
+    if (url.pathname.endsWith('/following')) {
+      return { data: activeAccount.id === '1001' ? [{ id: '1', username: 'avery', name: 'Avery' }] : [{ id: '2', username: 'blair', name: 'Blair' }] };
+    }
+    if (url.pathname.includes('/timelines/reverse_chronological')) {
+      homeCalls += 1;
+      const authorId = activeAccount.id === '1001' ? '1' : '2';
+      return { data: [{ id: '900', author_id: authorId, text: 'Synthetic post', created_at: new Date().toISOString() }], meta: { result_count: 1, newest_id: '900' } };
+    }
+    return { data: [], meta: { result_count: 0 } };
+  };
+  const dir2 = plainLibrary(mkdtempSync(join(tmpdir(), 'li-x-refresh-bind-')));
+  const svc2 = new InternetService(dir2, [createXConnector(xApi)], {
+    apiFetcher: xApi,
+    tokenFetcher: async () => ({ token_type: 'bearer', access_token: 'tok-secret', refresh_token: 'ref-secret', expires_in: 360000, scope: 'tweet.read users.read follows.read offline.access' }),
+  });
+  t.after(() => { svc2.close(); rmSync(dir2, { recursive: true, force: true }); });
+  svc2.accountConfigure('x', { clientId: 'fixture-client', clientSecret: 'fixture-client-secret' });
+  const connect2 = async () => {
+    const auth = svc2.accountAuthorize('x', 'http://127.0.0.1:4317/api/v1/accounts/x/callback');
+    await svc2.accountCallback('x', { state: auth.state, code: 'code' }, 'http://127.0.0.1:4317/api/v1/accounts/x/callback');
+  };
+  activeAccount = { id: '1001', username: 'alice', name: 'Alice' };
+  await connect2();
+  const reconciledA = await svc2.accountReconcile('x', { force: true });
+  assert.equal(reconciledA.added, 1);
+  assert.equal(reconciledA.addedSourceIds.length, 1, 'paused newly created X follows must still appear in addedSourceIds');
+  svc2.xFeedPatch({ enabled: true, dailyBudgetCents: 50, activateFollows: true });
+
+  // Generate paid x_feed_refresh card on Account A (@alice).
+  const refreshRuntime = new ScriptedRuntime([[{ call: { name: 'x_feed_refresh', args: {} } }]]);
+  const refreshAgent = new Agent(svc2, { runtimes: [refreshRuntime] });
+  const refreshRun = await refreshAgent.begin({ question: 'Collect my X posts now' });
+  const refreshCards = [];
+  for await (const event of refreshRun(AbortSignal.timeout(5000))) {
+    if (event.type === 'proposal') refreshCards.push(event.proposal);
+  }
+  assert.equal(refreshCards.length, 1);
+  assert.equal(refreshCards[0].level, 'cost');
+  assert.ok(refreshCards[0].changes.some(line => line.includes('@alice')), 'refresh card must name the reviewed X account');
+
+  // Switch connected X account to Account B (@bob) with equivalent enabled/$0.50 settings and an enabled follow.
+  activeAccount = { id: '2002', username: 'bob', name: 'Bob' };
+  await connect2();
+  await svc2.accountReconcile('x', { force: true });
+  svc2.xFeedPatch({ enabled: true, dailyBudgetCents: 50, activateFollows: true });
+  const bobRev = svc2.xFeed().settingsRevision;
+
+  // Approving Account A's refresh card must fail with 0 timeline calls and 0 spend on Account B.
+  const crossAcctRefresh = await refreshAgent.decide(refreshCards[0].id, { digest: refreshCards[0].digest, decision: 'apply' }, 'person');
+  assert.equal(crossAcctRefresh.status, 'failed', 'refresh card from Account A must fail after switching to Account B');
+  assert.equal(homeCalls, 0, 'switched account must not be queried');
+  assert.equal(svc2.xFeed().budget.usedOrReservedCents, 0, 'switched account must incur 0 spend');
+
+  // Direct service.xFeedRefresh with a stale expectedRevision must throw StaleStateError with 0 spend.
+  await assert.rejects(
+    () => svc2.xFeedRefresh({ force: true, expectedRevision: '0'.repeat(64) }),
+    error => error.name === 'StaleStateError',
+  );
+  assert.equal(homeCalls, 0);
+  assert.equal(svc2.xFeed().budget.usedOrReservedCents, 0);
+
+  // Legacy unbound x_feed_refresh card ({}) saved without expectedRevision must ALSO be refused with 0 spend.
+  const legacyRefreshRuntime = new ScriptedRuntime([[{ call: { name: 'x_feed_refresh', args: {} } }]]);
+  const legacyRefreshAgent = new Agent(svc2, { runtimes: [legacyRefreshRuntime] });
+  const legacyRefreshRun = await legacyRefreshAgent.begin({ question: 'Collect X posts now' });
+  const legacyRefreshCards = [];
+  for await (const event of legacyRefreshRun(AbortSignal.timeout(5000))) {
+    if (event.type === 'proposal') legacyRefreshCards.push(event.proposal);
+  }
+  assert.equal(legacyRefreshCards.length, 1);
+  const legacyRefreshDigest = createHash('sha256').update(JSON.stringify(['x_feed_refresh', {}])).digest('hex');
+  svc2.store.db.prepare('UPDATE agent_proposals SET input = ?, digest = ? WHERE id = ?')
+    .run(JSON.stringify({}), legacyRefreshDigest, legacyRefreshCards[0].id);
+  const legacyRefreshOutcome = await legacyRefreshAgent.decide(legacyRefreshCards[0].id, { digest: legacyRefreshDigest, decision: 'apply' }, 'person');
+  assert.equal(legacyRefreshOutcome.status, 'failed', 'legacy unbound x_feed_refresh card must be refused');
+  assert.equal(homeCalls, 0);
+  assert.equal(svc2.xFeed().budget.usedOrReservedCents, 0);
+
+  // Positive control: fresh matching expectedRevision succeeds on Account B.
+  const freshRefresh = await svc2.xFeedRefresh({ force: true, expectedRevision: bobRev });
+  assert.equal(freshRefresh.status, 'ok');
+  assert.equal(homeCalls, 1);
 });

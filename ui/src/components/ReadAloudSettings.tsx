@@ -264,8 +264,6 @@ export function ReadAloudSettings() {
   const chosen = settings?.provider ?? 'system';
   // One article, or a note's audio, can still use a service that isn't the default, so its voice stays a click away.
   const others = ([['openai', 'OpenAI'], ['elevenlabs', 'ElevenLabs']] as const).filter(([id]) => configured.includes(id) && id !== chosen);
-  // The one switch for both. While it's on it's always in sight, because it turns a price prompt off.
-  const confirmInSight = chosen !== 'system' && configured.includes(chosen) || Boolean(settings?.skipConfirmation);
 
   return (
     <Section
@@ -365,19 +363,19 @@ export function ReadAloudSettings() {
 
       {chosen === 'openai' && hasOpenAi && <OpenAiVoiceControl />}
       {chosen === 'elevenlabs' && hasElevenLabs && <ElevenLabsVoiceControl />}
-      {(hasOpenAi || hasElevenLabs) && confirmInSight && <CloudSpeechConfirmControl />}
+      {(hasOpenAi || hasElevenLabs) && <CloudSpeechConfirmControl />}
       {others.length > 0 && (
-        <DisclosureRow icon={Volume2} summary={<span className="form-link-text"><span className="form-link-title">{others.map(([, name]) => name).join(' and ')} voices</span><span className="hint">For one article, or a note’s audio, when you pick {others.length > 1 ? 'one of them' : 'it'} there.</span></span>}>
+        <DisclosureRow id="settings-cloud-voices" icon={Volume2} summary={<span className="form-link-text"><span className="form-link-title">{others.map(([, name]) => name).join(' and ')} voices</span><span className="hint">For one article, or a note’s audio, when you pick {others.length > 1 ? 'one of them' : 'it'} there.</span></span>}>
           {others.map(([id]) => id === 'openai' ? <OpenAiVoiceControl key={id} /> : <ElevenLabsVoiceControl key={id} />)}
-          {!confirmInSight && <CloudSpeechConfirmControl />}
         </DisclosureRow>
       )}
 
       {(!hasOpenAi || !hasElevenLabs) && (
         <ActionRow
+          id={others.length === 0 ? 'settings-cloud-voices' : undefined}
           icon={KeyRound}
           detail="Optional"
-          onClick={() => openSettings('providers', 'settings-providers')}
+          onClick={() => openSettings('providers', hasOpenAi ? 'settings-provider-elevenlabs' : hasElevenLabs ? 'settings-provider-openai' : undefined)}
         >
           {hasOpenAi
             ? 'Add an ElevenLabs API key for ElevenLabs voices'

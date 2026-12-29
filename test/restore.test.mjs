@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { listBackups, restoreLibrary } from '../dist/core/backups.js';
 import { InternetService } from '../dist/core/service.js';
 import { RESTORE_READY, RESTORING, finishRestore } from '../dist/core/store.js';
+import { budgetDay } from '../dist/core/x-feed.js';
 import { plainLibrary } from './fixtures/plain-library.mjs';
 
 // Bringing a backup back in the library's own place: what was there is set aside whole, and a restore that can't work or
@@ -20,7 +21,7 @@ const KEY = 'synthetic-key-0123456789';
 const connector = { id: 'rss', name: 'rss', description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [] }) };
 const openLibrary = dir => new InternetService(dir, [connector]);
 const notes = dir => { const service = openLibrary(dir); try { return service.noteList({}).items.map(note => note.title).sort(); } finally { service.close(); } };
-const read = (path, sql) => { const db = new DatabaseSync(path, { readOnly: true }); try { return db.prepare(sql).all().map(row => ({ ...row })); } finally { db.close(); } };
+const read = (path, sql, ...params) => { const db = new DatabaseSync(path, { readOnly: true }); try { return db.prepare(sql).all(...params).map(row => ({ ...row })); } finally { db.close(); } };
 
 /** A library backed up with one note, that has two now. */
 async function library(t) {
@@ -275,11 +276,11 @@ test('a backups folder can be a link to another folder', { skip: process.platfor
 
 /** What a restore in the app does with every setting a library stores, by its key or the start of it. */
 const SETTINGS = {
-  // As they are now, because they're what a person allows or this computer has.
-  now: ['agent.localModel', 'agent.readable', 'agent.webSearch', 'backup.settings', 'channel.', 'channel.mastodon.account', 'speech.settings'],
+  // As they are now, because they're what a person allows or this computer has. Unset podcast policy keys stay unset (fail closed).
+  now: ['agent.localModel', 'agent.readable', 'agent.webSearch', 'backup.settings', 'channel.', 'channel.mastodon.account', 'podcast.autoChapters', 'podcast.checked.', 'podcast.defaults', 'podcast.last.', 'podcast.libraryMaxMiB', 'podcast.playback.defaults', 'podcast.settings.', 'speech.settings'],
   // As they are now, with the backup filling in what the library in use never had.
-  filled: ['podcast.autoChapters', 'podcast.checked.', 'podcast.defaults', 'podcast.last.', 'podcast.libraryMaxMiB', 'podcast.noTranscript.', 'podcast.playback.defaults', 'podcast.settings.'],
-  // The same, one chat or automation at a time.
+  filled: ['podcast.noTranscript.'],
+  // Surviving chats and automations keep their backup server binding; phantom live-only IDs are never imported.
   bindings: ['agent.localModel.chatEndpoints', 'agent.localModel.automationEndpoints'],
   backup: ['home.choice', 'home.schedule', 'home.schedule.before', 'rss.fullText.', 'schedule.default', 'schedule.section.'],
   // Left out on purpose: keep limits, setup, which reads as finished without it, and what podcast jobs were asked for, because the jobs go.
@@ -287,7 +288,7 @@ const SETTINGS = {
   // A restored library is another library to a phone.
   fresh: ['library.id'],
 };
-const PODCASTS = SETTINGS.filled.filter(key => key !== 'podcast.noTranscript.');
+const PODCASTS = SETTINGS.now.filter(key => key.startsWith('podcast.'));
 const named = key => key === 'channel.' ? 'channel.x' : key.endsWith('.') ? `${key}one` : key;
 
 test('every setting the library stores has a place in the list above', () => {
@@ -316,11 +317,26 @@ async function settled(t) {
   const fill = (path, value) => {
     const db = new DatabaseSync(path);
     const set = db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)');
-    for (const key of Object.values(SETTINGS).flat()) {
-      if (SETTINGS.bindings.includes(key)) set.run(key, JSON.stringify({ both: value, [value]: value }));
-      else set.run(named(key), JSON.stringify(value));
+    // Real surviving chat and automation rows so endpoint-binding carry-forward filters phantom live-only IDs.
+    const insertChat = db.prepare("INSERT OR IGNORE INTO agent_chats(id, title, named, runtime, archived, created_at, updated_at) VALUES (?, 'Chat', 0, 'local-model', 0, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')");
+    const insertAuto = db.prepare("INSERT OR IGNORE INTO automations(id, name, instruction, runtime, target, enabled, hours, days, armed_at, created_at, updated_at) VALUES (?, 'Auto', 'Prompt', 'local-model', 'chat', 0, '[7]', '[]', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')");
+    for (const id of ['both', value, 'unbound-in-backup']) {
+      if (value === 'backup' || id !== 'backup') {
+        insertChat.run(id);
+        insertAuto.run(id);
+      }
     }
-    for (const key of [...SETTINGS.filled, 'channel.']) set.run(`${key}only-${value}`, JSON.stringify(value));
+    for (const key of Object.values(SETTINGS).flat()) {
+      if (SETTINGS.bindings.includes(key)) {
+        const map = value === 'backup'
+          ? { both: 'backup', backup: 'backup' }
+          : { both: 'now', now: 'now', 'unbound-in-backup': 'now' };
+        set.run(key, JSON.stringify(map));
+      } else {
+        set.run(named(key), JSON.stringify(value));
+      }
+    }
+    for (const key of [...SETTINGS.filled, ...PODCASTS, 'channel.']) set.run(`${key}only-${value}`, JSON.stringify(value));
     db.close();
   };
   fill(join(dir, 'backups', backup), 'backup');
@@ -329,7 +345,7 @@ async function settled(t) {
   return { dir, backup, settings };
 }
 
-test('a restore in the app drops no setting silently', async t => {
+test('a restore in the app drops no setting silently, fails closed on unset podcast policies, and filters phantom bindings', async t => {
   const { dir, backup, settings } = await settled(t);
   restoreLibrary(dir, backup, new Date());
   const after = settings();
@@ -337,13 +353,53 @@ test('a restore in the app drops no setting silently', async t => {
   for (const key of SETTINGS.backup) assert.equal(after[named(key)], 'backup', key);
   for (const key of SETTINGS.gone) assert.equal(after[named(key)], undefined, key);
   for (const key of SETTINGS.filled) assert.deepEqual([after[`${key}only-now`], after[`${key}only-backup`]], ['now', 'backup'], key);
-  for (const key of SETTINGS.bindings) assert.deepEqual(after[key], { both: 'now', now: 'now', backup: 'backup' }, key);
+  for (const key of PODCASTS) assert.deepEqual([after[`${key}only-now`], after[`${key}only-backup`]], ['now', undefined], key);
+  // Restored rows keep only their backup endpoint binding; unbound historical rows stay unbound and live-only phantoms are dropped.
+  for (const key of SETTINGS.bindings) assert.deepEqual(after[key], { both: 'backup', backup: 'backup' }, key);
   assert.equal(after['channel.only-backup'], undefined, 'sending someone allowed back then is not allowed again');
   assert.match(after['library.id'], /^[0-9a-f-]{36}$/);
 });
 
-test('beside a library too damaged to read, podcast choices start again and chats still know their local model server', async t => {
+test('in-app restore fails closed when live podcast policies are unset and carries per-show playback and alert choices', async t => {
+  const { dir, backup } = await library(t);
+  const backupPath = join(dir, 'backups', backup);
+  const livePath = join(dir, FILE);
+  const seedShow = (path, playback, notify, extraSettings = {}) => {
+    const db = new DatabaseSync(path);
+    db.prepare(`INSERT INTO sources(id, connector_id, name, config, enabled, weight, created_at, podcast_playback, podcast_notify)
+      VALUES ('show-1', 'podcast', 'Show One', '{"url":"https://example.org/feed.xml"}', 1, 5, '2026-10-01T00:00:00.000Z', ?, ?)`).run(playback, notify);
+    for (const [k, v] of Object.entries(extraSettings)) {
+      db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)').run(k, JSON.stringify(v));
+    }
+    db.close();
+  };
+  // Backup had automatic downloads, autoChapters, voiceBoost override, and alerts ON.
+  seedShow(backupPath, JSON.stringify({ voiceBoost: true, speed: 1.5 }), 1, {
+    'podcast.defaults': { hours: [7], latest: 3, newEpisodes: true, transcripts: 'local' },
+    'podcast.autoChapters': true,
+    'podcast.settings.show-1': { keepDays: 1, maxMiB: 100, removePlayed: true },
+  });
+  // Live library has podcast policies unset (off), playback cleared to NULL, and release alerts disabled (0).
+  seedShow(livePath, null, 0);
+  const liveDb = new DatabaseSync(livePath);
+  liveDb.exec("DELETE FROM library_settings WHERE key LIKE 'podcast.%'");
+  liveDb.close();
+
+  restoreLibrary(dir, backup, new Date());
+  const settings = Object.fromEntries(read(livePath, 'SELECT key, value FROM library_settings').map(row => [row.key, JSON.parse(row.value)]));
+  assert.equal(settings['podcast.defaults'], undefined, 'unset live defaults must not resurrect backup automatic downloads');
+  assert.equal(settings['podcast.autoChapters'], undefined, 'unset live autoChapters must not resurrect backup AI chapters');
+  assert.equal(settings['podcast.settings.show-1'], undefined, 'unset live show rules must not resurrect backup cleanup');
+  const [show] = read(livePath, "SELECT podcast_playback, podcast_notify FROM sources WHERE id = 'show-1'");
+  assert.deepEqual(show, { podcast_playback: null, podcast_notify: 0 }, 'cleared playback override and disabled alert must survive restore');
+});
+
+test('beside a library too damaged to read, podcast choices start again, X stays stopped, and chats still know their local model server', async t => {
   const { dir, backup, settings } = await settled(t);
+  const backupDb = new DatabaseSync(join(dir, 'backups', backup));
+  backupDb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+    VALUES ('acct-1', ?, NULL, NULL, NULL, NULL)`).run(JSON.stringify({ enabled: true, dailyBudgetCents: 1000 }));
+  backupDb.close();
   writeFileSync(join(dir, FILE), Buffer.alloc(8192, 'x'));
   restoreLibrary(dir, backup, new Date());
   const after = settings();
@@ -351,4 +407,453 @@ test('beside a library too damaged to read, podcast choices start again and chat
   assert.equal(after['podcast.noTranscript.one'], 'backup', 'a transcript someone removed is not made again');
   for (const key of SETTINGS.bindings) assert.deepEqual(after[key], { both: 'backup', backup: 'backup' }, key);
   assert.equal(after['agent.localModel'], undefined);
+  const [xState] = read(join(dir, FILE), "SELECT settings FROM x_feed_state WHERE account_id = 'acct-1'");
+  assert.equal(JSON.parse(xState.settings).enabled, false, 'damaged live library must disable shared X collection from backup');
+});
+
+test('a malformed podcast config or missing library_settings in the live library never rolls back X spending controls on restore', async t => {
+  for (const fault of ['malformed-podcast', 'missing-settings']) {
+    const { dir, backup } = await library(t);
+    const backupPath = join(dir, 'backups', backup);
+    const livePath = join(dir, FILE);
+    const today = new Date().toISOString().slice(0, 10);
+    const bdb = new DatabaseSync(backupPath);
+    bdb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+      VALUES ('acct-1', ?, NULL, NULL, NULL, NULL)`).run(JSON.stringify({ enabled: true, dailyBudgetCents: 1000 }));
+    bdb.close();
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+      VALUES ('acct-1', ?, NULL, NULL, NULL, NULL)`).run(JSON.stringify({ enabled: false, dailyBudgetCents: 50 }));
+    ldb.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-1', ?, 750000)`).run(today);
+    if (fault === 'malformed-podcast') {
+      ldb.prepare(`INSERT INTO sources(id, connector_id, name, config, enabled, weight, created_at)
+        VALUES ('bad-pod', 'podcast', 'Bad Show', '{not-json', 1, 5, '2026-10-01T00:00:00.000Z')`).run();
+    } else {
+      ldb.exec('DROP TABLE library_settings');
+    }
+    ldb.close();
+
+    restoreLibrary(dir, backup, new Date());
+    const [xState] = read(livePath, "SELECT settings FROM x_feed_state WHERE account_id = 'acct-1'");
+    const [budget] = read(livePath, "SELECT used_micros FROM x_post_budget WHERE account_id = 'acct-1' AND day = ?", today);
+    assert.equal(JSON.parse(xState.settings).enabled, false, `${fault}: X must remain stopped`);
+    assert.equal(JSON.parse(xState.settings).dailyBudgetCents, 50, `${fault}: lowered daily allowance must survive`);
+    assert.equal(budget.used_micros, 750000, `${fault}: live spending ledger must survive`);
+  }
+});
+
+test('restore fails closed on missing spending ledger, malformed X JSON, duplicate keys, and disabled X schedule', async t => {
+  // 1. Missing x_post_budget in live DB must disable carried X collection instead of allowing unbudgeted spending.
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+      VALUES ('acct-1', ?, NULL, NULL, NULL, NULL)`).run(JSON.stringify({ enabled: true, dailyBudgetCents: 50 }));
+    ldb.exec('DROP TABLE x_post_budget');
+    ldb.close();
+    restoreLibrary(dir, backup, new Date());
+    const [xState] = read(livePath, "SELECT settings FROM x_feed_state WHERE account_id = 'acct-1'");
+    assert.equal(JSON.parse(xState.settings).enabled, false, 'missing live x_post_budget must force X disabled');
+  }
+
+  // 2. Malformed live X JSON retains an explicit disabled shared row and pauses individual X sources.
+  {
+    const { dir, backup } = await library(t);
+    const backupPath = join(dir, 'backups', backup);
+    const livePath = join(dir, FILE);
+    const bdb = new DatabaseSync(backupPath);
+    bdb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+      VALUES ('acct-1', ?, NULL, NULL, NULL, NULL)`).run(JSON.stringify({ enabled: true, dailyBudgetCents: 1000 }));
+    bdb.prepare(`INSERT INTO sources(id, connector_id, name, config, enabled, weight, created_at)
+      VALUES ('x-person', 'x', 'Person', '{"username":"person"}', 1, 5, '2026-10-01T00:00:00.000Z')`).run();
+    bdb.close();
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+      VALUES ('acct-1', '{bad-json', NULL, NULL, NULL, NULL)`).run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date());
+    const [xState] = read(livePath, "SELECT settings FROM x_feed_state WHERE account_id = 'acct-1'");
+    assert.equal(JSON.parse(xState.settings).enabled, false);
+    const [xSource] = read(livePath, "SELECT enabled FROM sources WHERE id = 'x-person'");
+    assert.equal(xSource.enabled, 0, 'malformed live X JSON must also pause individual X sources');
+  }
+
+  // 3. Duplicate JSON keys in backup x_feed_state beside a damaged live DB still canonicalize to enabled: false.
+  {
+    const { dir, backup } = await library(t);
+    const backupPath = join(dir, 'backups', backup);
+    const livePath = join(dir, FILE);
+    const bdb = new DatabaseSync(backupPath);
+    bdb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+      VALUES ('acct-1', '{"enabled":false,"dailyBudgetCents":1000,"favorites":[],"interests":[],"mutedWords":[],"enabled":true}', NULL, NULL, NULL, NULL)`).run();
+    bdb.close();
+    writeFileSync(livePath, Buffer.alloc(8192, 'x'));
+    restoreLibrary(dir, backup, new Date());
+    const [xState] = read(livePath, "SELECT settings FROM x_feed_state WHERE account_id = 'acct-1'");
+    assert.equal(JSON.parse(xState.settings).enabled, false, 'duplicate enabled keys must canonicalize to false');
+  }
+
+  // 4. Live disabled X schedule (schedule.section.x = []) survives restoring a backup whose schedule.section.x = [7].
+  {
+    const { dir, backup } = await library(t);
+    const backupPath = join(dir, 'backups', backup);
+    const livePath = join(dir, FILE);
+    const bdb = new DatabaseSync(backupPath);
+    bdb.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('schedule.section.x', '[7]')").run();
+    bdb.close();
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('schedule.section.x', '[]')").run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date());
+    const [sched] = read(livePath, "SELECT value FROM library_settings WHERE key = 'schedule.section.x'");
+    assert.deepEqual(JSON.parse(sched.value), [], 'restore must preserve live disabled X schedule');
+  }
+
+  // 5. Negative or corrupt live x_post_budget disables X on restore, and live budget reservation refuses negative rows (H-01).
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const today = new Date().toLocaleDateString('en-CA');
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+      VALUES ('acct-1', ?, NULL, NULL, NULL, NULL)`).run(JSON.stringify({ enabled: true, dailyBudgetCents: 50 }));
+    ldb.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-1', ?, -500000)`).run(today);
+    ldb.close();
+    restoreLibrary(dir, backup, new Date());
+    const [xState] = read(livePath, "SELECT settings FROM x_feed_state WHERE account_id = 'acct-1'");
+    assert.equal(JSON.parse(xState.settings).enabled, false, 'negative live x_post_budget must fail closed and disable X');
+    const budgetRows = read(livePath, "SELECT used_micros FROM x_post_budget WHERE account_id = 'acct-1' AND day = ?", today);
+    assert.equal(budgetRows.some(row => row.used_micros < 0), false, 'negative x_post_budget rows must never be copied into restored DB');
+
+    // Also verify live Store reservation fails closed directly if a DB row is tampered to negative.
+    const service = openLibrary(dir);
+    try {
+      const now = Date.now();
+      const day = budgetDay(now);
+      service.store.xConfigure('acct-1', { enabled: true, dailyBudgetCents: 50, favorites: [], interests: [], mutedWords: [] }, false);
+      service.store.db.prepare(`INSERT OR REPLACE INTO sources(id, connector_id, name, config, enabled, weight, created_at)
+        VALUES ('x-1', 'x', 'One', '{"username":"one"}', 1, 5, '2026-10-01T00:00:00.000Z')`).run();
+      service.store.db.prepare(`INSERT OR REPLACE INTO account_sources(provider, account_id, remote_id, source_id, present)
+        VALUES ('x', 'acct-1', 'r1', 'x-1', 1)`).run();
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-1', ?, -500000)`).run(day);
+      const budget = service.store.xBudget('acct-1', now);
+      assert.equal(budget.remainingPosts, 0, 'negative ledger must report 0 remaining posts');
+      const reserved = service.store.reserveXPosts('acct-1', 'tok', now, true, 50);
+      assert.equal(reserved.reason, 'budget_exhausted', 'negative ledger must refuse post reservations');
+      assert.equal(reserved.limit, 0, 'negative ledger must allow 0 posts');
+      const spent = service.store.reserveXSpend('acct-1', 5000, now);
+      assert.equal(spent, null, 'negative ledger must refuse spend reservations');
+    } finally {
+      service.close();
+    }
+  }
+
+  // 6. Inherited live X schedule [7, 19] survives restoring a backup with no schedule.default (never silently adding noon),
+  //    and malformed explicit live schedule.section.x fails closed to [] (H-01a).
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('schedule.default', '[7,19]')").run();
+    ldb.prepare("DELETE FROM library_settings WHERE key = 'schedule.section.x'").run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date());
+    const service = openLibrary(dir);
+    try {
+      const xSched = service.scheduleStatus().sections.find(section => section.id === 'x');
+      assert.deepEqual(xSched.effectiveHours, [7, 19], 'restoring a backup without schedule.default must not add noon (12) to X');
+    } finally {
+      service.close();
+    }
+  }
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('schedule.section.x', '{malformed')").run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date());
+    const [sched] = read(livePath, "SELECT value FROM library_settings WHERE key = 'schedule.section.x'");
+    assert.deepEqual(JSON.parse(sched.value), [], 'malformed live schedule.section.x must fail closed to []');
+  }
+
+  // 7. Mixed corrupt restore preserves exact valid today spend (NOT $100/$300 synthetic charges!), marks accountingUnavailable,
+  //    and blocks reserveXSpend; invalid-date-only account without x_feed_state fails closed live and after restore;
+  //    oversized SQLite rowid (9223372036854775807) in backup does not throw ERR_OUT_OF_RANGE; damaged live DB locks X budget (H-01).
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const now = Date.now();
+    const today = budgetDay(now);
+    const weekAgo = budgetDay(now - 6 * 86_400_000);
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+      VALUES ('acct-1', ?, NULL, NULL, NULL, NULL)`).run(JSON.stringify({ enabled: true, dailyBudgetCents: 50 }));
+    ldb.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-1', ?, 500000)`).run(today);
+    ldb.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-1', '2026-01-01', -1)`).run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date(now));
+    const service = openLibrary(dir);
+    try {
+      assert.equal(service.store.xFeedState('acct-1').settings.enabled, false, 'mixed corrupt ledger must disable shared X');
+      const budget1 = service.store.xBudget('acct-1', now);
+      assert.equal(budget1.usedOrReservedCents, 50, 'valid $0.50 today spend must be preserved accurately, never overwritten with $100');
+      assert.equal(budget1.accountingUnavailable, true, 'unverifiable accounting must be explicitly distinguished from actual charges');
+      assert.equal(budget1.remainingMicros, 0, 'valid today spend + unverified ledger must leave 0 remaining');
+      assert.equal(budget1.remainingPosts, 0);
+      assert.equal(service.store.xSpentSince('acct-1', weekAgo), 500000, '7-day spending must report exact $0.50, not synthetic $300');
+      assert.equal(service.store.reserveXSpend('acct-1', 5000, now), null, 'unverified ledger must block reserveXSpend too');
+
+      // Live validation: oversized 64-bit int, fractional REAL, and invalid calendar date (with NO x_feed_state) must fail closed
+      // without exposing Number.MAX_SAFE_INTEGER ($9.007B) as recorded spending.
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-2', ?, 9223372036854775807)`).run(today);
+      assert.equal(service.store.xBudget('acct-2', now).remainingPosts, 0);
+      assert.equal(service.store.xBudget('acct-2', now).usedOrReservedCents, 0, 'unreadable today row must not fabricate fake charges');
+      assert.equal(service.store.xBudget('acct-2', now).accountingUnavailable, true);
+      assert.equal(service.store.reserveXSpend('acct-2', 5000, now), null);
+      assert.equal(service.store.xSpentSince('acct-2', today), 0, 'corrupt row must never expose $9.007B sentinel as recorded spending');
+
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-3', ?, 123.5)`).run(today);
+      assert.equal(service.store.xBudget('acct-3', now).remainingPosts, 0);
+      assert.equal(service.store.xBudget('acct-3', now).accountingUnavailable, true);
+      assert.equal(service.store.xSpentSince('acct-3', today), 0);
+
+      // Invalid-date-only account with an enabled source and valid daily allowance must block ALL live reservations.
+      service.store.xConfigure('acct-4', { enabled: true, dailyBudgetCents: 50, favorites: [], interests: [], mutedWords: [] }, false);
+      service.store.db.prepare(`INSERT OR REPLACE INTO sources(id, connector_id, name, config, enabled, weight, created_at)
+        VALUES ('x-acct4', 'x', 'Four', '{"username":"four"}', 1, 5, '2026-10-01T00:00:00.000Z')`).run();
+      service.store.db.prepare(`INSERT OR REPLACE INTO account_sources(provider, account_id, remote_id, source_id, present)
+        VALUES ('x', 'acct-4', 'r4', 'x-acct4', 1)`).run();
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-4', '2026-02-30', 500000)`).run();
+      assert.equal(service.store.xSpentSince('acct-4', '2026-01-01'), 0);
+      assert.equal(service.store.xBudget('acct-4', now).remainingMicros, 0, 'impossible date anywhere in account ledger must zero remaining');
+      assert.equal(service.store.xBudget('acct-4', now).accountingUnavailable, true);
+      assert.equal(service.store.reserveXSpend('acct-4', 5000, now), null, 'impossible date must block reserveXSpend');
+      assert.equal(service.store.reserveXPosts('acct-4', 'tok-4', now, true, 50).reason, 'budget_exhausted', 'impossible date must block reserveXPosts');
+
+      // Live Unicode whitespace / tab padded account IDs must fail closed for the canonical account.
+      service.store.xConfigure('acct-tab', { enabled: true, dailyBudgetCents: 50, favorites: [], interests: [], mutedWords: [] }, false);
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-tab\t', '2026-02-30', 500000)`).run();
+      assert.equal(service.store.xBudget('acct-tab', now).accountingUnavailable, true);
+      assert.equal(service.store.reserveXSpend('acct-tab', 5000, now), null);
+
+      service.store.xConfigure('acct-nbsp', { enabled: true, dailyBudgetCents: 50, favorites: [], interests: [], mutedWords: [] }, false);
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-nbsp\u00a0', '2026-02-30', 500000)`).run();
+      assert.equal(service.store.xBudget('acct-nbsp', now).accountingUnavailable, true);
+      assert.equal(service.store.reserveXSpend('acct-nbsp', 5000, now), null);
+
+      // U+0085 (NEL) Unicode whitespace must also fail closed live and never bypass canonical validation.
+      service.store.xConfigure('acct-nel', { enabled: true, dailyBudgetCents: 50, favorites: [], interests: [], mutedWords: [] }, false);
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-nel\u0085', ?, 300000)`).run(today);
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-nel', ?, 300000)`).run(today);
+      assert.equal(service.store.xBudget('acct-nel', now).accountingUnavailable, true);
+      assert.equal(service.store.reserveXSpend('acct-nel', 5000, now), null);
+
+      // Implausible multi-billion rows must fail closed instead of summing into a $9.007B safe-integer overflow sentinel,
+      // and historical spending through today must exclude future-dated rows (including tomorrow's midnight cushion).
+      const tomorrow = budgetDay(now + 86_400_000);
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-ovf', ?, 4503599627370496)`).run(today);
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-ovf', ?, 4503599627370496)`).run(budgetDay(now - 86_400_000));
+      assert.equal(service.store.xBudget('acct-ovf', now).accountingUnavailable, true);
+      assert.equal(service.store.xSpentSince('acct-ovf', weekAgo, today), 0);
+
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-hist', ?, 5000)`).run(today);
+      service.store.db.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-hist', ?, 5000)`).run(tomorrow);
+      assert.equal(service.store.xSpentSince('acct-hist', weekAgo, today), 5000, 'historical totals through today must exclude tomorrow cushion');
+    } finally {
+      service.close();
+    }
+  }
+
+  // 7b. Invalid-date-only account with NO x_feed_state row in live DB must STILL block reserveXSpend after restore (H-01).
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const now = Date.now();
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare('DELETE FROM x_feed_state').run();
+    ldb.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-no-state', '2026-02-30', 500000)`).run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date(now));
+    const service = openLibrary(dir);
+    try {
+      assert.equal(service.store.xBudget('acct-no-state', now).remainingMicros, 0);
+      assert.equal(service.store.xBudget('acct-no-state', now).accountingUnavailable, true);
+      assert.equal(service.store.reserveXSpend('acct-no-state', 200000, now), null, 'restore must retain invalid-date account ID without x_feed_state');
+    } finally {
+      service.close();
+    }
+  }
+
+  // 7c. Oversized SQLite rowid (9223372036854775807) on a corrupt backup x_post_budget row must not throw ERR_OUT_OF_RANGE in keepEverything (H-01).
+  {
+    const { dir, backup } = await library(t);
+    const backupPath = join(dir, 'backups', backup);
+    const now = Date.now();
+    const bdb = new DatabaseSync(backupPath);
+    bdb.exec(`INSERT INTO x_post_budget(rowid, account_id, day, used_micros) VALUES (9223372036854775807, 'acct-big-rowid', '2026-02-30', -5)`);
+    bdb.close();
+    restoreLibrary(dir, backup, new Date(now));
+    const service = openLibrary(dir);
+    try {
+      assert.equal(service.store.xBudget('acct-big-rowid', now).remainingMicros, 0);
+      assert.equal(service.store.xBudget('acct-big-rowid', now).accountingUnavailable, true);
+      assert.equal(service.store.reserveXSpend('acct-big-rowid', 5000, now), null);
+    } finally {
+      service.close();
+    }
+  }
+
+  // 7d. Damaged unreadable live DB during restore must fail closed on X budget reservations (H-01).
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const now = Date.now();
+    writeFileSync(livePath, Buffer.alloc(8192, 'x'));
+    restoreLibrary(dir, backup, new Date(now));
+    const service = openLibrary(dir);
+    try {
+      assert.equal(service.store.xBudget('any-acct', now).remainingMicros, 0);
+      assert.equal(service.store.xBudget('any-acct', now).accountingUnavailable, true);
+      assert.equal(service.store.reserveXSpend('any-acct', 5000, now), null);
+    } finally {
+      service.close();
+    }
+  }
+
+  // 7e. Padded duplicate account IDs ('123' + ' 123 ') must NOT reopen an exhausted allowance after restore (H-01).
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const now = Date.now();
+    const today = budgetDay(now);
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare(`INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error)
+      VALUES ('123', ?, NULL, NULL, NULL, NULL)`).run(JSON.stringify({ enabled: true, dailyBudgetCents: 50 }));
+    ldb.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('123', ?, 300000)`).run(today);
+    ldb.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES (' 123 ', ?, 300000)`).run(today);
+    ldb.close();
+    restoreLibrary(dir, backup, new Date(now));
+    const service = openLibrary(dir);
+    try {
+      const b = service.store.xBudget('123', now);
+      assert.equal(b.usedOrReservedCents, 30, 'canonical $0.30 row stays preserved');
+      assert.equal(b.accountingUnavailable, true, 'padded duplicate must lock accounting through restore');
+      assert.equal(b.remainingMicros, 0);
+      assert.equal(service.store.reserveXSpend('123', 5000, now), null);
+    } finally {
+      service.close();
+    }
+  }
+
+  // 7f. Partially malformed x.budgetLocked records (padded account, mixed types, impossible date) must fail closed (H-01).
+  {
+    const { dir } = await library(t);
+    const service = openLibrary(dir);
+    try {
+      const now = Date.now();
+      const today = budgetDay(now);
+      const yesterday = budgetDay(now - 86_400_000);
+      service.store.xConfigure('123', { enabled: true, dailyBudgetCents: 50, favorites: [], interests: [], mutedWords: [] }, false);
+      const malformedLocks = [
+        JSON.stringify({ all: false, accounts: [' 123 '], days: [today] }),
+        JSON.stringify({ all: false, accounts: [123, '456'], days: [today] }),
+        JSON.stringify({ all: true, accounts: [], days: [yesterday, '2026-02-30'] }),
+        `{"all":false,"accounts":["123"],"accounts":["456"],"days":["${today}"]}`,
+        `{"all":true,"all":false,"accounts":["456"],"days":["${today}"]}`,
+      ];
+      for (const rawLock of malformedLocks) {
+        service.store.db.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('x.budgetLocked', ?)").run(rawLock);
+        assert.equal(service.store.xBudget('123', now).accountingUnavailable, true, `malformed lock ${rawLock} must fail closed`);
+        assert.equal(service.store.xBudget('123', now).remainingMicros, 0);
+        assert.equal(service.store.reserveXSpend('123', 5000, now), null, `malformed lock ${rawLock} must block reserveXSpend`);
+      }
+    } finally {
+      service.close();
+    }
+  }
+
+  // 7g. Backing up a locked restored library and restoring that backup into a fresh folder must preserve x.budgetLocked (H-01).
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const now = Date.now();
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare('DELETE FROM x_feed_state').run();
+    ldb.prepare(`INSERT OR REPLACE INTO x_post_budget(account_id, day, used_micros) VALUES ('acct-chained', '2026-02-30', 500000)`).run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date(now));
+    const afterFirst = openLibrary(dir);
+    let secondBackup;
+    try {
+      assert.equal(afterFirst.store.reserveXSpend('acct-chained', 5000, now), null, 'first restore must refuse spend');
+      secondBackup = (await afterFirst.backupCreate()).name;
+    } finally {
+      afterFirst.close();
+    }
+    const freshDir = mkdtempSync(join(tmpdir(), 'fn-restore-chained-'));
+    t.after(() => rmSync(freshDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    mkdirSync(join(freshDir, 'backups'));
+    copyFileSync(join(dir, 'backups', secondBackup), join(freshDir, 'backups', secondBackup));
+    restoreLibrary(freshDir, secondBackup, new Date(now));
+    const afterSecond = openLibrary(freshDir);
+    try {
+      assert.equal(afterSecond.store.xBudget('acct-chained', now).accountingUnavailable, true, 'second restore must preserve budget lock');
+      assert.equal(afterSecond.store.reserveXSpend('acct-chained', 5000, now), null, 'second restore must still refuse spend');
+    } finally {
+      afterSecond.close();
+    }
+  }
+
+  // 8. Backup duplicate-hour default [1,2,2,3,4], backup with no default + startup scheduleSeed, and non-string live X schedule never widen X (H-01a).
+  {
+    const { dir, backup } = await library(t);
+    const backupPath = join(dir, 'backups', backup);
+    const livePath = join(dir, FILE);
+    const bdb = new DatabaseSync(backupPath);
+    bdb.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('schedule.default', '[1,2,2,3,4]')").run();
+    bdb.close();
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('schedule.default', '[7,12,19]')").run();
+    ldb.prepare("DELETE FROM library_settings WHERE key = 'schedule.section.x'").run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date());
+    const service = openLibrary(dir);
+    try {
+      assert.deepEqual(service.scheduleStatus().sections.find(s => s.id === 'x').effectiveHours, [7, 12, 19]);
+    } finally {
+      service.close();
+    }
+  }
+  {
+    const { dir, backup } = await library(t);
+    const backupPath = join(dir, 'backups', backup);
+    const livePath = join(dir, FILE);
+    const bdb = new DatabaseSync(backupPath);
+    bdb.prepare("DELETE FROM library_settings WHERE key = 'schedule.default'").run();
+    bdb.close();
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('schedule.default', '[7,12,19]')").run();
+    ldb.prepare("DELETE FROM library_settings WHERE key = 'schedule.section.x'").run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date());
+    const service = openLibrary(dir);
+    try {
+      service.scheduleSeed([1, 7, 12, 19]);
+      assert.deepEqual(service.scheduleStatus().sections.find(s => s.id === 'x').effectiveHours, [7, 12, 19], 'startup scheduleSeed must not widen restored X hours');
+    } finally {
+      service.close();
+    }
+  }
+  {
+    const { dir, backup } = await library(t);
+    const livePath = join(dir, FILE);
+    const ldb = new DatabaseSync(livePath);
+    ldb.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('schedule.section.x', 123)").run();
+    ldb.close();
+    restoreLibrary(dir, backup, new Date());
+    const [sched] = read(livePath, "SELECT value FROM library_settings WHERE key = 'schedule.section.x'");
+    assert.deepEqual(JSON.parse(sched.value), [], 'non-string live schedule.section.x must fail closed to []');
+  }
 });

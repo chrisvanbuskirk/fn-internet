@@ -1504,3 +1504,197 @@ test('recently played returns episodes with saved progress or completion newest 
   const bad = await read('/api/v1/podcasts/recent?limit=99');
   assert.equal(bad.status, 400);
 });
+
+test('setLibrary preserves queued automatic downloads on semantic no-ops, storage limit edits, and autoChapters toggles', async t => {
+  const { service, sources, feeds } = await library(t);
+  const show = sources[0].id;
+  service.podcasts.setLibrary({ defaults: { newEpisodes: true, latest: 3 } });
+  feeds.One.unshift(episode('fresh'));
+  await service.sync();
+  const beforeJobs = service.store.podcasts.jobs().filter(job => job.state === 'queued' && job.automatic);
+  assert.equal(beforeJobs.length, 1);
+  const beforeLast = service.store.settingGet(`podcast.last.${show}`);
+
+  // Semantic no-op (same latest = 3), storage limit change, autoChapters toggle, transcript-only default change,
+  // and per-show cleanup/transcript edits must not cancel queued automatic downloads.
+  service.podcasts.setLibrary({ defaults: { latest: 3 } });
+  service.podcasts.setLibrary({ limitMiB: 30_720 });
+  service.podcasts.setLibrary({ autoChapters: true });
+  service.podcasts.setLibrary({ defaults: { transcripts: 'local' } });
+  service.podcasts.configure(show, { keepDays: 30 });
+  assert.equal(service.store.podcasts.jobs().filter(job => job.state === 'queued' && job.automatic).length, 1);
+
+  // Even overriding show transcripts to custom must not cancel its queued automatic download.
+  service.podcasts.configure(show, { transcripts: 'publisher' });
+  const afterJobs = service.store.podcasts.jobs().filter(job => job.state === 'queued' && job.automatic);
+  assert.equal(afterJobs.length, 1, 'unrelated setLibrary and per-show edits must not cancel queued automatic downloads');
+  assert.equal(service.store.settingGet(`podcast.last.${show}`), beforeLast);
+
+  // Changing the show's own download schedule DOES cancel its queued automatic downloads.
+  service.podcasts.configure(show, { newEpisodes: false });
+  assert.equal(service.store.podcasts.jobs().filter(job => job.state === 'queued' && job.automatic).length, 0);
+});
+
+test('changing library defaults invalidates pending custom and followDefaults preview tokens', async t => {
+  const { service, sources, download } = await library(t);
+  const show = sources[0].id;
+  await download('a');
+  await download('b');
+  await download('c');
+
+  // Make the show custom first.
+  service.podcasts.configure(show, { newEpisodes: false, latest: 2 });
+
+  // 1. Positive control: valid token string succeeds when defaults do not change.
+  const okPreview = service.podcasts.preview(show, { keepDays: 30 });
+  assert.equal(typeof okPreview.token, 'string');
+  service.podcasts.configure(show, { keepDays: 30 }, okPreview.token);
+
+  // 2. Changing library defaults invalidates a custom show preview token.
+  const staleCustom = service.podcasts.preview(show, { latest: 1, keepDays: 1, maxMiB: 100 });
+  service.podcasts.setLibrary({ defaults: { latest: 5, newEpisodes: true } });
+  assert.throws(
+    () => service.podcasts.configure(show, { latest: 1, keepDays: 1, maxMiB: 100 }, staleCustom.token),
+    /Downloads or podcast defaults changed/i,
+  );
+
+  // 3. Explicit followDefaults: true returns bound defaults with preview token and refuses obsolete default snapshots (H-05).
+  const followPreview = service.podcasts.preview(show, {}, false, true);
+  assert.deepEqual(followPreview.defaults, service.podcasts.library().defaults);
+  service.podcasts.setLibrary({ defaults: { latest: 5, newEpisodes: false } });
+  assert.throws(
+    () => service.podcasts.configure(show, {}, followPreview.token, true),
+    /Downloads or podcast defaults changed/i,
+  );
+  const freshFollow = service.podcasts.preview(show, {}, false, true);
+  assert.equal(freshFollow.defaults.newEpisodes, false);
+  const updated = service.podcasts.configure(show, {}, freshFollow.token, true);
+  assert.equal(updated.followsDefaults, true);
+  assert.equal(updated.settings.newEpisodes, false);
+
+  // 4. HTTP PUT /api/v1/podcasts/sources/:id enforces required settings and required token when followDefaults is true (L-04).
+  const server = createWebServer(service);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => closeWebServer(server));
+  const put = async body => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/podcasts/sources/${encodeURIComponent(show)}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-fn-internet': '1' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  service.podcasts.configure(show, { newEpisodes: true, latest: 2 });
+  const httpPreview = service.podcasts.preview(show, {}, false, true);
+  assert.equal((await put({ settings: {}, followDefaults: true })).status, 400, 'followDefaults without token must be rejected');
+  assert.equal((await put({ settings: {}, followDefaults: true, token: '' })).status, 400, 'followDefaults with empty token must be rejected');
+  assert.equal((await put({ followDefaults: true, token: httpPreview.token })).status, 400, 'missing settings must be rejected');
+  const httpOk = await put({ settings: {}, followDefaults: true, token: httpPreview.token });
+  assert.equal(httpOk.status, 200);
+  assert.equal(httpOk.body.followsDefaults, true);
+});
+
+test('switching transcription to manual cancels policy-generated transcripts after manual audio download while preserving explicit transcript requests (H-07)', async t => {
+  const { service, sources, feeds, item } = await library(t);
+  const show = sources[0].id;
+  const ep = item('a');
+  let publisherFetches = 0;
+  const origFetcher = service.podcasts.fetcher;
+  service.podcasts.fetcher = async (url, dest, opts) => {
+    if (!opts.audio) publisherFetches += 1;
+    return origFetcher(url, dest, opts);
+  };
+  feeds.One[0].podcast.transcripts = [{ url: 'https://publisher.testsite.org/a.vtt', type: 'text/vtt' }];
+  await service.sync(show);
+  service.podcasts.setLibrary({ defaults: { newEpisodes: false, latest: 3, transcripts: 'publisher' } });
+
+  // 1. Explicitly request an audio download ONLY (automatic = false). Pause the worker right after audio finishes
+  //    so we can inspect the policy-generated follow-up transcript job before it runs.
+  const origEnqueue = service.store.podcasts.enqueue.bind(service.store.podcasts);
+  let sawFollowup = false;
+  service.store.podcasts.enqueue = (itemId, kind, automatic) => {
+    const res = origEnqueue(itemId, kind, automatic);
+    if (kind === 'transcript') {
+      sawFollowup = true;
+      // Switch defaults to manual before the transcript job executes.
+      service.podcasts.setLibrary({ defaults: { transcripts: 'manual' } });
+    }
+    return res;
+  };
+  service.podcasts.queue(ep.id, 'download', false);
+  await service.podcasts.start();
+  await service.podcasts.settled();
+  service.store.podcasts.enqueue = origEnqueue;
+  assert.equal(sawFollowup, true, 'manual audio download under publisher policy should queue a follow-up transcript');
+  assert.equal(
+    service.store.podcasts.jobs().filter(j => j.kind === 'transcript' && ['queued', 'running'].includes(j.state)).length,
+    0,
+    'switching transcripts to manual must cancel the policy-generated follow-up transcript job',
+  );
+  assert.equal(publisherFetches, 0, 'worker must make 0 publisher fetches for a policy-generated transcript once switched to manual');
+
+  // 2. Also verify a stale policy-marked follow-up transcript queued while manual is rejected by the worker without fetching.
+  service.store.settingSet(`podcast.request.${ep.id}.transcript`, { token: service.podcasts.requestPreview(ep.id, 'transcript').token, policy: true });
+  service.store.podcasts.enqueue(ep.id, 'transcript', false);
+  await service.podcasts.start();
+  await service.podcasts.settled();
+  assert.equal(publisherFetches, 0, 'worker must refuse policy-generated transcript when transcripts is manual');
+
+  // 3. A genuinely explicit transcript request while transcripts is manual MUST still fetch the publisher transcript.
+  service.podcasts.queue(ep.id, 'transcript', false);
+  await service.podcasts.start();
+  await service.podcasts.settled();
+  assert.equal(publisherFetches, 1, 'explicit manual transcript request must still run and fetch publisher transcript');
+
+  // 4. An explicit transcript request submitted while a policy-generated transcript is queued promotes it so switching to manual does NOT cancel it (H-07).
+  const ep2 = item('b');
+  feeds.One[1].podcast.transcripts = [{ url: 'https://publisher.testsite.org/b.vtt', type: 'text/vtt' }];
+  await service.sync(show);
+  service.podcasts.setLibrary({ defaults: { newEpisodes: false, latest: 3, transcripts: 'publisher' } });
+  service.store.settingSet(`podcast.request.${ep2.id}.transcript`, { token: service.podcasts.requestPreview(ep2.id, 'transcript').token, policy: true });
+  service.store.podcasts.enqueue(ep2.id, 'transcript', false);
+  // Explicit user request promotes the queued policy job.
+  service.podcasts.queue(ep2.id, 'transcript', false);
+  // Switching policy back to manual must NOT cancel the promoted explicit transcript.
+  service.podcasts.setLibrary({ defaults: { transcripts: 'manual' } });
+  assert.equal(
+    service.store.podcasts.jobs().filter(j => j.itemId === ep2.id && j.kind === 'transcript' && j.state === 'queued').length,
+    1,
+    'promoted explicit transcript must survive switching transcripts to manual',
+  );
+  await service.podcasts.start();
+  await service.podcasts.settled();
+  assert.equal(publisherFetches, 2, 'promoted explicit transcript must fetch the publisher transcript');
+
+  // 5. A RUNNING automatic transcript promoted via explicit queue(id, 'transcript', false) must survive the real 2-second worker heartbeat
+  //    even after switching library defaults to manual (H-07).
+  const ep3 = item('c');
+  feeds.Two[0].podcast.transcripts = [{ url: 'https://publisher.testsite.org/c.vtt', type: 'text/vtt' }];
+  await service.sync(sources[1].id);
+  service.podcasts.setLibrary({ defaults: { newEpisodes: true, latest: 3, transcripts: 'publisher' } });
+  const fetchStarted = Promise.withResolvers();
+  const baseFetcher = service.podcasts.fetcher;
+  service.podcasts.fetcher = async (url, dest, opts) => {
+    if (!opts.audio && url.endsWith('/c.vtt')) {
+      fetchStarted.resolve();
+      // Wait > 2s so the worker's real 2000ms heartbeat interval fires at least once while in flight.
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 2300);
+        opts.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Aborted by heartbeat')); }, { once: true });
+      });
+    }
+    return baseFetcher(url, dest, opts);
+  };
+  service.store.podcasts.enqueue(ep3.id, 'transcript', true);
+  const workerPromise = service.podcasts.start();
+  await fetchStarted.promise;
+  // Promote the running automatic job to an explicit user request and switch defaults to manual before the 2s heartbeat fires.
+  service.podcasts.queue(ep3.id, 'transcript', false);
+  service.podcasts.setLibrary({ defaults: { transcripts: 'manual' } });
+  await workerPromise;
+  await service.podcasts.settled();
+  const ep3State = service.podcasts.read(ep3.id);
+  assert.ok(ep3State.transcript, 'promoted running automatic transcript must survive the 2s heartbeat and complete');
+  assert.equal(ep3State.transcript.origin, 'publisher');
+  assert.equal(ep3State.jobs.filter(j => j.kind === 'transcript' && j.state === 'error').length, 0);
+});

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { PLAYBACK_SPEEDS, type PlaybackPatch, type ShowPlayback } from '../../../src/core/podcast-playback.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
@@ -14,6 +14,7 @@ export function PlaybackSettings({ sourceId }: { sourceId?: string }) {
   const { fail, announce, epoch, openSettings, server } = useApp();
   const [state, setState] = useState<ShowPlayback | null>(null);
   const [busy, run] = useTask();
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
   useEffect(() => {
     if (server.state !== 'running') return;
     let current = true, request = 0;
@@ -29,8 +30,14 @@ export function PlaybackSettings({ sourceId }: { sourceId?: string }) {
   }, [path, epoch, fail, server.state]);
   const title = sourceId ? 'Playback preferences' : 'Playback defaults';
   if (!state) return <Section title={title}><p className="hint">Loading playback preferences…</p></Section>;
-  const apply = async (settings: PlaybackPatch | null) => {
-    setState(await api<ShowPlayback>(path, { method: 'PATCH', body: { settings } })); playbackChanged(); announce('Playback preferences saved.');
+  const apply = (settings: PlaybackPatch | null) => {
+    const next = queue.current.catch(() => {}).then(async () => {
+      setState(await api<ShowPlayback>(path, { method: 'PATCH', body: { settings } }));
+      playbackChanged();
+      announce('Playback preferences saved.');
+    });
+    queue.current = next;
+    return next;
   };
   const save = (settings: PlaybackPatch | null) => void run(() => apply(settings));
   // Shows start and end at different points, so a skip for all of them is only listed where one was set.
@@ -39,7 +46,7 @@ export function PlaybackSettings({ sourceId }: { sourceId?: string }) {
     <p>{sourceId ? 'This show inherits each playback default until you change it here.' : 'These preferences apply to shows that follow the defaults.'}</p>
     {!state.ffmpeg && (sourceId
       ? <p>Choose FFmpeg in <a href="#settings/podcasts" onClick={event => { event.preventDefault(); openSettings('podcasts', 'settings-podcasts-tools'); }}>Settings → Podcasts</a> to find silences in downloaded audio.</p>
-      : <p>Choose FFmpeg under <a href="#settings/podcasts" onClick={event => { event.preventDefault(); document.getElementById('settings-podcasts-tools')?.scrollIntoView({ behavior: 'smooth' }); }}>Local transcription &amp; audio tools below</a> to find silences in downloaded audio.</p>)}
+      : <p>Choose FFmpeg under <a href="#settings/podcasts" onClick={event => { event.preventDefault(); openSettings('podcasts', 'settings-podcasts-tools'); }}>Local transcription &amp; audio tools below</a> to find silences in downloaded audio.</p>)}
   </>}>
     <Row label="Playback speed" htmlFor={id + '-speed'}><select id={id + '-speed'} disabled={busy} value={state.settings.speed} onChange={e => save({ speed: Number(e.currentTarget.value) })}>
       {[...new Set([...PLAYBACK_SPEEDS, state.settings.speed])].sort((a, b) => a - b).map(rate => <option key={rate} value={rate}>{rate}×</option>)}

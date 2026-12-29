@@ -120,7 +120,7 @@ export function HomeThemes({ appearance, compact = false }: { appearance: Theme;
           <HomeSchedule starters={view.starters} onChanged={() => { load(); bumpEpoch(); }} />
         </div>
       )}
-      <Section title="Themes" footer={compact
+      <Section id="settings-home-themes" title="Themes" footer={compact
         ? 'Pick a theme for Home. You can change or customize it later from Home or Settings.'
         : ((current ? 'Pick a theme for Home. Remix one to have the agent change it the way you ask, and Undo on Home goes back.'
           : 'Home is showing a page the agent or you wrote. Picking a theme keeps that page in Home\'s versions, so Undo brings it back.') + which)}>

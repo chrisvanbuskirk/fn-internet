@@ -455,8 +455,11 @@ export async function runCli(args: string[]): Promise<unknown> {
       case 'mastodon refresh':return await service.mastodonRefresh('cli');
       case 'x status': return service.xFeed();
       case 'x configure': {
-        const current = service.xFeed().settings;
-        return service.xFeedConfigure({...current,enabled:boolean(required(values.enabled,'--enabled'),'--enabled')!,dailyBudgetCents:number(required(values['budget-cents'],'--budget-cents'),'--budget-cents',0,100)!,activateFollows:values['activate-follows']});
+        return service.xFeedPatch({
+          enabled: boolean(required(values.enabled, '--enabled'), '--enabled')!,
+          dailyBudgetCents: number(required(values['budget-cents'], '--budget-cents'), '--budget-cents', 0, 100)!,
+          ...(values['activate-follows'] ? { activateFollows: true } : {}),
+        });
       }
       case 'x refresh': {
         const result = await service.xFeedRefresh({force:values.force,limit:number(values.limit,'--limit',5,50)}, 'cli');

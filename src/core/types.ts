@@ -715,6 +715,8 @@ export interface SourceView extends Omit<Source, 'config' | 'cursor'> {
   saved: number;
   /** Public website full-article auto-fetch setting and backoff status. Only present on `rss` sources. */
   fullText?: SourceFullTextStatus;
+  /** Present on `POST /sources` responses: true when newly created (or restored), false when an active source already existed. */
+  created?: boolean;
 }
 
 export interface LibraryStatus {
@@ -724,6 +726,8 @@ export interface LibraryStatus {
   sourceCount: number;
   enabledSources: number;
   lastSyncedAt: string | null;
+  /** Stable identifier of the open SQLite library; changes automatically when a backup is restored. */
+  libraryId?: string;
   /** The same counts, section by section. A section with no sources isn't listed. */
   sections: Record<string, SectionCounts>;
   /** The sections bringing in new items. Everything already stored stays readable either way. */
@@ -855,6 +859,8 @@ export interface AccountReconcileResult {
   reason?: 'not_connected' | 'not_due' | 'in_progress' | 'locked' | 'offline' | XFollowCheckStop;
   added: number;
   existing: number;
+  /** Exact IDs of sources newly created during this reconciliation commit. */
+  addedSourceIds?: string[];
   /** Managed sources newly absent, including those already manually paused. */
   removed: number;
   /** Previously absent sources followed again; manual choices may keep them paused. */
@@ -1130,7 +1136,7 @@ export interface AgentProposal {
 
 export type SubscriptionKind = 'rss' | 'podcast';
 export type FeedImportResult =
-  | { status: 'added' | 'existing'; name: string; connectorId: SubscriptionKind }
+  | { status: 'added' | 'existing'; name: string; connectorId: SubscriptionKind; sourceId?: string }
   | { status: 'skipped'; message: string };
 
 export interface YouTubeChannelImportItem {
@@ -1177,4 +1183,6 @@ export interface OnboardingState {
 export interface OnboardingView {
   state: OnboardingState;
   shouldShow: boolean;
+  /** Stable identifier of the open SQLite library; changes automatically when a backup is restored. */
+  libraryId?: string;
 }

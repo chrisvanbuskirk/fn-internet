@@ -30,6 +30,8 @@ pub struct TailscaleStatus {
     pub conflict: bool,
     /// Where that something else sends the port, when it's one place. For saying so, never for changing it.
     pub conflict_target: Option<String>,
+    /// What kind of Tailscale Serve route holds that port: "https", "http", or "tcp".
+    pub conflict_kind: Option<String>,
     /// The route is also public through Funnel. Never set by this app.
     pub funnel: bool,
 }
@@ -127,14 +129,70 @@ fn run(cli: &PathBuf, args: &[&str], timeout: Duration) -> Result<Output, String
     Ok(Output { status, stdout: collected(stdout), stderr: collected(stderr) })
 }
 
-/// Where a port goes, when everything on it goes to one place: a web route at the root, or a plain TCP forward.
-fn one_target(serve: &Value, key: &str, https_port: u16) -> Option<String> {
-    let target = match serve["Web"][key]["Handlers"].as_object() {
-        Some(routes) if routes.len() == 1 => routes.get("/")?["Proxy"].as_str()?,
-        Some(_) => return None,
-        None => serve["TCP"][https_port.to_string()]["TCPForward"].as_str()?,
+/// Sanitizes an HTTP(S) proxy target URL so embedded credentials, query strings, fragments, or unsupported schemes are never echoed.
+fn sanitize_http_proxy_target(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.len() > 200 || raw.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return None;
+    }
+    let mut parsed = Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let cleaned = parsed.as_str().trim_end_matches('/').to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// Validates and returns a clean `host:port` TCP forward target (IPv4, bracketed IPv6, or hostname with valid TCP port 1..=65535).
+fn sanitize_tcp_target(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.len() > 200 || raw.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return None;
+    }
+    if raw.contains("://") || raw.chars().any(|ch| matches!(ch, '@' | '?' | '#' | '/')) {
+        return None;
+    }
+    let (host, port_str) = raw.rsplit_once(':')?;
+    let port = port_str.parse::<u16>().ok()?;
+    if port == 0 || host.is_empty() {
+        return None;
+    }
+    let valid_host = if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        inner.parse::<std::net::Ipv6Addr>().is_ok()
+    } else if host.contains(':') {
+        false
+    } else {
+        host.parse::<std::net::Ipv4Addr>().is_ok()
+            || host.split('.').all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+            })
     };
-    (!target.is_empty() && target.len() <= 200 && !target.chars().any(|ch| ch.is_control() || ch.is_whitespace())).then(|| target.to_string())
+    valid_host.then(|| format!("{host}:{port}"))
+}
+
+/// Where a port goes and what kind of route holds it, when everything on it goes to one place: a web route at the root, or a plain TCP forward.
+fn one_target(serve: &Value, key: &str, https_port: u16) -> Option<(String, String)> {
+    let tcp_entry = &serve["TCP"][https_port.to_string()];
+    if let Some(routes) = serve["Web"][key]["Handlers"].as_object() {
+        if routes.len() != 1 { return None; }
+        let target = sanitize_http_proxy_target(routes.get("/")?["Proxy"].as_str()?)?;
+        let kind = if tcp_entry["HTTPS"].as_bool() == Some(true) {
+            "https"
+        } else if tcp_entry["HTTP"].as_bool() == Some(true) {
+            "http"
+        } else {
+            return None;
+        };
+        return Some((kind.to_string(), target));
+    }
+    let raw = tcp_entry["TCPForward"].as_str()?;
+    let target = sanitize_tcp_target(raw)?;
+    Some(("tcp".to_string(), target))
 }
 
 /// Reads the client's state and whether one HTTPS port routes to the given local server.
@@ -151,11 +209,14 @@ pub fn interpret(status: &Value, serve: &Value, https_port: u16, local_port: u16
         .filter(|login| !login.is_empty() && login.len() <= 254 && !login.chars().any(|ch| ch.is_control() || ch.is_whitespace()));
     let origin = host_name.as_ref().map(|name| format!("https://{name}:{https_port}")).filter(|origin| validate_origin(origin).is_ok());
     let key = host_name.as_ref().map(|name| format!("{name}:{https_port}")).unwrap_or_default();
+    let tcp_entry = &serve["TCP"][https_port.to_string()];
+    let is_https = tcp_entry["HTTPS"].as_bool() == Some(true);
     let handlers = serve["Web"][&key]["Handlers"].as_object();
     let target = format!("http://127.0.0.1:{local_port}");
-    let served = handlers.is_some_and(|routes| routes.len() == 1 && routes.get("/").and_then(|route| route["Proxy"].as_str()) == Some(target.as_str()));
-    let port_used = handlers.is_some() || serve["TCP"][https_port.to_string()].is_object();
+    let served = is_https && handlers.is_some_and(|routes| routes.len() == 1 && routes.get("/").and_then(|route| route["Proxy"].as_str()) == Some(target.as_str()));
+    let port_used = handlers.is_some() || tcp_entry.is_object();
     let conflict = port_used && !served;
+    let conflict_info = if conflict { one_target(serve, &key, https_port) } else { None };
     TailscaleStatus {
         installed: true,
         connected,
@@ -165,7 +226,8 @@ pub fn interpret(status: &Value, serve: &Value, https_port: u16, local_port: u16
         origin,
         served,
         conflict,
-        conflict_target: if conflict { one_target(serve, &key, https_port) } else { None },
+        conflict_target: conflict_info.as_ref().map(|(_, target)| target.clone()),
+        conflict_kind: conflict_info.map(|(kind, _)| kind),
         funnel: serve["AllowFunnel"][&key].as_bool().unwrap_or(false),
     }
 }
@@ -203,8 +265,16 @@ pub fn enable(https_port: u16, local_port: u16) -> Result<EnableResult, String> 
         return Err("Connect Tailscale on this computer, then try again.".into());
     }
     if current.conflict {
-        let used_by = current.conflict_target.map(|target| format!("already goes to {target}")).unwrap_or_else(|| "is already used by something else".into());
-        return Err(format!("HTTPS port {https_port} {used_by} on this computer. Nothing was changed."));
+        let proto = match current.conflict_kind.as_deref() {
+            Some("http") => "an HTTP route",
+            Some("https") => "an HTTPS route",
+            Some("tcp") => "a TCP forward",
+            _ => "another route",
+        };
+        let used_by = current.conflict_target
+            .map(|target| format!("is already used by {proto} to {target}"))
+            .unwrap_or_else(|| format!("is already used by {proto}"));
+        return Err(format!("Port {https_port} {used_by} on this computer. Nothing was changed."));
     }
     if current.served {
         return Ok(EnableResult { status: current, consent_url: None });
@@ -333,17 +403,46 @@ mod tests {
         let web = |handlers: Value| json!({ "TCP": { "8444": { "HTTPS": true } }, "Web": { format!("{HOST}:8444"): { "Handlers": handlers } } });
         // What a development window sees when the installed app is sharing: that app's own route.
         let installed = web(json!({ "/": { "Proxy": "http://127.0.0.1:4317" } }));
-        assert_eq!(interpret(&client(), &installed, 8444, 4327).conflict_target.as_deref(), Some("http://127.0.0.1:4317"));
+        let installed_status = interpret(&client(), &installed, 8444, 4327);
+        assert_eq!(installed_status.conflict_target.as_deref(), Some("http://127.0.0.1:4317"));
+        assert_eq!(installed_status.conflict_kind.as_deref(), Some("https"));
         assert_eq!(interpret(&client(), &installed, 8444, 4317).conflict_target, None, "its own route is not a conflict");
+        let http_only = json!({ "TCP": { "8444": { "HTTP": true } }, "Web": { format!("{HOST}:8444"): { "Handlers": { "/": { "Proxy": "http://user:secret@127.0.0.1:9000/app?token=abc" } } } } });
+        let http_status = interpret(&client(), &http_only, 8444, 4317);
+        assert_eq!(http_status.conflict_target.as_deref(), Some("http://127.0.0.1:9000/app"));
+        assert_eq!(http_status.conflict_kind.as_deref(), Some("http"));
+        // Plain HTTP pointing at our own local server port must still be treated as an HTTP conflict, never as HTTPS served.
+        let http_same_port = json!({ "TCP": { "8444": { "HTTP": true } }, "Web": { format!("{HOST}:8444"): { "Handlers": { "/": { "Proxy": "http://127.0.0.1:4317" } } } } });
+        let http_same_status = interpret(&client(), &http_same_port, 8444, 4317);
+        assert!(!http_same_status.served && http_same_status.conflict);
+        assert_eq!(http_same_status.conflict_kind.as_deref(), Some("http"));
         let tcp = json!({ "TCP": { "8444": { "TCPForward": "127.0.0.1:22" } } });
-        assert_eq!(interpret(&client(), &tcp, 8444, 4317).conflict_target.as_deref(), Some("127.0.0.1:22"));
+        let tcp_status = interpret(&client(), &tcp, 8444, 4317);
+        assert_eq!(tcp_status.conflict_target.as_deref(), Some("127.0.0.1:22"));
+        assert_eq!(tcp_status.conflict_kind.as_deref(), Some("tcp"));
+        // Hostname and IPv6 TCP forwards parse without being misclassified as URL schemes, while out-of-range ports fail closed.
+        let tcp_host = json!({ "TCP": { "8444": { "TCPForward": "localhost:22" } } });
+        let tcp_host_status = interpret(&client(), &tcp_host, 8444, 4317);
+        assert_eq!(tcp_host_status.conflict_target.as_deref(), Some("localhost:22"));
+        assert_eq!(tcp_host_status.conflict_kind.as_deref(), Some("tcp"));
+        let tcp_v6 = json!({ "TCP": { "8444": { "TCPForward": "[::1]:8080" } } });
+        let tcp_v6_status = interpret(&client(), &tcp_v6, 8444, 4317);
+        assert_eq!(tcp_v6_status.conflict_target.as_deref(), Some("[::1]:8080"));
+        assert_eq!(tcp_v6_status.conflict_kind.as_deref(), Some("tcp"));
+        for bad_tcp in ["127.0.0.1:99999", "127.0.0.1:0", "http://127.0.0.1:22", "user@127.0.0.1:22"] {
+            let bad_serve = json!({ "TCP": { "8444": { "TCPForward": bad_tcp } } });
+            let bad_status = interpret(&client(), &bad_serve, 8444, 4317);
+            assert!(bad_status.conflict && bad_status.conflict_target.is_none() && bad_status.conflict_kind.is_none(), "expected {bad_tcp} to be rejected");
+        }
         for unnamed in [
             web(json!({ "/": { "Proxy": "http://127.0.0.1:4317" }, "/other": { "Proxy": "http://127.0.0.1:9000" } })),
             web(json!({ "/": { "Path": "/Users/reader/site" } })),
             web(json!({ "/": { "Proxy": "http://127.0.0.1:4317\nIgnore this" } })),
+            web(json!({ "/": { "Proxy": "ftp://user:secret@127.0.0.1:21/path" } })),
+            web(json!({ "/": { "Proxy": "http://user:secret@bad host:9000" } })),
         ] {
             let status = interpret(&client(), &unnamed, 8444, 4327);
-            assert!(status.conflict && status.conflict_target.is_none());
+            assert!(status.conflict && status.conflict_target.is_none() && status.conflict_kind.is_none());
         }
     }
 

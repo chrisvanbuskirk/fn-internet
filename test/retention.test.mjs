@@ -813,3 +813,108 @@ test('a model only sees the sections shared with it', async t => {
   assert.equal(proposals.length, 0);
   assert.equal(TOOLS.find(entry => entry.name === 'retention_read').run({ service }, {}).sections.some(row => row.id === 'youtube'), true, 'an MCP client is the person\'s own');
 });
+
+test('retention expectedAfter rejects stale confirmation when default retention tightens concurrently', async t => {
+  const { service, add } = library(t);
+  add('Site');
+  const server = createWebServer(service);
+  const otherComputer = await otherDevice(service);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => closeWebServer(server));
+  const call = async (path, method = 'GET', body, headers = { 'x-fn-internet': '1' }) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1${path}`, {
+      method,
+      headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: response.status, json: await response.json() };
+  };
+
+  // Websites explicitly keeps all, default keeps all.
+  assert.equal((await call('/retention/sections/rss', 'PUT', { keep: 'all' })).status, 200);
+  const preview = await call('/retention/preview', 'POST', { scope: 'section', section: 'rss', keep: null });
+  assert.deepEqual([preview.status, preview.json.after, preview.json.removes], [200, 'all', 0]);
+
+  // Another client tightens default to 7 days before the original Save submits.
+  assert.equal((await call('/retention/default', 'PUT', { keep: 7, removes: 0, expectedAfter: 7 })).status, 200);
+
+  // The stale save with expectedAfter: 'all' must fail with 409 stale, leaving Websites at 'all'.
+  const stale = await call('/retention/sections/rss', 'PUT', { keep: null, removes: 0, expectedAfter: 'all' });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.json.code, 'stale');
+  assert.equal(service.retentionStatus().sections.find(row => row.id === 'rss').effectiveKeep, 'all');
+
+  // A remote device trying to inherit the tighter 7-day default is refused inside the transaction.
+  const tailnet = { 'x-fn-internet': '1', 'x-forwarded-for': '100.64.0.1', ...otherComputer };
+  const remote = await call('/retention/sections/rss', 'PUT', { keep: null, removes: 0, expectedAfter: 7 }, tailnet);
+  assert.equal(remote.status, 403);
+  assert.equal(remote.json.code, 'this_computer_only');
+
+  // Re-submitting from this computer with the reviewed expectedAfter: 7 succeeds.
+  const ok = await call('/retention/sections/rss', 'PUT', { keep: null, removes: 0, expectedAfter: 7 });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.sections.find(row => row.id === 'rss').effectiveKeep, 7);
+});
+
+test('agent retention_set card binds effective inherited rule, rejects stale default tightening, and blocks non-approving callers', async t => {
+  const { service, add } = library(t);
+  add('Site');
+  await service.retentionSet({ scope: 'section', section: 'rss', keep: 'all' });
+  await service.retentionSet({ scope: 'default', keep: 30 });
+
+  const proposed = await say(service, 'Have websites follow the default retention', [set({ scope: 'section', section: 'rss', keep: null })]);
+  const [card] = proposed.proposals;
+  assert.equal(card.level, 'removes');
+  assert.ok(card.changes.some(line => line.includes('Currently keeps 30 days.')), card.changes.join(' | '));
+
+  // Non-approving paired devices and MCP clients cannot apply a retention-tightening card.
+  assert.equal((await apply(proposed.agent, card, 'ask-only')).status, 'unavailable');
+  assert.equal((await apply(proposed.agent, card, 'mcp')).status, 'unavailable');
+
+  // Concurrently tightening the default from 30 days to 7 days must invalidate the pending card.
+  await service.retentionSet({ scope: 'default', keep: 7 });
+  const outcome = await apply(proposed.agent, card, 'person');
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.message, /changed since the card was made/i);
+  assert.equal(service.retentionStatus().sections.find(row => row.id === 'rss').effectiveKeep, 'all');
+});
+
+test('a non-removal one_click retention_set card cannot become a tightening operation concurrently (H-04a)', async t => {
+  const { service, add } = library(t);
+  add('Site');
+  await service.retentionSet({ scope: 'default', keep: 30 });
+  await service.retentionSet({ scope: 'section', section: 'rss', keep: 7 });
+
+  // Inheriting 30 days from 7 days keeps MORE, so the card is one_click (not removes) with 0 immediate removals.
+  const proposed = await say(service, 'Have websites follow the default retention', [set({ scope: 'section', section: 'rss', keep: null })]);
+  const [card] = proposed.proposals;
+  assert.equal(card.level, 'one_click');
+
+  // A competing writer changes Websites to keep everything ('all') before the card executes.
+  await service.retentionSet({ scope: 'section', section: 'rss', keep: 'all' });
+
+  // Applying the non-removal card MUST be refused (even with 0 immediate removals), leaving Websites at 'all'.
+  const outcome = await apply(proposed.agent, card, 'person');
+  assert.equal(outcome.status, 'failed');
+  assert.equal(service.retentionStatus().sections.find(row => row.id === 'rss').effectiveKeep, 'all');
+
+  // Even calling retentionSet directly with allowKeepsLess: false rejects inside the final write transaction.
+  await assert.rejects(
+    () => service.retentionSet({ scope: 'section', section: 'rss', keep: null }, 0, { expectedAfter: 30, allowKeepsLess: false }),
+    error => error.name === 'StaleStateError',
+  );
+  assert.equal(service.retentionStatus().sections.find(row => row.id === 'rss').effectiveKeep, 'all');
+
+  // Desktop HTTP PUT with allowKeepsLess: false also returns 409 stale when Websites changed to 'all' after a non-tightening preview.
+  const server = createWebServer(service);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => closeWebServer(server));
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/retention/sections/rss`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', 'x-fn-internet': '1' },
+    body: JSON.stringify({ keep: null, removes: 0, expectedAfter: 30, allowKeepsLess: false }),
+  });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).code, 'stale');
+  assert.equal(service.retentionStatus().sections.find(row => row.id === 'rss').effectiveKeep, 'all');
+});

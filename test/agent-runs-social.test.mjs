@@ -166,7 +166,10 @@ test('a hidden word the person just wrote is added at once, leaving the others, 
   assert.deepEqual(service.xFeed().settings.interests, ['maps', 'typography']);
 
   service.undo(undos[0].id);
-  assert.deepEqual(service.xFeed().settings.mutedWords, ['spoilers'], 'back to what it was before that change');
+  assert.deepEqual(service.xFeed().settings.mutedWords, [], 'undoing only takes back elections without erasing the later removal of spoilers');
+  service.undo(taken.undos[0].id);
+  assert.deepEqual(service.xFeed().settings.mutedWords, ['spoilers'], 'undoing the removal restores spoilers');
+  assert.deepEqual(service.xFeed().settings.interests, ['maps', 'typography']);
   assert.equal(service.xFeed().settings.enabled, false, 'collection was never touched');
   assert.deepEqual(state.paid, []);
 });

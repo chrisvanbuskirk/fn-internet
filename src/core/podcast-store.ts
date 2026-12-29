@@ -277,9 +277,23 @@ export class PodcastStore {
   }
   heartbeat(token: string, now: number): boolean { return this.db.prepare("UPDATE podcast_jobs SET lease_until = ? WHERE token = ? AND state = 'running'").run(now + 120000, token).changes > 0; }
   owns(token: string) { return Boolean(this.db.prepare("SELECT 1 FROM podcast_jobs WHERE token = ? AND state = 'running'").get(token)); }
+  /** Current persisted automatic flag for a running lease so promoting a running job takes effect immediately on heartbeats. */
+  isAutomatic(token: string): boolean {
+    const row = this.db.prepare("SELECT automatic FROM podcast_jobs WHERE token = ? AND state = 'running'").get(token) as { automatic?: unknown } | undefined;
+    return Boolean(row?.automatic);
+  }
   finish(token: string, error: string | null) { this.db.prepare("UPDATE podcast_jobs SET state = ?, error = ?, token = NULL, lease_until = 0 WHERE token = ? AND state = 'running'").run(error ? 'error' : 'complete', error, token); }
   cancel(id: string) { this.db.prepare("UPDATE podcast_jobs SET state = 'cancelled', token = NULL, lease_until = 0 WHERE item_id = ? AND state IN ('queued', 'running')").run(id); }
-  cancelAutomatic(sourceId: string) { this.db.prepare("UPDATE podcast_jobs SET state = 'cancelled', token = NULL, lease_until = 0 WHERE automatic = 1 AND local_file IS NULL AND state IN ('queued', 'running') AND item_id IN (SELECT id FROM items WHERE source_id = ?)").run(sourceId); }
+  cancelKind(id: string, kind: PodcastJobKind) { this.db.prepare("UPDATE podcast_jobs SET state = 'cancelled', token = NULL, lease_until = 0 WHERE item_id = ? AND kind = ? AND state IN ('queued', 'running')").run(id, kind); }
+  /** Promotes an automatic/policy job to an explicit user request so changing defaults does not cancel it. */
+  promoteManual(id: string, kind: PodcastJobKind) { this.db.prepare("UPDATE podcast_jobs SET automatic = 0 WHERE item_id = ? AND kind = ? AND state IN ('queued', 'running')").run(id, kind); }
+  cancelAutomatic(sourceId: string, kind?: PodcastJobKind) {
+    if (kind) {
+      this.db.prepare("UPDATE podcast_jobs SET state = 'cancelled', token = NULL, lease_until = 0 WHERE automatic = 1 AND local_file IS NULL AND kind = ? AND state IN ('queued', 'running') AND item_id IN (SELECT id FROM items WHERE source_id = ?)").run(kind, sourceId);
+    } else {
+      this.db.prepare("UPDATE podcast_jobs SET state = 'cancelled', token = NULL, lease_until = 0 WHERE automatic = 1 AND local_file IS NULL AND state IN ('queued', 'running') AND item_id IN (SELECT id FROM items WHERE source_id = ?)").run(sourceId);
+    }
+  }
   release(token: string) { this.db.prepare("UPDATE podcast_jobs SET state = 'queued', token = NULL, lease_until = 0 WHERE token = ? AND state = 'running'").run(token); }
   referencedFiles(): Set<string> { return new Set(this.db.prepare('SELECT file FROM podcast_episodes WHERE file IS NOT NULL').all().map(row => String(row.file))); }
   garbage(): string[] { return this.db.prepare('SELECT file FROM podcast_garbage').all().map(row => String(row.file)); }

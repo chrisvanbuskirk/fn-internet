@@ -481,6 +481,7 @@ function AutomationPage({ id }: { id: string }) {
   const [extraNote, setExtraNote] = useState<Note | null>(null);
   const [scheduled, setScheduled] = useState(true);
   const [draft, setDraft] = useState<Draft>(initialDraft);
+  const [confirmEndpoint, setConfirmEndpoint] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [busy, run] = useTask();
   const dirtyRef = useRef(false);
@@ -523,8 +524,10 @@ function AutomationPage({ id }: { id: string }) {
   const saved = automation ? draftOf(automation) : newDigest ? DIGEST : starter ? { ...BLANK, ...starter.draft } : BLANK;
   const normalizedDraft = normalizeDraft(draft);
   const normalizedSaved = normalizeDraft(saved);
-  const changed = JSON.stringify(normalizedDraft) !== JSON.stringify(normalizedSaved);
+  const needsEndpointConfirm = Boolean(!creating && automation?.localModelEndpointMismatch && automation.localModelEndpointId && (draft.runtime === 'local-model' || draft.runtime === null));
+  const changed = JSON.stringify(normalizedDraft) !== JSON.stringify(normalizedSaved) || (needsEndpointConfirm && confirmEndpoint);
   useEffect(() => { dirtyRef.current = automation !== null && changed; }, [automation, changed]);
+  useEffect(() => { setConfirmEndpoint(false); }, [id, automation?.localModelEndpointId, automation?.localModelEndpointMismatch]);
 
   if (unknownStarter) {
     return (
@@ -576,7 +579,10 @@ function AutomationPage({ id }: { id: string }) {
       navigate(`automations/${encodeURIComponent(made.id)}`, { replace: true });
       return;
     }
-    const change = Object.fromEntries(Object.entries(normalizedDraft).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(normalizedSaved[key as keyof Draft])));
+    const change: Record<string, unknown> = Object.fromEntries(Object.entries(normalizedDraft).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(normalizedSaved[key as keyof Draft])));
+    if (needsEndpointConfirm && confirmEndpoint && automation?.localModelEndpointId) {
+      change.confirmLocalModelEndpoint = automation.localModelEndpointId;
+    }
     if (!Object.keys(change).length) {
       dirtyRef.current = false;
       setDraft(saved);
@@ -584,6 +590,7 @@ function AutomationPage({ id }: { id: string }) {
     }
     const updated = await agentApi<Automation>(`/agent/automations/${encodeURIComponent(id)}`, { method: 'PATCH', body: change });
     dirtyRef.current = false;
+    setConfirmEndpoint(false);
     setAutomation(updated);
     setDraft(draftOf(updated));
     announce('Saved.');
@@ -724,14 +731,22 @@ function AutomationPage({ id }: { id: string }) {
               const claudeSubOnly = selectedRuntime?.id === 'claude-code' && selectedRuntime.method === 'subscription'
                 && (draft.runtime === 'claude-code' || !agentStatus.runtimes.some(r => r.ready && !(r.id === 'claude-code' && r.method === 'subscription')));
               return claudeSubOnly ? (
-                <p className="hint">Scheduled runs cannot use a Claude consumer subscription. Add an Anthropic API key in Settings → Agent, or choose another agent for scheduled runs (Run now still works).</p>
+                <p className="hint">Scheduled runs cannot use a Claude consumer subscription. Add an Anthropic API key in Settings → API Providers, or choose another agent for scheduled runs (Run now still works).</p>
               ) : null;
             })()}
+            {needsEndpointConfirm && (
+              <Switch
+                label="Allow this automation on the current local model server"
+                hint="The local model server changed since this automation was saved (or was restored from a backup). Review its instruction above and confirm before running or enabling it on the current server."
+                checked={confirmEndpoint}
+                onChange={setConfirmEndpoint}
+              />
+            )}
           </Section>
 
           {(creating || changed) && (
             <div className="form-buttons">
-              {creating ? <a className="btn" href="#automations">Cancel</a> : <button type="button" className="btn" disabled={busy} onClick={() => { dirtyRef.current = false; setDraft(saved); }}>Cancel</button>}
+              {creating ? <a className="btn" href="#automations">Cancel</a> : <button type="button" className="btn" disabled={busy} onClick={() => { dirtyRef.current = false; setConfirmEndpoint(false); setDraft(saved); }}>Cancel</button>}
               <button type="button" className="btn btn-primary" disabled={busy || !complete} onClick={save}>{creating ? 'Add automation' : 'Save'}</button>
             </div>
           )}

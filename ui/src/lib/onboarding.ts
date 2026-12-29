@@ -5,6 +5,17 @@ import type { AgentCliStatus, Catalog, OnboardingKind, OnboardingState, Onboardi
  * `test/ui-onboarding.test.mjs` checks these against the core, because choosing an ID no runtime has falls back to
  * another agent without saying so.
  */
+/** True only when `POST /sources` affirmatively reports that it created or restored this source (never adopting pre-existing or legacy ambiguous responses). */
+export function isWizardCreatedSource(source: { created?: boolean }): boolean {
+  return source.created === true;
+}
+
+/** Identifies the specific creation/restoration event owned by an onboarding tile so undo cannot delete a later replacement source. */
+export interface WizardOwnedSource {
+  id: string;
+  createdAt: string;
+}
+
 export const RUNTIME_FOR_CLI: Readonly<Record<AgentCliStatus['id'], string>> = {
   claude: 'claude-code',
   codex: 'codex',

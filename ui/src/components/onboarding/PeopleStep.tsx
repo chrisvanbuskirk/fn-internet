@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { agentApi } from '../../lib/agent.ts';
 import { api } from '../../lib/api.ts';
 import { useApp, useTask } from '../../lib/context.ts';
@@ -9,11 +9,13 @@ import { KindIcon, WizardIcon } from './WizardIcons.tsx';
 export function PeopleStep({
   onBlueskyAdded,
   onMastodonStarted,
+  onPendingChange,
   blueskyCount,
   mastodonCount,
 }: {
-  onBlueskyAdded(count: number): void;
-  onMastodonStarted(count: number): void;
+  onBlueskyAdded(sourceIds: readonly string[], count: number): void;
+  onMastodonStarted(sourceIds: readonly string[], count: number): void;
+  onPendingChange(delta: 1 | -1): void;
   blueskyCount: number;
   mastodonCount: number;
 }) {
@@ -30,6 +32,26 @@ export function PeopleStep({
   const [mastoToken, setMastoToken] = useState('');
   const [mastoProblem, setMastoProblem] = useState<string | null>(null);
   const [mastoBusy, runMasto] = useTask();
+
+  const activePendingRef = useRef(0);
+  const pendingChangeRef = useRef(onPendingChange);
+  pendingChangeRef.current = onPendingChange;
+  useEffect(() => () => {
+    while (activePendingRef.current > 0) {
+      activePendingRef.current -= 1;
+      pendingChangeRef.current(-1);
+    }
+  }, []);
+  const trackPending = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    activePendingRef.current += 1;
+    pendingChangeRef.current(1);
+    return fn().finally(() => {
+      if (activePendingRef.current > 0) {
+        activePendingRef.current -= 1;
+        pendingChangeRef.current(-1);
+      }
+    });
+  }, []);
 
   const load = useCallback(async () => {
     const [b, m, s] = await Promise.all([
@@ -50,40 +72,43 @@ export function PeopleStep({
 
   useEffect(() => { void load(); }, [load]);
 
-  const connectBluesky = () => void runBsky(async () => {
+  const connectBluesky = () => void runBsky(() => trackPending(async () => {
     const handle = bskyHandle.trim();
     if (!handle) { setBskyProblem('Enter your Bluesky handle, such as name.bsky.social.'); return; }
     setBskyProblem(null);
     try {
       await api<BlueskyStatus>('/bluesky/connection', { method: 'PUT', body: { actor: handle } });
       const checked = await api<AccountReconcileResult>('/bluesky/reconcile', { method: 'POST', body: {} });
-      await Promise.all([load(), loadSources(), loadStatus()]);
       if (checked.status === 'error') {
+        await Promise.allSettled([load(), loadSources(), loadStatus()]);
         setBskyProblem(checked.error ?? 'Could not check who you follow on Bluesky.');
         return;
       }
-      onBlueskyAdded(checked.total);
+      // Persist the exact created source IDs returned by the core BEFORE reloading status/sources.
+      onBlueskyAdded(checked.addedSourceIds ?? [], checked.total);
+      await Promise.allSettled([load(), loadSources(), loadStatus()]);
     } catch (error) {
       setBskyProblem((error as Error).message);
     }
-  });
+  }));
 
-  const addBlueskyFollows = () => void runBsky(async () => {
+  const addBlueskyFollows = () => void runBsky(() => trackPending(async () => {
     setBskyProblem(null);
     try {
       const checked = await api<AccountReconcileResult>('/bluesky/reconcile', { method: 'POST', body: {} });
-      await Promise.all([load(), loadSources(), loadStatus()]);
       if (checked.status === 'error') {
+        await Promise.allSettled([load(), loadSources(), loadStatus()]);
         setBskyProblem(checked.error ?? 'Could not check who you follow on Bluesky.');
         return;
       }
-      onBlueskyAdded(checked.total);
+      onBlueskyAdded(checked.addedSourceIds ?? [], checked.total);
+      await Promise.allSettled([load(), loadSources(), loadStatus()]);
     } catch (error) {
       setBskyProblem((error as Error).message);
     }
-  });
+  }));
 
-  const connectMastodon = () => void runMasto(async () => {
+  const connectMastodon = () => void runMasto(() => trackPending(async () => {
     const server = mastoServer.trim();
     const token = mastoToken.trim();
     const hasSavedToken = Boolean(sending?.mastodon.accessToken);
@@ -97,27 +122,28 @@ export function PeopleStep({
       }
       await agentApi<AgentSending>('/agent/sending/mastodon', { method: 'POST', body: { instance: server } });
       // Connecting Mastodon never collects automatically; starting collection stays its own click below.
-      await Promise.all([load(), loadSources(), loadStatus()]);
+      await Promise.allSettled([load(), loadSources(), loadStatus()]);
     } catch (error) {
       setMastoProblem((error as Error).message);
       await load();
     }
-  });
+  }));
 
-  const startMastodonCollecting = () => void runMasto(async () => {
+  const startMastodonCollecting = () => void runMasto(() => trackPending(async () => {
     setMastoProblem(null);
     try {
       const checked = await api<AccountReconcileResult>('/mastodon/reconcile', { method: 'POST', body: {} });
-      await Promise.all([load(), loadSources(), loadStatus()]);
       if (checked.status === 'error') {
+        await Promise.allSettled([load(), loadSources(), loadStatus()]);
         setMastoProblem(checked.error ?? 'Could not check who you follow on Mastodon.');
         return;
       }
-      onMastodonStarted(checked.total);
+      onMastodonStarted(checked.addedSourceIds ?? [], checked.total);
+      await Promise.allSettled([load(), loadSources(), loadStatus()]);
     } catch (error) {
       setMastoProblem((error as Error).message);
     }
-  });
+  }));
 
   const bskyDone = blueskyCount > 0 || Boolean(bsky?.connected && bsky.includedSources > 0);
   const bskyShownCount = blueskyCount || bsky?.includedSources || bsky?.followingCount || 0;

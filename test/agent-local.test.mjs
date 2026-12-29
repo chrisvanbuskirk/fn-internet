@@ -857,13 +857,19 @@ test('HTTP /api/v1/agent/local-model enforces 400 validation, cross-endpoint key
   assert.equal(crossChat.status, 409);
   assert.equal((await crossChat.json()).code, 'conflict');
 
-  // Running Server A's automation on Server B must be refused until reviewed/saved.
+  // Running Server A's automation on Server B must be refused until explicitly confirmed for Server B.
   await assert.rejects(
     () => agent.startAutomation(automation.id, AbortSignal.timeout(10_000), { scheduled: true }),
     err => err.status === 409 && err.code === 'conflict',
   );
-  // After explicit review/save on Server B, the automation runs cleanly on Server B.
+  // Updating model alone without explicit endpoint confirmation must NOT silently rebind it.
   agent.updateAutomation(automation.id, { model: 'gemma-4-26b' });
+  await assert.rejects(
+    () => agent.startAutomation(automation.id, AbortSignal.timeout(10_000), { scheduled: true }),
+    err => err.status === 409 && err.code === 'conflict',
+  );
+  // After explicit endpoint confirmation on Server B, the automation runs cleanly on Server B.
+  agent.updateAutomation(automation.id, { confirmLocalModelEndpoint: service.localModelSettings().endpointId });
   const startedB = await agent.startAutomation(automation.id, AbortSignal.timeout(10_000), { scheduled: true });
   await startedB.finished;
   assert.match(agent.readChat(startedB.chatId).messages.items.at(-1).text, /Answered by server B\./);
@@ -1869,4 +1875,247 @@ test('Ask-each-time local search prompt uses clean provider names and Turn 2 pro
   assert.deepEqual(claudeQueries, ['Russia war economic costs']);
   assert.match(ev2.filter(e => e.type === 'text').map(e => e.text).join(''), /War Economic Impact/);
   assert.equal(ev2.find(e => e.type === 'links')?.links?.[0]?.url, 'https://news.synthetic-host.org/russia-war-costs');
+});
+
+test('unbound localModel API key cannot be reused on a new server URL, surviving chat bindings never evict, and missing bindings fail closed', async t => {
+  const service = makeService(t);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:11434/v1', apiKey: 'sk-old-server-secret-12345' });
+  // Simulate damaged-library restore clearing agent.localModel while localModel.apiKey survives in credentials/.
+  service.store.settingRemove('agent.localModel');
+  assert.equal(service.localModelSettings(), null);
+  assert.equal(service.localModelApiKeyStatus().configured, true);
+
+  await assert.rejects(
+    () => service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1' }),
+    /saved API key from an earlier server/i,
+  );
+  // Explicitly clearing the key allows configuring the new server.
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', apiKey: null });
+  assert.equal(service.localModelApiKeyStatus().configured, false);
+
+  // Over 200 chats never evict the first surviving chat's endpoint binding, and deleting a chat removes its binding.
+  const firstEndpoint = service.localModelSettings().endpointId;
+  const firstChat = service.store.chatCreate({ id: 'chat-keep-0', title: 'First', named: false, runtime: 'local-model', now: '2026-10-01T00:00:00.000Z' });
+  service.localModelChatEndpointSet(firstChat.id, firstEndpoint);
+  for (let i = 1; i <= 210; i += 1) {
+    const c = service.store.chatCreate({ id: `chat-keep-${i}`, title: `Chat ${i}`, named: false, runtime: 'local-model', now: '2026-10-01T00:00:00.000Z' });
+    service.localModelChatEndpointSet(c.id, firstEndpoint);
+  }
+  assert.equal(service.localModelChatEndpointGet(firstChat.id), firstEndpoint, 'surviving chat binding must never be evicted');
+
+  // An existing local-model chat with prior messages and no binding fails closed rather than talking to the current server.
+  const unboundChat = service.store.chatCreate({ id: 'chat-unbound', title: 'Unbound', named: false, runtime: 'local-model', now: '2026-10-01T00:00:00.000Z' });
+  service.store.messageAdd({ id: 'msg-1', chatId: unboundChat.id, role: 'user', text: 'Prior private prompt', scope: null, citations: [], tools: [], runtime: null, model: null, complete: true, readUntrusted: false, error: null, createdAt: '2026-10-01T00:00:00.000Z' });
+  const stubRuntime = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({ id: 'local-model', name: 'Local model', provider: 'Local', dataUrl: '', ready: true, version: null, method: null, plan: null, versionChecked: true, problem: null }),
+    async *turn() { yield { type: 'text', text: 'should not run' }; },
+  };
+  const agent = new Agent(service, { runtimes: [stubRuntime] });
+  await assert.rejects(() => agent.begin({ chatId: unboundChat.id, question: 'Follow up', runtime: 'local-model' }), /different local model server/i);
+  agent.deleteChat(firstChat.id);
+  assert.equal(service.localModelChatEndpointGet(firstChat.id), null, 'deleting a chat removes its binding');
+});
+
+test('local-model testConnection rejects foreign_tool replies and stale mid-probe generation changes', async t => {
+  let mode = 'foreign';
+  let releaseProbe;
+  const probeGate = new Promise(resolve => { releaseProbe = resolve; });
+  const baseUrl = await startMockOpenAiServer(t, async (req, res) => {
+    if (req.method === 'GET') {
+      if (mode === 'stale') await probeGate;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'qwen3.6-35b-a3b' }] }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [{ id: 'c1', function: { name: 'run_shell', arguments: '{}' } }] } }] }));
+  });
+  const service = makeService(t);
+  await service.localModelConfigUpdate({ baseUrl, defaultModel: 'qwen3.6-35b-a3b' });
+  const runtime = new LocalModelRuntime({
+    source: { config: () => service.localModelSettings(), apiKey: () => service.localModelApiKeyStatus(), generation: () => service.localModelGeneration() },
+  });
+  const agent = new Agent(service, { runtimes: [runtime] });
+
+  const foreign = await agent.testLocalModel();
+  assert.equal(foreign.ok, false);
+  assert.match(foreign.message, /unrecognized tool/i);
+
+  mode = 'stale';
+  const pending = agent.testLocalModel();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'other' });
+  releaseProbe();
+  const stale = await pending;
+  assert.equal(stale.ok, false);
+  assert.match(stale.message, /changed while testing/i);
+
+  // Changing ONLY defaultModel mid-test (same baseUrl/apiKey, generation unchanged) must also invalidate the test result.
+  let releaseModelProbe;
+  const modelProbeGate = new Promise(resolve => { releaseModelProbe = resolve; });
+  const baseUrl2 = await startMockOpenAiServer(t, async (req, res) => {
+    if (req.method === 'GET') {
+      await modelProbeGate;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'model-a' }, { id: 'model-b' }] }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }));
+  });
+  await service.localModelConfigUpdate({ baseUrl: baseUrl2, defaultModel: 'model-a' });
+  const genBefore = service.localModelGeneration();
+  const pendingModel = agent.testLocalModel();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  await service.localModelConfigUpdate({ baseUrl: baseUrl2, defaultModel: 'model-b' });
+  assert.equal(service.localModelGeneration(), genBefore, 'model-only change does not bump endpoint generation');
+  releaseModelProbe();
+  const staleModel = await pendingModel;
+  assert.equal(staleModel.ok, false);
+  assert.match(staleModel.message, /changed while testing/i);
+});
+
+test('failed endpoint save never leaks replacement bearer key onto previous server, and same-key URL change preserves key', async t => {
+  const service = makeService(t);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:11434/v1', apiKey: 'sk-server-a-secret-11111' });
+  const originalSettingSet = service.store.settingSet.bind(service.store);
+  service.store.settingSet = (key, value) => {
+    if (key === 'agent.localModel') throw new Error('Simulated disk full');
+    return originalSettingSet(key, value);
+  };
+  await assert.rejects(
+    () => service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', apiKey: 'sk-server-b-secret-22222' }),
+    /Simulated disk full/,
+  );
+  service.store.settingSet = originalSettingSet;
+  assert.equal(service.localModelSettings().baseUrl, 'http://127.0.0.1:11434/v1');
+  assert.equal(service.localModelApiKeyStatus().value, 'sk-server-a-secret-11111', 'Server A must keep its own key, never Server B’s key');
+
+  // Changing URL while intentionally supplying the same bearer token must keep that token saved on Server B.
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', apiKey: 'sk-server-a-secret-11111' });
+  assert.equal(service.localModelSettings().baseUrl, 'http://127.0.0.1:1234/v1');
+  assert.equal(service.localModelApiKeyStatus().value, 'sk-server-a-secret-11111');
+
+  // Orphaned key with no endpoint configured: failing credential write AND DB rollback must still quarantine the orphaned key.
+  service.store.settingRemove('agent.localModel');
+  assert.equal(service.localModelApiKeyStatus().unbound, true);
+  assert.equal(service.localModelApiKeyStatus().value, undefined);
+  assert.throws(() => service.credentialSet('localModel.apiKey', 'sk-unattached-key-999999'), /Configure a local or Tailscale server URL/i);
+  const origCredSet = service.credentials.set.bind(service.credentials);
+  const origSettingRemove = service.store.settingRemove.bind(service.store);
+  service.credentials.set = (id, val) => {
+    if (id === 'localModel.apiKey') throw new Error('Simulated keychain write failure');
+    return origCredSet(id, val);
+  };
+  service.store.settingRemove = key => {
+    if (key === 'agent.localModel') throw new Error('Simulated rollback failure');
+    return origSettingRemove(key);
+  };
+  await assert.rejects(
+    () => service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:8080/v1', apiKey: 'sk-server-c-secret-33333' }),
+    /Simulated keychain write failure/,
+  );
+  service.credentials.set = origCredSet;
+  service.store.settingRemove = origSettingRemove;
+  // Orphaned key was removed before settingSet, and keyBoundEndpointId is null so no secret can ever leak to Server C.
+  assert.equal(service.localModelApiKeyStatus().configured, false);
+  assert.equal(service.localModelApiKeyStatus().value, undefined);
+  assert.equal(service.localModelSettings().keyBoundEndpointId, null);
+
+  // H-03: Server A + Key A -> save Server B + Key B -> credentials.set persists Key B then throws on status,
+  // and restoring Key A also fails -> Server A MUST stay unbound (keyBoundEndpointId: null), never binding Key B!
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:11434/v1', apiKey: 'sk-server-a-secret-11111' });
+  let credSetCalls = 0;
+  service.credentials.set = (id, val) => {
+    if (id === 'localModel.apiKey') {
+      credSetCalls += 1;
+      if (credSetCalls === 1) {
+        // Persist Key B, then fail before returning (simulating post-write status/return failure).
+        origCredSet(id, val);
+        throw new Error('Simulated post-write status failure');
+      }
+      // Also fail the attempt to restore Key A during rollback.
+      throw new Error('Simulated Key A restore failure');
+    }
+    return origCredSet(id, val);
+  };
+  const origCredRemove = service.credentials.remove.bind(service.credentials);
+  service.credentials.remove = id => {
+    if (id === 'localModel.apiKey' && credSetCalls >= 1) throw new Error('Simulated remove failure');
+    return origCredRemove(id);
+  };
+  await assert.rejects(
+    () => service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', apiKey: 'sk-server-b-secret-22222' }),
+    /Simulated post-write status failure/,
+  );
+  service.credentials.set = origCredSet;
+  service.credentials.remove = origCredRemove;
+  assert.equal(service.localModelSettings().baseUrl, 'http://127.0.0.1:11434/v1');
+  assert.equal(service.localModelSettings().keyBoundEndpointId, null, 'Server A must remain unbound when Key A cannot be verified');
+  assert.equal(service.localModelApiKeyStatus().unbound, true);
+  assert.equal(service.localModelApiKeyStatus().value, undefined, 'Server B key must NEVER be returned for Server A');
+});
+
+test('local-model automations stay bound across ordinary edits and Automatic renames, and require explicit endpoint confirmation across servers', async t => {
+  const service = makeService(t);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:11434/v1' });
+  const serverA = service.localModelSettings().endpointId;
+  const stubLocal = {
+    id: 'local-model', name: 'Local model',
+    status: async () => ({ id: 'local-model', name: 'Local model', provider: 'Local', dataUrl: '', ready: true, version: null, method: null, plan: null, versionChecked: true, problem: null }),
+    async *turn() { yield { type: 'text', text: 'ok' }; },
+  };
+  const stubClaude = {
+    id: 'claude-code', name: 'Claude Code',
+    status: async () => ({ id: 'claude-code', name: 'Claude Code', provider: 'Anthropic', dataUrl: '', ready: true, version: null, method: 'api-key', plan: null, versionChecked: true, problem: null }),
+    async *turn() { yield { type: 'text', text: 'ok' }; },
+  };
+  const agent = new Agent(service, { runtimes: [stubLocal, stubClaude] });
+
+  const auto = agent.createAutomation({
+    name: 'Morning brief',
+    instruction: 'Summarize today.',
+    runtime: null,
+    target: 'chat',
+    enabled: false,
+    hours: [7],
+    days: [1],
+  });
+  assert.equal(service.localModelAutomationEndpointGet(auto.id), serverA, 'newly created Automatic automation binds to current server');
+  // Renaming an Automatic-runtime automation must preserve its Server A binding.
+  agent.updateAutomation(auto.id, { name: 'Daily brief' });
+  assert.equal(service.localModelAutomationEndpointGet(auto.id), serverA, 'renaming Automatic automation must keep binding');
+
+  // Switch configured local model server to Server B.
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1' });
+  const serverB = service.localModelSettings().endpointId;
+  assert.notEqual(serverB, serverA);
+
+  // Enabling alone OR with unchanged { model: null } must be refused and preserve Server A binding.
+  assert.throws(() => agent.updateAutomation(auto.id, { enabled: true }), /local model server changed/i);
+  assert.throws(() => agent.updateAutomation(auto.id, { enabled: true, model: null }), /local model server changed/i);
+  assert.equal(service.localModelAutomationEndpointGet(auto.id), serverA);
+
+  // Wrong endpoint confirmation is rejected.
+  assert.throws(() => agent.updateAutomation(auto.id, { confirmLocalModelEndpoint: serverA, enabled: true }), /local model server changed/i);
+
+  // Explicit confirmLocalModelEndpoint for Server B rebinds and enables it.
+  const rebound = agent.updateAutomation(auto.id, { confirmLocalModelEndpoint: serverB, enabled: true });
+  assert.equal(rebound.localModelEndpointMismatch, undefined);
+  assert.equal(service.localModelAutomationEndpointGet(auto.id), serverB);
+
+  // A restored/unbound Automatic automation with lastRunAt: null must still be refused on local-model until confirmed.
+  service.localModelAutomationEndpointDelete(auto.id);
+  const viewUnbound = agent.readAutomation(auto.id).automation;
+  assert.equal(viewUnbound.localModelEndpointMismatch, true);
+  assert.equal(viewUnbound.localModelEndpointId, serverB);
+  await assert.rejects(() => agent.startAutomation(auto.id, new AbortController().signal), /local model server changed/i);
+  // Explicit confirmation recovers an unbound Automatic automation too (M-04).
+  agent.updateAutomation(auto.id, { confirmLocalModelEndpoint: serverB });
+  assert.equal(service.localModelAutomationEndpointGet(auto.id), serverB);
+
+  // Explicitly switching to another named runtime clears the local-model binding.
+  agent.updateAutomation(auto.id, { runtime: 'claude-code' });
+  assert.equal(service.localModelAutomationEndpointGet(auto.id), null);
 });

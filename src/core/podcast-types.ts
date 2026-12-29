@@ -45,16 +45,22 @@ export type PodcastDefaults = Pick<PodcastSettings, typeof PODCAST_DEFAULT_KEYS[
 export const PODCAST_LIBRARY_MIB = { least: 1024, most: 1_048_576, standard: 20_480 } as const;
 export const PODCAST_AUTO_CHAPTERS = 'podcast.autoChapters';
 /** A change to the Podcasts defaults, the library's storage ceiling, or auto-chapters. Unspecified choices stay as they are. */
+const podcastLibraryDefaultsChange = z.strictObject({
+  hours: z.array(z.number().int().min(0).max(23)).max(24).optional(),
+  latest: z.number().int().min(1).max(20).optional(),
+  newEpisodes: z.boolean().optional(),
+  transcripts: transcriptChoice.optional(),
+}).refine(value => Object.keys(value).length > 0, 'Provide a default to change.');
 export const podcastLibraryChange = z.strictObject({
-  defaults: z.strictObject({
-    hours: z.array(z.number().int().min(0).max(23)).max(24).optional(),
-    latest: z.number().int().min(1).max(20).optional(),
-    newEpisodes: z.boolean().optional(),
-    transcripts: transcriptChoice.optional(),
-  }).refine(value => Object.keys(value).length > 0, 'Provide a default to change.').optional(),
+  defaults: podcastLibraryDefaultsChange.optional(),
   limitMiB: z.number().int().min(PODCAST_LIBRARY_MIB.least).max(PODCAST_LIBRARY_MIB.most).optional(),
   autoChapters: z.boolean().optional(),
 }).refine(value => value.defaults !== undefined || value.limitMiB !== undefined || value.autoChapters !== undefined, 'Provide defaults, limitMiB, or autoChapters.');
+/** Agent-facing change to Podcasts defaults or storage ceiling. Excludes autoChapters, which triggers recurring per-episode model requests. */
+export const podcastLibraryToolChange = z.strictObject({
+  defaults: podcastLibraryDefaultsChange.optional(),
+  limitMiB: z.number().int().min(PODCAST_LIBRARY_MIB.least).max(PODCAST_LIBRARY_MIB.most).optional(),
+}).refine(value => value.defaults !== undefined || value.limitMiB !== undefined, 'Provide defaults or limitMiB.');
 export const playbackPatch = z.strictObject({
   speed: z.number().min(0.5).max(3).optional(),
   introSeconds: z.number().int().min(0).max(3600).optional(), outroSeconds: z.number().int().min(0).max(3600).optional(),

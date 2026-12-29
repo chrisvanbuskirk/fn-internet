@@ -35,7 +35,7 @@ export interface PodcastEpisode {
   available: boolean; downloaded: boolean; transcriptSource?: 'publisher' | 'local'; details: PodcastDetails | null; transcript: PodcastTranscript | null;
   chapters: PodcastChapter[]; audioRevision?: string | null; chapterSource?: 'embedded' | 'publisher' | 'agent' | null; chapterScanPending?: boolean; chapterGenerating?: boolean; canGenerateChapters?: boolean; adBreaks?: AdBreak[]; reviewedMarkers?: ReviewedMarkers[]; jobs: PodcastJob[]; transcription: TranscriptionStatus;
 }
-export interface DownloadPreview { removes: number; bytes: number; token: string }
+export interface DownloadPreview { removes: number; bytes: number; token: string; defaults?: PodcastDefaults }
 export function audioTime(seconds: number): string { return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`; }
 
 export function usesPublisher(episode: PodcastEpisode) {
@@ -76,6 +76,17 @@ export function elevenLabsEstimate(seconds: number): string {
   const dollars = Math.max(0.01, (seconds / 3600) * 0.22);
   return `~$${dollars.toFixed(2)}`;
 }
+export function samePodcastSetting(a: unknown, b: unknown): boolean {
+  if ((typeof a === 'number' && Number.isNaN(a)) || (typeof b === 'number' && Number.isNaN(b))) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** True when at least one key in `next` changes the normalized effective setting compared to `shown`. */
+export function hasEffectivePodcastEdit(shown: PodcastSettings | null, next: Partial<PodcastSettings>): boolean {
+  if (!shown) return true;
+  return !Object.entries(next).every(([key, value]) => samePodcastSetting(value, shown[key as keyof PodcastSettings]));
+}
+
 export function jobStatusLabel(job: PodcastJob): string {
   if (job.paused) {
     return job.kind === 'download' ? 'Automatic download paused (scheduled work is off)' : 'Automatic transcript paused (scheduled work is off)';

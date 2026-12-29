@@ -41,7 +41,8 @@ export interface XFeedPage extends Page<EditionItem> {
   account: AccountStatus;
   people: XPerson[];
   settings: XSettings;
-  budget: { usedOrReservedCents: number; limitCents: number; remainingPosts: number };
+  settingsRevision?: string;
+  budget: { usedOrReservedCents: number; limitCents: number; remainingPosts: number; accountingUnavailable?: boolean };
   lastCheckedAt: string | null;
   /** When collection was last tried, which `lastError` belongs to. */
   lastAttemptAt: string | null;
@@ -133,6 +134,7 @@ export interface TailscaleStatus {
   served: boolean;
   conflict: boolean;
   conflictTarget?: string | null;
+  conflictKind?: 'https' | 'http' | 'tcp' | null;
   funnel: boolean;
 }
 export interface CatalogEntry {
@@ -168,7 +170,7 @@ export interface AgentStatus { available: boolean; busy: boolean; activeChatId?:
 export interface LocalModelProbe { reachable: boolean; models: string[]; problem: string | null; checkedAt: string | null }
 export type LocalModelSearchProvider = 'brave' | 'firecrawl' | 'perplexity' | 'claude' | 'codex';
 export interface LocalModelSearchProviderOption { id: LocalModelSearchProvider; name: string; price: string }
-export interface LocalModelConfig { configured: boolean; baseUrl: string | null; defaultModel: string | null; searchProvider: LocalModelSearchProvider | null; configuredSearchProviders: LocalModelSearchProviderOption[]; apiKeyConfigured: boolean; apiKeyUnreadable?: boolean; status: LocalModelProbe }
+export interface LocalModelConfig { configured: boolean; baseUrl: string | null; endpointId?: string | null; defaultModel: string | null; searchProvider: LocalModelSearchProvider | null; configuredSearchProviders: LocalModelSearchProviderOption[]; apiKeyConfigured: boolean; apiKeyUnreadable?: boolean; status: LocalModelProbe }
 export interface LocalModelTestResult { ok: boolean; message: string; models: string[]; checkedAt: string }
 
 export type SectionFilter = { query?: string; unread?: boolean; favorite?: boolean; connectorId?: string };
@@ -220,7 +222,7 @@ export interface AutomationScope {
   window?: AutomationWindow;
   skipIfEmpty?: boolean;
 }
-export interface Automation { id: string; name: string; instruction: string; podcastShows?: string[]; target: AutomationTarget; model?: string | null; scope?: AutomationScope | null; destinationNoteId?: string | null; lastNoteId?: string | null; hours: number[]; days: number[]; enabled: boolean; runtime: string | null; lastRunAt: string | null; lastSuccessAt?: string | null; lastChatId: string | null; lastError: string | null; createdAt: string; updatedAt: string; nextRunAt: string | null; running: boolean; waiting: number; runs: number }
+export interface Automation { id: string; name: string; instruction: string; podcastShows?: string[]; target: AutomationTarget; model?: string | null; scope?: AutomationScope | null; destinationNoteId?: string | null; lastNoteId?: string | null; hours: number[]; days: number[]; enabled: boolean; runtime: string | null; lastRunAt: string | null; lastSuccessAt?: string | null; lastChatId: string | null; lastError: string | null; createdAt: string; updatedAt: string; nextRunAt: string | null; running: boolean; waiting: number; runs: number; localModelEndpointMismatch?: boolean; localModelEndpointId?: string | null }
 export interface ItemReferences {
   notes: { id: string; title: string; updatedAt: string }[];
   chats: { id: string; title: string; origin: ChatOrigin; updatedAt: string }[];
@@ -328,5 +330,5 @@ export type ScheduledJob =
   | { kind: 'home'; at: string; design: string; name: string; showing: boolean; nextAt: string };
 export interface ScheduleOverview { scheduled: boolean; items: ScheduledJob[] }
 /** `run` is the refresh as the log keeps it, for a section or everything. */
-export interface SyncResponse { outcome?: 'idle' | 'complete' | 'partial' | 'failed'; ok: boolean; items: SyncResult[]; failures: SyncResult[]; run?: RefreshRunDetail | null }
+export interface SyncResponse { outcome?: 'idle' | 'complete' | 'partial' | 'failed'; ok: boolean; offline?: boolean; items: SyncResult[]; failures: SyncResult[]; run?: RefreshRunDetail | null }
 export interface SourceSchedule { sourceId: string; section: string; hours: number[] | null; effectiveHours: number[]; inheritedHours: number[]; from: 'source' | 'section' | 'default'; shared: boolean; nextAt: string | null }
