@@ -21,9 +21,10 @@ export function linkHost(value: string | undefined | null): string | undefined {
  * or the first part of one too long to keep, which is more than a fetch returns. It does when the library holds only
  * what a feed carried, because that may be an excerpt. The core marks which, and `item_article` goes by the same marks.
  * Never for an article from a site the person signs in to: that is only read in the app's own browser, by collection,
- * and the core refuses to fetch its page any other way.
+ * and the core refuses to fetch its page any other way. Nor for a podcast episode, which a feed also calls an article:
+ * what it says is in its audio and transcript, and its page is only notes.
  */
-export const articleToFetch = (item: { kind: string; connectorId?: string; textWhole?: true; textTruncated?: true }) => item.kind === 'article' && item.connectorId !== 'site' && !item.textWhole && !item.textTruncated;
+export const articleToFetch = (item: { kind: string; connectorId?: string; textWhole?: true; textTruncated?: true }) => item.kind === 'article' && item.connectorId !== 'site' && item.connectorId !== 'podcast' && !item.textWhole && !item.textTruncated;
 
 /** Whether typed words could be an address or a handle, which is all Look up can use. A name with spaces can't. */
 export const couldBeAddress = (words: string) => !/\s/.test(words.trim()) || /[./@:]/.test(words);
