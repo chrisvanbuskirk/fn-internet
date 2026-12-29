@@ -188,11 +188,11 @@ test('a 0-byte placeholder does not suppress pre-removal safety backup, and futu
 
 test('a future creation clock does not postpone the first weekly backup indefinitely', async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'li-future-first-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   let now = Date.now() + 3650 * DAY;
   const connector = { id: 'rss', name: 'rss', description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [] }) };
   const service = new InternetService(dir, [connector], { now: () => now });
-  t.after(() => { try { service.close(); } catch { /* Already closed. */ } });
+  // Closed first: Windows can't remove a library that's still open.
+  t.after(() => { try { service.close(); } catch { /* Already closed. */ } rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
   now = Date.now() + 30 * DAY;
   const created = await service.backupAutoTick();
   assert.ok(created, 'implausibly distant firstAt is ignored once the clock is corrected');

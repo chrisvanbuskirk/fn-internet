@@ -301,7 +301,8 @@ export function restoreLibrary(dataDir: string, name: string, now: Date): Restor
     for (const part of DB_AUX_SIDECARS) {
       if (existsSync(stagedDb + part)) rmSync(stagedDb + part, { force: true });
     }
-    const fd = openSync(stagedDb, constants.O_RDONLY);
+    // Opened for writing, because Windows refuses to flush a handle that can only read.
+    const fd = openSync(stagedDb, 'r+');
     try { fsyncSync(fd); } finally { closeSync(fd); }
 
     let chosen = now;
