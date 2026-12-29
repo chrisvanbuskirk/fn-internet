@@ -21,9 +21,20 @@ const sqlite = (errcode, message = 'synthetic') => Object.assign(new Error(messa
 const system = (code, message = `${code}: synthetic`) => Object.assign(new Error(message), { code });
 const connector = { id: 'rss', name: 'rss', description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [] }) };
 
+const ends = new WeakMap();
+/** Undoes what a test set up, last first. Windows can't remove a library that's still open, and one left open never lets the tests end. */
+function atEnd(t, step) {
+  if (!ends.has(t)) {
+    const steps = [];
+    ends.set(t, steps);
+    t.after(async () => { for (const undo of steps.reverse()) await undo(); });
+  }
+  ends.get(t).push(step);
+}
+
 function library(t) {
   const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-failures-'))));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  atEnd(t, () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return dir;
 }
 
@@ -90,7 +101,7 @@ async function serve(t, service) {
   const lines = [];
   const server = createWebServer(service, { log: line => lines.push(line) });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => { await closeWebServer(server); try { service.close(); } catch { /* Closed already. */ } });
+  atEnd(t, async () => { await closeWebServer(server); try { service.close(); } catch { /* Closed already. */ } });
   const { port } = server.address();
   const get = path => new Promise((resolve, reject) => {
     http.get({ hostname: '127.0.0.1', port, path }, response => {
@@ -128,7 +139,7 @@ test('an answer names a full disk or a damaged library, and each failure nobody 
 /** Starts the real server as the app does, and waits for it to say what happened. */
 function start(dir) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, ['--import', fileURLToPath(new URL('./no-os-store.mjs', import.meta.url)), fileURLToPath(new URL('../dist/adapters/web.js', import.meta.url)), '--desktop', '--data-dir', dir, '--port', '45871'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['--import', new URL('./no-os-store.mjs', import.meta.url).href, fileURLToPath(new URL('../dist/adapters/web.js', import.meta.url)), '--desktop', '--data-dir', dir, '--port', '45871'], { stdio: ['pipe', 'pipe', 'pipe'] });
     let out = ''; let err = '';
     child.stdout.on('data', chunk => { out += chunk; if (out.includes('"listening"')) child.stdin.end(); });
     child.stderr.on('data', chunk => { err += chunk; });
@@ -162,10 +173,10 @@ test('the real server says why it can\'t open a library, to the window and in it
 test('a second folder that\'s away is a warning beside a finished backup, and never stops a removal', async t => {
   const dir = library(t);
   const second = mkdtempSync(join(tmpdir(), 'fn-second-'));
-  t.after(() => rmSync(second, { recursive: true, force: true }));
+  atEnd(t, () => rmSync(second, { recursive: true, force: true }));
   const one = { externalId: 'a', url: 'https://feeds.example.com/a/1', title: 'Synthetic story', kind: 'article', publishedAt: '2026-10-05T12:00:00.000Z' };
   const service = new InternetService(dir, [{ ...connector, sync: async () => ({ items: [one] }) }]);
-  t.after(() => { try { service.close(); } catch { /* Closed already. */ } });
+  atEnd(t, () => { try { service.close(); } catch { /* Closed already. */ } });
   service.sourceAdd({ connectorId: 'rss', name: 'Synthetic', config: { url: 'https://feeds.example.com/a' } });
   await service.sync();
   service.backupSettingsSet({ copyTo: second });
@@ -193,7 +204,7 @@ test('a second folder that\'s away is a warning beside a finished backup, and ne
 test('a backup that finds no room blames the disk, not the file', async t => {
   const dir = library(t);
   const service = new InternetService(dir, [connector]);
-  t.after(() => service.close());
+  atEnd(t, () => service.close());
   service.store.backupTo = async () => { throw sqlite(13, 'database or disk is full'); };
   await assert.rejects(service.backupCreate(), error => libraryFault(error) === 'full');
   assert.deepEqual(readdirSync(join(dir, 'backups')), [], 'nothing half made is left');
