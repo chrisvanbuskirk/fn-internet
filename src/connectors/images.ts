@@ -48,6 +48,39 @@ export function feedArtwork(value: unknown, base: string, depth = 0): string | u
   return undefined;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const listOf = (value: unknown): unknown[] => value === undefined ? [] : (Array.isArray(value) ? value : [value]).slice(0, 20);
+
+/** A picture this many pixels wide is enough for the reading pane. A wider one only costs more to fetch. */
+const WIDE_ENOUGH = 800;
+
+/**
+ * The picture for an entry whose feed offers several, which is usually one picture in several sizes, often smallest
+ * first, with a thumbnail beside them. The app draws the address it keeps as it is, so a 140 pixel one looks blurred.
+ * It takes the first that's wide enough, and otherwise the widest. One with no width counts as enough, unless the feed
+ * calls it a thumbnail. Undefined when the feed says nothing that helps to choose.
+ */
+export function largestArtwork(contents: unknown, thumbnails: unknown, group: unknown, base: string): string | undefined {
+  const offered: { url: string; width: number | undefined; thumbnail: boolean }[] = [];
+  const offer = (entry: unknown, thumbnail: boolean) => {
+    const attrs = isRecord(entry) && isRecord(entry.$) ? entry.$ : undefined;
+    const url = imageUrl(attrs?.url, base);
+    if (!attrs || !url) return;
+    // Media RSS lists videos and sound the same way, so a picture has to say it is one.
+    if (!thumbnail && attrs.medium !== 'image' && !(typeof attrs.type === 'string' && attrs.type.startsWith('image/'))
+      && (attrs.medium !== undefined || attrs.type !== undefined || !/\.(?:jpe?g|png|webp|gif|avif)$/i.test(new URL(url).pathname))) return;
+    const width = Number.parseInt(String(attrs.width), 10);
+    offered.push({ url, width: width > 0 ? width : undefined, thumbnail });
+  };
+  const all = [...listOf(contents), ...listOf(group).flatMap(entry => isRecord(entry) ? listOf(entry['media:content']) : [])];
+  for (const entry of all) offer(entry, false);
+  for (const entry of listOf(thumbnails)) offer(entry, true);
+  for (const entry of [...all, ...listOf(group)]) if (isRecord(entry)) for (const inside of listOf(entry['media:thumbnail'])) offer(inside, true);
+  const enough = offered.find(({ width, thumbnail }) => width === undefined ? !thumbnail : width >= WIDE_ENOUGH);
+  if (enough) return enough.url;
+  return offered.filter(({ width }) => width !== undefined).sort((one, other) => other.width! - one.width!)[0]?.url;
+}
+
 export function htmlArtwork(value: unknown, base: string): string | undefined {
   if (typeof value !== 'string') return undefined;
   const html = withoutScripts(value.slice(0, 200_000));

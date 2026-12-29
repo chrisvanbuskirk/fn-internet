@@ -6,7 +6,7 @@ import Parser from 'rss-parser';
 import type { IncomingItem } from '../core/types.js';
 import type { FeedRead, FeedReadJob, FeedReadReply } from './feed-reader.js';
 import { articleUrl } from './http.js';
-import { feedArtwork, htmlArtwork } from './images.js';
+import { feedArtwork, htmlArtwork, largestArtwork } from './images.js';
 import { articleText, firstTitle, plainText, stopsEarly } from './markup.js';
 import { plainYoutubeDescription } from '../core/youtube-chapters.js';
 import { podcastAddress, podcastLinks } from '../core/podcast-audio.js';
@@ -32,7 +32,9 @@ const parser = new Parser<Record<string, unknown>, Entry>({
       ['podcast:person', 'podcastPeople', { keepArray: true }]],
     // An RSS item's description, kept under a name of its own, is how an RSS item is told from an Atom entry: the
     // parser files both a description and an Atom entry's content under `content`.
-    item: ['id', ['description', 'rssDescription'], 'media:thumbnail', 'media:content', 'media:group', 'itunes:image', 'podcast:chapters', ['podcast:transcript', 'podcastTranscripts', { keepArray: true }]] },
+    item: ['id', ['description', 'rssDescription'], 'media:thumbnail', 'media:content', 'media:group', 'itunes:image',
+      // Every size of an entry's picture. Without keepArray only the first is kept, which is often the smallest.
+      ['media:thumbnail', 'mediaThumbnails', { keepArray: true }], ['media:content', 'mediaContents', { keepArray: true }], 'podcast:chapters', ['podcast:transcript', 'podcastTranscripts', { keepArray: true }]] },
   xml2js: {
     // rss-parser converts Atom dates before returning entries; discard invalid dates first.
     valueProcessors: [(value: string, name: string) =>
@@ -192,7 +194,8 @@ async function read({ body, url: base, audioLinks }: FeedReadJob): Promise<FeedR
     const rawCommentsUrl = audioLinks ? undefined : articleUrl(entry.comments, base);
     const commentsUrl = rawCommentsUrl && rawCommentsUrl !== url ? rawCommentsUrl : undefined;
     const summary = commentsUrl && rawSummary.toLowerCase() === 'comments' ? '' : rawSummary;
-    const artwork = feedArtwork(entry['media:thumbnail'], url) ?? feedArtwork(entry['media:content'], url)
+    const artwork = largestArtwork(entry.mediaContents, entry.mediaThumbnails, entry['media:group'], url)
+      ?? feedArtwork(entry['media:thumbnail'], url) ?? feedArtwork(entry['media:content'], url)
       ?? feedArtwork(entry['media:group'], url) ?? feedArtwork(entry.itunes, url)
       ?? feedArtwork(entry['itunes:image'], url) ?? feedArtwork(entry.enclosure, url)
       ?? htmlArtwork(entry['content:encoded'] ?? entry.content ?? entry.summary, url);
