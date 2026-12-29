@@ -142,7 +142,9 @@ const itemFromRow = (r: Row): Item => {
   let podcast;
   try { const parsed = podcastDetails.safeParse(JSON.parse(String(r.podcast))); if (parsed.success) podcast = parsed.data; } catch { /* Older items have no podcast fields. */ }
   const videoId = r.connector_id === 'youtube' ? /^yt:video:([A-Za-z0-9_-]{11})$/.exec(String(r.external_id))?.[1] : undefined;
-  const artwork = r.image_url ?? r.source_image_url ?? (videoId ? youtubeImage(videoId) : undefined);
+  // An episode without a picture has its show's, which is drawn to be one. A website's is its logo, often about 100 pixels
+  // wide, which says nothing about the story and blurs when drawn as its picture.
+  const artwork = r.image_url ?? (videoId ? youtubeImage(videoId) : undefined) ?? (r.connector_id === 'podcast' ? r.source_image_url : undefined);
   return ({
   id: String(r.id), sourceId: String(r.source_id), sourceName: String(r.source_name),
   connectorId: String(r.connector_id),
