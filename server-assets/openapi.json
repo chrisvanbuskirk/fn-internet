@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.86.0",
+    "version": "1.87.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -150,10 +150,38 @@
                   },
                   "token": {
                     "type": "string"
+                  },
+                  "followDefaults": {
+                    "type": "boolean",
+                    "description": "When true, atomically binds this show's download and transcript settings to the current library defaults; requires a matching preview token from POST /podcasts/sources/{id}/preview with followDefaults: true."
                   }
                 },
                 "required": [
                   "settings"
+                ],
+                "allOf": [
+                  {
+                    "if": {
+                      "required": [
+                        "followDefaults"
+                      ],
+                      "properties": {
+                        "followDefaults": {
+                          "const": true
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "token"
+                      ],
+                      "properties": {
+                        "token": {
+                          "minLength": 1
+                        }
+                      }
+                    }
+                  }
                 ]
               }
             }
@@ -250,6 +278,10 @@
                   },
                   "all": {
                     "type": "boolean"
+                  },
+                  "followDefaults": {
+                    "type": "boolean",
+                    "description": "When true, previews switching this show to the current library defaults and binds the returned preview token to those defaults."
                   }
                 },
                 "required": []
@@ -8589,6 +8621,84 @@
             ]
           }
         ]
+      },
+      "patch": {
+        "operationId": "patchXFeedSettings",
+        "summary": "Partially update local X algorithm preferences, favorites, or daily allowance",
+        "description": "Atomically updates only the supplied X settings fields so editing one group of fields (such as interests, mutedWords, or a single favorite toggle) never overwrites unspecified fields (such as collection state or daily budget). Same-field concurrent edits can still overwrite one another unless expectedRevision (from GET /x/feed settingsRevision) is sent; if settings or the active X account changed concurrently, returns 409 with code stale so the client can reload, review the updated state, and resubmit deliberately. Same spending and follow-check host restrictions as PUT.",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Required mutation marker; not authentication."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Any 1 to 255 visible ASCII characters, new for each change, such as a UUID. Sent again with the same request within a day, from the same device, it gets the first answer, with Idempotent-Replayed: true, and does nothing again. A different request with the same key gets 422 key_reused, and one while the first is still running gets 409 busy. An answer that failed isn't kept, so the change can be sent again.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7e]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/XFeedSettingsPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Inspect status for collection errors/skips; GET and settings return the local feed page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/XFeedPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "JSON error: invalid configuration/input or provider failure (400), rejected origin/header/browser binding (403), invalid method (405), oversized body (413), unsupported content type (415), or local server failure (500).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "library.write"
+            ]
+          }
+        ]
       }
     },
     "/x/feed/refresh": {
@@ -15530,6 +15640,24 @@
                     "type": "integer",
                     "minimum": 0,
                     "description": "How many stored items the caller agrees to remove. Required if the change would remove any, and refused if it would remove more."
+                  },
+                  "expectedAfter": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "const": "all"
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 36500
+                      }
+                    ],
+                    "description": "Optional effective keep rule from the preview. Refused with 409 stale if the resolved keep rule changed concurrently before saving."
+                  },
+                  "allowKeepsLess": {
+                    "type": "boolean",
+                    "description": "Optional tightening classification from POST /retention/preview (`keepsLess`). When false, refused with 409 code stale if a concurrent edit turned this save into a retention-tightening operation before commit."
                   }
                 }
               }
@@ -15654,6 +15782,24 @@
                     "type": "integer",
                     "minimum": 0,
                     "description": "How many stored items the caller agrees to remove. Required if the change would remove any, and refused if it would remove more."
+                  },
+                  "expectedAfter": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "const": "all"
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 36500
+                      }
+                    ],
+                    "description": "Optional effective keep rule from the preview. Refused with 409 stale if the resolved keep rule changed concurrently before saving."
+                  },
+                  "allowKeepsLess": {
+                    "type": "boolean",
+                    "description": "Optional tightening classification from POST /retention/preview (`keepsLess`). When false, refused with 409 code stale if a concurrent edit turned this save into a retention-tightening operation before commit."
                   }
                 }
               }
@@ -15827,6 +15973,24 @@
                     "type": "integer",
                     "minimum": 0,
                     "description": "How many stored items the caller agrees to remove. Required if the change would remove any, and refused if it would remove more."
+                  },
+                  "expectedAfter": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "const": "all"
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 36500
+                      }
+                    ],
+                    "description": "Optional effective keep rule from the preview. Refused with 409 stale if the resolved keep rule changed concurrently before saving."
+                  },
+                  "allowKeepsLess": {
+                    "type": "boolean",
+                    "description": "Optional tightening classification from POST /retention/preview (`keepsLess`). When false, refused with 409 code stale if a concurrent edit turned this save into a retention-tightening operation before commit."
                   }
                 }
               }
@@ -17268,6 +17432,12 @@
                     "type": "integer",
                     "minimum": 0,
                     "description": "How many stored items the caller agrees to remove. Required if it would remove any."
+                  },
+                  "expectedCreatedAt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "Optional creation timestamp from POST /sources; if the source was removed and recreated independently, returns 409 stale without removing it."
                   }
                 }
               }
@@ -22202,6 +22372,10 @@
           "token": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/PodcastDefaults",
+            "description": "Present when followDefaults was true: the exact library defaults bound to this preview token."
           }
         },
         "required": [
@@ -22289,6 +22463,10 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "libraryId": {
+            "type": "string",
+            "description": "Stable identifier of the open SQLite library; changes automatically when a backup is restored."
           },
           "syncing": {
             "type": "boolean"
@@ -22412,6 +22590,10 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "created": {
+            "type": "boolean",
+            "description": "Present on POST /sources responses: true when newly created (or restored), false when an active matching source already existed."
           },
           "lastSyncedAt": {
             "type": [
@@ -25558,6 +25740,13 @@
             "type": "integer",
             "minimum": 0
           },
+          "addedSourceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact IDs of sources newly created during this reconciliation commit, when any were added."
+          },
           "existing": {
             "type": "integer",
             "minimum": 0
@@ -25703,8 +25892,101 @@
             "type": "boolean",
             "default": false,
             "description": "Explicitly includes every current imported follow; omit to preserve person-level choices."
+          },
+          "expectedRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Optional account-bound settingsRevision from GET /x/feed. Refused with 409 code stale if settings or the connected X account changed concurrently; reload, review the updated state, and resubmit deliberately."
           }
         },
+        "required": [],
+        "additionalProperties": false
+      },
+      "XFeedSettingsPatch": {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "dailyBudgetCents": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "favorites": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "favorite": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "value": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "interests": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60,
+              "pattern": "\\S"
+            }
+          },
+          "mutedWords": {
+            "type": "array",
+            "maxItems": 30,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60,
+              "pattern": "\\S"
+            }
+          },
+          "activateFollows": {
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Optional account-bound settingsRevision from GET /x/feed. Refused with 409 code stale if settings or the connected X account changed concurrently."
+          }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              { "required": ["enabled"] },
+              { "required": ["dailyBudgetCents"] },
+              { "required": ["favorites"] },
+              { "required": ["favorite"] },
+              { "required": ["interests"] },
+              { "required": ["mutedWords"] }
+            ]
+          },
+          {
+            "not": {
+              "required": ["favorite", "favorites"]
+            }
+          }
+        ],
         "required": [],
         "additionalProperties": false
       },
@@ -25740,6 +26022,10 @@
             "type": "integer",
             "minimum": 0,
             "description": "What's left of today's allowance, in millionths of a dollar."
+          },
+          "accountingUnavailable": {
+            "type": "boolean",
+            "description": "True when today's local X spending ledger could not be verified, so remaining allowance is held at zero without altering recorded charges."
           }
         },
         "required": [
@@ -25850,6 +26136,11 @@
           },
           "settings": {
             "$ref": "#/components/schemas/XFeedSettings"
+          },
+          "settingsRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Stable revision hash of current settings for optional optimistic concurrency via expectedRevision."
           },
           "budget": {
             "$ref": "#/components/schemas/XPostBudget"
@@ -26142,7 +26433,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand. `items.references` adds `GET /items/{id}/references` to list citing notes and authorized chats for an item. `items.related` adds `GET /items/{id}/related` to find cross-medium items and posts sharing a normalized URL. `notes.audio` adds local WAV or MP3 audio briefings for notes via `GET /notes/{id}/audio`, `GET /notes/{id}/audio/meta`, `POST /notes/{id}/audio`, and `DELETE /notes/{id}/audio`. `speech.read-aloud` adds desktop read-aloud settings, voice and model listing, cost preview, and confirmed synthesis via `GET/PATCH /speech/settings`, `POST /speech/voices`, `POST /speech/models`, `POST /speech/preview`, and `POST /speech/synthesize`. `speech.read-aloud.remote` allows paired devices granted `library.write` and `agent.approve` to call `POST /speech/preview` and `POST /speech/synthesize` so mobile apps can stream server-encoded OpenAI Realtime or ElevenLabs read-aloud audio over Tailscale without API keys leaving the host computer. `agent.image-review` adds optional `imageSlot` on an item-scoped `AgentQuestion` so a person can attach one library image slot to a single agent turn through the server's private image proxy. `items.fetch-text` adds on-demand plain-HTTP public article fetching via `POST /items/{id}/fetch-text`, per-website `fullText` status and `fullTextMode` on `PATCH /sources/{id}`, and `POST /sources/{id}/fetch-text` for backfilling recent excerpt items. `agent.local-model` adds the self-hosted local or Tailscale OpenAI-compatible agent runtime (`local-model`) and host-only configuration/test routes `GET/PUT /agent/local-model` and `POST /agent/local-model/test`. `agent.proposal-continuation` adds optional `continuationMessageId` on `AgentProposalOutcome` when approving a `web_search` confirmation card starts a follow-up assistant message summarizing the search results, plus optional `searchProvider` and `configuredSearchProviders` on `LocalModelConfig` and `LocalModelUpdate`. `threads.x` adds cost-confirmed, strictly capped one-shot conversation and quoted-post loading for X via `POST /items/{id}/thread` with `{ \"confirm\": true }` (disclosed via optional `cost`, `canWatch`, and `quoted` fields on `ThreadView`)."
+            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand. `items.references` adds `GET /items/{id}/references` to list citing notes and authorized chats for an item. `items.related` adds `GET /items/{id}/related` to find cross-medium items and posts sharing a normalized URL. `notes.audio` adds local WAV or MP3 audio briefings for notes via `GET /notes/{id}/audio`, `GET /notes/{id}/audio/meta`, `POST /notes/{id}/audio`, and `DELETE /notes/{id}/audio`. `speech.read-aloud` adds desktop read-aloud settings, voice and model listing, cost preview, and confirmed synthesis via `GET/PATCH /speech/settings`, `POST /speech/voices`, `POST /speech/models`, `POST /speech/preview`, and `POST /speech/synthesize`. `speech.read-aloud.remote` allows paired devices granted `library.write` and `agent.approve` to call `POST /speech/preview` and `POST /speech/synthesize` so mobile apps can stream server-encoded OpenAI Realtime or ElevenLabs read-aloud audio over Tailscale without API keys leaving the host computer. `agent.image-review` adds optional `imageSlot` on an item-scoped `AgentQuestion` so a person can attach one library image slot to a single agent turn through the server's private image proxy. `items.fetch-text` adds on-demand plain-HTTP public article fetching via `POST /items/{id}/fetch-text`, per-website `fullText` status and `fullTextMode` on `PATCH /sources/{id}`, and `POST /sources/{id}/fetch-text` for backfilling recent excerpt items. `agent.local-model` adds the self-hosted local or Tailscale OpenAI-compatible agent runtime (`local-model`) and host-only configuration/test routes `GET/PUT /agent/local-model` and `POST /agent/local-model/test`. `agent.proposal-continuation` adds optional `continuationMessageId` on `AgentProposalOutcome` when approving a `web_search` confirmation card starts a follow-up assistant message summarizing the search results, plus optional `searchProvider` and `configuredSearchProviders` on `LocalModelConfig` and `LocalModelUpdate`. `threads.x` adds cost-confirmed, strictly capped one-shot conversation and quoted-post loading for X via `POST /items/{id}/thread` with `{ \"confirm\": true }` (disclosed via optional `cost`, `canWatch`, and `quoted` fields on `ThreadView`). `x.feed.patch` adds `PATCH /x/feed/settings` for scoped updates, account-bound `settingsRevision` on `XFeedPage`, and optional `expectedRevision` on `PUT` and `PATCH /x/feed/settings` returning `409` `code: \"stale\"` on concurrent change. `retention.expected-after` adds optional `expectedAfter` on retention `PUT` routes returning `409` `code: \"stale\"` if the effective keep rule changed after preview. `podcasts.follow-defaults` adds optional `followDefaults` on `POST /podcasts/sources/{id}/preview` and `PUT /podcasts/sources/{id}` to atomically bind a show to live library defaults with token validation."
           },
           "tailscaleOrigin": {
             "type": [
@@ -26910,6 +27201,13 @@
               "string",
               "null"
             ]
+          },
+          "endpointId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stable identifier of the currently configured local model server endpoint, used for explicit automation reassociation."
           },
           "defaultModel": {
             "type": [
@@ -28007,6 +28305,17 @@
               "null"
             ],
             "description": "Most recent note created or updated by this automation."
+          },
+          "localModelEndpointMismatch": {
+            "type": "boolean",
+            "description": "True when the configured local model server differs from (or is unbound for) this automation."
+          },
+          "localModelEndpointId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Current local model endpointId to submit in confirmLocalModelEndpoint when explicitly approving this automation for the current server."
           }
         }
       },
@@ -28216,6 +28525,12 @@
               "string",
               "null"
             ]
+          },
+          "confirmLocalModelEndpoint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Explicitly binds this automation to the matching current local model endpointId (from GET /agent/local-model or Automation.localModelEndpointId) after reviewing its instruction."
           }
         }
       },
@@ -32158,6 +32473,10 @@
                   "rss",
                   "podcast"
                 ]
+              },
+              "sourceId": {
+                "type": "string",
+                "description": "Identifier of the newly created source when status is added."
               }
             },
             "required": [
@@ -33085,6 +33404,10 @@
           },
           "shouldShow": {
             "type": "boolean"
+          },
+          "libraryId": {
+            "type": "string",
+            "description": "Stable identifier of the open SQLite library; changes automatically when a backup is restored."
           }
         }
       },

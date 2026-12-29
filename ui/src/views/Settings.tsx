@@ -103,7 +103,7 @@ export function GeneralPane({ host }: { host: HostState }) {
 export function HomePane({ theme }: { theme: Theme }) {
   const { homeFrame } = useApp();
   return (
-    <div id="settings-home" className="settings-embedded">
+    <div className="settings-embedded">
       {!homeFrame?.available ? (
         <Section>
           <p className="hint">{homeFrame === null ? 'Checking Home availability…' : 'Home is currently available on macOS.'}</p>
@@ -214,12 +214,17 @@ export function PodcastsPane({ host }: { host: HostState }) {
         empty="No shows yet. Add podcasts from Connections to configure per-show schedules and downloads."
         action={<ActionRow onClick={() => openConnections('podcasts')}>Add a show</ActionRow>}
       />
-      {count > 0 && (
+      {count > 0 ? (
         <>
           <Latest path="/items?connectorId=podcast&limit=3" read="podcasts" />
           <SectionRefresh section="podcast" />
           <SectionKeep section="podcast" />
           <ChildList title="Shows" connectorId="podcast" parent="podcasts" embedded />
+        </>
+      ) : (
+        <>
+          <SectionRefresh section="podcast" onlyIfCustom />
+          <SectionKeep section="podcast" onlyIfCustom />
         </>
       )}
     </div>
@@ -227,7 +232,7 @@ export function PodcastsPane({ host }: { host: HostState }) {
 }
 
 function ScheduleSection({ settings, info, onSettings }: { settings: HostSettings; info: ServerInfo | null; onSettings(next: HostSettings): void }) {
-  const { announce, epoch, fail, loadSources, server } = useApp();
+  const { announce, bumpEpoch, epoch, fail, loadSources, server } = useApp();
   const [schedules, setSchedules] = useState<Schedules | null>(null);
   const [busy, run] = useTask();
   useEffect(() => {
@@ -248,6 +253,7 @@ function ScheduleSection({ settings, info, onSettings }: { settings: HostSetting
         setSchedules(await api<Schedules>('/schedules/default', { method: 'PUT', body: { hours } }));
         onSettings({ ...settings });
         await loadSources();
+        bumpEpoch();
         announce('Schedule saved.');
       }} />}
     </Section>
@@ -271,11 +277,11 @@ function StorageSection() {
       <p>The library is {sizeText(storage.fileBytes)}, with {plural(storage.items, 'item')}, {storage.saved.toLocaleString()} saved.{storage.backups ? ` Backups take another ${sizeText(storage.backupBytes)}, and still hold anything removed after they were made.` : ''}</p>
       {lastSweep && <p className={lastSweep.failed ? 'error-text' : undefined}>{lastSweep.failed ? `Couldn't clean up ${moment(lastSweep.at)}, so nothing was removed. It tries again at the next refresh.` : `Last cleaned up ${moment(lastSweep.at)}. ${lastSweep.removed ? `Removed ${plural(lastSweep.removed, 'item')}.` : 'Nothing to remove.'}`}</p>}
     </>}>
-      <KeepEditor id="default-keep" icon={Archive} target={{ scope: 'default' }} keep={status.default.keep} inherited={status.default.keep} onSave={async (keep, removes) => {
-        const next = await api<RetentionStatus & { removed: number }>('/retention/default', { method: 'PUT', body: { keep, removes } });
+      <KeepEditor id="default-keep" icon={Archive} target={{ scope: 'default' }} keep={status.default.keep} inherited={status.default.keep} onSave={async (keep, removes, expectedAfter, allowKeepsLess) => {
+        const next = await api<RetentionStatus & { removed: number }>('/retention/default', { method: 'PUT', body: { keep, removes, expectedAfter, allowKeepsLess } });
         setStatus(next);
         await loadStatus();
-        if (next.removed) bumpEpoch();
+        bumpEpoch();
         announce(next.removed ? `Removed ${plural(next.removed, 'stored item')}.` : 'Saved.');
       }} />
     </Section>
@@ -317,8 +323,10 @@ function GroupsSection({ scheduled }: { scheduled: boolean }) {
       {groups.map(group => {
         const page = GROUP_PAGES[group.id];
         const icon = CONNECTION_ICONS[group.id];
+        const emptyKeepOnly = page && !counts[group.id] && rules.schedules.sections.find(row => row.id === group.id)?.hours === null;
+        const targetAnchor = page ? (emptyKeepOnly ? `settings-${group.id}-keep` : page.anchor) : undefined;
         return page
-          ? <LinkRow key={group.id} icon={icon} href={`#${page.hash}`} detail={group.from} onClick={event => { event.preventDefault(); openSettings(page.section, page.anchor); }}>{line(group)}</LinkRow>
+          ? <LinkRow key={group.id} icon={icon} href={`#${page.hash}`} detail={group.from} onClick={event => { event.preventDefault(); openSettings(page.section, targetAnchor); }}>{line(group)}</LinkRow>
           : <DisclosureRow key={group.id} id="settings-websites" icon={icon} summary={<><span className="form-link-text">{line(group)}</span><span className="form-link-detail">{group.from}</span></>}>
               <SectionRefresh section="rss" bare />
               <SectionKeep section="rss" bare />
@@ -626,7 +634,7 @@ function TailnetSection({ settings, info, onSettings, onPairQr }: {
       )}
       {missing && <p className="error-text">The Tailscale route is missing. Share again to restore it.</p>}
       {status?.funnel && <p className="error-text">This route is also public through Tailscale Funnel. fn internet has no login of its own. Turn Funnel off in Tailscale.</p>}
-      {status?.conflict && <p className="error-text">{tailnetConflict(settings.tailnetPort, status.conflictTarget)}</p>}
+      {status?.conflict && <p className="error-text">{tailnetConflict(settings.tailnetPort, status.conflictTarget, status.conflictKind)}</p>}
       {consent && <p className="hint">Tailscale Serve must be approved once for this tailnet. <ExternalLink url={consent}>Approve in Tailscale</ExternalLink> Then share again.</p>}
       {status && !status.installed && <LinkRow url="https://tailscale.com/download" icon={Download}>Get Tailscale</LinkRow>}
       {ready && !status?.conflict && (!sharing || !status?.served) && <ActionRow icon={Share2} disabled={busy} onClick={() => void run(async () => {

@@ -84,7 +84,7 @@ test('collecting X posts is a cost card that says the most it can cost, and runs
   const outcome = await apply(agent, proposal);
   assert.equal(outcome.status, 'applied');
   assert.equal(outcome.detail, 'Read 7 posts, 3 of them new.');
-  assert.deepEqual(calls, [['xFeedRefresh', { force: true }, 'agent']]);
+  assert.deepEqual(calls, [['xFeedRefresh', { force: true, expectedRevision: service.xFeed().settingsRevision }, 'agent']]);
   assert.equal(agent.readProposal(proposal.id).outcome, 'Read 7 posts, 3 of them new.');
   assert.equal((await apply(agent, proposal)).status, 'unavailable');
   assert.equal(calls.length, 1);

@@ -302,28 +302,47 @@ export class PodcastLibrary {
     const change = podcastLibraryChange.parse(input);
     const current = this.defaults();
     const defaults: PodcastDefaults = { ...current, ...change.defaults, hours: [...new Set(change.defaults?.hours ?? current.hours)].sort((a, b) => a - b) };
-    const queues = () => this.store.allSources().some(source => source.connectorId === 'podcast' && this.followsDefaults(source.id) && this.ownSettings(source.id).queueNewEpisodes);
+    const queueingFollowing = this.store.allSources().filter(source => source.connectorId === 'podcast' && this.followsDefaults(source.id) && this.ownSettings(source.id).queueNewEpisodes).length;
     const reachesOut = defaults.hours.some(hour => !current.hours.includes(hour)) ||
-      (defaults.latest > current.latest && (defaults.hours.length > 0 || defaults.newEpisodes || queues())) ||
+      (defaults.latest > current.latest && (defaults.hours.length > 0 || defaults.newEpisodes || queueingFollowing > 0)) ||
       (defaults.newEpisodes && !current.newEpisodes) || (defaults.transcripts !== 'manual' && defaults.transcripts !== current.transcripts);
-    return { defaults, limitMiB: change.limitMiB ?? this.libraryLimit(), autoChapters: change.autoChapters ?? this.autoChapters(), reachesOut, following: this.library().following };
+    return { defaults, limitMiB: change.limitMiB ?? this.libraryLimit(), autoChapters: change.autoChapters ?? this.autoChapters(), reachesOut, following: this.library().following, queueingFollowing };
   }
   libraryToken() {
-    const followers = this.store.allSources().filter(s => s.connectorId === 'podcast' && this.followsDefaults(s.id)).map(s => s.id).sort();
+    const followers = this.store.allSources()
+      .filter(s => s.connectorId === 'podcast' && this.followsDefaults(s.id))
+      .map(s => [s.id, this.ownSettings(s.id).queueNewEpisodes] as const)
+      .sort(([a], [b]) => a.localeCompare(b));
     return hashed(JSON.stringify([this.defaults(), this.libraryLimit(), this.autoChapters(), followers]));
   }
-  /** Shows following the defaults start their new download schedule from now. */
+  /** Shows following the defaults start their new download schedule from now when download or transcript defaults actually change. */
   setLibrary(input: unknown, token?: string) {
     this.store.atomically(() => {
       if (token && token !== this.libraryToken()) throw new PodcastError('The Podcasts defaults or the shows following them changed. Review them again.');
+      const current = this.defaults();
       const preview = this.libraryPreview(input);
-      this.store.settingSet(PODCAST_DEFAULTS, preview.defaults);
-      this.store.settingSet(PODCAST_LIBRARY_LIMIT, preview.limitMiB);
-      this.store.settingSet(PODCAST_AUTO_CHAPTERS, preview.autoChapters);
-      for (const source of this.store.allSources()) {
-        if (source.connectorId !== 'podcast' || !this.followsDefaults(source.id)) continue;
-        this.store.settingSet(`podcast.last.${source.id}`, new Date(this.now()).toISOString());
-        this.store.podcasts.cancelAutomatic(source.id);
+      const defaultsChanged = JSON.stringify(preview.defaults) !== JSON.stringify(current);
+      const downloadDefaultsChanged = JSON.stringify(preview.defaults.hours) !== JSON.stringify(current.hours)
+        || preview.defaults.latest !== current.latest
+        || preview.defaults.newEpisodes !== current.newEpisodes;
+      const transcriptDefaultsChanged = preview.defaults.transcripts !== current.transcripts;
+      const limitChanged = preview.limitMiB !== this.libraryLimit();
+      const chaptersChanged = preview.autoChapters !== this.autoChapters();
+      if (!defaultsChanged && !limitChanged && !chaptersChanged) return;
+      if (defaultsChanged) this.store.settingSet(PODCAST_DEFAULTS, preview.defaults);
+      if (limitChanged) this.store.settingSet(PODCAST_LIBRARY_LIMIT, preview.limitMiB);
+      if (chaptersChanged) this.store.settingSet(PODCAST_AUTO_CHAPTERS, preview.autoChapters);
+      if (downloadDefaultsChanged || transcriptDefaultsChanged) {
+        for (const source of this.store.allSources()) {
+          if (source.connectorId !== 'podcast' || !this.followsDefaults(source.id)) continue;
+          if (downloadDefaultsChanged) {
+            this.store.settingSet(`podcast.last.${source.id}`, new Date(this.now()).toISOString());
+            this.store.podcasts.cancelAutomatic(source.id, 'download');
+          }
+          if (transcriptDefaultsChanged) {
+            this.cancelPolicyTranscripts(source.id);
+          }
+        }
       }
     });
     this.checkActive();
@@ -646,13 +665,15 @@ export class PodcastLibrary {
     const { notify: previous, ...before } = current, { notify: selected, ...after } = next;
     return previous !== selected && JSON.stringify(before) === JSON.stringify(after);
   }
-  preview(id: string, input?: unknown, all = false) {
+  preview(id: string, input?: unknown, all = false, followDefaults = false) {
     const current = this.settings(id);
-    const patch = podcastSettingsPatch.parse(input === undefined ? {} : input);
+    const defaults = this.defaults();
+    const rawPatch = podcastSettingsPatch.parse(input === undefined ? {} : input);
+    const patch = followDefaults ? { ...rawPatch, ...defaults } : rawPatch;
     const settings = podcastSettings.parse({ ...current, ...patch });
-    const files = !all && this.alertsOnly(current, settings, patch) ? [] : this.candidates(id, settings, all);
-    const token = createHash('sha256').update(JSON.stringify({ id, current, settings, all, files: files.map(file => [file.itemId, file.file, file.bytes]) })).digest('hex');
-    return { removes: files.length, bytes: files.reduce((sum, file) => sum + file.bytes, 0), token };
+    const files = !all && !followDefaults && this.alertsOnly(current, settings, patch) ? [] : this.candidates(id, settings, all);
+    const token = createHash('sha256').update(JSON.stringify({ id, current, defaults, followDefaults, settings, all, files: files.map(file => [file.itemId, file.file, file.bytes]) })).digest('hex');
+    return { removes: files.length, bytes: files.reduce((sum, file) => sum + file.bytes, 0), token, ...(followDefaults ? { defaults } : {}) };
   }
   changePreview(id: string, input: unknown) {
     const current = this.settings(id);
@@ -709,25 +730,36 @@ export class PodcastLibrary {
     return value.completed && !this.read(id).completed && this.settings(item.sourceId).removePlayed;
   }
   pinKeepsLess(id: string, pinned: boolean) { return !pinned && this.read(id).pinned; }
-  configure(id: string, input: unknown, token?: string) {
+  configure(id: string, input: unknown, token?: string, followDefaults = false) {
     const changedAudio = this.store.atomically(() => {
       const current = this.settings(id);
-      const change = podcastSettingsPatch.parse(input);
+      const defaults = this.defaults();
+      const rawChange = podcastSettingsPatch.parse(input === undefined ? {} : input);
+      const change = followDefaults ? { ...rawChange, ...defaults } : rawChange;
       const settings = podcastSettings.parse({ ...current, ...change });
-      const preview = this.preview(id, input);
-      if ((token || preview.removes) && preview.token !== token) throw new PodcastError('Downloads changed. Preview the files to remove again before saving.');
+      const preview = this.preview(id, rawChange, false, followDefaults);
+      if ((token || preview.removes || followDefaults) && preview.token !== token) throw new PodcastError('Downloads or podcast defaults changed. Preview again before saving.');
       if (change.notify !== undefined) this.store.podcasts.setNotify(id, change.notify);
-      if (this.alertsOnly(current, settings, change)) return false;
+      if (!followDefaults && this.alertsOnly(current, settings, change)) return false;
       for (const file of this.candidates(id, settings, false)) this.store.podcasts.forgetFile(file.itemId);
       const { notify: _notify, ...audio } = settings;
       // One switch on a show must not cut it off from the defaults, so their choices are kept only where the show's differ.
       const { hours, latest, newEpisodes, transcripts, ...rest } = audio;
-      const defaults = this.defaults();
-      const follows = PODCAST_DEFAULT_KEYS.every(key => JSON.stringify(audio[key]) === JSON.stringify(defaults[key]));
+      const follows = followDefaults || PODCAST_DEFAULT_KEYS.every(key => JSON.stringify(audio[key]) === JSON.stringify(defaults[key]));
       this.store.settingSet(`podcast.settings.${id}`, follows ? rest : { hours, latest, newEpisodes, transcripts, ...rest });
-      // A changed schedule starts from now, so enabling it never downloads an old missed slot immediately.
-      this.store.settingSet(`podcast.last.${id}`, new Date(this.now()).toISOString());
-      this.store.podcasts.cancelAutomatic(id);
+      const downloadScheduleChanged = JSON.stringify(settings.hours) !== JSON.stringify(current.hours)
+        || settings.latest !== current.latest
+        || settings.newEpisodes !== current.newEpisodes
+        || settings.queueNewEpisodes !== current.queueNewEpisodes;
+      const transcriptSettingChanged = settings.transcripts !== current.transcripts;
+      if (downloadScheduleChanged) {
+        // A changed download schedule starts from now, so enabling it never downloads an old missed slot immediately.
+        this.store.settingSet(`podcast.last.${id}`, new Date(this.now()).toISOString());
+        this.store.podcasts.cancelAutomatic(id, 'download');
+      }
+      if (transcriptSettingChanged) {
+        this.cancelPolicyTranscripts(id);
+      }
       return true;
     });
     if (changedAudio) { this.checkActive(); this.cleanFiles(); }
@@ -816,8 +848,33 @@ export class PodcastLibrary {
     });
     return this.read(id);
   }
+  /** Reads stored approval token and whether a transcript job was queued as a policy follow-up after an audio download. */
+  private readRequestApproval(id: string, kind: PodcastJobKind): { token: string | null; policy: boolean } | null {
+    const raw = this.store.settingGet(`podcast.request.${id}.${kind}`);
+    if (typeof raw === 'string') return { token: raw, policy: false };
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const record = raw as { token?: unknown; policy?: unknown };
+      return {
+        token: typeof record.token === 'string' ? record.token : null,
+        policy: record.policy === true,
+      };
+    }
+    return null;
+  }
+
+  /** Cancels both automatic transcript jobs and policy-generated transcript follow-ups after manual downloads, preserving explicit transcribe() requests. */
+  private cancelPolicyTranscripts(sourceId: string): void {
+    this.store.podcasts.cancelAutomatic(sourceId, 'transcript');
+    for (const job of this.store.podcasts.jobs(sourceId)) {
+      if (job.kind !== 'transcript' || !['queued', 'running'].includes(job.state)) continue;
+      if (this.readRequestApproval(job.itemId, 'transcript')?.policy) {
+        this.store.podcasts.cancelKind(job.itemId, 'transcript');
+      }
+    }
+  }
+
   /** Caller holds the library transaction, including a scheduled batch. */
-  private enqueue(id: string, kind: PodcastJobKind, automatic: boolean, requestToken?: string, provider?: PodcastTranscriptProvider) {
+  private enqueue(id: string, kind: PodcastJobKind, automatic: boolean, requestToken?: string, provider?: PodcastTranscriptProvider, policyFollowUp = false) {
     const item = this.item(id);
     if (requestToken) {
       if (this.requestPreview(id, kind).token !== requestToken) throw new PodcastError('This podcast request changed. Ask again for approval.');
@@ -828,18 +885,45 @@ export class PodcastLibrary {
     if (kind === 'download' && !podcastAudio(item.podcast)) throw new PodcastError('This episode has no usable audio link. Refresh the show first.');
     if (this.store.podcasts.activeJobCount() >= MAX_JOBS) throw new PodcastError('The podcast queue is full. Wait for a job to finish.', 'busy');
     const existing = this.store.podcasts.jobs().find(job => job.itemId === id && job.kind === kind);
-    // A duplicate request cannot replace the destinations an earlier queued job was approved for.
+    const existingApproval = existing && kind === 'transcript' ? this.readRequestApproval(id, 'transcript') : null;
+    const promotingPolicyTranscript = Boolean(
+      existing
+      && kind === 'transcript'
+      && !automatic
+      && !policyFollowUp
+      && (existing.automatic || existingApproval?.policy),
+    );
+    // A duplicate request cannot replace the destinations an earlier explicit queued job was approved for,
+    // but an explicit transcript request promotes compatible queued/running policy work so switching defaults to manual won't cancel it.
     if (!existing || !['queued', 'running'].includes(existing.state)) {
-      if (requestToken) this.store.settingSet(`podcast.request.${id}.${kind}`, requestToken);
+      if (policyFollowUp) this.store.settingSet(`podcast.request.${id}.${kind}`, { token: requestToken ?? null, policy: true });
+      else if (requestToken) this.store.settingSet(`podcast.request.${id}.${kind}`, requestToken);
       else this.store.settingRemove(`podcast.request.${id}.${kind}`);
       if (kind === 'transcript') {
         if (provider) this.store.settingSet(`podcast.provider.${id}`, provider);
         else this.store.settingRemove(`podcast.provider.${id}`);
         this.store.settingRemove(`podcast.elevenlabsDispatched.${id}`);
       }
+    } else if (promotingPolicyTranscript && existing.state === 'queued') {
+      if (requestToken) this.store.settingSet(`podcast.request.${id}.${kind}`, requestToken);
+      else this.store.settingRemove(`podcast.request.${id}.${kind}`);
+      if (provider) this.store.settingSet(`podcast.provider.${id}`, provider);
+      else this.store.settingRemove(`podcast.provider.${id}`);
+      this.store.settingRemove(`podcast.elevenlabsDispatched.${id}`);
+      this.store.podcasts.promoteManual(id, kind);
+    } else if (existing.state === 'running' && kind === 'transcript' && !automatic && !policyFollowUp) {
+      const activeProvider = this.store.settingGet(`podcast.provider.${id}`);
+      if (provider && activeProvider !== provider) {
+        throw new PodcastError('A transcript is already running for this episode. Wait for it to finish or cancel it first.', 'busy');
+      }
+      if (promotingPolicyTranscript) {
+        if (existingApproval?.token) this.store.settingSet(`podcast.request.${id}.${kind}`, existingApproval.token);
+        else this.store.settingRemove(`podcast.request.${id}.${kind}`);
+        this.store.podcasts.promoteManual(id, kind);
+      }
     }
     this.store.podcasts.enqueue(id, kind, automatic);
-    if (!automatic && kind === 'transcript') this.store.settingRemove(`podcast.noTranscript.${id}`);
+    if (!automatic && !policyFollowUp && kind === 'transcript') this.store.settingRemove(`podcast.noTranscript.${id}`);
   }
   /** Runs both lanes until neither has anything left, including jobs one lane queues for the other. */
   start(): Promise<void> {
@@ -1082,10 +1166,19 @@ export class PodcastLibrary {
       const heartbeat = setInterval(() => {
         try {
           if (this.closed || !this.store.podcasts.heartbeat(token, this.now())) controller.abort();
-          else if (job.automatic && !job.localFile) {
+          else if (!job.localFile) {
             const sourceId = this.item(job.itemId).sourceId;
             const settings = this.settings(sourceId);
-            if (!this.source(sourceId).enabled || (!settings.hours.length && !settings.newEpisodes && !settings.queueNewEpisodes)) { this.store.podcasts.cancelAutomatic(sourceId); controller.abort(); }
+            // Read current persisted automatic/policy status so an explicit request promoting a running job is never aborted.
+            const stillAutomatic = this.store.podcasts.isAutomatic(token);
+            const policyTranscript = job.kind === 'transcript' && (stillAutomatic || Boolean(this.readRequestApproval(job.itemId, 'transcript')?.policy));
+            if (stillAutomatic && (!this.source(sourceId).enabled || (!settings.hours.length && !settings.newEpisodes && !settings.queueNewEpisodes))) {
+              this.store.podcasts.cancelAutomatic(sourceId);
+              controller.abort();
+            } else if (policyTranscript && settings.transcripts === 'manual') {
+              this.cancelPolicyTranscripts(sourceId);
+              controller.abort();
+            }
           }
         } catch { controller.abort(); }
       }, 2000);
@@ -1093,18 +1186,28 @@ export class PodcastLibrary {
       const temporary = this.path(`${randomUUID()}.partial`);
       const cleanup = { unpublished: null as string | null };
       try {
-        const { item, settings, tools, approval } = this.store.atomically(() => {
+        const { item, settings, tools, approval, stillAutomatic, policyTranscript } = this.store.atomically(() => {
           const item = this.item(job.itemId);
-          const requestToken = this.store.settingGet(`podcast.request.${item.id}.${job.kind}`);
+          const requestRecord = this.readRequestApproval(item.id, job.kind);
+          const requestToken = requestRecord?.token ?? null;
           const context = this.requestContext(item.id);
           if (requestToken && this.requestPreview(item.id, job.kind, context).token !== requestToken) throw new PodcastError('This episode changed after approval. Request the job again.');
-          return { item, settings: context.settings, tools: context.tools, approval: requestToken ? JSON.stringify(context) : null };
+          const currentAutomatic = this.store.podcasts.isAutomatic(token);
+          return {
+            item,
+            settings: context.settings,
+            tools: context.tools,
+            approval: requestToken ? JSON.stringify(context) : null,
+            stillAutomatic: currentAutomatic,
+            policyTranscript: job.kind === 'transcript' && (currentAutomatic || Boolean(requestRecord?.policy)),
+          };
         });
-        if (job.automatic && !job.localFile && (!this.source(item.sourceId).enabled || (!settings.hours.length && !settings.newEpisodes && !settings.queueNewEpisodes))) throw new PodcastError('Automatic downloads are paused.');
+        if (stillAutomatic && !job.localFile && (!this.source(item.sourceId).enabled || (!settings.hours.length && !settings.newEpisodes && !settings.queueNewEpisodes))) throw new PodcastError('Automatic downloads are paused.');
+        if (policyTranscript && !job.localFile && settings.transcripts === 'manual') throw new PodcastError('Automatic transcription is paused.');
         if (job.kind === 'download') {
           await this.runDownloadJob(job, item, approval, token, temporary, controller.signal, cleanup);
         } else {
-          await this.runTranscriptJob(job, item, settings, tools, token, temporary, controller.signal);
+          await this.runTranscriptJob(job, item, settings, tools, token, temporary, controller.signal, policyTranscript);
         }
         if (!this.closed) this.store.podcasts.finish(token, null);
       } catch (error) {
@@ -1113,7 +1216,7 @@ export class PodcastLibrary {
             this.store.settingRemove(`podcast.provider.${job.itemId}`);
             this.store.settingRemove(`podcast.elevenlabsDispatched.${job.itemId}`);
           }
-          this.store.podcasts.finish(token, error instanceof Error && /^(No audio|Not enough|Set up|Add your ElevenLabs|ElevenLabs |Automatic downloads|Local transcription|This episode|Podcast audio for the whole library)/.test(error.message) ? error.message : 'Podcast processing failed or was interrupted. You can retry this episode.');
+          this.store.podcasts.finish(token, error instanceof Error && /^(No audio|Not enough|Set up|Add your ElevenLabs|ElevenLabs |Automatic downloads|Automatic transcription|Local transcription|This episode|Podcast audio for the whole library)/.test(error.message) ? error.message : 'Podcast processing failed or was interrupted. You can retry this episode.');
         }
       } finally {
         clearInterval(heartbeat); this.active.delete(lane);
@@ -1170,8 +1273,8 @@ export class PodcastLibrary {
       : !this.store.podcasts.transcript(item.id) && (followUp === 'local' || Boolean(item.podcast?.transcripts.length));
     if (followUp !== 'manual' && needsTranscript && !this.store.settingGet(`podcast.noTranscript.${item.id}`)) this.store.atomically(() => {
       if (approval && JSON.stringify(this.requestContext(item.id)) !== approval) throw new PodcastError('This episode changed after approval. Request the follow-up again.');
-      const previewToken = approval || context.preference === 'prefer-local' ? this.requestPreview(item.id, 'transcript', context).token : undefined;
-      this.enqueue(item.id, 'transcript', job.automatic, previewToken);
+      const previewToken = this.requestPreview(item.id, 'transcript', context).token;
+      this.enqueue(item.id, 'transcript', job.automatic, previewToken, undefined, true);
     });
   }
   private async resolveTranscriptAudio(
@@ -1205,6 +1308,7 @@ export class PodcastLibrary {
     token: string,
     temporary: string,
     signal: AbortSignal,
+    policyTranscript = job.automatic,
   ) {
     const preferred = [...(item.podcast?.transcripts ?? [])].sort((a, b) => Number(!['text/vtt', 'application/x-subrip', 'application/json'].includes(a.type)) - Number(!['text/vtt', 'application/x-subrip', 'application/json'].includes(b.type)))[0];
     const requestedProvider = !job.localFile && !job.automatic ? this.store.settingGet(`podcast.provider.${item.id}`) : undefined;
@@ -1246,6 +1350,7 @@ export class PodcastLibrary {
       segments = parsed.segments;
       speakers = parsed.speakers;
     } else if (!job.localFile && requestedProvider !== 'local' && this.publisherFirst(item, settings.transcripts) && preferred) {
+      if (policyTranscript && settings.transcripts === 'manual') throw new PodcastError('Automatic transcription is paused.');
       this.setProgress('transcript', token, { provider: 'publisher', stage: 'fetching', progress: null });
       this.folder();
       const fetched = await this.fetcher(preferred.url, temporary, { signal, maxBytes: 2 * MiB, audio: false });
@@ -1254,7 +1359,7 @@ export class PodcastLibrary {
       origin = 'local';
       this.setProgress('transcript', token, { provider: 'local', stage: 'converting', progress: null });
       if (!transcriptionStatus(tools).available) throw new PodcastError('Set up local transcription in Settings first.', 'not_set_up');
-      if (job.automatic && !job.localFile && settings.transcripts !== 'local' && settings.transcripts !== 'local-only') throw new PodcastError('Local transcription is not enabled for this show.');
+      if (policyTranscript && !job.localFile && settings.transcripts !== 'local' && settings.transcripts !== 'local-only') throw new PodcastError('Local transcription is not enabled for this show.');
       const resolved = await this.resolveTranscriptAudio(item, token, temporary, signal, {
         requireLocalFile: job.localFile,
         forbidDownload: job.automatic && settings.transcripts === 'local-only',
@@ -1277,7 +1382,7 @@ export class PodcastLibrary {
       this.store.settingRemove(`podcast.provider.${item.id}`);
       this.store.settingRemove(`podcast.elevenlabsDispatched.${item.id}`);
     });
-    this.maybeGenerateChapters(item.id, job.automatic);
+    this.maybeGenerateChapters(item.id, this.store.podcasts.isAutomatic(token));
   }
   private async chapters(id: string, url: string | undefined, token: string, signal: AbortSignal) {
     if (!url) return;
@@ -1338,7 +1443,7 @@ export class PodcastLibrary {
     const duration = this.store.podcasts.fileChapters(id, state.file)?.duration || state.duration;
     if (duration && end > duration + 0.05) throw new PodcastError('Choose a range within this recording.');
     const program = ffmpegExecutable(this.tools);
-    if (!program) throw new PodcastError('Set up FFmpeg in Settings → Tools to export audio clips.', 'not_set_up');
+    if (!program) throw new PodcastError('Set up FFmpeg in Settings → Podcasts to export audio clips.', 'not_set_up');
     if (this.clipping) throw new PodcastClipBusy('Another clip is being exported.');
     const controller = new AbortController();
     this.clipping = controller;

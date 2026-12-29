@@ -293,7 +293,7 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
           <SourceKeep sourceId={source.id} onNavigate={onClose} />
         </>
       ) : activeTab === 'downloads' ? (
-        <PodcastSettings key={source.id} sourceId={source.id} includeExtras={false} />
+        <PodcastSettings key={source.id} sourceId={source.id} />
       ) : activeTab === 'playback' ? (
         <PlaybackSettings key={source.id} sourceId={source.id} />
       ) : activeTab === 'related' ? (

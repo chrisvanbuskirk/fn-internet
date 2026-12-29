@@ -138,6 +138,8 @@ export interface LocalModelSettings {
   defaultModel: string | null;
   searchProvider: DelegatedSearchProvider | null;
   endpointId: string;
+  /** Endpoint ID that owns the currently stored `localModel.apiKey`, or null when unbound/no key. */
+  keyBoundEndpointId?: string | null;
 }
 
 export interface LocalModelProbe {
@@ -150,6 +152,7 @@ export interface LocalModelProbe {
 export interface LocalModelConfigView {
   configured: boolean;
   baseUrl: string | null;
+  endpointId: string | null;
   defaultModel: string | null;
   searchProvider: DelegatedSearchProvider | null;
   configuredSearchProviders: LocalModelSearchProviderOption[];
@@ -187,7 +190,7 @@ type LocalHttpTransport = (request: {
 
 interface LocalModelSource {
   config(): LocalModelSettings | null;
-  apiKey(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean };
+  apiKey(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean; unbound?: boolean };
   generation(): number;
 }
 
@@ -904,6 +907,9 @@ export class LocalModelRuntime implements AgentRuntime {
       return { reachable: false, models: [], problem: error instanceof Error ? error.message : 'Local model URL is invalid.', checkedAt };
     }
     const key = this.source.apiKey();
+    if (key.unbound) {
+      return { reachable: false, models: [], problem: 'The saved local model API key is not bound to this server. Enter this server’s key or remove the saved key in Settings → Agent.', checkedAt };
+    }
     if (key.unreadable) {
       return { reachable: false, models: [], problem: 'The saved local model API key cannot be read. Remove and save it again in Settings → Agent.', checkedAt };
     }
@@ -945,15 +951,15 @@ export class LocalModelRuntime implements AgentRuntime {
     }
   }
 
-  private async cachedOrProbe(timeoutMs: number, force = false, signal?: AbortSignal): Promise<{ config: LocalModelSettings | null; probe: LocalModelProbe }> {
+  private async cachedOrProbe(timeoutMs: number, force = false, signal?: AbortSignal): Promise<{ config: LocalModelSettings | null; generation: number; probe: LocalModelProbe }> {
     const config = this.source.config();
     const generation = this.source.generation();
     if (!config) {
       this.cachedProbe = null;
-      return { config: null, probe: { reachable: false, models: [], problem: null, checkedAt: null } };
+      return { config: null, generation, probe: { reachable: false, models: [], problem: null, checkedAt: null } };
     }
     if (!force && this.cachedProbe && this.cachedProbe.generation === generation && this.now() < this.cachedProbe.until) {
-      return { config, probe: this.cachedProbe.probe };
+      return { config, generation, probe: this.cachedProbe.probe };
     }
     const seq = ++this.probeSeq;
     const probe = await this.probeModels(config, timeoutMs, signal);
@@ -961,7 +967,7 @@ export class LocalModelRuntime implements AgentRuntime {
     if (seq === this.probeSeq && this.source.generation() === generation) {
       this.cachedProbe = { generation, until: this.now() + PROBE_CACHE_MS, probe };
     }
-    return { config, probe };
+    return { config, generation, probe };
   }
 
   lastProbe(): LocalModelProbe {
@@ -978,9 +984,14 @@ export class LocalModelRuntime implements AgentRuntime {
    * stops at the first words or tool call, and no tool runs, so nothing of the library is read or sent.
    */
   async testConnection(question: Pick<TurnInput, 'system' | 'prompt' | 'tools' | 'localHint'>, signal?: AbortSignal): Promise<LocalModelTestResult> {
-    const { config, probe } = await this.cachedOrProbe(MODELS_TIMEOUT_MS, true, signal);
+    const { config, generation, probe } = await this.cachedOrProbe(MODELS_TIMEOUT_MS, true, signal);
     const result = (ok: boolean, message: string): LocalModelTestResult => ({ ok, message, models: probe.models, checkedAt: probe.checkedAt ?? new Date(this.now()).toISOString() });
     if (!config) return result(false, 'Enter a local or Tailscale server URL first.');
+    const startedDefaultModel = config.defaultModel;
+    const configChanged = () => this.source.generation() !== generation || this.source.config()?.defaultModel !== startedDefaultModel;
+    if (configChanged()) {
+      return result(false, 'The local model server changed while testing. Try again.');
+    }
     const model = resolveEffectiveModel(config.defaultModel, probe.models);
     if (!model) return result(false, probe.problem ?? 'Could not reach the local model server.');
 
@@ -989,9 +1000,19 @@ export class LocalModelRuntime implements AgentRuntime {
     const stop = AbortSignal.any([answered.signal, AbortSignal.timeout(TEST_TIMEOUT_MS), ...(signal ? [signal] : [])]);
     const callTool = async () => { answered.abort(); return { status: 'refused' }; };
     for await (const event of this.turn({ ...question, model, callTool }, stop)) {
+      if (configChanged()) {
+        return result(false, 'The local model server changed while testing. Try again.');
+      }
       if (event.type === 'failed') return result(false, `Connected to ${host}, but ${model} couldn't answer. ${event.message}`);
-      // Words, or a tool that isn't ours, which a chat stops at but still shows the model can answer.
-      answered.abort();
+      if (event.type === 'foreign_tool') {
+        return result(false, `Connected to ${host}, but ${model} tried to call an unrecognized tool (“${event.name}”). Try another model or check its tool-calling setup.`);
+      }
+      if (event.type === 'text' && event.text.length > 0) {
+        answered.abort();
+      }
+    }
+    if (configChanged()) {
+      return result(false, 'The local model server changed while testing. Try again.');
     }
     if (!answered.signal.aborted) return result(false, `Connected to ${host}, but ${model} didn't answer within two minutes. It may still be loading, so try again.`);
     return result(true, `Connected to ${host} (${probe.models.length === 1 ? '1 model' : `${probe.models.length} models`} available). ${model} answered a test question.`);
@@ -1057,6 +1078,10 @@ export class LocalModelRuntime implements AgentRuntime {
       return;
     }
     const key = this.source.apiKey();
+    if (key.unbound) {
+      yield { type: 'failed', code: 'refused_start', message: 'The saved local model API key is not bound to this server. Enter this server’s key or remove the saved key in Settings → Agent.' };
+      return;
+    }
     if (key.unreadable) {
       yield { type: 'failed', code: 'refused_start', message: 'The saved local model API key cannot be read. Remove and save it again in Settings → Agent.' };
       return;

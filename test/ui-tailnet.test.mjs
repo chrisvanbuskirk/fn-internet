@@ -18,3 +18,15 @@ test("the usual port is the shell's own default", () => {
   const port = /DEFAULT_PORT: u16 = (\d+);/.exec(readFileSync(new URL('../src-tauri/src/settings.rs', import.meta.url), 'utf8'))?.[1];
   assert.match(tailnetConflict(8444, `http://127.0.0.1:${port}`), /usually runs/);
 });
+
+test('TCP and plain HTTP conflicts never claim HTTPS or recommend --https off', () => {
+  const tcp = tailnetConflict(8444, '127.0.0.1:22', 'tcp');
+  assert.match(tcp, /^Tailscale already forwards TCP port 8444 to 127\.0\.0\.1:22\./);
+  assert.doesNotMatch(tcp, /HTTPS|--https|another copy/);
+  assert.match(tcp, /tailscale serve status\.$/);
+
+  const http = tailnetConflict(8444, 'http://127.0.0.1:9000', 'http');
+  assert.match(http, /^Tailscale already sends HTTP port 8444 to 127\.0\.0\.1:9000\./);
+  assert.doesNotMatch(http, /HTTPS|--https|another copy/);
+  assert.match(http, /tailscale serve status\.$/);
+});

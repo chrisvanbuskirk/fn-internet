@@ -17,7 +17,8 @@ import { citationParts } from './citations.js';
 import { libraryFault, RefusedError } from './failures.js';
 import { BLOGROLL_EXCLUDED_HOSTS, extractItemLinks, normalizeLink } from './links.js';
 import { postDetails, postWords, type PostDetails } from './posts.js';
-import { xFeedSettings, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
+import { xFeedSettings, xFeedSettingsRevision, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
+import { DEFAULT_REFRESH_HOURS } from './schedule.js';
 import { youtubeImage } from '../connectors/images.js';
 import { itemPosition, listPosition } from './item-position.js';
 import { profileUrl } from './profiles.js';
@@ -331,6 +332,188 @@ export function forgetPodcastChoices(path: string): void {
   } finally { db.close(); }
 }
 
+const X_BUDGET_LOCKED = 'x.budgetLocked';
+
+interface XBudgetLock {
+  all: boolean;
+  accounts: string[];
+  days: string[];
+}
+
+const EDGE_WHITESPACE_OR_CONTROL = /^[\p{White_Space}\p{Cc}\p{Cf}]+|[\p{White_Space}\p{Cc}\p{Cf}]+$/gu;
+/** Strips leading/trailing Unicode whitespace and control/format characters (including U+0085 NEL, tabs, NBSP). */
+function trimAccountId(value: unknown): string {
+  return typeof value === 'string' ? value.replace(EDGE_WHITESPACE_OR_CONTROL, '') : '';
+}
+/** Canonical account ID: non-empty string with no leading or trailing Unicode whitespace or control/format characters. */
+function isCanonicalAccountId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && trimAccountId(value) === value;
+}
+
+/** True when a JSON object string declares any top-level key more than once (catching duplicates JSON.parse silently collapses). */
+function hasDuplicateTopLevelJsonKey(raw: string): boolean {
+  const seen = new Set<string>();
+  let i = 0;
+  const n = raw.length;
+  const skipWs = () => { while (i < n && /\s/.test(raw[i]!)) i += 1; };
+  const readString = (): string | null => {
+    if (raw[i] !== '"') return null;
+    const start = i;
+    i += 1;
+    while (i < n) {
+      const ch = raw[i]!;
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === '"') {
+        i += 1;
+        try { return JSON.parse(raw.slice(start, i)) as string; } catch { return null; }
+      }
+      i += 1;
+    }
+    return null;
+  };
+  skipWs();
+  if (raw[i] !== '{') return false;
+  let depth = 1;
+  i += 1;
+  let expectKey = true;
+  while (i < n && depth > 0) {
+    skipWs();
+    const ch = raw[i];
+    if (ch === undefined) break;
+    if (ch === '"') {
+      const str = readString();
+      if (str === null) return true;
+      if (depth === 1 && expectKey) {
+        if (seen.has(str)) return true;
+        seen.add(str);
+        expectKey = false;
+      }
+      continue;
+    }
+    if (ch === '{' || ch === '[') { depth += 1; i += 1; continue; }
+    if (ch === '}' || ch === ']') { depth -= 1; i += 1; continue; }
+    if (depth === 1 && ch === ',') { expectKey = true; i += 1; continue; }
+    i += 1;
+  }
+  return false;
+}
+
+const failClosedBudgetLock = (): XBudgetLock => ({ all: true, accounts: [], days: exhaustionDays() });
+
+function parseBudgetLock(raw: unknown): XBudgetLock | null {
+  if (raw === undefined || raw === null) return null;
+  try {
+    if (typeof raw === 'string' && hasDuplicateTopLevelJsonKey(raw)) return failClosedBudgetLock();
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return failClosedBudgetLock();
+    }
+    const record = parsed as Record<string, unknown>;
+    if (!Object.keys(record).every(key => key === 'all' || key === 'accounts' || key === 'days')) {
+      return failClosedBudgetLock();
+    }
+    if (typeof record.all !== 'boolean' || !Array.isArray(record.accounts) || !Array.isArray(record.days)) {
+      return failClosedBudgetLock();
+    }
+    if (!record.accounts.every(isCanonicalAccountId)) {
+      return failClosedBudgetLock();
+    }
+    if (record.days.length === 0 || !record.days.every(validCalendarDay)) {
+      return failClosedBudgetLock();
+    }
+    const all = record.all;
+    const accounts = [...new Set(record.accounts)];
+    const days = [...new Set(record.days)];
+    if (!all && accounts.length === 0) return failClosedBudgetLock();
+    return { all, accounts, days };
+  } catch {
+    return failClosedBudgetLock();
+  }
+}
+
+/** Records a fail-closed X budget lock in a library when live spending could not be verified (for example after a damaged live DB restore). */
+export function lockXBudget(path: string): void {
+  const db = new DatabaseSync(path);
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'library_settings'").get()) return;
+    const existing = db.prepare('SELECT value FROM library_settings WHERE key = ?').get(X_BUDGET_LOCKED) as { value?: unknown } | undefined;
+    const merged = mergeBudgetLocks(
+      existing !== undefined ? parseBudgetLock(existing.value) : null,
+      { all: true, accounts: [], days: exhaustionDays() },
+    );
+    if (merged) db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)').run(X_BUDGET_LOCKED, JSON.stringify(merged));
+  } finally {
+    db.close();
+  }
+}
+
+function mergeBudgetLocks(a: XBudgetLock | null, b: XBudgetLock | null): XBudgetLock | null {
+  if (!a) return b;
+  if (!b) return a;
+  return {
+    all: a.all || b.all,
+    accounts: [...new Set([...a.accounts, ...b.accounts])],
+    days: [...new Set([...a.days, ...b.days])],
+  };
+}
+
+/** Strictly validates a YYYY-MM-DD calendar date (rejecting impossible dates like 2026-02-30). */
+function validCalendarDay(day: unknown): day is string {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const year = Number(day.slice(0, 4));
+  const month = Number(day.slice(5, 7));
+  const mday = Number(day.slice(8, 10));
+  const date = new Date(Date.UTC(year, month - 1, mday));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === mday;
+}
+
+/** Upper bound for any plausible single-day X ledger entry ($1,000,000/day = 10,000x the $100 max daily cap), preventing multi-day aggregate safe-integer overflow. */
+const MAX_DAILY_MICROS = 1_000_000_000_000n;
+
+/** Validates SQLite `typeof(used_micros)` + `CAST(used_micros AS TEXT)` without throwing on oversized 64-bit ints or accepting reals/negatives/implausible totals. */
+function parseSafeNonNegativeMicros(type: unknown, text: unknown): number | null {
+  if (type !== 'integer' || typeof text !== 'string' || !/^\d+$/.test(text)) return null;
+  try {
+    const big = BigInt(text);
+    if (big < 0n || big > MAX_DAILY_MICROS) return null;
+    return Number(big);
+  } catch {
+    return null;
+  }
+}
+
+/** Denver budget days spanning yesterday, today, and tomorrow so unverified ledgers block paid spend across timezone boundaries. */
+function exhaustionDays(now = Date.now()): string[] {
+  return [...new Set([budgetDay(now - 86_400_000), budgetDay(now), budgetDay(now + 86_400_000)])];
+}
+
+/** Normalizes stored schedule hours identically to `InternetService` (deduplicated sorted integers 0..23, max 24). Rejects non-strings. */
+function normalizeStoredScheduleHours(raw: unknown, allowEmpty: boolean): number[] | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length > 24) return null;
+    if (!allowEmpty && parsed.length === 0) return null;
+    if (!parsed.every(v => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 23)) return null;
+    return [...new Set(parsed as number[])].sort((a, b) => a - b);
+  } catch {
+    return null;
+  }
+}
+
+/** Parses and canonicalizes stored X feed JSON in JS (preventing SQLite duplicate-key divergence), failing closed to disabled defaults if malformed. */
+function canonicalXSettings(raw: unknown, forceDisabled: boolean): { json: string; valid: boolean } {
+  const safeDisabled = JSON.stringify({ ...xFeedSettings.parse({}), enabled: false });
+  if (typeof raw !== 'string') return { json: safeDisabled, valid: false };
+  try {
+    const parsed = xFeedSettings.safeParse(JSON.parse(raw));
+    if (!parsed.success) return { json: safeDisabled, valid: false };
+    return { json: JSON.stringify(forceDisabled ? { ...parsed.data, enabled: false } : parsed.data), valid: true };
+  } catch {
+    return { json: safeDisabled, valid: false };
+  }
+}
+
 /**
  * A restored library goes back to keeping everything, fails closed on host permissions/endpoints/mirrors, and expires open
  * cards. It keeps making automatic backups if it did, but only in its own folder: a second one may be another library's now.
@@ -340,7 +523,10 @@ export function keepEverything(path: string): void {
   const db = new DatabaseSync(path);
   try {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
+    let existingBudgetLock: XBudgetLock | null = null;
     if (tables.has('library_settings')) {
+      const existingLockRow = db.prepare('SELECT value FROM library_settings WHERE key = ?').get(X_BUDGET_LOCKED) as { value?: unknown } | undefined;
+      if (existingLockRow !== undefined) existingBudgetLock = parseBudgetLock(existingLockRow.value);
       db.prepare("DELETE FROM library_settings WHERE key LIKE 'retention.%' OR key LIKE 'channel.%' OR key IN (?, ?, ?, ?, ?)").run(
         LIBRARY_ID,
         ONBOARDING_STATE,
@@ -349,17 +535,60 @@ export function keepEverything(path: string): void {
         'speech.settings',
       );
       db.exec(`DELETE FROM library_settings WHERE ${PODCAST_JOB_KEYS}`);
+      // Clear backup podcast download/chapter/cleanup policies so a restore never fails open when the live library leaves them unset.
+      db.exec("DELETE FROM library_settings WHERE key LIKE 'podcast.%' AND key NOT LIKE 'podcast.noTranscript.%'");
       db.prepare("UPDATE library_settings SET value = json_remove(json_set(value, '$.copyTo', NULL, '$.lastAutoAt', NULL, '$.lastAutoError', NULL), '$.firstAt') WHERE key = ? AND json_valid(value)").run(BACKUP_SETTINGS);
-      // Fail closed on agent sharing unless the live host library's current sharing settings are carried forward on in-app restore.
+      // Fail closed on agent sharing and X scheduled collection unless live host settings are carried forward on in-app restore.
       db.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('agent.readable', '[]')").run();
+      db.prepare("INSERT OR REPLACE INTO library_settings(key, value) VALUES ('schedule.section.x', '[]')").run();
     }
     if (tables.has('podcast_release_alerts')) db.exec('DELETE FROM podcast_release_alerts');
     if (tables.has('podcast_jobs')) db.exec('DELETE FROM podcast_jobs');
     if (tables.has('podcast_episodes')) db.exec('UPDATE podcast_episodes SET file = NULL, bytes = 0, mime = NULL, downloaded_at = NULL');
     if (tables.has('podcast_garbage')) db.exec('DELETE FROM podcast_garbage');
-    if (db.prepare('PRAGMA table_info(sources)').all().some(column => column.name === 'retention')) db.exec('UPDATE sources SET retention = NULL');
+    const sourceColumns = tables.has('sources') ? new Set(db.prepare('PRAGMA table_info(sources)').all().map(column => String(column.name))) : new Set<string>();
+    if (sourceColumns.has('retention')) db.exec('UPDATE sources SET retention = NULL');
+    if (sourceColumns.has('podcast_notify')) db.exec("UPDATE sources SET podcast_notify = 0 WHERE connector_id = 'podcast'");
+    if (sourceColumns.has('podcast_playback')) db.exec("UPDATE sources SET podcast_playback = NULL WHERE connector_id = 'podcast'");
+    let derivedBudgetLock: XBudgetLock | null = null;
+    if (tables.has('x_post_budget')) {
+      // Read rowid and used_micros as TEXT so oversized 64-bit SQLite integers never throw ERR_OUT_OF_RANGE.
+      const budgetRows = db.prepare('SELECT CAST(rowid AS TEXT) AS rid, account_id, day, typeof(used_micros) AS t, CAST(used_micros AS TEXT) AS v FROM x_post_budget').all() as Record<string, unknown>[];
+      const delRow = db.prepare('DELETE FROM x_post_budget WHERE CAST(rowid AS TEXT) = ?');
+      const badAccounts = new Set<string>();
+      let lockAll = false;
+      for (const row of budgetRows) {
+        const canonical = isCanonicalAccountId(row.account_id);
+        const trimmed = trimAccountId(row.account_id);
+        const day = row.day;
+        const micros = parseSafeNonNegativeMicros(row.t, row.v);
+        if (!canonical || !validCalendarDay(day) || micros === null) {
+          delRow.run(String(row.rid));
+          if (trimmed) badAccounts.add(trimmed);
+          else lockAll = true;
+        }
+      }
+      if (lockAll || badAccounts.size > 0) {
+        // Represent unverifiable accounting separately from verified expenditure so valid spending history stays intact.
+        derivedBudgetLock = { all: lockAll, accounts: [...badAccounts], days: exhaustionDays() };
+      }
+    }
+    const mergedBackupLock = mergeBudgetLocks(existingBudgetLock, derivedBudgetLock);
+    if (mergedBackupLock && tables.has('library_settings')) {
+      db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)').run(X_BUDGET_LOCKED, JSON.stringify(mergedBackupLock));
+    }
+    // Always canonicalize and stop shared X paid collection on restore (retaining an explicit disabled row even if JSON was malformed so legacy per-source X never wakes up).
+    let xFeedCount = 0;
+    if (tables.has('x_feed_state')) {
+      const rows = db.prepare('SELECT account_id, settings FROM x_feed_state').all() as { account_id: unknown; settings: unknown }[];
+      const update = db.prepare('UPDATE x_feed_state SET settings = ? WHERE account_id = ?');
+      for (const row of rows) {
+        update.run(canonicalXSettings(row.settings, true).json, String(row.account_id));
+      }
+      xFeedCount = rows.length;
+    }
     // Pause individual per-source X sources by default when no shared X feed state is present so an old backup can't trigger unbudgeted paid reads.
-    if (tables.has('sources') && (!tables.has('x_feed_state') || Number(db.prepare('SELECT COUNT(*) AS c FROM x_feed_state').get()?.c ?? 0) === 0)) {
+    if (tables.has('sources') && xFeedCount === 0) {
       db.exec("UPDATE sources SET enabled = 0 WHERE connector_id = 'x'");
     }
     // A restored copy makes no model requests by itself until a person turns its automations back on.
@@ -573,63 +802,143 @@ const HOST_SETTING_KEYS = [
  * Fails closed on SQLITE_BUSY/SQLITE_LOCKED; skips cleanly, and returns false, only when `from` is damaged.
  */
 export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
-  let spent: Record<string, unknown>[] = [];
+  let spent: { accountId: string; day: string; usedMicros: number }[] = [];
+  const badBudgetAccounts = new Set<string>();
+  let lockAllBudget = false;
+  let liveBudgetLock: XBudgetLock | null = null;
   let xFeedRows: Record<string, unknown>[] = [];
   let hasXFeedTable = false;
   let reconcileRows: Record<string, unknown>[] = [];
   const hostSettings = new Map<string, string | null>();
+  let hasLibrarySettings = false;
+  let liveScheduleX: { present: boolean; value: unknown } = { present: false, value: undefined };
+  let liveScheduleDefault: { present: boolean; value: unknown } = { present: false, value: undefined };
   let channelAttempts: { key: string; value: string }[] = [];
   let podcastChoices: { key: string; value: string }[] = [];
-  let bindings: { key: string; value: string }[] = [];
+  let podcastSourcePrefs: { id: string; url: string | null; playback: string | null; notify: number }[] = [];
   let disabledXSources = false;
-  try {
-    const tables = new Set(fromDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
-    if (tables.has('x_post_budget')) {
-      spent = fromDb.prepare('SELECT account_id, day, used_micros FROM x_post_budget').all();
+  const readSection = (fn: () => void): boolean => {
+    try { fn(); return true; }
+    catch (error) {
+      if (libraryFault(error) === 'busy') throw error;
+      return false;
     }
-    if (tables.has('x_feed_state')) {
-      hasXFeedTable = true;
+  };
+
+  let tables = new Set<string>();
+  if (!readSection(() => {
+    tables = new Set(fromDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
+  })) {
+    lockXBudget(to);
+    return false;
+  }
+
+  // Read X spending controls and account state independently so a malformed row in another table or missing library_settings never drops spending limits.
+  // Always preserve every verified spending row untouched; represent unverifiable ledgers via `x.budgetLocked` rather than
+  // overwriting valid spending history with synthetic expenditure, and retain affected account IDs regardless of date validity or x_feed_state presence.
+  let budgetReadable = false;
+  if (tables.has('x_post_budget')) {
+    let allValid = true;
+    const readOk = readSection(() => {
+      const rawRows = fromDb.prepare('SELECT account_id, day, typeof(used_micros) AS t, CAST(used_micros AS TEXT) AS v FROM x_post_budget').all() as Record<string, unknown>[];
+      for (const row of rawRows) {
+        const canonical = isCanonicalAccountId(row.account_id);
+        const trimmed = trimAccountId(row.account_id);
+        const day = row.day;
+        const micros = parseSafeNonNegativeMicros(row.t, row.v);
+        if (canonical && validCalendarDay(day) && micros !== null) {
+          spent.push({ accountId: row.account_id as string, day, usedMicros: micros });
+        } else {
+          allValid = false;
+          if (trimmed) badBudgetAccounts.add(trimmed);
+          else lockAllBudget = true;
+        }
+      }
+    });
+    if (!readOk) lockAllBudget = true;
+    budgetReadable = readOk && allValid;
+  } else {
+    lockAllBudget = true;
+  }
+  if (tables.has('x_feed_state')) {
+    readSection(() => {
       xFeedRows = fromDb.prepare('SELECT account_id, settings, cursor, last_checked_at, last_attempt_at, last_error FROM x_feed_state').all();
-    }
-    if (tables.has('account_reconciliation')) {
+      hasXFeedTable = true;
+    });
+  }
+  if (tables.has('account_reconciliation')) {
+    readSection(() => {
       reconcileRows = fromDb.prepare('SELECT provider, account_id, last_checked_at, last_attempt_at, next_check_at, last_error FROM account_reconciliation').all();
-    }
-    if (tables.has('sources')) {
+    });
+  }
+  if (tables.has('sources')) {
+    readSection(() => {
       const enabledX = Number(fromDb.prepare("SELECT COUNT(*) AS c FROM sources WHERE connector_id = 'x' AND enabled = 1 AND removed_at IS NULL").get()?.c ?? 0);
       disabledXSources = enabledX === 0;
-    }
-    if (tables.has('library_settings')) {
+    });
+    readSection(() => {
+      const fromSourceCols = new Set(fromDb.prepare('PRAGMA table_info(sources)').all().map(column => String(column.name)));
+      if (fromSourceCols.has('podcast_playback') && fromSourceCols.has('podcast_notify')) {
+        podcastSourcePrefs = (fromDb.prepare("SELECT id, CASE WHEN json_valid(config) THEN json_extract(config, '$.url') ELSE NULL END AS url, podcast_playback, podcast_notify FROM sources WHERE connector_id = 'podcast'").all() as Record<string, unknown>[])
+          .map(row => ({
+            id: String(row.id),
+            url: typeof row.url === 'string' ? row.url : null,
+            playback: typeof row.podcast_playback === 'string' ? row.podcast_playback : null,
+            notify: Number(row.podcast_notify) ? 1 : 0,
+          }));
+      }
+    });
+  }
+  if (tables.has('library_settings')) {
+    hasLibrarySettings = readSection(() => {
       const readSetting = fromDb.prepare('SELECT value FROM library_settings WHERE key = ?');
       for (const key of HOST_SETTING_KEYS) {
         const row = readSetting.get(key) as { value?: unknown } | undefined;
         hostSettings.set(key, typeof row?.value === 'string' ? row.value : null);
       }
+      const xSchedRow = readSetting.get('schedule.section.x') as { value?: unknown } | undefined;
+      liveScheduleX = { present: xSchedRow !== undefined, value: xSchedRow?.value };
+      const defaultSchedRow = readSetting.get('schedule.default') as { value?: unknown } | undefined;
+      liveScheduleDefault = { present: defaultSchedRow !== undefined, value: defaultSchedRow?.value };
+      const lockedRow = readSetting.get(X_BUDGET_LOCKED) as { value?: unknown } | undefined;
+      if (lockedRow !== undefined) liveBudgetLock = parseBudgetLock(lockedRow.value);
       const rows = (where: string) => (fromDb.prepare(`SELECT key, value FROM library_settings WHERE ${where}`).all() as { key: unknown; value: unknown }[])
         .map(row => ({ key: String(row.key), value: String(row.value) }));
       channelAttempts = rows("key LIKE 'channel.%.attempts.%'");
       podcastChoices = rows(`key LIKE 'podcast.%' AND NOT ${PODCAST_JOB_KEYS}`);
-      bindings = rows(`key IN (${LOCAL_MODEL_BINDINGS.map(key => `'${key}'`).join(', ')}) AND json_valid(value) AND json_type(value) = 'object'`);
-    }
-  } catch (error) {
-    if (libraryFault(error) === 'busy') throw error;
-    // A damaged or pre-schema live DB cannot supply current host state; keepEverything's closed defaults stand.
-    return false;
+    });
   }
+
+  const parseBindingMap = (raw: unknown): Record<string, string> => {
+    if (typeof raw !== 'string') return {};
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      return Object.fromEntries(
+        Object.entries(parsed as Record<string, unknown>).filter(([, v]) => typeof v === 'string' && v.length > 0),
+      ) as Record<string, string>;
+    } catch { return {}; }
+  };
 
   const db = new DatabaseSync(to);
   try {
-    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
-    if (tables.has('x_post_budget') && spent.length) {
+    const targetTables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => String(row.name)));
+    if (targetTables.has('x_post_budget') && spent.length) {
       const add = db.prepare('INSERT INTO x_post_budget(account_id, day, used_micros) VALUES (?, ?, ?) ON CONFLICT(account_id, day) DO UPDATE SET used_micros = MAX(used_micros, excluded.used_micros)');
-      for (const row of spent) add.run(String(row.account_id), String(row.day), Number(row.used_micros));
+      // Always preserve every verified spending row untouched without writing synthetic expenditure.
+      for (const row of spent) add.run(row.accountId, row.day, row.usedMicros);
     }
-    if (tables.has('x_feed_state') && hasXFeedTable) {
+    let sawMalformedLiveX = false;
+    if (targetTables.has('x_feed_state') && hasXFeedTable) {
       if (xFeedRows.length) {
         const upsertFeed = db.prepare('INSERT OR REPLACE INTO x_feed_state(account_id, settings, cursor, last_checked_at, last_attempt_at, last_error, lease_token, lease_until) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)');
         for (const row of xFeedRows) {
+          const accountId = String(row.account_id);
+          const normalized = canonicalXSettings(row.settings, !budgetReadable);
+          if (!normalized.valid) sawMalformedLiveX = true;
           upsertFeed.run(
-            String(row.account_id),
-            String(row.settings),
+            accountId,
+            normalized.json,
             row.cursor === null ? null : String(row.cursor),
             row.last_checked_at === null ? null : String(row.last_checked_at),
             row.last_attempt_at === null ? null : String(row.last_attempt_at),
@@ -637,11 +946,22 @@ export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
           );
         }
       }
-      if (disabledXSources && tables.has('sources')) {
+      if ((disabledXSources || sawMalformedLiveX || !budgetReadable) && targetTables.has('sources')) {
         db.exec("UPDATE sources SET enabled = 0 WHERE connector_id = 'x'");
       }
     }
-    if (tables.has('account_reconciliation') && reconcileRows.length) {
+    if (targetTables.has('library_settings')) {
+      const targetLockedRow = db.prepare('SELECT value FROM library_settings WHERE key = ?').get(X_BUDGET_LOCKED) as { value?: unknown } | undefined;
+      const targetLock = targetLockedRow !== undefined ? parseBudgetLock(targetLockedRow.value) : null;
+      const derivedLock: XBudgetLock | null = (!budgetReadable || lockAllBudget || badBudgetAccounts.size > 0)
+        ? { all: lockAllBudget, accounts: [...badBudgetAccounts], days: exhaustionDays() }
+        : null;
+      const mergedLock = mergeBudgetLocks(mergeBudgetLocks(targetLock, liveBudgetLock), derivedLock);
+      if (mergedLock) {
+        db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)').run(X_BUDGET_LOCKED, JSON.stringify(mergedLock));
+      }
+    }
+    if (targetTables.has('account_reconciliation') && reconcileRows.length) {
       const upsertRec = db.prepare('INSERT OR REPLACE INTO account_reconciliation(provider, account_id, last_checked_at, last_attempt_at, next_check_at, last_error) VALUES (?, ?, ?, ?, ?, ?)');
       for (const row of reconcileRows) {
         upsertRec.run(
@@ -654,7 +974,22 @@ export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
         );
       }
     }
-    if (tables.has('library_settings')) {
+    if (targetTables.has('sources') && podcastSourcePrefs.length && hasLibrarySettings) {
+      const toSourceCols = new Set(db.prepare('PRAGMA table_info(sources)').all().map(column => String(column.name)));
+      if (toSourceCols.has('podcast_playback') && toSourceCols.has('podcast_notify')) {
+        const byId = new Map(podcastSourcePrefs.map(row => [row.id, row]));
+        const byUrl = new Map(podcastSourcePrefs.filter(row => row.url).map(row => [row.url!, row]));
+        const toShows = db.prepare("SELECT id, CASE WHEN json_valid(config) THEN json_extract(config, '$.url') ELSE NULL END AS url FROM sources WHERE connector_id = 'podcast'").all() as Record<string, unknown>[];
+        const updateShow = db.prepare('UPDATE sources SET podcast_playback = ?, podcast_notify = ? WHERE id = ?');
+        for (const show of toShows) {
+          const id = String(show.id);
+          const url = typeof show.url === 'string' ? show.url : null;
+          const live = byId.get(id) ?? (url ? byUrl.get(url) : undefined);
+          if (live) updateShow.run(live.playback, live.notify, id);
+        }
+      }
+    }
+    if (targetTables.has('library_settings') && hasLibrarySettings) {
       const set = db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)');
       const del = db.prepare('DELETE FROM library_settings WHERE key = ?');
       for (const [key, value] of hostSettings) {
@@ -662,20 +997,70 @@ export function carryHostState(fromDb: DatabaseSync, to: string): boolean {
         if (value !== null) set.run(key, value);
         else del.run(key);
       }
+      // Preserve live effective X schedule using the scheduler's authoritative DEFAULT_REFRESH_HOURS ([7, 12, 19]) and exact
+      // normalization rules (dedup + sort). Pin schedule.section.x explicitly whenever the target backup lacks an explicit
+      // matching schedule.default (preventing subsequent startup scheduleSeed() from widening paid X refreshes).
+      // Any malformed or non-string live X or default schedule fails closed to [].
+      if (liveScheduleX.present) {
+        const liveXHours = normalizeStoredScheduleHours(liveScheduleX.value, true);
+        set.run('schedule.section.x', JSON.stringify(liveXHours ?? []));
+      } else if (liveScheduleDefault.present && normalizeStoredScheduleHours(liveScheduleDefault.value, false) === null) {
+        set.run('schedule.section.x', '[]');
+      } else {
+        const liveDefaultHours = liveScheduleDefault.present ? normalizeStoredScheduleHours(liveScheduleDefault.value, false) : null;
+        const effectiveLive = liveDefaultHours ?? [...DEFAULT_REFRESH_HOURS];
+        const targetDefaultRow = db.prepare("SELECT value FROM library_settings WHERE key = 'schedule.default'").get() as { value?: unknown } | undefined;
+        const targetDefaultHours = targetDefaultRow !== undefined ? normalizeStoredScheduleHours(targetDefaultRow.value, false) : null;
+        if (targetDefaultHours !== null && JSON.stringify(effectiveLive) === JSON.stringify(targetDefaultHours)) {
+          del.run('schedule.section.x');
+        } else {
+          set.run('schedule.section.x', JSON.stringify(effectiveLive));
+        }
+      }
       for (const row of channelAttempts) {
         const existing = db.prepare('SELECT value FROM library_settings WHERE key = ?').get(row.key) as { value?: unknown } | undefined;
         const maxCount = Math.max(Number(existing?.value ?? 0) || 0, Number(row.value) || 0);
         set.run(row.key, JSON.stringify(maxCount));
       }
       for (const row of podcastChoices) set.run(row.key, row.value);
-      const bind = db.prepare(`INSERT INTO library_settings(key, value) VALUES (?, ?)
-        ON CONFLICT(key) DO UPDATE SET value = CASE WHEN json_valid(value) THEN json_patch(value, excluded.value) ELSE excluded.value END`);
-      for (const row of bindings) bind.run(row.key, row.value);
+      const survivingIds: Record<typeof LOCAL_MODEL_BINDINGS[number], Set<string>> = {
+        'agent.localModel.chatEndpoints': targetTables.has('agent_chats')
+          ? new Set(db.prepare('SELECT id FROM agent_chats').all().map(row => String(row.id)))
+          : new Set<string>(),
+        'agent.localModel.automationEndpoints': targetTables.has('automations')
+          ? new Set(db.prepare('SELECT id FROM automations').all().map(row => String(row.id)))
+          : new Set<string>(),
+      };
+      for (const key of LOCAL_MODEL_BINDINGS) {
+        const allowed = survivingIds[key];
+        const existingRow = db.prepare('SELECT value FROM library_settings WHERE key = ?').get(key) as { value?: unknown } | undefined;
+        const backupMap = parseBindingMap(existingRow?.value);
+        // Keep only the backup's own bindings for surviving restored chats/automations.
+        // Never import live bindings into restored rows that lacked a historical binding, so restored prompts/messages fail closed.
+        const filtered: Record<string, string> = {};
+        for (const [id, endpointId] of Object.entries(backupMap)) {
+          if (allowed.has(id)) filtered[id] = endpointId;
+        }
+        if (Object.keys(filtered).length > 0) set.run(key, JSON.stringify(filtered));
+        else del.run(key);
+      }
+    }
+    // Final post-carry safeguard: ensure no individual paid X fallback can wake up if shared X state is absent or unverifiable.
+    const finalXFeedCount = targetTables.has('x_feed_state')
+      ? Number(db.prepare('SELECT COUNT(*) AS c FROM x_feed_state').get()?.c ?? 0)
+      : 0;
+    if (targetTables.has('sources') && (finalXFeedCount === 0 || !budgetReadable || sawMalformedLiveX || disabledXSources)) {
+      db.exec("UPDATE sources SET enabled = 0 WHERE connector_id = 'x'");
+    }
+    if (targetTables.has('x_feed_state') && !budgetReadable) {
+      const rows = db.prepare('SELECT account_id, settings FROM x_feed_state').all() as { account_id: unknown; settings: unknown }[];
+      const update = db.prepare('UPDATE x_feed_state SET settings = ? WHERE account_id = ?');
+      for (const row of rows) update.run(canonicalXSettings(row.settings, true).json, String(row.account_id));
     }
   } finally {
     db.close();
   }
-  return true;
+  return hasLibrarySettings;
 }
 
 /** How many copies made before an upgrade are kept. Each is a whole library, so older ones go as new ones arrive. */
@@ -1614,25 +1999,81 @@ export class Store {
   /** Whether this account's shared timeline is being collected now. */
   xCollecting(accountId: string): boolean { return this.xFeedConfigured() && this.xFeedState(accountId).settings.enabled; }
 
-  xBudget(accountId: string, now: number) {
-    const day = budgetDay(now), settings = this.xFeedState(accountId).settings;
-    const used = Number(this.db.prepare('SELECT used_micros FROM x_post_budget WHERE account_id = ? AND day = ?').get(accountId, day)?.used_micros ?? 0);
-    return { day, timezone: 'America/Denver', limitCents: settings.dailyBudgetCents, usedOrReservedCents: used / 10000,
-      remainingPosts: Math.max(0, Math.floor((settings.dailyBudgetCents * 10000 - used) / POST_COST_MICROS)), remainingMicros: Math.max(0, settings.dailyBudgetCents * 10000 - used), postCostMicros: POST_COST_MICROS };
+  private xUsedMicros(accountId: string, day: string): number | null {
+    if (!validCalendarDay(day)) return null;
+    const row = this.db.prepare('SELECT typeof(used_micros) AS t, CAST(used_micros AS TEXT) AS v FROM x_post_budget WHERE account_id = ? AND day = ?').get(accountId, day) as { t?: unknown; v?: unknown } | undefined;
+    if (!row) return 0;
+    return parseSafeNonNegativeMicros(row.t, row.v);
   }
 
-  /** What the allowance counted from a budget day on, the day itself included. A failed request's kept reservation is in it. */
-  xSpentSince(accountId: string, day: string): number {
-    return Number(this.db.prepare('SELECT COALESCE(sum(used_micros), 0) AS used FROM x_post_budget WHERE account_id = ? AND day >= ?').get(accountId, day)?.used ?? 0);
+  /** True when this account's spending ledger is unverifiable (restore lock, invalid date/amount anywhere for this account, or noncanonical/padded account row). */
+  private xLedgerUnverifiable(accountId: string, day: string): boolean {
+    if (!validCalendarDay(day) || !isCanonicalAccountId(accountId)) return true;
+    const lockRow = this.db.prepare('SELECT value FROM library_settings WHERE key = ?').get(X_BUDGET_LOCKED) as { value?: unknown } | undefined;
+    if (lockRow !== undefined) {
+      const lock = parseBudgetLock(lockRow.value);
+      if (lock && (lock.all || lock.accounts.includes(accountId)) && lock.days.includes(day)) return true;
+    }
+    // Validate account IDs in JS so all Unicode whitespace/controls (U+0085 NEL, tabs, NBSP, etc.) and padded IDs are caught consistently.
+    const rows = this.db.prepare('SELECT account_id, day, typeof(used_micros) AS t, CAST(used_micros AS TEXT) AS v FROM x_post_budget').all() as { account_id?: unknown; day?: unknown; t?: unknown; v?: unknown }[];
+    for (const row of rows) {
+      if (!isCanonicalAccountId(row.account_id)) {
+        const trimmed = trimAccountId(row.account_id);
+        if (!trimmed || trimmed === accountId) return true;
+        continue;
+      }
+      if (row.account_id === accountId && (!validCalendarDay(row.day) || parseSafeNonNegativeMicros(row.t, row.v) === null)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  xBudget(accountId: string, now: number) {
+    const day = budgetDay(now), settings = this.xFeedState(accountId).settings;
+    const limitMicros = settings.dailyBudgetCents * 10000;
+    const rawUsed = this.xUsedMicros(accountId, day);
+    const unverifiable = rawUsed === null || this.xLedgerUnverifiable(accountId, day);
+    // Preserve accurate verified spending in usedOrReservedCents while failing remaining allowance closed to 0 if unverifiable.
+    // Never fabricate a synthetic charge when today's own ledger row is unreadable.
+    const used = rawUsed === null ? 0 : rawUsed;
+    const remainingMicros = unverifiable ? 0 : Math.max(0, limitMicros - used);
+    return { day, timezone: 'America/Denver', limitCents: settings.dailyBudgetCents, usedOrReservedCents: used / 10000,
+      remainingPosts: Math.max(0, Math.floor(remainingMicros / POST_COST_MICROS)), remainingMicros, postCostMicros: POST_COST_MICROS,
+      ...(unverifiable ? { accountingUnavailable: true } : {}) };
+  }
+
+  /** Verified recorded spending from `day` through `through` (inclusive). Excludes corrupt/future rows rather than exposing a sentinel as money. */
+  xSpentSince(accountId: string, day: string, through?: string): number {
+    if (!validCalendarDay(day) || !isCanonicalAccountId(accountId)) return 0;
+    if (through !== undefined && !validCalendarDay(through)) return 0;
+    const rows = (through !== undefined
+      ? this.db.prepare('SELECT day, typeof(used_micros) AS t, CAST(used_micros AS TEXT) AS v FROM x_post_budget WHERE account_id = ? AND day >= ? AND day <= ?').all(accountId, day, through)
+      : this.db.prepare('SELECT day, typeof(used_micros) AS t, CAST(used_micros AS TEXT) AS v FROM x_post_budget WHERE account_id = ? AND day >= ?').all(accountId, day)) as { day?: unknown; t?: unknown; v?: unknown }[];
+    let total = 0n;
+    const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
+    for (const row of rows) {
+      if (!validCalendarDay(row.day)) continue;
+      const micros = parseSafeNonNegativeMicros(row.t, row.v);
+      if (micros === null) continue;
+      const next = total + BigInt(micros);
+      if (next > maxSafe) return 0;
+      total = next;
+    }
+    return Number(total);
   }
 
   /** Takes what the agent is about to spend from the same allowance as collecting posts. Near midnight it counts against both days, as collecting does. */
   reserveXSpend(accountId: string, micros: number, now: number): { days: string[] } | null {
+    if (!Number.isSafeInteger(micros) || micros < 0) return null;
     return this.atomically(() => {
       const limit = this.xFeedState(accountId).settings.dailyBudgetCents * 10000;
       const days = [...new Set([budgetDay(now), budgetDay(now + 120000)])];
-      const used = (day: string) => Number(this.db.prepare('SELECT used_micros FROM x_post_budget WHERE account_id=? AND day=?').get(accountId, day)?.used_micros ?? 0);
-      if (days.some(day => used(day) + micros > limit)) return null;
+      for (const day of days) {
+        if (this.xLedgerUnverifiable(accountId, day)) return null;
+        const used = this.xUsedMicros(accountId, day);
+        if (used === null || used > limit || micros > limit - used) return null;
+      }
       for (const day of days) this.db.prepare('INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros').run(accountId, day, micros);
       return { days };
     });
@@ -1654,12 +2095,20 @@ export class Store {
     });
   }
 
-  reserveXPosts(accountId: string, token: string, now: number, force: boolean, requested: number) {
+  reserveXPosts(accountId: string, token: string, now: number, force: boolean, requested: number, expectedRevision?: string) {
     return this.atomically(() => {
       const state = this.xFeedState(accountId), budget = this.xBudget(accountId, now);
       const days = [...new Set([budget.day,budgetDay(now+120000)])];
-      const available = Math.min(...days.map(day=>Math.max(0,Math.floor((state.settings.dailyBudgetCents*10000-Number(this.db.prepare('SELECT used_micros FROM x_post_budget WHERE account_id=? AND day=?').get(accountId,day)?.used_micros??0))/POST_COST_MICROS))));
-      const reason: 'paused' | 'no_people' | 'busy' | 'cooldown' | 'budget_exhausted' | null = !state.settings.enabled ? 'paused' : !this.xSources(accountId).some(source=>source.enabled) ? 'no_people' : state.leaseUntil && Date.parse(state.leaseUntil) > now ? 'busy'
+      if (expectedRevision !== undefined && xFeedSettingsRevision(accountId, state.settings) !== expectedRevision) {
+        return { reason: 'stale' as const, limit: 0, cursor: state.cursor, days, previousAttemptAt: state.lastAttemptAt };
+      }
+      const available = Math.min(...days.map(day => {
+        if (this.xLedgerUnverifiable(accountId, day)) return 0;
+        const used = this.xUsedMicros(accountId, day);
+        if (used === null) return 0;
+        return Math.max(0, Math.floor((state.settings.dailyBudgetCents * 10000 - used) / POST_COST_MICROS));
+      }));
+      const reason: 'paused' | 'no_people' | 'busy' | 'cooldown' | 'budget_exhausted' | 'stale' | null = !state.settings.enabled ? 'paused' : !this.xSources(accountId).some(source=>source.enabled) ? 'no_people' : state.leaseUntil && Date.parse(state.leaseUntil) > now ? 'busy'
         : !force && state.lastAttemptAt && now - Date.parse(state.lastAttemptAt) < X_COOLDOWN_MS ? 'cooldown' : available < 5 ? 'budget_exhausted' : null;
       const limit = Math.min(requested, 50, available);
       if (reason) return { reason, limit: 0, cursor: state.cursor, days, previousAttemptAt: state.lastAttemptAt };
@@ -1774,32 +2223,40 @@ export class Store {
   importSubscription(original: string, resolved: string, connectorId: SubscriptionKind, name: string, folder?: string | null): FeedImportResult {
     return this.atomically(() => {
       const known = this.knownSubscription(original) ?? this.knownSubscription(resolved);
-      if (!known) this.sourceAdd({ name, connectorId, config: { url: resolved }, weight: 1, folder });
-      return known ?? { status: 'added', name, connectorId };
+      if (known) return known;
+      const created = this.sourceAdd({ name, connectorId, config: { url: resolved }, weight: 1, folder });
+      return { status: 'added', name, connectorId, sourceId: created.id };
     });
   }
 
-  sourceAdd(input: { connectorId: string; name: string; config: Record<string, unknown>; weight: number; folder?: string | null }): Source {
-    const id = randomUUID();
-    // JSON fields come from a connector schema, whose parsed property order is stable.
-    const config = JSON.stringify(input.config);
-    const folder = input.folder ?? null;
-    this.db.prepare(`INSERT INTO sources(id, connector_id, name, config, weight, created_at, folder)
-      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(connector_id, config) DO NOTHING`)
-      .run(id, input.connectorId, input.name, config, input.weight, new Date().toISOString(), folder);
-    const existing = sourceFromRow(this.db.prepare('SELECT * FROM sources WHERE connector_id = ? AND config = ?')
-      .get(input.connectorId, config)!);
-    if (!this.sourceRemoved(existing.id)) return existing;
-    // Adding it again is a person changing their mind, so it starts fresh under the name they gave.
-    this.atomically(() => {
-      // Its first collection runs again, so it brings its newest items and not everything it once passed over.
-      this.db.prepare('UPDATE sources SET removed_at = NULL, enabled = 1, name = ?, weight = ?, folder = ?, last_error = NULL, last_synced_at = NULL WHERE id = ?').run(input.name, input.weight, folder, existing.id);
+  sourceAddTracked(input: { connectorId: string; name: string; config: Record<string, unknown>; weight: number; folder?: string | null }): { source: Source; created: boolean } {
+    return this.atomically(() => {
+      const id = randomUUID();
+      // JSON fields come from a connector schema, whose parsed property order is stable.
+      const config = JSON.stringify(input.config);
+      const folder = input.folder ?? null;
+      const inserted = this.db.prepare(`INSERT INTO sources(id, connector_id, name, config, weight, created_at, folder)
+        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(connector_id, config) DO NOTHING`)
+        .run(id, input.connectorId, input.name, config, input.weight, new Date().toISOString(), folder);
+      const existing = sourceFromRow(this.db.prepare('SELECT * FROM sources WHERE connector_id = ? AND config = ?')
+        .get(input.connectorId, config)!);
+      if (Number(inserted.changes) === 1) return { source: existing, created: true };
+      if (!this.sourceRemoved(existing.id)) return { source: existing, created: false };
+      // Adding a previously removed source again is a person changing their mind, so it starts fresh under the name they gave
+      // with a strictly newer created_at timestamp so stale undo handles from an earlier creation event cannot remove it.
+      const prevCreatedMs = Date.parse(existing.createdAt);
+      const restoredAt = new Date(Number.isFinite(prevCreatedMs) ? Math.max(Date.now(), prevCreatedMs + 1) : Date.now()).toISOString();
+      this.db.prepare('UPDATE sources SET removed_at = NULL, enabled = 1, name = ?, weight = ?, folder = ?, created_at = ?, last_error = NULL, last_synced_at = NULL WHERE id = ?').run(input.name, input.weight, folder, restoredAt, existing.id);
       this.db.prepare('DELETE FROM removed_items WHERE source_id = ?').run(existing.id);
       this.db.prepare('DELETE FROM passed_items WHERE source_id = ?').run(existing.id);
       // Adding it by hand is the latest word, so an old follow can't pause it again later.
       this.db.prepare('UPDATE account_sources SET restore_enabled = NULL WHERE source_id = ?').run(existing.id);
+      return { source: this.sourceGet(existing.id), created: true };
     });
-    return this.sourceGet(existing.id);
+  }
+
+  sourceAdd(input: { connectorId: string; name: string; config: Record<string, unknown>; weight: number; folder?: string | null }): Source {
+    return this.sourceAddTracked(input).source;
   }
 
   sourceRemoved(id: string): boolean {
@@ -1895,7 +2352,7 @@ export class Store {
     });
   }
 
-  commitReconciliation(inputs: AccountSourceProposal[], provider: AccountSourceProvider, accountId: string, token: string, now: Date, intervalHours: number, adoptExisting: boolean): { added: number; existing: number; removed: number; restored: number } {
+  commitReconciliation(inputs: AccountSourceProposal[], provider: AccountSourceProvider, accountId: string, token: string, now: Date, intervalHours: number, adoptExisting: boolean): { added: number; existing: number; removed: number; restored: number; addedSourceIds: string[] } {
     return this.atomically(() => {
       const lease = this.db.prepare('SELECT * FROM account_reconcile_leases WHERE provider = ?').get(provider);
       if (lease?.token !== token || lease.account_id !== accountId || String(lease.lease_until) <= now.toISOString()) throw new Error('Reconciliation lease expired.');
@@ -1930,6 +2387,7 @@ export class Store {
       }
     }
     let added = 0, existing = 0, removed = 0, restored = 0;
+    const addedSourceIds: string[] = [];
     const seen = new Set<string>();
     for (const input of inputs) {
       if (input.connectorId !== provider || seen.has(input.remoteId)) throw new Error('Invalid account source identities.');
@@ -1940,14 +2398,16 @@ export class Store {
       let source = owned ? sourceFromRow(owned) : byKey.get(key(input.config));
       if (!source) {
         source = this.sourceAdd(input);
+        const xEnabled = provider === 'x' ? this.xCollecting(accountId) : true;
         if (provider === 'x') {
           // While the shared timeline is being collected, someone new is already in it and already paid for, so they're
           // included. Otherwise they wait, paused, because turning one person on could start paid collection by itself.
           this.db.prepare('UPDATE sources SET enabled = ?, cursor = ? WHERE id = ?')
-            .run(Number(this.xCollecting(accountId)), JSON.stringify({ username: input.config.username, userId: input.remoteId }), source.id);
+            .run(Number(xEnabled), JSON.stringify({ username: input.config.username, userId: input.remoteId }), source.id);
         }
         attach(source, input.remoteId); ownership = byRemote.get(input.remoteId);
         byKey.set(key(input.config), source); added++;
+        addedSourceIds.push(source.id);
         if (input.avatarUrl) this.db.prepare('UPDATE sources SET avatar_url = ? WHERE id = ?').run(input.avatarUrl, source.id);
       } else {
         if (input.avatarUrl) this.db.prepare('UPDATE sources SET avatar_url = ? WHERE id = ?').run(input.avatarUrl, source.id);
@@ -1988,7 +2448,7 @@ export class Store {
         removed++;
       }
     }
-    return { added, existing, removed, restored };
+    return { added, existing, removed, restored, addedSourceIds };
   }
 
   sourceList(limit: number, offset: number, connectorIds?: readonly string[], nameWords: readonly string[] = [], folder?: string): Page<Source> {

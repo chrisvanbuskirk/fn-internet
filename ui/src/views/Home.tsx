@@ -178,7 +178,15 @@ export function Home() {
     return updated;
   }, [loadStatus, merge]);
   // The agent can save or mark any of these.
-  useReadAgain(() => [...(open ? [open] : []), ...(view?.items ?? [])], id => api<Item>(`/items/${encodeURIComponent(id)}`), merge);
+  useReadAgain(
+    () => [
+      ...(open ? [open] : []),
+      ...(view?.items ?? []).map(item => ({ ...item, summaryOnly: true })),
+      ...(moreRef.current?.items ?? []).map(item => ({ ...item, summaryOnly: true })),
+    ],
+    id => api<Item>(`/items/${encodeURIComponent(id)}`),
+    merge,
+  );
   const toggle = useCallback((item: Item, field: 'read' | 'saved') => {
     void patch(item.id, { [field]: !item[field] }).then(() => { if (field === 'saved') announce(item.saved ? 'Removed from Saved.' : 'Saved.'); }).catch(fail);
   }, [announce, fail, patch]);

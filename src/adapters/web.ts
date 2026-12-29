@@ -13,7 +13,7 @@ import { createAgent, createService, defaultDataDir, type InternetService } from
 import { AccountError } from '../core/accounts.js';
 import { FAULT_WORDS, failureLine, failureLog, knownReason, libraryFault, OfflineError, RefusedError, routeShape, startFailure } from '../core/failures.js';
 import { CredentialDamaged, CredentialStore, CredentialsUnavailable, PlainFilesNotOffered, PrivateLockBusy } from '../core/credentials.js';
-import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError } from '../core/service.js';
+import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError, StaleStateError, ThisComputerOnlyError } from '../core/service.js';
 import { MORE_LIMIT } from '../core/home.js';
 import { holdLibrary, HomeConflict } from '../core/store.js';
 import { AgentRequestError, agentTokenMatches, createAgentToken, type Agent } from '../core/agent.js';
@@ -37,7 +37,7 @@ import { checkFeedReader, serveFeedRead, stopFeedReads } from '../connectors/fee
 import { checkKeyStore } from '../core/keystore.js';
 import { parseRefreshHours, RefreshScheduler } from '../core/schedule.js';
 import { AutomationScheduler } from '../core/automations.js';
-import { xFeedSettings } from '../core/x-feed.js';
+import { xFeedSettings, xFeedSettingsPatch } from '../core/x-feed.js';
 import { refuseIfServedElsewhere } from './installed-jobs.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -46,12 +46,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.86.0';
+export const CONTRACT_VERSION = '1.87.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.proposal-continuation', 'threads.x'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'podcasts.follow-defaults', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.proposal-continuation', 'threads.x', 'x.feed.patch', 'retention.expected-after'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -222,6 +222,14 @@ function fail(res: ServerResponse, error: unknown, report?: (error: unknown) => 
     status = error.status;
     message = error.message;
     code = errorCodeFor(error.status);
+  } else if (error instanceof ThisComputerOnlyError) {
+    status = 403;
+    message = error.message;
+    code = 'this_computer_only';
+  } else if (error instanceof StaleStateError) {
+    status = 409;
+    message = error.message;
+    code = 'stale';
   } else if (error instanceof KeyCheckError) {
     status = 409;
     message = error.message;
@@ -442,7 +450,12 @@ async function readJson(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<R
   });
 }
 
-const keepBody = z.object({ keep: z.union([z.literal('all'), z.number()]).nullable(), removes: z.number().int().min(0).optional() }).strict();
+const keepBody = z.object({
+  keep: z.union([z.literal('all'), z.number()]).nullable(),
+  removes: z.number().int().min(0).optional(),
+  expectedAfter: z.union([z.literal('all'), z.number().int().min(1).max(36500)]).optional(),
+  allowKeepsLess: z.boolean().optional(),
+}).strict();
 const KEEP_LESS_HERE = 'Keeping less removes stored items, so it can only be changed on this computer.';
 const X_READ_HERE = 'X charges for reading your follows, outside the daily allowance, so this can only be started on this computer.';
 const X_CHECK_HERE = 'This brings back X\'s weekly follow check, which is outside the daily allowance, so it can only be done on this computer.';
@@ -1259,12 +1272,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           const mode = values.mode === undefined ? undefined : z.enum(['ranked', 'latest']).parse(values.mode);
           json(res, 200, service.xFeed({ mode, limit: integer(values.limit, 'limit', 1, 100), offset: integer(values.offset, 'offset', 0, 1000000), query: values.query, unread: boolean(values.unread, 'unread'), favorite: boolean(values.favorite, 'favorite') }));
         } else if (path === '/api/x/feed/settings') {
-          method(req, ['PUT']); query(url, []);
-          const input = xFeedSettings.extend({ activateFollows: z.boolean().optional() }).parse(await readJson(req));
-          // Another device can stay within $1 or lower it. Raising what the person pays beyond that is for this computer.
-          if (input.dailyBudgetCents > Math.max(100, service.xAllowance().settings.dailyBudgetCents)) requireHere('A daily allowance above this can only be set on this computer.');
-          if (input.enabled && service.xCollectingStartsFollowCheck()) requireHere(X_CHECK_HERE);
-          json(res, 200, service.xFeedConfigure(input));
+          method(req, ['PUT', 'PATCH']); query(url, []);
+          if (req.method === 'PATCH') {
+            const input = xFeedSettingsPatch.parse(await readJson(req));
+            json(res, 200, service.xFeedPatch(input, { onThisComputer: here }));
+          } else {
+            const input = xFeedSettings.extend({
+              activateFollows: z.boolean().optional(),
+              expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+            }).parse(await readJson(req));
+            json(res, 200, service.xFeedConfigure(input, { onThisComputer: here }));
+          }
         } else if (path === '/api/x/feed/refresh') {
           method(req, ['POST']); query(url, []); z.object({}).strict().parse(await readJson(req));
           json(res, 200, await service.xFeedRefresh({ force: true }, startedBy));
@@ -1572,8 +1590,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             requireHere('Podcast downloads and storage are managed on this computer.');
             if (action === 'preview') {
               method(req, ['POST']);
-              const body = z.strictObject({ settings: z.unknown().optional(), all: z.boolean().optional() }).parse(await readJson(req));
-              json(res, 200, service.podcasts.preview(id, body.settings, body.all));
+              const body = z.strictObject({ settings: z.unknown().optional(), all: z.boolean().optional(), followDefaults: z.boolean().optional() }).parse(await readJson(req));
+              json(res, 200, service.podcasts.preview(id, body.settings, body.all, body.followDefaults));
             } else if (action === 'transcribe-downloads') {
               method(req, ['POST']);
               z.strictObject({}).parse(await readJson(req));
@@ -1586,8 +1604,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
               json(res, 200, service.podcasts.removeDownloads(id, body.token));
             } else {
               method(req, ['PUT']);
-              const body = z.strictObject({ settings: z.unknown(), token: z.string().optional() }).parse(await readJson(req));
-              json(res, 200, service.podcasts.configure(id, body.settings, body.token));
+              const body = z.strictObject({ settings: z.unknown(), token: z.string().optional(), followDefaults: z.boolean().optional() }).parse(await readJson(req));
+              if (body.followDefaults === true && !body.token) throw new HttpError(400, 'A current preview token is required when followDefaults is true.');
+              json(res, 200, service.podcasts.configure(id, body.settings, body.token, body.followDefaults));
             }
           }
         } else if (MEDIA_LINK.test(path)) {
@@ -1670,7 +1689,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             query(url, []);
             const input = z.object({ connectorId: z.string().min(1).max(100), name: z.string().min(1).max(200), config: z.record(z.string(), z.unknown()), weight: z.number().min(0).max(10).optional(), folder: z.string().trim().max(60).nullable().optional() }).strict().parse(await readJson(req));
             if (service.sourceStartsXFollowCheck(input.connectorId)) requireHere(X_CHECK_HERE);
-            json(res, 201, service.sourceView(service.sourceAdd(input)));
+            const { source, created } = service.sourceAddTracked(input);
+            json(res, 201, { ...service.sourceView(source), created });
           }
         } else if (path === '/api/schedules') {
           method(req, ['GET']); query(url, []);
@@ -1723,15 +1743,15 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           const input = keepBody.parse(await readJson(req));
           const change = path === '/api/retention/default' ? { scope: 'default', keep: input.keep } : { scope: 'section', section: path.slice('/api/retention/sections/'.length), keep: input.keep };
           if (service.retentionPreview(change).keepsLess) requireHere(KEEP_LESS_HERE);
-          json(res, 200, await service.retentionSet(change, input.removes));
+          json(res, 200, await service.retentionSet(change, input.removes, { expectedAfter: input.expectedAfter, allowKeepsLess: input.allowKeepsLess, onThisComputer: here }));
         } else if (/^\/api\/sources\/[^/]+\/removal$/.test(path)) {
           method(req, ['GET']); query(url, []);
           json(res, 200, service.sourceRemovalPreview(decodeURIComponent(path.slice('/api/sources/'.length, -'/removal'.length))));
         } else if (/^\/api\/sources\/[^/]+\/remove$/.test(path)) {
           method(req, ['POST']); query(url, []);
-          const input = z.object({ removes: z.number().int().min(0).optional() }).strict().parse(await readJson(req));
+          const input = z.object({ removes: z.number().int().min(0).optional(), expectedCreatedAt: z.string().min(1).max(64).optional() }).strict().parse(await readJson(req));
           requireHere('Removing a source can only be done on this computer.');
-          json(res, 200, await service.sourceRemove(decodeURIComponent(path.slice('/api/sources/'.length, -'/remove'.length)), input.removes));
+          json(res, 200, await service.sourceRemove(decodeURIComponent(path.slice('/api/sources/'.length, -'/remove'.length)), input.removes, input.expectedCreatedAt));
         } else if (/^\/api\/sources\/[^/]+\/retention$/.test(path)) {
           method(req, ['GET', 'PUT']); query(url, []);
           const id = decodeURIComponent(path.slice('/api/sources/'.length, -'/retention'.length));
@@ -1740,7 +1760,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             const input = keepBody.parse(await readJson(req));
             const change = { scope: 'source', sourceId: id, keep: input.keep };
             if (service.retentionPreview(change).keepsLess) requireHere(KEEP_LESS_HERE);
-            json(res, 200, await service.retentionSet(change, input.removes));
+            json(res, 200, await service.retentionSet(change, input.removes, { expectedAfter: input.expectedAfter, allowKeepsLess: input.allowKeepsLess, onThisComputer: here }));
           }
         } else if (/^\/api\/sources\/[^/]+\/fetch-text$/.test(path)) {
           method(req, ['POST']); query(url, []);

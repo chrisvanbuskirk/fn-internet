@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { sizeText } from '../lib/format.ts';
@@ -15,19 +15,31 @@ const GiB = 1024;
  * audio. The core decides what each means. This only shows them and saves what the person changes.
  */
 export function PodcastLibrarySettings() {
-  const { fail, announce, epoch, server } = useApp();
+  const { fail, announce, epoch, openSettings, server } = useApp();
   const [library, setLibrary] = useState<PodcastLibrary | null>(null);
   const [busy, run] = useTask();
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const readSeq = useRef(0);
   useEffect(() => {
     if (server.state !== 'running') return;
     let active = true;
-    void api<PodcastLibrary>('/podcasts/library').then(next => { if (active) setLibrary(next); }).catch(error => { if (active) fail(error); });
+    const seq = ++readSeq.current;
+    void api<PodcastLibrary>('/podcasts/library')
+      .then(next => { if (active && seq === readSeq.current) setLibrary(next); })
+      .catch(error => { if (active && seq === readSeq.current) fail(error); });
     return () => { active = false; };
   }, [fail, epoch, server.state]);
   if (!library) return <Section id="settings-podcasts-defaults" title="Defaults for every show"><p className="hint">{server.state !== 'running' ? 'Waiting for the local server…' : 'Loading podcast defaults…'}</p></Section>;
-  const apply = async (body: { defaults?: Partial<PodcastDefaults>; limitMiB?: number; autoChapters?: boolean }) => {
-    setLibrary(await api<PodcastLibrary>('/podcasts/library', { method: 'PUT', body }));
-    announce('Podcasts settings saved.');
+  const apply = (body: { defaults?: Partial<PodcastDefaults>; limitMiB?: number; autoChapters?: boolean }) => {
+    const next = queue.current.catch(() => {}).then(async () => {
+      readSeq.current += 1;
+      const saved = await api<PodcastLibrary>('/podcasts/library', { method: 'PUT', body });
+      readSeq.current += 1;
+      setLibrary(saved);
+      announce('Podcasts settings saved.');
+    });
+    queue.current = next;
+    return next;
   };
   const save = (body: Parameters<typeof apply>[0]) => run(() => apply(body));
   const d = library.defaults;
@@ -49,7 +61,7 @@ export function PodcastLibrarySettings() {
           <option value="local-only" disabled={!library.transcription.available}>Transcribe every download on this computer</option>
         </select>
       </Row>
-      {!library.transcription.available && <p className="hint">Transcribing here needs FFmpeg, whisper-cli, and a Whisper model under <a href="#settings/podcasts" onClick={event => { event.preventDefault(); document.getElementById('settings-podcasts-tools')?.scrollIntoView({ behavior: 'smooth' }); }}>Local transcription &amp; audio tools below</a>. Publisher transcripts work without them.</p>}
+      {!library.transcription.available && <p className="hint">Transcribing here needs FFmpeg, whisper-cli, and a Whisper model under <a href="#settings/podcasts" onClick={event => { event.preventDefault(); openSettings('podcasts', 'settings-podcasts-tools'); }}>Local transcription &amp; audio tools below</a>. Publisher transcripts work without them.</p>}
       <Switch
         label="Create chapters with the agent after transcription"
         hint="Runs only when an episode has no publisher or embedded chapters. Off by default because it uses your agent model (~$0.01–$0.03 per episode on an API key)."

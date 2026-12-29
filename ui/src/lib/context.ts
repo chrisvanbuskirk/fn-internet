@@ -27,6 +27,8 @@ export interface AppContextValue {
   /** How many unread posts People shows, which leaves out anyone quieted and what X's hidden words hide. The core counts it. */
   peopleUnread: number;
   sources: PublicSource[];
+  /** True once the initial source list has loaded for the running server. */
+  sourcesLoaded: boolean;
   server: ServerStatus;
   /** Increases whenever the server (re)starts, so views reload what they show. */
   epoch: number;

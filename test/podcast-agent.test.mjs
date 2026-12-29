@@ -511,3 +511,25 @@ test('the episode API publishes reviewed markers and only the library computer c
     assert.deepEqual((await (await fetch(base)).json()).reviewedMarkers, []);
   } finally { await closeWebServer(server); }
 });
+
+test('podcast_library rejects autoChapters from the agent and discloses Up Next followers whose download cap changes', async t => {
+  const { service, source } = await library(t);
+  const agent = new Agent(service, { runtimes: [] });
+
+  // Agent cannot sneak recurring LLM chapter generation into podcast_library.
+  const onlyAuto = await agent.requestTool('podcast_library', { autoChapters: true });
+  assert.equal(onlyAuto.status, 'refused');
+  const bundled = await agent.requestTool('podcast_library', { limitMiB: 20480, autoChapters: true });
+  assert.equal(bundled.status, 'refused');
+  assert.equal(service.podcasts.autoChapters(), false);
+
+  // A show following defaults with queueNewEpisodes: true must be disclosed when raising defaults.latest,
+  // and toggling queueNewEpisodes invalidates an older approval token.
+  service.podcasts.configure(source.id, { queueNewEpisodes: true });
+  const card = (await agent.requestTool('podcast_library', { defaults: { latest: 6 } })).proposal;
+  assert.equal(card.level, 'outbound');
+  assert.ok(card.changes.some(line => /1 following show.*6.*Up Next/i.test(line)), card.changes.join('\n'));
+
+  service.podcasts.configure(source.id, { queueNewEpisodes: false });
+  assert.equal((await apply(agent, card)).status, 'failed', 'changing Up Next follower membership must invalidate the approval token');
+});

@@ -21,20 +21,28 @@ test('settings groups and items cover every section without duplicates and every
   assert.equal(ids.size, 12);
 });
 
-test('search and the settings pages agree: every entry has somewhere to land, and every part of a page has an entry', () => {
+test('search and the settings pages agree: every entry has somewhere to land, every openSettings anchor exists, and every part of a page has an entry', () => {
   const read = folder => readdirSync(new URL(`../ui/src/${folder}/`, import.meta.url)).filter(name => name.endsWith('.tsx'))
     .map(name => readFileSync(new URL(`../ui/src/${folder}/${name}`, import.meta.url), 'utf8'));
   const code = [...read('views'), ...read('components')].join('\n');
-  // The two ids made from a name: a section's own refresh hours, where they stand alone, and an account.
+  // Dynamic ids made from a name: a section's refresh hours, an account card, and individual API provider cards.
   const anchors = new Set([
     ...[...code.matchAll(/id="(settings-[a-z-]+)"/g)].map(match => match[1]),
-    ...[...code.matchAll(/<SectionRefresh section="([a-z]+)" \/>/g)].map(match => `settings-${match[1]}-refresh`),
+    ...[...code.matchAll(/<SectionRefresh section="([a-z]+)"(?:\s+onlyIfCustom)?\s*\/>/g)].map(match => `settings-${match[1]}-refresh`),
     ...['x', 'youtube'].map(provider => `settings-${provider}-account`),
+    ...['anthropic', 'brave', 'firecrawl', 'perplexity', 'elevenlabs', 'openai'].map(provider => `settings-provider-${provider}`),
   ]);
-  assert.ok(code.includes('id={`settings-${section}-refresh`}') && code.includes('id={`settings-${account.provider}-account`}'));
+  assert.ok(code.includes('id={id ?? `settings-${section}-refresh`}'));
+  assert.ok(code.includes('id={`settings-${account.provider}-account`}'));
+  assert.ok(code.includes('id={`settings-provider-${provider.id}`}'));
   const found = new Set(SETTINGS_ENTRIES.flatMap(entry => entry.anchor ?? []));
   assert.deepEqual([...found].filter(anchor => !anchors.has(anchor)), [], 'entries that land nowhere');
   assert.deepEqual([...anchors].filter(anchor => !found.has(anchor)), [], 'parts of a page nobody can search for');
+
+  // Every openSettings(section, 'settings-...') call in the UI must target a real anchor.
+  const openAnchors = [...code.matchAll(/openSettings\([^)]*'(settings-[a-z-]+)'/g)].map(match => match[1]);
+  assert.ok(openAnchors.includes('settings-cloud-voices'));
+  assert.deepEqual(openAnchors.filter(anchor => !anchors.has(anchor)), [], 'openSettings calls targeting missing anchors');
 
   // The rest are elsewhere in the app.
   const elsewhere = SETTINGS_ENTRIES.filter(entry => !entry.section);
@@ -148,8 +156,19 @@ test('typing what you are after finds it first', () => {
     automations: 'Automations',
     'export opml': 'OPML import & export',
     'keyboard shortcuts': 'Keyboard shortcuts',
+    'Skip cloud audio confirmations': 'Read aloud & voices',
+    'Keep running when the window closes': 'Open at login & Keep running',
+    'Automatically skip sponsors': 'Playback for every show',
+    'cloud voices': 'Cloud voices',
+    'home themes': 'Home themes',
+    'brave search': 'Brave Search API key',
+    'Local transcription & audio tools': 'Whisper models & FFmpeg',
+    'Web search & browser': 'Web search confirmations',
   };
   assert.deepEqual(Object.fromEntries(Object.keys(first).map(query => [query, searchSettings(query)[0]?.label])), first);
+  assert.equal(searchSettings('home themes')[0]?.anchor, 'settings-home-themes');
+  assert.equal(searchSettings('brave search')[0]?.anchor, 'settings-provider-brave');
+  assert.equal(searchSettings('cloud voices')[0]?.anchor, 'settings-cloud-voices');
 });
 
 test('a hit says where it is, and matches the starts of words only', () => {

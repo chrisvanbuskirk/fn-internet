@@ -31,7 +31,9 @@ function fixture(t) {
 
 test('a checked feed supplies its kind and default name; repeat and concurrent imports preserve existing choices', async t => {
   const { service, reads } = fixture(t);
-  assert.deepEqual(await service.importSubscription(site.replace('https:', 'http:'), 'My reading'), { status: 'added', name: 'My reading', connectorId: 'rss' });
+  const firstImport = await service.importSubscription(site.replace('https:', 'http:'), 'My reading');
+  const rssSource = service.sourceList({ connectorId: 'rss' }).items[0];
+  assert.deepEqual(firstImport, { status: 'added', name: 'My reading', connectorId: 'rss', sourceId: rssSource.id });
   assert.deepEqual(reads, [site]);
   const outcomes = await Promise.all([service.importSubscription(alias), service.importSubscription(show)]);
   assert.deepEqual(outcomes.map(result => result.status).sort(), ['added', 'existing']);
@@ -105,4 +107,77 @@ test('only the local app can import or export, including on a repeated request',
   const exported = await post('export', { kind: 'rss' }, { 'X-Fn-Internet-Agent': token });
   assert.equal(exported.status, 201);
   assert.equal((await exported.json()).count, 1);
+});
+
+test('POST /api/v1/sources returns created: true only for newly created sources so stale onboarding tiles never adopt pre-existing feeds (M-05)', async t => {
+  const { service } = fixture(t);
+  const server = createWebServer(service);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => closeWebServer(server));
+  const base = `http://127.0.0.1:${server.address().port}/api/v1`;
+  const add = () => fetch(`${base}/sources`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Fn-Internet': '1' },
+    body: JSON.stringify({ connectorId: 'rss', name: 'Website', config: { url: site } }),
+  });
+
+  // Another window adds the feed first.
+  const firstRes = await add();
+  assert.equal(firstRes.status, 201);
+  const first = await firstRes.json();
+  assert.equal(first.created, true);
+
+  // Stale onboarding catalog tile or address lookup posts the same feed -> must report created: false with the existing ID.
+  const secondRes = await add();
+  assert.equal(secondRes.status, 201);
+  const second = await secondRes.json();
+  assert.equal(second.id, first.id);
+  assert.equal(second.created, false);
+
+  // After explicit removal, adding it again restores the feed as newly added (created: true) with a strictly newer createdAt.
+  await service.sourceRemove(first.id);
+  const thirdRes = await add();
+  assert.equal(thirdRes.status, 201);
+  const third = await thirdRes.json();
+  assert.equal(third.created, true);
+  assert.equal(third.id, first.id);
+  assert.notEqual(third.createdAt, first.createdAt, 'restoring a removed source must advance createdAt');
+
+  // Stale wizard undo carrying the original createdAt must be rejected (409 stale) so it cannot remove another window's recreated source.
+  const staleRemove = await fetch(`${base}/sources/${encodeURIComponent(first.id)}/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Fn-Internet': '1' },
+    body: JSON.stringify({ removes: 0, expectedCreatedAt: first.createdAt }),
+  });
+  assert.equal(staleRemove.status, 409);
+  assert.equal((await staleRemove.json()).code, 'stale');
+  assert.equal(service.store.sourceRemoved(first.id), false, 'recreated source must remain intact after stale wizard undo');
+
+  // Matching expectedCreatedAt succeeds cleanly.
+  const freshRemove = await fetch(`${base}/sources/${encodeURIComponent(first.id)}/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Fn-Internet': '1' },
+    body: JSON.stringify({ removes: 0, expectedCreatedAt: third.createdAt }),
+  });
+  assert.equal(freshRemove.status, 200);
+  assert.equal(service.store.sourceRemoved(first.id), true);
+
+  // Redirected podcast directoryAdd must report existing: true when another window adds the original URL while feed checking is in flight (M-05).
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  service.feedFetcher = async url => {
+    started.resolve();
+    await gate.promise;
+    return { status: 200, url: show, body: rss };
+  };
+  const pendingAdd = service.directoryAdd({ kind: 'podcast', feedUrl: alias });
+  await started.promise;
+  // Another window adds the original URL before the feed check finishes.
+  const other = service.sourceAddTracked({ connectorId: 'podcast', name: 'Other Window Show', config: { url: alias } });
+  assert.equal(other.created, true);
+  gate.resolve();
+  const dirResult = await pendingAdd;
+  assert.equal(dirResult.status, 'added');
+  assert.equal(dirResult.existing, true, 'redirected directoryAdd must report existing: true for concurrent addition');
+  assert.equal(dirResult.source.id, other.source.id);
 });

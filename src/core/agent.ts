@@ -959,6 +959,7 @@ export class Agent {
     return {
       configured: Boolean(settings),
       baseUrl: settings?.baseUrl ?? null,
+      endpointId: settings?.endpointId ?? null,
       defaultModel: settings?.defaultModel ?? null,
       searchProvider: this.service.localModelEffectiveSearchProvider(cliIds),
       configuredSearchProviders,
@@ -1292,6 +1293,7 @@ export class Agent {
   deleteChat(id: string): void {
     this.chat(id);
     if (!this.chats.chatDelete(id, this.iso())) throw new AgentRequestError(409, 'This chat is answering right now.', 'busy');
+    this.service.localModelChatEndpointDelete(id);
   }
 
   /** Every automation, and whether this server runs them on schedule: only while the app's own schedule is on. */
@@ -1339,7 +1341,7 @@ export class Agent {
     const now = this.iso();
     const automation: Automation = { id: randomUUID(), ...parsed, armedAt: now, lastRunAt: null, lastSuccessAt: null, lastChatId: null, lastNoteId: null, lastError: null, createdAt: now, updatedAt: now };
     this.chats.automationAdd(automation);
-    if (automation.runtime === LOCAL_MODEL_RUNTIME_ID) {
+    if (automation.runtime === LOCAL_MODEL_RUNTIME_ID || automation.runtime === null) {
       const endpointId = this.service.localModelSettings()?.endpointId;
       if (endpointId) this.service.localModelAutomationEndpointSet(automation.id, endpointId);
     }
@@ -1352,7 +1354,8 @@ export class Agent {
     const before = this.automationFound(id);
     if (change.runtime && !this.runtimes.has(change.runtime)) throw new AgentRequestError(400, 'That agent is not available.');
     const now = this.iso();
-    const given = Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined)) as Partial<Automation>;
+    const { confirmLocalModelEndpoint, ...rawFields } = change;
+    const given = Object.fromEntries(Object.entries(rawFields).filter(([, value]) => value !== undefined)) as Partial<Automation>;
     if (given.target && given.target !== 'note' && given.destinationNoteId === undefined) given.destinationNoteId = null;
     if (given.runtime !== undefined && given.runtime !== before.runtime && given.model === undefined) given.model = null;
     const after: Automation = { ...before, ...given, updatedAt: now };
@@ -1362,13 +1365,36 @@ export class Agent {
     this.checkAutomationNote(after, noteChanged);
     const same = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
     if (!same(after.hours, before.hours) || !same(after.days, before.days) || (after.enabled && !before.enabled)) after.armedAt = now;
+    const currentEndpointId = this.service.localModelSettings()?.endpointId ?? null;
+    const existingBound = this.service.localModelAutomationEndpointGet(id);
+    if (confirmLocalModelEndpoint !== undefined && (!currentEndpointId || confirmLocalModelEndpoint !== currentEndpointId)) {
+      throw new AgentRequestError(
+        409,
+        'The local model server changed while you were editing. Reload and confirm the current server before saving.',
+        'conflict',
+      );
+    }
+    const confirmedEndpoint = Boolean(currentEndpointId && confirmLocalModelEndpoint === currentEndpointId);
+    // Reassociating a restored or server-mismatched local-model automation requires explicit confirmation of the current
+    // destination endpointId; ordinary field updates (including { enabled: true, model: null }) can never silently rebind it.
+    if (
+      change.enabled === true
+      && !confirmedEndpoint
+      && currentEndpointId
+      && (after.runtime === LOCAL_MODEL_RUNTIME_ID || (after.runtime === null && existingBound !== null))
+      && existingBound !== currentEndpointId
+    ) {
+      throw new AgentRequestError(
+        409,
+        'The local model server changed since this automation was saved. Confirm the current local model server before enabling it.',
+        'conflict',
+      );
+    }
     this.chats.automationUpdate(after);
-    if (after.runtime === LOCAL_MODEL_RUNTIME_ID) {
-      const endpointId = this.service.localModelSettings()?.endpointId;
-      if (endpointId) this.service.localModelAutomationEndpointSet(id, endpointId);
-      else this.service.localModelAutomationEndpointDelete(id);
-    } else {
+    if (after.runtime !== null && after.runtime !== LOCAL_MODEL_RUNTIME_ID) {
       this.service.localModelAutomationEndpointDelete(id);
+    } else if (confirmedEndpoint && currentEndpointId) {
+      this.service.localModelAutomationEndpointSet(id, currentEndpointId);
     }
     return this.automationView(after, this.now());
   }
@@ -1484,7 +1510,20 @@ export class Agent {
 
   private automationView(automation: Automation, now: number): AutomationView {
     const next = automation.enabled ? nextAutomationSlot(automation.hours, automation.days, now) : null;
-    return { ...automation, nextRunAt: next === null ? null : new Date(next).toISOString(), running: this.runningAutomation === automation.id, ...this.chats.automationCounts(automation.id, new Date(now).toISOString()) };
+    const currentEndpointId = this.service.localModelSettings()?.endpointId ?? null;
+    const boundEndpoint = this.service.localModelAutomationEndpointGet(automation.id);
+    const mismatch = Boolean(
+      currentEndpointId
+      && (automation.runtime === LOCAL_MODEL_RUNTIME_ID || automation.runtime === null)
+      && boundEndpoint !== currentEndpointId,
+    );
+    return {
+      ...automation,
+      nextRunAt: next === null ? null : new Date(next).toISOString(),
+      running: this.runningAutomation === automation.id,
+      ...this.chats.automationCounts(automation.id, new Date(now).toISOString()),
+      ...(mismatch ? { localModelEndpointMismatch: true, localModelEndpointId: currentEndpointId } : {}),
+    };
   }
 
   listProposals(input: unknown = {}): Page<AgentProposal> {
@@ -1496,7 +1535,7 @@ export class Agent {
 
   /** Checks a question and reserves its chat. The returned function must be run. */
   /** `onThisComputer` is false for a paired device, so nothing that has to be applied here runs from one without a card. */
-  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false, signal }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'target' | 'scope' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt' | 'lastSuccessAt'>; scheduled?: boolean; signal?: AbortSignal } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
+  async begin(input: unknown, author: MessageAuthor = 'person', { onThisComputer = true, automation, scheduled = false, signal }: { onThisComputer?: boolean; automation?: Pick<Automation, 'id' | 'name' | 'runtime' | 'target' | 'scope' | 'podcastShows' | 'enabled' | 'hours' | 'days' | 'armedAt' | 'lastRunAt' | 'lastSuccessAt'>; scheduled?: boolean; signal?: AbortSignal } = {}): Promise<((signal: AbortSignal) => AsyncGenerator<AgentEvent>) & { chatId: string }> {
     const parsed = askInput.parse(input);
     // Listing can take a while, so it happens before this holds the agent.
     // With no chat named, a question about a story carries on that story's chat, and one about a section carries on the
@@ -1536,7 +1575,7 @@ export class Agent {
       if (runtime.id === LOCAL_MODEL_RUNTIME_ID && currentEndpointId) {
         if (existing) {
           const boundEndpoint = this.service.localModelChatEndpointGet(existing.id);
-          if (boundEndpoint && boundEndpoint !== currentEndpointId) {
+          if ((boundEndpoint && boundEndpoint !== currentEndpointId) || (!boundEndpoint && existing.messageCount > 0)) {
             throw new AgentRequestError(
               409,
               'This conversation belongs to a different local model server. Start a new chat to talk to the current server.',
@@ -1546,10 +1585,10 @@ export class Agent {
         }
         if (automation) {
           const boundAutomationEndpoint = this.service.localModelAutomationEndpointGet(automation.id);
-          if (boundAutomationEndpoint && boundAutomationEndpoint !== currentEndpointId) {
+          if (boundAutomationEndpoint !== currentEndpointId) {
             throw new AgentRequestError(
               409,
-              'The local model server changed since this automation was saved. Review and save the automation before running it on the new server.',
+              'The local model server changed since this automation was saved. Confirm the current local model server on the automation before running it.',
               'conflict',
             );
           }
@@ -1693,7 +1732,11 @@ export class Agent {
       this.chats.proposalFinish(id, 'failed', message, this.iso());
       return { status: 'failed', message };
     }
-    const result = await this.gate.apply(tool, stored, proposal.afterReading, proposal.chatId, chat?.runtime ?? undefined);
+    const result = await this.gate.apply(tool, stored, proposal.afterReading, proposal.chatId, chat?.runtime ?? undefined, undefined, undefined, {
+      onThisComputer: from === 'person',
+      proposalChanges: proposal.changes,
+      proposalLevel: proposal.level,
+    });
     if (result.status === 'ok') {
       const detail = this.gate.summary(tool, result.data);
       this.chats.proposalFinish(id, 'applied', detail, this.iso());
@@ -1922,7 +1965,7 @@ export class Agent {
     if (runtime.id === LOCAL_MODEL_RUNTIME_ID) {
       const currentEndpointId = this.service.localModelSettings()?.endpointId ?? null;
       const boundEndpoint = this.service.localModelChatEndpointGet(chatId);
-      if (!currentEndpointId || (boundEndpoint && boundEndpoint !== currentEndpointId)) {
+      if (!currentEndpointId || !boundEndpoint || boundEndpoint !== currentEndpointId) {
         return commitCompleted(formatSearchResultsFallback(searchData), null);
       }
     }
@@ -2176,15 +2219,32 @@ export class Agent {
 
   /** A click agrees to what its card said, so a card that now understates things can't run. */
   private outOfDate(proposal: AgentProposal, tool: string, stored: unknown, runtime?: string): boolean {
-    const decision = this.gate.decide(tool, stored, runtime);
+    let checkArgs = stored;
+    if ((tool === 'x_feed_settings' || tool === 'x_feed_refresh') && stored && typeof stored === 'object' && !Array.isArray(stored)) {
+      const record = stored as Record<string, unknown>;
+      const isSpending = tool === 'x_feed_refresh' || record.enabled !== undefined || record.dailyBudgetCents !== undefined || record.activateFollows !== undefined;
+      const expectedRevision = record.expectedRevision;
+      // Spending/collection/refresh proposals (including legacy cards saved without expectedRevision) must carry a valid
+      // account-bound revision matching the current X account and settings, or require fresh confirmation.
+      if (isSpending) {
+        if (typeof expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRevision)) return true;
+        if (this.service.xFeed().settingsRevision !== expectedRevision) return true;
+      }
+      if ('expectedRevision' in record) {
+        const { expectedRevision: _rev, ...rest } = record;
+        checkArgs = rest;
+      }
+    }
+    const decision = this.gate.decide(tool, checkArgs, runtime);
     // A refusal is reported when the change is applied.
     if (decision.action !== 'confirm') return false;
     if (LEVEL_RANK[decision.level] > LEVEL_RANK[proposal.level]) return true;
     if (LEVEL_RANK[decision.level] < LEVEL_RANK.outbound) return false;
-    const card = this.gate.describe(tool, stored, runtime);
+    const card = this.gate.describe(tool, checkArgs, runtime);
     // The title says which account this acts as, and the rest only matters if it now costs more than it said.
     // A removal can't be taken back, so any change to what its card says means asking again.
     if (proposal.level === 'removes' && card && card.changes.join('\n') !== proposal.changes.join('\n')) return true;
+    if (proposal.changes[0]?.startsWith('Account: ') && card?.changes[0] !== proposal.changes[0]) return true;
     return card?.title !== proposal.title || costsMore(card.changes, proposal.changes);
   }
 
@@ -2236,7 +2296,7 @@ export class Agent {
   private async chooseRuntime(id?: string, scheduled = false): Promise<AgentRuntime> {
     // Unattended scheduled runs must not draw on a Claude consumer subscription; use an Anthropic API key or another runtime.
     const blocked = (runtime: AgentRuntime, status: RuntimeStatus) => scheduled && runtime.id === 'claude-code' && status.method === 'subscription';
-    const blockedMessage = 'Scheduled automations cannot run on a Claude consumer subscription. Add an Anthropic API key in Settings → Agent (or sign in to Claude Code with an API key), or choose another agent.';
+    const blockedMessage = 'Scheduled automations cannot run on a Claude consumer subscription. Add an Anthropic API key in Settings → API Providers (or sign in to Claude Code with an API key), or choose another agent.';
     if (id) {
       const runtime = this.runtimes.get(id);
       if (!runtime) throw new AgentRequestError(400, 'That agent is not available.');
@@ -2257,12 +2317,29 @@ export class Agent {
     throw new AgentRequestError(409, blockedClaude ? blockedMessage : 'Set up an agent in Settings → Agent first.', 'not_set_up');
   }
 
-  private propose(chatId: string, messageId: string, tool: string, level: AgentProposal['level'], input: unknown, afterReading: boolean, runtime?: string): AgentProposal | null {
+  /** Binds server-side revision metadata before deduplication and storage so identical proposals share one digest. */
+  private bindProposalInput(tool: string, input: unknown): unknown {
+    if ((tool === 'x_feed_settings' || tool === 'x_feed_refresh') && input && typeof input === 'object' && !Array.isArray(input)) {
+      const record = input as Record<string, unknown>;
+      if (tool === 'x_feed_refresh' || record.enabled !== undefined || record.dailyBudgetCents !== undefined || record.activateFollows !== undefined) {
+        const rev = typeof record.expectedRevision === 'string' && /^[a-f0-9]{64}$/.test(record.expectedRevision)
+          ? record.expectedRevision
+          : this.service.xFeed().settingsRevision;
+        if (rev) return { ...record, expectedRevision: rev };
+      }
+    }
+    return input;
+  }
+
+  private propose(chatId: string, messageId: string, tool: string, level: AgentProposal['level'], input: unknown, afterReading: boolean, runtime?: string, preboundInput?: unknown): AgentProposal | null {
     const described = this.gate.describe(tool, input, runtime);
     if (!described) return null;
+    // Bind X spending/collection proposals to the reviewed account and settings revision so switching X accounts or
+    // changing allowance before confirmation cannot silently apply the old card to the wrong account or budget.
+    const storedInput = preboundInput !== undefined ? preboundInput : this.bindProposalInput(tool, input);
     // One reading of the clock, so a card lasts exactly its time.
     const now = this.now();
-    return this.chats.proposalAdd({ id: randomUUID(), chatId, messageId, digest: digestOf(tool, input), level, ...described, windowChange: windowChangeFor(tool, input), afterReading, status: 'open', outcome: null, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + (LEVEL_RANK[level] === LEVEL_RANK.cost ? Math.min(this.confirmationMs, REACHING_CARD_MS) : this.confirmationMs)).toISOString(), decidedAt: null }, tool, input);
+    return this.chats.proposalAdd({ id: randomUUID(), chatId, messageId, digest: digestOf(tool, storedInput), level, ...described, windowChange: windowChangeFor(tool, storedInput), afterReading, status: 'open', outcome: null, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + (LEVEL_RANK[level] === LEVEL_RANK.cost ? Math.min(this.confirmationMs, REACHING_CARD_MS) : this.confirmationMs)).toISOString(), decidedAt: null }, tool, storedInput);
   }
 
   /** Check the item against today's sharing choices and the timestamp against its known runtime. */
@@ -2478,9 +2555,11 @@ export class Agent {
           if (spends && isWebSearch) paidReads -= 1;
         };
         // The same change, still undecided, stays one card, however it's spelled.
+        // Bind revision metadata before digesting so deduplication matches the stored proposal digest.
         // For web_search, scope deduplication to the current assistant message so a different later question never reuses
         // an older question's open card and summarizes the wrong question on approval.
-        const digest = digestOf(result.tool, result.input);
+        const boundInput = this.bindProposalInput(result.tool, result.input);
+        const digest = digestOf(result.tool, boundInput);
         const outgoing = gate.outgoing(result.tool, result.input);
         const earlierCards = this.chats.proposalAll(chatId).filter(entry => {
           if (entry.digest === digest) return true;
@@ -2505,7 +2584,7 @@ export class Agent {
           return { status: 'refused', reason: 'Ask the person which of these they want before proposing more.' };
         }
         if (waiting) releaseWebSearchSlot();
-        const proposal = waiting ?? this.propose(chatId, messageId, result.tool, result.level, result.input, readStrangers, runtime.id);
+        const proposal = waiting ?? this.propose(chatId, messageId, result.tool, result.level, result.input, readStrangers, runtime.id, boundInput);
         if (!proposal) {
           if (!waiting) releaseWebSearchSlot();
           noteTool(shown, 'refused');

@@ -129,6 +129,10 @@ test('text stays readable in every color theme', () => {
         assert.ok(ratio >= 4.5, `${id} dark: ${text} on ${surface} is ${ratio.toFixed(2)}:1`);
       }
     }
+    for (const surface of ['--btn', '--bubble']) {
+      const ratio = contrast(dark['--text-3'], dark[surface]);
+      assert.ok(ratio >= 4.5, `${id} dark: --text-3 on ${surface} is ${ratio.toFixed(2)}:1`);
+    }
     assert.ok(contrast(dark['--accent-text'], dark['--accent']) >= 4.5, `${id} dark accent`);
     assert.ok(contrast(dark['--text'], dark['--btn']) >= 4.5, `${id} dark button`);
     const day = { ...light, ...paletteColors(id, 'light') };

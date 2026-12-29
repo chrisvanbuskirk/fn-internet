@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseYouTubeSubscriptionsCsv, type ParsedYouTubeCsv } from '../../../../src/core/youtube-csv.ts';
 import { readYouTubeTakeoutFile } from '../../lib/takeout-zip.ts';
-import { api } from '../../lib/api.ts';
+import { api, ApiError } from '../../lib/api.ts';
 import { useApp, useTask } from '../../lib/context.ts';
 import { windowCountry } from '../../lib/directory-search.ts';
 import { plural } from '../../lib/format.ts';
 import { importYouTubeChannels, useOpmlImport } from '../../lib/imports.ts';
 import { native } from '../../lib/native.ts';
-import { KIND_META } from '../../lib/onboarding.ts';
+import { isWizardCreatedSource, KIND_META, type WizardOwnedSource } from '../../lib/onboarding.ts';
 import type {
   Catalog, CatalogEntry, ConnectionPlan, ConnectorInfo, DirectoryAddResult,
   DirectorySearchResult, FeedSearchResult, PublicSource,
@@ -23,27 +23,68 @@ function connectorFor(kind: ContentKind): 'rss' | 'podcast' | 'youtube' {
   return 'youtube';
 }
 
+/** Tracks every concurrent async wizard operation independently with unmount cleanup so overlapping runs never release another operation's guard. */
+function usePendingTracker(onPendingChange: (delta: 1 | -1) => void) {
+  const activeRef = useRef(0);
+  const tellRef = useRef(onPendingChange);
+  tellRef.current = onPendingChange;
+  useEffect(() => () => {
+    while (activeRef.current > 0) {
+      activeRef.current -= 1;
+      tellRef.current(-1);
+    }
+  }, []);
+  return useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    activeRef.current += 1;
+    tellRef.current(1);
+    return fn().finally(() => {
+      if (activeRef.current > 0) {
+        activeRef.current -= 1;
+        tellRef.current(-1);
+      }
+    });
+  }, []);
+}
+
 /** Drag-and-drop file importer for reader/podcast lists, keeping OPML/RSS jargon out of main headlines. */
 function WizardFeedFileImport({
   id,
   kind,
+  onSourcesAdded,
   onChanged,
-  onImporting,
+  onPendingChange,
 }: {
   id: string;
   kind: 'websites' | 'podcasts';
+  onSourcesAdded(sourceIds: readonly string[]): void;
   onChanged(): Promise<void>;
-  onImporting(importing: boolean): void;
+  onPendingChange(delta: 1 | -1): void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const startingRef = useRef(false);
+  const trackPending = usePendingTracker(onPendingChange);
+  const onSourcesAddedRef = useRef(onSourcesAdded);
+  onSourcesAddedRef.current = onSourcesAdded;
   const { file, busy, error, progress, results, choose, stop } = useOpmlImport({
     onChanged,
-    onImporting,
+    onImportDone: entries => {
+      const addedIds = entries.flatMap(entry => entry.result.status === 'added' && entry.result.sourceId ? [entry.result.sourceId] : []);
+      if (addedIds.length > 0) onSourcesAddedRef.current(addedIds);
+    },
     autoImport: true,
     retryHint: 'You can safely try this file again.',
     surfaceChangeError: false,
   });
+  const startFile = async (picked: File | undefined) => {
+    if (!picked || busy !== null || startingRef.current) return;
+    startingRef.current = true;
+    try {
+      await trackPending(() => choose(picked));
+    } finally {
+      startingRef.current = false;
+    }
+  };
   const done = useMemo(() => {
     if (!results) return null;
     let websites = 0, podcasts = 0, existing = 0, skipped = 0;
@@ -87,7 +128,7 @@ function WizardFeedFileImport({
         onDrop={event => {
           event.preventDefault();
           setDragging(false);
-          void choose(event.dataTransfer.files?.[0]);
+          void startFile(event.dataTransfer.files?.[0]);
         }}
       >
         <input
@@ -98,7 +139,7 @@ function WizardFeedFileImport({
           accept=".opml,.xml,text/x-opml,application/xml,text/xml"
           disabled={busy !== null}
           onChange={event => {
-            void choose(event.currentTarget.files?.[0]);
+            void startFile(event.currentTarget.files?.[0]);
             event.currentTarget.value = '';
           }}
         />
@@ -164,11 +205,13 @@ function TakeoutOpenButtons() {
 
 /** Drag-and-drop YouTube Takeout (.zip or subscriptions.csv) importer with channel checkboxes before adding. */
 function WizardYouTubeFileImport({
+  onSourcesAdded,
   onChanged,
-  onImporting,
+  onPendingChange,
 }: {
+  onSourcesAdded(sourceIds: readonly string[]): void;
   onChanged(): Promise<void>;
-  onImporting(importing: boolean): void;
+  onPendingChange(delta: 1 | -1): void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -178,13 +221,7 @@ function WizardYouTubeFileImport({
   const [filter, setFilter] = useState('');
   const [outcome, setOutcome] = useState<{ added: number; existing: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const tellRef = useRef(onImporting);
-  tellRef.current = onImporting;
-
-  useEffect(() => {
-    tellRef.current(busy);
-    return () => { if (busy) tellRef.current(false); };
-  }, [busy]);
+  const trackPending = usePendingTracker(onPendingChange);
 
   const choose = async (picked: File | undefined) => {
     if (!picked || busy) return;
@@ -194,10 +231,12 @@ function WizardYouTubeFileImport({
     setFilter('');
     setBusy(true);
     try {
-      const text = await readYouTubeTakeoutFile(picked);
-      const next = parseYouTubeSubscriptionsCsv(text);
-      setParsed(next);
-      setSelectedIds(new Set(next.channels.map(entry => entry.channelId)));
+      await trackPending(async () => {
+        const text = await readYouTubeTakeoutFile(picked);
+        const next = parseYouTubeSubscriptionsCsv(text);
+        setParsed(next);
+        setSelectedIds(new Set(next.channels.map(entry => entry.channelId)));
+      });
     } catch (caught) {
       setError((caught as Error).message);
     } finally {
@@ -212,12 +251,17 @@ function WizardYouTubeFileImport({
     setError(null);
     setBusy(true);
     try {
-      const result = await importYouTubeChannels(chosen);
-      setOutcome(result);
-      setParsed(null);
-      if (result.added > 0) await onChanged();
+      await trackPending(async () => {
+        const result = await importYouTubeChannels(chosen);
+        setOutcome(result);
+        setParsed(null);
+        if (result.addedSourceIds.length > 0) onSourcesAdded(result.addedSourceIds);
+        if (result.added > 0) await onChanged();
+      });
     } catch (caught) {
       setError((caught as Error).message);
+      const partialIds = (caught as { addedSourceIds?: string[] }).addedSourceIds;
+      if (partialIds?.length) onSourcesAdded(partialIds);
       if ((caught as { added?: number }).added) await onChanged();
     } finally {
       setBusy(false);
@@ -367,12 +411,14 @@ function WizardAddressLookup({
   ariaLabel,
   connectors,
   onAdded,
+  onPendingChange,
 }: {
   kind: 'rss' | 'podcast' | 'youtube';
   placeholder: string;
   ariaLabel: string;
   connectors: ConnectorInfo[];
   onAdded(source: PublicSource): Promise<void>;
+  onPendingChange(delta: 1 | -1): void;
 }) {
   const [input, setInput] = useState('');
   const [plan, setPlan] = useState<ConnectionPlan | null>(null);
@@ -380,12 +426,13 @@ function WizardAddressLookup({
   const [lastAdded, setLastAdded] = useState<string | null>(null);
   const [planning, runPlan] = useTask();
   const [adding, runAdd] = useTask();
+  const trackPending = usePendingTracker(onPendingChange);
 
   const known = (id: string, configured: boolean) =>
     connectors.flatMap(c => c.credentials).find(entry => entry.id === id)?.configured ?? configured;
   const missing = plan?.requirements.filter(req => req.required && !known(req.id, req.configured)) ?? [];
 
-  const prepare = (value: string, nextKind: string) => void runPlan(async () => {
+  const prepare = (value: string, nextKind: string) => void runPlan(() => trackPending(async () => {
     const trimmed = value.trim();
     if (!trimmed) return;
     setInput(trimmed);
@@ -408,21 +455,21 @@ function WizardAddressLookup({
       setPlan(null);
       setProblem((caught as Error).message);
     }
-  });
+  }));
 
-  const add = () => void runAdd(async () => {
+  const add = () => void runAdd(() => trackPending(async () => {
     if (!plan?.source || plan.source.connectorId !== kind) return;
     setProblem(null);
     try {
       const source = await api<PublicSource>('/sources', { method: 'POST', body: plan.source });
       await onAdded(source);
-      setLastAdded(source.name);
+      setLastAdded(source.created === false ? `${source.name} (already in your library)` : source.name);
       setInput('');
       setPlan(null);
     } catch (caught) {
       setProblem((caught as Error).message);
     }
-  });
+  }));
 
   return (
     <div className="wiz-stack">
@@ -490,17 +537,20 @@ function WizardAddressLookup({
 function WizardPodcastSearch({
   onAdded,
   onRemoved,
+  onPendingChange,
 }: {
   onAdded(source: PublicSource): Promise<void>;
-  onRemoved(): Promise<void>;
+  onRemoved(sourceId: string): Promise<void>;
+  onPendingChange(delta: 1 | -1): void;
 }) {
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [found, setFound] = useState<{ query: string; items: FeedSearchResult[]; error: string | null } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [wizardAdded, setWizardAdded] = useState<Record<string, string>>({});
+  const [wizardAdded, setWizardAdded] = useState<Record<string, WizardOwnedSource>>({});
   const [addError, setAddError] = useState<string | null>(null);
   const requestRef = useRef(0);
+  const trackPending = usePendingTracker(onPendingChange);
 
   const search = async () => {
     const trimmed = query.trim();
@@ -509,53 +559,66 @@ function WizardPodcastSearch({
     setSearching(true);
     setAddError(null);
     const suggestedCountry = windowCountry();
-    try {
-      const result = await api<DirectorySearchResult>('/directory/search', {
-        method: 'POST',
-        body: { query: trimmed, kind: 'podcast', ...(suggestedCountry ? { suggestedCountry } : {}) },
-      });
-      if (req === requestRef.current) setFound({ query: trimmed, items: result.items.slice(0, 9), error: null });
-    } catch (caught) {
-      if (req === requestRef.current) setFound({ query: trimmed, items: [], error: (caught as Error).message });
-    } finally {
-      if (req === requestRef.current) setSearching(false);
-    }
+    await trackPending(async () => {
+      try {
+        const result = await api<DirectorySearchResult>('/directory/search', {
+          method: 'POST',
+          body: { query: trimmed, kind: 'podcast', ...(suggestedCountry ? { suggestedCountry } : {}) },
+        });
+        if (req === requestRef.current) setFound({ query: trimmed, items: result.items.slice(0, 9), error: null });
+      } catch (caught) {
+        if (req === requestRef.current) setFound({ query: trimmed, items: [], error: (caught as Error).message });
+      } finally {
+        if (req === requestRef.current) setSearching(false);
+      }
+    });
   };
 
   const toggleShow = async (feed: FeedSearchResult) => {
     if (busyId) return;
-    const wizardSourceId = wizardAdded[feed.id];
-    if (feed.sourceId && !wizardSourceId) return;
-    if (!wizardSourceId && !feed.feedUrl) return;
+    const owned = wizardAdded[feed.id];
+    if (feed.sourceId && !owned) return;
+    if (!owned && !feed.feedUrl) return;
 
     setBusyId(feed.id);
     setAddError(null);
-    try {
-      if (wizardSourceId) {
-        await api(`/sources/${encodeURIComponent(wizardSourceId)}/remove`, { method: 'POST', body: { removes: 0 } });
-        setWizardAdded(current => {
-          const copy = { ...current };
-          delete copy[feed.id];
-          return copy;
-        });
-        await onRemoved();
-      } else {
-        const outcome = await api<DirectoryAddResult>('/directory/add', {
-          method: 'POST',
-          body: { kind: 'podcast', feedUrl: feed.feedUrl },
-        });
-        if (outcome.status === 'refused') {
-          setAddError(outcome.message);
-          return;
+    await trackPending(async () => {
+      try {
+        if (owned) {
+          try {
+            await api(`/sources/${encodeURIComponent(owned.id)}/remove`, {
+              method: 'POST',
+              body: { removes: 0, expectedCreatedAt: owned.createdAt },
+            });
+          } catch (error) {
+            if (!(error instanceof ApiError && (error.code === 'stale' || error.status === 404))) throw error;
+          }
+          setWizardAdded(current => {
+            const copy = { ...current };
+            delete copy[feed.id];
+            return copy;
+          });
+          await onRemoved(owned.id);
+        } else {
+          const outcome = await api<DirectoryAddResult>('/directory/add', {
+            method: 'POST',
+            body: { kind: 'podcast', feedUrl: feed.feedUrl },
+          });
+          if (outcome.status === 'refused') {
+            setAddError(outcome.message);
+            return;
+          }
+          if (outcome.existing === false) {
+            setWizardAdded(current => ({ ...current, [feed.id]: { id: outcome.source.id, createdAt: outcome.source.createdAt } }));
+            await onAdded(outcome.source);
+          }
         }
-        setWizardAdded(current => ({ ...current, [feed.id]: outcome.source.id }));
-        await onAdded(outcome.source);
+      } catch (caught) {
+        setAddError((caught as Error).message);
+      } finally {
+        setBusyId(null);
       }
-    } catch (caught) {
-      setAddError((caught as Error).message);
-    } finally {
-      setBusyId(null);
-    }
+    });
   };
 
   return (
@@ -632,22 +695,27 @@ export function PickContentStep({
   wizardCatalogSources,
   onCatalogAdded,
   onCatalogRemoved,
+  onSourcesAdded,
+  onSourceRemoved,
   onChanged,
-  onImporting,
+  onPendingChange,
 }: {
   kind: ContentKind;
   catalog: Catalog | null;
   connectors: ConnectorInfo[];
-  /** Maps catalog entry ID -> source ID for tiles tapped during this wizard session (allows undo tap). */
-  wizardCatalogSources: Readonly<Record<string, string>>;
+  /** Maps catalog entry ID -> owned creation record for tiles created during this wizard session (allows event-bound undo tap). */
+  wizardCatalogSources: Readonly<Record<string, WizardOwnedSource>>;
   onCatalogAdded(entryId: string, source: PublicSource): void;
   onCatalogRemoved(entryId: string, sourceId: string): void;
+  onSourcesAdded(sourceIds: readonly string[]): void;
+  onSourceRemoved(sourceId: string): void;
   onChanged(): Promise<void>;
-  onImporting(importing: boolean): void;
+  onPendingChange(delta: 1 | -1): void;
 }) {
   const { fail } = useApp();
   const [topic, setTopic] = useState('All');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const trackPending = usePendingTracker(onPendingChange);
   const meta = KIND_META[kind];
 
   useEffect(() => { setTopic('All'); }, [kind]);
@@ -677,28 +745,39 @@ export function PickContentStep({
 
   const toggleTile = async (entry: CatalogEntry) => {
     if (busyId) return;
-    const wizardSourceId = wizardCatalogSources[entry.id];
-    // Pre-existing library source (not added during this wizard): leave untouched.
-    if (entry.added && !wizardSourceId) return;
+    const owned = wizardCatalogSources[entry.id];
+    // Pre-existing library source (not created during this wizard): leave untouched.
+    if (entry.added && !owned) return;
 
     setBusyId(entry.id);
-    try {
-      if (wizardSourceId) {
-        await api(`/sources/${encodeURIComponent(wizardSourceId)}/remove`, { method: 'POST', body: { removes: 0 } });
-        onCatalogRemoved(entry.id, wizardSourceId);
-      } else {
-        const source = await api<PublicSource>('/sources', {
-          method: 'POST',
-          body: { connectorId: entry.connectorId, name: entry.name, config: entry.config },
-        });
-        onCatalogAdded(entry.id, source);
+    await trackPending(async () => {
+      try {
+        if (owned) {
+          try {
+            await api(`/sources/${encodeURIComponent(owned.id)}/remove`, {
+              method: 'POST',
+              body: { removes: 0, expectedCreatedAt: owned.createdAt },
+            });
+          } catch (error) {
+            // If another window already removed or replaced the source, drop stale wizard ownership without deleting the replacement.
+            if (!(error instanceof ApiError && (error.code === 'stale' || error.status === 404))) throw error;
+          }
+          onCatalogRemoved(entry.id, owned.id);
+        } else {
+          const source = await api<PublicSource>('/sources', {
+            method: 'POST',
+            body: { connectorId: entry.connectorId, name: entry.name, config: entry.config },
+          });
+          // Only affirmatively created sources enter wizard ownership and become eligible for wizard undo.
+          if (isWizardCreatedSource(source)) onCatalogAdded(entry.id, source);
+        }
+        await onChanged();
+      } catch (error) {
+        fail(error);
+      } finally {
+        setBusyId(null);
       }
-      await onChanged();
-    } catch (error) {
-      fail(error);
-    } finally {
-      setBusyId(null);
-    }
+    });
   };
 
   return (
@@ -724,8 +803,9 @@ export function PickContentStep({
 
       {kind === 'podcasts' && (
         <WizardPodcastSearch
-          onAdded={async () => { await onChanged(); }}
-          onRemoved={async () => { await onChanged(); }}
+          onAdded={async source => { onSourcesAdded([source.id]); await onChanged(); }}
+          onRemoved={async sourceId => { onSourceRemoved(sourceId); await onChanged(); }}
+          onPendingChange={onPendingChange}
         />
       )}
 
@@ -765,7 +845,7 @@ export function PickContentStep({
               <summary>Moving from another reader app? Bring your list</summary>
               <div className="wiz-body">
                 <p>Most reader apps can save your list as a file. Look for Export in that app&apos;s settings.</p>
-                <WizardFeedFileImport id="wiz-websites-file" kind="websites" onChanged={onChanged} onImporting={onImporting} />
+                <WizardFeedFileImport id="wiz-websites-file" kind="websites" onSourcesAdded={onSourcesAdded} onChanged={onChanged} onPendingChange={onPendingChange} />
               </div>
             </details>
             <details>
@@ -776,7 +856,8 @@ export function PickContentStep({
                   placeholder="example.com"
                   ariaLabel="Website address"
                   connectors={connectors}
-                  onAdded={async () => { await onChanged(); }}
+                  onAdded={async source => { if (isWizardCreatedSource(source)) onSourcesAdded([source.id]); await onChanged(); }}
+                  onPendingChange={onPendingChange}
                 />
               </div>
             </details>
@@ -789,7 +870,7 @@ export function PickContentStep({
               <summary>Moving from another podcast app? Bring your list</summary>
               <div className="wiz-body">
                 <p>Overcast, Pocket Casts, and most other apps can save your shows as a file. Look for Export in that app&apos;s settings.</p>
-                <WizardFeedFileImport id="wiz-podcasts-file" kind="podcasts" onChanged={onChanged} onImporting={onImporting} />
+                <WizardFeedFileImport id="wiz-podcasts-file" kind="podcasts" onSourcesAdded={onSourcesAdded} onChanged={onChanged} onPendingChange={onPendingChange} />
               </div>
             </details>
             <details>
@@ -800,7 +881,8 @@ export function PickContentStep({
                   placeholder="https://example.com/podcast.xml"
                   ariaLabel="Podcast feed address"
                   connectors={connectors}
-                  onAdded={async () => { await onChanged(); }}
+                  onAdded={async source => { if (isWizardCreatedSource(source)) onSourcesAdded([source.id]); await onChanged(); }}
+                  onPendingChange={onPendingChange}
                 />
               </div>
             </details>
@@ -828,7 +910,7 @@ export function PickContentStep({
                     <span>Wait a few minutes for Google&apos;s email, download the <code>.zip</code>, and drop it right below (no need to unzip).</span>
                   </div>
                 </div>
-                <WizardYouTubeFileImport onChanged={onChanged} onImporting={onImporting} />
+                <WizardYouTubeFileImport onSourcesAdded={onSourcesAdded} onChanged={onChanged} onPendingChange={onPendingChange} />
               </div>
             </details>
             <details>
@@ -839,7 +921,8 @@ export function PickContentStep({
                   placeholder="youtube.com/channel/UC..."
                   ariaLabel="Channel link or ID"
                   connectors={connectors}
-                  onAdded={async () => { await onChanged(); }}
+                  onAdded={async source => { if (isWizardCreatedSource(source)) onSourcesAdded([source.id]); await onChanged(); }}
+                  onPendingChange={onPendingChange}
                 />
                 <p className="wiz-fine">Paste a channel URL or UC channel ID. Looking up @handles requires connecting YouTube in Settings later.</p>
               </div>

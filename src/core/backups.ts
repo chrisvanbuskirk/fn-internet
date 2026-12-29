@@ -3,7 +3,7 @@ import { chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, l
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { privateDirectory } from './credentials.js';
 import { libraryFault, RefusedError } from './failures.js';
-import { acquireRestoreLock, carryHostState, finishRestore, forgetPodcastChoices, holdLibrary, keepEverything, LIBRARY_FILE, RESTORE_READY, RESTORING, sealLibraryFile, Store } from './store.js';
+import { acquireRestoreLock, carryHostState, finishRestore, forgetPodcastChoices, holdLibrary, keepEverything, LIBRARY_FILE, lockXBudget, RESTORE_READY, RESTORING, sealLibraryFile, Store } from './store.js';
 import type { BackupFile, LibraryBackup, RestoredBackup, RestoredLibrary } from './types.js';
 
 const FOLDER = 'backups';
@@ -290,6 +290,7 @@ export function restoreLibrary(dataDir: string, name: string, now: Date): Restor
         });
       } catch (error) {
         if (libraryFault(error) !== 'damaged') throw error;
+        lockXBudget(join(staging, LIBRARY_FILE));
       }
     }
     if (!carried) forgetPodcastChoices(join(staging, LIBRARY_FILE));

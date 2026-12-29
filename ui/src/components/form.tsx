@@ -72,9 +72,9 @@ export function StatusRow({ state, children, hint, aligned }: { state: 'on' | 'o
 }
 
 /** A button as a whole row. `danger` is for a row that removes something, in a row of its own. */
-export function ActionRow({ children, detail, onClick, disabled, danger, submit, title, label, icon }: { children: ReactNode; detail?: ReactNode; onClick?(): void; disabled?: boolean; danger?: boolean; submit?: boolean; title?: string; label?: string; icon?: RowIcon }) {
+export function ActionRow({ id, children, detail, onClick, disabled, danger, submit, title, label, icon }: { id?: string; children: ReactNode; detail?: ReactNode; onClick?(): void; disabled?: boolean; danger?: boolean; submit?: boolean; title?: string; label?: string; icon?: RowIcon }) {
   return (
-    <button type={submit ? 'submit' : 'button'} className={iconic(`form-action${danger ? ' is-danger' : ''}`, icon)} disabled={disabled} title={title} aria-label={label} onClick={onClick}>
+    <button id={id} type={submit ? 'submit' : 'button'} className={iconic(`form-action${danger ? ' is-danger' : ''}`, icon)} disabled={disabled} title={title} aria-label={label} onClick={onClick}>
       {icon && <Glyph icon={icon} />}{children}{detail && <span className="form-link-detail">{detail}</span>}
     </button>
   );

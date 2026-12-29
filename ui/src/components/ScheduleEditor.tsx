@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTask } from '../lib/context.ts';
 import { hourLabel, hoursText, moment } from '../lib/format.ts';
 import { Row, type RowIcon } from './form.tsx';
@@ -57,7 +57,22 @@ export function ScheduleEditor({ id, label = 'How often', hours, inherited, same
   const [draft, setDraft] = useState(hours);
   const [custom, setCustom] = useState(false);
   const [busy, run] = useTask();
-  useEffect(() => { setDraft(hours); setCustom(false); }, [hours]);
+  const hoursKey = hours === null ? 'null' : [...hours].sort((a, b) => a - b).join(',');
+  const prevHours = useRef(hours);
+  const prevKey = useRef(hoursKey);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  useEffect(() => {
+    if (hoursKey !== prevKey.current) {
+      const wasDirty = !same(draftRef.current, prevHours.current);
+      prevKey.current = hoursKey;
+      prevHours.current = hours;
+      if (!wasDirty) {
+        setDraft(hours);
+        setCustom(false);
+      }
+    }
+  }, [hours, hoursKey]);
   const choice = custom ? 'custom' : choiceFor(draft);
   const pick = (next: string) => {
     setCustom(next === 'custom');
