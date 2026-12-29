@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { InternetService } from '../dist/core/service.js';
 import { ImageCache } from '../dist/core/images.js';
 import { imageUrl, htmlArtwork } from '../dist/connectors/images.js';
-import { fetchImage } from '../dist/connectors/http.js';
+import { fetchImage, fetchModelImage } from '../dist/connectors/http.js';
 import { createRssConnector } from '../dist/connectors/rss.js';
 import { createYoutubeConnector } from '../dist/connectors/youtube.js';
 import { createXConnector } from '../dist/connectors/x.js';
@@ -146,7 +146,7 @@ test('image cache shares requests and show artwork, bounds concurrency and suppr
   assert.equal(errors, 1);
 });
 
-test('image transport rejects private DNS/redirects, oversized bodies, SVG, HTML and MIME mismatches', async t => {
+test('image transport rejects private DNS/redirects, oversized bodies, and anything that isn\'t a picture, whatever it says it is', async t => {
   let response = { status: 200, headers: { 'content-type': 'image/png' }, body: png };
   let privateDns = false, requests = 0;
   t.mock.method(dns, 'lookup', async () => [{ address: privateDns ? '127.0.0.1' : '8.8.8.8', family: 4 }]);
@@ -157,8 +157,12 @@ test('image transport rejects private DNS/redirects, oversized bodies, SVG, HTML
     return req;
   });
   assert.deepEqual(await fetchImage('https://cdn.testsite.org/photo.png', context().signal), image);
-  for (const headers of [{ 'content-type': 'image/svg+xml' }, { 'content-type': 'text/html' }, { 'content-type': 'image/jpeg' }]) {
-    response = { status: 200, headers, body: png };
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  const html = Buffer.from('<!doctype html><title>Not a picture</title>');
+  for ([response.headers, response.body] of [
+    [{ 'content-type': 'image/svg+xml' }, svg], [{ 'content-type': 'image/png' }, svg], [{ 'content-type': 'image/png' }, html],
+    [{ 'content-type': 'image/jpeg' }, Buffer.alloc(0)], [{}, html], [{ 'content-type': 'text/html' }, png], [{ 'content-type': 'application/xml' }, png],
+  ]) {
     await assert.rejects(fetchImage('https://cdn.testsite.org/photo', context().signal), /supported raster/);
   }
   response = { status: 200, headers: {}, body: Buffer.alloc(4 * 1024 * 1024 + 1) };
@@ -168,6 +172,34 @@ test('image transport rejects private DNS/redirects, oversized bodies, SVG, HTML
   privateDns = true; const prior = requests;
   await assert.rejects(fetchImage('https://cdn.testsite.org/photo', context().signal), /non-public/);
   assert.equal(requests, prior);
+});
+
+test('a picture a server calls by the wrong name is taken for what its bytes are, as some podcast hosts send artwork', async t => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const avif = Buffer.concat([Buffer.from([0, 0, 0, 0x1c]), Buffer.from('ftypavif'), Buffer.alloc(8)]);
+  let response;
+  t.mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }]);
+  t.mock.method(https, 'request', (url, options, callback) => {
+    const req = new EventEmitter(); req.setTimeout = () => req; req.destroy = () => req;
+    req.end = () => queueMicrotask(() => { const res = new PassThrough(); res.statusCode = 200; res.headers = response.headers; callback(res); if (!res.destroyed) res.end(response.body); });
+    return req;
+  });
+  for (const [label, body, type] of [
+    ['image/png', jpeg, 'image/jpeg'], ['image/jpg', jpeg, 'image/jpeg'], ['image/jpeg', png, 'image/png'],
+    ['application/octet-stream', png, 'image/png'], ['binary/octet-stream', jpeg, 'image/jpeg'], [undefined, png, 'image/png'],
+  ]) {
+    response = { headers: label ? { 'content-type': label } : {}, body };
+    assert.deepEqual(await fetchImage('https://cdn.testsite.org/art', context().signal), { body, contentType: type }, `${label} with ${type}`);
+    assert.deepEqual(await fetchModelImage('https://cdn.testsite.org/art', context().signal), { body, contentType: type }, `${label} with ${type}, for a model`);
+  }
+  // A model takes no AVIF, by its bytes or its name, and something that only says it's a picture is a broken one.
+  response = { headers: { 'content-type': 'image/png' }, body: avif };
+  assert.deepEqual(await fetchImage('https://cdn.testsite.org/art', context().signal), { body: avif, contentType: 'image/avif' });
+  await assert.rejects(fetchModelImage('https://cdn.testsite.org/art', context().signal), { name: 'ImageUnsupportedFormatError' });
+  response = { headers: { 'content-type': 'image/svg+xml' }, body: Buffer.from('<svg/>') };
+  await assert.rejects(fetchModelImage('https://cdn.testsite.org/art', context().signal), { name: 'ImageUnsupportedFormatError' });
+  response = { headers: { 'content-type': 'image/jpg' }, body: Buffer.from('<!doctype html>') };
+  await assert.rejects(fetchModelImage('https://cdn.testsite.org/art', context().signal), /not a valid raster/);
 });
 
 test('same-origin image endpoint serves only an existing item image and retains private API protections', async t => {
