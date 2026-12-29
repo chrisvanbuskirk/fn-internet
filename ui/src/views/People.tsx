@@ -427,7 +427,7 @@ function PersonPage({ id, onOpen, onPerson, onMoved, bind }: { id: string; onOpe
             {page && !page.items.length && <Empty title={tab === 'saved' ? 'Nothing saved' : 'No posts yet'} detail={tab === 'saved' ? 'Posts of theirs you save show here.' : 'Their posts show here once they’re collected.'} />}
           </div>
           {page?.nextAfter && <p className="people-more"><button type="button" className="btn btn-small" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? 'Loading…' : 'Show more'}</button></p>}
-          {person && !person.lastError && <p className="profile-foot">{!person.collecting ? 'Not collected while quieted.' : person.lastCollectedAt ? `${refreshedText(person.lastCollectedAt).replace(/^Refreshed/, 'Collected')}.` : 'Not collected yet.'}</p>}
+          {person && !person.lastError && <p className="profile-foot">{!person.collecting ? 'Not refreshed while quieted.' : person.lastCollectedAt ? `${refreshedText(person.lastCollectedAt)}.` : 'Not refreshed yet.'}</p>}
           {person && agent.readable.includes(person.network) && <>
             <ChatSoFar threadKey={`section:source:${id}`} onOpen={onOpen} onChanged={updated => { if (updated) bind.current(updated); void loadStatus().catch(() => {}); void loadSources().catch(() => {}); }} />
             <Answers threadKey={`section:source:${id}`} onOpen={onOpen} onChanged={updated => { if (updated) bind.current(updated); void loadStatus().catch(() => {}); void loadSources().catch(() => {}); }} />

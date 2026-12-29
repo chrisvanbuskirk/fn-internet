@@ -84,7 +84,7 @@ export function Today() {
       head={<>
         <div className="pane-title">
           <h1>Today</h1>
-          <p>{dateText(new Date(), { weekday: 'long', month: 'long', day: 'numeric' })}{edition && total > 0 ? ` · ${seen} of ${total} seen` : ''}</p>
+          <p>{dateText(new Date(), { weekday: 'long', month: 'long', day: 'numeric' })}{edition && total > 0 ? ` · ${seen} of ${total} read` : ''}</p>
         </div>
         <div className="actions">
           {unreadIds.length > 0 && <button type="button" className="icon-btn" disabled={marking} title="Mark all read" aria-label="Mark all read" onClick={markAllRead}><CheckCheck size={15} /></button>}

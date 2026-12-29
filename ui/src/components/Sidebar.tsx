@@ -121,7 +121,7 @@ export function Sidebar({
     if (target.kind === 'source') {
       const { source } = target;
       return [
-        { label: 'Collect now', icon: <RefreshCw size={14} />, onSelect: () => { void refreshSource(source.id, source.name); } },
+        { label: 'Refresh now', icon: <RefreshCw size={14} />, onSelect: () => { void refreshSource(source.id, source.name); } },
         {
           label: 'Mark all read',
           icon: <CheckCheck size={14} />,
@@ -154,7 +154,7 @@ export function Sidebar({
     if (target.kind === 'folder') {
       return [
         {
-          label: 'Collect folder',
+          label: 'Refresh folder',
           icon: <RefreshCw size={14} />,
           onSelect: () => {
             void (async () => {
@@ -183,7 +183,7 @@ export function Sidebar({
       const label = target.view === 'podcasts' ? 'Podcasts' : 'YouTube';
       const settingsSection = target.view === 'podcasts' ? 'podcasts' : 'account-youtube';
       entries.push(
-        { label: `Collect ${label}`, icon: <RefreshCw size={14} />, onSelect: () => { void refreshSection(connector, label); } },
+        { label: `Refresh ${label}`, icon: <RefreshCw size={14} />, onSelect: () => { void refreshSection(connector, label); } },
         {
           label: `Mark all ${label} read`,
           icon: <CheckCheck size={14} />,

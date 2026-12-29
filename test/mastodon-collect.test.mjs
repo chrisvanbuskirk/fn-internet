@@ -477,6 +477,6 @@ test('for the agent it is one more place it can read, with a card to collect', a
   assert.match(gate.describe('mastodon_refresh', {}).changes.join(' '), /keeps collecting.*until you stop/);
   assert.match(gate.describe('mastodon_reconcile', {}).changes.join(' '), /this starts it/);
   await service.mastodonReconcile({ force: true });
-  assert.match(gate.describe('mastodon_refresh', {}).title, /Collect Mastodon posts/);
+  assert.match(gate.describe('mastodon_refresh', {}).title, /Refresh Mastodon now/);
   assert.ok(!/this starts it/.test(gate.describe('mastodon_reconcile', {}).changes.join(' ')));
 });

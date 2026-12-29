@@ -128,9 +128,11 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
       SEPARATOR,
     ] : []),
     { label: state.completed ? 'Mark unfinished' : 'Mark finished', icon: <CircleCheck size={14} />, disabled: busy, onSelect: () => void run(async () => setState(await player.markCompleted(item.id, state, !state.completed))) },
+    SEPARATOR,
+    { label: 'Open Up Next', icon: <ListMusic size={14} />, onSelect: () => player.setPanel('queue') },
+    { label: 'Show settings…', icon: <Settings2 size={14} />, onSelect: () => openSourceSettings(item.sourceId) },
     ...(state.downloaded ? [SEPARATOR, { label: 'Remove download…', icon: <Trash2 size={14} />, danger: true, disabled: busy, onSelect: () => setRemove('download') }] : []),
   ];
-  const queueCount = player.queue?.items.length ?? 0;
   const downloadLabel = activeDownload && !activeDownload.paused
     ? (activeDownload.state === 'running' ? 'Downloading…' : 'Queued…')
     : activeDownload?.paused ? 'Download now' : 'Download to listen';
@@ -145,20 +147,13 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
           await player.change({ id: item.id, action: queued ? 'remove' : 'add' }); await reload();
           announce(queued ? 'Removed from Up Next.' : 'Added to Up Next.');
         })}>{queued ? <><Check size={14} />In Up Next</> : <><ListPlus size={14} />Up Next</>}</button>
-      <button type="button" className="btn" aria-expanded={player.panel === 'queue'} title="Show Up Next and download queue"
-        onClick={() => player.setPanel(player.panel === 'queue' ? null : 'queue')}>
-        <ListMusic size={14} />Queue{queueCount > 0 && <span className="btn-count">{queueCount}</span>}
-      </button>
-      <button type="button" className="btn" title="Show settings" onClick={() => openSourceSettings(item.sourceId)}>
-        <Settings2 size={14} />Show settings
-      </button>
       <button type="button" className="icon-btn" title="More" aria-label="More episode actions" aria-haspopup="menu" aria-expanded={Boolean(menu)}
         onClick={event => setMenu({ x: 0, y: 0, under: event.currentTarget.getBoundingClientRect() })}><Ellipsis size={16} /></button>
     </div>
     {menu && <Menu label="Episode actions" place={menu} entries={entries} onClose={() => setMenu(null)} />}
     <p className="hint">{state.downloaded
       ? <>{sizeText(state.bytes)} downloaded{state.completed ? ' · Finished listening' : ''}{state.pinned ? ' · Kept offline, so automatic cleanup leaves the audio. Save the episode to keep its record too.' : ''}</>
-      : state.available ? 'Downloads the episode to this computer for playback and offline listening.' : 'No audio link stored. Use Collect now on this show’s settings page to update older episodes.'}</p>
+      : state.available ? 'Downloads the episode to this computer for playback and offline listening.' : 'No audio link stored. Use Refresh now in this show’s settings to update older episodes.'}</p>
     {state.playback?.silenceState === 'pending' && <p className="hint" role="status">Finding pauses in this download…</p>}
     {state.playback?.silenceState === 'failed' && <p className="hint">This download could not be analyzed for silences. It plays at the selected speed.</p>}
     {activeJobs.map(job => (

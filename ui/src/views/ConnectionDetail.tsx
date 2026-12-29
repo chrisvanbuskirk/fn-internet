@@ -279,7 +279,7 @@ function BlueskyCard({ account, onChanged }: { account: BlueskyStatus; onChanged
         const value = await api<AccountReconcileResult>('/bluesky/reconcile', { method: 'POST', body: {} });
         await finish(value.status === 'skipped' ? 'No check was due.' : `${value.total} follows checked · ${value.added} added · ${value.removed} removed.`, value.status === 'error' ? value.error ?? 'The check did not finish.' : null);
       })}>Check follows</ActionRow>}
-      {connected && <ActionRow disabled={busy} onClick={() => void run(collect)}>Collect posts</ActionRow>}
+      {connected && <ActionRow disabled={busy} onClick={() => void run(collect)}>Refresh posts</ActionRow>}
       {connected ? <DisclosureRow summary="Change profile">{form}</DisclosureRow> : form}
       {problem && <p className="error-text" role="alert">{problem}</p>}
     </Section>
@@ -448,7 +448,7 @@ export function SectionOverview({ section, one, many, empty, action, stopped }: 
       state={stopped ? 'off' : failed.length ? 'problem' : active.length && !off ? 'on' : 'off'}
       headline={stopped ?? (!active.length ? `${words.person ? 'Everyone here is quieted' : 'Everything here is paused'}, so nothing new is being collected.` : `${off ? 'Collecting only when you ask, from' : 'Collecting from'} ${plural(active.length, one, many)}.${paused ? ` ${paused.toLocaleString()} ${words.stopped.toLowerCase()}.` : ''}`)}
       problem={!stopped && failed.length ? `${failed[0]!.name}: ${failed[0]!.lastError}${failed.length > 1 ? ` And ${plural(failed.length - 1, 'other')}.` : ''}` : null}
-      facts={[['Last collected', collectedFact(collected)], ['Next', stopped || !active.length ? 'Stopped' : nextFact(schedule.nextAt)], ['Stored', storedFact(stored, ITEM_NOUNS[section] ?? 'item')], ['Saved', stored.saved.toLocaleString()]]}
+      facts={[['Last refreshed', collectedFact(collected)], ['Next', stopped || !active.length ? 'Stopped' : nextFact(schedule.nextAt)], ['Stored', storedFact(stored, ITEM_NOUNS[section] ?? 'item')], ['Saved', stored.saved.toLocaleString()]]}
     />
   );
 }
@@ -468,7 +468,7 @@ export function SourceOverview({ source }: { source: PublicSource }) {
       state={source.lastError ? 'problem' : source.enabled && !off ? 'on' : 'off'}
       headline={!source.enabled ? `${stopWords(source.connectorId).stopped}, so nothing new is being collected.` : schedule.shared ? 'Collected with everyone on X.' : off ? 'Collected only when you ask.' : 'Collected on a schedule.'}
       problem={source.lastError}
-      facts={[['Last collected', collectedFact(source.lastSyncedAt)], ['Next', source.enabled ? nextFact(schedule.nextAt) : stopWords(source.connectorId).stopped], ['Stored', storedFact(retention.stored, ITEM_NOUNS[source.connectorId] ?? 'item')], ['Saved', retention.stored.saved.toLocaleString()]]}
+      facts={[['Last refreshed', collectedFact(source.lastSyncedAt)], ['Next', source.enabled ? nextFact(schedule.nextAt) : stopWords(source.connectorId).stopped], ['Stored', storedFact(retention.stored, ITEM_NOUNS[source.connectorId] ?? 'item')], ['Saved', retention.stored.saved.toLocaleString()]]}
     />
   );
 }
@@ -595,8 +595,8 @@ export function CollectNow({ section }: { section: 'rss' | 'podcast' | 'youtube'
   const { refreshSection, refreshing, sources } = useApp();
   const none = !sources.some(source => source.connectorId === section && source.enabled);
   return (
-    <button type="button" className="btn btn-small" disabled={refreshing || none} title={none ? 'Nothing here to collect yet.' : undefined} onClick={() => void refreshSection(section, SECTION_NAMES[section]!)}>
-      <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now
+    <button type="button" className="btn btn-small" disabled={refreshing || none} title={none ? 'Nothing here to refresh yet.' : undefined} onClick={() => void refreshSection(section, SECTION_NAMES[section]!)}>
+      <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Refresh now
     </button>
   );
 }
@@ -943,7 +943,7 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
           await reload();
           await loadStatus();
           announce(refreshMessage(next));
-        })}><RefreshCw size={13} className={collecting ? 'spinning' : ''} />Collect now</button>
+        })}><RefreshCw size={13} className={collecting ? 'spinning' : ''} />Refresh now</button>
       </> : undefined}
     >
       {page && !connected && <Overview state="off" headline={account?.builtInApp ? 'Not connected. Sign in with X below to collect from the people you follow.' : 'Not connected. Connect your X account below to collect from the people you follow.'} />}
@@ -952,7 +952,7 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
         state={problem ? 'problem' : page.settings.enabled && active ? 'on' : 'off'}
         headline={!page.settings.enabled ? "Not collecting, so X isn't charging for posts." : !active ? 'Everyone is quieted, so nothing is being collected.' : `Collecting from ${plural(active, 'person', 'people')}, through one shared timeline.`}
         problem={problem}
-        facts={[['Last collected', collectedFact(page.lastCheckedAt)],
+        facts={[['Last refreshed', collectedFact(page.lastCheckedAt)],
           ...(!page.settings.enabled && page.lastError && page.lastAttemptAt ? [['Last tried', `${moment(page.lastAttemptAt)}, didn't finish`] as [string, string]] : []),
           ['Next', page.settings.enabled && active ? nextFact(schedule?.nextAt) : 'Stopped'], ['Spent today', page.budget.accountingUnavailable ? `${money(page.budget.usedOrReservedCents)} recorded (ledger unverified)` : `${money(page.budget.usedOrReservedCents)} of ${money(page.budget.limitCents)}`], ['Stored', storedFact(stored, 'post')]]}
       />}

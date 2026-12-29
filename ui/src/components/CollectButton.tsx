@@ -9,7 +9,7 @@ export function CollectButton({ what, label }: { what: { section: string } | { s
   const { refreshing, refreshSection, refreshSource } = useApp();
   const collect = () => 'section' in what ? refreshSection(what.section, label) : refreshSource(what.sourceId, label);
   return (
-    <button type="button" className="icon-btn" disabled={refreshing} title={refreshing ? 'Refreshing…' : `Collect ${label} now`} aria-label={`Collect ${label} now`} onClick={() => void collect()}>
+    <button type="button" className="icon-btn" disabled={refreshing} title={refreshing ? 'Refreshing…' : `Refresh ${label} now`} aria-label={`Refresh ${label} now`} onClick={() => void collect()}>
       <RefreshCw size={15} className={refreshing ? 'spinning' : ''} />
     </button>
   );

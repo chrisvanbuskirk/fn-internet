@@ -147,7 +147,7 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
                 await loadSources();
               })}
             >
-              <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now
+              <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Refresh now
             </button>
           )}
           <button

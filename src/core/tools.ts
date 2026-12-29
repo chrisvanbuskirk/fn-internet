@@ -1168,7 +1168,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       offered: true, confirm: 'outbound',
       description: 'Propose collecting new Bluesky posts. Nothing is read until the person confirms it in the app.',
       check: context => blueskyRefusal(context),
-      card: () => ({ title: 'Collect Bluesky posts now', changes: ['Reads public posts from the people you collect on Bluesky. This costs nothing.'] }),
+      card: () => ({ title: 'Refresh Bluesky now', changes: ['Reads public posts from the people you collect on Bluesky. This costs nothing.'] }),
     },
     run: ({ service }) => service.blueskyRefresh('agent'),
   }),
@@ -1204,7 +1204,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       description: 'Propose collecting new Mastodon posts. Nothing is read until the person confirms it in the app.',
       check: context => mastodonRefusal(context),
       card: ({ service }) => service.mastodonStatus().reconciliation.lastCheckedAt
-        ? { title: 'Collect Mastodon posts now', changes: ['Reads public posts from the people you collect on Mastodon, through your server. This costs nothing.'] }
+        ? { title: 'Refresh Mastodon now', changes: ['Reads public posts from the people you collect on Mastodon, through your server. This costs nothing.'] }
         : { title: 'Start collecting from Mastodon', changes: ['Reads your follow list and their public posts, through your server. This costs nothing.', 'Adds everyone you follow, and keeps collecting from them on the schedule until you stop it.', 'The agent can read what is collected, unless you turn that off.'] },
     },
     run: ({ service }) => service.mastodonRefresh('agent'),
@@ -1274,7 +1274,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       card: ({ service }) => {
         const username = service.xFeed().account.account?.username;
         const cost = xPostCost(service);
-        return { title: 'Collect X posts now', changes: username ? [`Account: @${username}.`, ...cost] : cost };
+        return { title: 'Refresh X now', changes: username ? [`Account: @${username}.`, ...cost] : cost };
       },
       done: ({ status, fetched, inserted, reason }: { status: string; fetched: number; inserted: number; reason?: string }) => status === 'ok' ? `Read ${fetched} posts, ${inserted} of them new.` : status === 'skipped' ? `Nothing was read: ${reason ?? 'another check is running'}.` : 'X could not be read. Any reserved allowance stays used.',
     },
@@ -1760,7 +1760,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         if (saved !== undefined) changes.push(saved ? 'Save it.' : 'Remove it from Saved.');
         if (limit === 0) changes.push('Its source has been removed, so this removes it for good.');
         else if (limit !== null) changes.push(`Its connection keeps ${limit.toLocaleString('en-US')} ${limit === 1 ? 'day' : 'days'}, so it is then removed for good once it is older than that.`);
-        if (read !== undefined) changes.push(read ? 'Mark it as seen.' : 'Mark it as not seen.');
+        if (read !== undefined) changes.push(read ? 'Mark it read.' : 'Mark it unread.');
         return { title: quoted(title), changes };
       },
       done: (item: { title?: string; read?: boolean; saved?: boolean }) => item.title ? `Updated ${quoted(item.title)}.` : 'Updated item.',
@@ -3481,7 +3481,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     inputSchema: z.strictObject({}), annotations: { ...update, idempotentHint: false }, effect: 'local_change', mcp: false,
     agent: {
       offered: true, confirm: 'review',
-      card: () => ({ title: 'Rebuild today', changes: ['Replaces today\'s selection with a new one from what is stored. What you have seen or saved stays marked.'] }),
+      card: () => ({ title: 'Make a new selection for Today', changes: ['Replaces today\'s selection with a new one from what is stored. What you have read or saved stays marked.'] }),
       done: ({ total }: { total: number }) => `Today now has ${total} items.`,
     },
     run: ({ service }) => {

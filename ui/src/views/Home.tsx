@@ -271,7 +271,7 @@ export function Home() {
       if (action?.kind === 'open') void openItem(action.id).catch(fail);
       else if (action?.kind === 'ask') void openItem(action.id, true).catch(fail);
       else if (action?.kind === 'save') void patch(action.id, { saved: true }).then(() => announce('Saved.')).catch(fail);
-      else if (action?.kind === 'read') void patch(action.id, { read: true }).then(() => announce('Marked seen.')).catch(fail);
+      else if (action?.kind === 'read') void patch(action.id, { read: true }).then(() => announce('Marked read.')).catch(fail);
       else if (action?.kind === 'open_note') navigate(`agent/note/${encodeURIComponent(action.id)}`);
       else if (action?.kind === 'key') onKey(action.key, action.command);
       else if (action?.kind === 'more') {

@@ -289,7 +289,7 @@ export function Detail({ item, onToggle, onUpdate, onOpen, onOpenOutside, onOpen
     <>
       <div className="detail-bar" data-tauri-drag-region>
         {onBack && <button type="button" className="btn btn-back" onClick={onBack}><ArrowLeft size={14} /><span>{backLabel}</span></button>}
-        <button type="button" className={`btn${item.read ? ' is-on' : ''}`} aria-pressed={item.read} title="Toggle seen (M)" onClick={() => onToggle(item, 'read')}><Check size={14} />{item.read ? 'Seen' : 'Mark seen'}</button>
+        <button type="button" className={`btn${item.read ? ' is-on' : ''}`} aria-pressed={item.read} title="Mark read or unread (M)" onClick={() => onToggle(item, 'read')}><Check size={14} />{item.read ? 'Read' : 'Mark read'}</button>
         <button type="button" className={`btn${item.saved ? ' is-on' : ''}`} aria-pressed={item.saved} title="Toggle saved (S)" onClick={() => onToggle(item, 'saved')}><Bookmark size={14} fill={item.saved ? 'currentColor' : 'none'} />{item.saved ? 'Saved' : 'Save'}</button>
         <span className="spacer" data-tauri-drag-region />
         {commentsHref && <button type="button" className="btn" title="Open comments (C)" onClick={openComments}><MessageSquare size={14} />Comments</button>}
