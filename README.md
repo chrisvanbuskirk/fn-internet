@@ -57,7 +57,7 @@ Reading one article or listening to one episode now means getting past pop-ups, 
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/app/today-dark.webp">
         <source media="(prefers-color-scheme: light)" srcset="docs/images/app/today-light.webp">
-        <img alt="Today: a short selection grouped by websites, podcasts, YouTube, and people, with one article open" src="docs/images/app/today-light.webp" width="100%">
+        <img alt="Today: a short selection grouped by source, with one article open" src="docs/images/app/today-light.webp" width="100%">
       </picture>
       <h3>Today</h3>
       Up to 20 items from all your sections, each with the reason it was picked. Once the morning's refresh is in, it stays put until you ask for a new selection, so you can finish and close the app.
@@ -77,7 +77,7 @@ Reading one article or listening to one episode now means getting past pop-ups, 
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/app/people-dark.webp">
         <source media="(prefers-color-scheme: light)" srcset="docs/images/app/people-light.webp">
-        <img alt="People: everyone followed on X, Bluesky, and Mastodon in one list, with one person's posts open" src="docs/images/app/people-light.webp" width="100%">
+        <img alt="People: everyone followed in one list, newest first, with one account's posts open" src="docs/images/app/people-light.webp" width="100%">
       </picture>
       <h3>People</h3>
       X, Bluesky, and Mastodon in one list, newest first. Put favorites first, quiet anyone without unfollowing, and cap what X costs you each day.
