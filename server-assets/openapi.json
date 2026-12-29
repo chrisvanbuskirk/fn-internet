@@ -28308,7 +28308,7 @@
           },
           "localModelEndpointMismatch": {
             "type": "boolean",
-            "description": "True when the configured local model server differs from (or is unbound for) this automation."
+            "description": "True when the configured local model server isn't the one this automation belongs to. An automation that has never belonged to one takes the current server on its first run there."
           },
           "localModelEndpointId": {
             "type": [

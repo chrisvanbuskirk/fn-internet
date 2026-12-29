@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { listBackups, restoreLibrary } from '../dist/core/backups.js';
+import { listBackups, restoreBackup, restoreLibrary } from '../dist/core/backups.js';
 import { InternetService } from '../dist/core/service.js';
 import { RESTORE_READY, RESTORING, finishRestore } from '../dist/core/store.js';
 import { budgetDay } from '../dist/core/x-feed.js';
@@ -311,6 +311,14 @@ test('every setting the library stores has a place in the list above', () => {
   assert.deepEqual([...written].sort(), [...listed].sort(), 'a new setting needs a decision about restores: keep it, carry it, or say why it goes');
 });
 
+function seedShow(path, { id, playback, notify, removedAt = null }, settings = {}) {
+  const db = new DatabaseSync(path);
+  db.prepare(`INSERT INTO sources(id, connector_id, name, config, enabled, weight, created_at, podcast_playback, podcast_notify, removed_at)
+    VALUES (?, 'podcast', ?, ?, 1, 5, '2026-10-01T00:00:00.000Z', ?, ?, ?)`).run(id, `Show ${id}`, JSON.stringify({ url: `https://example.org/${id}.xml` }), playback && JSON.stringify(playback), notify, removedAt);
+  for (const [key, value] of Object.entries(settings)) db.prepare('INSERT OR REPLACE INTO library_settings(key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
+  db.close();
+}
+
 /** A backup whose settings all say "backup", and the library since, whose settings all say "now". */
 async function settled(t) {
   const { dir, backup } = await library(t);
@@ -341,6 +349,7 @@ async function settled(t) {
   };
   fill(join(dir, 'backups', backup), 'backup');
   fill(join(dir, FILE), 'now');
+  seedShow(join(dir, FILE), { id: 'one', playback: null, notify: 0 });
   const settings = () => Object.fromEntries(read(join(dir, FILE), 'SELECT key, value FROM library_settings').map(row => [row.key, JSON.parse(row.value)]));
   return { dir, backup, settings };
 }
@@ -392,6 +401,76 @@ test('in-app restore fails closed when live podcast policies are unset and carri
   assert.equal(settings['podcast.settings.show-1'], undefined, 'unset live show rules must not resurrect backup cleanup');
   const [show] = read(livePath, "SELECT podcast_playback, podcast_notify FROM sources WHERE id = 'show-1'");
   assert.deepEqual(show, { podcast_playback: null, podcast_notify: 0 }, 'cleared playback override and disabled alert must survive restore');
+});
+
+const podcastChoices = dir => ({
+  settings: Object.fromEntries(read(join(dir, FILE), "SELECT key, value FROM library_settings WHERE key LIKE 'podcast.%'").map(row => [row.key, JSON.parse(row.value)])),
+  shows: Object.fromEntries(read(join(dir, FILE), "SELECT id, podcast_playback, podcast_notify, removed_at FROM sources WHERE connector_id = 'podcast'")
+    .map(row => [row.id, { playback: JSON.parse(row.podcast_playback), notify: row.podcast_notify, removed: row.removed_at !== null }])),
+});
+
+test('a new library in a lost one\'s place gets its shows\' choices and the storage limit back, and no downloads for every show', async t => {
+  const { dir, backup } = await library(t);
+  seedShow(join(dir, 'backups', backup), { id: 'one', playback: { speed: 1.5 }, notify: 1 }, {
+    'podcast.defaults': { hours: [7], latest: 3, newEpisodes: true, transcripts: 'local' },
+    'podcast.settings.one': { keepDays: 30 },
+    'podcast.libraryMaxMiB': 51200,
+    'podcast.playback.defaults': { speed: 1.25 },
+  });
+  const seeded = podcastChoices(dir).settings['podcast.defaults'];
+  assert.deepEqual(seeded, { transcripts: 'prefer-local' });
+  restoreLibrary(dir, backup, new Date());
+  assert.deepEqual(podcastChoices(dir), {
+    settings: { 'podcast.defaults': seeded, 'podcast.settings.one': { keepDays: 30 }, 'podcast.libraryMaxMiB': 51200, 'podcast.playback.defaults': { speed: 1.25 } },
+    shows: { one: { playback: { speed: 1.5 }, notify: 1, removed: false } },
+  });
+});
+
+test('a restore keeps the backup\'s choices only for a show the library never had, and brings back a removed one with its alert', async t => {
+  const { dir, backup } = await library(t);
+  const saved = join(dir, 'backups', backup), live = join(dir, FILE);
+  seedShow(saved, { id: 'never', playback: { speed: 1.5 }, notify: 1 }, { 'podcast.settings.never': { keepDays: 30 }, 'podcast.libraryMaxMiB': 51200 });
+  seedShow(saved, { id: 'kept', playback: { speed: 1.5 }, notify: 1 }, { 'podcast.settings.kept': { keepDays: 1 } });
+  seedShow(saved, { id: 'removed', playback: { speed: 1.5 }, notify: 1 }, { 'podcast.settings.removed': { keepDays: 1 } });
+  seedShow(live, { id: 'kept', playback: null, notify: 0 });
+  // What removing a show does: its alert goes off by itself, and its other choices stay.
+  seedShow(live, { id: 'removed', playback: { speed: 2 }, notify: 0, removedAt: '2026-10-02T00:00:00.000Z' }, { 'podcast.settings.removed': { keepDays: 9 } });
+  restoreLibrary(dir, backup, new Date());
+  assert.deepEqual(podcastChoices(dir), {
+    settings: { 'podcast.defaults': { transcripts: 'prefer-local' }, 'podcast.settings.never': { keepDays: 30 }, 'podcast.settings.removed': { keepDays: 9 } },
+    shows: {
+      never: { playback: { speed: 1.5 }, notify: 1, removed: false },
+      kept: { playback: null, notify: 0, removed: false },
+      removed: { playback: { speed: 2 }, notify: 1, removed: false },
+    },
+  });
+});
+
+test('a show added again under a new id keeps the choices it has now', async t => {
+  const { dir, backup } = await library(t);
+  seedShow(join(dir, 'backups', backup), { id: 'one', playback: { speed: 1.5 }, notify: 1 }, { 'podcast.settings.one': { keepDays: 1 } });
+  seedShow(join(dir, FILE), { id: 'one', playback: { speed: 2 }, notify: 0 }, { 'podcast.settings.again': { keepDays: 9 } });
+  const db = new DatabaseSync(join(dir, FILE));
+  db.exec("UPDATE sources SET id = 'again' WHERE id = 'one'");
+  db.close();
+  restoreLibrary(dir, backup, new Date());
+  const { settings, shows } = podcastChoices(dir);
+  assert.deepEqual(settings['podcast.settings.one'], { keepDays: 9 });
+  assert.deepEqual(shows, { one: { playback: { speed: 2 }, notify: 0, removed: false } });
+});
+
+test('a backup restored into a new folder starts with no podcast choices, whichever version it came from', async t => {
+  const { dir, backup } = await library(t);
+  const saved = join(dir, 'backups', backup);
+  seedShow(saved, { id: 'one', playback: { speed: 1.5 }, notify: 1 }, { 'podcast.settings.one': { keepDays: 30 }, 'podcast.libraryMaxMiB': 51200 });
+  const restored = restoreBackup(saved, join(dir, 'elsewhere')).dataDir;
+  assert.deepEqual(podcastChoices(restored), { settings: {}, shows: { one: { playback: null, notify: 0, removed: false } } });
+  const old = new DatabaseSync(saved);
+  for (const trigger of ['podcast_discovery_changed', 'podcast_alerts_off']) old.exec(`DROP TRIGGER ${trigger}`);
+  for (const column of ['podcast_playback', 'podcast_notify']) old.exec(`ALTER TABLE sources DROP COLUMN ${column}`);
+  old.close();
+  const older = restoreBackup(saved, join(dir, 'older')).dataDir;
+  assert.deepEqual(read(join(older, FILE), "SELECT key FROM library_settings WHERE key LIKE 'podcast.%'"), []);
 });
 
 test('beside a library too damaged to read, podcast choices start again, X stays stopped, and chats still know their local model server', async t => {
