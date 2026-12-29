@@ -90,7 +90,7 @@ test('someone the message did not name gets a card that lists everyone, and noth
     assert.equal(undos.length, 0, question);
     assert.equal(proposals.length, 1, question);
     assert.equal(proposals[0].level, 'review');
-    assert.equal(proposals[0].title, 'Quiet: 2 people');
+    assert.equal(proposals[0].title, 'Quiet 2 people');
     assert.match(proposals[0].changes.join(' '), /“Ada Example” \(@ada_example\) on X\./);
     assert.match(proposals[0].changes.join(' '), /“Linus Example” \(@linus_example\) on X\./);
     assert.match(proposals[0].changes.join(' '), /X still charges for a quieted person's posts/);
@@ -333,4 +333,58 @@ test('the mention list is served to the window, and only reads', async t => {
   assert.equal((await get('/people/mentions?limit=11')).status, 400);
   assert.equal((await get('/people/mentions?network=x')).status, 400, 'it takes only what it uses');
   assert.deepEqual(state.paid, []);
+});
+
+test('a card asks for the act by name: a person is quieted, anything else is paused, and several changes are a list', async t => {
+  const { service, ada, linus, grace, site } = await library(t);
+  const cardFor = async (name, args) => {
+    const { proposals } = await say(service, 'What would you change here?', [{ name, args }]);
+    assert.equal(proposals.length, 1, JSON.stringify(args));
+    return proposals[0];
+  };
+  const quiet = await cardFor('sources_update', { id: grace.id, enabled: false });
+  assert.equal(quiet.title, 'Quiet “Grace Example”');
+  assert.deepEqual(quiet.changes, ['Their posts are hidden here. Nothing stored is removed, and nothing changes on the network.']);
+  assert.match((await cardFor('sources_update', { id: ada.id, enabled: false })).changes.join(' '), /X still charges for a quieted person's posts/);
+  const pause = await cardFor('sources_update', { id: site.id, enabled: false });
+  assert.equal(pause.title, 'Pause “A website”');
+  assert.deepEqual(pause.changes, ['Its stored items stay in the library.']);
+  const both = await cardFor('sources_update', { id: grace.id, enabled: false, weight: 3 });
+  assert.equal(both.title, 'Change “Grace Example”');
+  assert.deepEqual(both.changes, ['Quiet them. Their posts are hidden here. Nothing stored is removed, and nothing changes on the network.', 'Set its ranking weight to 3.']);
+  assert.equal((await cardFor('sources_update', { id: site.id, folder: null })).title, 'Take “A website” out of its folder');
+
+  for (const [args, title] of [
+    [{ ids: [grace.id], quiet: true }, 'Quiet “Grace Example”'],
+    [{ ids: [grace.id], quiet: false }, 'Stop quieting “Grace Example”'],
+    [{ ids: [grace.id], favorite: true }, 'Make “Grace Example” a favorite'],
+    [{ ids: [ada.id, linus.id], favorite: true }, 'Make 2 people favorites'],
+    [{ ids: [ada.id, linus.id], favorite: false, quiet: true }, 'Take 2 people out of favorites and quiet them'],
+  ]) assert.equal((await cardFor('people_set', args)).title, title);
+
+  for (const [args, title] of [
+    [{ theme: 'dark' }, 'Switch to dark'],
+    [{ theme: 'system' }, 'Follow the system appearance'],
+    [{ textSize: 125 }, 'Change the text size'],
+    [{ keepRunning: false }, 'Stop running in the background'],
+    [{ refreshEnabled: false }, 'Turn scheduled work off'],
+    [{ theme: 'dark', textSize: 125 }, 'Change how the app runs'],
+  ]) assert.equal((await cardFor('app_settings', args)).title, title);
+
+  // Words from an earlier message get a card. One word is in the title and isn't said twice.
+  const words = async args => {
+    const agent = new Agent(service, { runtimes: [new ScriptedRuntime([[], [{ call: { name: 'x_words', args } }]])] });
+    const events = [];
+    const turn = async input => { for await (const event of (await agent.begin(input))(new AbortController().signal)) events.push(event); };
+    await turn({ question: 'I am tired of elections, spoilers, and typography' });
+    await turn({ question: 'Do it', chatId: events.find(event => event.type === 'started').chatId });
+    return events.find(event => event.type === 'proposal').proposal;
+  };
+  const one = await words({ list: 'hidden', add: ['elections'] });
+  assert.equal(one.title, 'Add “elections” to X hidden words');
+  assert.deepEqual(one.changes, ['A hidden word hides matching X posts here. Nothing is deleted, and X still charges for them.']);
+  const two = await words({ list: 'topics', remove: ['typography', 'spoilers'] });
+  assert.equal(two.title, 'Take 2 words out of X topics');
+  assert.equal(two.changes[0], 'Take away “typography”, “spoilers”.');
+  assert.equal((await words({ list: 'hidden', add: ['elections'], remove: ['spoilers'] })).title, 'Change X hidden words');
 });

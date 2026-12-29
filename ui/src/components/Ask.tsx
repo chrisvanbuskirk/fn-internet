@@ -564,10 +564,11 @@ export function ProposalCard({ card, state: given, decision, message, notice, ap
     <div ref={root} tabIndex={-1} role="group" aria-label={card.title} className={`proposal proposal-${card.level} is-${state}`}>
       {level && <p className="proposal-cost-label">{level}</p>}
       <p className="proposal-title">{card.title.replace(/[.!?]?$/, '?')}</p>
+      <ul>{card.changes.map(change => <li key={change}>{change}</li>)}</ul>
+      {/* On every card made after reading, and amber only where a yes spends, sends, or removes, so amber keeps meaning something. */}
       {card.afterReading && open && (isWebSearch
         ? <p className="proposal-note">Suggested after reading an article. Check the query above before searching.</p>
-        : <p className="proposal-warning">The agent had read feed text when it suggested this, and that text can try to steer it. Apply this only if it's what you asked for.</p>)}
-      <ul>{card.changes.map(change => <li key={change}>{change}</li>)}</ul>
+        : <p className={['cost', 'send', 'removes'].includes(card.level) ? 'proposal-warning' : 'proposal-note'}>The agent had read feed text when it suggested this, and that text can try to steer it. Apply this only if it's what you asked for.</p>)}
       {open ? (
         <>
           <div className="actions">
