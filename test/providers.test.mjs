@@ -68,6 +68,8 @@ const builtWith = pattern => builtFiles().filter(file => pattern.test(readFileSy
 test('each key provider has its own known credential and a fixed HTTPS setup page', () => {
   assert.deepEqual(KEY_PROVIDERS.map(provider => provider.id), ['anthropic', 'brave', 'firecrawl', 'perplexity', 'elevenlabs', 'openai', 'xai']);
   assert.equal(new Set(KEY_PROVIDERS.map(provider => provider.credentialId)).size, KEY_PROVIDERS.length);
+  // Settings leave a planned one out until a key is saved for it, so nobody is asked for a secret with no use.
+  assert.deepEqual(KEY_PROVIDERS.filter(provider => provider.planned).map(provider => provider.id), ['xai']);
   for (const provider of KEY_PROVIDERS) {
     assert.equal(new URL(provider.setupUrl).protocol, 'https:');
     assert.equal(isProviderKey(provider.credentialId), true);

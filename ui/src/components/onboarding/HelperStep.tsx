@@ -5,6 +5,7 @@ import {
   stopAsking, useAgentBusy, useBusyElsewhere, useChosenRuntime, useNoticeSeen, useThread,
 } from '../../lib/agent.ts';
 import { native } from '../../lib/native.ts';
+import { notReadyReason } from '../../lib/runtimes.ts';
 import { appendTopicWord, onboardingTopicsFromCatalog, RUNTIME_FOR_CLI } from '../../lib/onboarding.ts';
 import type { AgentStatus, Catalog, Item } from '../../lib/types.ts';
 import { useAgentCliReport } from '../AgentProviders.tsx';
@@ -55,7 +56,7 @@ export function HelperStep({
     textareaRef.current?.focus();
   };
 
-  // Ready state: at least one agent runtime is ready, or the user's chosen local model is configured.
+  // Ready state: at least one agent runtime is ready.
   if (runtime && (runtime.ready || ready.length > 0)) {
     const helperChoices = runtimeChoices(runtime, ready);
     return (
@@ -65,7 +66,7 @@ export function HelperStep({
         <p className="wiz-lede">
           {runtime.ready
             ? `${runtime.name} is set up on this computer. Say what you like, and it will suggest more to follow.`
-            : `${runtime.name} is currently unavailable${runtime.problem ? `: ${runtime.problem}` : '.'} Check your server or pick another helper below.`}
+            : `${notReadyReason(runtime)} You can pick another helper below.`}
         </p>
 
         {helperChoices.length > 1 && (

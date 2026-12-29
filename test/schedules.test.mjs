@@ -78,10 +78,13 @@ test('a source follows its section, which follows the default, until one of them
   assert.deepEqual(read().inheritedHours, [9], 'what it would follow, not what it has');
   assert.deepEqual(service.sourceRead(source.id).schedule, [10, 22]);
 
+  assert.deepEqual([section('rss').sourcesWithOwn, section('podcast').sourcesWithOwn], [1, 0]);
+
   service.sourceScheduleSet(source.id, []);
   assert.deepEqual([read().effectiveHours, read().nextAt], [[], null], 'only when asked');
+  assert.equal(section('rss').sourcesWithOwn, 1, 'only when asked is a choice of its own too');
   service.sourceScheduleSet(source.id, null);
-  assert.deepEqual(read().from, 'section');
+  assert.deepEqual([read().from, section('rss').sourcesWithOwn], ['section', 0]);
   service.scheduleSetSection('rss', null);
   assert.deepEqual(read().from, 'default');
 
@@ -170,6 +173,8 @@ test('X has one schedule, for its one shared request', async t => {
   service.scheduleSetSection('x', [7]);
   const x = () => service.scheduleStatus().sections.find(row => row.id === 'x');
   assert.equal(x().xMostPerDayMicros, 250_000);
+  service.agentStore().db.prepare("UPDATE sources SET schedule = '[3]' WHERE id = ?").run(person.id);
+  assert.equal(x().sourcesWithOwn, 0, 'hours left from before the shared request do nothing, so they are not an exception');
   assert.equal(x().postsPerCheck, 50);
 
   clock.now = local(2, 14);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MAX_DIGEST_SHOWS, PODCAST_DIGEST_STARTER } from '../../../src/core/podcast-digest.ts';
 import { Archive, AudioLines, BookOpen, CalendarClock, CalendarDays, CircleAlert, CircleCheck, Clock, Cpu, Download, FileText, Filter, Folder, House, Inbox, MessageSquare, MessageSquareText, Play, Plus, Power, RefreshCw, Rss, Tag, Timer, Trash2 } from 'lucide-react';
-import { agentApi, clearPendingAutomationDraft, CREATE_AUTOMATION, openAgentDraft, peekPendingAutomationDraft, useAgentStatus, useChosenRuntime, useModels } from '../lib/agent.ts';
+import { agentApi, clearPendingAutomationDraft, CREATE_AUTOMATION, openAgentDraft, peekPendingAutomationDraft, useAgentStatus, useModels } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { hourLabel, moment, plural } from '../lib/format.ts';
@@ -19,7 +19,7 @@ const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 const WEEKDAYS = [1, 2, 3, 4, 5];
 const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 const RUNS_ON_PLAN = 'Interactive runs use your agent sign-in or API key. Scheduled Claude automations require an Anthropic API key.';
-const NOT_SCHEDULED = 'Automations run on their own only while Refresh automatically is on, in Settings. Run now still works.';
+const NOT_SCHEDULED = 'Automations run on their own only while Run scheduled work is on, in Settings. Run now still works.';
 
 function daysText(days: readonly number[]): string {
   if (same(days, EVERY_DAY)) return 'Every day';
@@ -218,7 +218,7 @@ const LOG_PAGE = 10;
 function AutomationList() {
   const { epoch, fail, navigate } = useApp();
   const agentStatus = useAgentStatus();
-  const { runtime } = useChosenRuntime(agentStatus);
+  const hasReadyAgent = agentStatus.runtimes.some(entry => entry.ready);
   const [list, setList] = useState<AutomationList | null>(null);
   const [others, setOthers] = useState<ScheduleOverview | null>(null);
   const [refreshes, setRefreshes] = useState<Page<RefreshRun> | null>(null);
@@ -244,7 +244,7 @@ function AutomationList() {
       <div className="single-scroll">
         {list && others && refreshes && (
           <div className="form-column">
-            {!(list.scheduled && others.scheduled) && <Section><StatusRow aligned state="off" hint={`Nothing on this page runs on its own while Refresh automatically is off, in Settings${others.items.some(item => item.kind === 'home') ? ', except Home’s designs, which follow the clock' : ''}. Run now and refreshing by hand still work.`}>Not running on a schedule</StatusRow></Section>}
+            {!(list.scheduled && others.scheduled) && <Section><StatusRow aligned state="off" hint={`Nothing on this page runs on its own while Run scheduled work is off, in Settings${others.items.some(item => item.kind === 'home') ? ', except Home’s designs, which follow the clock' : ''}. Run now and refreshing by hand still work.`}>Not running on a schedule</StatusRow></Section>}
             <Section footer={list.items.length ? RUNS_ON_PLAN : `A request you write once, that the agent runs at the times you choose. ${RUNS_ON_PLAN}`}>
               {list.items.map(automation => (
                 <LinkRow key={automation.id} icon={automation.lastError ? CircleAlert : automation.target === 'home' ? House : automation.target === 'note' ? FileText : MessageSquare} href={`#automations/${encodeURIComponent(automation.id)}`} detail={automation.running ? 'Running…' : automation.lastError ? 'Failed' : automation.waiting ? `${plural(automation.waiting, 'card')} waiting` : automation.enabled ? (automation.nextRunAt ? `Next ${moment(automation.nextRunAt)}` : '') : 'Off'}>
@@ -259,7 +259,7 @@ function AutomationList() {
                   <span className="hint">Set the instruction, scope, and schedule yourself.</span>
                 </LinkRow>
               )}
-              {runtime && (
+              {hasReadyAgent && (
                 <LinkRow icon={MessageSquare} href="#agent" onClick={openCreateWithChat}>
                   <span className="form-link-title">Create with chat</span>
                   <span className="hint">Describe what to run and when, then review the card before saving.</span>
@@ -319,7 +319,7 @@ function ScheduledJobs({ items }: { items: ScheduledJob[] }) {
               <span className="hint">{hoursText(item.hours)}</span>
             </LinkRow>
           ) : item.kind === 'section' ? (
-            <LinkRow key={`section:${item.section}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#settings/${CONNECTION_SETTINGS[item.section] ?? 'library'}`} onClick={event => { event.preventDefault(); openSettings((CONNECTION_SETTINGS[item.section] ?? 'library') as never); }} detail={nextText(item.nextAt)}>
+            <LinkRow key={`section:${item.section}`} icon={SECTION_ICONS[item.section] ?? Clock} href={`#settings/${CONNECTION_SETTINGS[item.section] ?? 'library'}`} onClick={event => { event.preventDefault(); openSettings((CONNECTION_SETTINGS[item.section] ?? 'library') as never, item.section === 'rss' ? 'settings-websites' : undefined); }} detail={nextText(item.nextAt)}>
               <span className="form-link-title">{SECTION_NAMES[item.section]}</span>
               <span className="hint">{item.from === 'default' ? 'Same as default' : hoursText(item.hours)}</span>
             </LinkRow>
@@ -460,7 +460,7 @@ function DigestShows({ selected, onChange }: { selected: string[]; onChange(ids:
 function AutomationPage({ id }: { id: string }) {
   const { epoch, fail, navigate, announce, sources } = useApp();
   const agentStatus = useAgentStatus();
-  const { runtime } = useChosenRuntime(agentStatus);
+  const hasReadyAgent = agentStatus.runtimes.some(entry => entry.ready);
   const newDigest = id === 'new-podcast-digest';
   const starterRoute = id.startsWith('new-starter-');
   const starter = starterRoute ? RESEARCH_STARTERS.find(entry => entry.id === id.slice('new-starter-'.length)) : undefined;
@@ -481,6 +481,7 @@ function AutomationPage({ id }: { id: string }) {
   const [extraNote, setExtraNote] = useState<Note | null>(null);
   const [scheduled, setScheduled] = useState(true);
   const [draft, setDraft] = useState<Draft>(initialDraft);
+  const [confirmEndpoint, setConfirmEndpoint] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [busy, run] = useTask();
   const dirtyRef = useRef(false);
@@ -523,8 +524,10 @@ function AutomationPage({ id }: { id: string }) {
   const saved = automation ? draftOf(automation) : newDigest ? DIGEST : starter ? { ...BLANK, ...starter.draft } : BLANK;
   const normalizedDraft = normalizeDraft(draft);
   const normalizedSaved = normalizeDraft(saved);
-  const changed = JSON.stringify(normalizedDraft) !== JSON.stringify(normalizedSaved);
+  const needsEndpointConfirm = Boolean(!creating && automation?.localModelEndpointMismatch && automation.localModelEndpointId && (draft.runtime === 'local-model' || draft.runtime === null));
+  const changed = JSON.stringify(normalizedDraft) !== JSON.stringify(normalizedSaved) || (needsEndpointConfirm && confirmEndpoint);
   useEffect(() => { dirtyRef.current = automation !== null && changed; }, [automation, changed]);
+  useEffect(() => { setConfirmEndpoint(false); }, [id, automation?.localModelEndpointId, automation?.localModelEndpointMismatch]);
 
   if (unknownStarter) {
     return (
@@ -576,7 +579,10 @@ function AutomationPage({ id }: { id: string }) {
       navigate(`automations/${encodeURIComponent(made.id)}`, { replace: true });
       return;
     }
-    const change = Object.fromEntries(Object.entries(normalizedDraft).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(normalizedSaved[key as keyof Draft])));
+    const change: Record<string, unknown> = Object.fromEntries(Object.entries(normalizedDraft).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(normalizedSaved[key as keyof Draft])));
+    if (needsEndpointConfirm && confirmEndpoint && automation?.localModelEndpointId) {
+      change.confirmLocalModelEndpoint = automation.localModelEndpointId;
+    }
     if (!Object.keys(change).length) {
       dirtyRef.current = false;
       setDraft(saved);
@@ -584,6 +590,7 @@ function AutomationPage({ id }: { id: string }) {
     }
     const updated = await agentApi<Automation>(`/agent/automations/${encodeURIComponent(id)}`, { method: 'PATCH', body: change });
     dirtyRef.current = false;
+    setConfirmEndpoint(false);
     setAutomation(updated);
     setDraft(draftOf(updated));
     announce('Saved.');
@@ -611,7 +618,7 @@ function AutomationPage({ id }: { id: string }) {
       </div>
       <div className="single-scroll">
         <div className="form-column">
-          {id === 'new' && !draft.instruction && runtime && (
+          {id === 'new' && !draft.instruction && hasReadyAgent && (
             <Section>
               <LinkRow icon={MessageSquare} href="#agent" onClick={event => { event.preventDefault(); openAgentDraft(CREATE_AUTOMATION, navigate, 'automation'); }}>
                 <span className="form-link-title">Create with chat</span>
@@ -724,14 +731,22 @@ function AutomationPage({ id }: { id: string }) {
               const claudeSubOnly = selectedRuntime?.id === 'claude-code' && selectedRuntime.method === 'subscription'
                 && (draft.runtime === 'claude-code' || !agentStatus.runtimes.some(r => r.ready && !(r.id === 'claude-code' && r.method === 'subscription')));
               return claudeSubOnly ? (
-                <p className="hint">Scheduled runs cannot use a Claude consumer subscription. Add an Anthropic API key in Settings → Agent, or choose another agent for scheduled runs (Run now still works).</p>
+                <p className="hint">Scheduled runs cannot use a Claude consumer subscription. Add an Anthropic API key in Settings → API Providers, or choose another agent for scheduled runs (Run now still works).</p>
               ) : null;
             })()}
+            {needsEndpointConfirm && (
+              <Switch
+                label="Allow this automation on the current local model server"
+                hint="The local model server changed since this automation was saved (or was restored from a backup). Review its instruction above and confirm before running or enabling it on the current server."
+                checked={confirmEndpoint}
+                onChange={setConfirmEndpoint}
+              />
+            )}
           </Section>
 
           {(creating || changed) && (
             <div className="form-buttons">
-              {creating ? <a className="btn" href="#automations">Cancel</a> : <button type="button" className="btn" disabled={busy} onClick={() => { dirtyRef.current = false; setDraft(saved); }}>Cancel</button>}
+              {creating ? <a className="btn" href="#automations">Cancel</a> : <button type="button" className="btn" disabled={busy} onClick={() => { dirtyRef.current = false; setConfirmEndpoint(false); setDraft(saved); }}>Cancel</button>}
               <button type="button" className="btn btn-primary" disabled={busy || !complete} onClick={save}>{creating ? 'Add automation' : 'Save'}</button>
             </div>
           )}

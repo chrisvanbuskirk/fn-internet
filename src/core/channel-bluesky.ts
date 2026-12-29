@@ -74,9 +74,9 @@ export class BlueskyChannel implements Channel {
   constructor(private readonly host: ChannelHost, private readonly allowed: () => boolean) {}
 
   refusal(): string | null {
-    if (!this.allowed()) return 'Using Bluesky is off. The person can turn it on on its page in Connections.';
-    if (!this.host.store.blueskyIdentity()) return 'No Bluesky profile is connected. The person can connect one in Connections.';
-    return this.host.credentials.status('bluesky.appPassword').configured ? null : 'No Bluesky app password is saved. The person can add one on its page in Connections.';
+    if (!this.allowed()) return 'Using Bluesky is off. The person can turn it on on its page in Settings.';
+    if (!this.host.store.blueskyIdentity()) return 'No Bluesky profile is connected. The person can connect one in Settings.';
+    return this.host.credentials.status('bluesky.appPassword').configured ? null : 'No Bluesky app password is saved. The person can add one on its page in Settings.';
   }
 
   identity(kind: ChannelTarget, target: string): string | null {
@@ -143,7 +143,7 @@ export class BlueskyChannel implements Channel {
     try {
       session = blueskySession.parse(await this.host.write(SESSION_URL, { identifier: identity.username, password: this.host.credentials.get('bluesky.appPassword')! }, { signal: AbortSignal.timeout(15_000) }));
     } catch {
-      throw new Error('Bluesky did not accept the sign-in, so nothing was sent. Check the app password on its page in Connections. Only accounts hosted by Bluesky work.');
+      throw new Error('Bluesky did not accept the sign-in, so nothing was sent. Check the app password on its page in Settings. Only accounts hosted by Bluesky work.');
     }
     if (session.did !== identity.id) throw new Error('That app password belongs to a different account, so nothing was sent.');
     if (session.active === false) throw new Error('That Bluesky account is not active, so nothing was sent.');

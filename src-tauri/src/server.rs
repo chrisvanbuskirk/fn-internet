@@ -3,7 +3,7 @@ use crate::settings::Settings;
 use tauri_plugin_notification::NotificationExt;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -17,6 +17,12 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+/// The longest sentence the window shows about why the server didn't start.
+const MAX_ERROR_DETAIL: usize = 300;
+/// Reading the names in the backups folder.
+const LIST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Copying and checking a library of many gigabytes takes a while, and stopping part way only costs the copy.
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const DEV_ORIGIN: &str = "http://localhost:1420";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,7 +33,8 @@ pub struct ServerStatus {
     pub port: u16,
     pub url: String,
     pub data_dir: Option<String>,
-    /// port_in_use, startup_failed, startup_timeout, missing_binary, or crashed.
+    /// What the server said stopped it (port_in_use, startup_failed, library_damaged, disk_full, library_in_use, or
+    /// library_no_access), or what the shell saw: startup_timeout, missing_binary, or crashed.
     pub error: Option<String>,
     pub error_detail: Option<String>,
     pub version: String,
@@ -65,11 +72,11 @@ impl Inner {
             return None;
         }
         self.run = None;
-        let error = self.status.error.clone().unwrap_or_else(|| "crashed".to_string());
-        // A busy port or deterministic startup failure needs a person's decision; retrying only loops.
-        if error == "port_in_use" || error == "startup_failed" || error == "startup_timeout" {
+        // A server that said why it stopped needs a person's decision, like one that never got started; retrying only loops.
+        if let Some(error) = self.status.error.clone().filter(|error| error != "crashed") {
             return Some((None, error));
         }
+        let error = "crashed".to_string();
         let now = Instant::now();
         self.crash_times.retain(|at| now.saturating_duration_since(*at) < CRASH_WINDOW);
         let restart = (self.crash_times.len() as u32) < MAX_RESTARTS;
@@ -137,6 +144,7 @@ pub struct ServerPaths {
     pub binary: PathBuf,
     pub data_dir: Option<PathBuf>,
     pub log: PathBuf,
+    pub no_automatic_backups: bool,
 }
 
 #[derive(Clone)]
@@ -189,23 +197,52 @@ pub fn arguments(settings: &Settings, version: &str, data_dir: Option<&Path>) ->
     args
 }
 
+/// What the server prints when it's run for one answer: `ok` with what was asked for, or a sentence for the person.
+fn one_answer(stdout: &str, otherwise: &str) -> Result<serde_json::Value, String> {
+    let answer = stdout.lines().rev().find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).ok_or_else(|| otherwise.to_string())?;
+    if answer["ok"].as_bool() == Some(true) {
+        return Ok(answer);
+    }
+    let sentence: String = answer["error"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(MAX_ERROR_DETAIL).collect();
+    Err(if sentence.is_empty() { otherwise.to_string() } else { sentence })
+}
+
 fn agent_token(event: &serde_json::Value) -> Option<String> {
     event["agentToken"].as_str().filter(|token| token.len() >= 32 && token.len() <= 128 && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')).map(str::to_string)
 }
 
-fn open_log(path: &Path) -> io::Result<File> {
+fn open_log(path: &Path, rotate: bool) -> io::Result<File> {
     if let Some(directory) = path.parent() {
         crate::settings::private_directory(directory)?;
     }
-    let oversized = fs::metadata(path).map(|meta| meta.len() > MAX_LOG_BYTES).unwrap_or(false);
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "log path is a symlink"));
+        }
+        if rotate && meta.len() > MAX_LOG_BYTES {
+            let previous = path.with_extension("log.1");
+            if fs::symlink_metadata(&previous).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+                let _ = fs::remove_file(&previous);
+            }
+            let _ = fs::rename(path, &previous);
+        }
+    }
     let mut options = OpenOptions::new();
-    options.create(true).append(!oversized).write(true).truncate(oversized);
+    options.create(true).append(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        #[cfg(target_os = "macos")]
+        options.custom_flags(libc::O_NOFOLLOW);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
 }
 
 impl ServerManager {
@@ -311,12 +348,16 @@ impl ServerManager {
             return Ok(());
         }
         let version = self.app.package_info().version.to_string();
+        let mut args = arguments(settings, &version, self.paths.data_dir.as_deref());
+        if self.paths.no_automatic_backups {
+            args.push("--no-automatic-backups".into());
+        }
         let mut command = Command::new(&self.paths.binary);
         command
-            .args(arguments(settings, &version, self.paths.data_dir.as_deref()))
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(open_log(&self.paths.log).map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
+            .stderr(open_log(&self.paths.log, true).map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -368,7 +409,7 @@ impl ServerManager {
                     inner.status.error = event["code"].as_str().map(str::to_string);
                     inner.status.error_detail = event["message"]
                         .as_str()
-                        .map(|text| text.chars().filter(|c| !c.is_control()).take(240).collect::<String>())
+                        .map(|text| text.chars().filter(|c| !c.is_control()).take(MAX_ERROR_DETAIL).collect::<String>())
                         .filter(|text| !text.is_empty());
                 }
                 Some("podcast-release") if inner.status.state == "running" => {
@@ -416,19 +457,20 @@ impl ServerManager {
                     inner.status.state == "starting" && started_at.elapsed() >= STARTUP_TIMEOUT
                 };
                 if hung_starting {
-                    let timed_out_run = {
+                    let (timed_out_run, error_code) = {
                         let mut inner = self.inner.lock().unwrap();
                         if inner.generation != generation || inner.status.state != "starting" {
                             return;
                         }
-                        inner.status.error = Some("startup_timeout".into());
-                        inner.run.take()
+                        let code = inner.status.error.clone().unwrap_or_else(|| "startup_timeout".into());
+                        inner.status.error = Some(code.clone());
+                        (inner.run.take(), code)
                     };
                     if let Some(run) = timed_out_run {
                         terminate_run(run);
                     }
                     join_reader(reader.take());
-                    self.fail(generation, "startup_timeout");
+                    self.fail(generation, &error_code);
                     return;
                 }
                 continue;
@@ -476,6 +518,95 @@ impl ServerManager {
         self.start_locked(settings);
     }
 
+    /// Runs the server for one answer instead of starting it. It opens no port, and the shell reads nothing itself.
+    fn ask(&self, args: &[&str], timeout: Duration, otherwise: &str) -> Result<serde_json::Value, String> {
+        let mut command = Command::new(&self.paths.binary);
+        command.args(args);
+        if let Some(path) = &self.paths.data_dir {
+            command.arg("--data-dir").arg(path);
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(open_log(&self.paths.log, false).map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command.spawn().map_err(|_| otherwise.to_string())?;
+        let (send, receive) = mpsc::channel();
+        if let Some(mut stdout) = child.stdout.take() {
+            thread::spawn(move || {
+                let mut text = String::new();
+                let _ = stdout.read_to_string(&mut text);
+                let _ = send.send(text);
+            });
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(otherwise.to_string());
+                }
+            }
+        }
+        one_answer(&receive.recv_timeout(READER_DRAIN_TIMEOUT).unwrap_or_default(), otherwise)
+    }
+
+    /// The backups in the library's own folder, for when the library can't be opened to ask.
+    pub fn backups(&self) -> Result<serde_json::Value, String> {
+        self.ask(&["--list-backups"], LIST_TIMEOUT, "Could not read the backups folder.").map(|answer| answer["items"].clone())
+    }
+
+    /// Puts one of the library's own backups in its place, with the server stopped so nothing has the library open, and
+    /// starts it again when restored (or when invoked from a running server). From a failed Boot screen, a rejected backup
+    /// keeps the failed status intact so the user sees the restore error instead of silently booting the unmodified library.
+    pub fn restore_backup(&self, settings: &Settings, name: &str) -> Result<serde_json::Value, String> {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        let previous = self.inner.lock().unwrap().status.clone();
+        let was_failed = previous.state == "failed";
+        self.stop_locked();
+        let status = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.status.state = "restoring".into();
+            inner.status.error = None;
+            inner.status.error_detail = None;
+            inner.status.clone()
+        };
+        self.publish(status);
+        let result = self.ask(&["--restore-backup", name], RESTORE_TIMEOUT, "That backup could not be restored. The log has the details.");
+        let ready_armed = self
+            .paths
+            .data_dir
+            .as_deref()
+            .or_else(|| previous.data_dir.as_deref().map(Path::new))
+            .map(|dir| dir.join("restoring").join("ready.json").exists())
+            .unwrap_or(false);
+        if result.is_ok() || ready_armed {
+            self.start_locked(settings);
+            if result.is_err() {
+                return Err("The restore took longer than expected, but the replacement was ready and is finishing now.".into());
+            }
+        } else if was_failed {
+            let restored_failure = {
+                let mut inner = self.inner.lock().unwrap();
+                inner.status.state = "failed".into();
+                inner.status.error = previous.error;
+                inner.status.error_detail = previous.error_detail;
+                inner.status.clone()
+            };
+            self.publish(restored_failure);
+        } else {
+            self.start_locked(settings);
+        }
+        result
+    }
+
     pub fn log_path(&self) -> PathBuf {
         self.paths.log.clone()
     }
@@ -492,6 +623,16 @@ pub fn from_app(app: &AppHandle) -> ServerManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_answer_is_what_was_asked_for_or_a_sentence() {
+        let good = one_answer("{\"ok\":true,\"items\":[1]}\n", "No.").unwrap();
+        assert_eq!(good["items"], serde_json::json!([1]));
+        assert_eq!(one_answer("noise\n{\"ok\":false,\"error\":\"That backup is\\n no longer there.\"}\n", "No."), Err("That backup is no longer there.".into()));
+        for unreadable in ["", "not json", "{\"ok\":false}", "{}"] {
+            assert_eq!(one_answer(unreadable, "No."), Err("No.".into()));
+        }
+    }
 
     #[test]
     fn menu_selection_belongs_only_to_the_request_that_was_clicked() {
@@ -598,7 +739,7 @@ mod tests {
         let mut inner = test_inner(2);
 
         let stale = spawn_dummy_run();
-        let rejected = inner.install_run(1, stale).err().expect("stale generation must be rejected");
+        let rejected = inner.install_run(1, stale).expect_err("stale generation must be rejected");
         terminate_run(rejected);
         assert!(inner.run.is_none());
 
@@ -607,7 +748,7 @@ mod tests {
         assert!(inner.run.is_some());
 
         let duplicate = spawn_dummy_run();
-        let rejected = inner.install_run(2, duplicate).err().expect("duplicate run must be rejected");
+        let rejected = inner.install_run(2, duplicate).expect_err("duplicate run must be rejected");
         terminate_run(rejected);
 
         if let Some(run) = inner.run.take() {
@@ -634,10 +775,12 @@ mod tests {
         // Stale generation is ignored.
         assert_eq!(inner.lock().unwrap().finish_exit(99), None);
 
-        // Deterministic startup failures do not loop.
-        let mut startup = test_inner(1);
-        startup.status.error = Some("startup_failed".into());
-        assert_eq!(startup.finish_exit(1), Some((None, "startup_failed".into())));
+        // A server that said why it couldn't start does not loop, whatever the reason is called.
+        for reason in ["startup_failed", "library_damaged", "disk_full", "library_in_use", "library_no_access", "startup_timeout"] {
+            let mut startup = test_inner(1);
+            startup.status.error = Some(reason.into());
+            assert_eq!(startup.finish_exit(1), Some((None, reason.into())));
+        }
 
         // An exit with no reported error classifies as crashed and retries up to MAX_RESTARTS within the window.
         let mut crashed = test_inner(1);
@@ -649,5 +792,38 @@ mod tests {
         let (restart, error) = crashed.finish_exit(1).unwrap();
         assert_eq!(error, "crashed");
         assert_eq!(restart, None);
+    }
+
+    #[test]
+    fn open_log_rotates_only_on_server_start_and_refuses_symlinks() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        // Write > 5 MiB so rotation triggers only when `rotate = true`.
+        let payload = vec![b'a'; (MAX_LOG_BYTES as usize) + 64];
+        fs::write(&log, &payload).unwrap();
+
+        // Read-only ask() path (`rotate = false`) must append without truncating existing crash diagnostics.
+        {
+            let mut file = open_log(&log, false).unwrap();
+            file.write_all(b"tail\n").unwrap();
+        }
+        assert_eq!(fs::metadata(&log).unwrap().len(), payload.len() as u64 + 5);
+        assert!(!log.with_extension("log.1").exists());
+
+        // Main server spawn (`rotate = true`) rotates to server.log.1 and opens a fresh appendable server.log.
+        {
+            let mut file = open_log(&log, true).unwrap();
+            file.write_all(b"fresh\n").unwrap();
+        }
+        assert_eq!(fs::read_to_string(&log).unwrap(), "fresh\n");
+        assert_eq!(fs::metadata(log.with_extension("log.1")).unwrap().len(), payload.len() as u64 + 5);
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("linked.log");
+            std::os::unix::fs::symlink(dir.path().join("target.log"), &link).unwrap();
+            assert!(open_log(&link, false).is_err());
+        }
     }
 }

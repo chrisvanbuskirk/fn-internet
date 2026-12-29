@@ -4,6 +4,7 @@ import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { monogram, plural, refreshedText } from '../lib/format.ts';
 import { groupWebsitesByFolder, loadCollapsed, loadCollapsedFolders, saveCollapsed, saveCollapsedFolders, toggleFolder, toggleGroup, type SideGroup } from '../lib/side-groups.ts';
+import { useWaitingCards } from '../lib/waiting-cards.ts';
 import { chooseTheme, effectiveTheme, onThemeChange, oppositeTheme, storedTheme, systemPrefersDark, type Theme } from '../lib/theme.ts';
 import { YouTubeGlyph } from './glyphs.tsx';
 import { isNetwork } from '../lib/people.ts';
@@ -25,7 +26,8 @@ export function Sidebar({
   onInstallUpdate?(): void;
   onOpenPalette?(): void;
 } = {}) {
-  const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, bumpEpoch, announce, fail, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections, openSourceSettings } = useApp();
+  const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, epoch, bumpEpoch, announce, fail, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections, openSourceSettings } = useApp();
+  const cards = useWaitingCards(epoch);
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [collapsedFolders, setCollapsedFolders] = useState(loadCollapsedFolders);
   const [theme, setTheme] = useState<Theme>(storedTheme);
@@ -63,12 +65,13 @@ export function Sidebar({
   };
   // A link to a person from elsewhere opens their page in People.
   const onPerson = route.view === 'source' && sources.some(source => source.id === route.sourceId && isNetwork(source.connectorId));
-  const item = (view: string, label: string, icon: React.ReactNode, count?: number, menuSection?: 'people' | 'youtube' | 'podcasts' | 'everything') => (
+  // `waiting` counts cards the person has to answer, so it stands out from a count of things to read, and stays in the narrow sidebar.
+  const item = (view: string, label: string, icon: React.ReactNode, count?: number, menuSection?: 'people' | 'youtube' | 'podcasts' | 'everything', waiting = 0) => (
     <a
       key={view}
       href={`#${view}`}
       aria-current={route.view === view || (view === 'connections' && route.view === 'connection') || (view === 'people' && onPerson) ? 'page' : undefined}
-      title={label}
+      title={waiting ? `${label}, ${plural(waiting, 'card')} waiting for you` : label}
       onContextMenu={menuSection ? event => {
         event.preventDefault();
         setSideMenu({ target: { kind: 'section', view: menuSection }, place: { x: event.clientX, y: event.clientY } });
@@ -77,6 +80,7 @@ export function Sidebar({
       <span className="side-icon">{icon}</span>
       <span className="side-label">{label}</span>
       {Boolean(count) && <span className="side-count">{count! > 999 ? '999+' : count}</span>}
+      {waiting > 0 && <span className="side-waiting" aria-label={`${plural(waiting, 'card')} waiting for you`}>{waiting > 99 ? '99+' : waiting}</span>}
     </a>
   );
   // Only what's bringing in new items. What's stored stays in Everything, and on each connection's page.
@@ -117,7 +121,7 @@ export function Sidebar({
     if (target.kind === 'source') {
       const { source } = target;
       return [
-        { label: 'Collect now', icon: <RefreshCw size={14} />, onSelect: () => { void refreshSource(source.id, source.name); } },
+        { label: 'Refresh now', icon: <RefreshCw size={14} />, onSelect: () => { void refreshSource(source.id, source.name); } },
         {
           label: 'Mark all read',
           icon: <CheckCheck size={14} />,
@@ -150,7 +154,7 @@ export function Sidebar({
     if (target.kind === 'folder') {
       return [
         {
-          label: 'Collect folder',
+          label: 'Refresh folder',
           icon: <RefreshCw size={14} />,
           onSelect: () => {
             void (async () => {
@@ -179,7 +183,7 @@ export function Sidebar({
       const label = target.view === 'podcasts' ? 'Podcasts' : 'YouTube';
       const settingsSection = target.view === 'podcasts' ? 'podcasts' : 'account-youtube';
       entries.push(
-        { label: `Collect ${label}`, icon: <RefreshCw size={14} />, onSelect: () => { void refreshSection(connector, label); } },
+        { label: `Refresh ${label}`, icon: <RefreshCw size={14} />, onSelect: () => { void refreshSection(connector, label); } },
         {
           label: `Mark all ${label} read`,
           icon: <CheckCheck size={14} />,
@@ -255,8 +259,8 @@ export function Sidebar({
           {item('today', 'Today', <CalendarDays size={16} />)}
           {item('everything', 'Everything', <Layers size={16} />, status?.unread, 'everything')}
           {item('saved', 'Saved', <Bookmark size={16} />, status?.saved)}
-          {item('agent', 'Agent', <MessageSquare size={16} />)}
-          {item('automations', 'Automations', <CalendarClock size={16} />)}
+          {item('agent', 'Agent', <MessageSquare size={16} />, undefined, undefined, cards.chats)}
+          {item('automations', 'Automations', <CalendarClock size={16} />, undefined, undefined, cards.automations)}
           {item('browser', 'Browser', <Globe size={16} />)}
         </nav>
         {social.length > 0 && group('social', 'Social', social)}

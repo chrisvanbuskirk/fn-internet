@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AudioLines, Bot, HardDrive, House, Info, KeyRound, Laptop, Search, Server, Sliders, X as Close } from 'lucide-react';
+import { AudioLines, Bot, HardDrive, House, KeyRound, Laptop, Search, Server, Sliders, X as Close } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { keysBanner } from '../lib/keys.ts';
@@ -9,7 +9,7 @@ import type { Account, BlueskyStatus, ConnectorInfo, MastodonStatus, SignInReque
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { TwoPaneModal } from './TwoPaneModal.tsx';
 import { BlueskyPage, MastodonPage, XPage, YouTubePage } from '../views/ConnectionDetail.tsx';
-import { AboutPane, AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
+import { AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
 
 function navIcon(id: SettingsSection): ReactNode {
   switch (id) {
@@ -25,7 +25,6 @@ function navIcon(id: SettingsSection): ReactNode {
     case 'account-mastodon': return <MastodonGlyph size={13} />;
     case 'devices': return <Laptop size={15} />;
     case 'server': return <Server size={15} />;
-    case 'about': return <Info size={15} />;
   }
 }
 
@@ -66,7 +65,7 @@ export function SettingsModal({
   onSelect(section: SettingsSection, anchor?: string): void;
   onClose(): void;
 }) {
-  const { server, keys, epoch, sources, openSourceSettings } = useApp();
+  const { server, keys, epoch, homeFrame, sources, openPlace, openSourceSettings } = useApp();
   const host = useHostState();
   const titleId = useId();
   const listboxId = useId();
@@ -120,20 +119,24 @@ export function SettingsModal({
     const scrollToTarget = (behavior: ScrollBehavior) => {
       const target = container.querySelector<HTMLElement>(selector);
       if (!target) return false;
-      // Expand any ancestor <details> or a single-panel disclosure (such as Local or Tailscale model) so the target control is immediately visible.
+      // Expand any ancestor <details>, the target itself if it is a <details>, or a single nested disclosure so the target control is immediately visible.
       let ancestor = target.closest('details');
       while (ancestor) {
         ancestor.open = true;
         ancestor = ancestor.parentElement?.closest('details') ?? null;
       }
-      if (!(target instanceof HTMLDetailsElement)) {
-        const disclosures = target.querySelectorAll<HTMLDetailsElement>(':scope > .form-group > details.form-disclosure');
+      if (target instanceof HTMLDetailsElement) {
+        target.open = true;
+      } else {
+        const disclosures = target.querySelectorAll<HTMLDetailsElement>('details.form-disclosure');
         if (disclosures.length === 1) disclosures[0]!.open = true;
       }
       target.scrollIntoView({ behavior, block: 'start' });
       return true;
     };
     let found = scrollToTarget('smooth');
+    // Not every part is always there: X has nothing to collect until it's connected. The page still starts at its top.
+    if (!found) container.scrollTo({ top: 0 });
     // Async sections (e.g. PodcastLibrarySettings expanding above PodcastToolsSection, or fetched Storage/Backups/Devices)
     // may mount or resize right after opening; re-align until settled unless the user scrolls manually.
     let cancelled = false;
@@ -155,7 +158,9 @@ export function SettingsModal({
     };
   }, [section, anchor, scrollNonce]);
 
-  const settingHits = useMemo(() => searchSettings(query), [query]);
+  // Home is a Mac window of its own, so elsewhere there's nothing on its page to set.
+  const listed = (id: SettingsSection) => id !== 'home' || homeFrame?.available !== false;
+  const settingHits = useMemo(() => searchSettings(query).filter(hit => hit.section !== 'home' || homeFrame?.available !== false), [homeFrame?.available, query]);
   const sourceHits = useMemo(() => searchSourceSettings(query, sources), [query, sources]);
   const allHits = useMemo(
     () => [
@@ -182,8 +187,7 @@ export function SettingsModal({
     if (id === 'account-youtube') return dots.youtube ? 'on' : null;
     if (id === 'account-bluesky') return dots.bluesky ? 'on' : null;
     if (id === 'account-mastodon') return dots.mastodon ? 'on' : null;
-    if (id === 'server') return serverProblem ? 'problem' : null;
-    if (id === 'about') return updateAvailable ? 'accent' : null;
+    if (id === 'server') return serverProblem ? 'problem' : updateAvailable ? 'accent' : null;
     return null;
   };
 
@@ -191,7 +195,8 @@ export function SettingsModal({
     const entry = allHits[hitIndex];
     if (!entry) return;
     if (entry.kind === 'setting') {
-      onSelect(entry.hit.section, entry.hit.anchor);
+      if (entry.hit.section) onSelect(entry.hit.section, entry.hit.anchor);
+      else openPlace(entry.hit.hash!);
       setQuery('');
     } else {
       openSourceSettings(entry.hit.sourceId);
@@ -252,7 +257,7 @@ export function SettingsModal({
                 <div ref={listRef} id={listboxId} className="settings-search-results" role="listbox" aria-label="Matching settings and sources">
                   {settingHits.map((hit, index) => (
                     <button
-                      key={`setting-${hit.section}-${hit.label}`}
+                      key={`setting-${hit.where}-${hit.label}`}
                       id={`${listboxId}-hit-${index}`}
                       data-hit-index={index}
                       type="button"
@@ -264,7 +269,7 @@ export function SettingsModal({
                     >
                       <span className="settings-hit-top">
                         <strong>{hit.label}</strong>
-                        <span className="settings-hit-section">{hit.sectionLabel}</span>
+                        <span className="settings-hit-section">{hit.where}</span>
                       </span>
                       <span className="settings-hit-desc">{hit.description}</span>
                     </button>
@@ -304,7 +309,7 @@ export function SettingsModal({
               SETTINGS_GROUPS.map(group => (
                 <div key={group.id} className="settings-nav-group">
                   <p className="settings-nav-label">{group.label}</p>
-                  {SETTINGS_ITEMS.filter(item => item.group === group.id).map(item => {
+                  {SETTINGS_ITEMS.filter(item => item.group === group.id && listed(item.id)).map(item => {
                     const dot = badgeState(item.id);
                     const dotLabel = dot ? DOT_LABELS[dot] : null;
                     return (
@@ -336,13 +341,12 @@ export function SettingsModal({
       {section === 'library' && <LibraryPane host={host} />}
       {section === 'agent' && <AgentPane />}
       {section === 'providers' && <ProvidersPane />}
-      {section === 'account-x' && <div id="settings-account-x"><XPage embedded /></div>}
-      {section === 'account-youtube' && <div id="settings-account-youtube"><YouTubePage embedded /></div>}
-      {section === 'account-bluesky' && <div id="settings-account-bluesky"><BlueskyPage embedded /></div>}
-      {section === 'account-mastodon' && <div id="settings-account-mastodon"><MastodonPage embedded /></div>}
+      {section === 'account-x' && <XPage embedded />}
+      {section === 'account-youtube' && <YouTubePage embedded />}
+      {section === 'account-bluesky' && <BlueskyPage embedded />}
+      {section === 'account-mastodon' && <MastodonPage embedded />}
       {section === 'devices' && <DevicesPane host={host} approvedDevice={approvedDevice} />}
       {section === 'server' && <ServerPane host={host} />}
-      {section === 'about' && <AboutPane version={server.version} />}
     </TwoPaneModal>
   );
 }

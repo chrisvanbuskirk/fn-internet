@@ -6,6 +6,7 @@ import { extractTakeoutSubscriptionsCsv } from '../ui/src/lib/takeout-zip.ts';
 import {
   appendTopicWord,
   clampOnboardingStep,
+  isWizardCreatedSource,
   nextOnboardingStep,
   OnboardingSaver,
   onboardingSteps,
@@ -226,4 +227,10 @@ test('extractTakeoutSubscriptionsCsv extracts subscriptions.csv directly from de
 
   const missing = makeZip([{ name: 'Takeout/archive_browser.html', content: '<html></html>' }]);
   await assert.rejects(() => extractTakeoutSubscriptionsCsv(missing), /No subscriptions\.csv/);
+});
+
+test('isWizardCreatedSource admits only affirmatively created sources into wizard ownership (M-05)', () => {
+  assert.equal(isWizardCreatedSource({ created: true }), true);
+  assert.equal(isWizardCreatedSource({}), false, 'missing created flag from an older server must fail closed');
+  assert.equal(isWizardCreatedSource({ created: false }), false);
 });

@@ -5,11 +5,15 @@ import { useApp } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import {
   clampOnboardingStep, KIND_META, nextOnboardingStep, ONBOARDING_KIND_ORDER,
-  onboardingSteps, prevOnboardingStep, type OnboardingPatch, type WizardStepId,
+  onboardingSteps, prevOnboardingStep, type OnboardingPatch, type WizardOwnedSource, type WizardStepId,
 } from '../lib/onboarding.ts';
+import {
+  collectTargets, loadOnboardingPicks, saveOnboardingPicks,
+  type SetupSessionPicks, type WizardCollectTarget,
+} from '../lib/setup-collect.ts';
 import type { Catalog, ConnectorInfo, Item, OnboardingKind, OnboardingState, PublicSource } from '../lib/types.ts';
 import { PickContentStep } from './onboarding/ContentSteps.tsx';
-import { FinishStep, type WizardCollectTarget } from './onboarding/FinishStep.tsx';
+import { FinishStep } from './onboarding/FinishStep.tsx';
 import { HelperStep } from './onboarding/HelperStep.tsx';
 import { PeopleStep } from './onboarding/PeopleStep.tsx';
 import { KindIcon, WelcomeIllustration, WizardIcon } from './onboarding/WizardIcons.tsx';
@@ -21,41 +25,60 @@ import { KindIcon, WelcomeIllustration, WizardIcon } from './onboarding/WizardIc
  */
 export function OnboardingModal({
   initialState,
+  libraryId,
   onPersist,
   onComplete,
   onSetAside,
   onSkip,
 }: {
   initialState: OnboardingState;
+  /** Stable SQLite library identity (changes automatically on restore) used to scope persisted picks. */
+  libraryId: string;
   onPersist(patch: OnboardingPatch): void;
-  onComplete(): void;
+  /** `collected` is false when any wizard pick has not yet succeeded, so `picks` carries only unresolved IDs. */
+  onComplete(collected: boolean, picks: SetupSessionPicks): void;
   /** Sets setup aside, still in progress, and opens a cited item in the app. */
   onSetAside(destination?: { hash: string; item?: string }): void;
-  onSkip(): void;
+  onSkip(picks: SetupSessionPicks): void;
 }) {
-  const { epoch, fail, loadSources, loadStatus, server, sources } = useApp();
+  const { epoch, fail, loadSources, loadStatus, server, sources, sourcesLoaded } = useApp();
   const agentStatus = useAgentStatus();
   const agentReady = agentStatus.available && agentStatus.runtimes.some(r => r.ready);
   const stageRef = useRef<HTMLElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // Persist baseline source IDs across wizard resumes in this browser session so opening Settings/Connections
-  // or navigating away mid-wizard never forgets sources added earlier in the same setup flow.
-  const baselineSourceIdsRef = useRef<ReadonlySet<string>>((() => {
-    const key = 'fn.onboarding.baselineIds';
-    try {
-      const saved = sessionStorage.getItem(key);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return new Set(parsed.filter((v): v is string => typeof v === 'string'));
-      }
-      const ids = sources.map(source => source.id);
-      sessionStorage.setItem(key, JSON.stringify(ids));
-      return new Set(ids);
-    } catch {
-      return new Set(sources.map(source => source.id));
-    }
-  })());
+  const libraryKey = libraryId || server.dataDir || server.url || 'default';
+  const libraryKeyRef = useRef(libraryKey);
+  libraryKeyRef.current = libraryKey;
+
+  // Persist the exact source IDs created during onboarding for this library across resumes and restarts,
+  // instead of subtracting a session baseline (which could capture unrelated concurrent additions).
+  const [wizardSourceIds, setWizardSourceIds] = useState<string[]>(() =>
+    loadOnboardingPicks(typeof localStorage !== 'undefined' ? localStorage : null, libraryKey),
+  );
+  const wizardSourceIdsRef = useRef<string[]>(wizardSourceIds);
+  wizardSourceIdsRef.current = wizardSourceIds;
+  useEffect(() => {
+    const next = loadOnboardingPicks(typeof localStorage !== 'undefined' ? localStorage : null, libraryKey);
+    wizardSourceIdsRef.current = next;
+    setWizardSourceIds(next);
+  }, [libraryKey]);
+
+  const addWizardSourceIds = useCallback((ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    const next = [...new Set([...wizardSourceIdsRef.current, ...ids.filter(Boolean)])];
+    wizardSourceIdsRef.current = next;
+    saveOnboardingPicks(typeof localStorage !== 'undefined' ? localStorage : null, libraryKeyRef.current, next);
+    setWizardSourceIds(next);
+  }, []);
+
+  const removeWizardSourceId = useCallback((sourceId: string) => {
+    const next = wizardSourceIdsRef.current.filter(id => id !== sourceId);
+    if (next.length === wizardSourceIdsRef.current.length) return;
+    wizardSourceIdsRef.current = next;
+    saveOnboardingPicks(typeof localStorage !== 'undefined' ? localStorage : null, libraryKeyRef.current, next);
+    setWizardSourceIds(next);
+  }, []);
 
   const [selectedKinds, setSelectedKinds] = useState<OnboardingKind[]>(initialState.selectedKinds ?? []);
   const [step, setStep] = useState<WizardStepId>(() =>
@@ -63,16 +86,21 @@ export function OnboardingModal({
   );
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
-  const [importing, setImporting] = useState(false);
+  // Count every in-flight addition/removal/import across wizard steps so Skip/Continue cannot outrace pending writes.
+  const [pendingOps, setPendingOps] = useState(0);
+  const onPendingChange = useCallback((delta: 1 | -1) => {
+    setPendingOps(count => Math.max(0, count + delta));
+  }, []);
 
-  // Tracks catalog tiles toggled in this wizard session (entryId -> sourceId) so tapping again undoes them.
-  const [wizardCatalogSources, setWizardCatalogSources] = useState<Record<string, string>>({});
+  // Tracks catalog tiles created in this wizard session (entryId -> { id, createdAt }) so tapping again only undoes that exact creation event.
+  const [wizardCatalogSources, setWizardCatalogSources] = useState<Record<string, WizardOwnedSource>>({});
   const [blueskyCount, setBlueskyCount] = useState(0);
   const [mastodonCount, setMastodonCount] = useState(0);
 
-  // Frozen snapshot of targets collected on the Finish screen, and whether Finish is done collecting.
+  // Frozen snapshot of targets collected on the Finish screen, and whether every target genuinely succeeded.
   const [finishTargets, setFinishTargets] = useState<WizardCollectTarget[]>([]);
-  const [finishDone, setFinishDone] = useState(true);
+  const [finishReady, setFinishReady] = useState(false);
+  const [finishDone, setFinishDone] = useState(false);
 
   const initialKindsKey = (initialState.selectedKinds ?? []).join(',');
   useEffect(() => {
@@ -117,68 +145,60 @@ export function OnboardingModal({
     await Promise.all([loadCatalog(), loadStatus(), loadSources()]);
   }, [loadCatalog, loadSources, loadStatus]);
 
-  // Sources added during this wizard session (or never collected yet after a restart), never X.
+  const wizardIdSet = useMemo(() => new Set(wizardSourceIds), [wizardSourceIds]);
+
+  // Sources explicitly created during this onboarding flow, never pre-existing or concurrent sources and never X.
   const addedSources = useMemo(
     () => sources.filter(source =>
       source.enabled
-      && (!baselineSourceIdsRef.current.has(source.id) || source.lastSyncedAt === null)
-      && (source.connectorId === 'rss' || source.connectorId === 'podcast' || source.connectorId === 'youtube'),
+      && wizardIdSet.has(source.id)
+      && (source.connectorId === 'rss' || source.connectorId === 'podcast' || source.connectorId === 'youtube' || source.connectorId === 'bluesky' || source.connectorId === 'mastodon'),
     ),
-    [sources],
+    [sources, wizardIdSet],
   );
 
   const buildFinishTargets = useCallback((): WizardCollectTarget[] => {
-    const targets: WizardCollectTarget[] = addedSources.map(source => ({
-      id: `source:${source.id}`,
-      kind: 'source',
-      sourceId: source.id,
-      name: source.name,
-    }));
-    const uncollectedBluesky = sources.filter(source => source.connectorId === 'bluesky' && source.enabled && (!baselineSourceIdsRef.current.has(source.id) || source.lastSyncedAt === null)).length;
-    const uncollectedMastodon = sources.filter(source => source.connectorId === 'mastodon' && source.enabled && (!baselineSourceIdsRef.current.has(source.id) || source.lastSyncedAt === null)).length;
-    const bskyTotal = Math.max(blueskyCount, uncollectedBluesky);
-    const mastoTotal = Math.max(mastodonCount, uncollectedMastodon);
-    if (bskyTotal > 0) {
-      targets.push({
-        id: 'section:bluesky',
-        kind: 'section',
-        section: 'bluesky',
-        name: `${plural(bskyTotal, 'person', 'people')} on Bluesky`,
-      });
-    }
-    if (mastoTotal > 0) {
-      targets.push({
-        id: 'section:mastodon',
-        kind: 'section',
-        section: 'mastodon',
-        name: `${plural(mastoTotal, 'person', 'people')} on Mastodon`,
-      });
-    }
-    return targets;
-  }, [addedSources, blueskyCount, mastodonCount, sources]);
+    const picked = new Set(wizardSourceIdsRef.current);
+    return collectTargets(sources, source => picked.has(source.id));
+  }, [sources]);
 
-  // If resuming directly on 'finish', freeze targets once.
+  const sessionPicks = useCallback((): SetupSessionPicks => ({
+    sourceIds: [...wizardSourceIdsRef.current],
+  }), []);
+
+  // If resuming directly on 'finish' (or arriving before sources finish loading), wait until the source list
+  // has loaded before freezing Finish targets.
   const initializedFinishRef = useRef(false);
   useEffect(() => {
-    if (activeStep === 'finish' && !initializedFinishRef.current) {
+    if (activeStep === 'finish' && !initializedFinishRef.current && sourcesLoaded) {
       initializedFinishRef.current = true;
       const targets = buildFinishTargets();
       setFinishTargets(targets);
+      setFinishReady(true);
       setFinishDone(targets.length === 0);
     }
-  }, [activeStep, buildFinishTargets]);
+  }, [activeStep, buildFinishTargets, sourcesLoaded]);
+
+  const busyWizard = pendingOps > 0;
 
   const goTo = useCallback((target: WizardStepId) => {
-    if (importing) return;
+    if (busyWizard) return;
     if (target === 'finish') {
-      initializedFinishRef.current = true;
-      const targets = buildFinishTargets();
-      setFinishTargets(targets);
-      setFinishDone(targets.length === 0);
+      if (sourcesLoaded) {
+        initializedFinishRef.current = true;
+        const targets = buildFinishTargets();
+        setFinishTargets(targets);
+        setFinishReady(true);
+        setFinishDone(targets.length === 0);
+      } else {
+        initializedFinishRef.current = false;
+        setFinishReady(false);
+        setFinishDone(false);
+      }
     }
     setStep(target);
     onPersist({ status: 'in_progress', step: target });
-  }, [buildFinishTargets, importing, onPersist]);
+  }, [buildFinishTargets, busyWizard, onPersist, sourcesLoaded]);
 
   const toggleKind = useCallback((kind: OnboardingKind) => {
     const has = selectedKinds.includes(kind);
@@ -190,26 +210,40 @@ export function OnboardingModal({
   }, [onPersist, selectedKinds]);
 
   const handleCatalogAdded = useCallback((entryId: string, source: PublicSource) => {
-    setWizardCatalogSources(current => ({ ...current, [entryId]: source.id }));
-  }, []);
+    setWizardCatalogSources(current => ({ ...current, [entryId]: { id: source.id, createdAt: source.createdAt } }));
+    addWizardSourceIds([source.id]);
+  }, [addWizardSourceIds]);
 
-  const handleCatalogRemoved = useCallback((entryId: string) => {
+  const handleCatalogRemoved = useCallback((entryId: string, sourceId: string) => {
     setWizardCatalogSources(current => {
       const copy = { ...current };
       delete copy[entryId];
       return copy;
     });
-  }, []);
+    removeWizardSourceId(sourceId);
+  }, [removeWizardSourceId]);
+
+  const handleBlueskyAdded = useCallback((sourceIds: readonly string[], count: number) => {
+    addWizardSourceIds(sourceIds);
+    setBlueskyCount(count);
+  }, [addWizardSourceIds]);
+
+  const handleMastodonStarted = useCallback((sourceIds: readonly string[], count: number) => {
+    addWizardSourceIds(sourceIds);
+    setMastodonCount(count);
+  }, [addWizardSourceIds]);
 
   const openCitedItem = useCallback((item: Item) => {
     onSetAside({ hash: `source/${encodeURIComponent(item.sourceId)}`, item: item.id });
   }, [onSetAside]);
 
+  const blueskyWizardCount = addedSources.filter(source => source.connectorId === 'bluesky').length;
+  const mastodonWizardCount = addedSources.filter(source => source.connectorId === 'mastodon').length;
   const counts: Record<OnboardingKind, number> = {
     websites: addedSources.filter(s => s.connectorId === 'rss').length,
     podcasts: addedSources.filter(s => s.connectorId === 'podcast').length,
     youtube: addedSources.filter(s => s.connectorId === 'youtube').length,
-    people: blueskyCount + mastodonCount,
+    people: Math.max(blueskyCount, blueskyWizardCount) + Math.max(mastodonCount, mastodonWizardCount),
   };
 
   const stepIndex = steps.indexOf(activeStep);
@@ -221,13 +255,16 @@ export function OnboardingModal({
     .map(kind => plural(counts[kind], KIND_META[kind].one, KIND_META[kind].many))
     .join(' · ');
 
+  const allPicksResolved = finishDone && wizardSourceIds.length === 0;
+
   const primaryLabel = (() => {
     if (activeStep === 'welcome') return 'Start';
     if (activeStep === 'choose') return 'Continue';
     if (activeStep === 'helper') return agentReady ? 'Continue' : 'Skip for now';
     if (activeStep === 'finish') {
-      if (finishTargets.length === 0) return 'Open the app';
-      return finishDone ? 'Start reading' : 'Open now';
+      if (!finishReady) return 'Open now';
+      if (finishTargets.length === 0 && wizardSourceIds.length === 0) return 'Open the app';
+      return allPicksResolved ? 'Start reading' : 'Open now';
     }
     const kindCount = counts[activeStep];
     return kindCount > 0
@@ -235,7 +272,7 @@ export function OnboardingModal({
       : 'Skip for now';
   })();
 
-  const primaryDisabled = importing || (activeStep === 'choose' && selectedKinds.length === 0);
+  const primaryDisabled = busyWizard || (activeStep === 'choose' && selectedKinds.length === 0) || (activeStep === 'finish' && !finishReady);
 
   return (
     <div ref={rootRef} tabIndex={-1} className="wiz" role="region" aria-label="fn internet setup">
@@ -257,7 +294,7 @@ export function OnboardingModal({
         </div>
         <div className="wiz-top-right">
           {activeStep !== 'finish' && (
-            <button type="button" className="wiz-skip" disabled={importing} onClick={onSkip}>
+            <button type="button" className="wiz-skip" disabled={busyWizard} onClick={() => onSkip(sessionPicks())}>
               Skip setup
             </button>
           )}
@@ -314,17 +351,20 @@ export function OnboardingModal({
             wizardCatalogSources={wizardCatalogSources}
             onCatalogAdded={handleCatalogAdded}
             onCatalogRemoved={handleCatalogRemoved}
+            onSourcesAdded={addWizardSourceIds}
+            onSourceRemoved={removeWizardSourceId}
             onChanged={onContentChanged}
-            onImporting={setImporting}
+            onPendingChange={onPendingChange}
           />
         )}
 
         {activeStep === 'people' && (
           <PeopleStep
-            blueskyCount={blueskyCount}
-            mastodonCount={mastodonCount}
-            onBlueskyAdded={setBlueskyCount}
-            onMastodonStarted={setMastodonCount}
+            blueskyCount={Math.max(blueskyCount, blueskyWizardCount)}
+            mastodonCount={Math.max(mastodonCount, mastodonWizardCount)}
+            onBlueskyAdded={handleBlueskyAdded}
+            onMastodonStarted={handleMastodonStarted}
+            onPendingChange={onPendingChange}
           />
         )}
 
@@ -338,7 +378,14 @@ export function OnboardingModal({
         )}
 
         {activeStep === 'finish' && (
-          <FinishStep targets={finishTargets} onStatusChange={setFinishDone} />
+          finishReady
+            ? <FinishStep targets={finishTargets} onSourceResolved={removeWizardSourceId} onStatusChange={setFinishDone} />
+            : (
+              <div className="wiz-col">
+                <h1>Getting your first posts</h1>
+                <p className="wiz-lede">Loading your selections…</p>
+              </div>
+            )
         )}
       </main>
 
@@ -351,7 +398,7 @@ export function OnboardingModal({
                   <button
                     type="button"
                     className="wiz-btn is-ghost"
-                    disabled={importing}
+                    disabled={busyWizard}
                     onClick={() => goTo(prev)}
                   >
                     <WizardIcon name="back" size={15} />
@@ -360,7 +407,7 @@ export function OnboardingModal({
                 )}
               </div>
               <div className="wiz-tally" aria-live="polite">
-                {importing ? 'Importing. Wait for it to finish, or stop it.' : stepIndex > 1 ? tallyText : ''}
+                {busyWizard ? 'Saving your selection…' : stepIndex > 1 ? tallyText : ''}
               </div>
             </>
           )}
@@ -370,7 +417,10 @@ export function OnboardingModal({
             disabled={primaryDisabled}
             onClick={() => {
               if (next) goTo(next);
-              else onComplete();
+              else {
+                const remaining = sessionPicks();
+                onComplete(finishDone && remaining.sourceIds.length === 0, remaining);
+              }
             }}
           >
             {primaryLabel}

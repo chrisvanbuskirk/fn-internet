@@ -76,7 +76,7 @@ test('a chat survives a restart, with its messages, citations, and proposals', a
   ]);
   assert.equal(messages.items[1].id, messageId);
   assert.deepEqual(messages.items[1].citations.map(cited => cited.id), [item.id]);
-  assert.equal(messages.items[1].proposals[0].title, '“Gas lamps”');
+  assert.equal(messages.items[1].proposals[0].title, 'Save “Gas lamps”');
   assert.equal(messages.items[1].proposals[0].status, 'open');
   assert.equal(agent.listChats().total, 1);
 

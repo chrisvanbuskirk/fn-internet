@@ -10,7 +10,7 @@ import type { AccountProvider, AccountStatus } from './types.js';
 export type { AccountProvider } from './types.js';
 type ProviderAccountStatus = Omit<AccountStatus, 'reconciliation'>;
 export class AccountError extends Error {
-  constructor(message: string, readonly reason?: string) { super(message); }
+  constructor(message: string, readonly reason?: string, options?: ErrorOptions) { super(message, options); }
 }
 export interface AccountManagerOptions { apiFetcher?: ApiFetcher; tokenFetcher?: TokenFetcher; now?: () => number; builtInApps?: BuiltInApps; credentials?: CredentialStore; keyStore?: KeyStore }
 /**
@@ -212,7 +212,7 @@ export class AccountManager {
   }
   private async safeToken(...args: Parameters<TokenFetcher>): Promise<unknown> {
     try { return await this.token(...args); }
-    catch (error) { if (error instanceof OAuthTokenError) throw new AccountError(error.message, error.reason); throw new AccountError('Could not obtain account authorization. Check the OAuth client configuration and try again.'); }
+    catch (error) { if (error instanceof OAuthTokenError) throw new AccountError(error.message, error.reason); throw new AccountError('Could not obtain account authorization. Check the OAuth client configuration and try again.', undefined, { cause: error }); }
   }
   private async readApi(url: URL, provider: AccountProvider, accessToken: string, signal: AbortSignal): Promise<Record<string, unknown>> {
     try { return object(await this.api(url.href, { signal, bearerToken: accessToken, oauthProvider: provider })); }
@@ -247,10 +247,10 @@ export class AccountManager {
     const initial = this.read(provider);
     if (!initial?.tokens) return undefined;
     if (initial.tokens.expiresAt > this.now() + 60_000) return initial.tokens.accessToken;
-    if (!initial.tokens.refreshToken) throw new AccountError('Account authorization expired. Reconnect in Connections.');
+    if (!initial.tokens.refreshToken) throw new AccountError('Account authorization expired. Reconnect in Settings.');
     return this.store.accountLock(provider, async () => {
       const record = this.read(provider);
-      if (!record?.tokens) throw new AccountError('Account authorization changed. Reconnect in Connections.');
+      if (!record?.tokens) throw new AccountError('Account authorization changed. Reconnect in Settings.');
       if (record.tokens.expiresAt > this.now() + 60_000) return record.tokens.accessToken;
       // The provider invalidates this refresh token as it answers, so the new one has to have somewhere to go before this asks.
       this.store.requireCanSave();
@@ -287,12 +287,12 @@ export class AccountManager {
     const provider = providerId(value);
     const cursor = options.cursor === undefined ? undefined : z.string().min(1).max(2048).regex(/^[\x21-\x7e]+$/).parse(options.cursor);
     const expected = options.expectedAccount ?? this.accountIdentity(provider);
-    if (!expected) throw new AccountError('Authorize this account in Connections before importing follows.');
+    if (!expected) throw new AccountError('Authorize this account in Settings before importing follows.');
     this.assertIdentity(provider, expected);
     options.signal?.throwIfAborted();
     const token = await this.accessToken(provider);
     this.assertIdentity(provider, expected);
-    if (!token) throw new AccountError('Authorize this account in Connections before importing follows.');
+    if (!token) throw new AccountError('Authorize this account in Settings before importing follows.');
     const url = new URL(provider === 'x' ? `https://api.x.com/2/users/${expected.id}/following` : 'https://www.googleapis.com/youtube/v3/subscriptions');
     if (provider === 'x') { url.searchParams.set('max_results', '50'); url.searchParams.set('user.fields', 'profile_image_url'); if (cursor) url.searchParams.set('pagination_token', cursor); }
     else { url.search = new URLSearchParams({ part: 'snippet', mine: 'true', maxResults: '50' }).toString(); if (cursor) url.searchParams.set('pageToken', cursor); }

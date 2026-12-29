@@ -41,7 +41,8 @@ export interface XFeedPage extends Page<EditionItem> {
   account: AccountStatus;
   people: XPerson[];
   settings: XSettings;
-  budget: { usedOrReservedCents: number; limitCents: number; remainingPosts: number };
+  settingsRevision?: string;
+  budget: { usedOrReservedCents: number; limitCents: number; remainingPosts: number; accountingUnavailable?: boolean };
   lastCheckedAt: string | null;
   /** When collection was last tried, which `lastError` belongs to. */
   lastAttemptAt: string | null;
@@ -56,14 +57,14 @@ export interface ServerInfo {
   tailscaleOrigin: string | null;
   tailscaleUserLocked?: boolean;
   startedAt?: string;
-  schedule: { hours: number[]; running: boolean; nextRunAt: string | null; lastRunAt: string | null; lastOk: boolean | null } | null;
+  schedule: { hours: number[]; running: boolean; nextRunAt: string | null; lastRunAt: string | null; lastOk: boolean | null; offlineSince?: string | null } | null;
 }
 export interface ServerStatus {
-  state: 'starting' | 'running' | 'stopped' | 'failed';
+  state: 'starting' | 'restoring' | 'running' | 'stopped' | 'failed';
   port: number;
   url: string;
   dataDir: string | null;
-  error: 'port_in_use' | 'startup_failed' | 'startup_timeout' | 'missing_binary' | 'crashed' | null;
+  error: 'port_in_use' | 'startup_failed' | 'library_damaged' | 'disk_full' | 'library_in_use' | 'library_no_access' | 'startup_timeout' | 'missing_binary' | 'crashed' | null;
   errorDetail?: string | null;
   version: string;
 }
@@ -132,6 +133,8 @@ export interface TailscaleStatus {
   origin: string | null;
   served: boolean;
   conflict: boolean;
+  conflictTarget?: string | null;
+  conflictKind?: 'https' | 'http' | 'tcp' | null;
   funnel: boolean;
 }
 export interface CatalogEntry {
@@ -160,14 +163,14 @@ export interface AgentRuntimeStatus {
   problem: string | null;
 }
 
-export interface KeyProvider { id: string; name: string; company: string; description: string; use: string; credentialId: string; setupUrl: string; price: string; configured: boolean; updatedAt?: string; unreadable?: boolean }
+export interface KeyProvider { id: string; name: string; company: string; description: string; use: string; credentialId: string; setupUrl: string; price: string; configured: boolean; updatedAt?: string; unreadable?: boolean; planned?: boolean }
 /** What a company answered about a saved key. The message comes from the core. */
 export interface KeyCheck { id: string; outcome: 'works' | 'refused' | 'no_credit' | 'limited' | 'unavailable' | 'unclear'; message: string; checkedAt: string }
 export interface AgentStatus { available: boolean; busy: boolean; activeChatId?: string; activeMessageId?: string; readable: string[]; runtimes: AgentRuntimeStatus[] }
 export interface LocalModelProbe { reachable: boolean; models: string[]; problem: string | null; checkedAt: string | null }
 export type LocalModelSearchProvider = 'brave' | 'firecrawl' | 'perplexity' | 'claude' | 'codex';
 export interface LocalModelSearchProviderOption { id: LocalModelSearchProvider; name: string; price: string }
-export interface LocalModelConfig { configured: boolean; baseUrl: string | null; defaultModel: string | null; searchProvider: LocalModelSearchProvider | null; configuredSearchProviders: LocalModelSearchProviderOption[]; apiKeyConfigured: boolean; apiKeyUnreadable?: boolean; status: LocalModelProbe }
+export interface LocalModelConfig { configured: boolean; baseUrl: string | null; endpointId?: string | null; defaultModel: string | null; searchProvider: LocalModelSearchProvider | null; configuredSearchProviders: LocalModelSearchProviderOption[]; apiKeyConfigured: boolean; apiKeyUnreadable?: boolean; status: LocalModelProbe }
 export interface LocalModelTestResult { ok: boolean; message: string; models: string[]; checkedAt: string }
 
 export type SectionFilter = { query?: string; unread?: boolean; favorite?: boolean; connectorId?: string };
@@ -219,7 +222,7 @@ export interface AutomationScope {
   window?: AutomationWindow;
   skipIfEmpty?: boolean;
 }
-export interface Automation { id: string; name: string; instruction: string; podcastShows?: string[]; target: AutomationTarget; model?: string | null; scope?: AutomationScope | null; destinationNoteId?: string | null; lastNoteId?: string | null; hours: number[]; days: number[]; enabled: boolean; runtime: string | null; lastRunAt: string | null; lastSuccessAt?: string | null; lastChatId: string | null; lastError: string | null; createdAt: string; updatedAt: string; nextRunAt: string | null; running: boolean; waiting: number; runs: number }
+export interface Automation { id: string; name: string; instruction: string; podcastShows?: string[]; target: AutomationTarget; model?: string | null; scope?: AutomationScope | null; destinationNoteId?: string | null; lastNoteId?: string | null; hours: number[]; days: number[]; enabled: boolean; runtime: string | null; lastRunAt: string | null; lastSuccessAt?: string | null; lastChatId: string | null; lastError: string | null; createdAt: string; updatedAt: string; nextRunAt: string | null; running: boolean; waiting: number; runs: number; localModelEndpointMismatch?: boolean; localModelEndpointId?: string | null }
 export interface ItemReferences {
   notes: { id: string; title: string; updatedAt: string }[];
   chats: { id: string; title: string; origin: ChatOrigin; updatedAt: string }[];
@@ -227,7 +230,7 @@ export interface ItemReferences {
 /** `scheduled` is false where the app's own schedule is off, so nothing runs by itself. */
 export interface AutomationList { items: Automation[]; scheduled: boolean }
 export type ChatCitation = import('../../../src/core/types.ts').AgentCitation & { available: boolean };
-export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; complete: boolean; error: string | null; createdAt: string }
+export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; scope?: AgentScope | null; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; complete: boolean; readUntrusted?: boolean; chosen?: boolean; hasSideEffects?: boolean; error: string | null; createdAt: string }
 export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId: string; chatTitle: string; archived: boolean; messageId: string | null; proposalId: string | null; role: 'user' | 'assistant' | null; createdAt: string; snippet: string; highlights: [number, number][] }
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string; hasAudio?: boolean }
 export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; model?: string; mime: 'audio/mpeg' | 'audio/wav'; bytes: number; chars: number; generatedAt: string }
@@ -255,6 +258,8 @@ export interface SpeechSettingsView {
 export interface SpeechVoicesResult { provider: CloudSpeechProvider; voices: SpeechVoiceOption[]; fetchedFromAccount: boolean }
 export interface SpeechModelsResult { provider: CloudSpeechProvider; models: SpeechModelOption[]; fetchedFromAccount: boolean }
 export interface SpeechPreview { provider: CloudSpeechProvider; voice: string; model?: string; chars: number; maxChars: number; truncated: boolean; cost: string; digest: string }
+/** A backup as the shell lists it, without opening the library. */
+export interface OwnBackup { name: string; bytes: number; createdAt: string; automatic?: boolean }
 export interface BackupFile { kind: 'library' | 'chats'; name: string; path: string; bytes: number; createdAt: string; automatic?: boolean }
 export interface BackupSettings { schedule: 'off' | 'daily' | 'weekly'; keep: number; copyTo: string | null; lastAutoAt: string | null; lastAutoError: string | null }
 export interface AgentSending {
@@ -281,7 +286,7 @@ export type AgentEvent =
   | { type: 'started'; chatId: string; messageId: string; runtime: string }
   | { type: 'text'; text: string }
   | { type: 'progress'; text: string }
-  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean }
+  | { type: 'tool'; name: string; status: 'ok' | 'pending' | 'refused' | 'error'; readUntrusted?: boolean; sideEffect?: boolean }
   | { type: 'search'; search: DirectorySearchChange }
   | { type: 'page'; page: OpenPageChange }
   | { type: 'ui'; action: UiWindowAction }
@@ -304,7 +309,7 @@ export interface DevicePairing { code: string; expiresAt: string; canApprove: bo
 export interface SourceRemoval { sourceId: string; removes: number; saved: number; backupFirst: boolean; paidPosts: boolean; managedBy: string | null }
 export type Keep = 'all' | number;
 export interface ItemTotals { items: number; saved: number; bytes: number; oldestAt: string | null }
-export interface SectionRetention { id: SectionSchedule['id']; keep: Keep | null; effectiveKeep: Keep; from: 'section' | 'default'; stored: ItemTotals }
+export interface SectionRetention { id: SectionSchedule['id']; keep: Keep | null; effectiveKeep: Keep; from: 'section' | 'default'; sourcesWithOwn?: number; stored: ItemTotals }
 export interface RetentionStatus {
   default: { keep: Keep };
   sections: SectionRetention[];
@@ -313,7 +318,7 @@ export interface RetentionStatus {
 }
 export interface SourceRetention { sourceId: string; section: string; keep: Keep | null; effectiveKeep: Keep; inheritedKeep: Keep; from: 'source' | 'section' | 'default'; shared: boolean; stored: ItemTotals }
 export interface RetentionPreview { before: Keep; after: Keep; keepsLess: boolean; removes: number; backupFirst: boolean; paidPosts: boolean }
-export interface SectionSchedule { id: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon'; hours: number[] | null; effectiveHours: number[]; from: 'section' | 'default'; nextAt: string | null; xMostPerDayMicros?: number; postsPerCheck?: number }
+export interface SectionSchedule { id: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon'; hours: number[] | null; effectiveHours: number[]; from: 'section' | 'default'; nextAt: string | null; sourcesWithOwn?: number; xMostPerDayMicros?: number; postsPerCheck?: number }
 export interface Schedules { default: { hours: number[]; nextAt: string | null }; sections: SectionSchedule[] }
 export type ScheduledJob =
   | { kind: 'refresh'; hours: number[]; nextAt: string | null }
@@ -325,5 +330,5 @@ export type ScheduledJob =
   | { kind: 'home'; at: string; design: string; name: string; showing: boolean; nextAt: string };
 export interface ScheduleOverview { scheduled: boolean; items: ScheduledJob[] }
 /** `run` is the refresh as the log keeps it, for a section or everything. */
-export interface SyncResponse { outcome?: 'idle' | 'complete' | 'partial' | 'failed'; ok: boolean; items: SyncResult[]; failures: SyncResult[]; run?: RefreshRunDetail | null }
+export interface SyncResponse { outcome?: 'idle' | 'complete' | 'partial' | 'failed'; ok: boolean; offline?: boolean; items: SyncResult[]; failures: SyncResult[]; run?: RefreshRunDetail | null }
 export interface SourceSchedule { sourceId: string; section: string; hours: number[] | null; effectiveHours: number[]; inheritedHours: number[]; from: 'source' | 'section' | 'default'; shared: boolean; nextAt: string | null }

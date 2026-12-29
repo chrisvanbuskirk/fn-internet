@@ -14,7 +14,7 @@ import { Answers, AskField } from '../components/Ask.tsx';
 import { CollectButton } from '../components/CollectButton.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { NetworkGlyph, NetworkStrip } from '../components/NetworkStrip.tsx';
-import { Face, PostInList, postFace } from '../components/Post.tsx';
+import { Face, PostInList, PostNetwork, postFace } from '../components/Post.tsx';
 import { Reader } from '../components/Reader.tsx';
 import { ChatSoFar } from '../components/StoredChat.tsx';
 import { Empty, SearchBox, Segmented } from '../components/ui.tsx';
@@ -421,13 +421,13 @@ function PersonPage({ id, onOpen, onPerson, onMoved, bind }: { id: string; onOpe
                 {!item.read && <span className="row-unread" aria-label="Unread" />}
                 {item.post
                   ? <>{item.post.repostedBy && <Face src={postFace(item, item.post)} name={item.post.author?.name ?? item.sourceName} />}<PostInList item={item} post={item.post} /></>
-                  : <><span className="row-text"><span className="row-meta"><time dateTime={item.publishedAt ?? item.fetchedAt}>{ago(item.publishedAt ?? item.fetchedAt)}</time></span><span className="row-body">{item.summary || item.title}</span></span></>}
+                  : <><span className="row-text"><span className="row-meta"><PostNetwork connectorId={item.connectorId} /><time dateTime={item.publishedAt ?? item.fetchedAt}>{ago(item.publishedAt ?? item.fetchedAt)}</time></span><span className="row-body">{item.summary || item.title}</span></span></>}
               </button>
             ))}
             {page && !page.items.length && <Empty title={tab === 'saved' ? 'Nothing saved' : 'No posts yet'} detail={tab === 'saved' ? 'Posts of theirs you save show here.' : 'Their posts show here once they’re collected.'} />}
           </div>
           {page?.nextAfter && <p className="people-more"><button type="button" className="btn btn-small" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? 'Loading…' : 'Show more'}</button></p>}
-          {person && !person.lastError && <p className="profile-foot">{!person.collecting ? 'Not collected while quieted.' : person.lastCollectedAt ? `${refreshedText(person.lastCollectedAt).replace(/^Refreshed/, 'Collected')}.` : 'Not collected yet.'}</p>}
+          {person && !person.lastError && <p className="profile-foot">{!person.collecting ? 'Not refreshed while quieted.' : person.lastCollectedAt ? `${refreshedText(person.lastCollectedAt)}.` : 'Not refreshed yet.'}</p>}
           {person && agent.readable.includes(person.network) && <>
             <ChatSoFar threadKey={`section:source:${id}`} onOpen={onOpen} onChanged={updated => { if (updated) bind.current(updated); void loadStatus().catch(() => {}); void loadSources().catch(() => {}); }} />
             <Answers threadKey={`section:source:${id}`} onOpen={onOpen} onChanged={updated => { if (updated) bind.current(updated); void loadStatus().catch(() => {}); void loadSources().catch(() => {}); }} />

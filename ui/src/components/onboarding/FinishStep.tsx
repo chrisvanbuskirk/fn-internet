@@ -2,43 +2,55 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api.ts';
 import { useApp } from '../../lib/context.ts';
 import { plural } from '../../lib/format.ts';
-import type { RefreshProgress, SyncResult } from '../../lib/types.ts';
+import { classifySyncResponse, targetSourceIds, type SyncRowOutcome, type WizardCollectTarget } from '../../lib/setup-collect.ts';
+import type { SyncResponse } from '../../lib/types.ts';
 import { ReadyIllustration, WizardIcon } from './WizardIcons.tsx';
 
-export type WizardCollectTarget =
-  | { id: string; kind: 'source'; sourceId: string; name: string }
-  | { id: string; kind: 'section'; section: 'bluesky' | 'mastodon'; name: string };
-
 interface RowState {
-  status: 'pending' | 'running' | 'done' | 'error';
+  status: 'pending' | 'running' | SyncRowOutcome;
   inserted: number;
   progress?: { done: number; total: number; inserted: number } | undefined;
 }
 
 /**
- * Collects ONLY the sources or social sections added during this wizard session,
- * sequentially (matching the server's single-flight `/sync` lock), never a full library refresh.
+ * Collects ONLY the exact source IDs added during this wizard session,
+ * sequentially (matching the server's single-flight `/sync` lock), never a section-wide or full refresh.
  */
 export function FinishStep({
   targets,
+  onSourceResolved,
   onStatusChange,
 }: {
   targets: readonly WizardCollectTarget[];
-  onStatusChange(done: boolean): void;
+  /** Called only when an individual source ID genuinely completed (`!offline` and every item `ok`). */
+  onSourceResolved(sourceId: string): void;
+  /** True only once every target has completed with zero errors, skips, or offline responses. */
+  onStatusChange(allSucceeded: boolean): void;
 }) {
   const { loadSources, loadStatus } = useApp();
   const [rows, setRows] = useState<Record<string, RowState>>(() =>
     Object.fromEntries(targets.map(target => [target.id, { status: 'pending', inserted: 0 }])),
   );
+  const [retryNonce, setRetryNonce] = useState(0);
+  const resolvedIdsRef = useRef<Set<string>>(new Set());
+  const insertedByRowRef = useRef<Record<string, number>>({});
   const activeRowRef = useRef<HTMLLIElement | null>(null);
   const statusChangeRef = useRef(onStatusChange);
   statusChangeRef.current = onStatusChange;
+  const sourceResolvedRef = useRef(onSourceResolved);
+  sourceResolvedRef.current = onSourceResolved;
   const loadSourcesRef = useRef(loadSources);
   loadSourcesRef.current = loadSources;
   const loadStatusRef = useRef(loadStatus);
   loadStatusRef.current = loadStatus;
 
   const runningId = targets.find(target => rows[target.id]?.status === 'running')?.id ?? null;
+
+  // Reset per-source completion tracking only when the frozen target list itself changes.
+  useEffect(() => {
+    resolvedIdsRef.current = new Set();
+    insertedByRowRef.current = {};
+  }, [targets]);
 
   // Keep the currently syncing row smoothly scrolled into view inside the list.
   useEffect(() => {
@@ -54,68 +66,118 @@ export function FinishStep({
 
     let cancelled = false;
     statusChangeRef.current(false);
-    setRows(Object.fromEntries(targets.map(target => [target.id, { status: 'pending', inserted: 0 }])));
+    setRows(current => Object.fromEntries(targets.map(target => {
+      const existing = current[target.id];
+      if (retryNonce > 0 && existing?.status === 'done') return [target.id, existing];
+      return [target.id, { status: 'pending', inserted: insertedByRowRef.current[target.id] ?? 0 }];
+    })));
 
     const runSequentially = async () => {
       // Wait a microtask so React StrictMode's synthetic mount/unmount cycle cancels before hitting the network.
       await Promise.resolve();
       if (cancelled) return;
 
+      let sawOffline = false;
+      let anyProblem = false;
+
       for (const target of targets) {
         if (cancelled) return;
-        setRows(current => ({ ...current, [target.id]: { status: 'running', inserted: 0 } }));
-        let pollTimer: ReturnType<typeof setInterval> | undefined;
-        if (target.kind === 'section') {
-          pollTimer = setInterval(() => {
-            void api<{ running: RefreshProgress | null }>('/refreshes/current')
-              .then(({ running }) => {
-                if (cancelled || !running || running.total <= 0) return;
-                setRows(current => {
-                  const row = current[target.id];
-                  if (!row || row.status !== 'running') return current;
-                  return {
-                    ...current,
-                    [target.id]: {
-                      ...row,
-                      progress: { done: running.done, total: running.total, inserted: running.inserted },
-                    },
-                  };
-                });
-              })
-              .catch(() => {});
-          }, 800);
+        const allIds = targetSourceIds(target);
+        const remainingIds = allIds.filter(id => !resolvedIdsRef.current.has(id));
+        if (remainingIds.length === 0) {
+          setRows(current => ({
+            ...current,
+            [target.id]: { status: 'done', inserted: insertedByRowRef.current[target.id] ?? 0 },
+          }));
+          continue;
         }
-        try {
-          const body = target.kind === 'source'
-            ? { sourceId: target.sourceId }
-            : { section: target.section };
-          const result = await api<{ items: SyncResult[] }>('/sync', { method: 'POST', body });
-          const inserted = result.items.reduce((sum, item) => sum + item.inserted, 0);
-          const failed = result.items.length > 0 && result.items.every(item => item.status === 'error');
-          if (!cancelled) {
+        if (sawOffline) {
+          anyProblem = true;
+          setRows(current => ({
+            ...current,
+            [target.id]: { status: 'offline', inserted: insertedByRowRef.current[target.id] ?? 0 },
+          }));
+          continue;
+        }
+
+        let rowInserted = insertedByRowRef.current[target.id] ?? 0;
+        let doneInTarget = allIds.length - remainingIds.length;
+        let hadError = false;
+        let hadSkipped = false;
+        let hadOffline = false;
+
+        setRows(current => ({
+          ...current,
+          [target.id]: {
+            status: 'running',
+            inserted: rowInserted,
+            progress: allIds.length > 1 ? { done: doneInTarget, total: allIds.length, inserted: rowInserted } : undefined,
+          },
+        }));
+
+        for (const sourceId of remainingIds) {
+          if (cancelled) return;
+          if (sawOffline) {
+            hadOffline = true;
+            break;
+          }
+          try {
+            const result = await api<SyncResponse>('/sync', { method: 'POST', body: { sourceId } });
+            const classified = classifySyncResponse(result);
+            rowInserted += classified.inserted;
+            insertedByRowRef.current[target.id] = rowInserted;
+            if (classified.status === 'done') {
+              resolvedIdsRef.current.add(sourceId);
+              sourceResolvedRef.current(sourceId);
+              doneInTarget += 1;
+            } else if (classified.status === 'offline') {
+              hadOffline = true;
+              sawOffline = true;
+            } else if (classified.status === 'skipped') {
+              hadSkipped = true;
+            } else {
+              hadError = true;
+            }
+          } catch {
+            hadError = true;
+          }
+          if (!cancelled && allIds.length > 1) {
             setRows(current => ({
               ...current,
-              [target.id]: { status: failed ? 'error' : 'done', inserted },
+              [target.id]: {
+                status: 'running',
+                inserted: rowInserted,
+                progress: { done: doneInTarget, total: allIds.length, inserted: rowInserted },
+              },
             }));
           }
-        } catch {
-          if (!cancelled) {
-            setRows(current => ({ ...current, [target.id]: { status: 'error', inserted: 0 } }));
-          }
-        } finally {
-          if (pollTimer !== undefined) clearInterval(pollTimer);
+        }
+
+        const nextStatus: SyncRowOutcome = hadOffline
+          ? 'offline'
+          : hadError
+            ? 'error'
+            : hadSkipped
+              ? 'skipped'
+              : 'done';
+        if (nextStatus !== 'done') anyProblem = true;
+        if (!cancelled) {
+          setRows(current => ({
+            ...current,
+            [target.id]: { status: nextStatus, inserted: rowInserted },
+          }));
         }
       }
 
       if (!cancelled) {
         await Promise.all([loadStatusRef.current().catch(() => {}), loadSourcesRef.current().catch(() => {})]);
-        statusChangeRef.current(true);
+        statusChangeRef.current(!anyProblem);
       }
     };
 
     void runSequentially();
     return () => { cancelled = true; };
-  }, [targets]);
+  }, [targets, retryNonce]);
 
   if (targets.length === 0) {
     return (
@@ -127,15 +189,23 @@ export function FinishStep({
   }
 
   let completed = 0;
+  let succeeded = 0;
+  let problems = 0;
+  let offlineCount = 0;
   let fractional = 0;
   let totalInserted = 0;
   for (const target of targets) {
     const state = rows[target.id];
     if (!state) continue;
-    if (state.status === 'done' || state.status === 'error') {
+    if (state.status === 'done' || state.status === 'skipped' || state.status === 'offline' || state.status === 'error') {
       completed += 1;
       fractional += 1;
       totalInserted += state.inserted;
+      if (state.status === 'done') succeeded += 1;
+      else {
+        problems += 1;
+        if (state.status === 'offline') offlineCount += 1;
+      }
     } else if (state.status === 'running') {
       if (state.progress && state.progress.total > 0) {
         fractional += Math.min(0.98, state.progress.done / state.progress.total);
@@ -152,14 +222,26 @@ export function FinishStep({
   return (
     <div className="wiz-col">
       {finished && <ReadyIllustration />}
-      <h1>{finished ? 'You’re ready' : 'Getting your first posts'}</h1>
+      <h1>{finished ? (problems === 0 ? 'You’re ready' : offlineCount > 0 ? 'Offline right now' : succeeded > 0 ? 'Mostly ready' : 'Collection needs retry') : 'Getting your first posts'}</h1>
       <p className="wiz-lede">
         {finished
-          ? totalInserted > 0
-            ? `${plural(totalInserted, 'new thing')} to read from ${plural(targets.length, 'place')}.`
-            : `Ready to read from ${plural(targets.length, 'place')}.`
+          ? problems > 0
+            ? offlineCount > 0
+              ? `${totalInserted > 0 ? `${plural(totalInserted, 'new thing')} collected before going offline. ` : ''}This computer looks offline. Retry now or open the app and we will finish collecting once you are back online.`
+              : `${totalInserted > 0 ? `${plural(totalInserted, 'new thing')} collected. ` : ''}${plural(problems, 'place')} did not finish collecting yet. Retry now or open the app to try again in the background.`
+            : totalInserted > 0
+              ? `${plural(totalInserted, 'new thing')} to read from ${plural(targets.length, 'place')}.`
+              : `Ready to read from ${plural(targets.length, 'place')}.`
           : 'This takes a moment. You can click Open now any time.'}
       </p>
+
+      {finished && problems > 0 && (
+        <div className="wiz-row">
+          <button type="button" className="wiz-btn is-small" onClick={() => setRetryNonce(n => n + 1)}>
+            Retry failed
+          </button>
+        </div>
+      )}
 
       {!finished && (
         <div className="wiz-progress-wrap" aria-live="polite">
@@ -184,17 +266,18 @@ export function FinishStep({
         {targets.map(target => {
           const state = rows[target.id] ?? { status: 'pending', inserted: 0 };
           const isRunning = state.status === 'running';
+          const isWarn = state.status === 'error' || state.status === 'skipped' || state.status === 'offline';
           return (
             <li
               key={target.id}
               ref={isRunning ? activeRowRef : null}
-              className={isRunning ? 'is-running' : state.status === 'error' ? 'is-error' : undefined}
+              className={isRunning ? 'is-running' : isWarn ? 'is-error' : undefined}
             >
               {state.status === 'done' ? (
                 <WizardIcon name="check" size={16} />
               ) : isRunning ? (
                 <i className="wiz-spin" aria-hidden="true" />
-              ) : state.status === 'error' ? (
+              ) : isWarn ? (
                 <i className="wiz-dot is-warn" aria-hidden="true" />
               ) : (
                 <i className="wiz-dot" aria-hidden="true" />
@@ -212,8 +295,18 @@ export function FinishStep({
                   {state.inserted > 0 ? `${state.inserted} new` : 'Up to date'}
                 </span>
               )}
+              {state.status === 'skipped' && (
+                <span className="wiz-collect-meta">
+                  {state.inserted > 0 ? `${state.inserted} new · Some skipped` : 'Skipped · Retry or collect later'}
+                </span>
+              )}
+              {state.status === 'offline' && (
+                <span className="wiz-collect-meta">Offline · Will retry when online</span>
+              )}
               {state.status === 'error' && (
-                <span className="wiz-collect-meta">Will retry later</span>
+                <span className="wiz-collect-meta">
+                  {state.inserted > 0 ? `${state.inserted} new · Some failed` : 'Failed · Retry or collect later'}
+                </span>
               )}
             </li>
           );

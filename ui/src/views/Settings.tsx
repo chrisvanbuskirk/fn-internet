@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
+import { groupRules, type GroupRule } from '../lib/group-rules.ts';
 import { useApp, useTask } from '../lib/context.ts';
-import { keysRow, PLAIN_FILES_WARNING } from '../lib/keys.ts';
+import { keysRow, moveKeysCommand, PLAIN_FILES_WARNING } from '../lib/keys.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
+import type { SettingsSection } from '../lib/settings-nav.ts';
+import { tailnetConflict } from '../lib/tailnet.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
 import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
@@ -16,9 +19,10 @@ import { FontTiles, PaletteTiles, ThemeTiles } from '../components/Appearance.ts
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
+import { backupKind, ConfirmRestore, OlderBackupsRow, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
-import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
+import { ActionRow, DisclosureRow, Folded, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
 import { CopyValue, ExternalLink, Field, Switch } from '../components/ui.tsx';
 import { ChildList, CollectNow, Latest, SectionKeep, SectionOverview, SectionRefresh } from './ConnectionDetail.tsx';
@@ -99,7 +103,7 @@ export function GeneralPane({ host }: { host: HostState }) {
 export function HomePane({ theme }: { theme: Theme }) {
   const { homeFrame } = useApp();
   return (
-    <div id="settings-home" className="settings-embedded">
+    <div className="settings-embedded">
       {!homeFrame?.available ? (
         <Section>
           <p className="hint">{homeFrame === null ? 'Checking Home availability…' : 'Home is currently available on macOS.'}</p>
@@ -136,53 +140,54 @@ function PodcastToolsSection({ settings, onSettings }: { settings: HostSettings;
   });
   const chosen = draft.model ?? '';
   const listed = tools?.models.some(model => model.path === chosen) ?? false;
+  const state = !tools ? undefined : tools.chosenModel && !tools.model ? 'Model missing' : tools.ffmpeg && tools.whisper && tools.model ? 'Ready' : 'Not set up';
   return (
-    <Section
-      id="settings-podcasts-tools"
-      title="Local transcription & audio tools"
-      footer={<>
-        <p>FFmpeg and whisper-cli transcribe audio on this computer. Choose a model and save to use it.</p>
-        <p>Saving restarts the local server and interrupts an account sign-in in progress.</p>
-      </>}
-      onSubmit={() => void run(async () => { onSettings(await native.updateSettings({ podcastTools: draft })); announce('Tools saved. The local server is restarting.'); })}
-    >
-      <StatusRow state={tools?.ffmpeg ? 'on' : 'off'} hint={tools ? found(tools.ffmpeg, 'brew install ffmpeg') : 'Checking…'}>FFmpeg, for transcription and silence shortening</StatusRow>
-      <StatusRow state={tools?.ffprobe ? 'on' : 'off'} hint={tools ? found(tools.ffprobe, 'brew install ffmpeg') : 'Checking…'}>ffprobe, for embedded chapters</StatusRow>
-      <StatusRow state={tools?.whisper ? 'on' : 'off'} hint={tools ? found(tools.whisper, 'brew install whisper-cpp') : 'Checking…'}>whisper-cli, for transcription</StatusRow>
-      <StatusRow state={tools?.model ? 'on' : tools?.chosenModel ? 'problem' : 'off'} hint={tools ? tools.model ? <code>{tools.model}</code> : tools.chosenModel ? 'The chosen model file is missing.' : 'No model chosen yet.' : 'Checking…'}>Whisper model</StatusRow>
-      {tools && tools.models.length > 0 && (
-        <Field id="podcast-model-choice" label="Model" hint={`Found in ${tools.modelsFolder}.`}>
-          <select id="podcast-model-choice" value={listed ? chosen : chosen ? 'other' : ''} onChange={event => { const value = event.currentTarget.value; if (value !== 'other') setDraft({ ...draft, model: value || null }); }}>
-            <option value="">None</option>
-            {tools.models.map(model => <option key={model.path} value={model.path}>{model.name} · {sizeText(model.bytes)}</option>)}
-            {chosen && !listed && <option value="other">Another file</option>}
-          </select>
-        </Field>
-      )}
-      {tools?.catalog && (
-        <DisclosureRow summary="Download a Whisper model" icon={Download}>
-          <p className="hint">Choose a model to download from Hugging Face. fn internet checks its size and SHA-256 before adding it to the model picker.</p>
-          {tools.catalog.map(model => {
-            const installed = tools.models.some(file => file.name === model.name && file.bytes === model.bytes);
-            return (
-              <ActionRow key={model.id} disabled={busy || installed} onClick={() => void download(model.id)}
-                detail={installed ? 'Installed' : downloading === model.id ? 'Downloading…' : sizeText(model.bytes)}>
-                {model.label}
-              </ActionRow>
-            );
-          })}
-          {downloading && <p role="status" className="hint">Downloading and checking the model…</p>}
-        </DisclosureRow>
-      )}
-      {tools && tools.models.length === 0 && <p className="hint">You can also put a whisper.cpp model in <code>{tools.modelsFolder}</code> or enter its full path below.</p>}
-      <DisclosureRow summary="File locations">
-        <p className="hint">Leave a program blank to use the standard installation locations on this computer.</p>
-        <Field id="podcast-model" label="Whisper model file" hint="Full path to a whisper.cpp model."><input id="podcast-model" value={chosen} placeholder="/path/to/ggml-base.en.bin" onChange={event => setDraft({ ...draft, model: event.currentTarget.value || null })} /></Field>
-        <Field id="podcast-ffmpeg" label="FFmpeg"><input id="podcast-ffmpeg" value={draft.ffmpeg ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffmpeg: event.currentTarget.value || null })} /></Field>
-        <Field id="podcast-ffprobe" label="ffprobe"><input id="podcast-ffprobe" value={draft.ffprobe ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffprobe: event.currentTarget.value || null })} /></Field>
-        <Field id="podcast-whisper" label="whisper-cli"><input id="podcast-whisper" value={draft.whisper ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, whisper: event.currentTarget.value || null })} /></Field>
+    <Section id="settings-podcasts-tools">
+      <DisclosureRow summary={<Folded title="Local transcription & audio tools" hint="FFmpeg and whisper-cli, for transcripts made on this computer and shorter silences." detail={state} />}>
+        <form className="form-sub" onSubmit={event => {
+          event.preventDefault();
+          void run(async () => { onSettings(await native.updateSettings({ podcastTools: draft })); announce('Tools saved. The local server is restarting.'); });
+        }}>
+          <StatusRow state={tools?.ffmpeg ? 'on' : 'off'} hint={tools ? found(tools.ffmpeg, 'brew install ffmpeg') : 'Checking…'}>FFmpeg, for transcription and silence shortening</StatusRow>
+          <StatusRow state={tools?.ffprobe ? 'on' : 'off'} hint={tools ? found(tools.ffprobe, 'brew install ffmpeg') : 'Checking…'}>ffprobe, for embedded chapters</StatusRow>
+          <StatusRow state={tools?.whisper ? 'on' : 'off'} hint={tools ? found(tools.whisper, 'brew install whisper-cpp') : 'Checking…'}>whisper-cli, for transcription</StatusRow>
+          <StatusRow state={tools?.model ? 'on' : tools?.chosenModel ? 'problem' : 'off'} hint={tools ? tools.model ? <code>{tools.model}</code> : tools.chosenModel ? 'The chosen model file is missing.' : 'No model chosen yet.' : 'Checking…'}>Whisper model</StatusRow>
+          {tools && tools.models.length > 0 && (
+            <Field id="podcast-model-choice" label="Model" hint={`Found in ${tools.modelsFolder}.`}>
+              <select id="podcast-model-choice" value={listed ? chosen : chosen ? 'other' : ''} onChange={event => { const value = event.currentTarget.value; if (value !== 'other') setDraft({ ...draft, model: value || null }); }}>
+                <option value="">None</option>
+                {tools.models.map(model => <option key={model.path} value={model.path}>{model.name} · {sizeText(model.bytes)}</option>)}
+                {chosen && !listed && <option value="other">Another file</option>}
+              </select>
+            </Field>
+          )}
+          {tools?.catalog && (
+            <DisclosureRow summary="Download a Whisper model" icon={Download}>
+              <p className="hint">Choose a model to download from Hugging Face. fn internet checks its size and SHA-256 before adding it to the model picker.</p>
+              {tools.catalog.map(model => {
+                const installed = tools.models.some(file => file.name === model.name && file.bytes === model.bytes);
+                return (
+                  <ActionRow key={model.id} disabled={busy || installed} onClick={() => void download(model.id)}
+                    detail={installed ? 'Installed' : downloading === model.id ? 'Downloading…' : sizeText(model.bytes)}>
+                    {model.label}
+                  </ActionRow>
+                );
+              })}
+              {downloading && <p role="status" className="hint">Downloading and checking the model…</p>}
+            </DisclosureRow>
+          )}
+          {tools && tools.models.length === 0 && <p className="hint">You can also put a whisper.cpp model in <code>{tools.modelsFolder}</code> or enter its full path below.</p>}
+          <DisclosureRow summary="File locations">
+            <p className="hint">Leave a program blank to use the standard installation locations on this computer.</p>
+            <Field id="podcast-model" label="Whisper model file" hint="Full path to a whisper.cpp model."><input id="podcast-model" value={chosen} placeholder="/path/to/ggml-base.en.bin" onChange={event => setDraft({ ...draft, model: event.currentTarget.value || null })} /></Field>
+            <Field id="podcast-ffmpeg" label="FFmpeg"><input id="podcast-ffmpeg" value={draft.ffmpeg ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffmpeg: event.currentTarget.value || null })} /></Field>
+            <Field id="podcast-ffprobe" label="ffprobe"><input id="podcast-ffprobe" value={draft.ffprobe ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, ffprobe: event.currentTarget.value || null })} /></Field>
+            <Field id="podcast-whisper" label="whisper-cli"><input id="podcast-whisper" value={draft.whisper ?? ''} placeholder="Automatic" onChange={event => setDraft({ ...draft, whisper: event.currentTarget.value || null })} /></Field>
+          </DisclosureRow>
+          <p className="hint">Saving restarts the local server and interrupts an account sign-in in progress.</p>
+          <ActionRow submit disabled={busy || JSON.stringify(draft) === JSON.stringify(settings.podcastTools)}>Save tools</ActionRow>
+        </form>
       </DisclosureRow>
-      <ActionRow submit disabled={busy || JSON.stringify(draft) === JSON.stringify(settings.podcastTools)}>Save tools</ActionRow>
     </Section>
   );
 }
@@ -201,32 +206,33 @@ export function PodcastsPane({ host }: { host: HostState }) {
           </div>
         </div>
       )}
-      <div id="settings-podcasts-defaults">
-        <PodcastLibrarySettings />
-      </div>
+      <PodcastLibrarySettings />
       {host.settings && <PodcastToolsSection settings={host.settings} onSettings={host.setSettings} />}
-      <div id="settings-podcasts-section">
-        <SectionOverview
-          section="podcast"
-          one="show"
-          empty="No shows yet. Add podcasts from Connections to configure per-show schedules and downloads."
-          action={<ActionRow onClick={() => openConnections('podcasts')}>Add a show</ActionRow>}
-        />
-        {count > 0 && (
-          <>
-            <Latest path="/items?connectorId=podcast&limit=3" read="podcasts" />
-            <SectionRefresh section="podcast" />
-            <SectionKeep section="podcast" />
-            <ChildList title="Shows" connectorId="podcast" parent="podcasts" empty="" embedded />
-          </>
-        )}
-      </div>
+      <SectionOverview
+        section="podcast"
+        one="show"
+        empty="No shows yet. Add podcasts from Connections to configure per-show schedules and downloads."
+        action={<ActionRow onClick={() => openConnections('podcasts')}>Add a show</ActionRow>}
+      />
+      {count > 0 ? (
+        <>
+          <Latest path="/items?connectorId=podcast&limit=3" read="podcasts" />
+          <SectionRefresh section="podcast" />
+          <SectionKeep section="podcast" />
+          <ChildList title="Shows" connectorId="podcast" parent="podcasts" embedded />
+        </>
+      ) : (
+        <>
+          <SectionRefresh section="podcast" onlyIfCustom />
+          <SectionKeep section="podcast" onlyIfCustom />
+        </>
+      )}
     </div>
   );
 }
 
 function ScheduleSection({ settings, info, onSettings }: { settings: HostSettings; info: ServerInfo | null; onSettings(next: HostSettings): void }) {
-  const { announce, epoch, fail, server } = useApp();
+  const { announce, bumpEpoch, epoch, fail, loadSources, server } = useApp();
   const [schedules, setSchedules] = useState<Schedules | null>(null);
   const [busy, run] = useTask();
   useEffect(() => {
@@ -236,15 +242,18 @@ function ScheduleSection({ settings, info, onSettings }: { settings: HostSetting
     return () => { active = false; };
   }, [epoch, fail, server.state]);
   return (
-    <Section id="settings-refresh" title="Refresh schedule" footer={<>
-      <p>This is the default. Individual sources can override their schedule from their own Settings button.</p>
+    <Section id="settings-refresh" title="Schedule" footer={<>
+      <p>These hours are the default for every group below. Changing the switch restarts the server, which ends an answer or an account sign-in in progress.</p>
+      {info?.schedule?.offlineSince && <p>This computer has looked offline since {moment(info.schedule.offlineSince)}, so nothing was refreshed or marked as failed. It tries again every few minutes.</p>}
       {info?.schedule?.lastRunAt && <p className={info.schedule.lastOk ? undefined : 'error-text'}>Last run {moment(info.schedule.lastRunAt)}{info.schedule.lastOk ? '' : '. Some sources did not finish.'}</p>}
     </>}>
-      <Switch icon={RefreshCw} label="Refresh automatically" hint="Checks due account lists, then collects whatever is due, while this computer is awake. Paused sources and X’s daily allowance still apply." checked={settings.refreshEnabled} disabled={busy}
-        onChange={next => void run(async () => { onSettings(await native.updateSettings({ refreshEnabled: next })); announce(next ? 'Scheduled refresh is on.' : 'Scheduled refresh is off.'); })} />
-      {schedules && <ScheduleEditor id="default-schedule" icon={Clock} hours={schedules.default.hours} inherited={schedules.default.hours} nextAt={settings.refreshEnabled ? info?.schedule?.nextRunAt ?? schedules.default.nextAt : null} onSave={async hours => {
+      <Switch icon={RefreshCw} label="Run scheduled work" hint="Refreshes, account checks, podcast downloads, automations, watched conversations, daily cleanup, and the check for agent updates, while this computer is awake. Off stops all of them. Automatic backups still run." checked={settings.refreshEnabled} disabled={busy}
+        onChange={next => void run(async () => { onSettings(await native.updateSettings({ refreshEnabled: next })); announce(next ? 'Scheduled work is on.' : 'Scheduled work is off.'); })} />
+      {schedules && <ScheduleEditor id="default-schedule" label="Refresh" icon={Clock} hours={schedules.default.hours} inherited={schedules.default.hours} nextAt={settings.refreshEnabled ? info?.schedule?.nextRunAt ?? schedules.default.nextAt : null} onSave={async hours => {
         setSchedules(await api<Schedules>('/schedules/default', { method: 'PUT', body: { hours } }));
         onSettings({ ...settings });
+        await loadSources();
+        bumpEpoch();
         announce('Schedule saved.');
       }} />}
     </Section>
@@ -264,26 +273,79 @@ function StorageSection() {
   const { storage, lastSweep } = status;
   return (
     <Section id="settings-storage" title="Storage" footer={<>
-      <p>This is the default. Individual sources can override retention from their own Settings button.</p>
+      <p>This is the default for every group below.</p>
       <p>The library is {sizeText(storage.fileBytes)}, with {plural(storage.items, 'item')}, {storage.saved.toLocaleString()} saved.{storage.backups ? ` Backups take another ${sizeText(storage.backupBytes)}, and still hold anything removed after they were made.` : ''}</p>
       {lastSweep && <p className={lastSweep.failed ? 'error-text' : undefined}>{lastSweep.failed ? `Couldn't clean up ${moment(lastSweep.at)}, so nothing was removed. It tries again at the next refresh.` : `Last cleaned up ${moment(lastSweep.at)}. ${lastSweep.removed ? `Removed ${plural(lastSweep.removed, 'item')}.` : 'Nothing to remove.'}`}</p>}
     </>}>
-      <KeepEditor id="default-keep" icon={Archive} target={{ scope: 'default' }} keep={status.default.keep} inherited={status.default.keep} onSave={async (keep, removes) => {
-        const next = await api<RetentionStatus & { removed: number }>('/retention/default', { method: 'PUT', body: { keep, removes } });
+      <KeepEditor id="default-keep" icon={Archive} target={{ scope: 'default' }} keep={status.default.keep} inherited={status.default.keep} onSave={async (keep, removes, expectedAfter, allowKeepsLess) => {
+        const next = await api<RetentionStatus & { removed: number }>('/retention/default', { method: 'PUT', body: { keep, removes, expectedAfter, allowKeepsLess } });
         setStatus(next);
         await loadStatus();
-        if (next.removed) bumpEpoch();
+        bumpEpoch();
         announce(next.removed ? `Removed ${plural(next.removed, 'stored item')}.` : 'Saved.');
       }} />
     </Section>
   );
 }
 
+/** Where each group's rules are changed. Websites have no page of their own, so theirs open in the list. */
+const GROUP_PAGES: Partial<Record<GroupRule['id'], { section: SettingsSection; hash: string; anchor: string }>> = {
+  podcast: { section: 'podcasts', hash: 'settings/podcasts', anchor: 'settings-podcast-refresh' },
+  youtube: { section: 'account-youtube', hash: 'settings/accounts/youtube', anchor: 'settings-youtube-refresh' },
+  x: { section: 'account-x', hash: 'settings/accounts/x', anchor: 'settings-x-collecting' },
+  bluesky: { section: 'account-bluesky', hash: 'settings/accounts/bluesky', anchor: 'settings-bluesky-refresh' },
+  mastodon: { section: 'account-mastodon', hash: 'settings/accounts/mastodon', anchor: 'settings-mastodon-refresh' },
+};
+
+/** The rules in force for each group, in one place, and the way to change each. */
+function GroupsSection({ scheduled }: { scheduled: boolean }) {
+  const { epoch, fail, openSettings, server, sources, status } = useApp();
+  const [rules, setRules] = useState<{ schedules: Schedules; retention: RetentionStatus } | null>(null);
+  useEffect(() => {
+    if (server.state !== 'running') return;
+    let active = true;
+    void Promise.all([api<Schedules>('/schedules'), api<RetentionStatus>('/retention')])
+      .then(([schedules, retention]) => { if (active) setRules({ schedules, retention }); }).catch(error => { if (active) fail(error); });
+    return () => { active = false; };
+  }, [epoch, fail, server.state, sources, status]);
+  if (!rules) return null;
+  const counts: Record<string, number> = {};
+  for (const source of sources) counts[source.connectorId] = (counts[source.connectorId] ?? 0) + 1;
+  const groups = groupRules(rules.schedules, rules.retention, counts, status?.collecting ?? []);
+  if (!groups.length) return null;
+  const line = (group: GroupRule): ReactNode => <>
+    <span className="form-link-title">{group.name}</span>
+    <span className="hint">{group.rule}</span>
+    {group.exceptions && <span className="hint">{group.exceptions}</span>}
+  </>;
+  return (
+    <Section id="settings-groups" title="By group" footer={<p>{scheduled ? '' : 'Scheduled work is off, so none of these runs by itself. '}A group follows the defaults above until you give it its own, and one source can have its own in its settings.</p>}>
+      {groups.map(group => {
+        const page = GROUP_PAGES[group.id];
+        const icon = CONNECTION_ICONS[group.id];
+        const emptyKeepOnly = page && !counts[group.id] && rules.schedules.sections.find(row => row.id === group.id)?.hours === null;
+        const targetAnchor = page ? (emptyKeepOnly ? `settings-${group.id}-keep` : page.anchor) : undefined;
+        return page
+          ? <LinkRow key={group.id} icon={icon} href={`#${page.hash}`} detail={group.from} onClick={event => { event.preventDefault(); openSettings(page.section, targetAnchor); }}>{line(group)}</LinkRow>
+          : <DisclosureRow key={group.id} id="settings-websites" icon={icon} summary={<><span className="form-link-text">{line(group)}</span><span className="form-link-detail">{group.from}</span></>}>
+              <SectionRefresh section="rss" bare />
+              <SectionKeep section="rss" bare />
+            </DisclosureRow>;
+      })}
+    </Section>
+  );
+}
+
+/** Everything the window holds came from the library that was here before, so it starts again on the one that is now. */
+const startOver = () => { void native.speechStop().catch(() => {}); window.location.reload(); };
+
 function BackupSection() {
   const { announce, epoch, fail, server } = useApp();
   const [data, setData] = useState<{ items: BackupFile[]; settings: BackupSettings } | null>(null);
   const [failed, setFailed] = useState(false);
+  const [showAllBackups, setShowAllBackups] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState<string | null>(null);
   const [busy, run] = useTask();
   const load = useCallback(async () => {
     setFailed(false);
@@ -302,6 +364,7 @@ function BackupSection() {
       <Section id="settings-backups" title="Backups">
         <Row label="Could not load backups" />
         <ActionRow icon={RotateCw} disabled={busy} onClick={() => void run(load)}>Retry</ActionRow>
+        {inApp && <RestoreList onRestored={startOver} onProblem={fail} />}
       </Section>
     );
   }
@@ -321,9 +384,9 @@ function BackupSection() {
     announce('Backup settings saved.');
   });
   return (
-    <Section id="settings-backups" title="Backups" footer="Private snapshots of your whole library, chats and notes included, with provider keys and sign-ins left out. Automatic backups prune older automatic copies once the limit is reached; a chat you delete stays in older copies until they age out or you remove them.">
+    <Section id="settings-backups" title="Backups" footer="Private snapshots of your whole library, chats and notes included, without keys or sign-ins. Automatic backups prune older automatic copies once the limit is reached; a chat you delete stays in older copies until they age out or you remove them.">
       <Row icon={History} label={latest ? `Last backup ${moment(latest.createdAt)}` : 'No backups yet'} hint={settings.lastAutoError ?? undefined} />
-      <Row icon={Clock} label="Automatic backups" hint="Runs quietly while the app is open and refresh scheduling is on.">
+      <Row icon={Clock} label="Automatic backups" hint="Made quietly while the app is open.">
         <select aria-label="Automatic backups" disabled={busy} value={settings.schedule} onChange={event => updateSettings({ schedule: event.currentTarget.value as BackupSettings['schedule'] })}>
           <option value="off">Off</option>
           <option value="daily">Daily</option>
@@ -350,11 +413,18 @@ function BackupSection() {
           </div>
         </Row>
       )}
-      <ActionRow icon={DatabaseBackup} disabled={busy} onClick={() => void run(async () => { await agentApi('/library/backups', { method: 'POST', body: {} }); await load(); announce('Backed up.'); })}>Back up now</ActionRow>
+      <ActionRow icon={DatabaseBackup} disabled={busy} onClick={() => void run(async () => { const made = await agentApi<{ copyProblem?: string }>('/library/backups', { method: 'POST', body: {} }); await load(); announce(made.copyProblem ? 'Backed up here, but not to the second folder.' : 'Backed up.'); })}>Back up now</ActionRow>
       {inApp && <ActionRow icon={FolderOpen} onClick={() => void native.revealDataDir(false, true).catch(fail)}>Open backups folder</ActionRow>}
-      {libraryBackups.slice(0, 6).map(file => (
-        <Row key={file.name} label={moment(file.createdAt)} hint={`${file.automatic ? 'Automatic' : file.name.includes('before-upgrade') ? 'Pre-upgrade' : 'Manual'} · ${sizeText(file.bytes)}`}>
+      {(showAllBackups ? libraryBackups : libraryBackups.slice(0, 6)).map(file => confirmRestore === file.name ? (
+        <ConfirmRestore key={file.name} file={file} busy={busy} onCancel={() => setConfirmRestore(null)} onRestore={() => void run(async () => {
+          await native.restoreBackup(file.name);
+          rememberRestored(file);
+          startOver();
+        })} />
+      ) : (
+        <Row key={file.name} label={moment(file.createdAt)} hint={`${backupKind(file)} · ${sizeText(file.bytes)}`}>
           <div className="btn-row">
+            {inApp && <button type="button" className="btn btn-small" disabled={busy} aria-label={`Restore the backup from ${moment(file.createdAt)}`} onClick={() => { setConfirmDelete(null); setConfirmRestore(file.name); }}>Restore…</button>}
             {inApp && (
               <button type="button" className="btn btn-small" disabled={busy} title="Export a copy of this backup" onClick={() => void run(async () => {
                 if (await native.exportBackupFile(file.name)) announce('Backup exported.');
@@ -376,6 +446,7 @@ function BackupSection() {
           </div>
         </Row>
       ))}
+      {!showAllBackups && <OlderBackupsRow total={libraryBackups.length} shown={6} onShowAll={() => setShowAllBackups(true)} />}
     </Section>
   );
 }
@@ -386,7 +457,8 @@ export function LibraryPane({ host }: { host: HostState }) {
     <div className="settings-embedded">
       {host.settings && <ScheduleSection settings={host.settings} info={host.info} onSettings={host.setSettings} />}
       <StorageSection />
-      <Section id="settings-library" title="Library" footer="Holds your database and provider keys. Include this folder in your backups.">
+      <GroupsSection scheduled={host.settings?.refreshEnabled !== false} />
+      <Section id="settings-library" title="Library" footer="Holds your database, saved keys, and sign-ins. The backups below leave keys and sign-ins out, so after restoring one on another computer, you save those again.">
         <Row label="Folder" icon={Folder} stacked><code className="path">{server.dataDir ?? 'Not known yet'}</code></Row>
         <Row label="Sources" icon={Rss}>{status?.sourceCount ?? '—'}</Row>
         <Row label="Items" icon={Layers}>{status?.total ?? '—'}</Row>
@@ -396,6 +468,8 @@ export function LibraryPane({ host }: { host: HostState }) {
     </div>
   );
 }
+
+const names = new Intl.ListFormat('en');
 
 const SHARING_NOTES: Record<string, string> = {
   podcast: 'Includes stored transcript passages. Local transcription stays on this computer until you ask the agent to read it.',
@@ -429,12 +503,12 @@ function AgentWebSearchSection() {
     <Section
       id="settings-agent-web-search"
       title="Web search & browser"
-      footer={<p>Trade-off: if you ask the agent to search the web or open a page while reading an article, untrusted text in that article could try to influence the search keywords or destination without you reviewing them first, and saved search API keys (Brave, Perplexity, Firecrawl) will charge per search without a prompt. Automations, paired devices, query-string URLs after reading, and messages that do not ask to search or open a page still require a card or are blocked.</p>}
+      footer="With these on, text in an article you're reading could steer a search or a page before you see it, and a saved search key is charged without asking. Automations, paired devices, anything you didn't ask for, and addresses with a query after reading still need a card or are blocked."
     >
       <Switch
         icon={ShieldCheck}
         label="Skip web search confirmations"
-        hint="Off by default. When on, web searches you ask for run immediately without a confirmation card, even when the agent composes keywords from an article or uses a local model's default search provider."
+        hint="Searches you ask for run at once, without a card."
         checked={settings.skipConfirmation}
         disabled={busy}
         onChange={next => void run(async () => {
@@ -446,7 +520,7 @@ function AgentWebSearchSection() {
       <Switch
         icon={Globe}
         label="Skip browser open confirmations"
-        hint="Off by default. When on, explicit requests on this computer to open a site or page (such as Wikipedia or a publication) open straight in the built-in browser without a confirmation card."
+        hint="Sites and pages you ask for on this computer open at once, without a card."
         checked={Boolean(settings.skipBrowserConfirmation)}
         disabled={busy}
         onChange={next => void run(async () => {
@@ -477,9 +551,17 @@ function AgentSharingSection() {
     setSharing(await agentApi<AgentSharing>('/agent/sharing', { method: 'PATCH', body: { readable } }));
     refreshAgentStatus();
   });
+  // The app says Websites everywhere else, and the server names the connector.
+  const called = (entry: AgentSharing['items'][number]) => entry.id === 'rss' ? 'Websites' : entry.name;
+  const kept = sharing.items.filter(entry => !entry.shared).map(called);
+  const shared = sharing.items.length - kept.length;
+  const summary = !shared ? 'The agent reads nothing you collect.' : !kept.length ? 'Text from everything you collect.' : kept.length <= 3 ? `Everything except ${names.format(kept)}.` : `Only ${names.format(sharing.items.filter(entry => entry.shared).map(called))}.`;
   return (
-    <Section id="settings-agent-sharing" title="Shared with the agent" footer={<p>The agent can read text from these. What it reads goes to the company running it, through your own login. Whether it can use one of your accounts is set on that account's pane in the left sidebar.</p>}>
-      {sharing.items.map(entry => <Switch key={entry.id} icon={CONNECTION_ICONS[entry.id] ?? Plug} label={entry.name} hint={SHARING_NOTES[entry.id]} checked={entry.shared} disabled={busy} onChange={next => change(entry.id, next)} />)}
+    <Section id="settings-agent-sharing">
+      <DisclosureRow icon={Eye} summary={<Folded title="Shared with the agent" hint={summary} detail={`${shared} of ${sharing.items.length}`} />}>
+        <p className="hint">The agent can read text from these. What it reads goes to the company running it, through your own login. Whether it can use one of your accounts is set on that account's page.</p>
+        {sharing.items.map(entry => <Switch key={entry.id} icon={CONNECTION_ICONS[entry.id] ?? Plug} label={called(entry)} hint={SHARING_NOTES[entry.id]} checked={entry.shared} disabled={busy} onChange={next => change(entry.id, next)} />)}
+      </DisclosureRow>
     </Section>
   );
 }
@@ -522,7 +604,7 @@ function TailnetSection({ settings, info, onSettings, onPairQr }: {
   const ownerLogin = status?.userLogin ?? settings.tailscaleUserLogin ?? null;
   const up = uptimeLabel(info?.startedAt);
   return (
-    <Section id="settings-tailnet" title="Remote access" footer="Tailscale Serve gives this library a private HTTPS address. iPhones on your tailnet find it automatically or can scan a QR code below.">
+    <Section id="settings-tailnet" title="Remote access" footer={<><p>Tailscale Serve gives this library a private HTTPS address. iPhones on your tailnet find it automatically or can scan a QR code below.</p><p>Sharing, stopping, and limiting access each restart the local server, which interrupts an account sign-in in progress.</p></>}>
       <StatusRow aligned state={missing || status?.funnel || status?.conflict ? 'problem' : sharing && status?.served ? 'on' : 'off'}
         hint={[ownerLogin ? `Signed in as ${ownerLogin}` : null, up ? `Server ${up}` : null].filter(Boolean).join(' · ') || undefined}>
         {state}
@@ -552,7 +634,7 @@ function TailnetSection({ settings, info, onSettings, onPairQr }: {
       )}
       {missing && <p className="error-text">The Tailscale route is missing. Share again to restore it.</p>}
       {status?.funnel && <p className="error-text">This route is also public through Tailscale Funnel. fn internet has no login of its own. Turn Funnel off in Tailscale.</p>}
-      {status?.conflict && <p className="error-text">Another service uses HTTPS port {settings.tailnetPort} on this computer. Nothing was changed.</p>}
+      {status?.conflict && <p className="error-text">{tailnetConflict(settings.tailnetPort, status.conflictTarget, status.conflictKind)}</p>}
       {consent && <p className="hint">Tailscale Serve must be approved once for this tailnet. <ExternalLink url={consent}>Approve in Tailscale</ExternalLink> Then share again.</p>}
       {status && !status.installed && <LinkRow url="https://tailscale.com/download" icon={Download}>Get Tailscale</LinkRow>}
       {ready && !status?.conflict && (!sharing || !status?.served) && <ActionRow icon={Share2} disabled={busy} onClick={() => void run(async () => {
@@ -668,7 +750,7 @@ function DevicesSection({ tailnetOrigin, approvedDevice, qrTrigger }: { tailnetO
             <div className="qr-scopes">
               <label><input type="checkbox" disabled={busy} checked={qrWrite} onChange={e => { const next = e.currentTarget.checked; setQrWrite(next); startQr(['library.read', ...(next ? ['library.write'] : []), ...(qrAgent ? ['agent'] : []), ...(qrAgent && qrApprove ? ['agent.approve'] : [])]); }} />Mark read &amp; saved</label>
               <label><input type="checkbox" disabled={busy} checked={qrAgent} onChange={e => { const next = e.currentTarget.checked; setQrAgent(next); if (!next) setQrApprove(false); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), ...(next ? ['agent'] : [])]); }} />Chat with agent</label>
-              {qrAgent && <label><input type="checkbox" disabled={busy} checked={qrApprove} onChange={e => { const next = e.currentTarget.checked; setQrApprove(next); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), 'agent', ...(next ? ['agent.approve'] : [])]); }} />Approve cards</label>}
+              {qrAgent && <label><input type="checkbox" disabled={busy} checked={qrApprove} onChange={e => { const next = e.currentTarget.checked; setQrApprove(next); startQr(['library.read', ...(qrWrite ? ['library.write'] : []), 'agent', ...(next ? ['agent.approve'] : [])]); }} />Can approve changes</label>}
             </div>
             <CopyValue value={qrUrl} label="pairing link" />
             <div className="actions">
@@ -738,12 +820,14 @@ export function DevicesPane({ host, approvedDevice }: { host: HostState; approve
 const STOPPED_KEYS = new Set(['no-store', 'locked', 'missing', 'going-back', 'unreadable']);
 
 function KeysSection() {
-  const { keys, epoch, loadKeys, announce } = useApp();
+  const { keys, epoch, loadKeys, announce, server } = useApp();
   const [busy, run] = useTask();
   const [choosing, setChoosing] = useState(false);
   useEffect(() => { void loadKeys().catch(() => {}); }, [epoch, loadKeys]);
   if (!keys) return null;
-  const { tag, on, detail } = keysRow(keys);
+  const packaged = inApp && !import.meta.env.DEV;
+  const { tag, on, detail } = keysRow(keys, packaged ? 'packaged' : inApp ? 'development' : undefined);
+  const command = moveKeysCommand(keys, server.dataDir);
   return (
     <Section id="settings-keys" title="Saved keys">
       <StatusRow state={on ? 'on' : STOPPED_KEYS.has(keys.state) ? 'problem' : 'off'} hint={detail}>{tag}</StatusRow>
@@ -764,6 +848,20 @@ function KeysSection() {
             </div>
           </>
         : <ActionRow onClick={() => setChoosing(true)}>Use plain files instead</ActionRow>)}
+      {packaged && keys.state === 'plain' && (
+        <DisclosureRow summary="How to encrypt them">
+          <ol className="form-steps">
+            <li>{command
+              ? <>Copy this command now, because quitting closes these steps. Change its first part if the app isn't in Applications.<CopyValue value={command} label="command that moves the keys" /></>
+              : <>Note the command, because quitting closes these steps: <code>fn-internet-server</code>, which is next to the app's own program, with <code>--migrate-credentials --confirm --data-dir</code> and this library's folder.</>}</li>
+            <li>Quit fn internet from its icon in the menu bar or tray, and stop anything else that opens this library. Update those first, because an older version can't read encrypted keys.</li>
+            <li>Copy the library folder somewhere private. That's your way back.</li>
+            <li>Run the command in {command ? 'Terminal, and approve the prompt if macOS asks' : 'a terminal'}.</li>
+            <li>Open fn internet again. Once this says Encrypted and your accounts work, delete the copy, because it still holds the plain keys.</li>
+          </ol>
+          <p className="hint">It has to be the app's own server, because the program that makes the key is the one that can read it without asking. If it stops part way, every key still reads, and running it again finishes.</p>
+        </DisclosureRow>
+      )}
     </Section>
   );
 }
@@ -793,11 +891,12 @@ export function ServerPane({ host }: { host: HostState }) {
           </DisclosureRow>
         )}
       </Section>
+      <AboutSection version={server.version} />
     </div>
   );
 }
 
-export function AboutPane({ version }: { version: string }) {
+function AboutSection({ version }: { version: string }) {
   const { announce, fail } = useApp();
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -845,7 +944,7 @@ export function AboutPane({ version }: { version: string }) {
               : update.error ?? 'Could not check for updates.';
 
   return (
-    <Section id="settings-about" title="About" footer={inApp ? 'Updates are verified with an embedded signing key before anything is installed.' : undefined}>
+    <Section id="settings-about" title="About & Updates" footer={inApp ? 'Updates are verified with an embedded signing key before anything is installed.' : undefined}>
       <Row label="Version" icon={Info}>{version}</Row>
       {inApp && (
         <>
@@ -881,5 +980,13 @@ export function useHostState(): HostState {
   useEffect(() => {
     if (server.state === 'running') void api<ServerInfo>('/server').then(setInfo).catch(fail);
   }, [epoch, fail, server.state, settings]);
+  const offlineSince = info?.schedule?.offlineSince ?? null;
+  useEffect(() => {
+    if (server.state !== 'running' || !offlineSince) return;
+    const timer = window.setInterval(() => {
+      void api<ServerInfo>('/server').then(setInfo).catch(() => {});
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [offlineSince, server.state]);
   return { settings, setSettings, info, autostart, setAutostart, theme };
 }

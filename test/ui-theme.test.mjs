@@ -58,6 +58,39 @@ test('a row that does something is readable on its group in the light theme too'
   }
 });
 
+/** A shade laid over a surface, as the CSS's translucent greys are. */
+function shaded(surface, rgba) {
+  const [r, g, b, a] = rgba.match(/[\d.]+/g).map(Number);
+  return `#${[r, g, b].map((over, index) => Math.round(over * a + parseInt(surface.slice(1 + index * 2, 3 + index * 2), 16) * (1 - a)).toString(16).padStart(2, '0')).join('')}`;
+}
+
+test('small grey text is readable in every light theme, on every surface it sits on', () => {
+  for (const id of PALETTES) {
+    const colors = paletteColors(id, 'light');
+    for (const surface of ['--bg', '--list', '--side', '--raised', '--sunk', '--btn', '--bubble']) {
+      for (const text of ['--text-2', '--text-3']) {
+        const ratio = contrast(light[text], colors[surface]);
+        assert.ok(ratio >= 4.5, `${text} on ${surface} in ${id} is ${ratio.toFixed(2)}:1`);
+      }
+    }
+  }
+});
+
+test('small grey text is readable on the row that is selected, in every theme', () => {
+  // Both kinds of selected row draw their quietest text in the step above it.
+  assert.match(css, /\.row\[aria-current="true"\] \{ --text-3: var\(--text-2\); background: var\(--accent-soft\) \}/);
+  assert.match(css, /\.sidebar nav a\[aria-current="page"\][^{]*\{ --text-3: var\(--text-2\); background: var\(--active\)/);
+  for (const [mode, set] of [['light', light], ['dark', chosenDark]]) {
+    for (const id of PALETTES) {
+      const colors = paletteColors(id, mode);
+      for (const [surface, shade] of [['--list', '--accent-soft'], ['--side', '--active']]) {
+        const ratio = contrast(set['--text-2'], shaded(colors[surface], set[shade]));
+        assert.ok(ratio >= 4.5, `on a selected row on ${surface} in ${id}, ${mode}, it is ${ratio.toFixed(2)}:1`);
+      }
+    }
+  }
+});
+
 test('black tiles keep a visible edge in both ways of getting the dark theme', () => {
   for (const prefix of [':root[data-theme="dark"]', ':root:not([data-theme="light"])']) {
     assert.ok(css.includes(`${prefix} .tile-x, ${prefix} .tile-codex, ${prefix} .tile-elevenlabs, ${prefix} .tile-openai, ${prefix} .tile-xai { box-shadow: inset 0 0 0 1px var(--line-strong) }`), prefix);
@@ -95,6 +128,10 @@ test('text stays readable in every color theme', () => {
         const ratio = contrast(dark[text], dark[surface]);
         assert.ok(ratio >= 4.5, `${id} dark: ${text} on ${surface} is ${ratio.toFixed(2)}:1`);
       }
+    }
+    for (const surface of ['--btn', '--bubble']) {
+      const ratio = contrast(dark['--text-3'], dark[surface]);
+      assert.ok(ratio >= 4.5, `${id} dark: --text-3 on ${surface} is ${ratio.toFixed(2)}:1`);
     }
     assert.ok(contrast(dark['--accent-text'], dark['--accent']) >= 4.5, `${id} dark accent`);
     assert.ok(contrast(dark['--text'], dark['--btn']) >= 4.5, `${id} dark button`);

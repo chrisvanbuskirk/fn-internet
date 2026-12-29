@@ -50,6 +50,31 @@ test('Phase 2: listForTurn keeps offered tools strictly under OpenAI 128-tool ca
   assert.ok(kitchenSink.length <= 115, `even worst-case kitchen-sink turn stays strictly < 128 (got ${kitchenSink.length})`);
 });
 
+test('A library with podcasts and every network still gets the tools a question on Home needs', t => {
+  const { service, gate } = fixture(t);
+  const status = service.status.bind(service);
+  const everything = 'Check my home theme, podcast episodes, youtube videos, x tweets, bluesky starter packs, mastodon posts, and dm channels';
+  const families = /^(?:home|podcast|channel|x|bluesky|mastodon|youtube)_/;
+  const all = gate.list().map(tool => tool.name);
+  const home = all.filter(name => name.startsWith('home_'));
+  const always = all.filter(name => !families.test(name));
+  assert.ok(home.length > 0 && always.includes('app_settings') && always.includes('ui_open_view'));
+
+  for (const sections of [['podcast'], ['podcast', 'youtube'], ['podcast', 'youtube', 'x', 'bluesky', 'mastodon']]) {
+    service.status = () => ({ ...status(), sections: Object.fromEntries(sections.map(id => [id, { total: 1, unread: 0 }])) });
+    for (const question of ['Make Home look like a newspaper', everything]) {
+      const names = gate.listForTurn({ scopeKind: null, question }).map(tool => tool.name);
+      const where = `${sections.join(', ')}: ${question}`;
+      assert.ok(names.length <= 115, `${where} offered ${names.length}`);
+      assert.deepEqual(home.filter(name => !names.includes(name)), [], `Home's tools went missing with ${where}`);
+      assert.deepEqual(always.filter(name => !names.includes(name)), [], `tools every turn needs went missing with ${where}`);
+    }
+    const names = gate.listForTurn({ scopeKind: null, question: everything }).map(tool => tool.name);
+    for (const name of ['podcast_queue', 'podcast_transcript', 'channel_post', 'x_words', 'bluesky_starter_pack', 'youtube_search']) assert.ok(names.includes(name), `${name} was asked about`);
+    assert.ok(!gate.listForTurn({ scopeKind: null, question: "What's new today?" }).some(tool => tool.name.startsWith('home_')), 'a question about something else carries none of them');
+  }
+});
+
 test('Phase 2: notes_find stays ownText so note_to_audio and automation_propose work in a clean chat without AFTER_READING deadlock', async t => {
   const { service, gate } = fixture(t);
   service.credentialSet('openai.apiKey', 'sk-test-phase2');

@@ -8,9 +8,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBlueskyConnector } from '../dist/connectors/bluesky.js';
+import { createXConnector, X_THREAD_MAX_MICROS, X_THREAD_MAX_POSTS, X_THREAD_MAX_REPLIES } from '../dist/connectors/x.js';
 import { fetchApiJson } from '../dist/connectors/api-http.js';
 import { InternetService } from '../dist/core/service.js';
-import { Threads, THREAD_LIMITS } from '../dist/core/threads.js';
+import { ThreadConfirmError, Threads, THREAD_LIMITS, ThreadWatchUnsupportedError } from '../dist/core/threads.js';
 import { createWebServer, closeWebServer } from '../dist/adapters/web.js';
 import { plainLibrary } from './fixtures/plain-library.mjs';
 import { otherDevice } from './fixtures/other-device.mjs';
@@ -183,16 +184,33 @@ test("a conversation post's pictures come by ref and slot, never by address", as
   assert.equal(await f.service.threadPostImage(ref, 'avatar'), undefined, 'a forgotten conversation takes its pictures with it');
 });
 
-test('X and anything that is not a post have no conversation, and nothing is asked for', async () => {
+test('non-posts have no conversation, and paid threads refuse without confirmation or watching', async () => {
   let asked = 0;
   const connector = { id: 'x', name: 'X', thread: async () => { asked++; return { ancestors: [], moreAncestors: false, replies: [], full: false }; } };
-  const items = { x: { id: 'x1', kind: 'post', connectorId: 'x', externalId: '1' }, rss: { id: 'r1', kind: 'article', connectorId: 'rss', externalId: 'r' } };
-  const threads = new Threads({ item: id => id === 'x1' ? items.x : items.rss, connector: () => connector, target: () => ({}), access: async () => ({}), held: () => new Map(), removed: () => new Set(), now: Date.now });
-  assert.equal(threads.read('x1').status, 'unsupported');
-  assert.match(threads.read('x1').reason, /X charges for every post/);
-  assert.equal((await threads.load('x1')).status, 'unsupported');
+  const items = { x: { id: 'x1', kind: 'post', connectorId: 'x', externalId: '123456789' }, rss: { id: 'r1', kind: 'article', connectorId: 'rss', externalId: 'r' } };
+  const cost = { maxMicros: X_THREAD_MAX_MICROS, maxPosts: X_THREAD_MAX_POSTS, summary: 'Costs up to $0.20.', confirmRequired: true };
+  const threads = new Threads({
+    item: id => id === 'x1' ? items.x : items.rss,
+    connector: () => connector,
+    target: () => ({}),
+    cost: item => item.connectorId === 'x' ? cost : null,
+    access: async () => ({ accessToken: 'tok' }),
+    held: () => new Map(),
+    removed: () => new Set(),
+    now: Date.now,
+  });
+  const readX = threads.read('x1');
+  assert.equal(readX.status, 'not_loaded');
+  assert.equal(readX.canWatch, false);
+  assert.deepEqual(readX.cost, cost);
+  await assert.rejects(threads.load('x1'), ThreadConfirmError);
+  await assert.rejects(threads.watch('x1'), ThreadWatchUnsupportedError);
   assert.equal((await threads.load('r1')).reason, 'Only posts have conversations.');
   assert.equal(asked, 0);
+  const confirmed = await threads.load('x1', { confirm: true });
+  assert.equal(confirmed.status, 'loaded');
+  assert.equal(confirmed.canWatch, false);
+  assert.equal(asked, 1);
 });
 
 test('the core holds a connector to its limits, even one that returns more', async () => {
@@ -325,8 +343,282 @@ test('only this computer starts a watch, and only where the schedule runs', asyn
   assert.equal((await call(path, 'POST', { 'x-forwarded-for': '100.64.0.2', ...otherComputer })).status, 403);
   const off = await call(path, 'POST');
   assert.equal(off.status, 409, 'a server started with refresh off never reads by itself');
-  assert.match(off.data.error, /Refresh automatically/);
+  assert.match(off.data.error, /Run scheduled work/);
   assert.equal(f.calls.filter(call => call.pathname.endsWith('getPostThread')).length, 0);
   assert.equal((await call(path, 'DELETE')).status, 403, 'stopping needs the marker, like any change');
   assert.equal((await call(path, 'DELETE', { 'x-fn-internet': '1' })).status, 200, 'stopping is always allowed');
+});
+
+test('X connector loads parent, quoted post, and capped recent replies with accurate cost accounting', async () => {
+  const calls = [];
+  const fetcher = async (url, options) => {
+    const parsed = new URL(url);
+    calls.push({ url: parsed, options });
+    if (parsed.pathname === '/2/tweets/200') {
+      return {
+        data: {
+          id: '200',
+          author_id: '10',
+          conversation_id: '100',
+          created_at: '2026-12-27T15:35:00.000Z',
+          text: 'Spencer Rattler you demon https://t.co/quote1',
+          referenced_tweets: [
+            { type: 'replied_to', id: '100' },
+            { type: 'quoted', id: '150' },
+          ],
+          entities: { urls: [{ start: 26, end: 46, url: 'https://t.co/quote1', expanded_url: 'https://x.com/nfl/status/150', display_url: 'x.com/nfl/status/150' }] },
+          public_metrics: { reply_count: 2, retweet_count: 0, like_count: 12, quote_count: 0 },
+        },
+        includes: {
+          users: [
+            { id: '10', name: 'Trizzy Trace', username: 'tracegirouard48', profile_image_url: 'https://pbs.twimg.com/a.jpg' },
+            { id: '20', name: 'Starter Author', username: 'starter', profile_image_url: 'https://pbs.twimg.com/b.jpg' },
+            { id: '30', name: 'NFL Clips', username: 'nfl', profile_image_url: 'https://pbs.twimg.com/c.jpg' },
+          ],
+          tweets: [
+            { id: '100', author_id: '20', conversation_id: '100', created_at: '2026-12-27T15:00:00.000Z', text: 'Game thread kickoff!' },
+            { id: '150', author_id: '30', conversation_id: '150', created_at: '2026-12-27T15:20:00.000Z', text: 'Huge touchdown pass on 4th down.' },
+          ],
+        },
+      };
+    }
+    if (parsed.pathname === '/2/tweets/search/recent') {
+      assert.equal(parsed.searchParams.get('query'), 'conversation_id:100');
+      assert.equal(parsed.searchParams.get('max_results'), String(X_THREAD_MAX_REPLIES));
+      assert.equal(parsed.searchParams.get('expansions'), 'author_id,attachments.media_keys');
+      return {
+        data: [
+          {
+            id: '202',
+            author_id: '40',
+            conversation_id: '100',
+            created_at: '2026-12-27T15:40:00.000Z',
+            text: 'Nested reply back to first reply.',
+            referenced_tweets: [{ type: 'replied_to', id: '201' }],
+            public_metrics: { reply_count: 0, retweet_count: 0, like_count: 1, quote_count: 0 },
+          },
+          {
+            id: '201',
+            author_id: '30',
+            conversation_id: '100',
+            created_at: '2026-12-27T15:38:00.000Z',
+            text: 'Unbelievable throw!',
+            referenced_tweets: [{ type: 'replied_to', id: '200' }],
+            public_metrics: { reply_count: 1, retweet_count: 0, like_count: 3, quote_count: 0 },
+          },
+        ],
+        includes: {
+          users: [
+            { id: '30', name: 'NFL Clips', username: 'nfl' },
+            { id: '40', name: 'Fan Account', username: 'fan40' },
+          ],
+        },
+        meta: { result_count: 2 },
+      };
+    }
+    throw new Error(`Unexpected X URL: ${url}`);
+  };
+
+  const connector = createXConnector(fetcher);
+  const thread = await connector.thread({ externalId: '200' }, { signal: new AbortController().signal, limits: THREAD_LIMITS, accessToken: 'tok-x' });
+  assert.equal(calls.length, 2);
+  assert.equal(thread.ancestors.length, 1);
+  assert.equal(thread.ancestors[0].externalId, '100');
+  assert.equal(thread.quoted?.externalId, '150');
+  assert.equal(thread.quoted?.post.author?.handle, 'nfl');
+  assert.match(thread.quoted?.post.text ?? '', /Huge touchdown pass/);
+  assert.equal(thread.replies.length, 1);
+  assert.equal(thread.replies[0].externalId, '201');
+  assert.equal(thread.replies[0].replies.length, 1);
+  assert.equal(thread.replies[0].replies[0].externalId, '202');
+  // 5 returned posts (3 in lookup + 2 in search) * $0.005 + 5 returned users (3 + 2) * $0.010 = $0.075 (75,000 micros).
+  assert.equal(thread.billedMicros, 75_000);
+  assert.ok(thread.notes.some(note => note.includes('last 7 days')));
+  await assert.rejects(connector.thread({ externalId: 'not-numeric' }, { signal: new AbortController().signal, limits: THREAD_LIMITS, accessToken: 'tok-x' }), /not an X post/);
+});
+
+test('HTTP /items/{id}/thread enforces confirm, agent.approve for remote devices, X budget settlement, and refuses X watch', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fn-internet-x-thread-'));
+  plainLibrary(join(dir, 'data'));
+  let failX = false;
+  const xCalls = [];
+  const xConn = createXConnector(async (url, options) => {
+    const parsed = new URL(url);
+    xCalls.push(parsed.pathname);
+    if (parsed.pathname.endsWith('/users/by/username/trace')) return { data: { id: '10' } };
+    if (parsed.pathname === '/2/users/10/tweets') {
+      return { data: [{ id: '200', text: 'Hello X thread', created_at: '2026-12-27T15:35:00.000Z' }] };
+    }
+    if (failX) throw new Error('Simulated X outage');
+    if (parsed.pathname === '/2/tweets/200') {
+      return {
+        data: { id: '200', author_id: '10', conversation_id: '200', created_at: '2026-12-27T15:35:00.000Z', text: 'Hello X thread' },
+        includes: { users: [{ id: '10', name: 'Trace', username: 'trace' }] },
+      };
+    }
+    if (parsed.pathname === '/2/tweets/search/recent') {
+      return {
+        data: [{ id: '201', author_id: '11', conversation_id: '200', created_at: '2026-12-27T15:36:00.000Z', text: 'First reply!', referenced_tweets: [{ type: 'replied_to', id: '200' }] }],
+        includes: { users: [{ id: '11', name: 'Replier', username: 'replier' }] },
+        meta: { result_count: 1 },
+      };
+    }
+    throw new Error(`Unexpected URL ${url} with ${Boolean(options.bearerToken)}`);
+  });
+  let now = Date.parse('2026-12-27T16:00:00Z');
+  const service = new InternetService(join(dir, 'data'), [xConn], { now: () => now });
+  const assets = join(dir, 'assets');
+  mkdirSync(assets);
+  writeFileSync(join(assets, 'index.html'), '<!doctype html><title>Fixture</title>');
+  const server = createWebServer(service, { assetsDirectory: assets });
+  t.after(async () => {
+    if (server.listening) await closeWebServer(server);
+    service.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  // Save a bearer token and collect one X post.
+  service.credentialSet('x.bearerToken', 'synthetic-x-bearer-token-123456');
+  const source = service.sourceAdd({ connectorId: 'x', name: 'Trace', config: { username: 'trace' } });
+  await service.sync(source.id);
+  const [xItem] = service.itemList({ connectorId: 'x' }).items;
+  assert.ok(xItem);
+
+  const writeOnlyDevice = await otherDevice(service, ['library.read', 'library.write']);
+  const approveDevice = await otherDevice(service, ['library.read', 'library.write', 'agent.approve']);
+
+  const call = (path, { method = 'GET', json, headers = {} } = {}) => new Promise((resolve, reject) => {
+    const body = json === undefined ? undefined : JSON.stringify(json);
+    const req = http.request({
+      hostname: '127.0.0.1', port: server.address().port, path, method, agent: false,
+      headers: { ...(body ? { 'content-type': 'application/json', 'x-fn-internet': '1', 'content-length': Buffer.byteLength(body) } : {}), ...headers },
+    }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+
+  const path = `/api/v1/items/${encodeURIComponent(xItem.id)}/thread`;
+  const initial = await call(path);
+  assert.equal(initial.status, 200);
+  assert.equal(initial.data.status, 'not_loaded');
+  assert.equal(initial.data.canWatch, false);
+  assert.equal(initial.data.cost.confirmRequired, true);
+  assert.equal(initial.data.cost.maxMicros, X_THREAD_MAX_MICROS);
+
+  // Unconfirmed POST is refused with 400 invalid_request on field "confirm" without calling X.
+  const callsBefore = xCalls.length;
+  const unconfirmed = await call(path, { method: 'POST', json: {} });
+  assert.equal(unconfirmed.status, 400);
+  assert.equal(unconfirmed.data.code, 'invalid_request');
+  assert.equal(unconfirmed.data.field, 'confirm');
+  assert.equal(xCalls.length, callsBefore);
+
+  // Remote device without agent.approve is refused with 403 scope_missing.
+  const noApprove = await call(path, { method: 'POST', json: { confirm: true }, headers: { 'x-forwarded-for': '100.64.0.2', ...writeOnlyDevice } });
+  assert.equal(noApprove.status, 403);
+  assert.equal(noApprove.data.code, 'scope_missing');
+  assert.equal(xCalls.length, callsBefore);
+
+  // Watch is refused with 409 not_allowed for X.
+  const watchRefused = await call(`${path}/watch`, { method: 'POST', json: {} });
+  assert.equal(watchRefused.status, 409);
+  assert.equal(watchRefused.data.code, 'not_allowed');
+
+  // Remote approving device with confirm: true succeeds and returns replies.
+  const loaded = await call(path, { method: 'POST', json: { confirm: true }, headers: { 'x-forwarded-for': '100.64.0.2', ...approveDevice } });
+  assert.equal(loaded.status, 200);
+  assert.equal(loaded.data.status, 'loaded');
+  assert.equal(loaded.data.canWatch, false);
+  assert.equal(loaded.data.replies.length, 1);
+  assert.equal(loaded.data.replies[0].post.text, 'First reply!');
+  assert.equal(xCalls.length, callsBefore + 2);
+
+  // Asking again within 30s reuses the cached view without calling X again.
+  const cached = await call(path, { method: 'POST', json: { confirm: true } });
+  assert.equal(cached.status, 200);
+  assert.equal(xCalls.length, callsBefore + 2);
+
+  // Simulate an outage after the 30s cooldown: previously loaded replies stay visible and error is plain.
+  now += 31_000;
+  failX = true;
+  const failed = await call(path, { method: 'POST', json: { confirm: true } });
+  assert.equal(failed.status, 200);
+  assert.equal(failed.data.status, 'loaded');
+  assert.equal(failed.data.replies.length, 1);
+  assert.match(failed.data.error, /didn't return this conversation/);
+});
+
+test('offline X thread calls do not forfeit reserved budget (Call 1 settles 0, Call 2 settles Call 1 actual cost)', async t => {
+  const { ProviderUnavailableError, ProviderUnreachedError } = await import('../dist/connectors/api-http.js');
+  const dir = mkdtempSync(join(tmpdir(), 'fn-internet-x-thread-offline-'));
+  plainLibrary(join(dir, 'data'));
+  let mode = 'ok';
+  const api = async url => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/2/users/me') return { data: { id: '123', username: 'owner', name: 'Owner' } };
+    if (parsed.pathname.endsWith('/users/by/username/trace')) return { data: { id: '10' } };
+    if (parsed.pathname === '/2/users/10/tweets') {
+      return { data: [{ id: '200', text: 'Hello X thread', created_at: '2026-12-27T15:35:00.000Z' }] };
+    }
+    if (parsed.pathname === '/2/tweets/200') {
+      if (mode === 'offline_call1') throw new ProviderUnreachedError('Provider could not be reached.');
+      if (mode === 'uncertain_call1') throw new ProviderUnavailableError('Provider response was interrupted.');
+      return {
+        data: { id: '200', author_id: '10', conversation_id: '200', created_at: '2026-12-27T15:35:00.000Z', text: 'Hello X thread' },
+        includes: { users: [{ id: '10', name: 'Trace', username: 'trace' }] },
+      };
+    }
+    if (parsed.pathname === '/2/tweets/search/recent') {
+      if (mode === 'offline_call2') throw new ProviderUnreachedError('Provider could not be reached.');
+      return { data: [], meta: { result_count: 0 } };
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  let now = Date.parse('2026-12-27T16:00:00Z');
+  const service = new InternetService(join(dir, 'data'), [createXConnector(api)], {
+    apiFetcher: api,
+    now: () => now,
+    tokenFetcher: async () => ({ token_type: 'bearer', access_token: 'a-secret', refresh_token: 'b-secret', expires_in: 360000, scope: 'tweet.read users.read follows.read offline.access' }),
+  });
+  t.after(() => {
+    service.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  service.accountConfigure('x', { clientId: 'fixture-client', clientSecret: 'fixture-client-secret' });
+  const auth = service.accountAuthorize('x', 'http://127.0.0.1:4317/api/v1/accounts/x/callback');
+  await service.accountCallback('x', { state: auth.state, code: 'fixture' }, 'http://127.0.0.1:4317/api/v1/accounts/x/callback');
+  const source = service.sourceAdd({ connectorId: 'x', name: 'Trace', config: { username: 'trace' } });
+  await service.sync(source.id);
+  const [xItem] = service.itemList({ connectorId: 'x' }).items;
+  assert.ok(xItem);
+
+  const remainingBefore = service.xFeed().budget.remainingMicros;
+  // Call 1 fails before connecting: full reservation released, 0 micros billed.
+  mode = 'offline_call1';
+  const res1 = await service.threadLoad(xItem.id, { confirm: true });
+  assert.equal(res1.status, 'not_loaded');
+  assert.match(res1.error ?? '', /didn't return this conversation/);
+  assert.equal(service.xFeed().budget.remainingMicros, remainingBefore, 'offline Call 1 must not forfeit thread budget');
+
+  // Call 1 succeeds (1 post = 5,000 + 1 user = 10,000 = 15,000 micros), Call 2 fails before connecting:
+  // only Call 1's actual 15,000 micros are billed, not the 200,000-micro max reservation.
+  now += 31_000;
+  mode = 'offline_call2';
+  const res2 = await service.threadLoad(xItem.id, { confirm: true });
+  assert.equal(res2.status, 'not_loaded');
+  assert.match(res2.error ?? '', /didn't return this conversation/);
+  assert.equal(remainingBefore - service.xFeed().budget.remainingMicros, 15_000, 'offline Call 2 settles to Call 1 actual billedMicros');
+
+  // Call 1 fails after connecting (uncertain): full max reservation is retained.
+  now += 31_000;
+  mode = 'uncertain_call1';
+  const afterCall2 = service.xFeed().budget.remainingMicros;
+  const res3 = await service.threadLoad(xItem.id, { confirm: true });
+  assert.equal(res3.status, 'not_loaded');
+  assert.equal(afterCall2 - service.xFeed().budget.remainingMicros, X_THREAD_MAX_MICROS, 'uncertain Call 1 retains full reservation');
 });

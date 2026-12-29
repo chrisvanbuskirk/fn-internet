@@ -38,20 +38,20 @@ const downloads = [
 
 const releaseHighlights = [
   {
-    title: 'Local & Tailscale models with web search',
-    text: 'Connect self-hosted OpenAI-compatible servers (LM Studio, Ollama, llama.cpp, vLLM, or MLX) over private loopback or Tailscale HTTPS, pick a default web search provider (Brave, Perplexity, Firecrawl, Claude Code, or Codex) with one-click confirmation cards and automatic summaries, and optionally skip confirmations for explicit web searches or opening sites in the built-in browser.',
+    title: 'Restore a backup from the app',
+    text: 'Choose Restore beside any backup in Settings, or on the start screen when a library won’t open. Your current library is set aside first, so a restore can be undone, and a new library is backed up every week from the start.',
   },
   {
-    title: 'OpenAI Realtime speech, ElevenLabs models & mobile cloud Read Aloud',
-    text: 'Upgraded OpenAI Read Aloud and note briefings to OpenAI Realtime (gpt-realtime-2.1-mini), defaulted ElevenLabs to 0.5x-credit Flash v2.5 with live account model and voice loading, added a host-only toggle to skip direct cloud audio confirmations, and enabled server-encoded cloud Read Aloud streaming to approved iPhone, iPad, and Android devices over Tailscale.',
+    title: 'Plain reasons, and patience when offline',
+    text: 'The app says why a library won’t open, such as a full disk or another program holding it. A refresh that finds no network spends nothing and tries again within minutes.',
   },
   {
-    title: 'Live library search in ⌘K & smoother chat',
-    text: 'Search stored articles, posts, episodes, videos, and chats live right from Command+K alongside search-as-you-type in Everything, People, and Transcripts, ask the agent to open websites in the built-in browser, and switch agent models directly inside article chats.',
+    title: 'An agent that says where it stands',
+    text: 'The agent you picked stays picked, a stopped answer says so, Try again is one click away, and cards waiting for you are counted in the sidebar.',
   },
   {
-    title: 'Earlier Beta highlights included',
-    text: 'Builds on automatic and on-demand full articles for public feeds, native macOS Enhanced and Premium Read Aloud voices, zoomable image galleries with sandboxed agent image review, custom X daily budgets, Create automations with chat, Podcast Recently Played recall, and automatic library backups.',
+    title: 'Shorter Settings and a calmer Home',
+    text: 'About a quarter fewer settings on screen, search that finds what you type, one Ask field on Home, and one name for each thing: Read, Refresh, and Up Next.',
   },
 ];
 
@@ -68,22 +68,22 @@ const features = [
     id: 'today',
     shot: 'today',
     title: 'A daily selection that actually ends',
-    text: 'Today picks up to 20 items across your websites, podcasts, videos, and people, with a plain reason for each pick. It stays put through reloads and later refreshes until you ask for a new one (except when the first qualifying refresh of the day adds fresh items and repicks while keeping anything you already read or saved), so you can finish reading and close the app.',
-    alt: 'Today in fn internet: a short list grouped by The New York Times, Podcasts, YouTube, and X, with an article open beside it.',
+    text: 'Today picks up to 20 items across your websites, podcasts, videos, and people, with a plain reason for each pick. Once the morning’s first refresh is in, it stays put through reloads and later refreshes until you ask for a new selection, so you can finish reading and close the app.',
+    alt: 'Today in fn internet: a short list grouped by website, with a NASA article about a cloud where stars are forming open beside it.',
   },
   {
     id: 'podcasts',
     shot: 'podcasts',
     title: 'Podcasts that work for you',
-    text: 'Download episodes for offline listening, play at your preferred speed, and jump back into Recently Played shows right where you left off. Transcribe shows right on your own computer, search across every word, trim silences, skip intros and outros, set a sleep timer, and automatically skip sponsor ads. You can export audio clips or have the agent find sponsor reads for you to approve.',
-    alt: 'Podcasts in fn internet: recent episodes from several shows, with one episode’s download, queue, and transcript controls and its notes.',
+    text: 'Download episodes for offline listening, line them up in Up Next, play at your preferred speed, and jump back into Recently Played shows right where you left off. Transcribe shows on your own computer, search across every word, shorten silences, skip intros and outros, set a sleep timer, and skip sponsor ads automatically. You can export audio clips, or have the agent find sponsor reads for you to approve.',
+    alt: 'Podcasts in fn internet: recent episodes from several shows, with one episode’s download, Up Next, and transcript controls and its notes.',
   },
   {
     id: 'people',
     shot: 'people',
     title: 'Social media without the algorithm',
     text: 'Everyone you follow on X, Bluesky, and Mastodon lives in one People section. Read posts as a single chronological list or go person by person. Favorites stay at the top, quieted accounts stay out of sight, and neither touches who you follow. Paid X collection runs under a hard daily budget you control.',
-    alt: 'People in fn internet: everyone followed on Mastodon, most recent first, with one person’s posts open beside the list.',
+    alt: 'People in fn internet: everyone followed on Bluesky, most recent first, with one observatory’s posts open beside the list.',
   },
   {
     id: 'youtube',
@@ -124,7 +124,7 @@ const features = [
     </div>
     <div class="wrap hero-shot">
       <div class="shot-bar">
-        <span>The app, with its author’s own library</span>
+        <span>The app, with a library of public sources</span>
         <div class="theme" role="group" aria-label="Theme" data-theme-group="chosen">
           <button type="button" data-theme-set="auto" aria-pressed="true">Auto</button>
           <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
@@ -174,11 +174,11 @@ const features = [
         </li>
         <li>
           <h3>Quick edits with Undo, cards for everything big</h3>
-          <p>Explicit everyday edits like saving, organizing folders, or building a podcast queue run with one-click Undo. Anything that spends money, changes an account, or removes data waits for your click on a Yes/No card.</p>
+          <p>Everyday edits you ask for, like saving, filing a website in a folder, or adding episodes to Up Next, happen at once with one-click Undo. Anything that spends money, sends something, or removes data waits for your Yes on a card that says what will happen.</p>
         </li>
         <li>
-          <h3>Living Home, dossiers &amp; audio briefings</h3>
-          <p>Design custom Home pages that embed your latest briefing note or folder, schedule scoped automations and living dossiers, audit stale feeds, or listen to articles and saved note audio briefings with system voices, OpenAI Realtime, or ElevenLabs. <a href="/docs/audio">Read aloud &amp; audio guide</a></p>
+          <h3>Home, automations &amp; audio briefings</h3>
+          <p>On a Mac, Home shows the day as a front page, a newspaper, cards, and more, and the agent can give it a new look when you ask, with Undo. Automations write briefings and living dossiers on your schedule. Articles and answers can be read aloud, and a note can become an audio briefing. <a href="/docs/audio">Read aloud &amp; audio guide</a></p>
         </li>
         <li>
           <h3>Private by default</h3>
@@ -195,7 +195,7 @@ const features = [
       <ul class="facts">
         <li>
           <h3>Stored on your own computer</h3>
-          <p>Your entire library lives in one private file on your own machine, with fast full-text search, one-click backups, and rules you set for how long older items stay around.</p>
+          <p>Your entire library lives in one private file on your own machine, with fast full-text search, weekly backups you can restore from inside the app, and rules you set for how long older items stay around.</p>
         </li>
         <li>
           <h3>Private on your iPhone &amp; iPad</h3>
@@ -203,7 +203,7 @@ const features = [
         </li>
         <li>
           <h3>Your keys stay on your device</h3>
-          <p>Logins and API keys are encrypted with your computer’s built-in credential store and never sent anywhere you didn’t ask for.</p>
+          <p>Sign-ins and API keys are encrypted with a key kept in your computer’s own credential store, and each goes only to the service it belongs to.</p>
         </li>
         <li>
           <h3>Open source, no lock-in</h3>

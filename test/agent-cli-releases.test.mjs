@@ -77,7 +77,7 @@ test('the update command is the app\'s own text, and only names a plain version'
   assert.equal(updateCommand('codex', null, '0.167.2'), null);
 });
 
-test('Connections offers the newest release as soon as it is out, with no 14-day wait', async () => {
+test('Settings offers the newest release as soon as it is out, with no 14-day wait', async () => {
   const { fetchPackage } = registry({ '@openai/codex': [{ version: '0.162.1', publishedAt: ago(47) }, { version: '0.167.2', publishedAt: ago(15) }, { version: '0.172.0', publishedAt: ago(3) }] });
   const releases = new AgentCliReleases({ fetchPackage, now: () => NOW, table: empty });
   await releases.check(['codex']);

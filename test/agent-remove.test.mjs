@@ -177,7 +177,7 @@ test('the agent can read, add, change, and remove, asking first for anything it 
   const [card] = whole.proposals;
   assert.equal(card.level, 'removes');
   assert.equal(card.title, 'Remove “Tech News”');
-  assert.match(card.changes.join(' '), /Removes 0 stored items.*1 saved item stays/);
+  assert.match(card.changes.join(' '), /^Stops collecting from it\. 1 saved item stays/);
   assert.equal(service.sourceRead(source.id).name, 'Tech News');
   const outcome = await apply(whole.agent, card);
   assert.equal(outcome.status, 'applied');

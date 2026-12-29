@@ -28,11 +28,14 @@ const PROBE_CACHE_MS = 15_000;
 const MODELS_TIMEOUT_MS = 10_000;
 const FIRST_BYTE_TIMEOUT_MS = 120_000;
 const IDLE_CHUNK_TIMEOUT_MS = 60_000;
+/** A test waits for a model that has to be read from disk first. */
+const TEST_TIMEOUT_MS = 120_000;
+const MAX_SERVER_WORDS = 240;
 const DEFAULT_MAX_TURNS = 16;
 const MAX_ALLOWED_TURNS = 40;
 const MAX_TOOL_RESULT_CHARS = 120_000;
 const PREFILLED_THINK_CAP = 16_384;
-const EMBEDDING_MODEL = /(?:^|[-_/])embed(?:ding)?(?:[-_/]|$)/i;
+const EMBEDDING_MODEL = /(?:^|[-_/])(?:embed(?!ded)|bge[-_]|all-minilm|paraphrase-multilingual)|rerank/i;
 const THINKING_MODEL_HINT = /(?:^|[-_/])(?:qwen3(?:\.\d+)?|qwq|deepseek[-_]?r1|r1)(?:[-_/@.:]|$)/i;
 const MAX_TOOL_DESCRIPTION = 180;
 const MAX_PROP_DESCRIPTION = 96;
@@ -135,6 +138,8 @@ export interface LocalModelSettings {
   defaultModel: string | null;
   searchProvider: DelegatedSearchProvider | null;
   endpointId: string;
+  /** Endpoint ID that owns the currently stored `localModel.apiKey`, or null when unbound/no key. */
+  keyBoundEndpointId?: string | null;
 }
 
 export interface LocalModelProbe {
@@ -147,6 +152,7 @@ export interface LocalModelProbe {
 export interface LocalModelConfigView {
   configured: boolean;
   baseUrl: string | null;
+  endpointId: string | null;
   defaultModel: string | null;
   searchProvider: DelegatedSearchProvider | null;
   configuredSearchProviders: LocalModelSearchProviderOption[];
@@ -184,7 +190,7 @@ type LocalHttpTransport = (request: {
 
 interface LocalModelSource {
   config(): LocalModelSettings | null;
-  apiKey(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean };
+  apiKey(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean; unbound?: boolean };
   generation(): number;
 }
 
@@ -234,9 +240,11 @@ export function parseLocalModelUrl(value: string): URL {
   if (!trimmed || trimmed.length > MAX_URL_LENGTH) {
     throw new LocalModelConfigError('Enter a local or Tailscale server URL.', 'baseUrl');
   }
+  // Model servers print their address as localhost:11434, which is only ever plain http on this computer.
+  const bare = /^(\[[^\]]*\]|[^:/]*)(?::\d+)?(?:\/|$)/.exec(trimmed)?.[1];
   let url: URL;
   try {
-    url = new URL(trimmed);
+    url = new URL(bare && isLoopbackHost(bare) ? `http://${trimmed}` : trimmed);
   } catch {
     throw new LocalModelConfigError('Enter a valid http:// or https:// URL.', 'baseUrl');
   }
@@ -756,32 +764,61 @@ interface StepResult {
   toolCalls: PendingToolCall[];
 }
 
-function classifyHttpError(status: number, body: string, hasImages: boolean): LocalModelError {
-  if (status === 401 || status === 403) {
-    return new LocalModelError('The local model server refused the API key. Check it in Settings → Agent.', 'refused_start');
+/** What the server itself said went wrong: OpenAI's shape, Ollama's, FastAPI's, or plain text. */
+function serverError(payload: unknown): string {
+  if (typeof payload === 'string') return payload;
+  if (!payload || typeof payload !== 'object') return '';
+  const { error, message, detail } = payload as { error?: unknown; message?: unknown; detail?: unknown };
+  return serverError(error) || (typeof message === 'string' ? message : '') || (typeof detail === 'string' ? detail : '');
+}
+
+function errorWords(body: string): string {
+  try { return serverError(JSON.parse(body)); } catch { return body.trimStart().startsWith('<') ? '' : body; }
+}
+
+/** The server's own words, on one line and short, without the key it was sent. */
+function quoted(said: string, secret: string | undefined): string {
+  const words = (secret ? said.replaceAll(secret, '[key]') : said).replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
+  return words ? ` The server said: “${words.length > MAX_SERVER_WORDS ? `${words.slice(0, MAX_SERVER_WORDS)}…` : words}”` : '';
+}
+
+/** Reasons a server gives in words, whether with an HTTP status or partway through a stream. */
+function classifyServerWords(said: string, hasImages: boolean, secret: string | undefined): LocalModelError | null {
+  if (/\bn_ctx\b|\bcontext[\s_-]*(?:length|size|window|overflow)|\b(?:prompt|input|request)\b.{0,40}\btoo long|\bexceed\w*\b.{0,60}\btokens?\b|\btokens?\b.{0,60}\bexceed/i.test(said)) {
+    return new LocalModelError(`This question exceeded the local model context window. Raise the context length in your model server or ask a narrower question.${quoted(said, secret)}`);
+  }
+  if (/\btools?\b.{0,40}\b(?:not supported|unsupported)|\b(?:not|n't) support\b.{0,40}\b(?:tools?|function)/i.test(said)) {
+    return new LocalModelError(`This model can't use tools, and the agent needs them to read your library. Choose a model that can.${quoted(said, secret)}`, 'refused_start');
+  }
+  if (hasImages && /(?:image|vision|multimodal|media)/i.test(said)) {
+    return new LocalModelError(`The selected local model does not support image attachments.${quoted(said, secret)}`, 'refused_start');
+  }
+  return null;
+}
+
+function classifyHttpError(status: number, body: string, hasImages: boolean, secret?: string): LocalModelError {
+  const said = errorWords(body);
+  if (status === 401 || (status === 403 && secret)) {
+    return new LocalModelError(`The local model server ${secret ? 'refused the API key' : 'wants an API key'}. Check it in Settings → Agent.${quoted(said, secret)}`, 'refused_start');
+  }
+  if (status === 403) {
+    return new LocalModelError(`The local model server refused the connection. It may only answer its own computer, as Ollama does until OLLAMA_HOST is set there.${quoted(said, secret)}`, 'refused_start');
   }
   if (status === 404) {
-    return new LocalModelError('The selected model or endpoint was not found on the local model server. Make sure the model is loaded.', 'refused_start');
+    return new LocalModelError(`The selected model or endpoint was not found on the local model server. Make sure the model is loaded.${quoted(said, secret)}`, 'refused_start');
   }
   if (status >= 300 && status < 400) {
     return new LocalModelError('The local model server returned a redirect, which fn internet refuses for safety.', 'refused_start');
   }
-  const lower = body.toLowerCase();
-  if (status === 400 || status === 413 || status === 422) {
-    if (/(?:context|token|length|too long|exceeds|max_tokens|n_ctx)/.test(lower)) {
-      return new LocalModelError('This question exceeded the local model context window. Raise the context length in your model server or ask a narrower question.');
-    }
-    if (hasImages && /(?:image|vision|multimodal|media)/.test(lower)) {
-      return new LocalModelError('The selected local model does not support image attachments.', 'refused_start');
-    }
-  }
   if (status === 429) {
-    return new LocalModelError('The local model server is busy right now. Try again shortly.');
+    return new LocalModelError(`The local model server is busy right now. Try again shortly.${quoted(said, secret)}`);
   }
+  const reason = classifyServerWords(said, hasImages, secret);
+  if (reason) return reason;
   if (status >= 500) {
-    return new LocalModelError('The local model server returned an internal error. Check that the model is loaded and try again.');
+    return new LocalModelError(`The local model server returned an internal error. Check that the model is loaded and try again.${quoted(said, secret)}`);
   }
-  return new LocalModelError(`The local model server returned HTTP ${status}.`);
+  return new LocalModelError(`The local model server returned HTTP ${status}.${quoted(said, secret)}`);
 }
 
 function classifyNetworkError(error: unknown, host: string): LocalModelError {
@@ -870,6 +907,9 @@ export class LocalModelRuntime implements AgentRuntime {
       return { reachable: false, models: [], problem: error instanceof Error ? error.message : 'Local model URL is invalid.', checkedAt };
     }
     const key = this.source.apiKey();
+    if (key.unbound) {
+      return { reachable: false, models: [], problem: 'The saved local model API key is not bound to this server. Enter this server’s key or remove the saved key in Settings → Agent.', checkedAt };
+    }
     if (key.unreadable) {
       return { reachable: false, models: [], problem: 'The saved local model API key cannot be read. Remove and save it again in Settings → Agent.', checkedAt };
     }
@@ -888,7 +928,7 @@ export class LocalModelRuntime implements AgentRuntime {
       try {
         const body = await readStreamText(response.stream, MAX_MODELS_BYTES);
         if (response.status < 200 || response.status >= 300) {
-          throw classifyHttpError(response.status, body, false);
+          throw classifyHttpError(response.status, body, false, key.value);
         }
         let parsed: unknown;
         try { parsed = JSON.parse(body); } catch {
@@ -906,20 +946,20 @@ export class LocalModelRuntime implements AgentRuntime {
         response.destroy();
       }
     } catch (error) {
-      const classified = classifyNetworkError(error, base.hostname);
+      const classified = classifyNetworkError(error, base.host);
       return { reachable: false, models: [], problem: classified.message, checkedAt };
     }
   }
 
-  private async cachedOrProbe(timeoutMs: number, force = false, signal?: AbortSignal): Promise<{ config: LocalModelSettings | null; probe: LocalModelProbe }> {
+  private async cachedOrProbe(timeoutMs: number, force = false, signal?: AbortSignal): Promise<{ config: LocalModelSettings | null; generation: number; probe: LocalModelProbe }> {
     const config = this.source.config();
     const generation = this.source.generation();
     if (!config) {
       this.cachedProbe = null;
-      return { config: null, probe: { reachable: false, models: [], problem: null, checkedAt: null } };
+      return { config: null, generation, probe: { reachable: false, models: [], problem: null, checkedAt: null } };
     }
     if (!force && this.cachedProbe && this.cachedProbe.generation === generation && this.now() < this.cachedProbe.until) {
-      return { config, probe: this.cachedProbe.probe };
+      return { config, generation, probe: this.cachedProbe.probe };
     }
     const seq = ++this.probeSeq;
     const probe = await this.probeModels(config, timeoutMs, signal);
@@ -927,7 +967,7 @@ export class LocalModelRuntime implements AgentRuntime {
     if (seq === this.probeSeq && this.source.generation() === generation) {
       this.cachedProbe = { generation, until: this.now() + PROBE_CACHE_MS, probe };
     }
-    return { config, probe };
+    return { config, generation, probe };
   }
 
   lastProbe(): LocalModelProbe {
@@ -938,21 +978,44 @@ export class LocalModelRuntime implements AgentRuntime {
     return { reachable: false, models: [], problem: null, checkedAt: null };
   }
 
-  async testConnection(signal?: AbortSignal): Promise<LocalModelTestResult> {
-    const { config, probe } = await this.cachedOrProbe(MODELS_TIMEOUT_MS, true, signal);
-    const checkedAt = probe.checkedAt ?? new Date(this.now()).toISOString();
-    if (!config) {
-      return { ok: false, message: 'Enter a local or Tailscale server URL first.', models: [], checkedAt };
+  /**
+   * Reads the server's models, then has the one a chat would use answer `question`, through the same turn a chat takes. A
+   * server lists models that can't answer: some can't use tools, and some have no room for the app's instructions. It
+   * stops at the first words or tool call, and no tool runs, so nothing of the library is read or sent.
+   */
+  async testConnection(question: Pick<TurnInput, 'system' | 'prompt' | 'tools' | 'localHint'>, signal?: AbortSignal): Promise<LocalModelTestResult> {
+    const { config, generation, probe } = await this.cachedOrProbe(MODELS_TIMEOUT_MS, true, signal);
+    const result = (ok: boolean, message: string): LocalModelTestResult => ({ ok, message, models: probe.models, checkedAt: probe.checkedAt ?? new Date(this.now()).toISOString() });
+    if (!config) return result(false, 'Enter a local or Tailscale server URL first.');
+    const startedDefaultModel = config.defaultModel;
+    const configChanged = () => this.source.generation() !== generation || this.source.config()?.defaultModel !== startedDefaultModel;
+    if (configChanged()) {
+      return result(false, 'The local model server changed while testing. Try again.');
     }
-    if (!probe.reachable) {
-      return { ok: false, message: probe.problem ?? 'Could not reach the local model server.', models: [], checkedAt };
-    }
-    if (!probe.models.length) {
-      return { ok: false, message: probe.problem ?? 'Connected, but no chat models are currently loaded.', models: [], checkedAt };
-    }
+    const model = resolveEffectiveModel(config.defaultModel, probe.models);
+    if (!model) return result(false, probe.problem ?? 'Could not reach the local model server.');
+
     const host = parseLocalModelUrl(config.baseUrl).hostname;
-    const count = probe.models.length === 1 ? '1 model' : `${probe.models.length} models`;
-    return { ok: true, message: `Connected to ${host} (${count} available).`, models: probe.models, checkedAt };
+    const answered = new AbortController();
+    const stop = AbortSignal.any([answered.signal, AbortSignal.timeout(TEST_TIMEOUT_MS), ...(signal ? [signal] : [])]);
+    const callTool = async () => { answered.abort(); return { status: 'refused' }; };
+    for await (const event of this.turn({ ...question, model, callTool }, stop)) {
+      if (configChanged()) {
+        return result(false, 'The local model server changed while testing. Try again.');
+      }
+      if (event.type === 'failed') return result(false, `Connected to ${host}, but ${model} couldn't answer. ${event.message}`);
+      if (event.type === 'foreign_tool') {
+        return result(false, `Connected to ${host}, but ${model} tried to call an unrecognized tool (“${event.name}”). Try another model or check its tool-calling setup.`);
+      }
+      if (event.type === 'text' && event.text.length > 0) {
+        answered.abort();
+      }
+    }
+    if (configChanged()) {
+      return result(false, 'The local model server changed while testing. Try again.');
+    }
+    if (!answered.signal.aborted) return result(false, `Connected to ${host}, but ${model} didn't answer within two minutes. It may still be loading, so try again.`);
+    return result(true, `Connected to ${host} (${probe.models.length === 1 ? '1 model' : `${probe.models.length} models`} available). ${model} answered a test question.`);
   }
 
   async status(): Promise<RuntimeStatus> {
@@ -1015,6 +1078,10 @@ export class LocalModelRuntime implements AgentRuntime {
       return;
     }
     const key = this.source.apiKey();
+    if (key.unbound) {
+      yield { type: 'failed', code: 'refused_start', message: 'The saved local model API key is not bound to this server. Enter this server’s key or remove the saved key in Settings → Agent.' };
+      return;
+    }
     if (key.unreadable) {
       yield { type: 'failed', code: 'refused_start', message: 'The saved local model API key cannot be read. Remove and save it again in Settings → Agent.' };
       return;
@@ -1054,6 +1121,8 @@ export class LocalModelRuntime implements AgentRuntime {
     const hasImages = Boolean(input.images?.length);
     const completionsUrl = endpointUrl(base, '/chat/completions');
     const expectPrefilledThink = THINKING_MODEL_HINT.test(model);
+    const reported = (said: string) => classifyServerWords(said, hasImages, key.value)
+      ?? new LocalModelError(`The local model server reported an error while answering.${quoted(said, key.value)}`);
 
     let emittedAnyText = false;
     let emittedSinceWorkingTool = false;
@@ -1097,7 +1166,7 @@ export class LocalModelRuntime implements AgentRuntime {
         clearTimeout(firstByteTimer);
         signal.removeEventListener('abort', onOuterAbort);
         if (signal.aborted) return;
-        const classified = classifyNetworkError(error, base.hostname);
+        const classified = classifyNetworkError(error, base.host);
         yield { type: 'failed', code: classified.code, message: classified.message };
         return;
       }
@@ -1121,12 +1190,12 @@ export class LocalModelRuntime implements AgentRuntime {
       try {
         if (response.status < 200 || response.status >= 300) {
           const errorBody = await readStreamText(response.stream, MAX_ERROR_BYTES).catch(() => '');
-          const classified = classifyHttpError(response.status, errorBody, hasImages);
+          const classified = classifyHttpError(response.status, errorBody, hasImages, key.value);
           yield { type: 'failed', code: classified.code, message: classified.message };
           return;
         }
         const streamed: StepResult = { visibleText: '', toolCalls: [] };
-        for await (const text of this.consumeResponse(response, streamed, step, stepAbort, expectPrefilledThink)) {
+        for await (const text of this.consumeResponse(response, streamed, step, stepAbort, expectPrefilledThink, reported)) {
           if (signal.aborted) {
             if (bufferedText && !isPreToolNarration(bufferedText)) {
               const ready = bufferedText;
@@ -1156,7 +1225,7 @@ export class LocalModelRuntime implements AgentRuntime {
           for (const event of flushChunk(ready)) yield event;
         }
         if (signal.aborted) return;
-        const classified = classifyNetworkError(error, base.hostname);
+        const classified = classifyNetworkError(error, base.host);
         yield { type: 'failed', code: classified.code, message: classified.message };
         return;
       } finally {
@@ -1335,6 +1404,7 @@ export class LocalModelRuntime implements AgentRuntime {
     step: number,
     stepAbort: AbortController,
     expectPrefilledThink: boolean,
+    reported: (said: string) => LocalModelError,
   ): AsyncGenerator<string> {
     const filter = new ThinkFilter({ expectPrefilledThink });
     const calls: PendingToolCall[] = [];
@@ -1403,14 +1473,7 @@ export class LocalModelRuntime implements AgentRuntime {
       if (!payload || typeof payload !== 'object') {
         throw new LocalModelError('The local model server returned malformed data.');
       }
-      if ('error' in payload && (payload as { error?: unknown }).error) {
-        const errObj = (payload as { error?: { message?: unknown } }).error;
-        const rawMsg = typeof errObj === 'string' ? errObj : typeof errObj?.message === 'string' ? errObj.message : '';
-        if (/(?:context|token|length|too long|exceeds|max_tokens|n_ctx)/i.test(rawMsg)) {
-          throw new LocalModelError('This question exceeded the local model context window. Raise the context length in your model server or ask a narrower question.');
-        }
-        throw new LocalModelError('The local model server reported an error while generating a response.');
-      }
+      if ('error' in payload && payload.error) throw reported(serverError(payload));
     };
 
     const validateFinishReason = (reason: string | null) => {
@@ -1479,9 +1542,7 @@ export class LocalModelRuntime implements AgentRuntime {
       eventName = '';
       eventData = [];
       eventBytes = 0;
-      if (currentEvent === 'error') {
-        throw new LocalModelError('The local model server reported a stream error.');
-      }
+      if (currentEvent === 'error') throw reported(errorWords(data));
       if (!data) return produced;
       if (data === '[DONE]') {
         sawDone = true;

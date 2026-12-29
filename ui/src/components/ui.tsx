@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react';
 import { ArrowUpRight, Check, Copy, Search } from 'lucide-react';
 import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
@@ -56,6 +56,120 @@ export function Switch({ checked, disabled, onChange, label, hint, icon }: { che
       <input type="checkbox" role="switch" aria-labelledby={`${id}-label`} aria-describedby={hint ? `${id}-hint` : undefined} checked={checked} disabled={disabled} onChange={event => onChange(event.currentTarget.checked)} />
       <span className="switch" aria-hidden="true"><i /></span>
     </label>
+  );
+}
+
+/**
+ * A text or number box that saves itself, on Enter or on leaving it, so nothing typed waits for a button that closing Settings would skip.
+ * Escape puts the saved value back. What the box doesn't allow is said on Enter, and put back on leaving. A failed save keeps what was typed
+ * so pressing Enter or leaving again retries it. Commits made while a save is already running are queued in order without flushing in-progress typing.
+ */
+export function SavedInput({ value, onSave, ...input }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange' | 'onBlur' | 'onKeyDown'> & { value: string; onSave(next: string): Promise<unknown> }) {
+  const { announce, fail } = useApp();
+  const [typed, setTyped] = useState<string | null>(null);
+  const mounted = useRef(true);
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
+  const failRef = useRef(fail);
+  failRef.current = fail;
+  // Uncommitted text currently in the box (not flushed until Enter, blur, or unmount), tagged with a monotonic edit generation.
+  const draftGen = useRef(0);
+  const draft = useRef<{ text: string; valid: boolean; gen: number } | null>(null);
+  // Explicitly committed value waiting to be saved in order.
+  const queued = useRef<{ text: string; gen: number } | null>(null);
+  const committed = useRef(value);
+  const inFlight = useRef(false);
+  const inFlightGen = useRef<number | null>(null);
+  const failedGen = useRef<number | null>(null);
+  if (!inFlight.current && draft.current === null && queued.current === null) committed.current = value;
+
+  const flush = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try {
+      while (queued.current !== null) {
+        const { text: target, gen: targetGen } = queued.current;
+        queued.current = null;
+        if (target === committed.current) {
+          if (failedGen.current === targetGen) failedGen.current = null;
+          if (draft.current?.gen === targetGen) draft.current = null;
+          if (mounted.current && draft.current === null) setTyped(null);
+          continue;
+        }
+        inFlightGen.current = targetGen;
+        try {
+          await onSaveRef.current(target);
+          committed.current = target;
+          failedGen.current = null;
+          if (draft.current?.gen === targetGen) draft.current = null;
+          if (mounted.current && draft.current === null && queued.current === null) setTyped(null);
+        } catch (error) {
+          failedGen.current = targetGen;
+          failRef.current(error);
+          // If the user committed a newer value while this request failed, keep going and save the newer value.
+        } finally {
+          inFlightGen.current = null;
+        }
+      }
+    } finally {
+      inFlight.current = false;
+    }
+  };
+  const submit = (text: string, gen: number) => {
+    queued.current = { text, gen };
+    void flush();
+  };
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      const pending = draft.current;
+      if (
+        pending?.valid
+        && pending.gen !== failedGen.current
+        && pending.gen !== inFlightGen.current
+        && pending.gen !== queued.current?.gen
+      ) {
+        submitRef.current(pending.text, pending.gen);
+      }
+    };
+  }, []);
+  return (
+    <input {...input} value={typed ?? value}
+      onChange={event => {
+        const text = event.currentTarget.value;
+        failedGen.current = null;
+        setTyped(text);
+        draft.current = { text, valid: event.currentTarget.validity.valid, gen: ++draftGen.current };
+      }}
+      onBlur={event => {
+        if (!draft.current) return;
+        if (draft.current.valid) { submit(draft.current.text, draft.current.gen); return; }
+        announce(`Not changed. ${event.currentTarget.validationMessage}`);
+        draft.current = null;
+        failedGen.current = null;
+        setTyped(null);
+      }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          if (draft.current && event.currentTarget.reportValidity()) {
+            draft.current = { text: draft.current.text, valid: true, gen: draft.current.gen };
+            failedGen.current = null;
+            submit(draft.current.text, draft.current.gen);
+          }
+        } else if (event.key === 'Escape' && typed !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+          draft.current = null;
+          queued.current = null;
+          failedGen.current = null;
+          setTyped(null);
+        }
+      }} />
   );
 }
 

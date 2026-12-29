@@ -11,8 +11,9 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { createAgent, createService, defaultDataDir, type InternetService } from '../index.js';
 import { AccountError } from '../core/accounts.js';
+import { FAULT_WORDS, failureLine, failureLog, knownReason, libraryFault, OfflineError, RefusedError, routeShape, startFailure } from '../core/failures.js';
 import { CredentialDamaged, CredentialStore, CredentialsUnavailable, PlainFilesNotOffered, PrivateLockBusy } from '../core/credentials.js';
-import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError } from '../core/service.js';
+import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError, StaleStateError, ThisComputerOnlyError } from '../core/service.js';
 import { MORE_LIMIT } from '../core/home.js';
 import { holdLibrary, HomeConflict } from '../core/store.js';
 import { AgentRequestError, agentTokenMatches, createAgentToken, type Agent } from '../core/agent.js';
@@ -21,6 +22,7 @@ import { DeviceError, type Device } from '../core/devices.js';
 import { KeyCheckError } from '../core/key-check.js';
 import { ApiRequestError, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError } from '../connectors/api-http.js';
 import { ClientLogin, LoginPageError, LoginTokenError } from '../core/client-login.js';
+import { listBackups, restoreLibrary } from '../core/backups.js';
 import { DirectorySearchError, type DirectorySearchInput, type DirectoryTopInput } from '../core/directory-search.js';
 import { POST_IMAGE_SLOTS } from '../core/posts.js';
 import { InboxConflict } from '../core/inbox.js';
@@ -35,7 +37,7 @@ import { checkFeedReader, serveFeedRead, stopFeedReads } from '../connectors/fee
 import { checkKeyStore } from '../core/keystore.js';
 import { parseRefreshHours, RefreshScheduler } from '../core/schedule.js';
 import { AutomationScheduler } from '../core/automations.js';
-import { xFeedSettings } from '../core/x-feed.js';
+import { xFeedSettings, xFeedSettingsPatch } from '../core/x-feed.js';
 import { refuseIfServedElsewhere } from './installed-jobs.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -44,12 +46,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.82.0';
+export const CONTRACT_VERSION = '1.87.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.proposal-continuation'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'podcasts.follow-defaults', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.proposal-continuation', 'threads.x', 'x.feed.patch', 'retention.expected-after'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -87,6 +89,8 @@ export interface WebServerOptions {
   appOrigins?: string[];
   /** Local hours for the built-in refresh. Omit to leave scheduling to another process. */
   refreshHours?: number[];
+  /** Make the library's automatic backups, even with no refresh scheduled here. They run wherever `refreshHours` is set too. */
+  automaticBackups?: boolean;
   /** Application version reported by the server information endpoint. */
   version?: string;
   /** Checks for installed agent CLIs. Omit on a server that should not run them. */
@@ -97,6 +101,8 @@ export interface WebServerOptions {
   agent?: { service: Agent; token: string };
   /** Private desktop pipe. Only the waiting request's ID goes to the menu bar. */
   onPendingSignIn?: (id: string | null) => void;
+  /** Where one line about each failure nobody planned for goes. The program writes them to its log. */
+  log?: (line: string) => void;
 }
 
 /** The webview's fixed origin on this platform. Tauri uses a different scheme on Windows. */
@@ -172,8 +178,23 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   res.end(body);
 }
 
-function fail(res: ServerResponse, error: unknown): void {
-  if (res.destroyed || res.writableEnded) return;
+/** Best-effort stderr write so disk-full or closed-pipe errors never crash the error handler. */
+function writeStderr(text: string): void {
+  try { process.stderr.write(text); } catch { /* A full disk or broken pipe must never crash the server or error handler. */ }
+}
+
+/** Answers with what a person can act on. `report` hears about anything this has no plan for, answered or not. */
+function fail(res: ServerResponse, error: unknown, report?: (error: unknown) => void): void {
+  const fault = libraryFault(error);
+  if (res.headersSent || res.destroyed || res.writableEnded) {
+    if (fault || !(error instanceof HttpError || error instanceof AgentRequestError || error instanceof DeviceError || error instanceof RefusedError || error instanceof AccountError)) {
+      report?.(error);
+    }
+    if (!res.destroyed && !res.writableEnded) {
+      try { res.destroy(); } catch { /* Best effort. */ }
+    }
+    return;
+  }
   let status = 500;
   let message = 'The local server could not complete this request.';
   let code: ErrorCode = 'internal';
@@ -201,6 +222,14 @@ function fail(res: ServerResponse, error: unknown): void {
     status = error.status;
     message = error.message;
     code = errorCodeFor(error.status);
+  } else if (error instanceof ThisComputerOnlyError) {
+    status = 403;
+    message = error.message;
+    code = 'this_computer_only';
+  } else if (error instanceof StaleStateError) {
+    status = 409;
+    message = error.message;
+    code = 'stale';
   } else if (error instanceof KeyCheckError) {
     status = 409;
     message = error.message;
@@ -227,7 +256,11 @@ function fail(res: ServerResponse, error: unknown): void {
   } else if ((error instanceof PodcastError || error instanceof WhisperModelError) && error.code) {
     // Read again, make room, wait, or set something up, so a client can tell these from a malformed request.
     status = 409; code = error.code; message = error.message;
-  } else if (error instanceof AccountError || error instanceof PodcastError || error instanceof WhisperModelError || error instanceof ChangesError || error instanceof EditionError) {
+  } else if (error instanceof OfflineError) {
+    status = 409;
+    message = error.message;
+    code = 'offline';
+  } else if (error instanceof AccountError || error instanceof RefusedError || error instanceof PodcastError || error instanceof WhisperModelError || error instanceof ChangesError || error instanceof EditionError) {
     status = 400;
     message = error.message;
     code = 'invalid_request';
@@ -260,6 +293,11 @@ function fail(res: ServerResponse, error: unknown): void {
     message = 'Unknown connector.';
     code = 'invalid_request';
     field = 'connectorId';
+  } else {
+    // Only a library another program is busy with gets better by itself. The rest need the person.
+    if (fault === 'busy') { status = 503; code = 'unavailable'; }
+    if (fault) message = FAULT_WORDS[fault];
+    report?.(error);
   }
   // A rejected upload must not leave a persistent connection waiting for its body.
   if ([400, 403, 413, 415].includes(status)) res.setHeader('Connection', 'close');
@@ -412,7 +450,12 @@ async function readJson(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<R
   });
 }
 
-const keepBody = z.object({ keep: z.union([z.literal('all'), z.number()]).nullable(), removes: z.number().int().min(0).optional() }).strict();
+const keepBody = z.object({
+  keep: z.union([z.literal('all'), z.number()]).nullable(),
+  removes: z.number().int().min(0).optional(),
+  expectedAfter: z.union([z.literal('all'), z.number().int().min(1).max(36500)]).optional(),
+  allowKeepsLess: z.boolean().optional(),
+}).strict();
 const KEEP_LESS_HERE = 'Keeping less removes stored items, so it can only be changed on this computer.';
 const X_READ_HERE = 'X charges for reading your follows, outside the daily allowance, so this can only be started on this computer.';
 const X_CHECK_HERE = 'This brings back X\'s weekly follow check, which is outside the daily allowance, so it can only be done on this computer.';
@@ -488,12 +531,12 @@ async function streamExport(res: ServerResponse, records: Iterable<unknown>): Pr
 interface RunningTurn { controller: AbortController; deviceId: string | null }
 
 /** With no chat named, the turn's start finds the chat this message carries on, or makes one once the message is accepted. */
-async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agent, named: string | null, device: Device | null, turns: Map<string, RunningTurn>): Promise<void> {
+async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agent, named: string | null, device: Device | null, turns: Map<string, RunningTurn>, report: (what: string, error: unknown) => void): Promise<void> {
   // A device trusted to approve speaks for the person. Any other is a program, like a message sent through MCP.
   const left = new AbortController();
   // Closing the window stops its turn, even if that's before it starts. A phone can lose its connection at any moment,
   // so its turn carries on, is stored as it is written, and stops if the device asks.
-  if (!device) res.once('close', () => left.abort());
+  if (!device) res.once('close', () => left.abort('stopped'));
   const body = await readJson(req);
   // The chat goes in the address, or the server finds it, so neither route takes one in the body. A chat named in the
   // address is carried on, so `fresh` means nothing there either.
@@ -511,9 +554,11 @@ async function streamTurn(req: IncomingMessage, res: ServerResponse, agent: Agen
       if (event.type === 'started' && keep) { turnKeepers.delete(res); answerKeepers.delete(res); try { keep({ chatId: event.chatId, messageId: event.messageId }); } catch { /* Not kept. */ } }
       if (!res.destroyed) res.write(`${JSON.stringify(event)}\n`);
     }
-  } catch {
+  } catch (error) {
+    report('Answering a chat', error);
+    const fault = libraryFault(error);
     // The status is already sent, so a failure can only be reported in the stream.
-    if (!res.destroyed) res.write(`${JSON.stringify({ type: 'error', code: 'runtime_failed', message: 'The agent stopped unexpectedly.' })}\n`);
+    if (!res.destroyed) res.write(`${JSON.stringify({ type: 'error', code: 'runtime_failed', message: fault ? FAULT_WORDS[fault] : 'The agent stopped unexpectedly.' })}\n`);
   } finally {
     turns.delete(chatId);
   }
@@ -531,6 +576,10 @@ export function createWebServer(service: InternetService, options: WebServerOpti
     const directory = options.assetsDirectory ?? fileURLToPath(new URL('../../server-assets/', import.meta.url));
     return readFile(resolve(directory, file));
   };
+  const log = options.log ? failureLog(options.log) : null;
+  const reportFailure = (what: string, error: unknown) => log?.(failureLine(what, error, text => service.withoutSecrets(text)));
+  service.setCredentialStoreFailureReporter?.(error => reportFailure('Credential store', error));
+  service.setAutoBackupFailureReporter?.(error => reportFailure('Automatic backup', error));
   const pending = new Set<Promise<void>>();
   const track = (work: Promise<void>) => {
     pending.add(work);
@@ -553,7 +602,11 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       syncing = true;
       let finish!: () => void;
       activeRefresh = new Promise<void>(resolve => { finish = resolve; });
-      try { return await service.refresh(); }
+      try {
+        const outcome = await service.refresh();
+        if (outcome.offline && !scheduler!.status().offlineSince) log?.('Scheduled refresh: this computer looks offline, so it waits and tries again every few minutes.');
+        return outcome;
+      } catch (error) { reportFailure('Scheduled refresh', error); throw error; }
       finally { syncing = false; activeRefresh = null; finish(); }
     },
   }) : undefined;
@@ -579,7 +632,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       const timer = setInterval(() => {
         if (checking) return;
         checking = true;
-        track(service.threadWatchTick().then(() => undefined, () => undefined).finally(() => { checking = false; }));
+        track(service.threadWatchTick().then(() => undefined, error => reportFailure('Watched conversations', error)).finally(() => { checking = false; }));
       }, 60_000);
       timer.unref();
       watchTimers.set(server, timer);
@@ -603,6 +656,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           ]);
           if (signal.aborted) return;
         }
+        // Defer due automations while the computer looks offline, or until a refresh that's about to run has had its turn, such as after waking.
+        if (scheduler.status().offlineSince !== null || scheduler.waiting()) return;
         const own = new AbortController();
         const leave = () => own.abort(signal.reason);
         signal.addEventListener('abort', leave, { once: true });
@@ -624,10 +679,11 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   if (scheduler && releases && detection) {
     server.once('listening', () => releaseChecks.set(server, releases.startDaily(async () => installedClis(await detection.status()))));
   }
+  // Turning scheduled refresh off stops requests to other people's servers. It says nothing about keeping copies here.
   const backupTimers = new WeakMap<Server, NodeJS.Timeout>();
-  if (scheduler) {
+  if (scheduler || options.automaticBackups) {
     server.once('listening', () => {
-      const runAutoBackup = () => { track(service.backupAutoTick().then(() => undefined, () => undefined)); };
+      const runAutoBackup = () => { track(service.backupAutoTick().then(() => undefined, error => reportFailure('Automatic backup', error))); };
       const initial = setTimeout(runAutoBackup, 60_000);
       initial.unref();
       const timer = setInterval(runAutoBackup, 15 * 60_000);
@@ -638,7 +694,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   }
   if (service.podcasts) {
     podcastWorkers.set(server, service.podcasts);
-    server.once('listening', () => service.podcasts.resume(track, Boolean(scheduler)));
+    server.once('listening', () => service.podcasts.resume(track, Boolean(scheduler), () => scheduler?.status().offlineSince !== null));
   }
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
@@ -994,7 +1050,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (area === 'messages') {
           // A first message, with no chat made for it beforehand. A refused one leaves nothing behind.
           method(req, ['POST']); query(url, []);
-          await streamTurn(req, res, agent, null, device, turns);
+          await streamTurn(req, res, agent, null, device, turns, reportFailure);
         } else if (area === 'chats' && id === 'current' && !messages) {
           method(req, ['GET']);
           const values = query(url, ['item', 'section']);
@@ -1038,7 +1094,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 200, outcome.status === 'added' ? { ...outcome, source: service.sourceView(outcome.source) } : outcome);
         } else if (area === 'chats' && messages) {
           method(req, ['POST']); query(url, []);
-          await streamTurn(req, res, agent, decodeURIComponent(id!), device, turns);
+          await streamTurn(req, res, agent, decodeURIComponent(id!), device, turns, reportFailure);
         } else if (area === 'chats') {
           method(req, ['GET', 'PATCH', 'DELETE']);
           const chatId = decodeURIComponent(id!);
@@ -1216,12 +1272,17 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           const mode = values.mode === undefined ? undefined : z.enum(['ranked', 'latest']).parse(values.mode);
           json(res, 200, service.xFeed({ mode, limit: integer(values.limit, 'limit', 1, 100), offset: integer(values.offset, 'offset', 0, 1000000), query: values.query, unread: boolean(values.unread, 'unread'), favorite: boolean(values.favorite, 'favorite') }));
         } else if (path === '/api/x/feed/settings') {
-          method(req, ['PUT']); query(url, []);
-          const input = xFeedSettings.extend({ activateFollows: z.boolean().optional() }).parse(await readJson(req));
-          // Another device can stay within $1 or lower it. Raising what the person pays beyond that is for this computer.
-          if (input.dailyBudgetCents > Math.max(100, service.xAllowance().settings.dailyBudgetCents)) requireHere('A daily allowance above this can only be set on this computer.');
-          if (input.enabled && service.xCollectingStartsFollowCheck()) requireHere(X_CHECK_HERE);
-          json(res, 200, service.xFeedConfigure(input));
+          method(req, ['PUT', 'PATCH']); query(url, []);
+          if (req.method === 'PATCH') {
+            const input = xFeedSettingsPatch.parse(await readJson(req));
+            json(res, 200, service.xFeedPatch(input, { onThisComputer: here }));
+          } else {
+            const input = xFeedSettings.extend({
+              activateFollows: z.boolean().optional(),
+              expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+            }).parse(await readJson(req));
+            json(res, 200, service.xFeedConfigure(input, { onThisComputer: here }));
+          }
         } else if (path === '/api/x/feed/refresh') {
           method(req, ['POST']); query(url, []); z.object({}).strict().parse(await readJson(req));
           json(res, 200, await service.xFeedRefresh({ force: true }, startedBy));
@@ -1242,7 +1303,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             const launch = launchTickets.get(ticket);
             if (launch) launchTickets.delete(ticket);
             if (!launch || launch.provider !== provider || launch.expiresAt <= Date.now()) {
-              throw new HttpError(403, 'This authorization link has expired. Reopen Connections and try again.');
+              throw new HttpError(403, 'This authorization link has expired. Reopen Settings and try again.');
             }
             const remaining = Math.max(1, Math.floor((launch.expiresAt - Date.now()) / 1000));
             res.setHeader('Set-Cookie', `${cookieName}=${launch.state}; Max-Age=${remaining}; ${cookieAttributes()}`);
@@ -1259,7 +1320,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             const cookieValues = (req.headers.cookie ?? '').split(';').map(value => value.trim()).filter(value => value.startsWith(`${cookieName}=`));
             const state = z.string().min(20).max(256).safeParse(values.state);
             if (!state.success || cookieValues.length !== 1 || cookieValues[0] !== `${cookieName}=${state.data}`) {
-              throw new HttpError(403, 'Authorization must finish in the browser that started it. Reopen Connections and try again.');
+              throw new HttpError(403, 'Authorization must finish in the browser that started it. Reopen Settings and try again.');
             }
             res.setHeader('Set-Cookie', `${cookieName}=; Max-Age=0; ${cookieAttributes()}`);
             let outcome = 'connected';
@@ -1529,8 +1590,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             requireHere('Podcast downloads and storage are managed on this computer.');
             if (action === 'preview') {
               method(req, ['POST']);
-              const body = z.strictObject({ settings: z.unknown().optional(), all: z.boolean().optional() }).parse(await readJson(req));
-              json(res, 200, service.podcasts.preview(id, body.settings, body.all));
+              const body = z.strictObject({ settings: z.unknown().optional(), all: z.boolean().optional(), followDefaults: z.boolean().optional() }).parse(await readJson(req));
+              json(res, 200, service.podcasts.preview(id, body.settings, body.all, body.followDefaults));
             } else if (action === 'transcribe-downloads') {
               method(req, ['POST']);
               z.strictObject({}).parse(await readJson(req));
@@ -1543,8 +1604,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
               json(res, 200, service.podcasts.removeDownloads(id, body.token));
             } else {
               method(req, ['PUT']);
-              const body = z.strictObject({ settings: z.unknown(), token: z.string().optional() }).parse(await readJson(req));
-              json(res, 200, service.podcasts.configure(id, body.settings, body.token));
+              const body = z.strictObject({ settings: z.unknown(), token: z.string().optional(), followDefaults: z.boolean().optional() }).parse(await readJson(req));
+              if (body.followDefaults === true && !body.token) throw new HttpError(400, 'A current preview token is required when followDefaults is true.');
+              json(res, 200, service.podcasts.configure(id, body.settings, body.token, body.followDefaults));
             }
           }
         } else if (MEDIA_LINK.test(path)) {
@@ -1627,7 +1689,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             query(url, []);
             const input = z.object({ connectorId: z.string().min(1).max(100), name: z.string().min(1).max(200), config: z.record(z.string(), z.unknown()), weight: z.number().min(0).max(10).optional(), folder: z.string().trim().max(60).nullable().optional() }).strict().parse(await readJson(req));
             if (service.sourceStartsXFollowCheck(input.connectorId)) requireHere(X_CHECK_HERE);
-            json(res, 201, service.sourceView(service.sourceAdd(input)));
+            const { source, created } = service.sourceAddTracked(input);
+            json(res, 201, { ...service.sourceView(source), created });
           }
         } else if (path === '/api/schedules') {
           method(req, ['GET']); query(url, []);
@@ -1680,15 +1743,15 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           const input = keepBody.parse(await readJson(req));
           const change = path === '/api/retention/default' ? { scope: 'default', keep: input.keep } : { scope: 'section', section: path.slice('/api/retention/sections/'.length), keep: input.keep };
           if (service.retentionPreview(change).keepsLess) requireHere(KEEP_LESS_HERE);
-          json(res, 200, await service.retentionSet(change, input.removes));
+          json(res, 200, await service.retentionSet(change, input.removes, { expectedAfter: input.expectedAfter, allowKeepsLess: input.allowKeepsLess, onThisComputer: here }));
         } else if (/^\/api\/sources\/[^/]+\/removal$/.test(path)) {
           method(req, ['GET']); query(url, []);
           json(res, 200, service.sourceRemovalPreview(decodeURIComponent(path.slice('/api/sources/'.length, -'/removal'.length))));
         } else if (/^\/api\/sources\/[^/]+\/remove$/.test(path)) {
           method(req, ['POST']); query(url, []);
-          const input = z.object({ removes: z.number().int().min(0).optional() }).strict().parse(await readJson(req));
+          const input = z.object({ removes: z.number().int().min(0).optional(), expectedCreatedAt: z.string().min(1).max(64).optional() }).strict().parse(await readJson(req));
           requireHere('Removing a source can only be done on this computer.');
-          json(res, 200, await service.sourceRemove(decodeURIComponent(path.slice('/api/sources/'.length, -'/remove'.length)), input.removes));
+          json(res, 200, await service.sourceRemove(decodeURIComponent(path.slice('/api/sources/'.length, -'/remove'.length)), input.removes, input.expectedCreatedAt));
         } else if (/^\/api\/sources\/[^/]+\/retention$/.test(path)) {
           method(req, ['GET', 'PUT']); query(url, []);
           const id = decodeURIComponent(path.slice('/api/sources/'.length, -'/retention'.length));
@@ -1697,7 +1760,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
             const input = keepBody.parse(await readJson(req));
             const change = { scope: 'source', sourceId: id, keep: input.keep };
             if (service.retentionPreview(change).keepsLess) requireHere(KEEP_LESS_HERE);
-            json(res, 200, await service.retentionSet(change, input.removes));
+            json(res, 200, await service.retentionSet(change, input.removes, { expectedAfter: input.expectedAfter, allowKeepsLess: input.allowKeepsLess, onThisComputer: here }));
           }
         } else if (/^\/api\/sources\/[^/]+\/fetch-text$/.test(path)) {
           method(req, ['POST']); query(url, []);
@@ -1748,7 +1811,19 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           method(req, ['GET', 'POST']); query(url, []);
           const id = decodeURIComponent(path.slice('/api/items/'.length, -'/thread'.length));
           if (req.method === 'GET') json(res, 200, service.threadRead(id));
-          else { z.object({}).strict().parse(await readJson(req)); json(res, 200, await service.threadLoad(id)); }
+          else {
+            const body = z.object({ confirm: z.boolean().optional() }).strict().parse(await readJson(req));
+            if (service.threadRequiresConfirmation(id)) {
+              if (!here && !caller?.granted.includes('agent.approve')) {
+                res.setHeader('WWW-Authenticate', 'Bearer error="insufficient_scope", scope="agent.approve"');
+                throw new HttpError(403, 'Loading paid X conversations from another device requires approval permission.', 'scope_missing');
+              }
+              if (body.confirm !== true) {
+                throw new HttpError(400, 'Confirm before loading an X conversation (costs up to $0.20 on your X API account).', 'invalid_request', { field: 'confirm' });
+              }
+            }
+            json(res, 200, await service.threadLoad(id, { confirm: body.confirm === true }));
+          }
         } else if (/^\/api\/items\/[^/]+\/thread\/watch$/.test(path)) {
           // A watch reads again by itself for two hours, so only this computer starts one, and only where the schedule runs.
           method(req, ['POST', 'DELETE']); query(url, []);
@@ -1760,7 +1835,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           }
           z.object({}).strict().parse(await readJson(req));
           requireHere('A conversation can only be watched from the computer running fn internet.');
-          if (!scheduler) throw new HttpError(409, 'Watching a conversation needs Refresh automatically on, in Settings.', 'not_set_up');
+          if (service.threadRequiresConfirmation(id)) throw new HttpError(409, "Watching conversations isn't available for X because X charges for every post returned.", 'not_allowed');
+          if (!scheduler) throw new HttpError(409, 'Watching a conversation needs Run scheduled work on, in Settings.', 'not_set_up');
           json(res, 200, await service.threadWatch(id));
         } else if (/^\/api\/thread-posts\/[^/]+\/images\/[^/]+$/.test(path)) {
           const parts = path.split('/');
@@ -1867,8 +1943,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         } else if (path === '/api/sync') {
           method(req, ['POST']); query(url, []);
           const input = z.object({ sourceId: z.string().min(1).max(200).optional(), section: z.string().min(1).max(40).optional() }).strict().refine(value => !(value.sourceId && value.section), 'Choose a source or a section.').parse(await readJson(req));
-          const { items, run } = await withSyncLock(() => service.collectNow(input, startedBy));
-          json(res, 200, { outcome: syncOutcome(items), ok: items.every(item => item.status === 'ok'), items, failures: items.filter(item => item.status === 'error'), run });
+          const { items, run, offline } = await withSyncLock(() => service.collectNow(input, startedBy));
+          if (!offline && items.some(item => item.status === 'ok')) scheduler?.markOnline();
+          json(res, 200, { outcome: syncOutcome(items), ok: !offline && items.every(item => item.status === 'ok'), items, failures: items.filter(item => item.status === 'error'), run, ...(offline ? { offline: true } : {}) });
         } else return false;
         return true;
       };
@@ -1883,7 +1960,9 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         || await handleHomeAndSites()
       ) return;
       throw new HttpError(404, 'Not found.');
-    } catch (error) { fail(res, error); }
+    } catch (error) {
+      fail(res, error, unplanned => reportFailure(`${req.method} ${routeShape((req.url ?? '/').split('?', 1)[0]!)}`, unplanned));
+    }
   }
   return server;
 }
@@ -1916,10 +1995,11 @@ async function main(args: string[]): Promise<void> {
     'data-dir': { type: 'string' }, port: { type: 'string' }, 'tailscale-origin': { type: 'string' }, 'tailscale-user': { type: 'string' },
     'refresh-hours': { type: 'string' }, desktop: { type: 'boolean' }, 'dev-origin': { type: 'string' },
     'podcast-ffmpeg': { type: 'string' }, 'podcast-ffprobe': { type: 'string' }, 'podcast-whisper': { type: 'string' }, 'podcast-model': { type: 'string' },
-    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'automatic-backups': { type: 'boolean' }, 'no-automatic-backups': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, 'list-backups': { type: 'boolean' }, 'restore-backup': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
+  process.stderr.on('error', () => {});
   if (values.help) {
-    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
+    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--automatic-backups] [--no-automatic-backups] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH] [--list-backups] [--restore-backup NAME]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
     return;
   }
   if (values['check-key-store'] !== undefined) {
@@ -1934,6 +2014,26 @@ async function main(args: string[]): Promise<void> {
     const result = await checkFeedReader();
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  // For the app's window, which needs both when the library can't be opened to ask. Neither opens it, and a restore only
+  // takes a name from the library's own backups folder, so where a copy goes is still never chosen here.
+  if (values['list-backups'] || values['restore-backup'] !== undefined) {
+    const listing = values['restore-backup'] === undefined;
+    try {
+      const dataDir = resolve(values['data-dir'] ?? defaultDataDir());
+      const result = listing
+        ? { items: listBackups(dataDir).filter(file => file.kind === 'library').map(({ name, bytes, createdAt, automatic }) => ({ name, bytes, createdAt, ...(automatic ? { automatic } : {}) })) }
+        : restoreLibrary(dataDir, values['restore-backup']!, new Date());
+      process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
+    } catch (error) {
+      const fallback = listing
+        ? 'Could not read the backups folder. The log has the details.'
+        : 'That backup could not be restored, and nothing was changed. The log has the details.';
+      process.stdout.write(`${JSON.stringify({ ok: false, error: knownReason(error) ?? fallback })}\n`);
+      writeStderr(`${new Date().toISOString()} ${failureLine('Backups', error)}\n`);
+      process.exitCode = 1;
+    }
     return;
   }
   const port = integer(values.port, '--port', 1, 65_535) ?? 4317;
@@ -1996,8 +2096,6 @@ async function main(args: string[]): Promise<void> {
     process.stderr.write(`${partWay ? 'Saved keys are still part way through moving.' : "Saved keys can't be used yet."} ${error instanceof Error ? error.message : ''}\n`);
   }
   const agentToken = createAgentToken();
-  // Written before listening, so a local program never reads a token older than this server.
-  service.publishAgentToken(agentToken);
   const { agent, detector: agentClis } = createAgent(service, { paths: agentCliPaths, ...(values['app-version'] ? { appVersion: values['app-version'] } : {}) });
   const server = createWebServer(service, {
     tailscaleOrigin: values['tailscale-origin'], tailscaleUser: values['tailscale-user'], refreshHours, version: values['app-version'],
@@ -2005,6 +2103,9 @@ async function main(args: string[]): Promise<void> {
     agentClis,
     agentCliReleases: new AgentCliReleases(),
     appOrigins: values.desktop ? [desktopAppOrigin(), ...(values['dev-origin'] ? [values['dev-origin']] : [])] : [],
+    log: line => { writeStderr(line); },
+    // Not in a development window or an explicit no-refresh test launch, so a copied library can never rotate the real mirror folder.
+    automaticBackups: Boolean((values.desktop || values['automatic-backups']) && !values['dev-origin'] && !values['no-automatic-backups'] && !process.env.FN_INTERNET_NO_REFRESH),
     ...(values.desktop ? { onPendingSignIn: (id: string | null) => desktopEvent({ event: 'pending-sign-in', id }) } : {}),
   });
   try {
@@ -2012,7 +2113,13 @@ async function main(args: string[]): Promise<void> {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolveListening(); });
     });
-  } catch (error) { service.close(); throw error; }
+    // Written only once this server owns the port, so a port-conflict launch cannot overwrite a running server's token.
+    service.publishAgentToken(agentToken);
+  } catch (error) {
+    try { await closeWebServer(server); } catch { /* Best effort. */ }
+    service.close();
+    throw error;
+  }
   if (values.desktop) desktopEvent({ event: 'listening', port, dataDir: resolve(dataDir), agentToken });
   else process.stdout.write(`fn internet server is available at http://127.0.0.1:${port}/api/v1\n`);
   // A refresh might have run in the CLI while the desktop window was hidden. Only a desktop sidecar claims these notices.
@@ -2041,24 +2148,17 @@ async function main(args: string[]): Promise<void> {
   if (values.desktop) { process.stdin.once('end', shutdown); process.stdin.once('close', shutdown); process.stdin.resume(); }
 }
 
-function safeStartupDetail(error: unknown): string | null {
-  if (error instanceof HttpError) return error.message;
-  if (!(error instanceof Error)) return null;
-  const text = error.message.replace(/[\r\n]+/g, ' ').trim();
-  if (/needs a newer version of fn internet|from before fn internet|Could not back up|not a usable fn internet library|writable by others|already running|data directory/i.test(text)) {
-    return text.slice(0, 240);
-  }
-  return null;
-}
-
 function startupFailure(error: unknown): void {
   const inUse = error instanceof Error && 'code' in error && error.code === 'EADDRINUSE';
-  const detail = inUse ? 'That local port is already in use.' : safeStartupDetail(error);
-  if (process.argv.includes('--desktop')) {
-    desktopEvent({ event: 'error', code: inUse ? 'port_in_use' : 'startup_failed', ...(detail ? { message: detail } : {}) });
-  }
-  process.stderr.write(`${detail ?? 'Could not start the local server. Check the arguments and data directory.'}\n`);
+  const failure = inUse ? { code: 'port_in_use', message: 'That local port is already in use.' } : startFailure(error);
+  const desktop = process.argv.includes('--desktop');
+  if (desktop) desktopEvent({ event: 'error', code: failure.code, ...(failure.message ? { message: failure.message } : {}) });
+  writeStderr(`${failure.message ?? 'Could not start the local server. Check the arguments and data directory.'}\n`);
+  // The sentence above is for a person. This is what a report of it needs.
+  if (!inUse) writeStderr(`${new Date().toISOString()} ${failureLine('Starting', error)}\n`);
   process.exitCode = 1;
+  // An unanswered OS credential-store prompt keeps a libuv worker alive; exit cleanly after writing the startup error.
+  if (desktop) process.exit(1);
 }
 
 // A packaged single executable has no script path, so it is always the entry point.

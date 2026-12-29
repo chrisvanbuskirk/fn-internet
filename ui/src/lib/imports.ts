@@ -25,10 +25,11 @@ export function chunkYouTubeChannels(channels: ParsedYouTubeCsv['channels']): Pa
   return batches;
 }
 
-/** Imports YouTube Takeout channels in bounded batches, returning cumulative counts and propagating partial additions on error. */
-export async function importYouTubeChannels(channels: ParsedYouTubeCsv['channels']): Promise<{ added: number; existing: number }> {
+/** Imports YouTube Takeout channels in bounded batches, returning cumulative counts, added source IDs, and propagating partial additions on error. */
+export async function importYouTubeChannels(channels: ParsedYouTubeCsv['channels']): Promise<{ added: number; existing: number; addedSourceIds: string[] }> {
   let added = 0;
   let existing = 0;
+  const addedSourceIds: string[] = [];
   try {
     for (const batch of chunkYouTubeChannels(channels)) {
       const result = await agentApi<YouTubeChannelImportResult>('/library/subscriptions/import-youtube', {
@@ -37,10 +38,13 @@ export async function importYouTubeChannels(channels: ParsedYouTubeCsv['channels
       });
       added += result.added;
       existing += result.existing;
+      for (const item of result.items) {
+        if (item.status === 'added' && item.sourceId) addedSourceIds.push(item.sourceId);
+      }
     }
-    return { added, existing };
+    return { added, existing, addedSourceIds };
   } catch (caught) {
-    throw Object.assign(caught instanceof Error ? caught : new Error(String(caught)), { added });
+    throw Object.assign(caught instanceof Error ? caught : new Error(String(caught)), { added, addedSourceIds });
   }
 }
 
@@ -56,6 +60,7 @@ export interface OpmlImportEntry {
 export function useOpmlImport({
   onChanged,
   onImporting,
+  onImportDone,
   blocked = false,
   autoImport = false,
   retryHint = 'You can safely import this file again.',
@@ -63,6 +68,7 @@ export function useOpmlImport({
 }: {
   onChanged(): Promise<void>;
   onImporting?(importing: boolean): void;
+  onImportDone?(entries: OpmlImportEntry[]): Promise<void> | void;
   blocked?: boolean;
   autoImport?: boolean;
   retryHint?: string;
@@ -109,11 +115,13 @@ export function useOpmlImport({
       if (!failed || !autoImport) setResults(done);
       setBusy(null);
       if (done.some(row => row.result.status === 'added')) {
-        try { await onChanged(); }
-        catch (caught) { if (surfaceChangeError) setError(`Feeds were added. ${(caught as Error).message}`); }
+        try {
+          await onImportDone?.(done);
+          await onChanged();
+        } catch (caught) { if (surfaceChangeError) setError(`Feeds were added. ${(caught as Error).message}`); }
       }
     }
-  }, [autoImport, onChanged, retryHint, surfaceChangeError]);
+  }, [autoImport, onChanged, onImportDone, retryHint, surfaceChangeError]);
 
   const choose = useCallback(async (picked: File | undefined) => {
     if (autoImport && (!picked || busy)) return;

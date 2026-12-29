@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { CHANNEL_ACTIONS, CHANNEL_READS, literalText, NEVER_SENT, POST_ACTIONS, providerRefused, sendFailed, validRows, type Channel, type ChannelAction, type ChannelActInput, type ChannelEntry, type ChannelHost, type ChannelPage, type ChannelRead, type ChannelListInput, type ChannelPostOptions, type ChannelReadInput, type ChannelSent, type ChannelTarget, type PostView } from './channel-types.js';
+import { CHANNEL_ACTIONS, CHANNEL_READS, literalText, NEVER_SENT, nothingHappened, POST_ACTIONS, providerRefused, sendFailed, validRows, type Channel, type ChannelAction, type ChannelActInput, type ChannelEntry, type ChannelHost, type ChannelPage, type ChannelRead, type ChannelListInput, type ChannelPostOptions, type ChannelReadInput, type ChannelSent, type ChannelTarget, type PostView } from './channel-types.js';
 import { POST_COST_MICROS } from './x-feed.js';
+import { neverConnected } from '../connectors/network.js';
 
 /**
  * Checked against X's pricing page on November 3, 2026. It does not say which line a like, follow, mute, or block
@@ -10,7 +11,7 @@ export const X_PRICES = { readPost: POST_COST_MICROS, readUser: 10_000, readMess
 
 const READ_SCOPES: Partial<Record<ChannelRead, string>> = { likes: 'like.read', bookmarks: 'bookmark.read', messages: 'dm.read', lists: 'list.read', list: 'list.read' };
 const ACTION_SCOPES: Record<ChannelAction, string> = { like: 'like.write', unlike: 'like.write', repost: 'tweet.write', unrepost: 'tweet.write', follow: 'follows.write', unfollow: 'follows.write', mute: 'mute.write', unmute: 'mute.write', block: 'block.write', unblock: 'block.write', bookmark: 'bookmark.write', unbookmark: 'bookmark.write', delete: 'tweet.write' };
-const RECONNECT = 'That needs more permission on X. The person can reconnect X with full access on its page in Connections.';
+const RECONNECT = 'That needs more permission on X. The person can reconnect X with full access on its page in Settings.';
 const BASE = 'https://api.x.com/2';
 // X refuses fewer than these on some reads, and charges for what it returns.
 const MIN_RESULTS: Partial<Record<ChannelRead, number>> = { search: 10, mentions: 5, person: 5, likes: 5 };
@@ -112,8 +113,8 @@ export class XChannel implements Channel {
   }
 
   refusal(): string | null {
-    if (!this.allowed()) return 'Using X is off. The person can turn it on on its page in Connections.';
-    return this.host.accounts.accountIdentity('x') ? null : 'Connect X in Connections first. That has to be done by the person.';
+    if (!this.allowed()) return 'Using X is off. The person can turn it on on its page in Settings.';
+    return this.host.accounts.accountIdentity('x') ? null : 'Connect X in Settings first. That has to be done by the person.';
   }
 
   identity(kind: ChannelTarget, target: string): string | null {
@@ -127,7 +128,7 @@ export class XChannel implements Channel {
     const identity = this.host.accounts.accountIdentity('x');
     if (!identity) return null;
     const { remainingMicros } = this.host.store.xBudget(identity.id, this.host.now());
-    return remainingMicros >= micros ? null : `Today's X allowance has ${dollars(remainingMicros)} left and this needs ${dollars(micros)}. The person can raise it on the X page in Connections.`;
+    return remainingMicros >= micros ? null : `Today's X allowance has ${dollars(remainingMicros)} left and this needs ${dollars(micros)}. The person can raise it on the X page in Settings.`;
   }
 
   private granted(scope: string): boolean {
@@ -234,12 +235,12 @@ export class XChannel implements Channel {
   /** Takes the money first. What has been taken stays taken if anything goes wrong, because X may still have charged. */
   private async begin(micros: number) {
     const identity = this.host.accounts.accountIdentity('x');
-    if (!identity) throw new Error('Connect X in Connections first. That has to be done by the person.');
+    if (!identity) throw new Error('Connect X in Settings first. That has to be done by the person.');
     const token = await this.host.accounts.accessToken('x');
     this.host.accounts.assertIdentity('x', identity);
-    if (!token) throw new Error('Connect X in Connections first. That has to be done by the person.');
+    if (!token) throw new Error('Connect X in Settings first. That has to be done by the person.');
     const reserved = this.host.store.reserveXSpend(identity.id, micros, this.host.now());
-    if (!reserved) throw new Error('Today\'s X allowance does not cover this. The person can raise it on the X page in Connections.');
+    if (!reserved) throw new Error('Today\'s X allowance does not cover this. The person can raise it on the X page in Settings.');
     return { me: identity.id, token, days: reserved.days, username: this.host.accounts.statuses().items.find(item => item.provider === 'x')?.account?.username };
   }
 
@@ -256,7 +257,7 @@ export class XChannel implements Channel {
     // Only X saying so counts as there being no such account. A timeout or a broken answer says nothing about what it charged.
     let answer: unknown;
     try { answer = await this.get(`/users/by/username/${person.handle}`, USER_FIELDS, token); }
-    catch (error) { throw new Error(providerRefused(error) ? NO_SUCH_ACCOUNT : NO_ANSWER_ABOUT_ACCOUNT); }
+    catch (error) { throw new Error(providerRefused(error) ? NO_SUCH_ACCOUNT : NO_ANSWER_ABOUT_ACCOUNT, { cause: error }); }
     const found = oneShape(user).safeParse(answer);
     if (found.success) return found.data.data.id;
     throw new Error(noSuchUser.safeParse(answer).success ? NO_SUCH_ACCOUNT : NO_ANSWER_ABOUT_ACCOUNT);
@@ -335,8 +336,8 @@ export class XChannel implements Channel {
       return { items: page.items, next: page.next, chargedMicros: charged };
     } catch (error) {
       const notFound = error instanceof Error && error.message === NO_SUCH_ACCOUNT;
-      // X charges for what it returns. A refusal returned nothing, and anything else may have been charged.
-      if (notFound || providerRefused(error)) this.host.store.releaseXSpend(me, days, worst - lookedUp);
+      // X charges for what it returns. A refusal returned nothing, nor did an X that was never reached, and anything else may have been charged.
+      if (notFound || nothingHappened(error)) this.host.store.releaseXSpend(me, days, worst - lookedUp);
       throw new Error(notFound ? 'Could not find that X account.' : 'X did not return that. It may need more permission, or a limit was reached.');
     }
   }
@@ -350,8 +351,8 @@ export class XChannel implements Channel {
       const { data } = created.parse(await this.host.write(`${BASE}/tweets`, { text, ...(reply ? { reply: { in_reply_to_tweet_id: reply } } : {}), ...(poll ? { poll: { options: poll.options, duration_minutes: poll.minutes } } : {}) }, { signal: AbortSignal.timeout(15_000), bearerToken: token }));
       return { id: data.id, url: `https://x.com/${username ?? 'i'}/status/${data.id}` };
     } catch (error) {
-      // When X clearly refuses the post (HTTP 4xx), nothing was created or billed, so give back the reservation.
-      if (providerRefused(error)) this.host.store.releaseXSpend(me, days, price);
+      // When X clearly refuses the post (HTTP 4xx), or was never reached, nothing was created or billed, so give back the reservation.
+      if (nothingHappened(error)) this.host.store.releaseXSpend(me, days, price);
       throw sendFailed('X', error);
     }
   }
@@ -362,7 +363,7 @@ export class XChannel implements Channel {
       const id = await this.personId(target, token);
       return { id, lookedUp: person && 'handle' in person ? X_PRICES.readUser : 0 };
     } catch (error) {
-      if (error instanceof Error && (error.message === NO_SUCH_ACCOUNT || error.message === 'That is not an X handle.')) {
+      if (error instanceof Error && (error.message === NO_SUCH_ACCOUNT || error.message === 'That is not an X handle.' || neverConnected(error))) {
         this.host.store.releaseXSpend(me, days, price);
       }
       throw error;
@@ -396,7 +397,7 @@ export class XChannel implements Channel {
       accepted.parse(await this.host.write(`${BASE}${route.path}`, route.body, { signal: AbortSignal.timeout(15_000), bearerToken: token, method: route.method }));
       return {};
     } catch (error) {
-      if (providerRefused(error)) this.host.store.releaseXSpend(me, days, price - resolved.lookedUp);
+      if (nothingHappened(error)) this.host.store.releaseXSpend(me, days, price - resolved.lookedUp);
       throw sendFailed('X', error);
     }
   }
@@ -418,7 +419,7 @@ export class XChannel implements Channel {
       const response = accepted.parse(await this.host.write(`${BASE}${route.path}`, route.body, { signal: AbortSignal.timeout(15_000), bearerToken: token, method: route.method }));
       return typeof response.data.id === 'string' ? { id: response.data.id } : {};
     } catch (error) {
-      if (providerRefused(error)) this.host.store.releaseXSpend(me, days, price - resolved.lookedUp);
+      if (nothingHappened(error)) this.host.store.releaseXSpend(me, days, price - resolved.lookedUp);
       throw sendFailed('X', error);
     }
   }
@@ -435,7 +436,7 @@ export class XChannel implements Channel {
       accepted.parse(await this.host.write(`${BASE}/dm_conversations/with/${personId}/messages`, { text }, { signal: AbortSignal.timeout(15_000), bearerToken: token }));
       return {};
     } catch (error) {
-      if (providerRefused(error)) this.host.store.releaseXSpend(me, days, price - lookedUp);
+      if (nothingHappened(error)) this.host.store.releaseXSpend(me, days, price - lookedUp);
       throw sendFailed('X', error);
     }
   }

@@ -81,6 +81,10 @@ export interface AutomationView extends Automation {
   /** Cards its runs made that are still waiting for the person. */
   waiting: number;
   runs: number;
+  /** True when the configured local-model server isn't the one this automation belongs to. One that has never run there belongs to none. */
+  localModelEndpointMismatch?: boolean;
+  /** Current local-model endpoint ID to pass back in `confirmLocalModelEndpoint` when explicitly approving a server change. */
+  localModelEndpointId?: string | null;
 }
 
 const hourList = z.array(z.number().int().min(0).max(23)).min(1).max(24)
@@ -132,6 +136,7 @@ export const automationChange = z.strictObject({
   scope: fields.scope,
   destinationNoteId: fields.destinationNoteId,
   hours: fields.hours.optional(), days: fields.days.optional(), enabled: fields.enabled.optional(), runtime: fields.runtime.optional(),
+  confirmLocalModelEndpoint: z.string().min(1).max(120).optional(),
 }).refine(change => Object.keys(change).length > 0, 'Nothing to change.');
 
 /** Computes the UTC ISO `since` bound for a research automation's time window. */

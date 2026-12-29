@@ -3,9 +3,9 @@ import { readYouTubeTakeoutFile } from '../lib/takeout-zip.ts';
 import { importYouTubeChannels } from '../lib/imports.ts';
 import { StarterPacks } from '../components/StarterPacks.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Archive, BookOpen, Check, ChevronLeft, ChevronRight, CircleDollarSign, Clock, Pause, Play, RefreshCw, Star, Trash2 } from 'lucide-react';
+import { Archive, BookOpen, Check, ChevronLeft, ChevronRight, CircleDollarSign, Clock, RefreshCw, Star, Trash2 } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
-import { api, sourceAvatar } from '../lib/api.ts';
+import { api, ApiError, sourceAvatar } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plainNote } from '../lib/keys.ts';
 import { stopWords } from '../lib/people.ts';
@@ -20,8 +20,8 @@ import { KeepEditor, storedText } from '../components/KeepEditor.tsx';
 import { Face } from '../components/Post.tsx';
 import { ApiKey } from '../components/AgentProviders.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
-import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from '../components/form.tsx';
-import { CopyValue, Empty, Field, SearchBox, Switch } from '../components/ui.tsx';
+import { ActionRow, DisclosureRow, Folded, LinkRow, Row, Section, StatusRow } from '../components/form.tsx';
+import { CopyValue, Empty, Field, SavedInput, SearchBox, Switch } from '../components/ui.tsx';
 
 const PROVIDERS = {
   x: { name: 'X', noun: 'follows', mark: <XGlyph size={16} />,
@@ -59,7 +59,7 @@ function CheckResult({ check, provider }: { check: AccountReconcileResult; provi
   return <p className="hint" role="status">{check.added} added · {check.removed} {youtube ? 'no longer subscribed' : 'no longer followed'} · {check.restored} {youtube ? 'subscribed again' : 'followed again'}. Saved and read items are kept.{provider === 'x' && check.added ? ' New people start paused.' : ''}</p>;
 }
 
-function ClientForm({ account, onSaved }: { account: Account; onSaved(): Promise<void> }) {
+function ClientForm({ account, folded, onSaved }: { account: Account; folded?: boolean; onSaved(): Promise<void> }) {
   const { announce, keys } = useApp();
   const provider = PROVIDERS[account.provider];
   const [clientId, setClientId] = useState('');
@@ -67,7 +67,7 @@ function ClientForm({ account, onSaved }: { account: Account; onSaved(): Promise
   const [busy, run] = useTask();
   const prefix = `account-${account.provider}`;
   return (
-    <DisclosureRow open={!account.clientConfigured} summary={account.builtInApp ? `Use your own ${provider.name} app instead` : account.clientConfigured ? 'App credentials saved' : 'Set up app credentials'}>
+    <DisclosureRow open={!account.clientConfigured && !folded} summary={account.builtInApp ? `Use your own ${provider.name} app instead` : account.clientConfigured ? 'App credentials saved' : folded ? <>Google account<span className="hint">· Needs a Google app of your own</span></> : 'Set up app credentials'}>
       {account.builtInAvailable && !account.builtInApp && <ActionRow disabled={busy} onClick={() => void run(async () => {
         await api(`/accounts/${account.provider}/built-in`, { method: 'POST', body: {} });
         await onSaved();
@@ -201,8 +201,17 @@ function AccountCard({
         : <Row label={`If ${provider.name} shows an error, check that this address is registered with your app, exactly`} stacked><CopyValue value={account.redirectUri} label={`${provider.name} callback URL`} /></Row>)}
     </>
   );
+  // Channels collect from public feeds, so until someone starts on an account or a key, YouTube has nothing missing to show.
+  if (account.provider === 'youtube' && !account.connected && !account.clientConfigured && !usingKey && statusState !== 'problem') return (
+    <Section>
+      <DisclosureRow id="settings-youtube-account" summary={<Folded title="Google account or API key" hint="Channels don't need either. An account brings in your subscriptions, and a key adds channel search." detail="Optional" />}>
+        <ClientForm account={account} folded onSaved={onChanged} />
+        {children}
+      </DisclosureRow>
+    </Section>
+  );
   return (
-    <Section title="Account" footer={`${provider.permission}${account.connected ? ` ${cost ? followCost(cost) : provider.note}` : ''}`}>
+    <Section id={`settings-${account.provider}-account`} title="Account" footer={`${provider.permission}${account.connected ? ` ${cost ? followCost(cost) : provider.note}` : ''}`}>
       <StatusRow state={statusState} hint={statusHint}>{statusText}</StatusRow>
       {account.connected && rec.lastError && !check && <p className="error-text">The last check{rec.lastAttemptAt ? `, ${moment(rec.lastAttemptAt)},` : ''} did not finish. {rec.lastError}</p>}
       {account.connected && canRead && <ActionRow disabled={membershipBusy} onClick={() => void reconcile()}>{membershipBusy ? 'Checking…' : `Check ${provider.noun}${cost ? `, at most ${moneyMicros(cost.mostMicros)}` : ''}`}</ActionRow>}
@@ -261,7 +270,7 @@ function BlueskyCard({ account, onChanged }: { account: BlueskyStatus; onChanged
     </form>
   );
   return (
-    <Section title="Account" footer="Collecting reads public profiles, follows, and posts, with no password.">
+    <Section id="settings-bluesky-account" title="Account" footer="Collecting reads public profiles, follows, and posts, with no password.">
       <StatusRow state={connected ? 'on' : 'off'} hint={connected ? `${account.followingCount} follows · ${account.includedSources} included${account.reconciliation.lastCheckedAt ? ` · checked ${moment(account.reconciliation.lastCheckedAt)}` : ''}` : undefined}>
         {connected ? `Connected as @${account.account?.username}` : 'No password or key needed'}
       </StatusRow>
@@ -270,7 +279,7 @@ function BlueskyCard({ account, onChanged }: { account: BlueskyStatus; onChanged
         const value = await api<AccountReconcileResult>('/bluesky/reconcile', { method: 'POST', body: {} });
         await finish(value.status === 'skipped' ? 'No check was due.' : `${value.total} follows checked · ${value.added} added · ${value.removed} removed.`, value.status === 'error' ? value.error ?? 'The check did not finish.' : null);
       })}>Check follows</ActionRow>}
-      {connected && <ActionRow disabled={busy} onClick={() => void run(collect)}>Collect posts</ActionRow>}
+      {connected && <ActionRow disabled={busy} onClick={() => void run(collect)}>Refresh posts</ActionRow>}
       {connected ? <DisclosureRow summary="Change profile">{form}</DisclosureRow> : form}
       {problem && <p className="error-text" role="alert">{problem}</p>}
     </Section>
@@ -355,7 +364,7 @@ function XAccess() {
   if (!sending) return null;
   const { x } = sending;
   return (
-    <Section title="Agent" footer={ACCESS_HINT}>
+    <Section id="settings-x-agent" title="Agent" footer={ACCESS_HINT}>
       <Switch label="Use my X account" hint={x.connected ? `As @${x.username ?? 'your account'}. You pay X for every request: about $0.005 to read a post, $0.015 to post, $0.20 to post a link. Reading runs without a click, within your daily allowance. At most ${x.dailyLimit} clicks a day.` : 'Connect X first.'} checked={x.allowed} disabled={busy} onChange={next => void run(async () => setSending(await agentApi<AgentSending>('/agent/sending', { method: 'PATCH', body: { x: next } })))} />
       {x.connected && !x.fullAccess && <p className="hint">X is only connected for reading right now. Your X app needs read and write permission in X's developer console.</p>}
       {x.connected && !x.fullAccess && <ActionRow disabled={busy} onClick={() => void run(async () => { await reconnectX(); announce('Finish in your browser, then come back.'); })}>Reconnect X with full access</ActionRow>}
@@ -371,7 +380,7 @@ function BlueskyAccess() {
   if (!sending) return null;
   const { bluesky } = sending;
   return (
-    <Section title="Agent" footer={ACCESS_HINT}>
+    <Section id="settings-bluesky-agent" title="Agent" footer={ACCESS_HINT}>
       <Switch label="Use my Bluesky account" hint={bluesky.connected ? `As @${bluesky.username}. At most ${bluesky.dailyLimit} clicks a day.` : 'Connect your Bluesky profile first.'} checked={bluesky.allowed} disabled={busy} onChange={next => void run(async () => setSending(await agentApi<AgentSending>('/agent/sending', { method: 'PATCH', body: { bluesky: next } })))} />
       <DisclosureRow summary={bluesky.appPassword ? 'Change app password' : 'Add an app password'}>
         <form className="form-sub" onSubmit={event => { event.preventDefault(); if (password.trim().length >= 8) void run(async () => {
@@ -439,7 +448,7 @@ export function SectionOverview({ section, one, many, empty, action, stopped }: 
       state={stopped ? 'off' : failed.length ? 'problem' : active.length && !off ? 'on' : 'off'}
       headline={stopped ?? (!active.length ? `${words.person ? 'Everyone here is quieted' : 'Everything here is paused'}, so nothing new is being collected.` : `${off ? 'Collecting only when you ask, from' : 'Collecting from'} ${plural(active.length, one, many)}.${paused ? ` ${paused.toLocaleString()} ${words.stopped.toLowerCase()}.` : ''}`)}
       problem={!stopped && failed.length ? `${failed[0]!.name}: ${failed[0]!.lastError}${failed.length > 1 ? ` And ${plural(failed.length - 1, 'other')}.` : ''}` : null}
-      facts={[['Last collected', collectedFact(collected)], ['Next', stopped || !active.length ? 'Stopped' : nextFact(schedule.nextAt)], ['Stored', storedFact(stored, ITEM_NOUNS[section] ?? 'item')], ['Saved', stored.saved.toLocaleString()]]}
+      facts={[['Last refreshed', collectedFact(collected)], ['Next', stopped || !active.length ? 'Stopped' : nextFact(schedule.nextAt)], ['Stored', storedFact(stored, ITEM_NOUNS[section] ?? 'item')], ['Saved', stored.saved.toLocaleString()]]}
     />
   );
 }
@@ -459,7 +468,7 @@ export function SourceOverview({ source }: { source: PublicSource }) {
       state={source.lastError ? 'problem' : source.enabled && !off ? 'on' : 'off'}
       headline={!source.enabled ? `${stopWords(source.connectorId).stopped}, so nothing new is being collected.` : schedule.shared ? 'Collected with everyone on X.' : off ? 'Collected only when you ask.' : 'Collected on a schedule.'}
       problem={source.lastError}
-      facts={[['Last collected', collectedFact(source.lastSyncedAt)], ['Next', source.enabled ? nextFact(schedule.nextAt) : stopWords(source.connectorId).stopped], ['Stored', storedFact(retention.stored, ITEM_NOUNS[source.connectorId] ?? 'item')], ['Saved', retention.stored.saved.toLocaleString()]]}
+      facts={[['Last refreshed', collectedFact(source.lastSyncedAt)], ['Next', source.enabled ? nextFact(schedule.nextAt) : stopWords(source.connectorId).stopped], ['Stored', storedFact(retention.stored, ITEM_NOUNS[source.connectorId] ?? 'item')], ['Saved', retention.stored.saved.toLocaleString()]]}
     />
   );
 }
@@ -493,13 +502,14 @@ export function Latest({ path, read, onNavigate }: { path: string; read?: string
 
 const SECTION_NAMES: Record<string, string> = { rss: 'Websites', podcast: 'Podcasts', youtube: 'YouTube', x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon' };
 
-export function SectionRefresh({ section, bare, onSaved }: { section: SectionSchedule['id']; bare?: boolean; onSaved?(): Promise<void> }) {
-  const { announce, epoch, fail, loadSources } = useApp();
+export function SectionRefresh({ section, id, bare, onlyIfCustom, onSaved }: { section: SectionSchedule['id']; id?: string; bare?: boolean; onlyIfCustom?: boolean; onSaved?(): Promise<void> }) {
+  const { announce, bumpEpoch, epoch, fail, loadSources } = useApp();
   const [schedule, setSchedule] = useState<SectionSchedule | null>(null);
   const [standard, setStandard] = useState<number[]>([]);
   const take = useCallback((all: Schedules) => { setStandard(all.default.hours); setSchedule(all.sections.find(row => row.id === section) ?? null); }, [section]);
   useEffect(() => { void api<Schedules>('/schedules').then(take).catch(fail); }, [epoch, fail, take]);
   if (!schedule) return null;
+  if (onlyIfCustom && schedule.hours === null) return <div id={id ?? `settings-${section}-refresh`} aria-hidden="true" />;
   const postsPerCheck = schedule.postsPerCheck;
   const xExtraHint = postsPerCheck !== undefined
     ? (picked: readonly number[]) => picked.length
@@ -507,13 +517,14 @@ export function SectionRefresh({ section, bare, onSaved }: { section: SectionSch
       : null
     : undefined;
   const editor = (
-    <ScheduleEditor icon={Clock} id={`refresh-${section}`} hours={schedule.hours} inherited={standard} sameLabel="Same as default" canTurnOff nextAt={schedule.nextAt} extraHint={xExtraHint} onSave={async hours => {
+    <ScheduleEditor icon={Clock} id={`refresh-${section}`} {...(section === 'podcast' ? { label: 'Check feeds' } : {})} hours={schedule.hours} inherited={standard} sameLabel="Same as default" canTurnOff nextAt={schedule.nextAt} extraHint={xExtraHint} onSave={async hours => {
       take(await api<Schedules>(`/schedules/sections/${section}`, { method: 'PUT', body: { hours } }));
       await Promise.all([loadSources(), onSaved?.()]);
+      bumpEpoch();
       announce(`${SECTION_NAMES[section]} schedule saved.`);
     }} />
   );
-  return bare ? editor : <Section title="Refresh">{editor}</Section>;
+  return bare ? editor : <Section id={id ?? `settings-${section}-refresh`} title="Refresh">{editor}</Section>;
 }
 
 export function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
@@ -537,23 +548,22 @@ export function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNa
 
 const removedText = (removed: number) => removed ? `Removed ${plural(removed, 'stored item')}.` : 'Saved.';
 
-export function SectionKeep({ section }: { section: SectionSchedule['id'] }) {
+export function SectionKeep({ section, id, bare, onlyIfCustom }: { section: SectionSchedule['id']; id?: string; bare?: boolean; onlyIfCustom?: boolean }) {
   const { announce, bumpEpoch, epoch, fail, loadSources, loadStatus } = useApp();
   const [status, setStatus] = useState<RetentionStatus | null>(null);
   useEffect(() => { void api<RetentionStatus>('/retention').then(setStatus).catch(fail); }, [epoch, fail]);
   const row = status?.sections.find(entry => entry.id === section);
-  if (!status || !row) return null;
-  return (
-    <Section title="Keep" footer={storedText(row.stored)}>
-      <KeepEditor icon={Archive} id={`keep-${section}`} target={{ scope: 'section', section }} keep={row.keep} inherited={status.default.keep} sameLabel="Same as default" onSave={async (keep, removes) => {
-        const next = await api<RetentionStatus & { removed: number }>(`/retention/sections/${section}`, { method: 'PUT', body: { keep, removes } });
-        setStatus(next);
-        await Promise.all([loadStatus(), loadSources()]);
-        if (next.removed) bumpEpoch();
-        announce(removedText(next.removed));
-      }} />
-    </Section>
+  if (!status || !row || (onlyIfCustom && row.keep === null)) return null;
+  const editor = (
+    <KeepEditor icon={Archive} id={`keep-${section}`} target={{ scope: 'section', section }} keep={row.keep} inherited={status.default.keep} sameLabel="Same as default" onSave={async (keep, removes, expectedAfter, allowKeepsLess) => {
+      const next = await api<RetentionStatus & { removed: number }>(`/retention/sections/${section}`, { method: 'PUT', body: { keep, removes, expectedAfter, allowKeepsLess } });
+      setStatus(next);
+      await Promise.all([loadStatus(), loadSources()]);
+      bumpEpoch();
+      announce(removedText(next.removed));
+    }} />
   );
+  return bare ? editor : <Section id={id ?? `settings-${section}-keep`} title="Keep" footer={storedText(row.stored)}>{editor}</Section>;
 }
 
 export function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
@@ -569,11 +579,11 @@ export function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavig
     </>}>
       {retention.shared
         ? <p className="hint">Everyone on X is one feed. Set this in <a href="#settings/accounts/x" onClick={event => { event.preventDefault(); onNavigate?.(); openSettings('account-x'); }}>Settings → X</a>.</p>
-        : <KeepEditor icon={Archive} id={`keep-${sourceId}`} target={{ scope: 'source', sourceId }} keep={retention.keep} inherited={retention.inheritedKeep} sameLabel={`Same as ${SECTION_NAMES[retention.section] ?? 'its section'}`} onSave={async (keep, removes) => {
-            const next = await api<SourceRetention & { removed: number }>(path, { method: 'PUT', body: { keep, removes } });
+        : <KeepEditor icon={Archive} id={`keep-${sourceId}`} target={{ scope: 'source', sourceId }} keep={retention.keep} inherited={retention.inheritedKeep} sameLabel={`Same as ${SECTION_NAMES[retention.section] ?? 'its section'}`} onSave={async (keep, removes, expectedAfter, allowKeepsLess) => {
+            const next = await api<SourceRetention & { removed: number }>(path, { method: 'PUT', body: { keep, removes, expectedAfter, allowKeepsLess } });
             setRetention(next);
             await Promise.all([loadStatus(), loadSources()]);
-            if (next.removed) bumpEpoch();
+            bumpEpoch();
             announce(removedText(next.removed));
           }} />}
     </Section>
@@ -585,8 +595,8 @@ export function CollectNow({ section }: { section: 'rss' | 'podcast' | 'youtube'
   const { refreshSection, refreshing, sources } = useApp();
   const none = !sources.some(source => source.connectorId === section && source.enabled);
   return (
-    <button type="button" className="btn btn-small" disabled={refreshing || none} title={none ? 'Nothing here to collect yet.' : undefined} onClick={() => void refreshSection(section, SECTION_NAMES[section]!)}>
-      <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now
+    <button type="button" className="btn btn-small" disabled={refreshing || none} title={none ? 'Nothing here to refresh yet.' : undefined} onClick={() => void refreshSection(section, SECTION_NAMES[section]!)}>
+      <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Refresh now
     </button>
   );
 }
@@ -622,8 +632,21 @@ export function SourceRemove({ sourceId, name, back, onRemoved }: { sourceId: st
   );
 }
 
+/** Everyone a section collects from, folded into one row that says how many, and what needs a look. */
+function ListFold({ id, title, count, notes, find, hint, children }: { id?: string; title: string; count: number; notes: (string | false)[]; find?: ReactNode; hint?: string; children: ReactNode }) {
+  return (
+    <Section id={id}>
+      <DisclosureRow summary={<Folded title={title} detail={[count.toLocaleString(), ...notes.filter(Boolean)].join(' · ')} />}>
+        {hint && <p className="hint">{hint}</p>}
+        {find && <div className="form-find">{find}</div>}
+        <ul className="form-sub">{children}</ul>
+      </DisclosureRow>
+    </Section>
+  );
+}
+
 /** Someone a section collects from: a person or channel with their own page, plus quick inline removal. */
-export function ChildList({ title, connectorId, parent, empty, embedded }: { title: string; connectorId: string; parent: string; empty: string; embedded?: boolean }) {
+export function ChildList({ title, connectorId, parent, embedded }: { title: string; connectorId: string; parent: string; embedded?: boolean }) {
   const { announce, fail, loadSources, loadStatus, sources, openSourceSettings } = useApp();
   const [filter, setFilter] = useState('');
   const [confirming, setConfirming] = useState<{ id: string; removal: SourceRemoval } | null>(null);
@@ -671,8 +694,10 @@ export function ChildList({ title, connectorId, parent, empty, embedded }: { tit
     }
   };
 
+  const stopped = children.filter(source => !source.enabled).length;
+  const failed = children.filter(source => source.enabled && source.lastError).length;
   return (
-    <Section title={<>{title} <span>{children.length}</span></>} aside={children.length > 8 && <SearchBox value={filter} onChange={setFilter} placeholder="Find" />} footer={children.length ? undefined : empty || undefined} list>
+    <ListFold title={title} count={children.length} notes={[stopped > 0 && `${stopped.toLocaleString()} ${stopWords(connectorId).stopped.toLowerCase()}`, failed > 0 && `${failed.toLocaleString()} failed`]} find={children.length > 8 && <SearchBox value={filter} onChange={setFilter} placeholder="Find" />}>
       {shown.map(source => {
         const activeConfirm = confirming?.id === source.id ? confirming.removal : null;
         if (activeConfirm) {
@@ -720,34 +745,29 @@ export function ChildList({ title, connectorId, parent, empty, embedded }: { tit
           </li>
         );
       })}
-    </Section>
+    </ListFold>
   );
 }
+
+type XSettingsPatch = Partial<XSettings> & { favorite?: { id: string; value: boolean }; activateFollows?: boolean; expectedRevision?: string };
 
 const terms = (value: string) => [...new Set(value.split(',').map(term => term.trim()).filter(Boolean))];
 
 /** What decides the order of X's posts, and nothing to do with what it costs. */
-function WhatYouSee({ settings, onSave }: { settings: XSettings; onSave(changes: Partial<XSettings>): Promise<void> }) {
-  const [interests, setInterests] = useState(settings.interests.join(', '));
-  const [muted, setMuted] = useState(settings.mutedWords.join(', '));
-  const [busy, run] = useTask();
+function WhatYouSee({ settings, onSave }: { settings: XSettings; onSave(changes: XSettingsPatch): Promise<void> }) {
   const [startsOpen] = useState(Boolean(settings.interests.length || settings.mutedWords.length));
-  const changed = interests !== settings.interests.join(', ') || muted !== settings.mutedWords.join(', ');
   return (
-    <Section title="What you see" footer="Newer posts come first, with a boost for your favorites and these topics, and a mix of people so no one fills the list. Likes and views don't count. You can also ask the agent, such as “hide posts about elections on X” or “quiet @someone”, and it changes this for you, with Undo.">
+    <Section id="settings-x-view" title="What you see" footer="Newer posts come first, with a boost for your favorites and these topics, and a mix of people so no one fills the list. Likes and views don't count. You can also ask the agent, such as “hide posts about elections on X” or “quiet @someone”, and it changes this for you, with Undo.">
       <DisclosureRow summary="Topics and hidden words" open={startsOpen}>
-        <form className="form-sub" onSubmit={event => { event.preventDefault(); void run(() => onSave({ interests: terms(interests), mutedWords: terms(muted) })); }}>
-          <Field id="x-interests" label="Show these topics first" hint="Separate them with commas, up to 20."><input id="x-interests" value={interests} maxLength={1200} onChange={event => setInterests(event.currentTarget.value)} /></Field>
-          <Field id="x-muted" label="Hide posts with these words" hint="Separate them with commas, up to 30. Hidden posts stay stored."><input id="x-muted" value={muted} maxLength={1800} onChange={event => setMuted(event.currentTarget.value)} /></Field>
-          {changed && <ActionRow submit disabled={busy}>Save</ActionRow>}
-        </form>
+        <Field id="x-interests" label="Show these topics first" hint="Separate them with commas, up to 20."><SavedInput id="x-interests" value={settings.interests.join(', ')} maxLength={1200} onSave={next => onSave({ interests: terms(next) })} /></Field>
+        <Field id="x-muted" label="Hide posts with these words" hint="Separate them with commas, up to 30. Hidden posts stay stored."><SavedInput id="x-muted" value={settings.mutedWords.join(', ')} maxLength={1800} onSave={next => onSave({ mutedWords: terms(next) })} /></Field>
       </DisclosureRow>
     </Section>
   );
 }
 
 /** Whether posts are being collected, how often, and what that can cost, all in one place. */
-function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: XFeedPage; canStart: boolean; onSave(changes: Partial<XSettings>, message: string): Promise<void>; onChanged(next: XRefreshResult): Promise<void>; onScheduled(): Promise<void> }) {
+function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: XFeedPage; canStart: boolean; onSave(changes: XSettingsPatch, message?: string): Promise<void>; onChanged(next: XRefreshResult): Promise<void>; onScheduled(): Promise<void> }) {
   const [busy, run] = useTask();
   const { settings, budget } = page;
   const followCheck = page.account.followCheck;
@@ -757,7 +777,7 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
   const [customDraft, setCustomDraft] = useState('');
   const [customError, setCustomError] = useState<string | null>(null);
   useEffect(() => { setEditingCustom(false); setCustomError(null); }, [allowance]);
-  const used = budget.limitCents ? Math.min(100, budget.usedOrReservedCents / budget.limitCents * 100) : 0;
+  const used = budget.accountingUnavailable ? 100 : (budget.limitCents ? Math.min(100, budget.usedOrReservedCents / budget.limitCents * 100) : 0);
   // New follows start paused, so collecting can be on with nobody to collect from. That still needs a way to start.
   const running = settings.enabled && active > 0;
   const options = [...new Set([50, 100, 500, 1000, 2500, 10000, allowance])].sort((a, b) => a - b);
@@ -779,7 +799,7 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
             setEditingCustom(false);
             setCustomError(null);
             const next = Number(raw);
-            void run(() => onSave({ dailyBudgetCents: next }, 'Daily allowance saved.'));
+            void run(() => onSave({ dailyBudgetCents: next, ...(page.settingsRevision ? { expectedRevision: page.settingsRevision } : {}) }, 'Daily allowance saved.'));
           }}
         >
           {options.map(value => <option key={value} value={String(value)}>{money(value)} a day</option>)}
@@ -795,7 +815,7 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
             if (cents === null) { setCustomError('Enter an amount from $0.01 to $100.00.'); return; }
             setCustomError(null);
             void run(async () => {
-              await onSave({ dailyBudgetCents: cents }, 'Daily allowance saved.');
+              await onSave({ dailyBudgetCents: cents, ...(page.settingsRevision ? { expectedRevision: page.settingsRevision } : {}) }, 'Daily allowance saved.');
               setEditingCustom(false);
             });
           }}
@@ -824,15 +844,17 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
     </>
   );
   return (
-    <Section title="Collecting" footer={running
+    <Section id="settings-x-collecting" title="Collecting" footer={running
       ? "The most you'll pay X for posts in a day, including anything the agent does on your account. A check reads at most 50 posts, so a busy timeline can leave gaps. Checking who you follow is billed separately. X's billing console has the real total."
       : `Posts aren't being collected, so X isn't charging for them. Collecting reads one shared timeline of the ${plural(page.people.length, 'person', 'people')} you follow, up to 50 recent posts at a time, so a busy timeline can leave gaps. You can pause anyone afterward.${followCheck ? ` While this is on, the schedule also checks who you follow every week, billed separately, at most ${moneyMicros(followCheck.mostMicros)} a check.` : ''}`}>
       {running ? <>
         <SectionRefresh section="x" bare onSaved={onScheduled} />
         {allowanceRows}
         <div className="form-meter">
-          <div className="meter" role="img" aria-label={`${money(budget.usedOrReservedCents)} of ${money(budget.limitCents)} used today`}><i style={{ width: `${used}%` }} /></div>
-          <p className="hint">{money(budget.usedOrReservedCents)} of {money(budget.limitCents)} spent today, enough for about {budget.remainingPosts.toLocaleString()} more posts.</p>
+          <div className="meter" role="img" aria-label={budget.accountingUnavailable ? `${money(budget.usedOrReservedCents)} recorded today; spending ledger unverified` : `${money(budget.usedOrReservedCents)} of ${money(budget.limitCents)} used today`}><i style={{ width: `${used}%` }} /></div>
+          <p className="hint">{budget.accountingUnavailable
+            ? `${money(budget.usedOrReservedCents)} recorded today; today's spending ledger could not be verified, so paid X reads are paused for today.`
+            : `${money(budget.usedOrReservedCents)} of ${money(budget.limitCents)} spent today, enough for about ${budget.remainingPosts.toLocaleString()} more posts.`}</p>
         </div>
         <ActionRow disabled={busy} onClick={() => void run(() => onSave({ enabled: false }, 'X collection stopped.'))}>Stop collecting</ActionRow>
       </> : <>
@@ -842,7 +864,7 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
           {allowanceRows}
           <ActionRow disabled={busy || !page.people.length} onClick={() => void run(async () => {
             // New follows start paused, so the first start includes them. After that, who you paused stays paused.
-            await api('/x/feed/settings', { method: 'PUT', body: { ...settings, enabled: true, dailyBudgetCents: allowance, activateFollows: active === 0 } });
+            await onSave({ enabled: true, dailyBudgetCents: allowance, activateFollows: active === 0, ...(page.settingsRevision ? { expectedRevision: page.settingsRevision } : {}) }, 'X collection started.');
             await onChanged(await api<XRefreshResult>('/x/feed/refresh', { method: 'POST', body: {} }));
           })}>Start collecting, up to {money(allowance)} a day</ActionRow>
         </>}
@@ -851,7 +873,7 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
   );
 }
 
-function Person({ person, favorite, favorites, onSave, onChanged, embedded }: { person: XPerson; favorite: boolean; favorites: string[]; onSave(changes: Partial<XSettings>): Promise<void>; onChanged(): Promise<void>; embedded?: boolean }) {
+function Person({ person, favorite, onSave, onChanged, embedded }: { person: XPerson; favorite: boolean; onSave(changes: XSettingsPatch): Promise<void>; onChanged(): Promise<void>; embedded?: boolean }) {
   const { announce, loadStatus, loadSources, openSourceSettings } = useApp();
   const [busy, run] = useTask();
   return (
@@ -859,7 +881,7 @@ function Person({ person, favorite, favorites, onSave, onChanged, embedded }: { 
       <Face src={person.avatarUrl ? sourceAvatar(person.id) : null} name={person.name} />
       <a className="person-name" href={`#connection/source/${encodeURIComponent(person.id)}?from=x`} onClick={embedded ? event => { event.preventDefault(); openSourceSettings(person.id); } : undefined}><strong>{person.name}</strong><span>@{person.username}</span></a>
       <span className="person-state">{person.enabled ? 'Collecting' : 'Quieted'}</span>
-      <button type="button" className={`icon-btn${favorite ? ' is-on' : ''}`} disabled={busy} aria-pressed={favorite} aria-label={`${favorite ? 'Remove favorite' : 'Favorite'}: ${person.name}`} title="Favorite" onClick={() => void run(() => onSave({ favorites: favorite ? favorites.filter(id => id !== person.id) : [...favorites, person.id] }))}><Star size={15} fill={favorite ? 'currentColor' : 'none'} /></button>
+      <button type="button" className={`icon-btn${favorite ? ' is-on' : ''}`} disabled={busy} aria-pressed={favorite} aria-label={`${favorite ? 'Remove favorite' : 'Favorite'}: ${person.name}`} title="Favorite" onClick={() => void run(() => onSave({ favorite: { id: person.id, value: !favorite } }))}><Star size={15} fill={favorite ? 'currentColor' : 'none'} /></button>
       <button type="button" className="btn btn-small" disabled={busy} aria-pressed={!person.enabled} aria-label={`Quiet ${person.name}`} title={person.enabled ? 'Leave their posts out. Nothing changes on X.' : 'Show their posts again'} onClick={() => void run(async () => {
         await api(`/sources/${encodeURIComponent(person.id)}`, { method: 'PATCH', body: { enabled: !person.enabled } });
         await Promise.all([onChanged(), loadStatus(), loadSources()]);
@@ -877,12 +899,25 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
   const [result, setResult] = useState<XRefreshResult | null>(null);
   const [collecting, collect] = useTask();
   const people = useMemo(() => (page?.people ?? []).filter(person => `${person.name} ${person.username}`.toLowerCase().includes(peopleQuery.toLowerCase())), [page?.people, peopleQuery]);
-  const saveSettings = async (changes: Partial<XSettings>, message = 'Saved.') => {
-    await api('/x/feed/settings', { method: 'PUT', body: { ...page!.settings, ...changes } });
-    // Stopping collection also stops the follow check that the account section describes.
-    await Promise.all([reload(), loadStatus(), loadAccount()]);
-    bumpEpoch();
-    announce(message);
+  // Serialize scoped PATCH updates so each control sends only its own field and a failure never poisons neighboring edits.
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const saveSettings = (changes: XSettingsPatch, message = 'Saved.') => {
+    const next = saveQueue.current.catch(() => {}).then(async () => {
+      try {
+        await api('/x/feed/settings', { method: 'PATCH', body: changes });
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'stale') {
+          await Promise.all([reload(), loadStatus(), loadAccount()]).catch(() => {});
+        }
+        throw error;
+      }
+      // Stopping collection also stops the follow check that the account section describes.
+      await Promise.all([reload(), loadStatus(), loadAccount()]);
+      bumpEpoch();
+      announce(message);
+    });
+    saveQueue.current = next;
+    return next;
   };
   const onChanged = async () => { await Promise.all([loadAccount(), reload()]); bumpEpoch(); };
   const connected = Boolean(page?.account.connected);
@@ -908,7 +943,7 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
           await reload();
           await loadStatus();
           announce(refreshMessage(next));
-        })}><RefreshCw size={13} className={collecting ? 'spinning' : ''} />Collect now</button>
+        })}><RefreshCw size={13} className={collecting ? 'spinning' : ''} />Refresh now</button>
       </> : undefined}
     >
       {page && !connected && <Overview state="off" headline={account?.builtInApp ? 'Not connected. Sign in with X below to collect from the people you follow.' : 'Not connected. Connect your X account below to collect from the people you follow.'} />}
@@ -917,22 +952,26 @@ export function XPage({ embedded }: { embedded?: boolean } = {}) {
         state={problem ? 'problem' : page.settings.enabled && active ? 'on' : 'off'}
         headline={!page.settings.enabled ? "Not collecting, so X isn't charging for posts." : !active ? 'Everyone is quieted, so nothing is being collected.' : `Collecting from ${plural(active, 'person', 'people')}, through one shared timeline.`}
         problem={problem}
-        facts={[['Last collected', collectedFact(page.lastCheckedAt)],
+        facts={[['Last refreshed', collectedFact(page.lastCheckedAt)],
           ...(!page.settings.enabled && page.lastError && page.lastAttemptAt ? [['Last tried', `${moment(page.lastAttemptAt)}, didn't finish`] as [string, string]] : []),
-          ['Next', page.settings.enabled && active ? nextFact(schedule?.nextAt) : 'Stopped'], ['Spent today', `${money(page.budget.usedOrReservedCents)} of ${money(page.budget.limitCents)}`], ['Stored', storedFact(stored, 'post')]]}
+          ['Next', page.settings.enabled && active ? nextFact(schedule?.nextAt) : 'Stopped'], ['Spent today', page.budget.accountingUnavailable ? `${money(page.budget.usedOrReservedCents)} recorded (ledger unverified)` : `${money(page.budget.usedOrReservedCents)} of ${money(page.budget.limitCents)}`], ['Stored', storedFact(stored, 'post')]]}
       />}
-      {page && connected && hasPeople && <>
+      {page && connected && hasPeople ? <>
         <Latest path="/x/feed?mode=latest&limit=3" read="x" />
         <Collecting page={page} canStart={account?.onThisComputer !== false} onSave={saveSettings} onScheduled={loadAccount} onChanged={async next => {
           setResult(next);
           await Promise.all([reload(), loadStatus(), loadSources(), loadAccount()]);
           announce(refreshMessage(next));
         }} />
-        <WhatYouSee key={JSON.stringify([page.settings.interests, page.settings.mutedWords])} settings={page.settings} onSave={changes => saveSettings(changes)} />
-        <Section title={<>People <span>{page.people.length}</span></>} aside={page.people.length > 8 && <SearchBox value={peopleQuery} onChange={setPeopleQuery} placeholder="Find a person" />} footer="Star someone to move their posts up. Pausing hides someone's posts and keeps what's stored. It doesn't lower what you pay X, because everyone arrives in one shared request." list>
-          {people.map(person => <Person key={person.id} person={person} favorite={page.settings.favorites.includes(person.id)} favorites={page.settings.favorites} onSave={changes => saveSettings(changes)} onChanged={reload} embedded={embedded} />)}
-        </Section>
-        <SectionKeep section="x" />
+        <WhatYouSee settings={page.settings} onSave={changes => saveSettings(changes)} />
+        <ListFold id="settings-x-people" title="People" count={page.people.length} notes={[active < page.people.length && `${(page.people.length - active).toLocaleString()} quieted`]} find={page.people.length > 8 && <SearchBox value={peopleQuery} onChange={setPeopleQuery} placeholder="Find a person" />}
+          hint="Star someone to move their posts up. Quieting hides someone's posts and keeps what's stored. It doesn't lower what you pay X, because everyone arrives in one shared request.">
+          {people.map(person => <Person key={person.id} person={person} favorite={page.settings.favorites.includes(person.id)} onSave={changes => saveSettings(changes)} onChanged={reload} embedded={embedded} />)}
+        </ListFold>
+        <SectionKeep section="x" id="settings-x-keep" />
+      </> : <>
+        <SectionRefresh section="x" id="settings-x-collecting" onlyIfCustom />
+        <SectionKeep section="x" id="settings-x-keep" onlyIfCustom />
       </>}
       {hasPeople ? [agentGroup, accountGroup] : [accountGroup, agentGroup]}
     </DetailPage>
@@ -988,7 +1027,7 @@ export function YouTubeTakeoutImport({ onChanged }: { onChanged?(): Promise<void
   });
 
   return (
-    <Section title="Import from Google Takeout" footer="This opens Google Takeout with only YouTube selected. Click All YouTube data included, click Deselect all, check only subscriptions, then click Next step and Create export. Wait a few minutes for Google's email, then choose the Takeout .zip or subscriptions.csv here. Channels collect through public feeds with no Google account or API key.">
+    <Section id="settings-youtube-import" title="Import from Google Takeout" footer="This opens Google Takeout with only YouTube selected. Click All YouTube data included, click Deselect all, check only subscriptions, then click Next step and Create export. Wait a few minutes for Google's email, then choose the Takeout .zip or subscriptions.csv here. Channels collect through public feeds with no Google account or API key.">
       <LinkRow url="https://takeout.google.com/takeout/custom/youtube">Open Google Takeout (YouTube)</LinkRow>
       <Row label="Takeout .zip or subscriptions.csv" htmlFor="youtube-takeout-csv" stacked>
         <input id="youtube-takeout-csv" type="file" accept=".csv,.zip,text/csv,application/zip,application/x-zip-compressed" disabled={busy} onChange={event => { void choose(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} />
@@ -1026,11 +1065,14 @@ export function YouTubePage({ embedded }: { embedded?: boolean } = {}) {
   return (
     <DetailPage title="YouTube" embedded={embedded} status={status} actions={has ? <><ReadLink hash="youtube" /><CollectNow section="youtube" /></> : undefined}>
       <SectionOverview section="youtube" one="channel" empty="No channels yet. Import subscriptions.csv from Google Takeout below, connect your account, or add a channel from Connections." action={<ActionRow onClick={() => openConnections('youtube')}>Add a channel</ActionRow>} />
-      {has && <>
+      {has ? <>
         <Latest path="/items?connectorId=youtube&limit=3" read="youtube" />
         <SectionRefresh section="youtube" />
         <SectionKeep section="youtube" />
-        <ChildList title="Channels" connectorId="youtube" parent="youtube" empty="" embedded={embedded} />
+        <ChildList title="Channels" connectorId="youtube" parent="youtube" embedded={embedded} />
+      </> : <>
+        <SectionRefresh section="youtube" onlyIfCustom />
+        <SectionKeep section="youtube" onlyIfCustom />
       </>}
       {account?.onThisComputer !== false && <YouTubeTakeoutImport />}
       {account && (
@@ -1058,11 +1100,14 @@ export function BlueskyPage({ embedded, onNavigate }: { embedded?: boolean; onNa
     <DetailPage title="Bluesky" embedded={embedded} status={connected ? `@${account?.account?.username}` : 'Not connected'} actions={has ? <><ReadLink hash="bluesky" onNavigate={onNavigate} /><CollectNow section="bluesky" /></> : undefined}>
       {account && !connected && !has && <Overview state="off" headline="Not connected. Enter your Bluesky handle below to collect from the people you follow. No password or key is needed." />}
       {(connected || has) && <SectionOverview section="bluesky" one="person" many="people" empty="Connected, but nobody is here to collect from yet. Under Account below, check who you follow." />}
-      {has && <>
+      {has ? <>
         <Latest path="/items?connectorId=bluesky&limit=3" read="bluesky" onNavigate={onNavigate} />
         <SectionRefresh section="bluesky" />
         <SectionKeep section="bluesky" />
-        <ChildList title="People" connectorId="bluesky" parent="bluesky" empty="" embedded={embedded} />
+        <ChildList title="People" connectorId="bluesky" parent="bluesky" embedded={embedded} />
+      </> : <>
+        <SectionRefresh section="bluesky" onlyIfCustom />
+        <SectionKeep section="bluesky" onlyIfCustom />
       </>}
       {!has && accountGroup}
       {connected && <BlueskyAccess />}
@@ -1150,7 +1195,7 @@ export function MastodonPage({ embedded, onNavigate }: { embedded?: boolean; onN
     </form>
   );
   const accountGroup = (connected || form) && (
-    <Section title="Account" footer={connected && account ? 'Collecting reads public posts through your server. Followers-only posts and direct messages stay there.' : undefined}>
+    <Section id="settings-mastodon-account" title="Account" footer={connected && account ? 'Collecting reads public posts through your server. Followers-only posts and direct messages stay there.' : undefined}>
       {connected && account && <MastodonFollows account={account} onChanged={onChanged} />}
       {form && (connected ? <DisclosureRow summary="Change account or token">{form}</DisclosureRow> : form)}
     </Section>
@@ -1159,15 +1204,18 @@ export function MastodonPage({ embedded, onNavigate }: { embedded?: boolean; onN
     <DetailPage title="Mastodon" embedded={embedded} status={connected ? `@${account?.account?.username}` : 'Not connected'} actions={has ? <><ReadLink hash="mastodon" onNavigate={onNavigate} />{connected && <CollectNow section="mastodon" />}</> : undefined}>
       {account && !connected && !has && <Overview state="off" headline={sending ? 'Not connected. Add your access token below to collect from the people you follow.' : 'Not connected. This can only be set up on the computer running fn internet.'} />}
       {(connected || has) && <SectionOverview section="mastodon" one="person" many="people" stopped={connected ? undefined : sending ? 'Not connected, so nothing new is being collected. Connect again below.' : 'Not connected, so nothing new is being collected. This can only be set up on the computer running fn internet.'} empty={account?.reconciliation.lastCheckedAt ? "Connected, but you don't follow anyone yet." : 'Connected, but nobody is here to collect from yet. Start collecting below.'} />}
-      {has && <>
+      {has ? <>
         <Latest path="/items?connectorId=mastodon&limit=3" read="mastodon" onNavigate={onNavigate} />
         <SectionRefresh section="mastodon" />
         <SectionKeep section="mastodon" />
-        <ChildList title="People" connectorId="mastodon" parent="mastodon" empty="" embedded={embedded} />
+        <ChildList title="People" connectorId="mastodon" parent="mastodon" embedded={embedded} />
+      </> : <>
+        <SectionRefresh section="mastodon" onlyIfCustom />
+        <SectionKeep section="mastodon" onlyIfCustom />
       </>}
       {!has && accountGroup}
       {connected && mastodon && (
-        <Section title="Agent" footer={ACCESS_HINT}>
+        <Section id="settings-mastodon-agent" title="Agent" footer={ACCESS_HINT}>
           <Switch label="Use my Mastodon account" hint={mastodon.connected ? `As @${mastodon.username}. At most ${mastodon.dailyLimit} clicks a day.` : 'Connect your account below first.'} checked={mastodon.allowed} disabled={busy} onChange={next => void run(async () => setSending(await agentApi<AgentSending>('/agent/sending', { method: 'PATCH', body: { mastodon: next } })))} />
         </Section>
       )}
@@ -1176,31 +1224,13 @@ export function MastodonPage({ embedded, onNavigate }: { embedded?: boolean; onN
   );
 }
 
-function SectionPage({ title, section, read, parent, noun, empty }: { title: string; section: 'rss'; read: string; parent: string; noun: string; empty: string }) {
-  const { sources } = useApp();
-  const count = sources.filter(source => source.connectorId === section).length;
-  return (
-    <DetailPage title={title} status={plural(count, noun)} actions={count ? <>{read && <ReadLink hash={read} />}<CollectNow section={section} /></> : undefined}>
-      <SectionOverview section={section} one={noun} empty={empty} action={<LinkRow href="#connections">Add a {noun}</LinkRow>} />
-      {count > 0 && <>
-        <Latest path={`/items?connectorId=${section}&limit=3`} read={read || undefined} />
-        <SectionRefresh section={section} />
-        <SectionKeep section={section} />
-        <ChildList title={title} connectorId={section} parent={parent} empty="" />
-      </>}
-    </DetailPage>
-  );
-}
-
-/** Standalone detail view for the Websites section; per-source settings live in SourceSettingsSheet and accounts in SettingsModal. */
+/** What an address naming one source shows. Its settings live in SourceSettingsSheet, and a section's in SettingsModal. */
 export function ConnectionDetail() {
   const { openSourceSettings, route, sources } = useApp();
-  if (route.connectionId === 'websites') return <SectionPage title="Websites" section="rss" read="" parent="websites" noun="website" empty="No websites yet." />;
   const source = sources.find(row => row.id === route.sourceId);
-  const back = route.from === 'websites' ? 'connection/websites' : 'connections';
-  if (!source) return <DetailPage title="Connection" status=" " back={back}><Empty title="This connection isn't here" detail="It may have been removed." /></DetailPage>;
+  if (!source) return <DetailPage title="Connection" status=" " back="connections"><Empty title="This connection isn't here" detail="It may have been removed." /></DetailPage>;
   return (
-    <DetailPage title={source.name} status=" " back={back}>
+    <DetailPage title={source.name} status=" " back="connections">
       <Empty title={source.name} detail="Source settings open in their own sheet.">
         <button type="button" className="btn btn-primary" onClick={() => openSourceSettings(source.id)}>Open source settings</button>
       </Empty>

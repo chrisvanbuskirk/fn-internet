@@ -1,10 +1,12 @@
 import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Globe, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
 import type { ImageAskAttachment } from '../lib/image-viewer.ts';
-import { agentApi, agentFree, ask, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, askAgain, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useAgentStatus, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
+import { ranOut, runsOut } from '../lib/card-expiry.ts';
 import { answerCopy, copyToClipboard, type CopyMessage } from '../lib/chat-copy.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
+import { askOnHome } from '../lib/home-frame.ts';
 import { native } from '../lib/native.ts';
 import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchLink, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
 import { api, noteAudioUrl } from '../lib/api.ts';
@@ -18,6 +20,8 @@ import { audioTime } from '../lib/podcasts.ts';
 import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
 import { SECTION_NAMES } from '../lib/refresh.ts';
 import { singleCitationKey, storedWorkingLabel, unlinkedSearchLinks, verifiedAnswerInlineOptions, workingLabel } from '../lib/live-turn.ts';
+import { canRetryLiveExchange, notReadyReason } from '../lib/runtimes.ts';
+import { wasStopped } from '../../../src/core/stopped.ts';
 import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { useMentions } from './Mentions.tsx';
@@ -29,11 +33,21 @@ const ACCOUNT_LOGIN_LABEL: Record<string, string> = {
   'grok-build': 'Grok account',
 };
 
-export function loginLabel({ id, method, plan, provider }: AgentRuntimeStatus): string {
+export function loginLabel({ id, method, plan, provider, ready }: AgentRuntimeStatus): string {
+  if (!ready) return 'not ready';
   if (id === 'local-model') return provider || 'local server';
   if (method === 'apiKey') return 'API key, billed to that key';
   if (method === 'subscription') return plan ? `${plan} plan` : (ACCOUNT_LOGIN_LABEL[id] ?? 'account');
   return 'signed in';
+}
+
+/** Hover detail for the quiet composer footer so hostnames, plans, and version notes stay available without clutter. */
+export function runtimeTooltip(runtime: AgentRuntimeStatus): string {
+  const parts = [loginLabel(runtime)];
+  if (!runtime.versionChecked && runtime.version) {
+    parts.push(`version ${runtime.version} (not yet checked by this app)`);
+  }
+  return parts.join(' · ');
 }
 
 const CITED_LENGTH = 72;
@@ -493,7 +507,10 @@ const exchangeCopy = (exchange: Exchange): CopyMessage => ({
   cards: exchange.proposals.map(({ card, state, message }) => ({ title: card.title, changes: card.changes, state, outcome: message })),
 });
 
-const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', declined: 'Not changed.', expired: 'This ran out without being applied.' };
+const SETTLED: Partial<Record<Proposal['state'], string>> = { applied: 'Done.', declined: 'Not changed.', expired: 'This ran out, and nothing was changed. Ask again if you still want it.' };
+
+/** The longest a browser's timer can wait. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbound: 'Uses the web', cost: 'Can cost money', send: 'Under your name', removes: 'Removes stored items' };
 
@@ -501,11 +518,33 @@ const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbou
  * What the agent wants to do, put to the person as a choice. The words are the app's own account of what happens, never
  * the model's, so a misled model can't misdescribe what a click does.
  */
-export function ProposalCard({ card, state, decision, message, notice, applyDisabled = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; applyDisabled?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
+export function ProposalCard({ card, state: given, decision, message, notice, applyDisabled = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; applyDisabled?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
   const { announce, fail, navigate } = useApp();
   const [audioRemoved, setAudioRemoved] = useState(false);
   const [removingAudio, setRemovingAudio] = useState(false);
+  const [lapsed, setLapsed] = useState(() => ranOut(card.expiresAt));
+  // One that runs out while it's on screen says so then, rather than when it's clicked.
+  const state = given === 'open' && lapsed ? 'expired' : given;
+  useEffect(() => {
+    if (state !== 'open') return;
+    const look = () => { if (ranOut(card.expiresAt)) setLapsed(true); };
+    const timer = setTimeout(look, Math.min(Math.max(0, Date.parse(card.expiresAt) - Date.now()) + 50, MAX_TIMER_MS));
+    // A timer doesn't count time asleep.
+    window.addEventListener('focus', look);
+    return () => { clearTimeout(timer); window.removeEventListener('focus', look); };
+  }, [card.expiresAt, state]);
+  const until = state === 'open' ? runsOut(card.expiresAt) : null;
   const open = state === 'open' || state === 'working';
+  // Yes and No can't be pressed once one is, and then they go. Focus stays on the card, so the keyboard carries on from it.
+  const root = useRef<HTMLDivElement>(null);
+  const chose = useRef(false);
+  const choose = (choice: 'apply' | 'decline') => { chose.current = true; onChoose(choice); };
+  useEffect(() => {
+    if (state === 'open' || !chose.current) return;
+    if (state !== 'working') chose.current = false;
+    const at = document.activeElement;
+    if (!at || at === document.body || (at instanceof HTMLButtonElement && at.disabled && root.current?.contains(at))) root.current?.focus({ preventScroll: true });
+  }, [state]);
   const isWebSearch = isWebSearchCard(card);
   const level = isWebSearch && card.level === 'outbound' ? 'Web search' : LEVEL_LABEL[card.level];
   const isAudioCost = !isWebSearch && card.level === 'cost' && /audio/i.test(card.title);
@@ -522,13 +561,14 @@ export function ProposalCard({ card, state, decision, message, notice, applyDisa
     } catch (error) { fail(error); } finally { setRemovingAudio(false); }
   };
   return (
-    <div className={`proposal proposal-${card.level} is-${state}`}>
+    <div ref={root} tabIndex={-1} role="group" aria-label={card.title} className={`proposal proposal-${card.level} is-${state}`}>
       {level && <p className="proposal-cost-label">{level}</p>}
       <p className="proposal-title">{card.title.replace(/[.!?]?$/, '?')}</p>
+      <ul>{card.changes.map(change => <li key={change}>{change}</li>)}</ul>
+      {/* On every card made after reading, and amber only where a yes spends, sends, or removes, so amber keeps meaning something. */}
       {card.afterReading && open && (isWebSearch
         ? <p className="proposal-note">Suggested after reading an article. Check the query above before searching.</p>
-        : <p className="proposal-warning">The agent had read feed text when it suggested this, and that text can try to steer it. Apply this only if it's what you asked for.</p>)}
-      <ul>{card.changes.map(change => <li key={change}>{change}</li>)}</ul>
+        : <p className={['cost', 'send', 'removes'].includes(card.level) ? 'proposal-warning' : 'proposal-note'}>The agent had read feed text when it suggested this, and that text can try to steer it. Apply this only if it's what you asked for.</p>)}
       {open ? (
         <>
           <div className="actions">
@@ -537,13 +577,13 @@ export function ProposalCard({ card, state, decision, message, notice, applyDisa
               className="reply reply-yes"
               disabled={state === 'working' || applyDisabled}
               title={applyDisabled ? 'Waiting for the current answer to finish…' : undefined}
-              onClick={() => onChoose('apply')}
+              onClick={() => choose('apply')}
             >
               {applying
                 ? <><RefreshCw size={13} className="spinning" aria-hidden="true" /> {isAudioCost ? 'Generating audio…' : isWebSearch ? 'Searching…' : 'Working…'}</>
                 : card.level === 'cost' ? 'Yes, approve the cost' : card.level === 'send' ? 'Yes, send it' : card.level === 'removes' ? 'Yes, remove them' : 'Yes'}
             </button>
-            <button type="button" className="reply" disabled={state === 'working'} onClick={() => onChoose('decline')}>
+            <button type="button" className="reply" disabled={state === 'working'} onClick={() => choose('decline')}>
               {declining ? 'Declining…' : 'No'}
             </button>
           </div>
@@ -555,6 +595,7 @@ export function ProposalCard({ card, state, decision, message, notice, applyDisa
             </p>
           )}
           {state === 'open' && notice && <p className="hint" role="status">{notice}</p>}
+          {until && <p className="hint">{until}</p>}
         </>
       ) : state === 'failed' ? <p className="error-text" role="alert">{message}</p> : <p className="proposal-outcome">{message ?? SETTLED[state]}</p>}
       {state === 'applied' && audioNoteId && (
@@ -597,7 +638,8 @@ export function Replies({ threadKey }: { threadKey: string }) {
   const busy = useAgentBusy();
   const offered = thread?.replies;
   if (!offered || busy || thread.exchanges.some(exchange => exchange.running)) return null;
-  const typeOwn = () => (document.querySelector<HTMLElement>(`[data-ask-field="${CSS.escape(threadKey)}"]`) ?? document.querySelector<HTMLElement>('[data-ask-field]'))?.focus();
+  // Home's field is out of the way while an item is open, and Home brings it back.
+  const typeOwn = () => threadKey.startsWith('home:') ? askOnHome() : (document.querySelector<HTMLElement>(`[data-ask-field="${CSS.escape(threadKey)}"]`) ?? document.querySelector<HTMLElement>('[data-ask-field]'))?.focus();
   return (
     <div className="replies" role="group" aria-label="Suggested replies">
       {offered.replies.map(reply => <button key={reply} type="button" className="reply" onClick={() => void agentFree().then(free => { if (free) void ask(threadKey, offered.scope, reply, offered.runtime, offered.model, true); })}>{reply}</button>)}
@@ -852,13 +894,14 @@ export function runtimeChoices(runtime: AgentRuntimeStatus, choices?: readonly A
 }
 
 /** Agent runtime switcher `<select>` shared across FirstUseNotice, AskField, and Agent Composer. */
-export function RuntimeSelect({ runtime, choices, disabled }: {
+export function RuntimeSelect({ runtime, choices, disabled, title }: {
   runtime: AgentRuntimeStatus;
   choices: readonly AgentRuntimeStatus[];
   disabled?: boolean;
+  title?: string;
 }) {
   return (
-    <select className="ask-runtime" aria-label="Agent" value={runtime.id} disabled={disabled} onChange={event => chooseRuntime(event.currentTarget.value)}>
+    <select className="ask-runtime" aria-label="Agent" title={title} value={runtime.id} disabled={disabled} onChange={event => chooseRuntime(event.currentTarget.value)}>
       {choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.ready ? '' : ' (unavailable)'}</option>)}
     </select>
   );
@@ -913,10 +956,32 @@ function LiveProposalCard({ threadKey, chatId, exchangeId, exchangeRunning, prop
   );
 }
 
+/** Why an answer isn't a whole one. The person's own Stop is said plainly, and only a failure looks like one. */
+export function AnswerEnded({ error, onAgain }: { error: string; onAgain?: (() => void) | undefined }) {
+  const stopped = wasStopped(error);
+  return (
+    <div className={`answer-ended${stopped ? '' : ' answer-error'}`} role={stopped ? 'status' : 'alert'}>
+      <p className={stopped ? 'hint' : 'error-text'}>{error}</p>
+      {onAgain && <button type="button" className="btn btn-small" onClick={onAgain}>Try again</button>}
+    </div>
+  );
+}
+
+/** The agent in use can't answer: why, and the way to the setting that fixes it. */
+export function NotReady({ runtime }: { runtime: AgentRuntimeStatus }) {
+  return <p className="ask-state" role="status">{notReadyReason(runtime)} <AgentSettingsLink /></p>;
+}
+
+export function AgentSettingsLink() {
+  const { openSettings } = useApp();
+  return <button type="button" className="text-btn" onClick={() => openSettings('agent')}>Open agent settings</button>;
+}
+
 /** The conversation for one item or section, shown in the same type as what it is about. */
-export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void }) {
+export function Answers({ threadKey, onOpen, onChanged, onAgain }: { threadKey: string; onOpen(item: CitedItem): void; onChanged(item?: Item, removed?: { itemId?: string; sourceId?: string }): void; onAgain?: ((exchangeId: number) => void) | undefined }) {
   const { fail } = useApp();
   const thread = useThread(threadKey);
+  const status = useAgentStatus();
   const busy = useAgentBusy();
   const last = useRef<HTMLDivElement>(null);
   const prevCount = useRef(0);
@@ -937,6 +1002,13 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
     return scheduleScrollToBottom(last, nearBottomRef, { fallbackIntoView: newTurn });
   }, [count, busy, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, repliesSig, attachSig, nearBottomRef]);
   if (!count) return repliesSig ? <div ref={last}><Replies threadKey={threadKey} /></div> : null;
+  // Only for the last question, when the runtime is ready and nothing irreversible already ran.
+  const again = latest && canRetryLiveExchange(latest, busy, threadKey, status.runtimes)
+    ? () => {
+      if (onAgain) onAgain(latest.id);
+      else void askAgain(threadKey, latest.id).catch(fail);
+    }
+    : undefined;
   return (
     <section className="answers" aria-label="Answers" aria-live="polite">
       {thread!.exchanges.map((exchange, index) => (
@@ -950,13 +1022,13 @@ export function Answers({ threadKey, onOpen, onChanged }: { threadKey: string; o
               <LiveProposalCard key={proposal.card.id} threadKey={threadKey} chatId={thread!.threadId} exchangeId={exchange.id} exchangeRunning={exchange.running} proposal={proposal} onChanged={onChanged} />
             ))}
             {exchange.running && <Working tool={exchange.tool ?? null} label={exchange.status} />}
-            {exchange.error && <p className="error-text answer-error" role="alert">{exchange.error}</p>}
+            {exchange.error && <AnswerEnded error={exchange.error} onAgain={index === count - 1 ? again : undefined} />}
             {exchange.continuations?.map(continuation => (
               <div key={continuation.id} className="answer answer-continuation">
                 {continuation.text && <AnswerText text={continuation.text} running={!continuation.complete} cited={continuation.citations} links={continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
                 <AnswerAttachments ready={continuation.complete} feeds={continuation.feeds} links={continuation.links} shows={continuation.shows} text={continuation.text} cited={continuation.citations} chatId={thread!.threadId} messageId={continuation.id} />
                 {!continuation.complete && !continuation.error && <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />}
-                {continuation.error && <p className="error-text answer-error" role="alert">{continuation.error}</p>}
+                {continuation.error && <AnswerEnded error={continuation.error} />}
                 {continuation.complete && continuation.text && (
                   <AnswerActions message={{ role: 'assistant', text: continuation.text, error: continuation.error, citations: continuation.citations, cards: [] }} rawText={continuation.text} noteTitle={exchange.question} speechId={`chat:${continuation.id}`} />
                 )}
@@ -999,7 +1071,7 @@ export function ModelMenu({ runtime, value, disabled, onChange }: { runtime: str
   const standard = models.find(model => model.isDefault);
   const shown = models.some(model => model.id === value && !model.isDefault) ? value! : '';
   return <> · <select className="ask-runtime" aria-label="Model" value={shown} disabled={disabled} onChange={event => onChange(event.currentTarget.value || null)}>
-    <option value="">{standard && !/^default\b/i.test(standard.name) ? `Default (${standard.name})` : 'Default'}</option>
+    <option value="">{standard && !/^default\b/i.test(standard.name) ? standard.name : 'Default'}</option>
     {models.filter(model => !model.isDefault).map(model => <option key={model.id} value={model.id} title={model.description ?? undefined}>{model.name}</option>)}
   </select></>;
 }
@@ -1012,7 +1084,7 @@ export function BusyElsewhere() {
 }
 
 /**
- * Asks about one item or section. Without a ready agent there is no field at all. A story has one chat, and a section
+ * Asks about one item or section. With no agent picked and none ready there is no field at all. A story has one chat, and a section
  * one a day, which the server finds, so a question here carries it on. That chat stays with the agent that started it,
  * the same as in the Agent view, and New chat is how to start over or switch agents.
  */
@@ -1046,7 +1118,7 @@ export const AskField = forwardRef<HTMLInputElement, {
   useEffect(() => { setAttachedImage(null); }, [threadKey]);
   // A story's or section's chat keeps the agent it began with. Home's requests are each their own chat, so they don't.
   const carried = placed && Boolean(thread?.threadId) ? thread! : null;
-  const kept = carried?.runtime ? choices.find(entry => entry.id === carried.runtime) : undefined;
+  const kept = carried?.runtime ? [chosen, ...choices].find(entry => entry.id === carried.runtime) : undefined;
   const runtime = kept ?? chosen;
   const unready = Boolean(carried?.runtime && !kept);
   const newChat = carried && <button type="button" className="text-btn" title={scope.kind === 'item' ? 'Start a new chat about this, with any agent. This one stays in the Agent view.' : 'Start a new chat about this section, with any agent. This one stays in the Agent view.'} onClick={() => startNewChat(threadKey)}>New chat</button>;
@@ -1080,8 +1152,8 @@ export const AskField = forwardRef<HTMLInputElement, {
     return () => window.removeEventListener('fn:ask-prefill', onPrefill);
   }, [threadKey, scope.kind]);
   // The notice shows once, beside the item. The list's field waits for it.
-  if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that is not ready here. {newChat}</p>;
-  if (!noticed) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} choices={!kept ? choices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
+  if (unready) return <p className={`${className} ask-state`}>This chat uses an agent that isn't ready here. <AgentSettingsLink /> · {newChat}</p>;
+  if (!noticed && runtime.ready) return showNotice ? <div className={className}><FirstUseNotice runtime={runtime} choices={!kept ? choices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div> : null;
   const switcherChoices = runtimeChoices(runtime, choices);
   const submit = () => {
     const question = draft.trim();
@@ -1162,16 +1234,25 @@ export const AskField = forwardRef<HTMLInputElement, {
           : <button type="submit" className="icon-btn send-btn" title="Ask" aria-label="Ask" disabled={!draft.trim() || !runtime.ready}><ArrowUp size={15} /></button>}
       </div>
       <BusyElsewhere />
-      {!runtime.ready && <p className="ask-state" role="status">{runtime.name} is unavailable{runtime.problem ? `: ${runtime.problem}` : '.'}</p>}
+      {!runtime.ready && <NotReady runtime={runtime} />}
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
       <p className="ask-state">
-        {switcherChoices.length > 1 && !kept
-          ? <RuntimeSelect runtime={runtime} choices={switcherChoices} disabled={busy} />
-          : runtime.name}{runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />} · {loginLabel(runtime)}
-        {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
+        <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!kept} model={model} onModelChange={setModel} busy={busy} />
         {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
         {newChat && !busy && <> · {newChat}</>}
       </p>
     </form>
   );
 });
+
+/** Quiet runtime, model, and API-key indicator shared by AskField and the Agent composer. */
+export function RuntimeFooter({ runtime, choices, canSwitch, model, onModelChange, busy }: { runtime: AgentRuntimeStatus; choices: AgentRuntimeStatus[]; canSwitch: boolean; model: string | null; onModelChange(model: string | null): void; busy: boolean }) {
+  const tip = runtimeTooltip(runtime);
+  return <>
+    {canSwitch && choices.length > 1
+      ? <RuntimeSelect runtime={runtime} choices={choices} disabled={busy} title={tip} />
+      : <span title={tip}>{runtime.name}</span>}
+    {runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={onModelChange} />}
+    {runtime.ready && runtime.method === 'apiKey' && <span title="API key, billed to that key"> · API key</span>}
+  </>;
+}

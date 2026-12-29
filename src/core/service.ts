@@ -6,22 +6,25 @@ import type { BackupSettings, CollectionReason, CollectionRun, ItemReferences, B
 import { citationParts } from './citations.js';
 import type { PodcastDigestWindow } from './podcast-digest.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, renameSync } from 'node:fs';
+import { existsSync, renameSync, statfsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, listBackups, pruneAutomaticBackups } from './backups.js';
+import { checkedBackupFolder, copyBackupToFolder, createBackup, deleteBackup, isUsableSqliteBackup, listBackups, pruneAutomaticBackups, secondCopyProblem } from './backups.js';
+import { FAULT_WORDS, knownReason, libraryFault, OfflineError } from './failures.js';
 import { DeviceAccess } from './devices.js';
-import { CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, ONBOARDING_STATE, searchTerms, Store } from './store.js';
+import { BACKUP_SETTINGS, CHANGES_GONE_DAYS, HOME_FIRST_DESIGN, LIBRARY_FILE, ONBOARDING_STATE, searchTerms, Store } from './store.js';
 import { afterField, readItemPosition } from './item-position.js';
 import { ImageCache, KeptImages } from './images.js';
 import type { QueueChange, UpNextPlan } from './podcast-types.js';
-import { BriefingAudioStore, estimateSpeechCost, maxSpeechChars, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
+import { BriefingAudioStore, estimateSpeechCost, maxSpeechChars, noteTextDigest, noteToSpokenText, type NoteAudioMeta } from './briefing-audio.js';
 import { PodcastLibrary, AudioMissing, PodcastError } from './podcasts.js';
 import { Threads } from './threads.js';
+import { X_THREAD_MAX_MICROS, X_THREAD_MAX_POSTS, X_THREAD_MAX_REPLIES } from '../connectors/x.js';
 import { Inbox } from './inbox.js';
 import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchLibrary, searchPodcastTranscripts, type LibraryResearch, type ResearchOptions } from './research.js';
 import { imageUrl } from '../connectors/images.js';
+import { neverConnected, networkWords } from '../connectors/network.js';
 import { fetchFeed, fetchImage, fetchPage, parseFeedUrl, parsePageUrl, WEBSITE_FEED_BYTES, type FeedFetcher, type ImageFetcher, type PageFetcher } from '../connectors/http.js';
 import { classifyPublicFetchError, extractPublicArticle, pageContents } from './pages.js';
 import { defaultElevenLabsCostMultiplier, ELEVENLABS_DEFAULT_MODEL, ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_MODEL_PATTERN, ELEVENLABS_PRESET_MODELS, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsModels, listElevenLabsVoices, OPENAI_DEFAULT_VOICE, OPENAI_REALTIME_MODEL, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsModelsFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechAudioMime, type SpeechModelOption, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
@@ -34,7 +37,7 @@ import { ChannelAccess } from './channels.js';
 import { fetchXHome } from '../connectors/x-home.js';
 import { DAY_MS, DEFAULT_KEEP, keepCutoff, keepsLess, MAX_KEEP_DAYS, withinKeep, type Keep } from './retention.js';
 import { atSlot, DEFAULT_REFRESH_HOURS, clockLabel, HOME_TIMES_MAX, homeDay, homeSlot, nextClock, homeTimesRefusal, isDue, nextRun, parseClock, SCHEDULE_SECTIONS, type HomeTime, type ScheduleSection } from './schedule.js';
-import { budgetDay, POST_COST_MICROS, POSTS_PER_CHECK, rankXItems, X_COOLDOWN_MS, xFeedSettings, xFollowCheck, type XFeedSettings } from './x-feed.js';
+import { budgetDay, POST_COST_MICROS, POSTS_PER_CHECK, rankXItems, X_COOLDOWN_MS, xFeedSettings, xFeedSettingsPatch, xFeedSettingsRevision, xFollowCheck, type XFeedSettings, type XFeedSettingsPatch } from './x-feed.js';
 import { CATALOG, CATALOG_SECTIONS } from './catalog.js';
 import { directoryAddInput, DirectorySearch, DirectorySearchError, ONLINE_DIRECTORIES, onlineDirectories, podcastReader, type DirectoryKind, type DirectorySearchInput, type DirectoryTopInput } from './directory-search.js';
 import { lookUpYoutubeChannel, youtubeChannelFeed, youtubeChannelFromFeed, type YoutubeAuth } from '../connectors/youtube-search.js';
@@ -53,7 +56,7 @@ import { createRssConnector } from '../connectors/rss.js';
 import { AccountError, AccountManager, type AccountManagerOptions, type AccountProvider, type FollowPage } from './accounts.js';
 import { assign, checkPage, cleanAssignments, continuingList, fillMore, fillPage, HomeChoiceError, type CheckedPage, type NoteForPage, type PageNode, HomeRefused, MAX_ITEMS, MAX_PAGE_BYTES, MORE_BATCH, MORE_LIMIT, moreKey, newWords, storedAssignments, type Assignments, type ItemForPage, type PageSource } from './home.js';
 import { HOME_STARTERS } from './home-starters.js';
-import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, FullTextMode, FullTextPauseReason, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemFetchTextResult, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SourceFetchTextResult, SourceFullTextStatus, SyncResult, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
+import type { AccountStatus, FeedImportResult, SubscriptionKind, ChangeFeed, AccountSourceProposal, AccountSourceProvider, AccountReconcileResult, ConnectionPlanInput, Connector, CredentialDefinition, CredentialStatus, KeysStatus, DailyEdition, Edition, EditionSelection, FeedSearchResult, FoundFeed, FullTextMode, FullTextPauseReason, HomeDesign, HomeDesignList, HomeMore, HomeSchedule, HomeVersion, HomeView, Item, ItemFetchTextResult, ItemPage, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, ScheduledJob, Source, SourceFetchTextResult, SourceFullTextStatus, SyncResult, ThreadCost, ThreadView, Person, PeoplePage, InboxEvent, InboxPage, InboxRefresh, BackupFile, LibraryBackup, Note, XFollowCheckStop, SourceView, PositionedPage } from './types.js';
 import { isValidModelId, MOST_BATCH, MOST_PEOPLE_AT_ONCE, type ItemText, type PersonMention } from './types.js';
 
 export { HomeChoiceError } from './home.js';
@@ -169,7 +172,6 @@ const webSearchSettingsInput = z.object({
 );
 const LOCAL_MODEL_CHAT_ENDPOINTS = 'agent.localModel.chatEndpoints';
 const LOCAL_MODEL_AUTOMATION_ENDPOINTS = 'agent.localModel.automationEndpoints';
-const MAX_CHAT_ENDPOINT_BINDINGS = 200;
 
 const personPosition = (person: { name: string; id: string }) => Buffer.from(JSON.stringify([person.name.toLowerCase(), person.id]), 'utf8').toString('base64url');
 /** Where to continue a list of people kept newest post first. Someone with no posts yet has no time, and comes last. */
@@ -234,6 +236,12 @@ const changesInput = z.object({ since: z.string().max(80).optional(), limit: z.n
 export class ChangesError extends Error {}
 /** A day's selection that can't be picked again, because it isn't a day that's kept. */
 export class EditionError extends Error {}
+export class ThisComputerOnlyError extends Error {
+  override name = 'ThisComputerOnlyError';
+}
+export class StaleStateError extends Error {
+  override name = 'StaleStateError';
+}
 
 /** How long a device's `Idempotency-Key` holds its first answer. */
 export const REQUEST_KEY_HOURS = 24;
@@ -245,12 +253,35 @@ export class RequestKeyError extends Error {}
 const settled = (value: unknown): unknown => Array.isArray(value) ? value.map(settled)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, entry]) => [key, settled(entry)]))
   : value;
+function isTimeoutError(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error) || depth > 4) return false;
+  if (error.name === 'TimeoutError') return true;
+  if ('code' in error && error.code === 'ETIMEDOUT') return true;
+  if (['Feed request timed out.', 'Provider request timed out.', 'That feed took too long to read.'].includes(error.message)) return true;
+  return error.cause !== undefined && isTimeoutError(error.cause, depth + 1);
+}
+
+const NETWORK_DROP_CODES: ReadonlySet<string> = new Set(['ECONNRESET', 'EPIPE', 'ENETDOWN', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND']);
+const NETWORK_DROP_MESSAGES: ReadonlySet<string> = new Set([
+  'Feed response was interrupted.',
+  'Provider response was interrupted.',
+  'Feed host resolves to a non-public address.',
+  'Provider host resolves to a non-public address.',
+]);
+
+function isNetworkDrop(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error) || depth > 4) return false;
+  if ('code' in error && typeof error.code === 'string' && NETWORK_DROP_CODES.has(error.code)) return true;
+  if (NETWORK_DROP_MESSAGES.has(error.message)) return true;
+  return error.cause !== undefined && isNetworkDrop(error.cause, depth + 1);
+}
+
 function collectionFailure(error: unknown, fallback: CollectionReason = 'failed'): CollectionReason {
   if (error instanceof z.ZodError) return 'invalid_response';
   if (error instanceof CredentialsUnavailable) return 'credentials_locked';
   if (error instanceof ProviderBusyError) return 'rate_limited';
   if (!(error instanceof Error)) return fallback;
-  if (error.name === 'TimeoutError' || ['Feed request timed out.', 'Provider request timed out.', 'That feed took too long to read.'].includes(error.message)) return 'timeout';
+  if (isTimeoutError(error)) return 'timeout';
   // Only the transport's fixed HTTP message is recognized. A publisher's own words never enter the event.
   const status = error instanceof ProviderRefusedError && error.status ? error.status
     : Number(/^(?:Feed|Provider) returned HTTP (\d{3})\.$/.exec(error.message)?.[1]);
@@ -277,6 +308,29 @@ function usableItem(row: unknown): z.output<typeof incomingItem> | null {
  */
 const ONE_SERVICE: ReadonlySet<string> = new Set(['youtube', 'bluesky', 'mastodon']);
 export const DOWN_AFTER = 3;
+/** How many places are asked before this computer is taken to be offline, and how long an answer that it isn't holds. */
+const REACH_HOSTS = 4;
+const ONLINE_FOR_MS = 4_000;
+/** Where a kind of source is read from, for the ones that don't say it themselves. */
+const SERVICE_HOSTS: Readonly<Record<string, string>> = { youtube: 'www.youtube.com', bluesky: 'public.api.bsky.app', x: 'api.x.com' };
+function hostOf(source: Source): string | null {
+  const { url, instance } = source.config as { url?: unknown; instance?: unknown };
+  if (typeof instance === 'string') return instance;
+  if (typeof url === 'string' && URL.canParse(url)) {
+    const parsed = new URL(url);
+    return parsed.port && parsed.port !== '443' ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+  }
+  return SERVICE_HOSTS[source.connectorId] ?? null;
+}
+
+const MULTI_PART_TLDS: ReadonlySet<string> = new Set(['co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'com.au', 'net.au', 'org.au', 'co.jp', 'co.nz', 'com.br', 'co.za']);
+function registrableDomain(target: string): string {
+  const host = target.replace(/^\[([^\]]+)\](?::\d+)?$/, '$1').replace(/:\d+$/, '').toLowerCase();
+  const labels = host.split('.').filter(Boolean);
+  if (labels.length <= 2) return host;
+  const tail2 = labels.slice(-2).join('.');
+  return MULTI_PART_TLDS.has(tail2) ? labels.slice(-3).join('.') : tail2;
+}
 /**
  * How many sources a refresh reads at once, by lane, and the lanes run side by side. Websites, podcasts, and YouTube's
  * feeds share one, because every feed is parsed in turn by one reader that lets only four wait (`MOST_WAITING` in
@@ -383,6 +437,8 @@ const COMPACT_MIN_BYTES = 1_048_576;
 const COMPACT_MIN_SHARE = 0.25;
 // A long gap since the last clean up may mean the clock is wrong, and what goes doesn't come back by itself.
 const BACKUP_AFTER_GAP_MS = 30 * DAY_MS;
+// Enough at once that a slip would hurt. A copy from the last day already covers it, so clearing out many sources makes one.
+const LARGE_REMOVAL = 100;
 const keepRule = z.union([z.literal('all'), z.number().int().min(1).max(MAX_KEEP_DAYS)]);
 const retentionChange = z.discriminatedUnion('scope', [
   z.strictObject({ scope: z.literal('default'), keep: keepRule }),
@@ -458,6 +514,13 @@ export class InternetService {
   speechVoicesFetcher: ElevenLabsVoicesFetcher = listElevenLabsVoices;
   /** Lists the user's ElevenLabs TTS models on explicit request. Replaced in tests so nothing really goes out. */
   speechModelsFetcher: ElevenLabsModelsFetcher = listElevenLabsModels;
+  /**
+   * Whether any of these hosts can be connected to. The app's own programs set it. Without it, as in a test, this computer
+   * is taken to be online.
+   */
+  reach: ((hosts: readonly string[]) => Promise<boolean>) | null = null;
+  /** Refreshes that stopped partway because this computer went offline. */
+  private readonly cutOff = new WeakSet<CollectionRun>();
   private readonly briefingAudio: BriefingAudioStore;
   /** Incremented whenever the local model endpoint or saved API key changes (not on model-only or search-provider edits) so stale probes/turns invalidate immediately. */
   private localModelGen = 0;
@@ -487,7 +550,7 @@ export class InternetService {
     this.dataPath = resolve(dataDir);
     this.credentials = new CredentialStore(resolve(dataDir), accountOptions.keyStore ? { keyStore: accountOptions.keyStore } : {});
     this.accounts = new AccountManager(resolve(dataDir), { ...accountOptions, credentials: this.credentials });
-    this.store = new Store(resolve(dataDir));
+    this.store = new Store(resolve(dataDir), { now: this.now });
     this.podcasts = new PodcastLibrary(this.store, this.dataPath, this.now, () => this.todayIds(), () => this.elevenLabsApiKey());
     this.briefingAudio = new BriefingAudioStore(this.dataPath);
     this.images = new ImageCache(imageFetcher);
@@ -513,10 +576,23 @@ export class InternetService {
       item: id => this.store.itemGet(id),
       connector: id => this.connectors.get(id),
       target: item => this.threadTarget(item),
+      cost: item => this.threadCost(item),
+      reserve: (item, cost) => this.threadReserve(item, cost),
       // Bluesky's conversations are public and need nothing. Mastodon's go through the person's own server, with the
-      // token that was checked against it, as collection does.
+      // token that was checked against it, as collection does. X uses OAuth or a saved developer bearer token.
       access: async connectorId => {
         if (connectorId === 'bluesky') return {};
+        if (connectorId === 'x') {
+          if (this.credentials.locked()) return null;
+          const identity = this.accounts.accountIdentity('x');
+          if (identity) {
+            const accessToken = await this.accounts.accessToken('x');
+            this.accounts.assertIdentity('x', identity);
+            return accessToken ? { accessToken } : null;
+          }
+          const bearerToken = this.credentials.get('x.bearerToken');
+          return bearerToken ? { accessToken: bearerToken } : null;
+        }
         const account = connectorId === 'mastodon' && !this.credentials.locked() ? this.channels.mastodonAccount() : null;
         const accessToken = account ? this.credentials.get('mastodon.accessToken') : undefined;
         return account && accessToken ? { instance: account.instance, accessToken } : null;
@@ -529,7 +605,7 @@ export class InternetService {
 
   close(): void { this.podcasts.close(); this.store.close(); }
 
-  status(): LibraryStatus { return { ...this.store.status(), collecting: this.collecting() }; }
+  status(): LibraryStatus { return { ...this.store.status(), collecting: this.collecting(), libraryId: this.store.libraryId() }; }
 
   onboardingGet(onThisComputer: boolean): OnboardingView {
     const raw = this.store.settingGet(ONBOARDING_STATE);
@@ -542,7 +618,7 @@ export class InternetService {
       state.status === 'in_progress'
       || (state.status === 'pending' && counts.sourceCount === 0 && counts.total === 0)
     );
-    return { state, shouldShow };
+    return { state, shouldShow, libraryId: this.store.libraryId() };
   }
 
   onboardingUpdate(input: unknown): OnboardingView {
@@ -762,23 +838,50 @@ export class InternetService {
     };
   }
 
-  /** Adds or takes away X's hidden words or topics, leaving the rest of the list as it is. Local, free, and nothing is removed. */
+  /** Adds or takes away X's hidden words or topics atomically, leaving the rest of the list intact on both forward and Undo operations. */
   xWords(input: unknown): { list: XWordList; added: string[]; removed: string[]; total: number; undo: string } {
     const term = z.string().trim().min(1).max(60);
     const { list, add, remove } = z.object({ list: z.enum(['hidden', 'topics']), add: z.array(term).max(10).default([]), remove: z.array(term).max(10).default([]) })
       .strict().refine(value => value.add.length + value.remove.length > 0, 'Provide a word to add or remove.').parse(input);
     const { key, most, label } = X_WORD_LISTS[list];
-    const current = this.xFeed().settings;
-    const had = current[key];
-    const going = new Set(remove.map(word => word.toLowerCase()));
-    const kept = had.filter(word => !going.has(word.toLowerCase()));
-    const known = new Set(kept.map(word => word.toLowerCase()));
-    const added = [...new Map(add.map(word => [word.toLowerCase(), word])).values()].filter(word => !known.has(word.toLowerCase()));
-    if (kept.length + added.length > most) throw new AccountError(`X keeps up to ${most} ${label}. Take some away first.`);
-    this.xFeedConfigure({ ...current, [key]: [...kept, ...added] });
+    const identity = this.accounts.accountIdentity('x');
+    if (!identity) throw new AccountError('Connect your X account before changing X words.');
+    this.accounts.assertIdentity('x', identity);
+    const accountId = identity.id;
+    const { added, removed, total } = this.store.atomically(() => {
+      const current = this.store.xFeedState(accountId).settings;
+      const had = current[key];
+      const going = new Set(remove.map(word => word.toLowerCase()));
+      const kept = had.filter(word => !going.has(word.toLowerCase()));
+      const known = new Set(kept.map(word => word.toLowerCase()));
+      const nextAdded = [...new Map(add.map(word => [word.toLowerCase(), word])).values()].filter(word => !known.has(word.toLowerCase()));
+      const nextRemoved = had.filter(word => going.has(word.toLowerCase()));
+      if (kept.length + nextAdded.length > most) throw new AccountError(`X keeps up to ${most} ${label}. Take some away first.`);
+      const nextList = [...kept, ...nextAdded];
+      this.store.xConfigure(accountId, { ...current, [key]: nextList }, false);
+      return { added: nextAdded, removed: nextRemoved, total: nextList.length };
+    });
     return {
-      list, added, removed: had.filter(word => going.has(word.toLowerCase())), total: kept.length + added.length,
-      undo: this.undoKeep(`Changed X's ${label}.`, () => { this.xFeedConfigure({ ...this.xFeed().settings, [key]: had }); }),
+      list, added, removed, total,
+      undo: this.undoKeep(`Changed X's ${label}.`, () => {
+        const currentIdentity = this.accounts.accountIdentity('x');
+        if (!currentIdentity || currentIdentity.id !== accountId) {
+          throw new AccountError('Your X account changed, so that edit can no longer be taken back here.');
+        }
+        this.accounts.assertIdentity('x', currentIdentity);
+        this.store.atomically(() => {
+          const current = this.store.xFeedState(accountId).settings;
+          const nowList = current[key];
+          const removeLower = new Set(added.map(word => word.toLowerCase()));
+          const remaining = nowList.filter(word => !removeLower.has(word.toLowerCase()));
+          const present = new Set(remaining.map(word => word.toLowerCase()));
+          const restored = removed.filter(word => !present.has(word.toLowerCase()));
+          if (remaining.length + restored.length > most) {
+            throw new AccountError(`X keeps up to ${most} ${label}. Remove one before undoing.`);
+          }
+          this.store.xConfigure(accountId, { ...current, [key]: [...remaining, ...restored] }, false);
+        });
+      }),
     };
   }
 
@@ -843,17 +946,59 @@ export class InternetService {
     return address ? this.images.get(address) : undefined;
   }
 
-  /** Which post a conversation is read around. A Mastodon post needs its number on the server it came through. */
+  /** Which post a conversation is read around. A Mastodon post needs its number on the server it came through; X needs a numeric post ID and connected X credentials. */
   private threadTarget(item: Item): { ref?: string } | { refusal: string } {
+    if (item.connectorId === 'x') {
+      if (!/^[0-9]{1,19}$/.test(item.externalId.trim())) return { refusal: 'This X post cannot be matched to a conversation.' };
+      if (!this.credentials.locked() && !this.accounts.accountIdentity('x') && !this.credentials.get('x.bearerToken')) {
+        return { refusal: 'Connect X in Settings to load conversations.' };
+      }
+      return {};
+    }
     if (item.connectorId !== 'mastodon') return {};
     const ref = this.store.itemProviderRef(item.id);
     if (!ref) return { refusal: 'This post was collected before conversations could be read. Posts collected from now on have them.' };
     const account = this.channels.mastodonAccount();
-    if (!account) return { refusal: 'Connect Mastodon on its page in Connections to read its conversations.' };
+    if (!account) return { refusal: 'Connect Mastodon on its page in Settings to read its conversations.' };
     let instance: unknown;
     try { instance = this.store.sourceGet(item.sourceId).config.instance; } catch { return { refusal: 'This post came from a source that was removed.' }; }
     // Its number only means something on the server it came through, and the token only goes to the server it was checked against.
     return instance === account.instance ? { ref } : { refusal: 'This post came through another Mastodon server.' };
+  }
+
+  private threadCost(item: Item): ThreadCost | null {
+    if (item.connectorId !== 'x') return null;
+    const hasOAuth = !this.credentials.locked() && Boolean(this.accounts.accountIdentity('x'));
+    return {
+      maxMicros: X_THREAD_MAX_MICROS,
+      maxPosts: X_THREAD_MAX_POSTS,
+      summary: `Loads up to ${X_THREAD_MAX_REPLIES} recent replies (from the last 7 days) plus this post, its parent, and any quoted post. Costs up to $0.20 on your X API account${hasOAuth ? ' and counts against your daily X allowance' : ''}.`,
+      confirmRequired: true,
+    };
+  }
+
+  private async threadReserve(item: Item, cost: ThreadCost) {
+    if (item.connectorId !== 'x' || this.credentials.locked()) return { settle() {} };
+    const identity = this.accounts.accountIdentity('x');
+    if (!identity) return { settle() {} };
+    const reserved = this.store.reserveXSpend(identity.id, cost.maxMicros, this.now());
+    if (!reserved) {
+      const { remainingMicros } = this.store.xBudget(identity.id, this.now());
+      const format = (micros: number) => `$${(micros / 1_000_000).toFixed(micros % 10_000 ? 3 : 2)}`;
+      return { error: `Today's X allowance has ${format(remainingMicros)} left and loading an X conversation can cost up to ${format(cost.maxMicros)}. Raise your daily allowance in Settings → X.` };
+    }
+    return {
+      settle: (actualMicros: number | null) => {
+        if (actualMicros === null) return;
+        const refund = Math.max(0, cost.maxMicros - Math.max(0, actualMicros));
+        if (refund > 0) this.store.releaseXSpend(identity.id, reserved.days, refund);
+      },
+    };
+  }
+
+  /** Whether loading this item's conversation spends money and requires explicit confirmation and approval permission. */
+  threadRequiresConfirmation(id: string): boolean {
+    return this.threads.requiresConfirmation(z.string().min(1).max(200).parse(id));
   }
 
   /** The conversation around a post, as far as it's been read. Never makes a request. */
@@ -862,8 +1007,8 @@ export class InternetService {
   }
 
   /** Reads the conversation around a post from its provider, within the app's limits. Nothing is written to the library. */
-  threadLoad(id: string): Promise<ThreadView> {
-    return this.threads.load(z.string().min(1).max(200).parse(id));
+  threadLoad(id: string, options: { confirm?: boolean } = {}): Promise<ThreadView> {
+    return this.threads.load(z.string().min(1).max(200).parse(id), options);
   }
 
   /** Has a conversation read again every 15 minutes for two hours. The server's schedule does the reading. */
@@ -903,6 +1048,10 @@ export class InternetService {
   /** Call before anything that saves a key, because it can make this library's key, and that can't happen mid-request without blocking. */
   prepareCredentials(waitMs?: number, options?: { thisComputer?: boolean }): Promise<void> { return this.credentials.prepare(waitMs, options); }
   credentialMode() { return this.credentials.mode(); }
+  /** Text from an error nobody planned for, with every saved key taken out, for the log. */
+  withoutSecrets(text: string): string { return this.credentials.redact(text); }
+  /** Wires OS credential-store load/unlock failures into the server failure log without leaking secrets. */
+  setCredentialStoreFailureReporter(reporter: (error: unknown) => void): void { this.credentials.setStoreFailureReporter(reporter); }
   /** Moves plain key files into encrypted ones. Only a person on this computer starts this. */
   credentialMigrate(waitMs?: number) { return this.credentials.migrate(waitMs); }
   /** Finishes a move a person began, if something stopped it. */
@@ -949,7 +1098,7 @@ export class InternetService {
   localModelSettings(): LocalModelSettings | null {
     const raw = this.store.settingGet(LOCAL_MODEL_SETTING);
     if (!raw || typeof raw !== 'object') return null;
-    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; searchProvider?: unknown; endpointId?: unknown };
+    const record = raw as { baseUrl?: unknown; defaultModel?: unknown; searchProvider?: unknown; endpointId?: unknown; keyBoundEndpointId?: unknown };
     const baseUrl = typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '';
     if (!baseUrl) return null;
     const defaultModel = typeof record.defaultModel === 'string' && record.defaultModel.trim()
@@ -962,7 +1111,12 @@ export class InternetService {
     const endpointId = typeof record.endpointId === 'string' && record.endpointId.trim()
       ? record.endpointId.trim()
       : createHash('sha256').update(baseUrl).digest('hex').slice(0, 16);
-    return { baseUrl, defaultModel, searchProvider, endpointId };
+    const keyBoundEndpointId = record.keyBoundEndpointId === null
+      ? null
+      : typeof record.keyBoundEndpointId === 'string' && record.keyBoundEndpointId.trim()
+        ? record.keyBoundEndpointId.trim()
+        : undefined;
+    return { baseUrl, defaultModel, searchProvider, endpointId, ...(keyBoundEndpointId !== undefined ? { keyBoundEndpointId } : {}) };
   }
 
   /** Explicitly saved default search provider for local models (even if currently unavailable), or null if set to Ask in chat. */
@@ -980,12 +1134,16 @@ export class InternetService {
     return this.configuredSearchProviders().includes(chosen) ? chosen : null;
   }
 
-  /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked or unreadable. */
-  localModelApiKeyStatus(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean } {
+  /** Reads the optional encrypted API key for the local or Tailscale model server without throwing if locked, unreadable, or unbound to the current endpoint. */
+  localModelApiKeyStatus(): { value: string | undefined; configured: boolean; locked: boolean; unreadable: boolean; unbound?: boolean } {
+    const settings = this.localModelSettings();
+    const isUnbound = (configured: boolean): boolean =>
+      configured && (!settings || (settings.keyBoundEndpointId !== undefined && settings.keyBoundEndpointId !== settings.endpointId));
     if (this.credentials.locked()) {
       try {
         const status = this.credentials.status('localModel.apiKey');
-        return { value: undefined, configured: status.configured, locked: status.configured, unreadable: false };
+        const unbound = isUnbound(status.configured);
+        return { value: undefined, configured: status.configured, locked: status.configured && !unbound, unreadable: false, ...(unbound ? { unbound: true } : {}) };
       } catch {
         return { value: undefined, configured: false, locked: false, unreadable: true };
       }
@@ -993,6 +1151,9 @@ export class InternetService {
     try {
       const status = this.credentials.status('localModel.apiKey');
       if (!status.configured) return { value: undefined, configured: false, locked: false, unreadable: false };
+      if (isUnbound(true)) {
+        return { value: undefined, configured: true, locked: false, unreadable: false, unbound: true };
+      }
       const value = this.credentials.get('localModel.apiKey');
       return { value, configured: true, locked: false, unreadable: false };
     } catch {
@@ -1061,13 +1222,17 @@ export class InternetService {
     }
 
     const trimmedUrl = parsed.baseUrl === null ? '' : parsed.baseUrl.trim();
+    if (!trimmedUrl && typeof validatedSecret === 'string') {
+      throw new LocalModelConfigError('Enter a server URL before saving an API key.', 'baseUrl');
+    }
+    const normalized = trimmedUrl ? parseLocalModelUrl(trimmedUrl).href : '';
+    if (typeof validatedSecret === 'string') {
+      await this.prepareCredentials(undefined, { thisComputer: true });
+    }
     const existing = this.localModelSettings();
     const existingKey = this.localModelApiKeyStatus();
 
     if (!trimmedUrl) {
-      if (typeof validatedSecret === 'string') {
-        throw new LocalModelConfigError('Enter a server URL before saving an API key.', 'baseUrl');
-      }
       const hadConfigOrKey = Boolean(existing || existingKey.configured || existingKey.unreadable);
       // Always clear any stored bearer key when disconnecting so it cannot be re-sent to a different server later.
       if (existingKey.configured || existingKey.unreadable || validatedSecret === null) {
@@ -1076,30 +1241,16 @@ export class InternetService {
       this.store.settingRemove(LOCAL_MODEL_SETTING);
       if (hadConfigOrKey) this.localModelGen += 1;
     } else {
-      const normalized = parseLocalModelUrl(trimmedUrl).href;
       const urlChanged = Boolean(existing && existing.baseUrl !== normalized);
-      // Never silently reuse an existing bearer token against a different server URL.
-      if (urlChanged && (existingKey.configured || existingKey.unreadable) && validatedSecret === undefined) {
+      const unboundKey = Boolean((!existing || existingKey.unbound) && (existingKey.configured || existingKey.unreadable));
+      // Never silently reuse an existing bearer token against a different or newly configured server URL.
+      if ((urlChanged || unboundKey) && (existingKey.configured || existingKey.unreadable) && validatedSecret === undefined) {
         throw new LocalModelConfigError(
-          'When changing the server URL, enter the new server API key or remove the saved key first.',
+          unboundKey
+            ? 'A saved API key from an earlier server is still on this computer. Enter this server’s API key or remove the saved key first.'
+            : 'When changing the server URL, enter the new server API key or remove the saved key first.',
           'apiKey',
         );
-      }
-
-      // Apply credential changes before updating the endpoint URL so a failed key write never leaves the new URL active with the old key.
-      let keyChanged = false;
-      if (validatedSecret === null) {
-        keyChanged = existingKey.configured || existingKey.unreadable;
-        if (keyChanged) this.credentials.remove('localModel.apiKey');
-      } else if (typeof validatedSecret === 'string') {
-        const prevSecret = existingKey.configured ? (() => {
-          try { return this.credentials.get('localModel.apiKey'); } catch { return null; }
-        })() : null;
-        keyChanged = existingKey.unreadable || prevSecret !== validatedSecret;
-        if (keyChanged) {
-          await this.prepareCredentials(undefined, { thisComputer: true });
-          this.credentials.set('localModel.apiKey', validatedSecret);
-        }
       }
 
       const nextDefault = validatedDefault !== undefined
@@ -1109,16 +1260,88 @@ export class InternetService {
       const nextSearchProvider = validatedSearchProvider !== undefined
         ? validatedSearchProvider
         : (existing?.searchProvider ?? null);
-      const endpointOrAuthChanged = !existing || urlChanged || keyChanged;
       const endpointId = !urlChanged && existing?.endpointId ? existing.endpointId : randomUUID();
-      this.store.settingSet(LOCAL_MODEL_SETTING, {
+      const keptBoundKey = validatedSecret === undefined && !urlChanged && !unboundKey && existingKey.configured;
+      const nextSettingsBase: LocalModelSettings = {
         baseUrl: normalized,
         defaultModel: nextDefault,
         searchProvider: nextSearchProvider,
         endpointId,
-      });
-      if (endpointOrAuthChanged) {
+        keyBoundEndpointId: keptBoundKey ? endpointId : null,
+      };
+      const prevSecret = existing && existingKey.configured && !existingKey.unbound ? (() => {
+        try { return this.credentials.get('localModel.apiKey'); } catch { return null; }
+      })() : null;
+      const keyChanged = validatedSecret === null
+        ? (existingKey.configured || existingKey.unreadable)
+        : typeof validatedSecret === 'string'
+          ? (existingKey.unreadable || unboundKey || prevSecret !== validatedSecret)
+          : false;
+      const endpointOrAuthChanged = !existing || urlChanged || keyChanged;
+
+      // Never attach a replacement key to the old endpoint if the DB write fails, and never leave an old or orphaned key
+      // usable on a new endpoint if credential persistence or rollback fails:
+      // 1) Quarantine/remove any prior or orphaned key first when changing URLs or clearing unbound keys.
+      // 2) Persist endpoint settings with keyBoundEndpointId: null.
+      // 3) Persist the replacement key.
+      // 4) Bind keyBoundEndpointId: endpointId only after both endpoint and key are durable.
+      if (validatedSecret === null && (existingKey.configured || existingKey.unreadable)) {
+        this.credentials.remove('localModel.apiKey');
         this.localModelGen += 1;
+        try {
+          this.store.settingSet(LOCAL_MODEL_SETTING, nextSettingsBase);
+        } catch (error) {
+          if (existing && prevSecret) {
+            try { this.credentials.set('localModel.apiKey', prevSecret); } catch { /* Fail closed without key. */ }
+          }
+          throw error;
+        }
+      } else if (typeof validatedSecret === 'string') {
+        if ((urlChanged || unboundKey) && (existingKey.configured || existingKey.unreadable)) {
+          this.credentials.remove('localModel.apiKey');
+          this.localModelGen += 1;
+        }
+        try {
+          this.store.settingSet(LOCAL_MODEL_SETTING, nextSettingsBase);
+        } catch (error) {
+          if (urlChanged && existing && prevSecret) {
+            try { this.credentials.set('localModel.apiKey', prevSecret); } catch { /* Fail closed without key. */ }
+          }
+          throw error;
+        }
+        try {
+          if (keyChanged || urlChanged || unboundKey) this.credentials.set('localModel.apiKey', validatedSecret);
+        } catch (error) {
+          // Roll back endpoint settings explicitly UNBOUND (keyBoundEndpointId: null) so a partially written replacement
+          // credential on disk can NEVER be treated as bound to `existing` unless `prevSecret` is durably restored and verified.
+          let rolledBack = false;
+          try {
+            if (existing) this.store.settingSet(LOCAL_MODEL_SETTING, { ...existing, keyBoundEndpointId: null });
+            else this.store.settingRemove(LOCAL_MODEL_SETTING);
+            rolledBack = true;
+          } catch { /* Fail closed: keyBoundEndpointId stays null. */ }
+          if (rolledBack && existing && prevSecret) {
+            let restored = false;
+            try {
+              this.credentials.set('localModel.apiKey', prevSecret);
+              restored = this.credentials.get('localModel.apiKey') === prevSecret;
+            } catch { /* Leave unbound and remove best-effort below. */ }
+            if (restored) {
+              try { this.store.settingSet(LOCAL_MODEL_SETTING, { ...existing, keyBoundEndpointId: existing.endpointId }); } catch { /* Fail closed unbound. */ }
+            } else {
+              try { this.credentials.remove('localModel.apiKey'); } catch { /* Fail closed unbound. */ }
+            }
+          } else {
+            try { this.credentials.remove('localModel.apiKey'); } catch { /* Fail closed unbound. */ }
+          }
+          this.localModelGen += 1;
+          throw error;
+        }
+        this.store.settingSet(LOCAL_MODEL_SETTING, { ...nextSettingsBase, keyBoundEndpointId: endpointId });
+        if (endpointOrAuthChanged) this.localModelGen += 1;
+      } else {
+        this.store.settingSet(LOCAL_MODEL_SETTING, nextSettingsBase);
+        if (endpointOrAuthChanged) this.localModelGen += 1;
       }
     }
   }
@@ -1133,12 +1356,22 @@ export class InternetService {
 
   localModelChatEndpointSet(chatId: string, endpointId: string): void {
     const raw = this.store.settingGet(LOCAL_MODEL_CHAT_ENDPOINTS);
+    const liveChats = new Set(this.store.chatIds());
+    liveChats.add(chatId);
     const entries = raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? Object.entries(raw as Record<string, unknown>).filter(([k, v]) => k !== chatId && typeof v === 'string' && v.length > 0)
+      ? Object.entries(raw as Record<string, unknown>).filter(([k, v]) => k !== chatId && liveChats.has(k) && typeof v === 'string' && v.length > 0)
       : [];
     entries.push([chatId, endpointId]);
-    const trimmed = entries.slice(-MAX_CHAT_ENDPOINT_BINDINGS);
-    this.store.settingSet(LOCAL_MODEL_CHAT_ENDPOINTS, Object.fromEntries(trimmed));
+    this.store.settingSet(LOCAL_MODEL_CHAT_ENDPOINTS, Object.fromEntries(entries));
+  }
+
+  localModelChatEndpointDelete(chatId: string): void {
+    const raw = this.store.settingGet(LOCAL_MODEL_CHAT_ENDPOINTS);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const next = { ...(raw as Record<string, unknown>) };
+    if (!(chatId in next)) return;
+    delete next[chatId];
+    this.store.settingSet(LOCAL_MODEL_CHAT_ENDPOINTS, next);
   }
 
   localModelAutomationEndpointGet(id: string): string | null {
@@ -1197,30 +1430,96 @@ export class InternetService {
     const ranked = rankXItems(candidates,state.settings,this.store.xSavedSources(),this.now(),parsed.mode==='latest');
     const items = ranked.slice(parsed.offset,parsed.offset+parsed.limit);
     return { items, total: ranked.length, limit: parsed.limit, offset: parsed.offset, nextOffset: parsed.offset+items.length<ranked.length ? parsed.offset+items.length : null,
-      account, people, settings: state.settings, budget: this.store.xBudget(accountId,this.now()), spent: this.xSpent(accountId), lastCheckedAt:state.lastCheckedAt, lastAttemptAt:state.lastAttemptAt, lastError:state.lastError, mode:parsed.mode };
+      account, people, settings: state.settings, settingsRevision: xFeedSettingsRevision(accountId, state.settings), budget: this.store.xBudget(accountId,this.now()), spent: this.xSpent(accountId), lastCheckedAt:state.lastCheckedAt, lastAttemptAt:state.lastAttemptAt, lastError:state.lastError, mode:parsed.mode };
   }
 
-  xFeedConfigure(input: XFeedSettings & { activateFollows?: boolean }) {
-    const {activateFollows,...settings} = xFeedSettings.extend({activateFollows:z.boolean().default(false)}).parse(input);
+  xFeedConfigure(input: XFeedSettings & { activateFollows?: boolean; expectedRevision?: string }, guard: { onThisComputer?: boolean } = {}) {
+    const { activateFollows, expectedRevision, ...settings } = xFeedSettings.extend({
+      activateFollows: z.boolean().default(false),
+      expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    }).parse(input);
     const identity = this.accounts.accountIdentity('x');
     if (!identity) throw new AccountError('Connect your X account before starting collection.');
-    // Reconciliation can make a prior favorite absent; retain that preference for a future refollow.
-    const ids = new Set([...this.store.xSources(identity.id).map(source=>source.id), ...this.store.xFeedState(identity.id).settings.favorites]);
-    if (settings.favorites.some(id=>!ids.has(id))) throw new AccountError('Choose favorites from the connected account’s follows.');
-    settings.favorites = [...new Set(settings.favorites)];
-    settings.interests = [...new Map(settings.interests.map(term=>[term.toLowerCase(),term])).values()];
-    settings.mutedWords = [...new Map(settings.mutedWords.map(term=>[term.toLowerCase(),term])).values()];
-    this.accounts.assertIdentity('x',identity);
-    this.store.xConfigure(identity.id,settings,activateFollows);
+    this.accounts.assertIdentity('x', identity);
+    const onThisComputer = guard.onThisComputer ?? true;
+    this.store.atomically(() => {
+      const current = this.store.xFeedState(identity.id).settings;
+      if (expectedRevision !== undefined && xFeedSettingsRevision(identity.id, current) !== expectedRevision) {
+        throw new StaleStateError('X settings changed in another window or device. Reload and try again.');
+      }
+      if (!onThisComputer && settings.dailyBudgetCents > Math.max(100, current.dailyBudgetCents)) {
+        throw new ThisComputerOnlyError('A daily allowance above this can only be set on this computer.');
+      }
+      if (!onThisComputer && settings.enabled && this.xCollectingStartsFollowCheck()) {
+        throw new ThisComputerOnlyError('This brings back X\'s weekly follow check, which is outside the daily allowance, so it can only be done on this computer.');
+      }
+      // Reconciliation can make a prior favorite absent; retain that preference for a future refollow.
+      const ids = new Set([...this.store.xSources(identity.id).map(source => source.id), ...current.favorites]);
+      if (settings.favorites.some(id => !ids.has(id))) throw new AccountError('Choose favorites from the connected account’s follows.');
+      settings.favorites = [...new Set(settings.favorites)];
+      settings.interests = [...new Map(settings.interests.map(term => [term.toLowerCase(), term])).values()];
+      settings.mutedWords = [...new Map(settings.mutedWords.map(term => [term.toLowerCase(), term])).values()];
+      this.store.xConfigure(identity.id, settings, activateFollows);
+    });
     return this.xFeed();
   }
 
-  xFeedRefresh(options: { force?: boolean; limit?: number } = {}, by: RefreshStartedBy = 'app') {
+  /** Atomically updates only the supplied X settings fields so ranking edits never overwrite concurrent budget or collection changes. */
+  xFeedPatch(input: XFeedSettingsPatch, guard: { onThisComputer?: boolean } = {}) {
+    const parsed = xFeedSettingsPatch.parse(input);
+    const identity = this.accounts.accountIdentity('x');
+    if (!identity) throw new AccountError('Connect your X account before starting collection.');
+    this.accounts.assertIdentity('x', identity);
+    const onThisComputer = guard.onThisComputer ?? true;
+    this.store.atomically(() => {
+      const current = this.store.xFeedState(identity.id).settings;
+      if (parsed.expectedRevision !== undefined && xFeedSettingsRevision(identity.id, current) !== parsed.expectedRevision) {
+        throw new StaleStateError('X settings changed in another window or device. Reload and try again.');
+      }
+      if (!onThisComputer && parsed.dailyBudgetCents !== undefined && parsed.dailyBudgetCents > Math.max(100, current.dailyBudgetCents)) {
+        throw new ThisComputerOnlyError('A daily allowance above this can only be set on this computer.');
+      }
+      if (!onThisComputer && parsed.enabled === true && this.xCollectingStartsFollowCheck()) {
+        throw new ThisComputerOnlyError('This brings back X\'s weekly follow check, which is outside the daily allowance, so it can only be done on this computer.');
+      }
+      const ids = new Set([...this.store.xSources(identity.id).map(source => source.id), ...current.favorites]);
+      let favorites = current.favorites;
+      if (parsed.favorites !== undefined) {
+        if (parsed.favorites.some(id => !ids.has(id))) throw new AccountError('Choose favorites from the connected account’s follows.');
+        favorites = [...new Set(parsed.favorites)];
+      } else if (parsed.favorite !== undefined) {
+        if (parsed.favorite.value && !ids.has(parsed.favorite.id)) throw new AccountError('Choose favorites from the connected account’s follows.');
+        favorites = parsed.favorite.value
+          ? [...new Set([...current.favorites, parsed.favorite.id])]
+          : current.favorites.filter(id => id !== parsed.favorite!.id);
+        if (favorites.length > 500) throw new AccountError('X keeps up to 500 favorite people.');
+      }
+      const merged: XFeedSettings = {
+        enabled: parsed.enabled ?? current.enabled,
+        dailyBudgetCents: parsed.dailyBudgetCents ?? current.dailyBudgetCents,
+        favorites,
+        interests: parsed.interests !== undefined
+          ? [...new Map(parsed.interests.map(term => [term.toLowerCase(), term])).values()]
+          : current.interests,
+        mutedWords: parsed.mutedWords !== undefined
+          ? [...new Map(parsed.mutedWords.map(term => [term.toLowerCase(), term])).values()]
+          : current.mutedWords,
+      };
+      this.store.xConfigure(identity.id, merged, Boolean(parsed.activateFollows));
+    });
+    return this.xFeed();
+  }
+
+  xFeedRefresh(options: { force?: boolean; limit?: number; expectedRevision?: string } = {}, by: RefreshStartedBy = 'app') {
     return this.collectX(options, collectionRun(by, 'x', this.now()), []);
   }
 
-  private async collectX(options: { force?: boolean; limit?: number }, run: CollectionRun, chosen: Source[]) {
-    const {force,limit} = z.object({force:z.boolean().default(false),limit:z.number().int().min(5).max(50).default(50)}).strict().parse(options);
+  private async collectX(options: { force?: boolean; limit?: number; expectedRevision?: string }, run: CollectionRun, chosen: Source[]) {
+    const { force, limit, expectedRevision } = z.object({
+      force: z.boolean().default(false),
+      limit: z.number().int().min(5).max(50).default(50),
+      expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    }).strict().parse(options);
     const identity = this.accounts.accountIdentity('x');
     const people = identity ? this.store.xSources(identity.id).filter(source => source.enabled) : [];
     const unavailable = this.credentials.locked() ? 'credentials_locked' : 'not_connected';
@@ -1240,7 +1539,11 @@ export class InternetService {
       return {status:'skipped' as const,reason:'not_connected',fetched:0,inserted:0};
     }
     const token = randomUUID();
-    const reserved = this.store.reserveXPosts(identity.id,token,this.now(),force,limit);
+    const reserved = this.store.reserveXPosts(identity.id, token, this.now(), force, limit, expectedRevision);
+    if (reserved.reason === 'stale') {
+      this.store.atomically(() => finish('failed'));
+      throw new StaleStateError('X account or settings changed since this refresh was approved. Ask again before collecting.');
+    }
     if (reserved.reason) {
       const reason = reserved.reason;
       this.store.atomically(() => finish(reason));
@@ -1249,11 +1552,21 @@ export class InternetService {
     this.store.atomically(() => {
       for (const target of targets) this.store.collection.started(run.id, target.id);
     });
+    const skipOffline = () => {
+      this.store.atomically(() => {
+        this.store.releaseXSpend(identity.id, reserved.days, reserved.limit * POST_COST_MICROS);
+        this.store.xFeedPutBack(identity.id, token, reserved.previousAttemptAt);
+        finish('offline');
+      });
+      this.cutOff.add(run);
+      return { status: 'skipped' as const, reason: 'offline' as const, fetched: 0, inserted: 0, budget: this.store.xBudget(identity.id, this.now()) };
+    };
     let access: string | undefined;
     try {
       access = await this.accounts.accessToken('x');
-      if (!access) throw new AccountError('X no longer has a saved sign-in. Reconnect X in Connections.');
+      if (!access) throw new AccountError('X no longer has a saved sign-in. Reconnect X in Settings.');
     } catch (error) {
+      if (!force && neverConnected(error) && await this.looksOffline()) return skipOffline();
       // Nothing went to X, so it charged nothing, and the allowance goes back.
       const message = `X collection didn't start: ${this.accountProblem(error) ?? 'signing in to X failed.'} Nothing was sent to X, so nothing was charged.`;
       this.store.atomically(() => {
@@ -1281,6 +1594,16 @@ export class InternetService {
       const inserted = this.store.commitXPosts(identity.id,token,this.now(),reserved.days,reserved.limit,batch.returned,batch.newestId,posts, { run, people, filtered });
       return {status:'ok' as const,fetched:batch.returned,inserted,hasMore:batch.hasMore,budget:this.store.xBudget(identity.id,this.now())};
     } catch (error) {
+      if (neverConnected(error)) {
+        if (!force && await this.looksOffline()) return skipOffline();
+        const message = 'X couldn\'t be reached. Nothing was sent to it, so nothing was charged, and the allowance is back.';
+        this.store.atomically(() => {
+          this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*POST_COST_MICROS);
+          this.store.xFeedError(identity.id,token,message);
+          finish('service_unavailable');
+        });
+        return {status:'error' as const,error:message,fetched:0,inserted:0,budget:this.store.xBudget(identity.id,this.now())};
+      }
       const code = error instanceof Error ? /HTTP (\d{3})/.exec(error.message)?.[1] : undefined;
       const why = code === '402' ? ' X says the developer account has no credit left.' : code === '401' || code === '403' ? ' X refused the sign-in or the app\'s access.' : code === '429' ? ' X asked the app to slow down.' : '';
       const message = `X collection could not finish${code ? ` (provider HTTP ${code})` : ''}.${why} Check your account access and X credit balance. The reserved allowance is retained to prevent uncertain requests from exceeding the local limit.`;
@@ -1367,6 +1690,8 @@ export class InternetService {
   }): Promise<AccountReconcileResult> {
     const token = randomUUID();
     const empty = { provider: spec.provider, added: 0, existing: 0, removed: 0, restored: 0, total: 0, checkedAt: null, nextCheckAt: null } as const;
+    const prevReconcile = this.store.reconciliationStatus(spec.provider, spec.accountId, spec.intervalHours);
+    let fetchedAnyPage = false;
     try {
       const acquired = this.store.acquireReconciliation(spec.provider, spec.accountId, token, new Date(this.now()), spec.force);
       if (acquired !== 'acquired') return { ...empty, ...spec.timing(), status: 'skipped', reason: acquired };
@@ -1385,6 +1710,7 @@ export class InternetService {
       for (let index = 0; index < 100; index++) {
         assertCurrent();
         const page = await spec.fetchPage(cursor, signal);
+        fetchedAnyPage = true;
         assertCurrent();
         if (page.reportedTotal !== undefined) {
           if (reportedTotal !== undefined && reportedTotal !== page.reportedTotal) throw new Error('Provider count changed during pagination.');
@@ -1407,10 +1733,14 @@ export class InternetService {
       assertCurrent();
       // No await between this last identity check and the atomic source commit.
       spec.beforeCommit?.();
-      const counts = this.store.commitReconciliation(proposals, spec.provider, spec.accountId, token, new Date(this.now()), spec.intervalHours, spec.adoptExisting);
+      const { addedSourceIds, ...counts } = this.store.commitReconciliation(proposals, spec.provider, spec.accountId, token, new Date(this.now()), spec.intervalHours, spec.adoptExisting);
       spec.afterCommit?.();
-      return { ...empty, ...counts, total: proposals.length, ...spec.timing(), status: 'ok' };
+      return { ...empty, ...counts, ...(addedSourceIds.length ? { addedSourceIds } : {}), total: proposals.length, ...spec.timing(), status: 'ok' };
     } catch (cause) {
+      if (!spec.force && !fetchedAnyPage && neverConnected(cause) && await this.looksOffline()) {
+        this.store.reconciliationPutBack(spec.provider, spec.accountId, token, prevReconcile.lastAttemptAt, prevReconcile.nextCheckAt);
+        return { ...empty, ...spec.timing(), status: 'skipped', reason: 'offline' };
+      }
       const error = spec.formatError(cause);
       this.store.reconciliationError(spec.provider, spec.accountId, token, new Date(this.now()), error);
       return { ...empty, ...spec.timing(), status: 'error', error };
@@ -1514,6 +1844,14 @@ export class InternetService {
   }
 
   credentialSet(id: string, secret: string): CredentialStatus {
+    if (id === 'localModel.apiKey') {
+      const current = this.localModelSettings();
+      if (!current) throw new LocalModelConfigError('Configure a local or Tailscale server URL before saving its API key.', 'baseUrl');
+      const status = this.credentials.set(id, secret);
+      this.store.settingSet(LOCAL_MODEL_SETTING, { ...current, keyBoundEndpointId: current.endpointId });
+      this.onCredentialChanged(id);
+      return status;
+    }
     const status = this.credentials.set(id, secret);
     if (id === 'mastodon.accessToken') this.channels.forgetMastodon();
     this.onCredentialChanged(id);
@@ -1521,6 +1859,10 @@ export class InternetService {
   }
   credentialRemove(id: string): CredentialStatus {
     const status = this.credentials.remove(id);
+    if (id === 'localModel.apiKey') {
+      const current = this.localModelSettings();
+      if (current) this.store.settingSet(LOCAL_MODEL_SETTING, { ...current, keyBoundEndpointId: null });
+    }
     this.onCredentialChanged(id);
     return status;
   }
@@ -1611,7 +1953,7 @@ export class InternetService {
   async accountImport(provider: AccountProvider, options: { cursor?: string } = {}) {
     this.credentials.requireUnlocked();
     const identity = this.accounts.accountIdentity(provider);
-    if (!identity) throw new Error('Authorize this account in Connections before importing follows.');
+    if (!identity) throw new Error('Authorize this account in Settings before importing follows.');
     const page = await this.accounts.listFollowing(provider, { ...options, expectedAccount: identity });
     const proposals = this.accountProposals(page);
     this.accounts.assertIdentity(provider, identity);
@@ -1761,7 +2103,7 @@ export class InternetService {
     return { added, existing, items };
   }
 
-  sourceAdd(input: { connectorId: string; name: string; config: Record<string, unknown>; weight?: number; folder?: string | null }): Source {
+  sourceAddTracked(input: { connectorId: string; name: string; config: Record<string, unknown>; weight?: number; folder?: string | null }): { source: Source; created: boolean } {
     const parsed = z.object({
       connectorId: z.string().min(1).max(100), name: z.string().trim().min(1).max(200),
       config: z.record(z.string(), z.unknown()), weight: z.number().min(0).max(10).default(1),
@@ -1772,7 +2114,11 @@ export class InternetService {
     if (parsed.connectorId === 'mastodon') throw new AccountError('Mastodon people come from who your account follows. Follow them there, then check follows.');
     // A site's sections are added on its own page, on this computer, to a site a person already added there.
     if (parsed.connectorId === 'site') throw new AccountError('A site you sign in to is added on this computer, under Sites.');
-    return this.store.sourceAdd({ ...parsed, config: connector.configSchema.parse(parsed.config) });
+    return this.store.sourceAddTracked({ ...parsed, config: connector.configSchema.parse(parsed.config) });
+  }
+
+  sourceAdd(input: { connectorId: string; name: string; config: Record<string, unknown>; weight?: number; folder?: string | null }): Source {
+    return this.sourceAddTracked(input).source;
   }
 
   /** `query` keeps sources whose name has every one of its words, `connectorId` keeps one kind, and `folder` keeps one folder. */
@@ -2088,10 +2434,15 @@ export class InternetService {
     if (known) return { status: 'added' as const, existing: true, source: this.store.sourceGet(known) };
     const checked = await checkFoundFeed(address, podcastReader, this.feedFetcher);
     if (checked.status === 'refused') return checked;
-    const moved = this.feedSources().get(new URL(checked.url).href);
-    if (moved) return { status: 'added' as const, existing: true, source: this.store.sourceGet(moved) };
-    // Keeps the address the directory gave, which is how the next search recognizes it, and a refresh follows any redirect.
-    return { status: 'added' as const, existing: false, source: this.sourceAdd({ connectorId, name: checked.name, config: { url: address } }) };
+    const resolved = new URL(checked.url).href;
+    // Check both addresses and derive ownership atomically from sourceAddTracked so concurrent additions during a redirect never report existing: false.
+    return this.store.atomically(() => {
+      const feeds = this.feedSources();
+      const existingId = feeds.get(address) ?? feeds.get(resolved);
+      if (existingId) return { status: 'added' as const, existing: true, source: this.store.sourceGet(existingId) };
+      const { source, created } = this.sourceAddTracked({ connectorId, name: checked.name, config: { url: address } });
+      return { status: 'added' as const, existing: !created, source };
+    });
   }
 
   /**
@@ -2109,7 +2460,8 @@ export class InternetService {
     try { name = await lookUpYoutubeChannel({ channelId, auth, signal: AbortSignal.timeout(15_000), fetcher: this.providerApi }); }
     catch { return { status: 'refused' as const, message: 'YouTube didn\'t answer. Try again.' }; }
     if (!name) return { status: 'refused' as const, message: 'YouTube has no public channel with that ID.' };
-    return { status: 'added' as const, existing: false, source: this.sourceAdd({ connectorId: 'youtube', name, config: { channelId } }) };
+    const { source, created } = this.sourceAddTracked({ connectorId: 'youtube', name, config: { channelId } });
+    return { status: 'added' as const, existing: !created, source };
   }
 
   catalogEntry(id: string) {
@@ -2141,10 +2493,48 @@ export class InternetService {
     return url ? this.images.get(url) : null;
   }
 
+  private reachOffset = 0;
+
+  private anyAccountReconcileDue(now: number): boolean {
+    const dueAt = (nextCheckAt: string | null) => nextCheckAt === null || Date.parse(nextCheckAt) <= now;
+    try {
+      for (const provider of ['x', 'youtube'] as const) {
+        const account = this.accounts.accountIdentity(provider);
+        if (!account) continue;
+        if (provider === 'x' && this.xFollowCheckStop(account.id)) continue;
+        const rec = this.store.reconciliationStatus(provider, account.id, provider === 'x' ? 168 : 24);
+        if (dueAt(rec.nextCheckAt)) return true;
+      }
+      const bsky = this.blueskyStatus();
+      if (bsky.connected && dueAt(bsky.reconciliation.nextCheckAt)) return true;
+      const masto = this.mastodonStatus();
+      if (masto.connected && masto.reconciliation.lastCheckedAt && dueAt(masto.reconciliation.nextCheckAt)) return true;
+    } catch {
+      // Let accountReconcileDue() isolate and report unexpected provider status errors instead of throwing out of refresh().
+      return true;
+    }
+    return false;
+  }
+
   /** The scheduled sequence: check due account lists, then collect whatever is due. */
   async refresh() {
     const startedAt = this.now();
+    const initialDue = this.dueSources(startedAt);
+    const hasWork = initialDue.sources.length > 0 || initialDue.xFeed || this.podcasts.anyDue() || this.anyAccountReconcileDue(startedAt);
+    if (!hasWork) {
+      const accounts = await this.accountReconcileDue();
+      const retention = await this.retentionSweepDue();
+      return {
+        outcome: syncOutcome([], accounts.some(account => account.status === 'error')),
+        ok: accounts.every(account => account.status !== 'error'),
+        accounts,
+        items: [],
+        ...(retention ? { retention } : {}),
+      };
+    }
     const collection = collectionRun('schedule', 'due', startedAt);
+    // Asked before anything else, so an offline computer spends no X allowance and marks nothing as failed or tried.
+    if (await this.looksOffline(initialDue.sources)) return { outcome: 'idle' as const, ok: false, accounts: [], items: [], offline: true };
     const accounts = await this.accountReconcileDue();
     const due = this.dueSources(this.now());
     const progress = this.watchRefresh('due', 'schedule', startedAt, due.sources, due.xFeed);
@@ -2152,10 +2542,63 @@ export class InternetService {
     try { items = await this.collect(due.sources, due.xFeed, collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope: 'due', by: 'schedule', startedAt, sources: due.sources, items, accounts });
-    this.todayAfterRefresh('due', items);
+    const cutShort = this.cutOff.has(collection) || Boolean(progress?.stopping);
+    if (!cutShort) this.todayAfterRefresh('due', items);
     const retention = await this.retentionSweepDue();
-    await this.podcasts.scheduled();
-    return { outcome: syncOutcome(items, accounts.some(account => account.status === 'error')), ok: accounts.every(account => account.status !== 'error') && items.every(item => item.status !== 'error'), accounts, items, ...(run ? { run: run.id } : {}), ...(retention ? { retention } : {}) };
+    if (!this.cutOff.has(collection)) await this.podcasts.scheduled();
+    return { outcome: syncOutcome(items, accounts.some(account => account.status === 'error')), ok: accounts.every(account => account.status !== 'error') && items.every(item => item.status !== 'error'), accounts, items, ...(run ? { run: run.id } : {}), ...(retention ? { retention } : {}), ...(this.cutOff.has(collection) ? { offline: true } : {}) };
+  }
+
+  /**
+   * Whether this computer looks offline: none of a diverse, rotating sample of places that answered last time can be
+   * connected to now. Diversifying by registrable domain and rotating across retries stops a small outage from starving
+   * healthy feeds indefinitely.
+   */
+  private async looksOffline(first: readonly Source[] = [], exclude?: ReadonlySet<string>): Promise<boolean> {
+    if (!this.reach) return false;
+    const freshCollectable = this.collectable();
+    const freshById = new Map(freshCollectable.map(source => [source.id, source]));
+    const allTargets: string[] = [];
+    const seenTargets = new Set<string>();
+    const addTarget = (host: string | null) => {
+      if (host && !seenTargets.has(host)) { seenTargets.add(host); allTargets.push(host); }
+    };
+    const consider = (source: Source | undefined) => {
+      if (source?.lastSyncedAt && !source.lastError) addTarget(hostOf(source));
+    };
+    for (const source of first) consider(freshById.get(source.id));
+    for (const source of freshCollectable) consider(source);
+    // Include shared X feed when it has succeeded cleanly, so an X-only library with an empty timeline still has a reach probe.
+    if (this.store.xFeedConfigured()) {
+      const identity = this.accounts.accountIdentity('x');
+      if (identity) {
+        const state = this.store.xFeedState(identity.id);
+        if (state.lastCheckedAt && !state.lastError) addTarget('api.x.com');
+      }
+    }
+    if (!allTargets.length) return false;
+
+    // Prefer hosts that haven't just failed in this run, and distinct registrable domains so one down platform doesn't consume all 4 slots.
+    const preferred = exclude?.size ? allTargets.filter(target => !exclude.has(target)) : allTargets;
+    const candidates = preferred.length ? preferred : allTargets;
+    const diverse: string[] = [];
+    const secondary: string[] = [];
+    const seenDomains = new Set<string>();
+    for (const target of candidates) {
+      const domain = registrableDomain(target);
+      if (!seenDomains.has(domain)) { seenDomains.add(domain); diverse.push(target); }
+      else secondary.push(target);
+    }
+    const pool = [...diverse, ...secondary];
+    const start = pool.length > REACH_HOSTS ? this.reachOffset % pool.length : 0;
+    const probe: string[] = [];
+    for (let i = 0; i < Math.min(REACH_HOSTS, pool.length); i += 1) {
+      probe.push(pool[(start + i) % pool.length]!);
+    }
+    const reachable = await this.reach(probe);
+    if (reachable) return false;
+    if (pool.length > REACH_HOSTS) this.reachOffset = (start + REACH_HOSTS) % pool.length;
+    return true;
   }
 
   /** Refreshes now, whatever the schedule says. */
@@ -2172,12 +2615,14 @@ export class InternetService {
    * A source, a section, or everything, now. A section or everything goes in the refresh log, which `run` describes. One
    * source doesn't, because its own page already says how its last refresh went.
    */
-  async collectNow(input: { sourceId?: string; section?: unknown }, by: RefreshStartedBy): Promise<{ items: SyncResult[]; run: RefreshRunDetail | null }> {
+  async collectNow(input: { sourceId?: string; section?: unknown }, by: RefreshStartedBy): Promise<{ items: SyncResult[]; run: RefreshRunDetail | null; offline?: boolean }> {
     const startedAt = this.now();
     if (input.sourceId !== undefined) {
       const source = this.store.sourceGet(input.sourceId);
       if (source.connectorId === 'site') throw new AccountError('Signed-in site collection is no longer supported.');
-      return { items: await this.collect([source], source.connectorId === 'x', collectionRun(by, 'source', startedAt)), run: null };
+      const collection = collectionRun(by, 'source', startedAt);
+      const items = await this.collect([source], source.connectorId === 'x', collection);
+      return { items, run: null, ...(this.cutOff.has(collection) ? { offline: true } : {}) };
     }
     let scope: RefreshScope = 'all';
     let sources: Source[];
@@ -2187,15 +2632,16 @@ export class InternetService {
       scope = section;
       sources = oldestFirst(this.collectable().filter(source => source.connectorId === section));
     } else sources = oldestFirst(this.collectable());
+    if (await this.looksOffline(sources)) throw new OfflineError();
     const collection = collectionRun(by, scope, startedAt);
     const progress = this.watchRefresh(scope, by, startedAt, sources, scope === 'all');
     let items: SyncResult[];
     try { items = await this.collect(sources, scope === 'all', collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope, by, startedAt, sources, items });
-    // Before this returns, so whoever reloads when the refresh ends sees the day's new selection.
-    this.todayAfterRefresh(scope, items);
-    return { items, run };
+    // Before this returns, so whoever reloads when the refresh ends sees the day's new selection — but never burn Today's re-pick on a cut-off run.
+    if (!this.cutOff.has(collection) && !progress?.stopping) this.todayAfterRefresh(scope, items);
+    return { items, run, ...(this.cutOff.has(collection) ? { offline: true } : {}) };
   }
 
   /**
@@ -2362,12 +2808,15 @@ export class InternetService {
     const now = this.now();
     const standard = this.scheduleDefault();
     const nextAt = (hours: readonly number[]) => { const next = nextRun(hours, now); return next === null ? null : new Date(next).toISOString(); };
+    const own = this.store.ownRules();
+    // Hours left on someone on X do nothing while everyone there is one shared request.
+    const ownHours = (section: ScheduleSection) => section === 'x' && this.store.xFeedConfigured() ? 0 : own.get(section)?.hours ?? 0;
     return {
       default: { hours: standard, nextAt: nextAt(standard) },
       sections: SCHEDULE_SECTIONS.map(section => {
         const schedule = this.sectionSchedule(section);
         const paidChecks = section === 'x' && this.xExposure().mode === 'feed' ? schedule.effectiveHours.length : 0;
-        return { id: section, ...schedule, nextAt: nextAt(schedule.effectiveHours), ...(paidChecks ? { xMostPerDayMicros: paidChecks * POSTS_PER_CHECK * POST_COST_MICROS, postsPerCheck: POSTS_PER_CHECK } : {}) };
+        return { id: section, ...schedule, nextAt: nextAt(schedule.effectiveHours), sourcesWithOwn: ownHours(section), ...(paidChecks ? { xMostPerDayMicros: paidChecks * POSTS_PER_CHECK * POST_COST_MICROS, postsPerCheck: POSTS_PER_CHECK } : {}) };
       }),
     };
   }
@@ -2593,9 +3042,11 @@ export class InternetService {
   retentionStatus() {
     const backups = this.backupList().items.filter(file => file.kind === 'library');
     const { items, saved } = this.store.itemTotals();
+    const own = this.store.ownRules();
     return {
       default: { keep: this.keepDefault() },
-      sections: SCHEDULE_SECTIONS.map(section => ({ id: section, ...this.sectionKeep(section), stored: this.store.itemTotals({ connectorId: section }) })),
+      // Everyone on X is one feed, so nobody there has a rule of their own.
+      sections: SCHEDULE_SECTIONS.map(section => ({ id: section, ...this.sectionKeep(section), sourcesWithOwn: section === 'x' ? 0 : own.get(section)?.keep ?? 0, stored: this.store.itemTotals({ connectorId: section }) })),
       storage: { ...this.store.libraryBytes(), items, saved, backups: backups.length, backupBytes: backups.reduce((total, file) => total + file.bytes, 0) },
       lastSweep: this.lastSweep(),
     };
@@ -2639,30 +3090,40 @@ export class InternetService {
         if (count && source.connectorId === 'x') paidPosts = true;
       }
     }
-    return { before, after, keepsLess: less, removes, backupFirst: removes > 0 && this.retentionBackupDue(), paidPosts };
+    return { before, after, keepsLess: less, removes, backupFirst: this.removalBackupDue(removes) !== null, paidPosts };
   }
 
-  /** Makes a change, and removes what it says should go. Removing more than the caller agreed to is refused, so a count can't go stale on someone. */
-  async retentionSet(input: unknown, agreedRemovals = 0) {
+  /** Makes a change, and removes what it says should go. Removing more than the caller agreed to, inheriting a different effective keep rule than previewed, or turning a non-removal approval into a tightening change is refused atomically. */
+  async retentionSet(input: unknown, agreedRemovals = 0, options: { expectedAfter?: Keep; onThisComputer?: boolean; allowKeepsLess?: boolean } = {}) {
     const change = retentionChange.parse(input);
-    const agreed = () => {
+    const onThisComputer = options.onThisComputer ?? true;
+    const check = () => {
       const preview = this.retentionPreview(change);
+      if (!onThisComputer && preview.keepsLess) {
+        throw new ThisComputerOnlyError('Keeping less removes stored items, so it can only be changed on this computer.');
+      }
+      if (options.allowKeepsLess === false && preview.keepsLess) {
+        throw new StaleStateError('This change would now keep less than before. Review a fresh removal confirmation before saving.');
+      }
+      if (options.expectedAfter !== undefined && preview.after !== options.expectedAfter) {
+        throw new StaleStateError('The effective keep rule changed before you saved. Review what it keeps, then save again.');
+      }
       if (preview.removes > agreedRemovals) throw new AccountError(`That would remove ${preview.removes.toLocaleString('en-US')} stored ${preview.removes === 1 ? 'item' : 'items'}, so nothing changed. Check what it would remove, then agree to that number.`);
       return preview;
     };
     // Before the rule changes, so a failed backup leaves everything as it was.
-    if (agreed().removes > 0) await this.retentionBackup();
-    // The backup takes a moment, and more can arrive or age while it runs.
-    const preview = agreed();
-    const removed = this.store.atomically(() => {
+    await this.removalBackup(check().removes);
+    // Re-check inside the write transaction so a concurrent default-retention change can never slip through unconfirmed.
+    const { removed, keepsLess: didKeepLess } = this.store.atomically(() => {
+      const preview = check();
       const count = preview.keepsLess ? this.removeItems(this.store.allSources().filter(source => this.keepFor(source).keep !== this.keepFor(source, change).keep), change) : 0;
       if (change.scope === 'default') this.store.settingSet(RETENTION_DEFAULT, change.keep);
       else if (change.scope === 'source') this.store.sourceRetentionSet(change.sourceId, change.keep);
       else if (change.keep === null) this.store.settingRemove(`${RETENTION_SECTION}${change.section}`);
       else this.store.settingSet(`${RETENTION_SECTION}${change.section}`, change.keep);
-      return count;
+      return { removed: count, keepsLess: preview.keepsLess };
     });
-    if (preview.keepsLess) this.finishRemoval(removed);
+    if (didKeepLess) this.finishRemoval(removed);
     return { ...(change.scope === 'source' ? this.sourceRetentionRead(change.sourceId) : this.retentionStatus()), removed };
   }
 
@@ -2671,20 +3132,27 @@ export class InternetService {
     const source = this.store.sourceGet(id);
     const { items, saved } = this.store.itemTotals({ sourceId: source.id });
     const removes = items - saved;
-    return { sourceId: source.id, removes, saved, backupFirst: removes > 0 && this.retentionBackupDue(), paidPosts: removes > 0 && source.connectorId === 'x', managedBy: this.store.sourceManagedBy(source.id) };
+    return { sourceId: source.id, removes, saved, backupFirst: this.removalBackupDue(removes) !== null, paidPosts: removes > 0 && source.connectorId === 'x', managedBy: this.store.sourceManagedBy(source.id) };
   }
 
-  /** Takes a source out of the library, with what it collected except what was saved. Removing more than was agreed to is refused. */
-  async sourceRemove(id: string, agreedRemovals = 0) {
+  /** Takes a source out of the library, with what it collected except what was saved. Removing more than was agreed to or removing a recreated source when expectedCreatedAt mismatches is refused. */
+  async sourceRemove(id: string, agreedRemovals = 0, expectedCreatedAt?: string) {
     const agreed = () => {
+      const source = this.store.sourceGet(id);
+      if (expectedCreatedAt !== undefined && source.createdAt !== expectedCreatedAt) {
+        throw new StaleStateError('This source changed since you added it, so nothing was removed.');
+      }
       const preview = this.sourceRemovalPreview(id);
       if (preview.removes > agreedRemovals) throw new AccountError(`That would remove ${preview.removes.toLocaleString('en-US')} stored ${preview.removes === 1 ? 'item' : 'items'}, so nothing changed. Check what it would remove, then agree to that number.`);
       return preview;
     };
-    if (agreed().removes > 0) await this.retentionBackup();
-    // The backup takes a moment, and more can arrive while it runs.
-    const { saved } = agreed();
-    const removed = this.store.sourceRemove(id, new Date(this.now()).toISOString());
+    await this.removalBackup(agreed().removes);
+    // The backup takes a moment, and more can arrive or another window can replace the source while it runs.
+    const { saved, removed } = this.store.atomically(() => {
+      const { saved } = agreed();
+      const removed = this.store.sourceRemove(id, new Date(this.now()).toISOString());
+      return { saved, removed };
+    });
     this.compactIfWorthwhile(removed);
     this.podcasts.cleanFiles();
     try { this.faces.forget(id); } catch { /* Only a cached picture, which is never served for a removed source. */ }
@@ -2694,7 +3162,7 @@ export class InternetService {
   /** Takes one item out of the library, and remembers it, so a refresh can't bring it back. */
   async itemRemove(id: string) {
     const item = this.store.itemGet(id);
-    await this.retentionBackup();
+    await this.removalBackup(1);
     this.store.itemRemove(item, new Date(this.now()).toISOString());
     this.podcasts.cleanFiles();
     return { removed: 1 };
@@ -2714,7 +3182,8 @@ export class InternetService {
 
   /** Applies the rules as they stand. It all happens or none of it does. */
   async retentionSweep() {
-    if (this.retentionSweepPreview().removes > 0) await this.retentionBackup();
+    // What ages out day by day under a rule someone agreed to is routine, however much it is, so it never counts as a large one.
+    if (this.retentionSweepPreview().removes > 0) await this.removalBackup(1);
     const result = this.finishRemoval(this.store.atomically(() => this.removeItems(this.store.allSources())));
     this.store.settingSet(RETENTION_SWEPT_ON, localDate(this.now()));
     return result;
@@ -2732,16 +3201,39 @@ export class InternetService {
     }
   }
 
-  /** Before the first removal, and before one after a long gap. */
-  private retentionBackupDue(): boolean {
+  /**
+   * Whether this many going calls for a copy first. The first removal, and one after a long gap, make one that's kept.
+   * A large one makes an automatic copy, unless there's one from the last day.
+   */
+  private removalBackupDue(removes: number): 'kept' | 'automatic' | null {
+    if (removes < 1) return null;
+    if (this.store.settingGet(RETENTION_BACKED_UP) === undefined) return 'kept';
+    if (this.copiedWithinADay()) return null;
     const last = this.lastSweep();
-    return this.store.settingGet(RETENTION_BACKED_UP) === undefined || (last !== null && this.now() - Date.parse(last.at) > BACKUP_AFTER_GAP_MS);
+    if (last !== null && this.now() - Date.parse(last.at) > BACKUP_AFTER_GAP_MS) return 'kept';
+    return removes >= LARGE_REMOVAL ? 'automatic' : null;
   }
 
-  private async retentionBackup(): Promise<void> {
-    if (!this.retentionBackupDue()) return;
-    const { name } = await this.backupCreate();
-    this.store.settingSet(RETENTION_BACKED_UP, name);
+  /** A library that was set aside for a restore or an upgrade, or an empty placeholder, isn't a usable copy of this library. */
+  private copiedWithinADay(): boolean {
+    let files: BackupFile[];
+    // Making one says what's wrong with the folder.
+    try { files = listBackups(this.dataPath); } catch { return false; }
+    return files.some(file => {
+      const age = this.now() - Date.parse(file.createdAt);
+      return file.kind === 'library'
+        && !file.name.startsWith('fn-internet-before-')
+        && age >= 0
+        && age < DAY_MS
+        && isUsableSqliteBackup(file.path);
+    });
+  }
+
+  private async removalBackup(removes: number): Promise<void> {
+    const due = this.removalBackupDue(removes);
+    if (!due) return;
+    const { name } = await this.backupCreate(undefined, due === 'automatic' ? { automatic: true } : undefined);
+    if (due === 'kept') this.store.settingSet(RETENTION_BACKED_UP, name);
   }
 
   private removeItems(sources: Source[], change?: RetentionChange): number {
@@ -2814,6 +3306,25 @@ export class InternetService {
       } else done(result, 'x');
       sources = sources.filter(source=>source.connectorId!=='x');
     }
+    let onlineAt = -Infinity;
+    let offlineProbe: Promise<boolean> | null = null;
+    const failedHostsSinceOnline = new Set<string>();
+    // Coalesced mid-refresh reach probe with a short throttle, bypassed immediately if >=2 distinct hosts fail.
+    const wentOffline = async (failedHost?: string | null) => {
+      if (this.cutOff.has(run)) return true;
+      if (failedHost) failedHostsSinceOnline.add(failedHost);
+      if (this.now() - onlineAt < ONLINE_FOR_MS && failedHostsSinceOnline.size < 2) return false;
+      if (offlineProbe) return offlineProbe;
+      offlineProbe = (async () => {
+        if (await this.looksOffline([], failedHostsSinceOnline)) this.cutOff.add(run);
+        else {
+          onlineAt = this.now();
+          failedHostsSinceOnline.clear();
+        }
+        return this.cutOff.has(run);
+      })().finally(() => { offlineProbe = null; });
+      return offlineProbe;
+    };
     const slowedDown = new Map<string, CollectionReason>();
     // By kind, how many sources that worked last time have failed in a row. One that was already failing says nothing about the service.
     const failing = new Map<string, number>();
@@ -2839,6 +3350,7 @@ export class InternetService {
       };
       // A person stopped this refresh. Anyone left stays due, and goes first next time.
       if (progress?.stopping) return wait('stopped');
+      if (this.cutOff.has(run)) return wait('offline');
       // The service is down or asked to slow down. Anyone left stays due, and goes first next time. One already being
       // asked when that was learned finishes as it would have.
       const held = slowedDown.get(source.connectorId);
@@ -2870,7 +3382,7 @@ export class InternetService {
         for (const entry of connector.credentials ?? []) {
           if (entry.required && !accessToken && !credential(entry.id)) {
             failureReason = 'credentials_required';
-            throw new Error(`Set up ${entry.label} in Connections.`);
+            throw new Error(`Set up ${entry.label} in Settings.`);
           }
         }
         const signal = AbortSignal.timeout(connector.syncDeadlineMs ?? 30_000);
@@ -2920,6 +3432,18 @@ export class InternetService {
       } catch (error) {
         if (error instanceof ProviderBusyError) slowedDown.set(source.connectorId, 'rate_limit_wait');
         failureReason = collectionFailure(error, failureReason);
+        // This computer's own connection went, which says nothing about the source, so it's due as if it was never tried.
+        // For legacy per-source X, ONLY neverConnected may put back (a timeout or drop may have already billed X).
+        const mayPutBack = source.connectorId === 'x'
+          ? neverConnected(error)
+          : (neverConnected(error) || failureReason === 'timeout' || isNetworkDrop(error));
+        if (mayPutBack && await wentOffline(hostOf(source))) {
+          this.store.atomically(() => {
+            this.store.syncPutBack(source.id, token, source.lastAttemptAt);
+            this.store.collection.finish(run.id, source.id, 'offline', this.now());
+          });
+          return done(result, section, fetching);
+        }
         if (ONE_SERVICE.has(source.connectorId) && source.lastError === null) {
           const inARow = (failing.get(source.connectorId) ?? 0) + 1;
           failing.set(source.connectorId, inARow);
@@ -2927,7 +3451,7 @@ export class InternetService {
           if (inARow >= DOWN_AFTER && !slowedDown.has(source.connectorId)) slowedDown.set(source.connectorId, 'service_wait');
         }
         const message = this.credentials.redact(error instanceof ProviderBusyError ? 'This service asked to slow down, so the rest waits for the next refresh.' : error instanceof z.ZodError ? 'Connector returned invalid content; existing items were preserved.'
-          : error instanceof Error ? error.message : 'Sync failed. Retry this source.', usedSecrets).slice(0, 500);
+          : networkWords(error) ?? (error instanceof Error ? error.message : 'Sync failed. Retry this source.'), usedSecrets).slice(0, 500);
         this.store.atomically(() => {
           this.store.syncError(source.id, token, message);
           this.store.collection.finish(run.id, source.id, failureReason, this.now());
@@ -3011,9 +3535,10 @@ export class InternetService {
     return this.channels.connectMastodon(instance);
   }
 
-  /** What the allowance counted over the last week and month, which includes a failed request's kept reservation. It's the app's own count, not X's bill. */
+  /** What the allowance counted over the last week and month through today, which includes a failed request's kept reservation. It's the app's own count, not X's bill. */
   private xSpent(accountId: string): { last7DaysMicros: number; last30DaysMicros: number } {
-    const since = (days: number) => this.store.xSpentSince(accountId, budgetDay(this.now() - (days - 1) * DAY_MS));
+    const today = budgetDay(this.now());
+    const since = (days: number) => this.store.xSpentSince(accountId, budgetDay(this.now() - (days - 1) * DAY_MS), today);
     return { last7DaysMicros: since(7), last30DaysMicros: since(30) };
   }
 
@@ -3039,13 +3564,17 @@ export class InternetService {
     return paid.length ? { mode: 'per_source', posts: paid.reduce((sum, source) => sum + (Number(source.config.limit) || 10), 0) } : { mode: 'none', posts: 0 };
   }
 
+  private withNoteAudio(note: Note): Note {
+    return this.briefingAudio.meta(note.id, noteTextDigest(note.title, note.body)) ? { ...note, hasAudio: true } : note;
+  }
+
   noteList(query: unknown = {}): PositionedPage<Note> {
     const { query: text, limit, offset, after } = z.object({ query: z.string().trim().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(50), offset: z.number().int().min(0).max(1_000_000).default(0), after: afterField })
       .strict().refine(value => !(value.after && value.query !== undefined), { message: 'Search results page by offset only.', path: ['after'] }).parse(query);
     const terms = text === undefined ? null : searchTerms(text);
     if (terms?.length === 0) return { items: [], total: 0, limit, offset, nextOffset: null, nextAfter: null };
     const page = this.store.noteList({ terms, limit, offset, ...(after ? { after } : {}) });
-    return { ...page, items: page.items.map(note => this.briefingAudio.meta(note.id) ? { ...note, hasAudio: true } : note) };
+    return { ...page, items: page.items.map(note => this.withNoteAudio(note)) };
   }
 
   searchPodcastTranscripts(input: unknown) { return searchPodcastTranscripts(this.store, input); }
@@ -3058,7 +3587,7 @@ export class InternetService {
   noteRead(id: string): Note {
     const note = this.store.noteFind(id);
     if (!note) throw new Error('Note not found.');
-    return this.briefingAudio.meta(id) ? { ...note, hasAudio: true } : note;
+    return this.withNoteAudio(note);
   }
 
   noteSave(input: unknown, createdBy: Note['createdBy']): Note {
@@ -3369,7 +3898,7 @@ export class InternetService {
     const note = this.noteRead(id);
     const configured = this.speechProvidersConfigured();
     const provider: SpeechProvider | undefined = input.provider ?? configured[0];
-    if (!provider) throw new KeyCheckError('Add an OpenAI or ElevenLabs API key in Connections to generate audio briefings.', 'not_set_up');
+    if (!provider) throw new KeyCheckError('Add an OpenAI or ElevenLabs API key in Settings → API Providers to generate audio briefings.', 'not_set_up');
     if (!configured.includes(provider)) throw new KeyCheckError(`No ${provider === 'openai' ? 'OpenAI' : 'ElevenLabs'} key is saved.`, 'not_set_up');
     const savedSpeech = this.speechSettings();
     const voice = this.resolveSpeechVoice(provider, input.voice, savedSpeech);
@@ -3390,7 +3919,7 @@ export class InternetService {
     providers: SpeechProvider[];
     previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>>;
   } {
-    this.noteRead(id);
+    const note = this.noteRead(id);
     const providers = this.speechProvidersConfigured();
     const previews: Partial<Record<SpeechProvider, { chars: number; maxChars: number; truncated: boolean; cost: string; digest: string; voice: string; model: string }>> = {};
     for (const provider of providers) {
@@ -3407,12 +3936,12 @@ export class InternetService {
         };
       } catch { /* Empty note or unusable provider voice simply omits preview. */ }
     }
-    return { audio: this.briefingAudio.meta(id), providers, previews };
+    return { audio: this.briefingAudio.meta(id, noteTextDigest(note.title, note.body)), providers, previews };
   }
 
   noteAudioStream(id: string, range?: string) {
-    this.noteRead(id);
-    return this.briefingAudio.stream(id, range);
+    const note = this.noteRead(id);
+    return this.briefingAudio.stream(id, range, noteTextDigest(note.title, note.body));
   }
 
   noteAudioDelete(id: string): { deleted: boolean } {
@@ -3473,7 +4002,7 @@ export class InternetService {
         bytes: result.bytes.length,
         chars: preview.spoken.length,
         generatedAt: now,
-      });
+      }, noteTextDigest(after.note.title, after.note.body));
       this.store.noteTouch(id, now);
       return saved;
     } finally {
@@ -3825,9 +4354,18 @@ export class InternetService {
   }
 
   private backupRunning = false;
+  private backupQueue: Promise<unknown> = Promise.resolve();
+  private backupBackoffUntil = 0;
+  private backupBackoffMs = 15 * 60_000;
+  private onAutoBackupError: ((error: unknown) => void) | undefined;
+
+  /** Reports unexpected automatic backup failures to the server failure log. */
+  setAutoBackupFailureReporter(reporter: (error: unknown) => void): void {
+    this.onAutoBackupError = reporter;
+  }
 
   backupSettings(): BackupSettings {
-    const raw = this.store.settingGet('backup.settings') as Partial<BackupSettings> | undefined;
+    const raw = this.store.settingGet(BACKUP_SETTINGS) as Partial<BackupSettings> | undefined;
     const schedule = raw?.schedule === 'daily' || raw?.schedule === 'weekly' ? raw.schedule : 'off';
     const keep = typeof raw?.keep === 'number' && Number.isInteger(raw.keep) && raw.keep >= 3 && raw.keep <= 30 ? raw.keep : 7;
     const copyTo = typeof raw?.copyTo === 'string' && raw.copyTo.trim() ? raw.copyTo.trim() : null;
@@ -3855,32 +4393,62 @@ export class InternetService {
       lastAutoAt: current.lastAutoAt,
       lastAutoError: patch.copyTo !== undefined || patch.schedule !== undefined ? null : current.lastAutoError,
     };
-    this.store.settingSet('backup.settings', next);
+    this.store.settingSet(BACKUP_SETTINGS, next);
+    this.backupBackoffUntil = 0;
+    this.backupBackoffMs = 15 * 60_000;
     return next;
+  }
+
+  /** Serializes backup creation so concurrent manual, pre-removal, and automatic backups never collide on filenames. */
+  private enqueueBackup<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.backupQueue.then(work, work);
+    this.backupQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  /** Checks available space before automatic backups so weekly copies never exhaust the boot volume. */
+  private assertAutomaticBackupSpace(): void {
+    try {
+      const dbBytes = statSync(join(this.dataPath, LIBRARY_FILE)).size;
+      const fs = statfsSync(this.dataPath);
+      const freeBytes = Number(fs.bavail) * Number(fs.bsize);
+      const needed = dbBytes + Math.min(512 * 1024 * 1024, Math.max(64 * 1024 * 1024, dbBytes));
+      if (Number.isFinite(freeBytes) && freeBytes < needed) {
+        throw Object.assign(new Error('Not enough free disk space for an automatic backup.'), { code: 'ENOSPC' });
+      }
+    } catch (error) {
+      if (libraryFault(error) === 'full') throw error;
+      // Ignore statfs quirks on virtual/unsupported filesystems; SQLite backup will still check on write.
+    }
   }
 
   /** A consistent, private copy of the whole library, chats included. Only the CLI may choose where it goes. */
   async backupCreate(out?: string, options?: { automatic?: boolean }): Promise<LibraryBackup> {
-    const now = new Date(this.now());
-    const backup = await createBackup(this.store, this.dataPath, now, out, options);
-    if (!out) {
-      const settings = this.backupSettings();
-      if (options?.automatic) {
-        pruneAutomaticBackups(join(this.dataPath, 'backups'), settings.keep);
-      }
-      if (settings.copyTo) {
-        try {
-          copyBackupToFolder(backup.path, settings.copyTo, this.dataPath);
-          if (options?.automatic) pruneAutomaticBackups(settings.copyTo, settings.keep);
-          if (settings.lastAutoError) this.store.settingSet('backup.settings', { ...settings, lastAutoError: null });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : 'Could not copy the backup to the chosen folder.';
-          this.store.settingSet('backup.settings', { ...settings, lastAutoError: message });
-          if (!options?.automatic) throw new AccountError(message);
+    return this.enqueueBackup(async () => {
+      const now = new Date(this.now());
+      const backup = await createBackup(this.store, this.dataPath, now, out, options);
+      if (!out) {
+        const settings = this.backupSettings();
+        if (options?.automatic) {
+          pruneAutomaticBackups(join(this.dataPath, 'backups'), settings.keep, backup.name);
         }
+        if (!existsSync(backup.path)) {
+          throw new Error('The newly created backup file could not be verified on disk.');
+        }
+        let copyProblem: string | null = null;
+        if (settings.copyTo) {
+          try {
+            copyBackupToFolder(backup.path, settings.copyTo, this.dataPath);
+            if (options?.automatic) pruneAutomaticBackups(settings.copyTo, settings.keep, backup.name);
+          } catch (error) { copyProblem = secondCopyProblem(error); }
+        }
+        // The backup itself is made and checked by now. A second folder that's away, like a drive that isn't plugged in, is
+        // something to say beside it, never a reason to call it failed or to stop what it was made for.
+        if (copyProblem !== settings.lastAutoError) this.store.settingSet(BACKUP_SETTINGS, { ...this.backupSettings(), lastAutoError: copyProblem });
+        if (copyProblem) return { ...backup, copyProblem };
       }
-    }
-    return backup;
+      return backup;
+    });
   }
 
   backupList(): { items: BackupFile[]; settings: BackupSettings } {
@@ -3894,21 +4462,42 @@ export class InternetService {
   /** Runs an automatic backup when enabled and due (daily = 24h, weekly = 7d). */
   async backupAutoTick(): Promise<LibraryBackup | null> {
     if (this.backupRunning) return null;
+    const now = this.now();
+    if (now < this.backupBackoffUntil) return null;
     const settings = this.backupSettings();
     if (settings.schedule === 'off') return null;
     const intervalMs = settings.schedule === 'weekly' ? 7 * 86_400_000 : 86_400_000;
-    const lastMs = settings.lastAutoAt ? Date.parse(settings.lastAutoAt) : Number.NaN;
-    if (Number.isFinite(lastMs) && this.now() - lastMs < intervalMs) return null;
+    if (settings.lastAutoAt === null) {
+      // Only a new library has this, and it goes with the first copy or the first change to these settings.
+      // Ignore implausibly distant timestamps (e.g. a future-skewed system clock on creation) so backups are never frozen.
+      const { firstAt } = (this.store.settingGet(BACKUP_SETTINGS) ?? {}) as { firstAt?: unknown };
+      if (typeof firstAt === 'string') {
+        const wait = Date.parse(firstAt) - now;
+        if (wait > 0 && wait <= DAY_MS) return null;
+      }
+    }
+    // A last time still to come means the clock was wrong then, and mustn't hold the next copy back until it arrives.
+    const since = settings.lastAutoAt ? now - Date.parse(settings.lastAutoAt) : Number.NaN;
+    if (since >= 0 && since < intervalMs) return null;
     this.backupRunning = true;
     try {
+      this.assertAutomaticBackupSpace();
       const created = await this.backupCreate(undefined, { automatic: true });
       const latest = this.backupSettings();
-      this.store.settingSet('backup.settings', { ...latest, lastAutoAt: created.createdAt });
+      this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoAt: created.createdAt });
+      this.backupBackoffUntil = 0;
+      this.backupBackoffMs = 15 * 60_000;
       return created;
     } catch (error) {
-      const latest = this.backupSettings();
-      const message = error instanceof Error ? error.message : 'Automatic backup failed.';
-      this.store.settingSet('backup.settings', { ...latest, lastAutoError: message });
+      this.onAutoBackupError?.(error);
+      this.backupBackoffUntil = this.now() + this.backupBackoffMs;
+      this.backupBackoffMs = Math.min(this.backupBackoffMs * 4, DAY_MS);
+      const fault = libraryFault(error);
+      const message = fault ? FAULT_WORDS[fault] : (knownReason(error) ?? 'Automatic backup failed.');
+      try {
+        const latest = this.backupSettings();
+        this.store.settingSet(BACKUP_SETTINGS, { ...latest, lastAutoError: message });
+      } catch { /* Do not throw a secondary SQLITE_FULL if the disk is full. */ }
       return null;
     } finally {
       this.backupRunning = false;
@@ -4101,7 +4690,7 @@ export class InternetService {
     if (plan.status !== 'ready' || !plan.source) throw new AccountError(plan.message);
     if (plan.source.connectorId === 'x') throw new AccountError('X lookups cost money, so add X people by importing your follows.');
     const missing = plan.requirements.find(entry => entry.required && !entry.configured);
-    if (missing) throw new AccountError(`Set up ${missing.label} in Connections first.`);
+    if (missing) throw new AccountError(`Set up ${missing.label} in Settings first.`);
     const source = this.sourceAdd(plan.source);
     // Collected now, so the person sees its newest items at once. None of these kinds costs anything to collect.
     const [result] = await this.sync(source.id, 'agent').catch(() => [] as SyncResult[]);
@@ -4313,7 +4902,7 @@ export class InternetService {
       else if (change.kind === 'source') sources.push(change.source);
       else if (change.kind === 'episode') feed.episodes.push(change.episode);
       else if (change.kind === 'chat') feed.chats?.push(change.chat);
-      else if (change.kind === 'note') feed.notes.push(this.briefingAudio.meta(change.note.id) ? { ...change.note, hasAudio: true } : change.note);
+      else if (change.kind === 'note') feed.notes.push(this.withNoteAudio(change.note));
       else feed.gone.push(change.gone);
     }
     feed.sources = this.sourceViews(sources);

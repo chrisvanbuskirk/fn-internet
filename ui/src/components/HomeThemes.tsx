@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { Wand2 } from 'lucide-react';
 import { api, itemImage } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
+import { ago } from '../lib/format.ts';
 import { askOnHome, picturesIn } from '../lib/home-frame.ts';
 import type { Theme } from '../lib/theme.ts';
-import type { HomeView } from '../lib/types.ts';
-import { Section } from './form.tsx';
+import type { HomeVersion, HomeView } from '../lib/types.ts';
+import { Row, Section } from './form.tsx';
 import { HomeSchedule } from './HomeSchedule.tsx';
 
 type Preview = Pick<HomeView, 'tree' | 'css' | 'items'>;
@@ -44,7 +45,7 @@ const pictureOf = (id: string): Promise<Blob | null> => {
 const shownAs = (appearance: Theme): 'light' | 'dark' => appearance !== 'system' ? appearance : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 
 /** One theme, drawn for real in the same locked frame Home uses, with today's items. Nothing in it can be clicked. */
-function ThemeCard({ starter, address, appearance, current, busy, onUse, onRemix }: { starter: Starter; address: string; appearance: Theme; current: boolean; busy: boolean; onUse(): void; onRemix?: () => void }) {
+function ThemeCard({ starter, address, appearance, current, busy, onUse, onRemix }: { starter: Starter; address: string; appearance: Theme; current: boolean; busy: boolean; onUse(): void; onRemix(): void }) {
   const { epoch } = useApp();
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -87,51 +88,68 @@ function ThemeCard({ starter, address, appearance, current, busy, onUse, onRemix
       </div>
       <div className="theme-actions">
         {current ? <span className="tag tag-on">In use</span> : <button type="button" className="btn btn-small" disabled={busy} onClick={onUse}>Use</button>}
-        {onRemix && <button type="button" className="btn btn-small" disabled={busy} title="Use this theme, then ask the agent on Home to change it" onClick={onRemix}><Wand2 size={13} />Remix</button>}
+        <button type="button" className="btn btn-small" disabled={busy} title="Use this theme, then ask the agent on Home to change it" onClick={onRemix}><Wand2 size={13} />Remix</button>
       </div>
     </article>
   );
 }
 
-/** Themes for Home, in Settings. Using one is the same as choosing it on Home, and remixing takes you there to ask for changes. */
-export function HomeThemes({ appearance, compact = false }: { appearance: Theme; compact?: boolean }) {
+/** What Home shows, in Settings: a theme, or a page you or the agent wrote. Remixing a theme takes you to Home to ask for changes. */
+export function HomeThemes({ appearance }: { appearance: Theme }) {
   const { homeFrame, epoch, fail, announce, navigate, closeSettings, bumpEpoch, server } = useApp();
   const [view, setView] = useState<HomeView | null>(null);
+  const [versions, setVersions] = useState<HomeVersion[]>([]);
   const [busy, run] = useTask();
-  const load = useCallback(() => {
-    if (server.state !== 'running') return;
-    void api<HomeView>('/home').then(setView).catch(fail);
-  }, [fail, server.state]);
-  useEffect(load, [epoch, load]);
+  const pageId = useId();
+  const load = useCallback(async () => {
+    const [next, list] = await Promise.all([api<HomeView>('/home'), api<{ items: HomeVersion[] }>('/home/versions')]);
+    setView(next);
+    setVersions(list.items);
+  }, []);
+  useEffect(() => { if (server.state === 'running') void load().catch(fail); }, [epoch, fail, load, server.state]);
   if (!homeFrame?.available) return null;
   if (!view) return <Section><p className="hint">{server.state !== 'running' ? 'Waiting for the local server…' : 'Loading Home themes…'}</p></Section>;
 
   const current = view.author === 'starter' ? view.starters.find(starter => starter.name === view.label)?.id ?? null : null;
-  const use = async (starter: Starter) => {
-    if (starter.id !== current || !view.chosen) setView(await api<HomeView>('/home/use', { method: 'POST', body: { starter: starter.id } }));
+  const show = async (page: { starter: string; design: string } | { version: number }) => {
+    await api<HomeView>('/home/use', { method: 'POST', body: page });
+    await load();
     bumpEpoch();
   };
-  // With several designs, a theme goes on the one showing, which the schedule chose.
-  const which = view.designs.length > 1 ? ` It goes on ${view.design.name}, the design showing now.` : '';
+  const use = async (starter: Starter) => { if (starter.id !== current || !view.chosen) await show({ starter: starter.id, design: view.design.id }); };
+  // Pages you or the agent wrote, which no theme has. With none, the themes are the whole choice.
+  const written = versions.filter(version => version.author !== 'starter');
+  const showing = written.find(version => version.current);
+  // With several designs, these are for the one showing, and stay so if the schedule moves on while they're on screen.
+  const forDesign = view.designs.length > 1 ? ` for ${view.design.name}` : '';
   return (
     <>
-      <Section title="Themes" footer={compact
-        ? 'Pick a theme for Home. You can change or customize it later from Home or Settings.'
-        : ((current ? 'Pick a theme for Home. Remix one to have the agent change it the way you ask, and Undo on Home goes back.'
-          : 'Home is showing a page the agent or you wrote. Picking a theme keeps that page in Home\'s versions, so Undo brings it back.') + which)}>
+      {written.length > 0 && (
+        <Section id="settings-home-pages" title={`Pages you or the agent wrote${forDesign}`} footer="Each stays exactly as written, and choosing a theme never removes one.">
+          <Row label="Show" htmlFor={pageId}>
+            <select id={pageId} value={showing?.id ?? ''} disabled={busy} onChange={event => {
+              const page = written.find(version => version.id === Number(event.target.value));
+              if (page) void run(async () => { await show({ version: page.id }); announce(`Home shows ${page.name} now.`); });
+            }}>
+              {!showing && <option value="">Choose a page</option>}
+              {written.map(version => <option key={version.id} value={version.id}>{version.name}, {ago(version.createdAt)} ago</option>)}
+            </select>
+          </Row>
+        </Section>
+      )}
+      <Section id="settings-home-themes" title={`Themes${forDesign}`} footer={current ? 'Pick a theme for Home. Remix one to have the agent change it the way you ask, and Undo on Home goes back.'
+        : 'Home is showing a page the agent or you wrote. Picking a theme keeps that page in Home\'s versions, so Undo brings it back.'}>
         <div className="themes">
           {view.starters.map(starter => (
             <ThemeCard key={starter.id} starter={starter} address={homeFrame.address} appearance={appearance} current={starter.id === current && view.chosen} busy={busy}
               onUse={() => void run(async () => { await use(starter); announce(`Home uses ${starter.name} now.`); })}
-              onRemix={compact ? undefined : () => void run(async () => { await use(starter); closeSettings(); navigate('home'); askOnHome(); })} />
+              onRemix={() => void run(async () => { await use(starter); closeSettings(); navigate('home'); askOnHome(); })} />
           ))}
         </div>
       </Section>
-      {!compact && (
-        <div id="settings-home-schedule">
-          <HomeSchedule starters={view.starters} onChanged={() => { load(); bumpEpoch(); }} />
-        </div>
-      )}
+      <div id="settings-home-schedule">
+        <HomeSchedule starters={view.starters} onChanged={() => { void load().catch(fail); bumpEpoch(); }} />
+      </div>
     </>
   );
 }

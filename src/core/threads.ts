@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { ProviderBusyError } from '../connectors/api-http.js';
+import { neverConnected } from '../connectors/network.js';
 import { postDetails } from './posts.js';
-import type { Connector, IncomingThread, IncomingThreadNode, Item, PostDetails, ThreadContext, ThreadLimits, ThreadNode, ThreadView } from './types.js';
+import type { Connector, IncomingThread, IncomingThreadNode, IncomingThreadPost, Item, PostDetails, ThreadContext, ThreadCost, ThreadLimits, ThreadNode, ThreadView } from './types.js';
 
 /** What one load may read. These are the app's limits, not the provider's, and a connector stops at them. */
 export const THREAD_LIMITS: ThreadLimits = { ancestors: 10, depth: 2, posts: 40 };
@@ -18,13 +19,23 @@ export const WATCH_EVERY_MS = 15 * 60_000;
 const WATCH_MS = 2 * 60 * 60_000;
 export const MOST_WATCHES = 5;
 
-const X_REASON = "Conversations on X aren't built, because X charges for every post it returns.";
+export class ThreadConfirmError extends Error {}
+export class ThreadWatchUnsupportedError extends Error {}
+
+export interface ThreadReservation {
+  /** Settles a paid reservation after the provider responds cleanly; pass null to keep the full reservation on uncertain failures. */
+  settle(actualMicros: number | null): void;
+}
 
 export interface ThreadHost {
   item(id: string): Item;
   connector(id: string): Connector | undefined;
   /** Which post the connector reads around, or why this one can't have a conversation. Decided from stored state. */
   target(item: Item): { ref?: string } | { refusal: string };
+  /** Upfront cost disclosure for paid providers (such as X), or null when free. */
+  cost?(item: Item): ThreadCost | null;
+  /** Reserves paid spend before contacting a paid provider. Returns an error string when allowance is insufficient. */
+  reserve?(item: Item, cost: ThreadCost): Promise<ThreadReservation | { error: string }>;
   /** What the connector needs to read, such as a Mastodon server and its token. Null when it can't read now. */
   access(connectorId: string): Promise<Pick<ThreadContext, 'instance' | 'accessToken'> | null>;
   /** The library's own copies of these posts, from live sources of that connector. */
@@ -50,6 +61,13 @@ export class Threads {
 
   constructor(private readonly host: ThreadHost) {}
 
+  /** Whether loading this item's conversation requires explicit cost confirmation. */
+  requiresConfirmation(itemId: string): boolean {
+    const item = this.host.item(itemId);
+    if (this.refusal(item)) return false;
+    return Boolean(this.host.cost?.(item)?.confirmRequired);
+  }
+
   /** What's already been read for this item, or why there's nothing to read. No request is ever made. */
   read(itemId: string): ThreadView {
     const item = this.host.item(itemId);
@@ -58,19 +76,27 @@ export class Threads {
     this.forgetOld();
     const kept = this.kept.get(item.id);
     this.forgetWatches();
-    return kept ? this.withWatch(this.view(item, kept)) : { itemId: item.id, status: 'not_loaded', provider: this.host.connector(item.connectorId)!.name, ancestors: [], replies: [], notes: [] };
+    const cost = this.host.cost?.(item) ?? null;
+    const extra = { ...(cost ? { cost } : {}), canWatch: !cost };
+    return kept
+      ? this.withWatch({ ...this.view(item, kept), ...extra })
+      : { itemId: item.id, status: 'not_loaded', provider: this.host.connector(item.connectorId)!.name, ancestors: [], replies: [], notes: [], ...extra };
   }
 
   /** Reads the conversation from its provider, within the limits. Two asks for one item share one request. */
-  load(itemId: string): Promise<ThreadView> {
+  load(itemId: string, options: { confirm?: boolean } = {}): Promise<ThreadView> {
     const item = this.host.item(itemId);
     if (this.refusal(item)) return Promise.resolve(this.read(item.id));
+    const cost = this.host.cost?.(item) ?? null;
+    if (cost?.confirmRequired && !options.confirm) {
+      return Promise.reject(new ThreadConfirmError(`Confirm before loading this conversation. ${cost.summary}`));
+    }
     const pending = this.loading.get(item.id);
     if (pending) return pending;
     const kept = this.kept.get(item.id);
     if (kept && this.host.now() - kept.fetchedAt < AGAIN_AFTER_MS) return Promise.resolve(this.read(item.id));
     if (this.loading.size >= MOST_LOADING) return Promise.resolve({ ...this.read(item.id), error: 'Too many conversations are loading. Try again in a moment.' });
-    const request = this.fetch(item).finally(() => this.loading.delete(item.id));
+    const request = this.fetch(item, cost).finally(() => this.loading.delete(item.id));
     this.loading.set(item.id, request);
     // Loading it is looking at it, so a watch counts new replies from here.
     return request.then(view => { this.looked(item.id); return this.withWatch(view); });
@@ -80,6 +106,9 @@ export class Threads {
   async watch(itemId: string): Promise<ThreadView> {
     const item = this.host.item(itemId);
     if (this.refusal(item)) return this.read(item.id);
+    if (this.host.cost?.(item)) {
+      throw new ThreadWatchUnsupportedError("Watching conversations isn't available for paid providers like X.");
+    }
     this.forgetWatches();
     if (!this.watches.has(item.id) && this.watches.size >= MOST_WATCHES) return { ...this.read(item.id), error: `You can watch ${MOST_WATCHES} conversations at once. Stop one first.` };
     const view = this.kept.has(item.id) ? this.read(item.id) : await this.load(item.id);
@@ -112,8 +141,8 @@ export class Threads {
     watch.checkedAt = this.host.now();
     let item: Item;
     try { item = this.host.item(itemId); } catch { this.watches.delete(itemId); return; }
-    if (this.refusal(item)) { this.watches.delete(itemId); return; }
-    const pending = this.loading.get(item.id) ?? this.fetch(item).finally(() => this.loading.delete(item.id));
+    if (this.refusal(item) || this.host.cost?.(item)) { this.watches.delete(itemId); return; }
+    const pending = this.loading.get(item.id) ?? this.fetch(item, null).finally(() => this.loading.delete(item.id));
     this.loading.set(item.id, pending);
     await pending;
     const kept = this.kept.get(item.id);
@@ -148,22 +177,38 @@ export class Threads {
 
   private refusal(item: Item): string | null {
     if (item.kind !== 'post') return 'Only posts have conversations.';
-    if (item.connectorId === 'x') return X_REASON;
     if (!this.host.connector(item.connectorId)?.thread) return "Conversations aren't available for these posts yet.";
     const target = this.host.target(item);
     return 'refusal' in target ? target.refusal : null;
   }
 
-  private async fetch(item: Item): Promise<ThreadView> {
+  private async fetch(item: Item, cost: ThreadCost | null): Promise<ThreadView> {
     const connector = this.host.connector(item.connectorId)!;
     const failed = (error: string) => ({ ...this.read(item.id), error });
     const access = await this.host.access(item.connectorId).catch(() => null);
     if (!access) return failed(`${connector.name} isn't connected, so its conversations can't be read.`);
+    let reservation: ThreadReservation | null = null;
+    if (cost && this.host.reserve) {
+      const reserved = await this.host.reserve(item, cost);
+      if ('error' in reserved) return failed(reserved.error);
+      reservation = reserved;
+    }
     let thread: IncomingThread;
     try {
       const target = this.host.target(item);
       thread = await connector.thread!({ externalId: item.externalId, ...('ref' in target ? { ref: target.ref } : {}) }, { signal: AbortSignal.timeout(DEADLINE_MS), limits: THREAD_LIMITS, ...access });
+      reservation?.settle(thread.billedMicros ?? cost?.maxMicros ?? null);
     } catch (error) {
+      // If nothing reached the provider before failing, refund the unsent portion (0 if Call 1 never connected, or Call 1's actual cost if Call 2 never connected).
+      if (neverConnected(error)) {
+        const spent = error instanceof Error && 'billedMicros' in error && typeof (error as { billedMicros?: unknown }).billedMicros === 'number'
+          ? (error as { billedMicros: number }).billedMicros
+          : 0;
+        reservation?.settle(spent);
+      } else {
+        // Conservative settlement: if the network call failed after connecting, keep the reservation because X may still have billed.
+        reservation?.settle(null);
+      }
       // What the provider said stays out of it, and whatever was read before is still shown.
       return failed(error instanceof ProviderBusyError ? `${connector.name} asked to slow down. Try again in a few minutes.` : `${connector.name} didn't return this conversation. Try again later.`);
     }
@@ -174,11 +219,13 @@ export class Threads {
       if (this.kept.size <= MOST_KEPT) break;
       if (!this.watches.has(itemId)) this.forget(itemId);
     }
-    return this.view(item, kept);
+    const extra = { ...(cost ? { cost } : {}), canWatch: !cost };
+    return { ...this.view(item, kept), ...extra };
   }
 
   private view(item: Item, kept: Kept): ThreadView {
-    const ids = [...walk([...kept.thread.ancestors, ...kept.thread.replies])].flatMap(node => node.externalId ? [node.externalId] : []);
+    const roots = [...kept.thread.ancestors, ...(kept.thread.quoted ? [kept.thread.quoted] : []), ...kept.thread.replies];
+    const ids = [...walk(roots)].flatMap(node => node.externalId ? [node.externalId] : []);
     const held = this.host.held(kept.connectorId, ids);
     const removed = this.host.removed(kept.connectorId, ids);
     const shown = (node: IncomingThreadNode): ThreadNode => {
@@ -195,11 +242,12 @@ export class Threads {
       return { kind: 'post', ref, url: node.url, ...(node.publishedAt ? { publishedAt: node.publishedAt } : {}), post: node.post, ...(copy ? { item: copy } : {}), replies, moreReplies: node.moreReplies };
     };
     const ancestors = kept.thread.ancestors.map(shown);
+    const quoted = kept.thread.quoted ? shown(kept.thread.quoted) : undefined;
     const replies = kept.thread.replies.map(shown);
     return {
       itemId: item.id, status: 'loaded', provider: kept.provider,
       fetchedAt: new Date(kept.fetchedAt).toISOString(), expiresAt: new Date(kept.fetchedAt + LIFETIME_MS).toISOString(),
-      ancestors, replies, notes: notes(kept),
+      ancestors, ...(quoted ? { quoted } : {}), replies, notes: notes(kept),
     };
   }
 
@@ -248,8 +296,14 @@ function bounded(thread: IncomingThread): IncomingThread {
     return kept;
   };
   const ancestors = take(thread.ancestors.slice(-THREAD_LIMITS.ancestors), THREAD_LIMITS.depth);
+  let quoted: IncomingThreadPost | undefined;
+  if (thread.quoted && left > 0) {
+    left--;
+    const parsedQuote = postDetails.safeParse(thread.quoted.post);
+    if (parsedQuote.success) quoted = { ...thread.quoted, post: parsedQuote.data, replies: [], moreReplies: false };
+  }
   const replies = take(thread.replies, 1);
-  return { ancestors, moreAncestors: thread.moreAncestors || thread.ancestors.length > ancestors.length, replies, full,
+  return { ancestors, moreAncestors: thread.moreAncestors || thread.ancestors.length > ancestors.length, ...(quoted ? { quoted } : {}), replies, full,
     ...(thread.withheld ? { withheld: true } : {}), notes: (thread.notes ?? []).slice(0, 3).map(note => note.slice(0, 300)) };
 }
 

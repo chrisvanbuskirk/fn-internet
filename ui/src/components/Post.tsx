@@ -4,8 +4,21 @@ import { postImage } from '../lib/api.ts';
 import { ago, dateText, monogram, tone } from '../lib/format.ts';
 import { collectPostLightboxImages, type LightboxImage } from '../lib/image-viewer.ts';
 import { linkHost, safeLink } from '../lib/links.ts';
-import { peopleHash } from '../lib/people.ts';
+import { isNetwork, NETWORK_NAMES, peopleHash } from '../lib/people.ts';
 import type { Item, PostDetails, PostLink, PostMedia, PostPerson } from '../lib/types.ts';
+import { NetworkGlyph } from './NetworkStrip.tsx';
+
+/** Subtle inline network glyph + plain label (X, Bluesky, or Mastodon) shown on social posts across every feed. */
+export function PostNetwork({ connectorId }: { connectorId: string }) {
+  if (!isNetwork(connectorId)) return null;
+  const label = NETWORK_NAMES[connectorId];
+  return (
+    <span className="post-network" title={label} aria-label={label}>
+      <NetworkGlyph network={connectorId} size={10} />
+      <span>{label}</span>
+    </span>
+  );
+}
 
 /** Where a post's pictures come from, by slot name. The server decides each address. */
 export type Pictures = (slot: string) => string;
@@ -168,6 +181,7 @@ export function PostInList({ item, post, saved }: { item: Item; post: PostDetail
       <span className="row-meta">
         <span className="row-source">{author.name}</span>
         {author.handle && <span className="post-handle">@{author.handle}</span>}
+        <PostNetwork connectorId={item.connectorId} />
         <time dateTime={when}>{ago(when)}</time>
         {saved}
       </span>
@@ -209,7 +223,10 @@ export function PostInDetail({ item, post, onLink, onInspectImage }: { item: Ite
             {post.repostedBy
               ? <span className="detail-source">{author.name}</span>
               : <a className="detail-source" href={peopleHash({ network: null, everyone: true, personId: item.sourceId })} title={`Everything from ${author.name}`}>{author.name}</a>}
-            {author.handle && <span className="post-handle">@{author.handle}</span>}
+            <span className="post-byline-sub">
+              {author.handle && <span className="post-handle">@{author.handle}</span>}
+              <PostNetwork connectorId={item.connectorId} />
+            </span>
           </span>
         </p>
       </header>

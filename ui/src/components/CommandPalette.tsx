@@ -5,6 +5,7 @@ import { agentApi, agentFree, ask, clearUnsent, CREATE_AUTOMATION, openAgentDraf
 import { useApp } from '../lib/context.ts';
 import { linkHost, safeLink } from '../lib/links.ts';
 import { useOpenItem } from '../lib/open-item.ts';
+import { searchSettings } from '../lib/settings-nav.ts';
 import type { ChatSearchHit, Item, ItemPage, Note, Page } from '../lib/types.ts';
 import { closeAgentReadingList } from '../lib/ui-actions.ts';
 import { YouTubeGlyph } from './glyphs.tsx';
@@ -21,6 +22,7 @@ interface PaletteAction {
 
 const ITEM_SEARCH_LIMIT = 8;
 const CHAT_SEARCH_LIMIT = 4;
+const SETTING_LIMIT = 4;
 const LIVE_SEARCH_DEBOUNCE_MS = 150;
 
 function itemIcon(item: Item): React.ReactNode {
@@ -32,10 +34,10 @@ function itemIcon(item: Item): React.ReactNode {
 
 /**
  * Global Cmd+K / Ctrl+K library search, navigation, and Quick-Ask palette.
- * Searches library items, chats, views, folders, sources, and notes, or sends a question to the agent.
+ * Searches library items, chats, views, folders, sources, notes, and settings, or sends a question to the agent.
  */
-export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; onOpenShortcuts?: () => void }) {
-  const { navigate, openSettings, openConnections, sources, homeFrame, announce, bumpEpoch, loadStatus, fail } = useApp();
+export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(navigating?: boolean): void; onOpenShortcuts?: () => void }) {
+  const { navigate, openSettings, openPlace, openConnections, sources, homeFrame, announce, bumpEpoch, loadStatus, fail } = useApp();
   const { openItem } = useOpenItem();
   const agent = useAgentStatus();
   const { runtime } = useChosenRuntime(agent);
@@ -48,10 +50,8 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
-  const previousFocus = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputRef.current?.focus();
     let current = true;
     void api<Page<Note>>('/notes?limit=30').then(page => { if (current) setNotes(page.items); }, () => {});
@@ -66,7 +66,6 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
     return () => {
       current = false;
       window.removeEventListener('keydown', onWindowKey, true);
-      previousFocus.current?.focus();
     };
   }, [onClose]);
 
@@ -124,13 +123,13 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
   const go = useCallback((hash: string) => {
     closeAgentReadingList();
     navigate(hash);
-    onClose();
+    onClose(true);
   }, [navigate, onClose]);
 
   const openLibraryItem = useCallback((item: Item) => {
     closeAgentReadingList();
     openItem(item);
-    onClose();
+    onClose(true);
   }, [onClose, openItem]);
 
   const prefillAgent = useCallback((text: string) => {
@@ -144,10 +143,10 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
     // Respect readiness, FirstUseNotice consent, and busy state before sending anything to the provider.
     if (!runtime || !runtime.ready || !noticeSeen) {
       prefillAgent(text);
-      onClose();
+      onClose(true);
       return;
     }
-    onClose();
+    onClose(true);
     void agentFree().then(async free => {
       if (!free) {
         prefillAgent(text);
@@ -186,16 +185,16 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
       { id: 'v:saved', group: 'Views', label: 'Saved', keywords: 'saved bookmarks read later', icon: <Bookmark size={15} />, run: () => go('saved') },
       { id: 'v:people', group: 'Views', label: 'People', keywords: 'people social x bluesky mastodon', icon: <Users size={15} />, run: () => go('people') },
       { id: 'v:podcasts', group: 'Views', label: 'Podcasts', keywords: 'podcasts audio episodes', icon: <AudioLines size={15} />, run: () => go('podcasts') },
-      { id: 'v:podcast-queue', group: 'Views', label: 'Podcast queue & recently played', keywords: 'up next queue recently played history listening podcasts', icon: <AudioLines size={15} />, run: () => { onClose(); window.dispatchEvent(new Event('fn:open-up-next')); } },
+      { id: 'v:podcast-queue', group: 'Views', label: 'Up Next & recently played', keywords: 'up next queue recently played history listening podcasts', icon: <AudioLines size={15} />, run: () => { onClose(true); window.dispatchEvent(new Event('fn:open-up-next')); } },
       { id: 'v:transcripts', group: 'Views', label: 'Search transcripts', keywords: 'transcripts podcasts search', icon: <AudioLines size={15} />, run: () => go('podcasts/transcripts') },
       { id: 'v:youtube', group: 'Views', label: 'YouTube', keywords: 'youtube videos channels', icon: <YouTubeGlyph size={15} />, run: () => go('youtube') },
       { id: 'v:agent', group: 'Views', label: 'Agent', keywords: 'agent chat assistant', icon: <MessageSquare size={15} />, run: () => go('agent') },
       { id: 'v:automations', group: 'Views', label: 'Automations', keywords: 'automations schedules runs', icon: <CalendarClock size={15} />, run: () => go('automations') },
-      ...(runtime ? [{ id: 'a:create-automation-chat', group: 'Actions', label: 'Create automation with chat', detail: 'Agent', keywords: 'new automation schedule briefing chat agent create', icon: <CalendarClock size={15} />, run: () => { closeAgentReadingList(); openAgentDraft(CREATE_AUTOMATION, navigate, 'automation'); onClose(); } }] : []),
+      ...(runtime ? [{ id: 'a:create-automation-chat', group: 'Actions', label: 'Create automation with chat', detail: 'Agent', keywords: 'new automation schedule briefing chat agent create', icon: <CalendarClock size={15} />, run: () => { closeAgentReadingList(); openAgentDraft(CREATE_AUTOMATION, navigate, 'automation'); onClose(true); } }] : []),
       { id: 'v:browser', group: 'Views', label: 'Browser', keywords: 'browser web page', icon: <Globe size={15} />, run: () => go('browser') },
-      { id: 'v:connections', group: 'Views', label: 'Connections', keywords: 'connections add feeds sources directory', icon: <Plug size={15} />, run: () => { onClose(); openConnections(); } },
-      { id: 'v:settings', group: 'Views', label: 'Settings', keywords: 'settings preferences sharing', icon: <Settings size={15} />, run: () => { onClose(); openSettings('general'); } },
-      ...(onOpenShortcuts ? [{ id: 'v:shortcuts', group: 'Help', label: 'Keyboard shortcuts', detail: '?', keywords: 'keyboard shortcuts keys help cheat sheet', icon: <Keyboard size={15} />, run: () => { onClose(); onOpenShortcuts(); } }] : []),
+      { id: 'v:connections', group: 'Views', label: 'Connections', keywords: 'connections add feeds sources directory', icon: <Plug size={15} />, run: () => { onClose(true); openConnections(); } },
+      { id: 'v:settings', group: 'Views', label: 'Settings', keywords: 'settings preferences sharing', icon: <Settings size={15} />, run: () => { onClose(true); openSettings('general'); } },
+      ...(onOpenShortcuts ? [{ id: 'v:shortcuts', group: 'Help', label: 'Keyboard shortcuts', detail: '?', keywords: 'keyboard shortcuts keys help cheat sheet', icon: <Keyboard size={15} />, run: () => { onClose(true); onOpenShortcuts(); } }] : []),
     ];
 
     const seenFolders = new Map<string, number>();
@@ -270,6 +269,21 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
       });
     }
 
+    // After the library, because a word like "claude" is more often about what was read than about a setting.
+    const settings = pastedUrl ? [] : searchSettings(trimmed)
+      .filter(hit => (hit.section !== 'home' || homeFrame?.available !== false) && !matched.some(entry => entry.label === hit.label));
+    for (const hit of settings.slice(0, SETTING_LIMIT)) {
+      matched.push({
+        id: `setting:${hit.where}:${hit.label}`,
+        group: 'Settings',
+        label: hit.label,
+        detail: hit.where,
+        keywords: '',
+        icon: <Settings size={15} />,
+        run: () => { onClose(true); if (hit.section) openSettings(hit.section, hit.anchor); else openPlace(hit.hash!); },
+      });
+    }
+
     const searchEverythingAction: PaletteAction | null = !pastedUrl && trimmed.length >= 2
       ? {
         id: 'search-everything',
@@ -317,7 +331,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose(): void; 
       matched.push(searchEverythingAction);
     }
     return matched;
-  }, [askNow, chatSearch, go, homeFrame?.available, itemSearch, notes, noticeSeen, onClose, onOpenShortcuts, openConnections, openLibraryItem, openSettings, runtime, saveUrl, searching, sources, trimmedQuery]);
+  }, [askNow, chatSearch, go, homeFrame?.available, itemSearch, notes, noticeSeen, onClose, onOpenShortcuts, openConnections, openLibraryItem, openPlace, openSettings, runtime, saveUrl, searching, sources, trimmedQuery]);
 
   useEffect(() => { setActive(0); }, [query]);
   useEffect(() => {

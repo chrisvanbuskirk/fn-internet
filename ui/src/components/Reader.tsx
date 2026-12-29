@@ -8,13 +8,15 @@ import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
 import { native } from '../lib/native.ts';
 import { besideAfter, showsPage, type Beside, type BesideEvent } from '../lib/page-beside.ts';
 import { episodePath, usePodcastPlayback } from '../lib/podcast-playback.tsx';
+import { useReadAgain } from '../lib/read-again.ts';
 import type { Item, SectionFilter } from '../lib/types.ts';
 import { Answers, AskField } from './Ask.tsx';
 import { ChatSoFar } from './StoredChat.tsx';
-import { Avatar, Detail, kindOf, Picture } from './ItemPane.tsx';
+import { Avatar, Detail, kindOf, Picture, type ItemTextPatch } from './ItemPane.tsx';
+export type { ItemTextPatch } from './ItemPane.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from './Menu.tsx';
 import { PageBeside } from './PagePane.tsx';
-import { Face, PostInList, postFace } from './Post.tsx';
+import { Face, PostInList, PostNetwork, postFace } from './Post.tsx';
 
 /** What going back from a page returns to, by the kind of item it was opened from. */
 const BACK_TO = { article: 'Article', post: 'Post', video: 'Video', podcast: 'Episode' } as const;
@@ -25,7 +27,7 @@ function Row({ item, selected, onSelect, onContextMenu }: { item: Item; selected
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (selected) ref.current?.scrollIntoView({ block: 'nearest' }); }, [selected]);
   const saved = item.saved && <Bookmark size={11} fill="currentColor" aria-label="Saved" />;
-  const meta = <span className="row-meta"><span className="row-source">{item.sourceName}</span><time dateTime={when}>{ago(when)}</time>{saved}</span>;
+  const meta = <span className="row-meta"><span className="row-source">{item.sourceName}</span>{kind === 'post' && <PostNetwork connectorId={item.connectorId} />}<time dateTime={when}>{ago(when)}</time>{saved}</span>;
   return (
     <button ref={ref} type="button" className={`row row-${kind}${item.read ? ' is-read' : ''}`} aria-current={selected ? 'true' : undefined} onClick={onSelect} onContextMenu={onContextMenu}>
       {!item.read && <span className="row-unread" aria-label="Unread" />}
@@ -58,7 +60,7 @@ export interface ReaderSection { id: string; title?: string; href?: string; item
 const ARRIVAL_READ_MS = 3_000;
 
 /** The shared reading layout: a list of items beside the selected item. */
-export function Reader({ head, banner, sections: given, onChange, empty, foot, onEndReached, ask, list, pane, paneKey, paneBack }: {
+export function Reader({ head, banner, sections: given, onChange, onPatch, empty, foot, onEndReached, ask, list, pane, paneKey, paneBack }: {
   head: ReactNode;
   banner?: ReactNode;
   sections: ReaderSection[];
@@ -71,6 +73,8 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   /** What going back from an item returns to, such as the person's name. */
   paneBack?: string | undefined;
   onChange(updated: Item, stay?: boolean): void;
+  /** Merges fetched text metadata into the current item without overwriting concurrent read/saved state. */
+  onPatch?: ((patch: ItemTextPatch) => void) | undefined;
   empty?: ReactNode;
   foot?: ReactNode;
   onEndReached?: (() => void) | undefined;
@@ -127,13 +131,18 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   // Leaving this view leaves the page too, so nothing is left open that can't be seen.
   useEffect(() => () => { if (besideNow.current) void native.browserClose().catch(() => {}); }, []);
 
-  const patch = useCallback(async (item: Item, changes: Partial<Pick<Item, 'read' | 'saved'>>, stay = false) => {
-    const updated = await api<Item>(`/items/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: changes });
+  /** What the library now says about an item, put wherever the item shows. */
+  const merge = useCallback((updated: Item, stay = false) => {
     onChange(updated, stay);
     refreshCited(updated);
     setCitedOpen(current => current?.id === updated.id ? updated : current);
+  }, [onChange]);
+  const patch = useCallback(async (item: Item, changes: Partial<Pick<Item, 'read' | 'saved'>>, stay = false) => {
+    merge(await api<Item>(`/items/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: changes }), stay);
     void loadStatus().catch(() => {});
-  }, [loadStatus, onChange]);
+  }, [loadStatus, merge]);
+  // The agent can save or mark any of these. A row stays where it is, so nothing leaves the list while it's being read.
+  useReadAgain(() => selected ? [selected, ...items] : items, id => api<Item>(`/items/${encodeURIComponent(id)}`), updated => merge(updated, true));
   // Reading an item in the pane is reading it, and an unread list keeps it while it's open, so it doesn't vanish mid-read.
   const markRead = useCallback((item: Item) => { if (!item.read) void patch(item, { read: true }, true).catch(fail); }, [fail, patch]);
   // Once a person has chosen something or marked it themselves, nothing here marks an item by itself.
@@ -185,13 +194,10 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
   /** A proposal the person applied. Items update in place, and a source change refreshes the sidebar. */
   const applied = useCallback((updated?: Item, removed?: { itemId?: string; sourceId?: string }) => {
     if (removed) setGone(current => ({ items: removed.itemId ? new Set(current.items).add(removed.itemId) : current.items, sources: removed.sourceId ? new Set(current.sources).add(removed.sourceId) : current.sources }));
-    if (updated) {
-      onChange(updated);
-      refreshCited(updated);
-      setCitedOpen(current => current?.id === updated.id ? updated : current);
-    } else void loadSources().catch(() => {});
+    if (updated) merge(updated);
+    else void loadSources().catch(() => {});
     void loadStatus().catch(() => {});
-  }, [loadSources, loadStatus, onChange]);
+  }, [loadSources, loadStatus, merge]);
   const toggle = useCallback((item: Item, field: 'read' | 'saved') => {
     if (field === 'read') acted.current = true;
     void patch(item, { [field]: !item[field] }).then(() => { if (field === 'saved') announce(item.saved ? 'Removed from Saved.' : 'Saved.'); }).catch(fail);
@@ -296,7 +302,7 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
     const source = sources.find(entry => entry.id === item.sourceId);
     const canAskItem = Boolean(runtime && agent.readable.includes(item.connectorId));
     const entries: (MenuEntry | typeof SEPARATOR)[] = [
-      { label: item.read ? 'Mark unread' : 'Mark seen', icon: <Check size={14} />, onSelect: () => toggle(item, 'read') },
+      { label: item.read ? 'Mark unread' : 'Mark read', icon: <Check size={14} />, onSelect: () => toggle(item, 'read') },
       { label: item.saved ? 'Remove from Saved' : 'Save', icon: <Bookmark size={14} />, onSelect: () => toggle(item, 'saved') },
     ];
     if (unreadAbove > 0) {
@@ -478,6 +484,16 @@ export function Reader({ head, banner, sections: given, onChange, empty, foot, o
             <Detail
               item={selected}
               onToggle={toggle}
+              onUpdate={patch => {
+                if (onPatch) {
+                  onPatch(patch);
+                } else {
+                  const current = latest.current.items.find(entry => entry.id === patch.id);
+                  if (current) onChange({ ...current, ...patch }, true);
+                }
+                refreshCited(patch);
+                setCitedOpen(current => current?.id === patch.id ? { ...current, ...patch } : current);
+              }}
               onOpen={open}
               onOpenOutside={openOutside}
               onOpenItem={openListed}

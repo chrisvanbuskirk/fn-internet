@@ -72,9 +72,9 @@ export function StatusRow({ state, children, hint, aligned }: { state: 'on' | 'o
 }
 
 /** A button as a whole row. `danger` is for a row that removes something, in a row of its own. */
-export function ActionRow({ children, detail, onClick, disabled, danger, submit, title, label, icon }: { children: ReactNode; detail?: ReactNode; onClick?(): void; disabled?: boolean; danger?: boolean; submit?: boolean; title?: string; label?: string; icon?: RowIcon }) {
+export function ActionRow({ id, children, detail, onClick, disabled, danger, submit, title, label, icon }: { id?: string; children: ReactNode; detail?: ReactNode; onClick?(): void; disabled?: boolean; danger?: boolean; submit?: boolean; title?: string; label?: string; icon?: RowIcon }) {
   return (
-    <button type={submit ? 'submit' : 'button'} className={iconic(`form-action${danger ? ' is-danger' : ''}`, icon)} disabled={disabled} title={title} aria-label={label} onClick={onClick}>
+    <button id={id} type={submit ? 'submit' : 'button'} className={iconic(`form-action${danger ? ' is-danger' : ''}`, icon)} disabled={disabled} title={title} aria-label={label} onClick={onClick}>
       {icon && <Glyph icon={icon} />}{children}{detail && <span className="form-link-detail">{detail}</span>}
     </button>
   );
@@ -94,10 +94,20 @@ export function LinkRow({ href, url, onClick, children, detail, icon }: { href?:
   );
 }
 
-/** A row that shows more rows under it when opened. Its summary reads as a row with a chevron. */
-export function DisclosureRow({ summary, open, icon, children }: { summary: ReactNode; open?: boolean; icon?: RowIcon; children: ReactNode }) {
+/** What a folded row says while it's closed: its name, a line about what's inside, and a count or state at the end. */
+export function Folded({ title, hint, detail }: { title: ReactNode; hint?: ReactNode; detail?: ReactNode }) {
   return (
-    <details className={iconic('form-sub form-disclosure', icon)} open={open}>
+    <>
+      <span className="form-link-text"><span className="form-link-title">{title}</span>{hint && <span className="hint">{hint}</span>}</span>
+      {detail && <span className="form-link-detail">{detail}</span>}
+    </>
+  );
+}
+
+/** A row that shows more rows under it when opened. Its summary reads as a row with a chevron. */
+export function DisclosureRow({ id, summary, open, icon, children }: { id?: string; summary: ReactNode; open?: boolean; icon?: RowIcon; children: ReactNode }) {
+  return (
+    <details id={id} className={iconic('form-sub form-disclosure', icon)} open={open}>
       <summary>{icon && <Glyph icon={icon} />}{summary}</summary>
       {children}
     </details>

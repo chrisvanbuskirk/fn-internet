@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { postWords } from './posts.js';
 import { z } from 'zod';
 import type { EditionItem, Item } from './types.js';
@@ -12,6 +13,33 @@ export const xFeedSettings = z.object({
   mutedWords: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
 }).strict();
 export type XFeedSettings = z.infer<typeof xFeedSettings>;
+/** Stable account-bound revision hash for optimistic concurrency checks on X settings updates. */
+export function xFeedSettingsRevision(accountId: string, settings: XFeedSettings): string {
+  return createHash('sha256').update(JSON.stringify({
+    accountId,
+    enabled: settings.enabled,
+    dailyBudgetCents: settings.dailyBudgetCents,
+    favorites: [...settings.favorites].sort(),
+    interests: settings.interests,
+    mutedWords: settings.mutedWords,
+  })).digest('hex');
+}
+const settingsRevision = z.string().regex(/^[a-f0-9]{64}$/).optional();
+/** Scoped atomic update to X settings so editing topics, hidden words, or a favorite never resubmits stale collection or budget state. */
+export const xFeedSettingsPatch = z.object({
+  enabled: z.boolean().optional(),
+  dailyBudgetCents: z.number().int().min(0).max(MAX_DAILY_BUDGET_CENTS).optional(),
+  favorites: z.array(z.string().min(1).max(100)).max(500).optional(),
+  favorite: z.object({ id: z.string().min(1).max(100), value: z.boolean() }).strict().optional(),
+  interests: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  mutedWords: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+  activateFollows: z.boolean().optional(),
+  expectedRevision: settingsRevision,
+}).strict().refine(
+  value => Object.keys(value).some(key => key !== 'activateFollows' && key !== 'expectedRevision') && !(value.favorites !== undefined && value.favorite !== undefined),
+  'Provide a setting to change, and use either favorites or favorite.',
+);
+export type XFeedSettingsPatch = z.infer<typeof xFeedSettingsPatch>;
 export const POST_COST_MICROS = 5000; // $0.005 per returned post; checked against X pricing November 1, 2026.
 export const FOLLOW_COST_MICROS = 10_000; // $0.010 per returned follow, as listed in the account setup guide.
 export const OWNED_FOLLOW_COST_MICROS = 1000; // $0.001 for an eligible read of the developer app owner's own follows.

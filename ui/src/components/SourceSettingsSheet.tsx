@@ -15,7 +15,7 @@ import { PodcastSettings } from './PodcastSettings.tsx';
 import { RelatedPodcasts } from './RelatedPodcasts.tsx';
 import { ActionRow, Row, Section, StatusRow } from './form.tsx';
 import { TwoPaneModal } from './TwoPaneModal.tsx';
-import { Field } from './ui.tsx';
+import { Field, SavedInput } from './ui.tsx';
 import { Latest, SourceKeep, SourceOverview, SourceRefresh, SourceRemove } from '../views/ConnectionDetail.tsx';
 
 type SourceTab = 'overview' | 'details' | 'schedule' | 'downloads' | 'playback' | 'related' | 'remove';
@@ -29,13 +29,13 @@ const CONNECTOR_LABELS: Record<string, string> = {
   mastodon: 'Mastodon',
 };
 
-const SECTION_LINK: Record<string, { label: string; settings?: SettingsSection; connections?: 'connected' }> = {
+const SECTION_LINK: Record<string, { label: string; settings: SettingsSection; anchor?: string }> = {
   podcast: { label: 'Podcast settings', settings: 'podcasts' },
   youtube: { label: 'YouTube settings', settings: 'account-youtube' },
   x: { label: 'X settings', settings: 'account-x' },
   bluesky: { label: 'Bluesky settings', settings: 'account-bluesky' },
   mastodon: { label: 'Mastodon settings', settings: 'account-mastodon' },
-  rss: { label: 'Connected websites', connections: 'connected' },
+  rss: { label: 'All websites settings', settings: 'library', anchor: 'settings-websites' },
 };
 
 const TAB_META: Record<SourceTab, { title: string; description: string }> = {
@@ -59,7 +59,7 @@ const PAUSE_REASON_LABEL: Record<string, string> = {
  * Stacks cleanly over the reader, Settings, or Connections without losing the view underneath.
  */
 export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }: { sourceId: string; error: string | null; onDismissError(): void; onClose(): void }) {
-  const { announce, bumpEpoch, loadSources, loadStatus, navigate, openConnections, openSettings, refreshSource, route, sources } = useApp();
+  const { announce, bumpEpoch, loadSources, loadStatus, navigate, openSettings, refreshSource, route, sources } = useApp();
   const titleId = useId();
   const [tab, setTab] = useState<SourceTab>('overview');
   const [busy, run] = useTask();
@@ -69,20 +69,9 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
   const source = sources.find(row => row.id === sourceId) ?? null;
   const isPodcast = source?.connectorId === 'podcast';
 
-  const [name, setName] = useState(source?.name ?? '');
-  const [weight, setWeight] = useState(source?.weight ?? 1);
-  const [folder, setFolder] = useState(source?.folder ?? '');
-
   useEffect(() => {
     setTab('overview');
   }, [sourceId]);
-
-  useEffect(() => {
-    if (!source) return;
-    setName(source.name);
-    setWeight(source.weight);
-    setFolder(source.folder ?? '');
-  }, [source?.id, source?.name, source?.weight, source?.folder]);
 
   const folders = useMemo(
     () => [...new Set(sources.map(row => row.folder?.trim() ?? '').filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })),
@@ -93,12 +82,13 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
   const meta = TAB_META[activeTab];
 
   const words = stopWords(source?.connectorId ?? '');
-  const update = (changes: Partial<Pick<PublicSource, 'enabled' | 'name' | 'weight' | 'folder'>> & { fullTextMode?: FullTextMode }) => run(async () => {
+  const apply = async (changes: Partial<Pick<PublicSource, 'enabled' | 'name' | 'weight' | 'folder'>> & { fullTextMode?: FullTextMode }) => {
     if (!source) return;
     await api(`/sources/${encodeURIComponent(source.id)}`, { method: 'PATCH', body: changes });
     await Promise.all([loadSources(), loadStatus()]);
     announce(changes.enabled === undefined ? 'Source updated.' : words.said(source.name, changes.enabled));
-  });
+  };
+  const update = (changes: Parameters<typeof apply>[0]) => run(() => apply(changes));
 
   const fetchRecentFullText = () => runFetchFull(async () => {
     if (!source) return;
@@ -157,7 +147,7 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
                 await loadSources();
               })}
             >
-              <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Collect now
+              <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />Refresh now
             </button>
           )}
           <button
@@ -227,10 +217,7 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
                     <button
                       type="button"
                       className="settings-nav-item"
-                      onClick={() => {
-                        if (sectionLink.settings) openSettings(sectionLink.settings);
-                        else if (sectionLink.connections) openConnections(sectionLink.connections);
-                      }}
+                      onClick={() => openSettings(sectionLink.settings, sectionLink.anchor)}
                     >
                       <span className="settings-nav-icon" aria-hidden="true"><Settings size={15} /></span>
                       <span className="settings-nav-text">{sectionLink.label}</span>
@@ -254,31 +241,19 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
         </>
       ) : activeTab === 'details' ? (
         <>
-          <Section
-            title="Details"
-            onSubmit={() => {
-              const trimmed = name.trim();
-              const cleanedFolder = folder.replace(/\s+/g, ' ').trim() || null;
-              if (trimmed) {
-                setName(trimmed);
-                setFolder(cleanedFolder ?? '');
-                void update({ name: trimmed, weight, folder: cleanedFolder });
-              }
-            }}
-          >
+          <Section title="Details" key={source.id}>
             <Field id={`name-${source.id}`} label="Name">
-              <input id={`name-${source.id}`} value={name} required maxLength={200} onChange={event => setName(event.currentTarget.value)} />
+              <SavedInput id={`name-${source.id}`} value={source.name} required pattern=".*\S.*" title="A name can't be empty." maxLength={200} onSave={next => apply({ name: next.trim() })} />
             </Field>
             {source.connectorId === 'rss' && (
               <Field id={`folder-${source.id}`} label="Folder" hint="Group websites together in the sidebar.">
-                <input id={`folder-${source.id}`} list={`folders-${source.id}`} value={folder} maxLength={60} placeholder="None" onChange={event => setFolder(event.currentTarget.value)} />
+                <SavedInput id={`folder-${source.id}`} list={`folders-${source.id}`} value={source.folder ?? ''} maxLength={60} placeholder="None" onSave={next => apply({ folder: next.replace(/\s+/g, ' ').trim() || null })} />
                 <datalist id={`folders-${source.id}`}>{folders.map(existing => <option key={existing} value={existing} />)}</datalist>
               </Field>
             )}
-            <Row label="Priority (0–10)" htmlFor={`weight-${source.id}`}>
-              <input id={`weight-${source.id}`} type="number" min={0} max={10} step={0.5} value={weight} required onChange={event => setWeight(Number(event.currentTarget.value))} />
+            <Row label="Priority (0–10)" htmlFor={`weight-${source.id}`} hint="Higher priority puts more of its items in the daily selection.">
+              <SavedInput id={`weight-${source.id}`} type="number" min={0} max={10} step={0.5} value={String(source.weight)} required onSave={next => apply({ weight: Number(next) })} />
             </Row>
-            <ActionRow submit disabled={busy}>Save</ActionRow>
           </Section>
           {source.connectorId === 'rss' && (
             <Section
@@ -318,7 +293,7 @@ export function SourceSettingsSheet({ sourceId, error, onDismissError, onClose }
           <SourceKeep sourceId={source.id} onNavigate={onClose} />
         </>
       ) : activeTab === 'downloads' ? (
-        <PodcastSettings key={source.id} sourceId={source.id} includeExtras={false} />
+        <PodcastSettings key={source.id} sourceId={source.id} />
       ) : activeTab === 'playback' ? (
         <PlaybackSettings key={source.id} sourceId={source.id} />
       ) : activeTab === 'related' ? (

@@ -12,8 +12,8 @@
 <h1>Mastodon connection</h1>
 <p>Mastodon works like the other social connections: each person you follow is a source, with a schedule and a limit on how long to keep what's collected. It costs nothing, but it uses your access token, because some servers don't allow reading without one and your follow list can be hidden.</p>
 <figure class="shots one">
-<picture><source data-dark media="(prefers-color-scheme: dark)" srcset="images/app/people-dark.webp"><img src="images/app/people-light.webp" alt="People, narrowed to Mastodon and shown as a list of everyone followed, with one person and their posts open." width="1600" height="1000" loading="lazy"></picture>
-<figcaption>The people you follow on Mastodon, in People. This is the app with its author's own library.</figcaption>
+<picture><source data-dark media="(prefers-color-scheme: dark)" srcset="images/app/people-dark.webp"><img src="images/app/people-light.webp" alt="People, shown as a list of everyone followed, with one account and its posts open." width="1600" height="1000" loading="lazy"></picture>
+<figcaption>People, where the people you follow on Mastodon are listed with everyone else you follow. This is the app with a library of public sources, so the accounts here are on Bluesky.</figcaption>
 </figure>
 
 <h2 id="setup">Setup</h2>
@@ -120,7 +120,7 @@ node dist/adapters/cli.js inbox update NOTIFICATION_ID --done true
 <tbody><tr><td><code>GET /mastodon/connection</code></td><td>The connected account, follow and included counts, last and next check, and any error. Never the token</td></tr>
 <tr><td><code>POST /mastodon/reconcile</code> with <code>{}</code></td><td>Force one complete check. Returns <code>ok</code>, <code>skipped</code>, or <code>error</code></td></tr>
 <tr><td><code>POST /mastodon/refresh</code> with <code>{}</code></td><td>Check follows when due, then collect enabled Mastodon people only</td></tr>
-<tr><td><code>POST /sync</code> with <code>{ "section": "mastodon" }</code></td><td>Collect Mastodon now, without checking follows</td></tr>
+<tr><td><code>POST /sync</code> with <code>{ "section": "mastodon" }</code></td><td>Refresh Mastodon now, without checking follows</td></tr>
 <tr><td><code>GET /items?connectorId=mastodon</code></td><td>Stored posts</td></tr>
 <tr><td><code>GET /items/{id}/thread</code></td><td>The conversation as far as it's been read. Never fetches</td></tr>
 <tr><td><code>POST /items/{id}/thread</code> with <code>{}</code></td><td>Read the conversation through your server, within the limits</td></tr>

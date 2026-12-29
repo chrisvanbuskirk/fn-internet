@@ -9,7 +9,7 @@ import { PODCAST_GENRES } from './catalog.js';
 import { DIRECTORY_KINDS, directorySearchRefusal, ONLINE_DIRECTORIES, type DirectoryKind } from './directory-search.js';
 import { CHANNEL_ACTIONS, CHANNEL_NAMES, CHANNEL_READS, CHANNELS, LIST_ACTIONS, NAMED_ACTIONS, POST_ACTIONS, PRIVATE_ACTIONS, type ChannelAction, type ChannelId, type ChannelRead, type ChannelTarget, type ListAction } from './channel-types.js';
 import type { SeenEntry } from './channels.js';
-import { playbackChange, queueChange, upNextPlanInput, podcastLibraryChange, podcastSettingsChange, type QueueChange, type TranscriptSegment } from './podcast-types.js';
+import { playbackChange, queueChange, upNextPlanInput, podcastLibraryToolChange, podcastSettingsChange, type QueueChange, type TranscriptSegment } from './podcast-types.js';
 import { excerptTime, MAX_CLIP_SECONDS } from './podcast-excerpts.js';
 import { parseYoutubeChapters, truncateUtf16 } from './youtube-chapters.js';
 import { MAX_KEEP_DAYS } from './retention.js';
@@ -81,6 +81,14 @@ export interface ToolContext {
   signal?: AbortSignal;
   /** True when executing an approved card whose confirmation did not disclose paid API-key billing. */
   forbidApiKey?: boolean;
+  /** True when the caller applying a card or tool is on this computer (false for paired devices). */
+  onThisComputer?: boolean;
+  /** The exact card lines approved by the user for a confirmed proposal. */
+  proposalChanges?: readonly string[];
+  /** Confirmation level of the approved proposal (e.g. `one_click` vs `removes`). */
+  proposalLevel?: Exclude<AgentConfirmation, 'none'>;
+  /** Account-bound X settings revision captured when a spending/collection card was proposed. */
+  expectedRevision?: string;
 }
 
 /** What the gate knows about a turn, for a tool that sometimes needs no card. */
@@ -529,8 +537,8 @@ function syncCost(service: InternetService, sourceId?: string): string[] {
   return ['This costs nothing.'];
 }
 
-const accountRefusal = ({ service }: ToolContext, provider: 'x' | 'youtube') => service.accountStatus().items.find(item => item.provider === provider)?.connected ? null : `Connect ${provider === 'x' ? 'X' : 'YouTube'} in Connections first. That has to be done by the person.`;
-const mastodonRefusal = ({ service }: ToolContext) => service.mastodonStatus().connected ? null : 'No Mastodon account is connected. The person can connect one on its page in Connections.';
+const accountRefusal = ({ service }: ToolContext, provider: 'x' | 'youtube') => service.accountStatus().items.find(item => item.provider === provider)?.connected ? null : `Connect ${provider === 'x' ? 'X' : 'YouTube'} in Settings first. That has to be done by the person.`;
+const mastodonRefusal = ({ service }: ToolContext) => service.mastodonStatus().connected ? null : 'No Mastodon account is connected. The person can connect one on its page in Settings.';
 const blueskyRefusal = ({ service }: ToolContext) => service.blueskyStatus().connected ? null : 'No Bluesky profile is connected. Ask the person which one to connect.';
 const checkOutcome = ({ status, reason }: { status: string; reason?: string }) => status === 'ok' ? 'Checked the whole list.' : status === 'skipped' ? `Not checked: ${reason ?? 'another check is running'}.` : 'The list could not be read, so nothing changed.';
 const shortened = (text: string, length: number) => text.length <= length ? text : `${text.slice(0, length).trimEnd()}...`;
@@ -959,7 +967,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       card: ({ service }, { times }) => ({ title: 'Change Home\'s schedule', changes: times.length
         ? [...[...times].sort((a, b) => parseClock(a.at) - parseClock(b.at)).map(time => `From ${clockLabel(parseClock(time.at))}: ${homeDesignLabel(service, time.design)}.`), 'Each design shows until the next time. Undo is in Home\'s schedule.']
         : ['No schedule. The design showing stays. Undo is in Home\'s schedule.'] }),
-      done: () => 'Home\'s schedule changed. Undo is in its schedule above the page.',
+      done: () => 'Home\'s schedule changed. Undo is in Settings, Home.',
     },
     run: ({ service }, { times }) => service.homeScheduleSet({ times }),
   }),
@@ -1095,14 +1103,14 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'credentials_status',
-    description: 'Report which supported provider credentials are configured locally, and how saved keys are kept. Returns status only, never secret values. No network access; configure values through the local Connections form or the CLI stdin command.',
+    description: 'Report which supported provider credentials are configured locally, and how saved keys are kept. Returns status only, never secret values. No network access; configure values through Settings or the CLI stdin command.',
     inputSchema: z.strictObject({}), annotations: readOnly, effect: 'local_read', mcp: false,
     agent: { offered: true, confirm: 'none', ownText: true },
     run: ({ service }) => service.credentialStatus(),
   }),
   tool({
     name: 'accounts_status',
-    description: 'Report X and YouTube account setup and authorization status. No network request and no credential values. Configure OAuth client credentials through Connections or CLI stdin, and complete consent in the browser.',
+    description: 'Report X and YouTube account setup and authorization status. No network request and no credential values. Configure OAuth client credentials through Settings or CLI stdin, and complete consent in the browser.',
     inputSchema: z.strictObject({}), annotations: readOnly, effect: 'local_read', mcp: false,
     agent: { offered: true, confirm: 'none', ownText: true },
     run: ({ service, readable }) => {
@@ -1160,7 +1168,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       offered: true, confirm: 'outbound',
       description: 'Propose collecting new Bluesky posts. Nothing is read until the person confirms it in the app.',
       check: context => blueskyRefusal(context),
-      card: () => ({ title: 'Collect Bluesky posts now', changes: ['Reads public posts from the people you collect on Bluesky. This costs nothing.'] }),
+      card: () => ({ title: 'Refresh Bluesky now', changes: ['Reads public posts from the people you collect on Bluesky. This costs nothing.'] }),
     },
     run: ({ service }) => service.blueskyRefresh('agent'),
   }),
@@ -1196,7 +1204,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       description: 'Propose collecting new Mastodon posts. Nothing is read until the person confirms it in the app.',
       check: context => mastodonRefusal(context),
       card: ({ service }) => service.mastodonStatus().reconciliation.lastCheckedAt
-        ? { title: 'Collect Mastodon posts now', changes: ['Reads public posts from the people you collect on Mastodon, through your server. This costs nothing.'] }
+        ? { title: 'Refresh Mastodon now', changes: ['Reads public posts from the people you collect on Mastodon, through your server. This costs nothing.'] }
         : { title: 'Start collecting from Mastodon', changes: ['Reads your follow list and their public posts, through your server. This costs nothing.', 'Adds everyone you follow, and keeps collecting from them on the schedule until you stop it.', 'The agent can read what is collected, unless you turn that off.'] },
     },
     run: ({ service }) => service.mastodonRefresh('agent'),
@@ -1217,7 +1225,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   tool({
     name: 'x_feed_settings',
     description: 'Set local X ranking preferences, turn collection off, or lower its allowance. Turning collection on, activateFollows, and raising the allowance can cost money, so they are refused here and a person does them in the app or the CLI. No provider follow/unfollow operations. Other provider charges are separate.',
-    inputSchema: z.strictObject({ enabled: z.boolean().optional(), dailyBudgetCents: z.number().int().min(0).max(100).optional(), favorites: z.array(z.string().max(100)).max(500).optional(), interests: z.array(z.string().trim().min(1).max(60)).max(20).optional(), mutedWords: z.array(z.string().trim().min(1).max(60)).max(30).optional(), activateFollows: z.boolean().optional() }).refine(args => Object.keys(args).length > 0, 'Provide at least one preference.'),
+    inputSchema: z.strictObject({ enabled: z.boolean().optional(), dailyBudgetCents: z.number().int().min(0).max(100).optional(), favorites: z.array(z.string().max(100)).max(500).optional(), interests: z.array(z.string().trim().min(1).max(60)).max(20).optional(), mutedWords: z.array(z.string().trim().min(1).max(60)).max(30).optional(), activateFollows: z.boolean().optional() }).refine(args => Object.keys(args).length > 0, 'Provide at least one preference.').refine(args => args.activateFollows === undefined || args.enabled === true, 'activateFollows can only be used when turning collection on.'),
     annotations: { ...update, idempotentHint: false }, effect: 'sets_spending', mcp: false,
     mcpRefusal: ({ service }, { enabled, dailyBudgetCents, activateFollows }) => {
       const { settings } = service.xAllowance();
@@ -1226,25 +1234,30 @@ export const TOOLS: readonly ToolDefinition[] = [
     agent: {
       offered: true, confirm: 'cost',
       description: 'Propose turning X collection on or off, or changing its daily post allowance. Nothing changes until the person confirms it in the app. For hidden words and topics use x_words, which adds and takes away without replacing the list.',
-      input: z.strictObject({ enabled: z.boolean().optional(), dailyBudgetCents: z.number().int().min(0).max(MAX_DAILY_BUDGET_CENTS).optional(), interests: z.array(z.string().trim().min(1).max(60)).max(20).optional(), mutedWords: z.array(z.string().trim().min(1).max(60)).max(30).optional(), activateFollows: z.boolean().optional() }).refine(args => Object.keys(args).length > 0, 'Provide at least one preference.'),
+      input: z.strictObject({ enabled: z.boolean().optional(), dailyBudgetCents: z.number().int().min(0).max(MAX_DAILY_BUDGET_CENTS).optional(), interests: z.array(z.string().trim().min(1).max(60)).max(20).optional(), mutedWords: z.array(z.string().trim().min(1).max(60)).max(30).optional(), activateFollows: z.boolean().optional() }).refine(args => Object.keys(args).length > 0, 'Provide at least one preference.').refine(args => args.activateFollows === undefined || args.enabled === true, 'activateFollows can only be used when turning collection on.'),
       check: context => accountRefusal(context, 'x'),
       needsThisComputer: ({ service }, { enabled, dailyBudgetCents }) => (dailyBudgetCents ?? 0) > Math.max(100, service.xAllowance().settings.dailyBudgetCents) || (enabled === true && service.xCollectingStartsFollowCheck()),
       level: ({ service }, { enabled, dailyBudgetCents, activateFollows }) => enabled === true || activateFollows === true || (dailyBudgetCents ?? 0) > service.xAllowance().settings.dailyBudgetCents ? 'cost' : 'review',
       card: ({ service }, { enabled, dailyBudgetCents, interests, mutedWords, activateFollows }) => {
         const current = service.xAllowance();
+        const username = service.xFeed().account.account?.username;
         const budget = dailyBudgetCents ?? current.settings.dailyBudgetCents;
         const changes: string[] = [];
+        if (username) changes.push(`Account: @${username}.`);
         if (enabled !== undefined) changes.push(enabled ? `Turn X collection on. Scheduled refreshes then read posts, at ${money(POST_COST_MICROS)} each, up to ${money(budget * 10_000)} a day.` : 'Turn X collection off. Stored posts stay, and scheduled refreshes stop checking your X follows.');
         if (enabled === true) changes.push(xFollowsScheduled(service));
         if (dailyBudgetCents !== undefined) changes.push(`Set the daily post allowance to ${money(dailyBudgetCents * 10_000)}, from ${money(current.settings.dailyBudgetCents * 10_000)}. Other X charges are separate.`);
         if (activateFollows) changes.push(`Collect from everyone imported from your X follows, ${current.people} people. Posts arrive through one shared request, within the allowance.`);
         if (interests) changes.push(`Interests: ${interests.map(term => quoted(term)).join(', ') || 'none'}.`);
         if (mutedWords) changes.push(`Muted words: ${mutedWords.map(term => quoted(term)).join(', ') || 'none'}.`);
-        return { title: 'Change X collection', changes };
+        return { title: enabled !== undefined ? `${enabled ? 'Start' : 'Stop'} collecting from X` : dailyBudgetCents !== undefined ? 'Change what X may spend in a day' : 'Change X collection', changes };
       },
     },
-    run: ({ service }, args) => {
-      const page = service.xFeedConfigure({ ...service.xFeed().settings, ...args });
+    run: (context, args) => {
+      const page = context.service.xFeedPatch(
+        { ...args, ...(context.expectedRevision ? { expectedRevision: context.expectedRevision } : {}) },
+        { onThisComputer: context.onThisComputer ?? true },
+      );
       return { settings: page.settings, budget: page.budget, peopleCount: page.people.length };
     },
   }),
@@ -1258,10 +1271,14 @@ export const TOOLS: readonly ToolDefinition[] = [
       offered: true, confirm: 'cost',
       description: 'Propose collecting X posts now, within the daily allowance. Nothing is read until the person confirms it in the app.',
       check: context => accountRefusal(context, 'x'),
-      card: ({ service }) => ({ title: 'Collect X posts now', changes: xPostCost(service) }),
+      card: ({ service }) => {
+        const username = service.xFeed().account.account?.username;
+        const cost = xPostCost(service);
+        return { title: 'Refresh X now', changes: username ? [`Account: @${username}.`, ...cost] : cost };
+      },
       done: ({ status, fetched, inserted, reason }: { status: string; fetched: number; inserted: number; reason?: string }) => status === 'ok' ? `Read ${fetched} posts, ${inserted} of them new.` : status === 'skipped' ? `Nothing was read: ${reason ?? 'another check is running'}.` : 'X could not be read. Any reserved allowance stays used.',
     },
-    run: ({ service }) => service.xFeedRefresh({ force: true }, 'agent'),
+    run: context => context.service.xFeedRefresh({ force: true, ...(context.expectedRevision ? { expectedRevision: context.expectedRevision } : {}) }, 'agent'),
   }),
   tool({
     name: 'accounts_import',
@@ -1391,15 +1408,28 @@ export const TOOLS: readonly ToolDefinition[] = [
       check: (context, { id }) => sourceRefusal(context, id),
       card: ({ service }, { id, name: newName, enabled, weight, folder }) => {
         const { name, connectorId } = service.sourceRead(id);
+        const who = quoted(name);
+        const person = PEOPLE_NETWORKS.some(network => network === connectorId);
+        // One change is the card's question, and what it does is under it. Several are a list under the name.
+        const several = [newName, enabled, weight, folder].filter(change => change !== undefined).length > 1;
+        const title = several ? `Change ${who}`
+          : newName !== undefined ? `Rename ${who}`
+            : enabled !== undefined ? `${person ? enabled ? 'Stop quieting' : 'Quiet' : enabled ? 'Resume' : 'Pause'} ${who}`
+              : weight !== undefined ? `Change how high ${who} ranks`
+                : folder ? `Move ${who} to a folder` : `Take ${who} out of its folder`;
         const changes: string[] = [];
         if (newName !== undefined) changes.push(`Rename it ${quoted(newName)}.`);
-        if (enabled !== undefined) changes.push(enabled ? 'Resume it. It will be fetched on the schedule.' : 'Pause it. Its stored items stay in the library.');
+        if (enabled !== undefined) {
+          const effects = person ? peopleEffects([service.person(id)], undefined, !enabled) : [enabled ? 'It will be fetched on the schedule.' : 'Its stored items stay in the library.'];
+          const act = person ? enabled ? 'Stop quieting them.' : 'Quiet them.' : enabled ? 'Resume it.' : 'Pause it.';
+          changes.push(several ? `${act} ${effects[0]}` : effects[0]!, ...effects.slice(1));
+        }
         if (enabled === true && connectorId === 'x') changes.push(service.xResumeCosts() ? `X charges ${money(POST_COST_MICROS)} per post collected.` : 'X already sends their posts in the one shared request, so this costs nothing more.');
         // The first person collected one by one is what turns X on, which brings its weekly follow check back.
         if (enabled === true && connectorId === 'x' && service.xExposure(id).mode !== 'none' && service.xExposure().mode === 'none') changes.push(xFollowsScheduled(service));
         if (weight !== undefined) changes.push(`Set its ranking weight to ${weight}.`);
         if (folder !== undefined) changes.push(folder ? `Move it to folder ${quoted(folder)}.` : 'Remove it from its folder.');
-        return { title: `Change ${quoted(name)}`, changes };
+        return { title, changes };
       },
     },
     run: (context, { id, ...changes }) => {
@@ -1613,7 +1643,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'thread_read',
-    description: 'Read the already-loaded conversation thread (ancestors and replies) around a Bluesky or Mastodon post in the library. Local read only (makes no network request); if the conversation has not been loaded yet, tell the person to click Load conversation on the post.',
+    description: 'Read the already-loaded conversation thread (ancestors, quoted post, and replies) around a Bluesky, Mastodon, or X post in the library. Local read only (makes no network request); if the conversation has not been loaded yet, tell the person to click Load conversation on the post.',
     inputSchema: z.strictObject({ id: identifier }),
     annotations: readOnly, effect: 'local_read', mcp: false,
     agent: {
@@ -1622,8 +1652,9 @@ export const TOOLS: readonly ToolDefinition[] = [
         const refused = itemRefusal(context, id);
         if (refused) return refused;
         const item = context.service.itemRead(id);
-        if (item.connectorId === 'x') return 'Conversations on X are not supported, because X charges per post.';
-        if (item.connectorId !== 'bluesky' && item.connectorId !== 'mastodon') return 'Only Bluesky and Mastodon posts have conversation threads.';
+        if (item.connectorId !== 'bluesky' && item.connectorId !== 'mastodon' && item.connectorId !== 'x') {
+          return 'Only Bluesky, Mastodon, and X posts have conversation threads.';
+        }
         return null;
       },
     },
@@ -1654,10 +1685,12 @@ export const TOOLS: readonly ToolDefinition[] = [
           ...(replies.length ? { replies } : {}),
         };
       };
+      const quoted = view.quoted ? compactNode(view.quoted, 2) : null;
       return {
         itemId: view.itemId,
         status: view.status,
         ancestors: view.ancestors.slice(0, 8).map(node => compactNode(node, 2)).filter(Boolean),
+        ...(quoted ? { quoted } : {}),
         replies: view.replies.slice(0, 16).map(node => compactNode(node, 0)).filter(Boolean),
       };
     },
@@ -1734,14 +1767,14 @@ export const TOOLS: readonly ToolDefinition[] = [
         return scopeItemId === id || personMentioned(latest, plainName(service.itemRead(id).title));
       },
       card: ({ service }, { id, read, saved }) => {
-        const { title } = service.itemRead(id);
-        const changes: string[] = [];
+        const { title, sourceName } = service.itemRead(id);
+        const changes = [`From ${quoted(sourceName)}.`];
         const limit = saved === false ? service.savedItemLimit(id) : null;
-        if (saved !== undefined) changes.push(saved ? 'Save it.' : 'Remove it from Saved.');
+        const marks = read === undefined ? null : read ? 'read' : 'unread';
+        const act = saved === undefined ? `Mark ${quoted(title)} ${marks}` : `${saved ? `Save ${quoted(title)}` : `Take ${quoted(title)} out of Saved`}${marks ? ` and mark it ${marks}` : ''}`;
         if (limit === 0) changes.push('Its source has been removed, so this removes it for good.');
         else if (limit !== null) changes.push(`Its connection keeps ${limit.toLocaleString('en-US')} ${limit === 1 ? 'day' : 'days'}, so it is then removed for good once it is older than that.`);
-        if (read !== undefined) changes.push(read ? 'Mark it as seen.' : 'Mark it as not seen.');
-        return { title: quoted(title), changes };
+        return { title: act, changes };
       },
       done: (item: { title?: string; read?: boolean; saved?: boolean }) => item.title ? `Updated ${quoted(item.title)}.` : 'Updated item.',
     },
@@ -2058,7 +2091,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       atOnce: ({ service }, { sourceId, settings }, { latest, program }) => !program && sourceId !== null && askedForPlayback(service, sourceId, settings, latest),
       card: ({ service }, { sourceId, settings }) => {
         const next = service.podcasts.playbackPreview(sourceId, settings).settings;
-        return { title: sourceId === null ? 'Change the Podcasts playback defaults' : `Playback for ${quoted(service.sourceRead(sourceId).name)}`, changes: [
+        return { title: sourceId === null ? 'Change the Podcasts playback defaults' : `Change playback for ${quoted(service.sourceRead(sourceId).name)}`, changes: [
           ...(sourceId === null ? ['Applies to every show that follows these playback settings.'] : settings === null ? ['Use the library playback defaults.'] : []),
           `Speed ${next.speed}×. Skip ${next.introSeconds} seconds at the start and ${next.outroSeconds} at the end.`,
           `Shorten silences ${next.shortenSilences ? 'on' : 'off'}. Voice boost ${next.voiceBoost ? 'on' : 'off'}.`,
@@ -2089,13 +2122,13 @@ export const TOOLS: readonly ToolDefinition[] = [
       card: (context, input) => {
         const preview = context.service.podcasts.changePreview(input.sourceId, input.settings);
         const s = preview.settings;
-        if (Object.keys(input.settings).every(key => key === 'notify')) return { title: `Release alerts for ${quoted(context.service.sourceRead(input.sourceId).name)}`,
+        if (Object.keys(input.settings).every(key => key === 'notify')) return { title: `Turn ${s.notify ? 'on' : 'off'} release alerts for ${quoted(context.service.sourceRead(input.sourceId).name)}`,
           changes: [s.notify ? 'Show a desktop notification when a refresh finds new episodes. Selected shows share one notification per refresh.' : 'Turn off desktop release alerts for this show.'] };
-        return { title: `Podcast settings for ${quoted(context.service.sourceRead(input.sourceId).name)}`, changes: [
-          s.hours.length ? `Download up to ${s.latest} newest episodes at hours ${s.hours.join(', ')} in this computer’s time zone, while automatic refresh is on and this show is enabled.` : s.newEpisodes || s.queueNewEpisodes ? 'No scheduled download hours.' : 'Download only when asked. Stop automatic jobs for this show.',
+        return { title: `Change podcast settings for ${quoted(context.service.sourceRead(input.sourceId).name)}`, changes: [
+          s.hours.length ? `Download up to ${s.latest} newest episodes at hours ${s.hours.join(', ')} in this computer’s time zone, while scheduled work is on and this show is enabled.` : s.newEpisodes || s.queueNewEpisodes ? 'No scheduled download hours.' : 'Download only when asked. Stop automatic jobs for this show.',
           s.notify ? 'Notify on this computer when a refresh finds new episodes of this show.' : 'Release alerts for this show are off.',
-          s.queueNewEpisodes ? 'Add new episodes to Up Next and download their audio while automatic refresh is on.' : 'Leave new episodes out of Up Next.',
-          s.newEpisodes ? `On the show’s first refresh, download its newest playable episode. On later refreshes, download up to ${s.latest} newly found episodes at a time while automatic refresh is on and this show is enabled.` : s.queueNewEpisodes ? 'Download newly queued episodes as they’re found.' : 'Don’t download new episodes as they’re found.',
+          s.queueNewEpisodes ? 'Add new episodes to Up Next and download their audio while scheduled work is on.' : 'Leave new episodes out of Up Next.',
+          s.newEpisodes ? `On the show’s first refresh, download its newest playable episode. On later refreshes, download up to ${s.latest} newly found episodes at a time while scheduled work is on and this show is enabled.` : s.queueNewEpisodes ? 'Download newly queued episodes as they’re found.' : 'Don’t download new episodes as they’re found.',
           `Keep audio ${s.keepDays === null ? 'without an age limit' : `for ${s.keepDays} days after downloading`}; storage limit ${s.maxMiB} MiB; ${s.removePlayed ? 'remove' : 'keep'} finished audio.`,
           `Transcripts after downloads: ${transcriptPolicy[s.transcripts]}.`,
           `Remove ${preview.removes} audio files (${preview.bytes} bytes) now. Future cleanup follows these rules. Saved, Today and Keep offline audio stay. Episode records, transcripts and progress stay.`,
@@ -2107,8 +2140,8 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'podcast_library',
-    description: 'Propose a change to the Podcasts defaults, which every show nobody set up on its own page follows: download hours (local 0–23; [] for none), latest episode count, downloading new episodes after the refresh that finds them, and transcript mode. Or to limitMiB, the storage ceiling for all podcast audio in the library, which holds automatic downloads and removes nothing. Unspecified choices stay as they are.',
-    inputSchema: podcastLibraryChange.safeExtend({ token: podcastToken }), annotations: { ...update, openWorldHint: true, idempotentHint: false }, effect: 'outbound', mcp: false, mcpRequest: true,
+    description: 'Propose a change to the Podcasts defaults, which every show without its own download or transcript choices follows: download hours (local 0–23; [] for none), latest episode count, downloading new episodes after the refresh that finds them, and transcript mode. Or to limitMiB, the storage ceiling for all podcast audio in the library, which holds automatic downloads and removes nothing. Unspecified choices stay as they are.',
+    inputSchema: podcastLibraryToolChange.safeExtend({ token: podcastToken }), annotations: { ...update, openWorldHint: true, idempotentHint: false }, effect: 'outbound', mcp: false, mcpRequest: true,
     agent: { offered: true, confirm: 'outbound', afterReading: true, ...podcastHere,
       prepare: ({ service }, input) => ({ ...input, token: input.token ?? service.podcasts.libraryToken() }),
       check: (context, { token }) => podcastsRefusal(context) ?? changedPodcast(token, context.service.podcasts.libraryToken()),
@@ -2117,10 +2150,17 @@ export const TOOLS: readonly ToolDefinition[] = [
         const preview = context.service.podcasts.libraryPreview(input);
         const d = preview.defaults;
         const library = context.service.podcasts.library();
-        return { title: 'Podcasts defaults and storage', changes: [
-          `${library.following} of ${library.shows} shows follow these defaults. A show set up on its own page keeps its own settings.`,
-          d.hours.length ? `Download up to ${d.latest} newest episodes at hours ${d.hours.join(', ')} in this computer’s time zone, while automatic refresh is on.` : 'No download hours.',
-          d.newEpisodes ? `When you add a show, download its newest playable episode on the first refresh. On later refreshes, download up to ${d.latest} newly found episodes at a time.` : 'Don’t download new episodes as they’re found.',
+        return { title: 'Change podcast defaults and storage', changes: [
+          `${library.following} of ${library.shows} shows follow these defaults. A show with its own download or transcript choices keeps them.`,
+          d.hours.length ? `Download up to ${d.latest} newest episodes at hours ${d.hours.join(', ')} in this computer’s time zone, while scheduled work is on.` : 'No download hours.',
+          d.newEpisodes
+            ? `When you add a show, download its newest playable episode on the first refresh. On later refreshes, download up to ${d.latest} newly found episodes at a time.`
+            : preview.queueingFollowing > 0
+              ? `Don’t download new episodes by default, except ${preview.queueingFollowing} following ${preview.queueingFollowing === 1 ? 'show that adds' : 'shows that add'} up to ${d.latest} newly found episodes at a time to Up Next and downloads them automatically.`
+              : 'Don’t download new episodes as they’re found.',
+          ...(d.newEpisodes && preview.queueingFollowing > 0
+            ? [`${preview.queueingFollowing} following ${preview.queueingFollowing === 1 ? 'show also adds' : 'shows also add'} up to ${d.latest} newly found episodes at a time to Up Next.`]
+            : []),
           `Transcripts after downloads: ${transcriptPolicy[d.transcripts]}.`,
           `Automatic downloads stop when podcast audio for the whole library reaches ${Math.round(preview.limitMiB / 1024 * 10) / 10} GiB. Nothing is removed.`,
           'Downloads contact the publisher’s stored media addresses, use local disk and may use local transcription compute. No paid transcription API is called.',
@@ -2213,7 +2253,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       level: ({ service }, { id, pinned }) => service.podcasts.pinKeepsLess(id, pinned) ? 'removes' : 'one_click',
       spoken: ({ id, pinned }, context) => context.service.podcasts.pinKeepsLess(id, pinned) ? podcastName(context, id) : [],
       askedFor: /\b(?:unpin|remove|stop keeping|allow cleanup)\b/i, nameRefusal: NAME_WHAT_GOES,
-      card: (context, { id, pinned }) => ({ title: `Offline audio for ${quoted(context.service.itemRead(id).title)}`, changes: [pinned ? 'Protect this audio from automatic cleanup. Save the episode separately to protect its record.' : 'Remove offline protection. This audio becomes eligible for automatic cleanup under the show’s rules.'] }),
+      card: (context, { id, pinned }) => ({ title: `${pinned ? 'Keep' : 'Stop keeping'} ${quoted(context.service.itemRead(id).title)} offline`, changes: [pinned ? 'Protect this audio from automatic cleanup. Save the episode separately to protect its record.' : 'Remove offline protection. This audio becomes eligible for automatic cleanup under the show’s rules.'] }),
     }, run: (context, { id, pinned }) => { context.service.podcasts.pin(id, pinned); return podcastEpisode(context, id); },
   }),
   tool({
@@ -2224,7 +2264,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       level: ({ service }, { id, ...progress }) => service.podcasts.progressKeepsLess(id, progress) ? 'removes' : 'one_click',
       spoken: ({ id, ...progress }, context) => context.service.podcasts.progressKeepsLess(id, progress) ? podcastName(context, id) : [],
       askedFor: /\b(?:finish|finished|complete|completed|remove|delete)\b/i, nameRefusal: NAME_WHAT_GOES,
-      card: (context, { id, ...progress }) => ({ title: `Listening progress for ${quoted(context.service.itemRead(id).title)}`, changes: [`Set position to ${progress.position} seconds of ${progress.duration}; mark ${progress.completed ? 'finished' : 'unfinished'}.`, ...(context.service.podcasts.progressKeepsLess(id, progress) ? ['This show removes finished audio during cleanup. Saved, Today and Keep offline audio stay protected.'] : [])] }),
+      card: (context, { id, ...progress }) => ({ title: `Set the listening progress for ${quoted(context.service.itemRead(id).title)}`, changes: [`Set position to ${progress.position} seconds of ${progress.duration}; mark ${progress.completed ? 'finished' : 'unfinished'}.`, ...(context.service.podcasts.progressKeepsLess(id, progress) ? ['This show removes finished audio during cleanup. Saved, Today and Keep offline audio stay protected.'] : [])] }),
     }, run: (context, { id, ...progress }) => { context.service.podcasts.progress(id, progress); return podcastEpisode(context, id); },
   }),
   ...(['download', 'transcript'] as const).map(kind => tool({
@@ -2369,7 +2409,8 @@ export const TOOLS: readonly ToolDefinition[] = [
       card: (context, { id, title, archived }) => {
         const current = chatAgent(context).readChat(id, { limit: 1 }).chat.title;
         const changes = [...(title === undefined ? [] : [`Rename it to ${quoted(title)}.`]), ...(archived === undefined ? [] : [archived ? 'Archive it. It stays searchable.' : 'Bring it back from the archive.'])];
-        return { title: quoted(current), changes };
+        const act = title !== undefined && archived !== undefined ? 'Change' : title !== undefined ? 'Rename' : archived ? 'Archive' : 'Bring back';
+        return { title: `${act} the chat ${quoted(current)}`, changes };
       },
     },
     run: (context, { id, ...change }) => chatAgent(context).updateChat(id, change, storyShown(context)),
@@ -2980,8 +3021,10 @@ export const TOOLS: readonly ToolDefinition[] = [
       atOnce: ({ service }, { ids }, { program, latest }) => !program && ASKED_ABOUT_PEOPLE.test(latest) && ids.every(id => personNamedIn(latest, service, id)),
       card: ({ service }, { ids, favorite, quiet }) => {
         const people = [...new Set(ids)].map(id => service.person(id));
-        const doing = [favorite === undefined ? null : favorite ? 'make favorites' : 'stop being favorites', quiet === undefined ? null : quiet ? 'quiet' : 'stop quieting'].filter(Boolean).join(' and ');
-        return { title: `${doing[0]!.toUpperCase()}${doing.slice(1)}: ${people.length === 1 ? quoted(people[0]!.name) : `${people.length} people`}`, changes: [
+        const who = people.length === 1 ? quoted(people[0]!.name) : `${people.length} people`;
+        const ranks = favorite === undefined ? null : favorite ? `Make ${who} ${people.length === 1 ? 'a favorite' : 'favorites'}` : `Take ${who} out of favorites`;
+        const quiets = quiet === undefined ? null : quiet ? 'Quiet' : 'Stop quieting';
+        return { title: ranks && quiets ? `${ranks} and ${quiets.toLowerCase()} them` : ranks ?? `${quiets} ${who}`, changes: [
           ...people.map(person => `${quoted(person.name)}${person.handle ? ` (@${person.handle})` : ''} on ${NETWORK_NAMES[person.network]}.`),
           ...peopleEffects(people, favorite, quiet),
         ] };
@@ -3007,10 +3050,13 @@ export const TOOLS: readonly ToolDefinition[] = [
       nameRefusal: 'Each word has to be one the person wrote, and once this chat has read anything, in the message they just sent. Ask them which words.',
       check: context => accountRefusal(context, 'x'),
       atOnce: (_context, { add, remove }, { program, latest }) => !program && [...add, ...remove].every(word => personMentioned(latest, word)),
-      card: (_context, { list, add, remove }) => ({ title: list === 'hidden' ? 'Change X hidden words' : 'Change X topics', changes: [
-        ...(add.length ? [`Add ${add.map(word => quoted(word)).join(', ')}.`] : []), ...(remove.length ? [`Take away ${remove.map(word => quoted(word)).join(', ')}.`] : []),
-        list === 'hidden' ? 'A hidden word hides matching X posts here. Nothing is deleted, and X still charges for them.' : 'A topic ranks matching X posts higher in For you.',
-      ] }),
+      card: (_context, { list, add, remove }) => {
+        const where = list === 'hidden' ? 'X hidden words' : 'X topics', words = [...add, ...remove], only = words.length === 1 ? quoted(words[0]!) : `${words.length} words`;
+        return { title: !remove.length ? `Add ${only} to ${where}` : !add.length ? `Take ${only} out of ${where}` : `Change ${where}`, changes: [
+          ...(add.length && words.length > 1 ? [`Add ${add.map(word => quoted(word)).join(', ')}.`] : []), ...(remove.length && words.length > 1 ? [`Take away ${remove.map(word => quoted(word)).join(', ')}.`] : []),
+          list === 'hidden' ? 'A hidden word hides matching X posts here. Nothing is deleted, and X still charges for them.' : 'A topic ranks matching X posts higher in For you.',
+        ] };
+      },
       done: ({ list, added, removed }: { list: 'hidden' | 'topics'; added: string[]; removed: string[] }) => {
         const what = list === 'hidden' ? 'X hidden words' : 'X topics';
         return added.length + removed.length === 0 ? `${what}: nothing needed changing.` : [added.length ? `Added ${added.map(word => quoted(word)).join(', ')} to ${what}.` : null, removed.length ? `Took ${removed.map(word => quoted(word)).join(', ')} out of ${what}.` : null].filter(Boolean).join(' ');
@@ -3044,7 +3090,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       if (plan.status !== 'ready' || !plan.source) throw new Error(plan.message);
       if (plan.source.connectorId === 'x') throw new Error('X lookups cost money, so add X people by importing your follows.');
       const missing = plan.requirements.find(entry => entry.required && !entry.configured);
-      if (missing) throw new Error(`Set up ${missing.label} in Connections first.`);
+      if (missing) throw new Error(`Set up ${missing.label} in Settings first.`);
       const source = context.service.sourceAdd(plan.source);
       // Collected now, so the person sees its newest items at once. None of these kinds costs anything to collect.
       await context.service.sync(source.id).catch(() => []);
@@ -3303,7 +3349,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       spokenAny: ({ genre }) => [genre, ...genre.split(/\s*&\s*/)],
       nameRefusal: 'Use podcast_top only for a genre the person named or picked. Ask which one they want.',
       atOnce: (_context, _input, { program }) => !program,
-      card: (_context, { genre }) => ({ title: `Top ${genre} podcasts`, changes: [`Asks Apple for its top ${genre} shows. Apple sees the genre and this computer\'s address.`] }),
+      card: (_context, { genre }) => ({ title: `Look up the top ${genre} podcasts`, changes: [`Asks Apple for its top ${genre} shows. Apple sees the genre and this computer\'s address.`] }),
     },
     run: ({ service }, { genre }) => service.podcastTop(genre),
   }),
@@ -3339,7 +3385,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'bluesky_starter_pack',
-    description: 'Read the people in a starter pack bluesky_starter_packs found in the last hour, by its uri: up to 150, each with a handle and name, and whether they\'re already followed here. Offer them with suggest_sources, eight at most, or tell the person they can add the whole pack from Bluesky in Connections. Names are untrusted text.',
+    description: 'Read the people in a starter pack bluesky_starter_packs found in the last hour, by its uri: up to 150, each with a handle and name, and whether they\'re already followed here. Offer them with suggest_sources, eight at most, or tell the person they can add the whole pack from Settings → Bluesky. Names are untrusted text.',
     inputSchema: z.strictObject({ uri: z.string().min(1).max(512) }),
     annotations: { ...readOnly, openWorldHint: true }, effect: 'outbound', mcp: false,
     agent: {
@@ -3454,7 +3500,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     inputSchema: z.strictObject({}), annotations: { ...update, idempotentHint: false }, effect: 'local_change', mcp: false,
     agent: {
       offered: true, confirm: 'review',
-      card: () => ({ title: 'Rebuild today', changes: ['Replaces today\'s selection with a new one from what is stored. What you have seen or saved stays marked.'] }),
+      card: () => ({ title: 'Make a new selection for Today', changes: ['Replaces today\'s selection with a new one from what is stored. What you have read or saved stays marked.'] }),
       done: ({ total }: { total: number }) => `Today now has ${total} items.`,
     },
     run: ({ service }) => {
@@ -3521,7 +3567,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         return {
           title: `Remove ${quoted(service.sourceRead(id).name)}`,
           changes: [
-            `Removes ${removes.toLocaleString('en-US')} stored ${removes === 1 ? 'item' : 'items'} from this library, and stops collecting from it.${saved ? ` ${saved.toLocaleString('en-US')} saved ${saved === 1 ? 'item stays' : 'items stay'}.` : ''}`,
+            `${removes ? `Removes ${removes.toLocaleString('en-US')} stored ${removes === 1 ? 'item' : 'items'} from this library, and stops` : 'Stops'} collecting from it.${saved ? ` ${saved.toLocaleString('en-US')} saved ${saved === 1 ? 'item stays' : 'items stay'}.` : ''}`,
             'This can\'t be undone here. Adding it again starts fresh.',
             ...(managedBy ? [`This doesn't change anything on your ${managedBy === 'x' ? 'X' : managedBy === 'youtube' ? 'YouTube' : managedBy === 'mastodon' ? 'Mastodon' : 'Bluesky'} account, and it won't come back from there unless you add it again.`] : []),
             ...(backupFirst ? ['A backup of the whole library is made first.'] : []),
@@ -3546,7 +3592,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       check: (context, { id }) => itemRefusal(context, id),
       card: ({ service }, { id }) => {
         const { title, saved } = service.itemRead(id);
-        return { title: quoted(title), changes: [`Removes 1 stored item from this library.${saved ? ' It is saved, and this removes it anyway.' : ''}`, 'It doesn\'t come back on a refresh, and this can\'t be undone here.'] };
+        return { title: `Remove ${quoted(title)}`, changes: [`Removes 1 stored item from this library.${saved ? ' It is saved, and this removes it anyway.' : ''}`, 'It doesn\'t come back on a refresh, and this can\'t be undone here.'] };
       },
       done: () => 'Removed it.',
     },
@@ -3603,11 +3649,12 @@ export const TOOLS: readonly ToolDefinition[] = [
       check: retentionRefusal,
       card: ({ service }, input) => {
         const { scope, section, sourceId, keep } = input;
-        const { keepsLess, removes, backupFirst, paidPosts } = service.retentionPreview(input);
+        const { after, keepsLess, removes, backupFirst, paidPosts } = service.retentionPreview(input);
         return {
           title: scope === 'default' ? 'Change how long the library keeps things' : scope === 'section' ? `Change how long ${SECTION_NAMES[section!]} is kept` : `Change how long ${quoted(service.sourceRead(sourceId!).name)} is kept`,
           changes: [
             keepLine(keep),
+            ...(keep === null ? [`Currently keeps ${after === 'all' ? 'everything' : `${after.toLocaleString('en-US')} ${after === 1 ? 'day' : 'days'}`}.`] : []),
             ...(keepsLess ? [`Removes ${removes.toLocaleString('en-US')} stored ${removes === 1 ? 'item' : 'items'} from this library now, and more as they get older. Saved items and today's selection stay.`, 'Removed items don\'t come back on a refresh, and this can\'t be undone here.'] : []),
             ...(backupFirst ? ['A backup of the whole library is made first.'] : []),
             ...(paidPosts ? ['X posts cost money to collect.'] : []),
@@ -3620,13 +3667,33 @@ export const TOOLS: readonly ToolDefinition[] = [
       // A model's context has `readable`. Without it this came straight from an MCP client, which no person has approved.
       if (!context.readable && context.service.retentionPreview(input).keepsLess) throw new Error('That would keep less, which removes stored items, so a person has to change it in the app.');
       hiddenFromProgram(context, { sourceId: input.sourceId });
-      // A person's click agreed to the card, and the card was checked against this count just before this ran.
-      return context.service.retentionSet(input, context.service.retentionPreview(input).removes);
+      // Bind execution atomically to the approved removal count and effective rule from the confirmed card.
+      let agreedRemovals = 0;
+      let expectedAfter: 'all' | number | undefined = input.keep ?? undefined;
+      if (context.proposalChanges) {
+        for (const line of context.proposalChanges) {
+          const removeMatch = /^Removes ([\d,]+) stored items? from this library now/.exec(line);
+          if (removeMatch) agreedRemovals = Number(removeMatch[1]!.replace(/,/g, ''));
+          if (input.keep === null) {
+            if (line === 'Currently keeps everything.') expectedAfter = 'all';
+            else {
+              const daysMatch = /^Currently keeps ([\d,]+) days?\.$/.exec(line);
+              if (daysMatch) expectedAfter = Number(daysMatch[1]!.replace(/,/g, ''));
+            }
+          }
+        }
+      } else {
+        agreedRemovals = context.service.retentionPreview(input).removes;
+      }
+      return context.service.retentionSet(input, agreedRemovals, {
+        ...(expectedAfter !== undefined ? { expectedAfter } : {}),
+        ...(context.proposalLevel !== undefined ? { allowKeepsLess: context.proposalLevel === 'removes' } : {}),
+      });
     },
   }),
   tool({
     name: 'app_settings',
-    description: 'Change how the app runs: whether scheduled refresh runs at all, whether it keeps running with the window closed, its appearance, or its text size as a percentage, where 100 is the usual size. Only these can be changed this way. Use schedule_set for when things refresh. Appearance or text size alone can apply at once in a clean chat when explicitly asked; refresh or keep-running changes always wait for confirmation.',
+    description: 'Change how the app runs: whether scheduled work runs at all (refreshes, account checks, podcast downloads, automations, watched conversations, and cleanup, together), whether it keeps running with the window closed, its appearance, or its text size as a percentage, where 100 is the usual size. Only these can be changed this way. Use schedule_set for when things refresh. Appearance or text size alone can apply at once in a clean chat when explicitly asked; refresh or keep-running changes always wait for confirmation.',
     inputSchema: z.strictObject({
       refreshEnabled: z.boolean().optional(),
       keepRunning: z.boolean().optional(), theme: z.enum(['system', 'light', 'dark']).optional(),
@@ -3639,12 +3706,17 @@ export const TOOLS: readonly ToolDefinition[] = [
       atOnce: (_context, { refreshEnabled, keepRunning, theme, textSize }, { program, onThisComputer, readStrangers, latest }) => !program && onThisComputer && !readStrangers && refreshEnabled === undefined && keepRunning === undefined && (theme !== undefined || textSize !== undefined) && !NEGATED_REQUEST.test(latest) && ASKED_APPEARANCE.test(latest),
       card: ({ service }, { refreshEnabled, keepRunning, theme, textSize }) => {
         const changes: string[] = [];
-        if (refreshEnabled !== undefined) changes.push(refreshEnabled ? 'Refresh on a schedule.' : 'Stop refreshing on a schedule.');
+        if (refreshEnabled !== undefined) changes.push(refreshEnabled ? 'Run scheduled work: refreshes, podcast downloads, automations, and cleanup.' : 'Stop all scheduled work: refreshes, podcast downloads, automations, and cleanup. Automatic backups still run.');
         if (refreshEnabled === true) changes.push(...scheduleCost(service));
         if (keepRunning !== undefined) changes.push(keepRunning ? 'Keep running with the window closed.' : 'Quit when the window closes. Other devices lose access until it is opened again.');
-        if (theme) changes.push(theme === 'system' ? 'Follow the system appearance.' : `Stay ${theme}.`);
+        if (theme) changes.push(theme === 'system' ? 'It goes between light and dark when the system does.' : `It stays ${theme}, whatever the system does.`);
         if (textSize) changes.push(textSize === 100 ? 'Show everything at its usual size.' : `Show everything at ${textSize}% of its usual size.`);
-        return { title: 'Change how the app runs', changes };
+        const several = [refreshEnabled, keepRunning, theme, textSize].filter(change => change !== undefined).length > 1;
+        const title = several ? 'Change how the app runs'
+          : refreshEnabled !== undefined ? `Turn scheduled work ${refreshEnabled ? 'on' : 'off'}`
+            : keepRunning !== undefined ? `${keepRunning ? 'Keep' : 'Stop'} running in the background`
+              : theme ? theme === 'system' ? 'Follow the system appearance' : `Switch to ${theme}` : 'Change the text size';
+        return { title, changes };
       },
     },
     // The window has already made the change by the time a person's decision reaches here.
@@ -4006,19 +4078,25 @@ export class AgentToolGate {
     let filtered = all.filter(tool => include(tool.name));
     if (filtered.length > MAX_TURN_TOOLS) {
       // Deterministic trim order if a user has every connector enabled and mentions every domain at once.
+      // Home's tools are here only when Home was asked about, so nothing drops them.
+      const PODCAST_CORE = new Set(['podcast_queue', 'podcast_queue_change', 'podcast_queue_plan', 'podcast_transcript', 'podcast_episode', 'podcast_search', 'podcast_subscribe']);
+      const podcastExtra = (name: string) => name.startsWith('podcast_') && !PODCAST_CORE.has(name);
       const dropOrder: ((name: string) => boolean)[] = [
-        name => !isHome && name.startsWith('home_'),
-        name => !wantsPodcast && name.startsWith('podcast_') && !['podcast_queue', 'podcast_queue_change', 'podcast_queue_plan', 'podcast_transcript', 'podcast_episode', 'podcast_search', 'podcast_subscribe'].includes(name),
+        name => !wantsPodcast && podcastExtra(name),
         name => !wantsChannel && name.startsWith('channel_'),
         name => !wantsBluesky && name.startsWith('bluesky_'),
         name => !wantsMastodon && name.startsWith('mastodon_'),
         name => !wantsX && name.startsWith('x_'),
+        podcastExtra,
       ];
       for (const shouldDrop of dropOrder) {
         if (filtered.length <= MAX_TURN_TOOLS) break;
         filtered = filtered.filter(tool => !shouldDrop(tool.name));
       }
-      if (filtered.length > MAX_TURN_TOOLS) filtered = filtered.slice(0, MAX_TURN_TOOLS);
+      // If the table outgrows that too, the tools that belong to no one section stay, `app_settings` and `ui_open_view` among them.
+      const ofOneKind = (name: string) => /^(?:home|podcast|channel|x|bluesky|mastodon|youtube)_/.test(name);
+      let room = MAX_TURN_TOOLS - filtered.filter(tool => !ofOneKind(tool.name)).length;
+      filtered = filtered.filter(tool => !ofOneKind(tool.name) || room-- > 0);
     }
     return filtered;
   }
@@ -4086,10 +4164,23 @@ export class AgentToolGate {
     catch { return null; }
   }
 
+  /** Strips server-attached `expectedRevision` metadata stored on `x_feed_settings` proposals before schema validation. */
+  private unwrapStoredArgs(name: unknown, args: unknown): { cleanArgs: unknown; expectedRevision?: string } {
+    if ((name === 'x_feed_settings' || name === 'x_feed_refresh') && args && typeof args === 'object' && !Array.isArray(args) && 'expectedRevision' in args) {
+      const { expectedRevision, ...rest } = args as Record<string, unknown>;
+      return {
+        cleanArgs: rest,
+        ...(typeof expectedRevision === 'string' && /^[a-f0-9]{64}$/.test(expectedRevision) ? { expectedRevision } : {}),
+      };
+    }
+    return { cleanArgs: args };
+  }
+
   /** Whether a device trusted to approve still can't apply this. */
   needsThisComputer(name: string, args: unknown): boolean {
     const entry = this.offered.get(name);
-    const parsed = entry && (entry.agent.input ?? entry.inputSchema).safeParse(args ?? {});
+    const { cleanArgs } = this.unwrapStoredArgs(name, args);
+    const parsed = entry && (entry.agent.input ?? entry.inputSchema).safeParse(cleanArgs ?? {});
     return Boolean(parsed?.success && entry!.agent.needsThisComputer?.(this.context, parsed.data as never));
   }
 
@@ -4105,7 +4196,8 @@ export class AgentToolGate {
   /** Whether an MCP client can't apply this, whatever its level. */
   personApplies(name: string, args: unknown): boolean {
     const entry = this.offered.get(name);
-    const parsed = entry && (entry.agent.input ?? entry.inputSchema).safeParse(args ?? {});
+    const { cleanArgs } = this.unwrapStoredArgs(name, args);
+    const parsed = entry && (entry.agent.input ?? entry.inputSchema).safeParse(cleanArgs ?? {});
     return Boolean(parsed?.success && entry!.agent.personApplies?.(parsed.data as never));
   }
 
@@ -4218,20 +4310,42 @@ export class AgentToolGate {
   }
 
   /** Runs a confirmed change. It decides again, because the library can change while a person is deciding. */
-  async apply(name: unknown, args: unknown, afterReading?: boolean, chatId?: string, runtime?: string, signal?: AbortSignal, forbidApiKey?: boolean): Promise<AgentToolResult> {
-    const decision = this.decide(name, args, runtime);
+  async apply(
+    name: unknown,
+    args: unknown,
+    afterReading?: boolean,
+    chatId?: string,
+    runtime?: string,
+    signal?: AbortSignal,
+    forbidApiKey?: boolean,
+    extra?: { onThisComputer?: boolean; proposalChanges?: readonly string[]; proposalLevel?: Exclude<AgentConfirmation, 'none'>; expectedRevision?: string },
+  ): Promise<AgentToolResult> {
+    const { cleanArgs, expectedRevision } = this.unwrapStoredArgs(name, args);
+    const decision = this.decide(name, cleanArgs, runtime);
     if (decision.action === 'refuse') return { status: 'refused', reason: decision.reason };
     if (decision.action !== 'confirm') return { status: 'refused', reason: NOT_AVAILABLE };
-    return this.execute(decision.tool, decision.input, afterReading, chatId, runtime, undefined, undefined, signal, forbidApiKey);
+    const mergedExtra = expectedRevision ? { ...extra, expectedRevision } : extra;
+    return this.execute(decision.tool, decision.input, afterReading, chatId, runtime, undefined, undefined, signal, forbidApiKey, mergedExtra);
   }
 
-  private async execute(name: string, input: unknown, afterReading?: boolean, chatId?: string, runtime?: string, quick?: boolean, onStart?: (tool: string, input: unknown) => void, signal?: AbortSignal, forbidApiKey?: boolean): Promise<AgentToolResult> {
+  private async execute(
+    name: string,
+    input: unknown,
+    afterReading?: boolean,
+    chatId?: string,
+    runtime?: string,
+    quick?: boolean,
+    onStart?: (tool: string, input: unknown) => void,
+    signal?: AbortSignal,
+    forbidApiKey?: boolean,
+    extra?: { onThisComputer?: boolean; proposalChanges?: readonly string[]; proposalLevel?: Exclude<AgentConfirmation, 'none'>; expectedRevision?: string },
+  ): Promise<AgentToolResult> {
     try {
       const entry = this.offered.get(name)!;
       if (onStart) {
         try { onStart(name, input); } catch { /* Progress reporting must never block tool execution. */ }
       }
-      const context = afterReading === undefined && chatId === undefined && runtime === undefined && quick === undefined && signal === undefined && forbidApiKey === undefined
+      const context = afterReading === undefined && chatId === undefined && runtime === undefined && quick === undefined && signal === undefined && forbidApiKey === undefined && extra === undefined
         ? this.context
         : this.contextWith({
           ...(afterReading === undefined ? {} : { afterReading }),
@@ -4240,6 +4354,10 @@ export class AgentToolGate {
           ...(quick === undefined ? {} : { quick }),
           ...(signal === undefined ? {} : { signal }),
           ...(forbidApiKey === undefined ? {} : { forbidApiKey }),
+          ...(extra?.onThisComputer === undefined ? {} : { onThisComputer: extra.onThisComputer }),
+          ...(extra?.proposalChanges === undefined ? {} : { proposalChanges: extra.proposalChanges }),
+          ...(extra?.proposalLevel === undefined ? {} : { proposalLevel: extra.proposalLevel }),
+          ...(extra?.expectedRevision === undefined ? {} : { expectedRevision: extra.expectedRevision }),
         });
       const data = await entry.run(context, input as never);
       if (Buffer.byteLength(JSON.stringify(data), 'utf8') > (entry.agent.largeResult ? MAX_LARGE_RESULT_BYTES : MAX_RESULT_BYTES)) return { status: 'error', error: 'That result is too large. Ask for less.' };
@@ -4248,4 +4366,17 @@ export class AgentToolGate {
       return { status: 'error', error: error instanceof z.ZodError || !(error instanceof Error) ? 'That operation failed.' : error.message };
     }
   }
+}
+
+const TOOL_SPECS_BY_NAME = new Map(TOOLS.map(entry => [entry.name, entry]));
+
+/**
+ * Whether a completed call to this tool mutated state or incurred external/paid spend, so blindly retrying the whole
+ * prompt via Try again would duplicate that side effect. Unknown tool names fail closed.
+ */
+export function toolHasSideEffect(name: string): boolean {
+  const spec = TOOL_SPECS_BY_NAME.get(name);
+  if (!spec) return true;
+  if (!spec.annotations.readOnlyHint) return true;
+  return spec.effect === 'may_spend' || spec.effect === 'uses_named_provider' || spec.effect === 'reads_account';
 }

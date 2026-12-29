@@ -10,7 +10,7 @@ import { SHOW_CHOICES, sectionChoices, type Show } from '../lib/list-filter.ts';
 import type { Item, ItemPage, SectionFilter } from '../lib/types.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { CollectButton } from '../components/CollectButton.tsx';
-import { Reader } from '../components/Reader.tsx';
+import { Reader, type ItemTextPatch } from '../components/Reader.tsx';
 import { Empty, Picker, SearchBox, Segmented } from '../components/ui.tsx';
 
 const SECTIONS: Partial<Record<View, { title: string; connector?: string; noun: string; empty: string }>> = {
@@ -68,6 +68,9 @@ export function Archive() {
     if (keep) return { ...current, items: current.items.map(item => item.id === updated.id ? { ...item, ...updated } : item) };
     return { ...current, items: current.items.filter(item => item.id !== updated.id), total: Math.max(0, current.total - 1), nextOffset: current.nextOffset === null ? null : Math.max(0, current.nextOffset - 1) };
   }), [saved, setData, unreadOnly]);
+  const onPatch = useCallback((patch: ItemTextPatch) => setData(current => (
+    current ? { ...current, items: current.items.map(item => item.id === patch.id ? { ...item, ...patch } : item) } : current
+  )), [setData]);
 
   const noun = section?.noun ?? 'item';
   const title = folder ?? section?.title ?? source?.name ?? page?.items[0]?.sourceName ?? 'Website';
@@ -136,7 +139,7 @@ export function Archive() {
         <div className="actions">
           {(view === 'podcasts' || source?.connectorId === 'podcast') && (
             <button type="button" className="btn btn-small" aria-expanded={playback.panel === 'queue'} onClick={() => playback.setPanel(playback.panel === 'queue' ? null : 'queue')}>
-              <ListMusic size={13} />Queue{(playback.queue?.items.length ?? 0) > 0 && <span className="btn-count">{playback.queue!.items.length}</span>}
+              <ListMusic size={13} />Up Next{(playback.queue?.items.length ?? 0) > 0 && <span className="btn-count">{playback.queue!.items.length}</span>}
             </button>
           )}
           {hasUnread && <button type="button" className="icon-btn" disabled={marking} title="Mark all read" aria-label="Mark all read" onClick={markAllRead}><CheckCheck size={15} /></button>}
@@ -177,6 +180,7 @@ export function Archive() {
       </>}
       sections={[{ id: 'items', items: page?.items ?? [] }]}
       onChange={onChange}
+      onPatch={onPatch}
       ask={askSection}
       empty={page ? (filtering
         ? <Empty title="No matches" detail={mixed ? 'Try a different search, or show all sections and all items.' : 'Try a different search or show all items.'} />

@@ -107,11 +107,11 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
   }, [state?.transcript, query]);
   if (!state) return <p className="hint" role="status">Loading episode controls…</p>;
   const active = player.track?.item.id === item.id;
-  const excerpt = (first?: number) => player.setExcerpt({ item, detail: state, at: active ? player.time : state.position,
+  const excerpt = (first?: number) => player.setExcerpt({ item, detail: state, at: active ? player.currentTime() : state.position,
     duration: (active ? player.duration : 0) || state.duration || state.details?.duration || 0, ...(first === undefined ? {} : { first }) });
   const queued = player.queue?.items.some(row => row.id === item.id);
   const length = (active ? player.duration : 0) || state.duration || state.details?.duration || 0;
-  const position = active ? player.time : state.completed ? 0 : state.position;
+  const position = active ? player.currentTime() : state.completed ? 0 : state.position;
   const left = Math.max(0, length - position);
   const playing = active && player.playing;
   const primary = startAt !== undefined ? `Play from ${audioTime(startAt)}`
@@ -128,9 +128,11 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
       SEPARATOR,
     ] : []),
     { label: state.completed ? 'Mark unfinished' : 'Mark finished', icon: <CircleCheck size={14} />, disabled: busy, onSelect: () => void run(async () => setState(await player.markCompleted(item.id, state, !state.completed))) },
+    SEPARATOR,
+    { label: 'Open Up Next', icon: <ListMusic size={14} />, onSelect: () => player.setPanel('queue') },
+    { label: 'Show settings…', icon: <Settings2 size={14} />, onSelect: () => openSourceSettings(item.sourceId) },
     ...(state.downloaded ? [SEPARATOR, { label: 'Remove download…', icon: <Trash2 size={14} />, danger: true, disabled: busy, onSelect: () => setRemove('download') }] : []),
   ];
-  const queueCount = player.queue?.items.length ?? 0;
   const downloadLabel = activeDownload && !activeDownload.paused
     ? (activeDownload.state === 'running' ? 'Downloading…' : 'Queued…')
     : activeDownload?.paused ? 'Download now' : 'Download to listen';
@@ -145,20 +147,13 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
           await player.change({ id: item.id, action: queued ? 'remove' : 'add' }); await reload();
           announce(queued ? 'Removed from Up Next.' : 'Added to Up Next.');
         })}>{queued ? <><Check size={14} />In Up Next</> : <><ListPlus size={14} />Up Next</>}</button>
-      <button type="button" className="btn" aria-expanded={player.panel === 'queue'} title="Show Up Next and download queue"
-        onClick={() => player.setPanel(player.panel === 'queue' ? null : 'queue')}>
-        <ListMusic size={14} />Queue{queueCount > 0 && <span className="btn-count">{queueCount}</span>}
-      </button>
-      <button type="button" className="btn" title="Show settings" onClick={() => openSourceSettings(item.sourceId)}>
-        <Settings2 size={14} />Show settings
-      </button>
       <button type="button" className="icon-btn" title="More" aria-label="More episode actions" aria-haspopup="menu" aria-expanded={Boolean(menu)}
         onClick={event => setMenu({ x: 0, y: 0, under: event.currentTarget.getBoundingClientRect() })}><Ellipsis size={16} /></button>
     </div>
     {menu && <Menu label="Episode actions" place={menu} entries={entries} onClose={() => setMenu(null)} />}
     <p className="hint">{state.downloaded
       ? <>{sizeText(state.bytes)} downloaded{state.completed ? ' · Finished listening' : ''}{state.pinned ? ' · Kept offline, so automatic cleanup leaves the audio. Save the episode to keep its record too.' : ''}</>
-      : state.available ? 'Downloads the episode to this computer for playback and offline listening.' : 'No audio link stored. Use Collect now on this show’s settings page to update older episodes.'}</p>
+      : state.available ? 'Downloads the episode to this computer for playback and offline listening.' : 'No audio link stored. Use Refresh now in this show’s settings to update older episodes.'}</p>
     {state.playback?.silenceState === 'pending' && <p className="hint" role="status">Finding pauses in this download…</p>}
     {state.playback?.silenceState === 'failed' && <p className="hint">This download could not be analyzed for silences. It plays at the selected speed.</p>}
     {activeJobs.map(job => (
@@ -196,7 +191,7 @@ export function PodcastPlayer({ item, startAt }: { item: Item; startAt?: number 
         <p className="hint">{usesPublisher(state)
           ? 'A publisher transcript is available.'
           : state.transcription.available
-            ? 'Transcribe on this computer. The audio downloads first if needed.'
+            ? (state.downloaded ? 'Transcribe this downloaded episode on this computer.' : 'Downloads a temporary copy to transcribe on this computer. Download the episode first if you also plan to listen offline so it is only transcribed once.')
             : canElevenLabs
               ? 'Transcribe with ElevenLabs, or set up local transcription in Settings.'
               : 'Set up local transcription in Settings → Podcasts, or add an ElevenLabs key in Settings → API Providers.'}</p>

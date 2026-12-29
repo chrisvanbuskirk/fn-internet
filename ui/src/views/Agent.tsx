@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, FileText, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
-import { agentApi, agentFree, ask, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
+import { agentApi, agentFree, ask, claimRetry, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
 import { automationStarterPrompts } from '../lib/composer-draft.ts';
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
@@ -13,8 +13,9 @@ import { NETWORK_NAMES } from '../lib/people.ts';
 import { useOpenItem } from '../lib/open-item.ts';
 import { useSpeech } from '../lib/speech.tsx';
 import { settledMessages } from '../lib/live-turn.ts';
-import type { AgentChat, AgentRuntimeStatus, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
-import { Answers, AskField, BusyElsewhere, FirstUseNotice, loginLabel, ModelMenu, runtimeChoices, RuntimeSelect, scheduleScrollToBottom, useCopy, useStickToBottom } from '../components/Ask.tsx';
+import { notReadyReason, storedRetryTarget } from '../lib/runtimes.ts';
+import type { AgentChat, AgentRuntimeStatus, AgentScope, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
+import { AgentSettingsLink, Answers, AskField, BusyElsewhere, FirstUseNotice, NotReady, runtimeChoices, RuntimeFooter, scheduleScrollToBottom, useCopy, useStickToBottom } from '../components/Ask.tsx';
 import { ChatSoFar, loadChat, Message, messageCopy, useStoredChatPoll } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { useMentions } from '../components/Mentions.tsx';
@@ -109,10 +110,10 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
     window.addEventListener('fn:composer-draft', consume);
     return () => window.removeEventListener('fn:composer-draft', consume);
   }, [chat, noticed, runtime?.ready]);
-  if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? 'Set up an agent in Settings to chat.' : 'The agent is not available here.'}</p>;
-  if (chat?.runtime && !runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat uses {runtime.name}, which is not ready. {runtime.problem}</p>;
+  if (!runtime) return <p className="ask-bar chat-composer ask-state">{status.available ? <>Set up an agent to chat. <AgentSettingsLink /></> : 'The agent is not available here.'}</p>;
+  if (chat?.runtime && !runtime.ready) return <p className="ask-bar chat-composer ask-state">This chat stays with {runtime.name}. {notReadyReason(runtime)} <AgentSettingsLink /></p>;
   const switcherChoices = runtimeChoices(runtime, ready);
-  if (!noticed) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} choices={!chat?.runtime ? switcherChoices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div>;
+  if (!noticed && runtime.ready) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} choices={!chat?.runtime ? switcherChoices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div>;
   const send = () => {
     const question = draft.trim();
     if (!question || busy || !runtime.ready) return;
@@ -135,12 +136,9 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
           : <button type="submit" className="icon-btn send-btn" title="Send" aria-label="Send" disabled={!draft.trim() || !runtime.ready}><ArrowUp size={15} /></button>}
       </div>
       <BusyElsewhere />
-      {!runtime.ready && <p className="ask-state" role="status">{runtime.name} is unavailable{runtime.problem ? `: ${runtime.problem}` : '.'}</p>}
+      {!runtime.ready && <NotReady runtime={runtime} />}
       <p className="ask-state">
-        {!chat?.runtime && switcherChoices.length > 1
-          ? <RuntimeSelect runtime={runtime} choices={switcherChoices} disabled={busy} />
-          : runtime.name}{runtime.ready && <ModelMenu runtime={runtime.id} value={model} disabled={busy} onChange={setModel} />} · {loginLabel(runtime)}
-        {!runtime.versionChecked && runtime.version && <span title={`Version ${runtime.version} has not been through this app's full check.`}> · untested version</span>}
+        <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!chat?.runtime} model={model} onModelChange={setModel} busy={busy} />
       </p>
     </form>
   );
@@ -201,7 +199,7 @@ function ChatBar({ chat, automationNoteId, editing, actions, onMenu }: { chat: A
   );
 }
 
-function Conversation({ chatId, foundMessage, status, reload, editing, actions, onMenu, onSend, onDecided }: { chatId: string; foundMessage: string | null; status: AgentStatus; reload: number; editing: Editing | null; actions: ChatActions; onMenu(chat: AgentChat, place: MenuPlace): void; onSend(question: string, runtime: string, model: string | null): void; /** A card here was decided, so the list's waiting marks change. */ onDecided(): void }) {
+function Conversation({ chatId, foundMessage, status, reload, editing, actions, onMenu, onSend, onDecided }: { chatId: string; foundMessage: string | null; status: AgentStatus; reload: number; editing: Editing | null; actions: ChatActions; onMenu(chat: AgentChat, place: MenuPlace): void; onSend(question: string, runtime: string, model: string | null, scope?: AgentScope | null, suggested?: boolean): void; /** A card here was decided, so the list's waiting marks change. */ onDecided(): void }) {
   const { epoch, fail, loadStatus, loadSources, navigate } = useApp();
   const { openItem, openCitation } = useOpenItem();
   const [chat, setChat] = useState<AgentChat | null>(null);
@@ -210,6 +208,7 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const threadKey = `chat:${chatId}`;
   const thread = useThread(threadKey);
   const running = Boolean(thread?.exchanges.some(exchange => exchange.running));
+  const busy = useAgentBusy();
   const apply = useCallback((found: { chat: AgentChat | null; messages: ChatMessage[] }) => {
     setChat(found.chat);
     setMessages(found.messages);
@@ -270,7 +269,8 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
           {settledMessages(messages, thread?.exchanges ?? []).map((message, index, all) => {
             const question = message.role === 'assistant' ? all.slice(0, index).reverse().find(entry => entry.role === 'user')?.text : undefined;
             const canAutomate = !chat?.automationId && chat?.origin !== 'item';
-            return <Message key={message.id} message={message} chatId={chatId} found={message.id === foundMessage} onDecided={decided} onCited={openCitation} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={chat?.origin === 'home' ? 'home' : 'note'} />;
+            const retry = !busy && !thread?.exchanges.length ? storedRetryTarget(chat, all, index, status.runtimes) : null;
+            return <Message key={message.id} message={message} chatId={chatId} found={message.id === foundMessage} onDecided={decided} onAgain={retry ? () => void claimRetry(() => onSend(retry.question, retry.runtime, retry.model, retry.scope, retry.suggested)).catch(fail) : undefined} onCited={openCitation} noteTitle={question} automatePrompt={canAutomate ? question : undefined} automateTarget={chat?.origin === 'home' ? 'home' : 'note'} />;
           })}
           <Answers threadKey={threadKey} onOpen={item => openItem(item, item.seconds)} onChanged={decided} />
           <div ref={last} aria-hidden="true" />
@@ -701,16 +701,16 @@ export function AgentView() {
     return () => { current = false; clearTimeout(timer); };
   }, [epoch, reload, tab, trimmed]);
 
-  const send = (question: string, runtime: string, model: string | null) => {
+  const send = (question: string, runtime: string, model: string | null, scope: AgentScope | null = null, suggested = false) => {
     void (async () => {
       setFound(null);
       setIntent('default');
-      if (chatId) await ask(`chat:${chatId}`, null, question, runtime, model);
+      if (chatId) await ask(`chat:${chatId}`, scope, question, runtime, model, suggested);
       else {
         // No chat is made first. The server makes it once it has taken the message, and this opens it then, so a
         // message it refuses leaves no empty chat in the list.
         clearUnsent(NEW_CHAT);
-        await ask(NEW_CHAT, null, question, runtime, model, false, id => { navigate(`agent/${encodeURIComponent(id)}`); return `chat:${id}`; });
+        await ask(NEW_CHAT, scope, question, runtime, model, suggested, id => { navigate(`agent/${encodeURIComponent(id)}`); return `chat:${id}`; });
       }
       changed();
     })().catch(fail);
@@ -766,7 +766,7 @@ export function AgentView() {
   const automationPrompts = automationStarterPrompts(presentKinds, status.readable, sources.length > 0);
   const visiblePrompts = intent === 'automation' ? automationPrompts : starterPrompts;
   const sendStarter = (prompt: string) => {
-    if (!activeRuntime || agentBusy) return;
+    if (!activeRuntime?.ready || agentBusy) return;
     void agentFree().then(free => {
       if (free) send(prompt, activeRuntime.id, null);
     });
@@ -890,7 +890,7 @@ export function AgentView() {
                   title={intent === 'automation' ? 'Describe the automation you want' : 'Ask about your library, or ask it to change something'}
                   detail={intent === 'automation' ? 'Say what to run, which sources or folders to cover, and when. You can review and approve the card before anything is saved.' : 'Type @ for people or # for sources, folders, and notes. Changes wait for confirmation unless explicitly requested with Undo.'}
                 >
-                  {activeRuntime && starterNoticeSeen && visiblePrompts.length > 0 && (
+                  {activeRuntime?.ready && starterNoticeSeen && visiblePrompts.length > 0 && (
                     <div className="starter-chips" role="group" aria-label="Suggested prompts">
                       {visiblePrompts.map(prompt => (
                         <button key={prompt} type="button" className="reply" disabled={agentBusy} onClick={() => sendStarter(prompt)}>{prompt}</button>

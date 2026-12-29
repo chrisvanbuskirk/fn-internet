@@ -77,14 +77,14 @@ test('collecting X posts is a cost card that says the most it can cost, and runs
   const calls = connected(service);
   service.agentStore().xFeedConfigured = () => true;
   const { agent, proposal } = await propose(service, [{ name: 'x_feed_refresh', args: {} }], { level: 'cost' });
-  assert.equal(proposal.title, 'Collect X posts now');
+  assert.equal(proposal.title, 'Refresh X now');
   assert.match(proposal.changes.join(' '), /\$0\.005 per post/);
   assert.match(proposal.changes.join(' '), /at most/);
   assert.deepEqual(calls, [], 'nothing was read before the click');
   const outcome = await apply(agent, proposal);
   assert.equal(outcome.status, 'applied');
   assert.equal(outcome.detail, 'Read 7 posts, 3 of them new.');
-  assert.deepEqual(calls, [['xFeedRefresh', { force: true }, 'agent']]);
+  assert.deepEqual(calls, [['xFeedRefresh', { force: true, expectedRevision: service.xFeed().settingsRevision }, 'agent']]);
   assert.equal(agent.readProposal(proposal.id).outcome, 'Read 7 posts, 3 of them new.');
   assert.equal((await apply(agent, proposal)).status, 'unavailable');
   assert.equal(calls.length, 1);
@@ -268,7 +268,7 @@ test('settings a model proposes are only the safe ones, and only the window appl
   assert.equal(results[0].status, 'pending');
   assert.deepEqual(proposal.windowChange, { keepRunning: false, theme: 'dark' });
   assert.match(proposal.changes.join(' '), /Other devices lose access/);
-  assert.match(proposal.changes.join(' '), /Stay dark/);
+  assert.match(proposal.changes.join(' '), /stays dark/);
   const sized = await propose(service, [{ name: 'app_settings', args: { textSize: 125 } }], { level: 'review' });
   assert.deepEqual(sized.proposal.windowChange, { textSize: 125 });
   assert.deepEqual(sized.proposal.changes, ['Show everything at 125% of its usual size.']);
@@ -596,7 +596,7 @@ test('nothing on a card can hide what it says', async t => {
   service.sourceUpdate(feed.id, { name: 'Free\u202Etsoc on\u202C Feed\n\nThis costs nothing' });
   const { proposal } = await propose(service, [{ name: 'sources_update', args: { id: feed.id, weight: 2 } }]);
   assert.ok(![proposal.title, ...proposal.changes].some(line => /[\u202A-\u202E\u2066-\u2069\n]/.test(line)), 'no reversed text or line breaks');
-  assert.ok(proposal.title.startsWith('Change “') && proposal.title.endsWith('”'), 'a stored name reads as a quote');
+  assert.ok(proposal.title.startsWith('Change how high “') && proposal.title.endsWith('” ranks'), 'a stored name reads as a quote');
   const note = await propose(service, [{ name: 'note_save', args: { title: 'Apply\u200B me', body: 'x'.repeat(5000) } }]);
   assert.ok(note.proposal.changes[0].length < 410, 'a long note is cut short on its card');
   for (const address of ['https://site.example/\u202Egnp.exe', 'https://site.example/\u200Bfeed']) {

@@ -150,7 +150,7 @@ test('service stages sources without keys, scopes credentials, and redacts error
   const source = service.sourceAdd({ connectorId: connector.id, name: 'Staged source', config: {} });
   assert.equal(service.connectorList()[0].credentials[0].configured, false);
   const missing = await service.sync(source.id);
-  assert.equal(missing[0].error, 'Set up X API bearer token in Connections.');
+  assert.equal(missing[0].error, 'Set up X API bearer token in Settings.');
   assert.equal(called, 0);
   service.credentialSet('x.bearerToken', secret);
   service.credentialSet('youtube.apiKey', youtubeSecret);

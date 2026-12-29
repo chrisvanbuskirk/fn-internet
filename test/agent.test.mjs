@@ -304,8 +304,8 @@ test('a proposal changes nothing until the window confirms it, once', async t =>
   assert.deepEqual(runtime.results[0], { status: 'pending', note: 'The person will decide in the app. Nothing has changed yet.' });
   const [{ proposal: card }] = ofType(events, 'proposal');
   assert.equal(card.level, 'one_click');
-  assert.equal(card.title, '“rss-feed story”', 'the card quotes the stored title');
-  assert.deepEqual(card.changes, ['Save it.']);
+  assert.equal(card.title, 'Save “rss-feed story”', 'the card asks for the act, and quotes the stored title');
+  assert.deepEqual(card.changes, ['From “rss-feed”.']);
 
   const confirm = (id, body, options = {}) => call(`/agent/proposals/${id}`, { method: 'POST', body, ...options });
   assert.equal((await confirm(card.id, { digest: card.digest, decision: 'apply' }, { token: null })).status, 403);
@@ -335,9 +335,9 @@ test('each kind of proposal gets a card written from stored data, not from the m
   const events = await play(new Agent(service, { runtimes: [new ScriptedRuntime([proposals])], readable: ['rss', 'youtube'] }), question(open));
   const cards = ofType(events, 'proposal').map(event => event.proposal);
   assert.deepEqual(cards.map(({ level, title, changes }) => ({ level, title, changes })), [
-    { level: 'one_click', title: '“rss-feed story”', changes: ['Remove it from Saved.', 'Mark it as seen.'] },
+    { level: 'one_click', title: 'Take “rss-feed story” out of Saved and mark it read', changes: ['From “rss-feed”.'] },
     { level: 'review', title: 'Change “rss-feed”', changes: ['Pause it. Its stored items stay in the library.', 'Set its ranking weight to 3.'] },
-    { level: 'review', title: 'Change “youtube-feed”', changes: ['Set its ranking weight to 3.'] },
+    { level: 'review', title: 'Change how high “youtube-feed” ranks', changes: ['Set its ranking weight to 3.'] },
     { level: 'review', title: 'Add BBC News', changes: ['World and UK news. It will be fetched on the schedule.'] },
   ]);
   assert.ok(cards.every(card => /^[a-f0-9]{64}$/.test(card.digest) && Date.parse(card.expiresAt) > Date.now()));
@@ -512,6 +512,47 @@ test('someone leaving, or the server closing, stops the runtime', async t => {
   assert.equal(runtime.stopped, 2, 'shutting down ended the turn');
 });
 
+test('part of an answer is never kept as a whole one, however it was cut short', async t => {
+  const { service, item } = await library(t);
+  const runtime = new ScriptedRuntime([[{ say: 'Half of' }, { hang: true }], [{ hang: true }], [{ say: 'Half of' }, { hang: true }], [], [{ say: 'All of it.' }]]);
+  const { port, agent } = await server(t, service, runtime);
+  const last = chat => agent.readChat(chat).messages.items.at(-1);
+  const settled = async chat => {
+    for (let wait = 0; wait < 200 && (await agent.status()).busy; wait += 1) await new Promise(resolve => setTimeout(resolve, 10));
+    return last(chat);
+  };
+  // The window's Stop closes the request, so the server never gets to say it over the wire.
+  const chat = agent.createChat().id;
+  await new Promise(resolve => {
+    let heard = '';
+    const client = http.request({ hostname: '127.0.0.1', port, path: `/api/v1/agent/chats/${chat}/messages`, method: 'POST', headers: { 'x-fn-internet-agent': TOKEN, 'content-type': 'application/json', 'x-fn-internet': '1' } }, response => response.on('data', part => {
+      heard += part;
+      if (heard.includes('Half of')) { client.destroy(); resolve(); }
+    }));
+    client.on('error', () => {});
+    client.end(JSON.stringify(question(item('rss'))));
+  });
+  assert.deepEqual((({ text, error, complete }) => ({ text, error, complete }))(await settled(chat)), { text: 'Half of', error: 'Stopped before finishing.', complete: true });
+
+  const leave = async words => {
+    const caller = new AbortController();
+    const run = await agent.begin({ ...question(item('rss')), fresh: true });
+    const events = [];
+    const draining = (async () => { for await (const event of run(caller.signal)) { events.push(event); if (event.type === words) caller.abort(); } })();
+    await draining;
+    return { stored: last(run.chatId), events };
+  };
+  assert.equal((await leave('started')).stored.error, 'Stopped before answering.');
+  assert.equal((await leave('text')).stored.error, 'Stopped before finishing.', 'whoever left gave no reason');
+
+  const silent = await leave(null);
+  assert.equal(silent.stored.error, 'The agent ended without answering.', 'nobody stopped it');
+  assert.deepEqual(ofType(silent.events, 'error').map(event => event.message), ['The agent ended without answering.'], 'and it is said while the chat is open');
+  const whole = await leave(null);
+  assert.equal(whole.stored.error, null);
+  assert.equal(ofType(whole.events, 'error').length, 0);
+});
+
 test('explicitly attached item and post images reach the model inline, taint the chat immediately, and respect every boundary', async t => {
   const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
   const JPEG = Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70]);
@@ -664,4 +705,74 @@ test('explicitly attached item and post images reach the model inline, taint the
   setTimeout(() => callerAbort.abort(), 25);
   await assert.rejects(pendingBegin, error => error.status === 409);
   assert.equal((await slowAgent.status()).busy, false, 'aborting image fetch releases the agent lock');
+});
+
+test('pre-started Stop leaves no orphaned chat, side-effect tools mark hasSideEffects, and late cancel keeps DB and stream aligned', async t => {
+  const { service, item } = await library(t);
+
+  // 1. Aborting while probing CLI search providers in begin() creates no orphaned chat or messages.
+  let releaseProbe;
+  const slowSearchRuntime = {
+    id: 'claude-code',
+    name: 'Claude',
+    async status() {
+      await new Promise(resolve => { releaseProbe = resolve; });
+      return { id: 'claude-code', name: 'Claude', provider: 'Anthropic', dataUrl: 'https://example.com', ready: true, version: '1.0.0', method: 'subscription', plan: null, versionChecked: true, problem: null };
+    },
+    async search() { return { results: [] }; },
+    async *turn() {},
+  };
+  const primary = new ScriptedRuntime([
+    [{ call: { name: 'note_save', args: { title: 'Saved note', body: 'Body text.' } } }, { hang: true }],
+    [{ call: { name: 'item_read', args: { id: item('rss').id } } }, { say: 'Read only.' }],
+    [{ say: `Finished citing item:${item('rss').id}.` }],
+  ]);
+  const agent = new Agent(service, { runtimes: [primary, slowSearchRuntime] });
+  const beforeChats = agent.listChats().total;
+  const abortBeforeStart = new AbortController();
+  const pending = agent.begin({ question: 'Hello', runtime: primary.id }, 'person', { signal: abortBeforeStart.signal });
+  // Wait for slowSearchRuntime.status() to be entered, then abort and release it.
+  for (let i = 0; i < 50 && !releaseProbe; i += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(releaseProbe, 'CLI search probe runs during begin()');
+  abortBeforeStart.abort('stopped');
+  releaseProbe();
+  await assert.rejects(pending, error => error.status === 409);
+  assert.equal(agent.listChats().total, beforeChats, 'pre-started Stop leaves no orphaned chat');
+
+  // Switch to an immediately ready single-runtime agent for side-effect & late-cancel checks.
+  const fastAgent = new Agent(service, { runtimes: [primary] });
+
+  // 2. Completed mutating tool (note_save) sets sideEffect on stream tool event and hasSideEffects on stored message.
+  const stopAfterSave = new AbortController();
+  const saveRun = await fastAgent.begin({ question: 'Save a note called Saved note with body text.' });
+  const saveEvents = [];
+  for await (const event of saveRun(stopAfterSave.signal)) {
+    saveEvents.push(event);
+    if (event.type === 'tool' && event.name === 'note_save') stopAfterSave.abort('stopped');
+  }
+  const saveToolEvent = saveEvents.find(event => event.type === 'tool' && event.name === 'note_save');
+  assert.equal(saveToolEvent?.status, 'ok');
+  assert.equal(saveToolEvent?.sideEffect, true);
+  const storedSave = fastAgent.readChat(saveRun.chatId).messages.items.at(-1);
+  assert.equal(storedSave.hasSideEffects, true);
+
+  // Pure local_read tool (item_read) sets neither sideEffect nor hasSideEffects.
+  const readEvents = await play(fastAgent, { ...question(item('rss')), fresh: true });
+  const readToolEvent = readEvents.find(event => event.type === 'tool' && event.name === 'item_read');
+  assert.equal(readToolEvent?.sideEffect, undefined);
+  const readChatId = ofType(readEvents, 'started')[0].chatId;
+  assert.equal(fastAgent.readChat(readChatId).messages.items.at(-1).hasSideEffects, undefined);
+
+  // 3. Aborting right when `citations` is yielded cannot make streamed error and SQLite error disagree.
+  const lateAbort = new AbortController();
+  const lateRun = await fastAgent.begin({ ...question(item('rss')), fresh: true });
+  const lateEvents = [];
+  for await (const event of lateRun(lateAbort.signal)) {
+    lateEvents.push(event);
+    if (event.type === 'citations') lateAbort.abort('stopped');
+  }
+  const storedLate = fastAgent.readChat(lateRun.chatId).messages.items.at(-1);
+  const streamedLateError = ofType(lateEvents, 'error')[0]?.message ?? null;
+  assert.equal(storedLate.error, null);
+  assert.equal(streamedLateError, storedLate.error, 'stream error and SQLite error stay identical on late cancel');
 });

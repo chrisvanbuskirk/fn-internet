@@ -157,10 +157,22 @@ interface KeyRing { libraryId: string; current: string; byId: Map<string, KeyObj
 /** Plain files can't be chosen this way right now, which says nothing is wrong with the library. */
 export class PlainFilesNotOffered extends Error {}
 
+const SYSTEM_IO_CODES: ReadonlySet<string> = new Set(['ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'EACCES', 'EPERM', 'ENXIO', 'ENODEV', 'ESTALE']);
+
+function fsWrap(message: string, error: unknown): Error {
+  const wrapped = new Error(message, { cause: error });
+  if (error instanceof Error && 'code' in error && typeof error.code === 'string' && SYSTEM_IO_CODES.has(error.code)) {
+    (wrapped as Error & { code?: string }).code = error.code;
+  }
+  return wrapped;
+}
+
 export class CredentialStore {
   private readonly dataDirectory: string;
   private readonly directory: string;
   private readonly keyStore: KeyStore;
+  private onStoreFailure: ((error: KeyStoreUnavailable) => void) | undefined;
+  private lastLoggedStoreFailure: KeyStoreFailure | undefined;
   private keys: KeyRing | undefined;
   private keyProblem = LOCKED;
   private askedStore = false;
@@ -183,11 +195,23 @@ export class CredentialStore {
     let created = true;
     try { mkdirSync(this.directory, { mode: 0o700 }); }
     catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw new Error('Could not create the private credential directory.');
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw fsWrap('Could not create the private credential directory.', error);
       created = false;
     }
     this.checkDirectory();
     if (windows && (created || !restrictedDirectories.has(this.directory))) restrictToThisAccount(this.directory);
+  }
+
+  /** Reports OS credential store / keyring load failures once per transition so packaged-app issues reach the log. */
+  setStoreFailureReporter(reporter: (error: KeyStoreUnavailable) => void): void {
+    this.onStoreFailure = reporter;
+  }
+
+  private noteStoreFailure(error: unknown): void {
+    if (!(error instanceof KeyStoreUnavailable)) return;
+    if (this.lastLoggedStoreFailure === error.reason) return;
+    this.lastLoggedStoreFailure = error.reason;
+    this.onStoreFailure?.(error);
   }
 
   private checkDataDirectory(): void {
@@ -380,7 +404,11 @@ export class CredentialStore {
   private async loadRing(libraryId: string): Promise<z.infer<typeof keyRing>> {
     let text: string | null;
     try { text = await this.keyStore.get(`library-${libraryId}`); }
-    catch (error) { throw new CredentialsUnavailable(error instanceof KeyStoreUnavailable ? LOCKED : NO_KEY, { cause: error }); }
+    catch (error) {
+      this.noteStoreFailure(error);
+      const reason = error instanceof KeyStoreUnavailable ? (error.reason === 'not-loaded' ? STORE_NOT_LOADED : LOCKED) : NO_KEY;
+      throw new CredentialsUnavailable(reason, { cause: error });
+    }
     if (text === null) throw new CredentialsUnavailable(NO_KEY);
     try { return this.useKeyRing(text, libraryId); }
     catch (error) { throw new CredentialsUnavailable(NO_KEY, { cause: error }); }
@@ -394,8 +422,9 @@ export class CredentialStore {
       try {
         await this.keyStore.get(`library-${library.libraryId}`);
         this.storeFailure = undefined;
+        this.lastLoggedStoreFailure = undefined;
         this.retryDelay = FIRST_RETRY_MS;
-      } catch { this.waitBeforeAskingAgain(); }
+      } catch (error) { this.noteStoreFailure(error); this.waitBeforeAskingAgain(); }
       return;
     }
     if (!this.usesKey(library.mode)) return;
@@ -406,11 +435,19 @@ export class CredentialStore {
       if (ring === null) this.keyProblem = NO_KEY;
       else {
         this.useKeyRing(ring, library.libraryId);
+        this.storeFailure = undefined;
+        this.lastLoggedStoreFailure = undefined;
         this.retryDelay = FIRST_RETRY_MS;
         return;
       }
     } catch (error) {
-      this.keyProblem = error instanceof KeyStoreUnavailable ? LOCKED : NO_KEY;
+      this.noteStoreFailure(error);
+      if (error instanceof KeyStoreUnavailable) {
+        this.storeFailure = error.reason;
+        this.keyProblem = error.reason === 'not-loaded' ? STORE_NOT_LOADED : LOCKED;
+      } else {
+        this.keyProblem = NO_KEY;
+      }
     }
     this.waitBeforeAskingAgain();
   }
@@ -525,9 +562,11 @@ export class CredentialStore {
       }
       this.useKeyRing(ring, libraryId);
       this.storeFailure = undefined;
+      this.lastLoggedStoreFailure = undefined;
       this.offerPlainFiles = false;
     } catch (error) {
       if (error instanceof CredentialsUnavailable) throw error;
+      this.noteStoreFailure(error);
       this.storeFailure = error instanceof KeyStoreUnavailable ? error.reason : 'refused';
       if (this.storeFailure === 'refused') this.waitBeforeAskingAgain();
       throw new CredentialsUnavailable({ 'no-store': NO_STORE, refused: STORE_REFUSED, 'not-loaded': STORE_NOT_LOADED }[this.storeFailure], { cause: error });
@@ -932,7 +971,7 @@ export class CredentialStore {
       if (!this.ringFor(libraryId)) {
         if (this.unlocking) return report('waiting', this.usedBy());
         if (!this.askedStore) return report('unchecked');
-        return report(this.keyProblem === LOCKED ? 'locked' : 'missing', this.usedBy());
+        return report(this.keyProblem === LOCKED ? 'locked' : this.keyProblem === STORE_NOT_LOADED ? 'unreadable' : 'missing', this.usedBy());
       }
       if (mode === 'migrating') return report('moving');
       // Reading works here and saving doesn't, so what's paused is whatever has to save to carry on.
@@ -1189,7 +1228,7 @@ export class CredentialStore {
 
   private unlinkIfThere(name: string): void {
     try { unlinkSync(join(this.directory, name)); }
-    catch (error) { if (!missing(error)) throw new Error('Could not remove a private credential file.'); }
+    catch (error) { if (!missing(error)) throw fsWrap('Could not remove a private credential file.', error); }
   }
 
   private writeFile(name: string, content: string, maxBytes: number): void {
@@ -1207,26 +1246,48 @@ export class CredentialStore {
       this.checkDirectory();
       // Rename replaces this directory entry atomically and never follows a destination link.
       renameSync(temporary, path);
-    } catch {
-      throw new Error('Could not safely store the credential.');
+    } catch (error) {
+      throw fsWrap('Could not safely store the credential.', error);
     } finally {
       if (fd !== undefined) closeSync(fd);
       try { unlinkSync(temporary); } catch (error) { if (!missing(error)) { /* Retain the original sanitized error. */ } }
     }
   }
 
-  /** Defense in depth for unexpected connector exceptions; redact before truncating or persisting. */
+  /** Reads a stored secret only if it can be opened right now without triggering an OS credential-store prompt. */
+  private peekReadable(id: PrivateId): string | undefined {
+    try {
+      if (!isEncrypted(id)) return this.read(id)?.secret;
+      const { mode, libraryId } = this.library();
+      if (this.usesKey(mode) && !this.ringFor(libraryId)) return undefined;
+      return this.read(id)?.secret;
+    } catch { return undefined; }
+  }
+
+  /** Defense in depth for unexpected connector exceptions; redact before truncating or persisting. Never prompts Keychain. */
   redact(message: string, usedSecrets: Iterable<string> = []): string {
     let safe = message;
-    const secrets = new Set(usedSecrets);
+    const secrets = new Set<string>(usedSecrets);
     for (const id of credentialIds) {
-      let secret: string | undefined;
-      try { secret = this.get(id); } catch { continue; }
+      const secret = this.peekReadable(id);
       if (secret) secrets.add(secret);
     }
+    const agentToken = this.peekReadable('agent-api-token');
+    if (agentToken) secrets.add(agentToken);
+    for (const accountId of ['account-x', 'account-youtube'] as const) {
+      const raw = this.peekReadable(accountId);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as { client?: { clientSecret?: unknown }; tokens?: { accessToken?: unknown; refreshToken?: unknown } };
+        for (const value of [parsed.client?.clientSecret, parsed.tokens?.accessToken, parsed.tokens?.refreshToken]) {
+          if (typeof value === 'string' && value.length >= 6) secrets.add(value);
+        }
+      } catch { /* Ignore unreadable account JSON. */ }
+    }
     for (const secret of secrets) {
+      if (secret.length < 4) continue;
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
-        safe = safe.split(variant).join('[redacted]');
+        if (variant.length >= 4) safe = safe.split(variant).join('[redacted]');
       }
     }
     return safe;

@@ -113,6 +113,7 @@ export function syncMessage(result: SyncResponse, label?: string): { error: { me
   const inserted = result.run ? result.run.inserted : result.items.reduce((count, item) => count + item.inserted, 0);
   const named = label ? `${label}: ` : '';
   if (result.run?.failed) return { error: { message: refreshSummary(result.run), details: `automations/refresh/${encodeURIComponent(result.run.id)}` } };
+  if (result.offline) return { error: { message: `${named}This computer appears to be offline. Collection will retry when back online.` } };
   if (failed.length) return { error: { message: `${failed[0]!.sourceName}: ${failed[0]!.error || 'Please try again.'}` } };
   if (!result.run && result.outcome === 'idle') return { announce: `${named}Nothing was refreshed.` };
   const skipped = result.items.filter(item => item.status === 'skipped' && item.sourceId !== 'x-home');

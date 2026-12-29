@@ -6,10 +6,9 @@ import { useApp, useTask } from '../lib/context.ts';
 import { dateText, moment } from '../lib/format.ts';
 import { plainNote } from '../lib/keys.ts';
 import { native } from '../lib/native.ts';
-import { speechSettingsChanged } from '../lib/speech.tsx';
+import { speechSettingsChanged, useSpeech } from '../lib/speech.tsx';
 import type { AgentCliReport, AgentCliStatus, ConnectorInfo, HostSettings, KeyCheck, KeyProvider, LocalModelConfig, LocalModelSearchProvider, LocalModelTestResult } from '../lib/types.ts';
 import { ActionRow, DisclosureRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
-import { CloudSpeechConfirmControl, ElevenLabsVoiceControl, OpenAiVoiceControl } from './ReadAloudSettings.tsx';
 import { CopyValue, Field } from './ui.tsx';
 
 const ACCOUNT_LABEL: Record<AgentCliStatus['id'], string> = {
@@ -241,7 +240,7 @@ export function AgentClisPanel() {
           busy={checking}
           onRefresh={() => void refresh()}
           anthropicKey={tool.id === 'claude' ? anthropicKey : undefined}
-          onOpenAnthropicKey={tool.id === 'claude' ? () => openSettings('providers', 'settings-providers') : undefined}
+          onOpenAnthropicKey={tool.id === 'claude' ? () => openSettings('providers', 'settings-provider-anthropic') : undefined}
         />
       ))}
     </Section>
@@ -272,8 +271,28 @@ export function LocalModelPanel() {
   const savedSearchProvider = config?.searchProvider ?? '';
   const isDirty = baseUrl.trim() !== savedUrl || defaultModel.trim() !== savedModel || searchProvider !== savedSearchProvider || apiKey.trim().length > 0;
   const urlChanged = Boolean(config?.configured && baseUrl.trim() && baseUrl.trim() !== savedUrl);
+  const unboundKey = Boolean(!config?.configured && (config?.apiKeyConfigured || config?.apiKeyUnreadable));
+  const keyNeedsDecision = Boolean((urlChanged || unboundKey) && (config?.apiKeyConfigured || config?.apiKeyUnreadable));
   const dirtyRef = useRef(false);
   dirtyRef.current = isDirty;
+  const editGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const testAbortRef = useRef<AbortController | null>(null);
+  const initialLoadedRef = useRef(false);
+
+  const abortTest = useCallback(() => {
+    testAbortRef.current?.abort();
+    testAbortRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      testAbortRef.current?.abort();
+      testAbortRef.current = null;
+    };
+  }, []);
 
   const applyLoaded = useCallback((next: LocalModelConfig, forceSync: boolean) => {
     setConfig(next);
@@ -294,7 +313,8 @@ export function LocalModelPanel() {
       if (next.configured && !next.status.checkedAt) {
         await agentApi('/agent/status').catch(() => {});
         const warmed = await agentApi<LocalModelConfig>('/agent/local-model').catch(() => null);
-        if (warmed && isActive()) applyLoaded(warmed, forceSync);
+        // Never overwrite dirty form inputs with a background status warm-up.
+        if (warmed && isActive()) applyLoaded(warmed, false);
       }
     } catch {
       if (isActive()) { setUnavailable(true); setConfig(null); }
@@ -303,7 +323,9 @@ export function LocalModelPanel() {
 
   useEffect(() => {
     let active = true;
-    void load(() => active, true);
+    const forceSync = !initialLoadedRef.current;
+    initialLoadedRef.current = true;
+    void load(() => active, forceSync);
     const stop = onAgentStatusChanged(() => { void load(() => active, false); });
     return () => {
       active = false;
@@ -331,16 +353,24 @@ export function LocalModelPanel() {
       : [host, config.defaultModel || discoveredModels[0], activeSearchLabel ? `Web search: ${activeSearchLabel}` : null].filter(Boolean).join(' · ') || config.baseUrl || '';
 
   const runConnectionTest = useCallback(async () => {
+    if (!mountedRef.current) return;
+    abortTest();
+    const controller = new AbortController();
+    testAbortRef.current = controller;
     setProblem(null);
     try {
-      const result = await agentApi<LocalModelTestResult>('/agent/local-model/test', { method: 'POST', body: {} });
+      const result = await agentApi<LocalModelTestResult>('/agent/local-model/test', { method: 'POST', body: {}, signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted || testAbortRef.current !== controller) return;
       setTestResult(result);
       refreshAgentStatus();
       announce(result.message);
     } catch (error) {
+      if ((error as Error | undefined)?.name === 'AbortError' || !mountedRef.current || controller.signal.aborted) return;
       setProblem(error instanceof Error ? error.message : 'Could not test the local model server.');
+    } finally {
+      if (testAbortRef.current === controller) testAbortRef.current = null;
     }
-  }, [announce]);
+  }, [abortTest, announce]);
 
   const handleSave = (event: React.FormEvent) => {
     event.preventDefault();
@@ -350,10 +380,14 @@ export function LocalModelPanel() {
       setProblem('Enter a local or Tailscale server URL.');
       return;
     }
-    if (urlChanged && (config?.apiKeyConfigured || config?.apiKeyUnreadable) && !trimmedKey) {
-      setProblem('Changing the server URL will not reuse the previous server’s API key. Enter the new server’s key, or click Remove saved API key below first.');
+    if (keyNeedsDecision && !trimmedKey) {
+      setProblem(unboundKey
+        ? 'A saved API key from an earlier server is still on this computer and will not be reused automatically. Enter this server’s key, or click Remove saved API key below first.'
+        : 'Changing the server URL will not reuse the previous server’s API key. Enter the new server’s key, or click Remove saved API key below first.');
       return;
     }
+    abortTest();
+    const saveGen = editGenRef.current;
     void save(async () => {
       setProblem(null);
       try {
@@ -367,16 +401,13 @@ export function LocalModelPanel() {
             ...(trimmedKey ? { apiKey: trimmedKey } : {}),
           },
         });
-        applyLoaded(saved, true);
-        setApiKey('');
-        try {
-          const probe = await agentApi<LocalModelTestResult>('/agent/local-model/test', { method: 'POST', body: {} });
-          setTestResult(probe);
-          announce(`Local model saved. ${probe.message}`);
-        } finally {
-          refreshAgentStatus();
-          bumpEpoch();
-        }
+        if (!mountedRef.current) return;
+        const stillSameDraft = editGenRef.current === saveGen;
+        applyLoaded(saved, stillSameDraft);
+        if (stillSameDraft) setApiKey('');
+        bumpEpoch();
+        announce('Local model saved.');
+        if (stillSameDraft) await runTest(runConnectionTest);
       } catch (error) {
         setProblem(error instanceof Error ? error.message : 'Could not save the local model server.');
       }
@@ -405,6 +436,11 @@ export function LocalModelPanel() {
         if (patch.searchProvider !== undefined) setSearchProvider(saved.searchProvider ?? '');
         refreshAgentStatus();
         announce(notice);
+        // What the last test said was about another model.
+        if (patch.defaultModel !== undefined) {
+          setTestResult(null);
+          await runTest(runConnectionTest);
+        }
       } catch (error) {
         setProblem(error instanceof Error ? error.message : 'Could not update local model settings.');
         if (patch.defaultModel !== undefined) setDefaultModel(config.defaultModel ?? '');
@@ -413,45 +449,51 @@ export function LocalModelPanel() {
     });
   };
 
-  const handleRemoveKey = () => void save(async () => {
-    setProblem(null);
-    try {
-      const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
-        method: 'PUT',
-        body: { baseUrl: config?.baseUrl ?? null, apiKey: null },
-      });
-      setConfig(saved);
-      setApiKey('');
-      setTestResult(null);
-      refreshAgentStatus();
-      bumpEpoch();
-      announce('Local model API key removed.');
-    } catch (error) {
-      setProblem(error instanceof Error ? error.message : 'Could not remove the API key.');
-    }
-  });
+  const handleRemoveKey = () => {
+    abortTest();
+    void save(async () => {
+      setProblem(null);
+      try {
+        const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+          method: 'PUT',
+          body: { baseUrl: config?.baseUrl ?? null, apiKey: null },
+        });
+        setConfig(saved);
+        setApiKey('');
+        setTestResult(null);
+        refreshAgentStatus();
+        bumpEpoch();
+        announce('Local model API key removed.');
+      } catch (error) {
+        setProblem(error instanceof Error ? error.message : 'Could not remove the API key.');
+      }
+    });
+  };
 
-  const handleDisconnect = () => void save(async () => {
-    setProblem(null);
-    try {
-      const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
-        method: 'PUT',
-        body: { baseUrl: null, defaultModel: null, searchProvider: null, apiKey: null },
-      });
-      setConfig(saved);
-      setBaseUrl('');
-      setDefaultModel('');
-      setSearchProvider('');
-      setApiKey('');
-      setTestResult(null);
-      clearChosenRuntime('local-model');
-      refreshAgentStatus();
-      bumpEpoch();
-      announce('Local model server disconnected.');
-    } catch (error) {
-      setProblem(error instanceof Error ? error.message : 'Could not disconnect the local model server.');
-    }
-  });
+  const handleDisconnect = () => {
+    abortTest();
+    void save(async () => {
+      setProblem(null);
+      try {
+        const saved = await agentApi<LocalModelConfig>('/agent/local-model', {
+          method: 'PUT',
+          body: { baseUrl: null, defaultModel: null, searchProvider: null, apiKey: null },
+        });
+        setConfig(saved);
+        setBaseUrl('');
+        setDefaultModel('');
+        setSearchProvider('');
+        setApiKey('');
+        setTestResult(null);
+        clearChosenRuntime('local-model');
+        refreshAgentStatus();
+        bumpEpoch();
+        announce('Local model server disconnected.');
+      } catch (error) {
+        setProblem(error instanceof Error ? error.message : 'Could not disconnect the local model server.');
+      }
+    });
+  };
 
   return (
     <Section
@@ -476,12 +518,12 @@ export function LocalModelPanel() {
           }
         >
           <div className="form-sub">
-            {testResult && (
+            {testResult && !testing && (
               <StatusRow state={testResult.ok ? 'on' : 'problem'} hint={`Tested ${moment(testResult.checkedAt)}`}>
                 {testResult.message}
               </StatusRow>
             )}
-            {!testResult && config.configured && config.status.checkedAt && (
+            {!testResult && !testing && config.configured && config.status.checkedAt && (
               <StatusRow state={state} hint={`Checked ${moment(config.status.checkedAt)}`}>
                 {config.status.problem ?? `Connected to ${host} (${config.status.models.length} ${config.status.models.length === 1 ? 'model' : 'models'}).`}
               </StatusRow>
@@ -493,21 +535,25 @@ export function LocalModelPanel() {
               <Field
                 id="local-model-url"
                 label="Server URL"
-                hint="Use https:// for Tailscale or LAN servers (for example, https://your-mac.tailnet.ts.net/v1), or http://127.0.0.1:1234/v1 on this computer. /v1 is added automatically if omitted."
+                hint="On this computer, Ollama is usually localhost:11434 and LM Studio localhost:1234. A server on your network or tailnet needs https://, such as https://your-mac.tailnet.ts.net. Load a model that can use tools, with a context of 16,000 tokens or more."
               >
                 <input
                   id="local-model-url"
-                  type="url"
+                  inputMode="url"
                   value={baseUrl}
-                  placeholder="https://your-mac.tailnet.ts.net/v1"
+                  disabled={saving}
+                  placeholder="http://localhost:11434"
+                  autoCapitalize="none"
                   maxLength={512}
                   autoComplete="off"
                   spellCheck={false}
                   onChange={event => {
+                    editGenRef.current += 1;
                     const nextUrl = event.currentTarget.value;
                     const changingAway = Boolean(savedUrl && nextUrl.trim() !== savedUrl);
                     setBaseUrl(nextUrl);
                     if (changingAway) {
+                      abortTest();
                       setTestResult(null);
                       setDefaultModel(current => (current === savedModel ? '' : current));
                     }
@@ -518,8 +564,8 @@ export function LocalModelPanel() {
               <Field
                 id="local-model-key"
                 label={config.apiKeyConfigured ? 'Replacement API key (optional)' : 'API key (optional)'}
-                hint={urlChanged && (config.apiKeyConfigured || config.apiKeyUnreadable)
-                  ? `Changing the server URL will not reuse the previous server’s key. Enter the new server’s key here, or remove the saved key below first.${plainNote(keys)}`
+                hint={keyNeedsDecision
+                  ? `${unboundKey ? 'A saved API key from an earlier server is still on this computer and will not be reused. Enter this server’s key here, or remove the saved key below first.' : 'Changing the server URL will not reuse the previous server’s key. Enter the new server’s key here, or remove the saved key below first.'}${plainNote(keys)}`
                   : config.apiKeyConfigured
                     ? `A key is already saved on this computer. Leave blank to keep it.${plainNote(keys)}`
                     : `Only needed if your server requires bearer authentication. Saved on this computer and never displayed again.${plainNote(keys)}`}
@@ -528,10 +574,11 @@ export function LocalModelPanel() {
                   id="local-model-key"
                   type="password"
                   value={apiKey}
-                  placeholder={config.apiKeyConfigured ? (urlChanged ? 'Enter new server key or remove saved key below' : 'Saved (leave blank to keep)') : 'Optional bearer token'}
+                  disabled={saving}
+                  placeholder={config.apiKeyConfigured ? (keyNeedsDecision ? 'Enter this server’s key or remove saved key below' : 'Saved (leave blank to keep)') : 'Optional bearer token'}
                   maxLength={8192}
                   autoComplete="new-password"
-                  onChange={event => { setApiKey(event.currentTarget.value); setProblem(null); }}
+                  onChange={event => { editGenRef.current += 1; setApiKey(event.currentTarget.value); setProblem(null); }}
                 />
               </Field>
               {discoveredModels.length > 0 ? (
@@ -539,7 +586,9 @@ export function LocalModelPanel() {
                   <select
                     id="local-model-default"
                     value={defaultModel}
+                    disabled={saving || testing}
                     onChange={event => {
+                      editGenRef.current += 1;
                       const next = event.currentTarget.value;
                       setDefaultModel(next);
                       setProblem(null);
@@ -563,11 +612,12 @@ export function LocalModelPanel() {
                   <input
                     id="local-model-default-text"
                     value={defaultModel}
+                    disabled={saving}
                     placeholder="e.g. qwen3.6-35b-a3b"
                     maxLength={120}
                     autoComplete="off"
                     spellCheck={false}
-                    onChange={event => { setDefaultModel(event.currentTarget.value); setProblem(null); }}
+                    onChange={event => { editGenRef.current += 1; setDefaultModel(event.currentTarget.value); setProblem(null); }}
                   />
                 </Field>
               )}
@@ -582,7 +632,9 @@ export function LocalModelPanel() {
                   <select
                     id="local-model-search-provider"
                     value={searchProvider}
+                    disabled={saving}
                     onChange={event => {
+                      editGenRef.current += 1;
                       const next = event.currentTarget.value as '' | LocalModelSearchProvider;
                       setSearchProvider(next);
                       setProblem(null);
@@ -602,11 +654,12 @@ export function LocalModelPanel() {
                   No web search provider is ready yet. Sign in to Claude Code or Codex above, or add a Brave, Perplexity, or Firecrawl key in API Providers so local models can search the web.
                 </StatusRow>
               )}
-              <ActionRow icon={KeyRound} onClick={() => openSettings('providers', 'settings-providers')} detail={configuredSearch.length > 0 ? `${configuredSearch.length} ready` : 'Set up'}>
+              <ActionRow icon={KeyRound} onClick={() => openSettings('providers')} detail={configuredSearch.length > 0 ? `${configuredSearch.length} ready` : 'Set up'}>
                 Manage search API keys
               </ActionRow>
               {problem && <p className="error-text" role="alert">{problem}</p>}
-              <ActionRow submit disabled={saving || testing}>{saving ? 'Saving…' : 'Save and test'}</ActionRow>
+              {testing && <StatusRow state="off">Asking the model a test question. One that has to load first can take a minute or two.</StatusRow>}
+              <ActionRow submit disabled={saving || testing}>{testing ? 'Testing…' : saving ? 'Saving…' : 'Save and test'}</ActionRow>
             </form>
             {config.configured && (
               <ActionRow disabled={saving || testing || isDirty} onClick={() => void runTest(runConnectionTest)} detail={isDirty ? 'Save first' : 'Local / Tailscale'}>
@@ -627,7 +680,8 @@ export function LocalModelPanel() {
 }
 
 function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onChanged(): Promise<void> }) {
-  const { announce, bumpEpoch, keys } = useApp();
+  const { announce, bumpEpoch, keys, openSettings } = useApp();
+  const speech = useSpeech();
   const [secret, setSecret] = useState('');
   const [busy, run] = useTask();
   const [testing, runTest] = useTask();
@@ -656,6 +710,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
 
   return (
     <DisclosureRow
+      id={`settings-provider-${provider.id}`}
       open={provider.unreadable}
       summary={
         <span className="settings-provider-summary">
@@ -673,9 +728,7 @@ function ProviderKeyCard({ provider, onChanged }: { provider: KeyProvider; onCha
         <p className="hint">{provider.use} {provider.price}</p>
         {shown && <StatusRow state={CHECK_STATE[shown.outcome]} hint={`Tested ${moment(shown.checkedAt)}`}>{shown.message}</StatusRow>}
         {provider.configured && !provider.unreadable && <ActionRow disabled={busy || testing} onClick={test} detail="Free">{testing ? 'Testing…' : shown ? 'Test again' : 'Test key'}</ActionRow>}
-        {provider.configured && !provider.unreadable && provider.id === 'openai' && <OpenAiVoiceControl idPrefix="provider-openai" />}
-        {provider.configured && !provider.unreadable && provider.id === 'elevenlabs' && <ElevenLabsVoiceControl idPrefix="provider-elevenlabs" />}
-        {provider.configured && !provider.unreadable && (provider.id === 'openai' || provider.id === 'elevenlabs') && <CloudSpeechConfirmControl />}
+        {provider.configured && !provider.unreadable && (provider.id === 'openai' || provider.id === 'elevenlabs') && <ActionRow onClick={() => openSettings('general', speech.settings?.provider === provider.id ? 'settings-read-aloud' : 'settings-cloud-voices')}>Choose its voice in Read aloud</ActionRow>}
         {provider.unreadable && <ActionRow danger disabled={busy} onClick={remove}>Remove key</ActionRow>}
         {!provider.unreadable && (
           <form className="form-sub" onSubmit={event => {
@@ -727,13 +780,12 @@ export function ApiProvidersPanel() {
 
   return (
     <Section
-      id="settings-providers"
       footer="Optional API keys for web search, page reading, speech, or using Claude Code with an Anthropic key. Saved keys never leave this computer except in requests to that company."
     >
       {server.state !== 'running' && <p className="hint">Waiting for the local server…</p>}
       {server.state === 'running' && (providers === null || agentsAvailable === null) && <p className="hint">Loading providers…</p>}
       {agentsAvailable === false && <p className="hint">Provider keys can only be managed on the computer running fn internet.</p>}
-      {providers && agentsAvailable === true && providers.map(provider => (
+      {providers && agentsAvailable === true && providers.filter(provider => !provider.planned || provider.configured || provider.unreadable).map(provider => (
         <ProviderKeyCard key={provider.id} provider={provider} onChanged={load} />
       ))}
     </Section>

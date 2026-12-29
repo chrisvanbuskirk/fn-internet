@@ -143,17 +143,33 @@ export function settledMessages<Message extends { role: string; text: string }>(
   return end === messages.length ? messages : messages.slice(0, end);
 }
 
-const ended = new Set<() => void>();
+/** Something the window's views listen for. Listening returns how to stop, and one that throws doesn't stop the rest. */
+function signal(): { on(listener: () => void): () => void; tell(): void } {
+  const listeners = new Set<() => void>();
+  return {
+    on: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    tell: () => {
+      for (const listener of [...listeners]) {
+        try { listener(); } catch { /* The next one still runs. */ }
+      }
+    },
+  };
+}
 
+const ended = signal();
 /** Runs after each of the agent's turns, because it can add, change, or remove sources without a card. Returns how to stop. */
-export function onTurnEnded(listener: () => void): () => void {
-  ended.add(listener);
-  return () => { ended.delete(listener); };
-}
+export const onTurnEnded = ended.on;
+/** Tells each listener that a turn ended. */
+export const turnEnded = ended.tell;
 
-/** Tells each listener that a turn ended. One that throws doesn't stop the rest. */
-export function turnEnded(): void {
-  for (const listener of [...ended]) {
-    try { listener(); } catch { /* The next one still runs. */ }
-  }
-}
+const changed = signal();
+/** Runs when the agent may have changed items that are on screen, or a person took such a change back. Returns how to stop. */
+export const onItemsChanged = changed.on;
+/** Tells each listener that items may have changed. */
+export const itemsChanged = changed.tell;
+
+const decided = signal();
+/** Runs once a card has been answered, whichever way. Returns how to stop. */
+export const onCardDecided = decided.on;
+/** Tells each listener that a card was answered. */
+export const cardDecided = decided.tell;

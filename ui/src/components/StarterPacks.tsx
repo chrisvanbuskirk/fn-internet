@@ -28,7 +28,7 @@ export function StarterPacks() {
   });
   const left = open?.people.filter(person => !person.added) ?? [];
   return (
-    <Section title="Starter packs" footer="Lists people make of whom to follow on Bluesky. Searching sends your words to Bluesky's public server, with no sign-in, and opening a pack reads its people from there. Nothing is added until you click.">
+    <Section id="settings-bluesky-packs" title="Starter packs" footer="Lists people make of whom to follow on Bluesky. Searching sends your words to Bluesky's public server, with no sign-in, and opening a pack reads its people from there. Nothing is added until you click.">
       <form className="form-sub" onSubmit={event => { event.preventDefault(); if (query.trim().length >= 2) search(); }}>
         <Field id="starter-pack-search" label="Search starter packs" hint="A topic, such as astronomy or local news.">
           <input id="starter-pack-search" value={query} maxLength={100} placeholder="Topic" onChange={event => setQuery(event.currentTarget.value)} />

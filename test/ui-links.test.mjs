@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { couldBeAddress, safeLink } from '../ui/src/lib/links.ts';
+import { articleToFetch, couldBeAddress, safeLink } from '../ui/src/lib/links.ts';
 import { routeFromHash } from '../ui/src/lib/routes.ts';
 import { ago, hourLabel, localDate, monogram, plural, refreshedText, tone } from '../ui/src/lib/format.ts';
 
@@ -10,6 +10,15 @@ test('only plain web addresses from feeds become links', () => {
   for (const value of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,hi', 'https://user:secret@example.com', 'not a url', '', null, undefined]) {
     assert.equal(safeLink(value), null, String(value));
   }
+});
+
+test('only an article that may be an excerpt offers to read the whole of it', () => {
+  assert.equal(articleToFetch({ kind: 'article', connectorId: 'rss' }), true);
+  assert.equal(articleToFetch({ kind: 'article', connectorId: 'rss', textWhole: true }), false);
+  assert.equal(articleToFetch({ kind: 'article', connectorId: 'rss', textTruncated: true }), false);
+  assert.equal(articleToFetch({ kind: 'article', connectorId: 'site' }), false, 'read only in the app\'s own browser');
+  assert.equal(articleToFetch({ kind: 'article', connectorId: 'podcast' }), false, 'an episode is an article only to its feed');
+  assert.equal(articleToFetch({ kind: 'video', connectorId: 'youtube' }), false);
 });
 
 test('reading helpers stay stable for odd input', () => {

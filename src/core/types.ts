@@ -343,6 +343,8 @@ export interface IncomingThread {
   ancestors: IncomingThreadNode[];
   /** The conversation goes back further than this load read. */
   moreAncestors: boolean;
+  /** The post this post quoted, when expanded on demand (such as on X). */
+  quoted?: IncomingThreadPost;
   replies: IncomingThreadNode[];
   /** The load stopped at its limit on posts. */
   full: boolean;
@@ -350,9 +352,23 @@ export interface IncomingThread {
   withheld?: boolean;
   /** What this provider's conversations can't show, in the app's words. */
   notes?: string[];
+  /** Actual estimated spend in USD micro-dollars from this load, used by the core to settle budget reservations. */
+  billedMicros?: number;
 }
 /** Which post a connector reads the conversation of: its own ID, and the server's number for it where that differs. */
 export interface ThreadTarget { externalId: string; ref?: string | undefined }
+
+/** Upfront cost and limit disclosure for a paid conversation provider (such as X). */
+export interface ThreadCost {
+  /** Worst-case cost in USD micro-dollars (e.g. 195_000 for $0.195). */
+  maxMicros: number;
+  /** Hard cap on posts fetched in one load. */
+  maxPosts: number;
+  /** Plain-language explanation of the post cap and cost ceiling. */
+  summary: string;
+  /** True when POST /items/{id}/thread requires `{ confirm: true }`. */
+  confirmRequired: boolean;
+}
 
 /** A post in a conversation, for a window. `ref` names it for its pictures, so a client never chooses an address. */
 export interface ThreadPost {
@@ -379,11 +395,17 @@ export interface ThreadView {
   fetchedAt?: string;
   expiresAt?: string;
   ancestors: ThreadNode[];
+  /** The post this post quoted, when expanded during a conversation load. */
+  quoted?: ThreadNode;
   replies: ThreadNode[];
   /** What this does and doesn't show, in the app's words. Never a claim that a conversation is complete. */
   notes: string[];
   /** Why the latest load failed. What was loaded before stays. */
   error?: string;
+  /** Present for paid providers like X that require explicit confirmation before fetching. */
+  cost?: ThreadCost;
+  /** Whether background watching is supported for this conversation (false for paid providers like X). */
+  canWatch?: boolean;
   /** Being read again every so often, until a time, and how many replies arrived since the person last loaded it. */
   watch?: { until: string; checkedAt: string; newReplies: number };
 }
@@ -533,7 +555,7 @@ export const ERROR_CODES = [
   'invalid_request', 'unknown_parameter', 'sign_in_required', 'invalid_token', 'scope_missing', 'this_computer_only',
   'marker_missing', 'origin_refused', 'not_allowed', 'not_found', 'method_not_allowed', 'busy', 'stale', 'limit_reached',
   'not_set_up', 'conflict', 'too_large', 'unsupported_media_type', 'range_not_satisfiable', 'rate_limited',
-  'provider_failed', 'unavailable', 'internal', 'key_reused', 'owner_account_only',
+  'provider_failed', 'unavailable', 'internal', 'key_reused', 'owner_account_only', 'offline',
 ] as const;
 export type ErrorCode = typeof ERROR_CODES[number];
 
@@ -693,6 +715,8 @@ export interface SourceView extends Omit<Source, 'config' | 'cursor'> {
   saved: number;
   /** Public website full-article auto-fetch setting and backoff status. Only present on `rss` sources. */
   fullText?: SourceFullTextStatus;
+  /** Present on `POST /sources` responses: true when newly created (or restored), false when an active source already existed. */
+  created?: boolean;
 }
 
 export interface LibraryStatus {
@@ -702,6 +726,8 @@ export interface LibraryStatus {
   sourceCount: number;
   enabledSources: number;
   lastSyncedAt: string | null;
+  /** Stable identifier of the open SQLite library; changes automatically when a backup is restored. */
+  libraryId?: string;
   /** The same counts, section by section. A section with no sources isn't listed. */
   sections: Record<string, SectionCounts>;
   /** The sections bringing in new items. Everything already stored stays readable either way. */
@@ -788,6 +814,8 @@ export const COLLECTION_REASONS = [
   'challenge', 'sign_in_needed', 'teaser', 'no_browser', 'browser_busy',
   // A site kept sending the browser somewhere other than the article it was asked for.
   'sent_elsewhere',
+  // This computer lost its connection partway through a refresh.
+  'offline',
 ] as const;
 export type CollectionReason = typeof COLLECTION_REASONS[number];
 export const COLLECTION_SECTIONS = ['rss', 'podcast', 'youtube', 'bluesky', 'mastodon', 'x', 'other', 'site'] as const;
@@ -828,9 +856,11 @@ export interface RefreshProgress {
 export interface AccountReconcileResult {
   provider: AccountSourceProvider;
   status: 'ok' | 'skipped' | 'error';
-  reason?: 'not_connected' | 'not_due' | 'in_progress' | 'locked' | XFollowCheckStop;
+  reason?: 'not_connected' | 'not_due' | 'in_progress' | 'locked' | 'offline' | XFollowCheckStop;
   added: number;
   existing: number;
+  /** Exact IDs of sources newly created during this reconciliation commit. */
+  addedSourceIds?: string[];
   /** Managed sources newly absent, including those already manually paused. */
   removed: number;
   /** Previously absent sources followed again; manual choices may keep them paused. */
@@ -1075,8 +1105,11 @@ export interface BackupSettings {
   lastAutoError: string | null;
 }
 
-export type LibraryBackup = BackupFile & ChatRecordCounts;
+/** `copyProblem` is set when the backup was made and its copy for the second folder wasn't. */
+export type LibraryBackup = BackupFile & ChatRecordCounts & { copyProblem?: string };
 export type RestoredLibrary = { dataDir: string } & ChatRecordCounts;
+/** `setAside` is the backup that now holds the library that was in use, or null if there wasn't one. */
+export interface RestoredBackup { restored: string; setAside: string | null; counts: ChatRecordCounts['counts'] }
 
 /** A change the agent proposed. Its text comes from the core, and only a person's decision runs it. */
 export interface AgentProposal {
@@ -1103,7 +1136,7 @@ export interface AgentProposal {
 
 export type SubscriptionKind = 'rss' | 'podcast';
 export type FeedImportResult =
-  | { status: 'added' | 'existing'; name: string; connectorId: SubscriptionKind }
+  | { status: 'added' | 'existing'; name: string; connectorId: SubscriptionKind; sourceId?: string }
   | { status: 'skipped'; message: string };
 
 export interface YouTubeChannelImportItem {
@@ -1150,4 +1183,6 @@ export interface OnboardingState {
 export interface OnboardingView {
   state: OnboardingState;
   shouldShow: boolean;
+  /** Stable identifier of the open SQLite library; changes automatically when a backup is restored. */
+  libraryId?: string;
 }

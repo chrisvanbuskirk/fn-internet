@@ -54,6 +54,32 @@ test('feed artwork supports Media RSS, embedded article images, episode and show
   assert.equal(htmlArtwork('<iframe src="https://attacker.testsite.org/embed/abcdefghijk"></iframe>', source.config.url), undefined);
 });
 
+test('an entry that offers several sizes of a picture keeps one wide enough to read beside, not the first', async () => {
+  const pictures = async (...entries) => {
+    const body = `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Fixture</title>${entries.map((entry, index) => `<item><guid>${index}</guid><title>Story ${index}</title><link>https://news.testsite.org/${index}</link>${entry}</item>`).join('')}</channel></rss>`;
+    const { items } = await createRssConnector(async url => ({ status: 200, url, body })).sync(source, context());
+    return items.map(item => item.imageUrl?.replace('https://cdn.testsite.org/', ''));
+  };
+  const picture = (name, attributes = '') => `<media:content url="https://cdn.testsite.org/${name}" ${attributes}/>`;
+  const thumbnail = (name, attributes = '') => `<media:thumbnail url="https://cdn.testsite.org/${name}" ${attributes}/>`;
+  assert.deepEqual(await pictures(
+    picture('140.jpg', 'width="140"') + picture('460.jpg', 'width="460"') + picture('700.jpg', 'width="700"'),
+    picture('140.jpg', 'width="140"') + picture('1200.jpg', 'width="1200"') + picture('4000.jpg', 'width="4000"'),
+    thumbnail('small.jpg', 'width="240"') + picture('full.jpg', 'medium="image"'),
+    thumbnail('small.jpg') + picture('full', 'type="image/jpeg" width="620"'),
+    `<media:group>${picture('150.jpg', 'medium="image" width="150"')}${picture('1024.jpg', 'medium="image" width="1024"')}</media:group>`,
+  ), ['700.jpg', '1200.jpg', 'full.jpg', 'full', '1024.jpg']);
+  // A gallery's first picture is the story's, however large the others are.
+  assert.deepEqual(await pictures(picture('lead.jpg', 'medium="image" width="1000"') + picture('other.jpg', 'medium="image" width="3000"')), ['lead.jpg']);
+  // A video isn't a picture, whatever its size, and neither is an address that says nothing about itself.
+  assert.deepEqual(await pictures(
+    picture('clip.mp4', 'medium="video" width="1920"') + thumbnail('still.jpg', 'width="480"'),
+    picture('player.swf', 'type="application/x-shockwave-flash" width="1920"') + thumbnail('still.jpg'),
+    picture('clip', 'width="1920"') + thumbnail('still.jpg'),
+    `<media:content url="https://127.0.0.1/private.jpg" medium="image" width="1920"/>${thumbnail('still.jpg', 'width="wide"')}`,
+  ), ['still.jpg', 'still.jpg', 'still.jpg', 'still.jpg']);
+});
+
 test('YouTube, X attachments and Bluesky embeds retain their actual thumbnails', async () => {
   const youtube = createYoutubeConnector(undefined, async () => ({ items: [{ contentDetails: { videoId: 'abcdefghijk' }, snippet: { title: 'Video', thumbnails: { high: { url: 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg' } } } }] }));
   const videos = await youtube.sync({ config: { playlistId: 'UU0123456789012345678901' } }, context());
@@ -70,7 +96,21 @@ test('YouTube, X attachments and Bluesky embeds retain their actual thumbnails',
   assert.equal((await bsky.sync({ config: { actor: did } }, context())).items[0].imageUrl, 'https://cdn.bsky.app/photo.jpg');
 });
 
-test('metadata enrichment preserves IDs, reading state, editions and source-art fallback', async t => {
+test('an episode without a picture shows its show, and a story shows no logo in place of one', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'li-images-'));
+  const logo = 'https://cdn.testsite.org/logo.gif';
+  const feed = id => ({ id, name: id, description: 'Synthetic', configSchema: z.object({}), sync: async () => ({ items: [{ externalId: `${id}-one`, url: `https://news.testsite.org/${id}`, title: `One from ${id}`, kind: 'article' }], imageUrl: logo }) });
+  const service = new InternetService(dir, [feed('rss'), feed('podcast')]);
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  for (const connectorId of ['rss', 'podcast']) service.sourceAdd({ connectorId, name: connectorId, config: {} });
+  await service.sync();
+  const pictureOf = connectorId => service.itemList().items.find(item => item.connectorId === connectorId).imageUrl;
+  assert.equal(pictureOf('podcast'), logo);
+  assert.equal(pictureOf('rss'), undefined);
+  assert.equal(service.sourceList().items.find(source => source.connectorId === 'rss').imageUrl, logo, 'the source keeps its logo');
+});
+
+test('metadata enrichment preserves IDs, reading state, editions and the video still fallback', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'li-images-'));
   let artwork;
   const connector = { id: 'youtube', name: 'Fixture', description: 'Synthetic', configSchema: z.object({}), sync: async () => ({ items: [{ externalId: 'yt:video:abcdefghijk', url: 'https://news.testsite.org/one', title: 'One', kind: 'video', ...(artwork ? { imageUrl: artwork } : {}) }], imageUrl: 'https://cdn.testsite.org/show.jpg' }) };
@@ -79,7 +119,7 @@ test('metadata enrichment preserves IDs, reading state, editions and source-art 
   const originalSource = service.sourceAdd({ connectorId: 'youtube', name: 'Fixture', config: {} });
   await service.sync();
   const original = service.itemList().items[0];
-  assert.equal(original.imageUrl, 'https://cdn.testsite.org/show.jpg');
+  assert.equal(original.imageUrl, 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg');
   const edition = service.dailyEdition({ date: KEPT_DAY });
   service.itemUpdate(original.id, { read: true, saved: true });
   artwork = 'https://cdn.testsite.org/article.jpg';

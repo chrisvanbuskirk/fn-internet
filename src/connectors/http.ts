@@ -1,8 +1,11 @@
 import dns from 'node:dns/promises';
 import https from 'node:https';
+import net from 'node:net';
 import type { Readable } from 'node:stream';
 import { createGunzip, createInflate } from 'node:zlib';
 import ipaddr from 'ipaddr.js';
+import { RefusedError } from '../core/failures.js';
+import { neverConnected } from './network.js';
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 /**
@@ -91,7 +94,7 @@ export function parseFeedUrl(value: string): URL {
 export function parsePageUrl(value: string): URL {
   const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !hostIsPublicCandidate(url.hostname)) {
-    throw new Error('Only public web addresses can be opened.');
+    throw new RefusedError('Only public web addresses can be opened.');
   }
   return url;
 }
@@ -159,13 +162,16 @@ export async function withAddressFallback<T>(
   attempt: (pinned: PublicAddress) => Promise<T>,
 ): Promise<T> {
   let lastError: unknown;
+  // Once an address may have received the request, that's what the failure says, whatever happens at the next one.
+  let sent: { error: unknown } | null = null;
   for (let i = 0; i < candidates.length; i += 1) {
     try {
       return await attempt(candidates[i]!);
     } catch (error) {
       lastError = error;
+      if (!sent && !neverConnected(error)) sent = { error };
       const preResponse = Boolean(error && typeof error === 'object' && 'preResponse' in error && (error as { preResponse?: boolean }).preResponse);
-      if (!preResponse || signal.aborted || i + 1 >= candidates.length) throw error;
+      if (!preResponse || signal.aborted || i + 1 >= candidates.length) throw sent && neverConnected(error) ? sent.error : error;
     }
   }
   throw lastError;
@@ -173,6 +179,82 @@ export async function withAddressFallback<T>(
 
 export async function resolvePublic(hostname: string, signal: AbortSignal): Promise<PublicAddress> {
   return (await resolvePublicCandidates(hostname, signal))[0]!;
+}
+
+const REACH_TIMEOUT_MS = 5_000;
+const HAPPY_EYEBALLS_DELAY_MS = 250;
+
+function parseReachTarget(target: string): { hostname: string; port: number } {
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(target);
+  if (bracketed) return { hostname: bracketed[1]!, port: bracketed[2] ? Number(bracketed[2]) : 443 };
+  const sep = target.lastIndexOf(':');
+  if (sep > 0 && target.indexOf(':') === sep && /^\d+$/.test(target.slice(sep + 1))) {
+    const port = Number(target.slice(sep + 1));
+    if (port >= 1 && port <= 65_535) return { hostname: target.slice(0, sep), port };
+  }
+  return { hostname: target, port: 443 };
+}
+
+/** Opens a connection to a public host (and optional custom port) and closes it again. Nothing is sent. Races IPv6/IPv4 so blackholed IPv6 never blocks IPv4. */
+async function connects(target: string, signal: AbortSignal): Promise<true> {
+  const { hostname, port } = parseReachTarget(target);
+  const candidates = await resolvePublicCandidates(hostname, signal);
+  return new Promise<true>((resolve, reject) => {
+    const sockets: net.Socket[] = [];
+    let settled = false;
+    let remaining = candidates.length;
+    let startedSecond = candidates.length <= 1;
+    let stagger: ReturnType<typeof setTimeout> | undefined;
+    let lastError: unknown;
+    const cleanup = () => {
+      clearTimeout(stagger);
+      signal.removeEventListener('abort', onAbort);
+      for (const socket of sockets) { if (!socket.destroyed) socket.destroy(); }
+    };
+    const done = (ok: boolean, error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (ok) resolve(true);
+      else reject(error ?? new Error('Host unreachable.'));
+    };
+    const onAbort = () => done(false, signal.reason ?? new Error('Probe aborted.'));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    const startSecond = () => {
+      if (startedSecond || settled) return;
+      startedSecond = true;
+      clearTimeout(stagger);
+      launch(candidates[1]!);
+    };
+    const launch = (pinned: PublicAddress) => {
+      if (settled) return;
+      const socket = net.connect({ host: pinned.address, port, family: pinned.family, signal });
+      sockets.push(socket);
+      socket.once('connect', () => done(true));
+      socket.once('error', error => {
+        socket.destroy();
+        lastError = error;
+        remaining -= 1;
+        if (!startedSecond) startSecond();
+        else if (remaining <= 0) done(false, lastError);
+      });
+    };
+    launch(candidates[0]!);
+    if (!startedSecond) {
+      stagger = setTimeout(startSecond, HAPPY_EYEBALLS_DELAY_MS);
+      stagger.unref?.();
+    }
+  });
+}
+
+/** Whether any of these hosts can be connected to, all asked at once. When none can, this computer looks offline. */
+export async function anyReachable(hostnames: readonly string[]): Promise<boolean> {
+  const done = new AbortController();
+  const signal = AbortSignal.any([done.signal, AbortSignal.timeout(REACH_TIMEOUT_MS)]);
+  try { return await Promise.any(hostnames.map(hostname => connects(hostname, signal))); }
+  catch { return false; }
+  finally { done.abort(); }
 }
 
 interface HttpResult extends Omit<FeedResponse, 'body'> { body: Buffer; location?: string; contentType?: string }
