@@ -455,13 +455,31 @@ export function isModelImageType(type: string | undefined): type is ModelImageMi
   return typeof type === 'string' && MODEL_IMAGE_TYPE_SET.has(type);
 }
 
-export function validRasterBytes(type: string | undefined, b: Buffer): boolean {
-  return type === 'image/jpeg' ? b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255
-    : type === 'image/png' ? b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-    : type === 'image/gif' ? ['GIF87a', 'GIF89a'].includes(b.subarray(0, 6).toString('ascii'))
-    : type === 'image/webp' ? b.length >= 12 && b.subarray(0, 4).toString() === 'RIFF' && b.subarray(8, 12).toString() === 'WEBP'
-    : type === 'image/avif' ? b.length >= 12 && b.subarray(4, 8).toString() === 'ftyp' && ['avif', 'avis'].includes(b.subarray(8, 12).toString()) : false;
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+/** What a picture really is, read from its first bytes, or undefined when it isn't one of the formats the app shows. */
+export function rasterType(b: Buffer): 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp' | 'image/avif' | undefined {
+  if (b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255) return 'image/jpeg';
+  if (b.subarray(0, 8).equals(PNG_SIGNATURE)) return 'image/png';
+  if (['GIF87a', 'GIF89a'].includes(b.subarray(0, 6).toString('ascii'))) return 'image/gif';
+  if (b.length >= 12 && b.subarray(0, 4).toString('ascii') === 'RIFF' && b.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  if (b.length >= 12 && b.subarray(4, 8).toString('ascii') === 'ftyp' && ['avif', 'avis'].includes(b.subarray(8, 12).toString('ascii'))) return 'image/avif';
+  return undefined;
 }
+
+export function validRasterBytes(type: string | undefined, b: Buffer): boolean {
+  return type !== undefined && rasterType(b) === type;
+}
+
+// Some servers call a picture by the wrong name: several podcast hosts send a show's JPEG artwork as image/png or
+// image/jpg. So a picture's bytes say what it is, and that is the type it's kept and served as. Only a response that says
+// it's a picture, or plain bytes, or nothing, is read at all, and anything whose bytes aren't one of the formats above,
+// SVG and HTML included, is still refused.
+const BYTES_TYPES: ReadonlySet<string> = new Set(['application/octet-stream', 'binary/octet-stream']);
+const pictureIn = (label: string | undefined, body: Buffer) => !label || label.startsWith('image/') || BYTES_TYPES.has(label) ? rasterType(body) : undefined;
+// The names a format a model takes goes by, so a response with one of them and other bytes is a broken picture, not
+// one in a format it can't take.
+const MODEL_TYPE_NAMES: ReadonlySet<string> = new Set(['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/gif', 'image/webp']);
 
 const isSizeError = (error: unknown) => error instanceof ImageTooLargeError || (error instanceof Error && /exceeded the .+ size limit|too large/i.test(error.message));
 
@@ -475,8 +493,9 @@ export const fetchImage: ImageFetcher = async (value, signal) => {
     throw error;
   }
   if (response.status !== 200) throw new Error('Image response failed.');
-  if (!validRasterBytes(response.contentType, response.body)) throw new ImageUnsupportedFormatError('Image response is not a supported raster image.');
-  return { body: response.body, contentType: response.contentType! };
+  const type = pictureIn(response.contentType, response.body);
+  if (!type) throw new ImageUnsupportedFormatError('Image response is not a supported raster image.');
+  return { body: response.body, contentType: type };
 };
 
 /** Same boundary as `fetchImage`, asking CDNs for model-supported raster formats (no AVIF) within the agent byte cap. */
@@ -489,7 +508,8 @@ export const fetchModelImage: ImageFetcher = async (value, signal) => {
     throw error;
   }
   if (response.status !== 200) throw new Error('Image response failed.');
-  if (!isModelImageType(response.contentType)) throw new ImageUnsupportedFormatError();
-  if (!validRasterBytes(response.contentType, response.body)) throw new Error('Image response is not a valid raster image.');
-  return { body: response.body, contentType: response.contentType };
+  const type = pictureIn(response.contentType, response.body);
+  if (isModelImageType(type)) return { body: response.body, contentType: type };
+  if (type || (response.contentType?.startsWith('image/') && !MODEL_TYPE_NAMES.has(response.contentType))) throw new ImageUnsupportedFormatError();
+  throw new Error('Image response is not a valid raster image.');
 };

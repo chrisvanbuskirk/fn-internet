@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -68,6 +69,29 @@ test('a backup that can\'t be used changes nothing', async t => {
   assert.equal(listBackups(dir).some(file => file.name.includes('before-restore')), false);
 });
 
+test('a restore flushes only files it opened for writing, because Windows refuses any other', async t => {
+  const { dir, backup } = await library(t);
+  const { openSync, fsyncSync } = fs;
+  const readOnly = new Set();
+  let flushed = 0;
+  t.after(() => { Object.assign(fs, { openSync, fsyncSync }); syncBuiltinESMExports(); });
+  fs.openSync = (path, flags, mode) => {
+    const fd = openSync(path, flags, mode);
+    const writes = typeof flags === 'number' ? (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) !== 0 : /[wa+]/.test(flags ?? 'r');
+    if (writes) readOnly.delete(fd); else readOnly.add(fd);
+    return fd;
+  };
+  // A folder is only flushed where that's allowed, so a library's files are all this is about.
+  fs.fsyncSync = fd => {
+    if (readOnly.has(fd) && fs.fstatSync(fd).isFile()) throw Object.assign(new Error('EPERM: operation not permitted, fsync'), { code: 'EPERM' });
+    flushed += 1;
+    return fsyncSync(fd);
+  };
+  syncBuiltinESMExports();
+  assert.equal(restoreLibrary(dir, backup, new Date()).restored, backup);
+  assert.ok(flushed >= 2, 'the library and the note that it is ready');
+});
+
 test('a library another program has open isn\'t replaced under it', async t => {
   const { dir, backup } = await library(t);
   const other = openLibrary(dir);
@@ -128,7 +152,7 @@ test('what was already spent on X today stays spent', async t => {
 });
 
 const run = (...args) => new Promise(resolve => {
-  const child = spawn(process.execPath, ['--import', fileURLToPath(new URL('./no-os-store.mjs', import.meta.url)), fileURLToPath(new URL('../dist/adapters/web.js', import.meta.url)), ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['--import', new URL('./no-os-store.mjs', import.meta.url).href, fileURLToPath(new URL('../dist/adapters/web.js', import.meta.url)), ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; let err = '';
   child.stdout.on('data', chunk => { out += chunk; });
   child.stderr.on('data', chunk => { err += chunk; });
