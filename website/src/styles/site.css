@@ -171,9 +171,13 @@ h1, h2, h3 { margin: 0; font-family: var(--serif); color: var(--ink); font-optic
 .say { max-width: 36em; margin: 14px 0 0; color: var(--soft) }
 .say a { color: var(--accent) }
 
-/* The narrated video under the opening paragraph, shown only once its files are in src/assets/video. */
+/* The narrated video under the opening paragraph: a tall cut on a phone, a wide one from 900 px. Only one is ever shown. */
 .film { margin: 28px 0 0 }
-.film video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: var(--night); border-radius: 18px; box-shadow: var(--shadow) }
+.film video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #131a28; border-radius: 18px; box-shadow: var(--shadow) }
+.film .cut-phone { aspect-ratio: 4 / 5 }
+.film.two .cut-wide { display: none }
+.script { max-width: 40em; margin-top: 18px }
+.script p { margin: 0 0 18px; color: var(--soft); font-size: 16px }
 
 .night { background: var(--night); color: #f3ede1 }
 .night h2 { color: #f3ede1 }
@@ -315,6 +319,9 @@ details[open] summary::after { content: "–" }
   .tiles .t { grid-row: auto; margin-bottom: 10px }
   .facts { grid-template-columns: 1fr 1fr; gap: 0 48px; margin-top: 0 }
   .facts li:nth-child(2) { border-top: 0 }
+
+  .film.two .cut-phone { display: none }
+  .film.two .cut-wide { display: block }
 
   .ready { padding: 64px 64px 34px }
   .platforms { grid-template-columns: repeat(3, 1fr) }

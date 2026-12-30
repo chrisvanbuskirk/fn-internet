@@ -58,11 +58,20 @@ const releaseHighlights = [
 
 // What the badge and the download panel call this release: "beta 7" for 0.4.0-beta.7, else the version.
 const beta = VERSION.match(/-beta\.(\d+)$/);
-// The narrated video under the opening paragraph: website/src/assets/video/fn-internet.mp4, with poster.jpg and
-// captions.vtt beside it. Until the video is there, the page shows nothing in its place.
+// The narrated video under the opening paragraph, in website/src/assets/video: fn-internet.mp4 and poster.jpg for
+// computers, fn-internet-phone.mp4 and poster-phone.jpg for phones, and captions.vtt for both. Until the computer's
+// cut is there, the page shows nothing in its place.
 const videoFiles = import.meta.glob('../assets/video/*.{mp4,jpg,vtt}', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
+const captionText = import.meta.glob('../assets/video/captions.vtt', { eager: true, query: '?raw', import: 'default' }) as Record<string, string>;
 const videoFile = (name: string) => videoFiles[`../assets/video/${name}`];
-const film = videoFile('fn-internet.mp4') && videoFile('poster.jpg') ? { mp4: videoFile('fn-internet.mp4'), poster: videoFile('poster.jpg'), vtt: videoFile('captions.vtt') } : null;
+const vtt = captionText['../assets/video/captions.vtt'];
+// What the narrator says, from the captions, for anyone who would rather read it.
+const narration = vtt ? vtt.split(/\r?\n\r?\n/).map((cue) => cue.split(/\r?\n/).filter((line) => line && !/^WEBVTT|^\d+$|-->/.test(line)).join(' ')).filter(Boolean) : [];
+const film = videoFile('fn-internet.mp4') && videoFile('poster.jpg') ? {
+  wide: { mp4: videoFile('fn-internet.mp4'), poster: videoFile('poster.jpg') },
+  phone: videoFile('fn-internet-phone.mp4') && videoFile('poster-phone.jpg') ? { mp4: videoFile('fn-internet-phone.mp4'), poster: videoFile('poster-phone.jpg') } : null,
+  vtt: videoFile('captions.vtt'),
+} : null;
 const RELEASE = beta ? `beta ${beta[1]}` : TAG;
 const mac = downloads[0].primary.href;
 const windows = downloads[1].primary.href;
@@ -120,13 +129,25 @@ const forOs = { macOS: 'mac', Windows: 'windows', Linux: 'linux' } as Record<str
     <section class="sec band" id="how">
       <div class="w">
         <p class="kick">How it fits together</p>
-        <h2>Imagine the internet working for you.</h2>
-        <figure class="film">
-          <video controls playsinline preload="none" poster={film.poster} width="1920" height="1080">
-            <source src={film.mp4} type="video/mp4" />
-            {film.vtt && <track kind="captions" srclang="en" label="English" src={film.vtt} default />}
+        <h2>fn internet in 50 seconds</h2>
+        <figure class={film.phone ? 'film two' : 'film'}>
+          {film.phone && (
+            <video class="cut-phone" controls playsinline preload="none" data-poster={film.phone.poster} width="1080" height="1350" aria-label="fn internet in 50 seconds, narrated">
+              <source src={film.phone.mp4} type="video/mp4" />
+              {film.vtt && <track kind="captions" srclang="en" label="English" src={film.vtt} />}
+            </video>
+          )}
+          <video class="cut-wide" controls playsinline preload="none" data-poster={film.wide.poster} width="1920" height="1080" aria-label="fn internet in 50 seconds, narrated">
+            <source src={film.wide.mp4} type="video/mp4" />
+            {film.vtt && <track kind="captions" srclang="en" label="English" src={film.vtt} />}
           </video>
         </figure>
+        {narration.length > 0 && (
+          <details class="script">
+            <summary>Read what it says</summary>
+            <p>{narration.join(' ')}</p>
+          </details>
+        )}
       </div>
     </section>
   )}

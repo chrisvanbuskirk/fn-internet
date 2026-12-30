@@ -105,6 +105,20 @@
       if ('ResizeObserver' in window) { const watch = new ResizeObserver(fit); watch.observe(bar); watch.observe(name); }
     }
 
+    // The video's two cuts swap at 900 px, and only the one shown gets its poster, once it's near. One that stops being
+    // shown, when a tablet turns, stops playing too. Neither loads any video until someone presses play.
+    const cuts = document.querySelectorAll('.film video');
+    const dress = (video) => { if (video.dataset.poster && !video.poster) video.poster = video.dataset.poster; };
+    if ('IntersectionObserver' in window) {
+      const near = new IntersectionObserver((entries) => {
+        for (const entry of entries) if (entry.isIntersecting) { dress(entry.target); near.unobserve(entry.target); }
+      }, { rootMargin: '400px 0px' });
+      for (const video of cuts) near.observe(video);
+    } else {
+      for (const video of cuts) dress(video);
+    }
+    if (cuts.length > 1) matchMedia('(min-width: 900px)').addEventListener('change', () => { for (const video of cuts) video.pause(); });
+
     // Send to my computer: the phone's own share sheet, or the link copied where there is none.
     for (const button of document.querySelectorAll('[data-share]')) {
       const label = button.querySelector('[data-label]') ?? button;
