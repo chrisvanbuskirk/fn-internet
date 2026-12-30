@@ -179,7 +179,8 @@ export type AgentImageSlot = import('../../../src/core/types.ts').AgentImageSlot
 export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true; imageSlot?: AgentImageSlot } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
 
 export interface PageError { kind: 'certificate' | 'load'; title: string; detail: string }
-export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null }
+/** `reader` says whether the pane shows reading mode, and `load` changes each time a page starts loading. */
+export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null; reader: boolean; load: number }
 export interface OpenPageChange { address: string }
 export interface DirectorySearchChange { query: string; kind: OnlineDirectory['kind'] }
 /** A podcast or channel the agent named, for an add button. Nothing is looked up until it's clicked. */

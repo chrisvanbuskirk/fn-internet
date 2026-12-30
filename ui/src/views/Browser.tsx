@@ -6,7 +6,7 @@ import { openPage } from '../lib/browser.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
 import { inApp, native } from '../lib/native.ts';
-import { PageErrorState, PageStage, usePageState } from '../components/PagePane.tsx';
+import { PageErrorState, PageStage, ReaderButton, usePageState, useReadingMode } from '../components/PagePane.tsx';
 import { Empty } from '../components/ui.tsx';
 
 /** A page of the person's own choosing, by address. A page opened from an item opens beside the list instead. */
@@ -14,6 +14,7 @@ export function BrowserView() {
   const { fail, navigate, announce, loadStatus } = useApp();
   const [saving, runSave] = useTask();
   const page = usePageState();
+  const reading = useReadingMode(page);
   const [address, setAddress] = useState('');
   const [refused, setRefused] = useState<string | null>(null);
   const typing = useRef(false);
@@ -58,13 +59,14 @@ export function BrowserView() {
             selectedOnFocus.current = false;
           }} onBlur={() => { typing.current = false; setAddress(page.url ?? ''); }} onChange={event => setAddress(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.blur(); }} />
         </form>
+        <ReaderButton page={page} mode={reading} />
         <button type="button" className="icon-btn" title="Save page to read later" aria-label="Save page to read later" disabled={!external || saving} onClick={saveLater}><Bookmark size={15} /></button>
         <button type="button" className="icon-btn" title="Ask the agent about this page" aria-label="Ask the agent about this page" disabled={!page.url} onClick={askAbout}><MessageSquare size={15} /></button>
         <button type="button" className="icon-btn" title="Open in your browser" aria-label="Open in your browser" disabled={!external} onClick={() => { if (external) void native.openExternal(external).catch(fail); }}><ArrowUpRight size={15} /></button>
         <button type="button" className="icon-btn" title="Close the page. This ends any sign-in on it." aria-label="Close the page" disabled={!page.url} onClick={() => void native.browserClose().catch(fail)}><X size={15} /></button>
       </div>
-      {(refused ?? page.notice) && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{refused ?? page.notice}</span></div>}
-      <PageStage>
+      {(refused ?? page.notice ?? reading.notice) && <div className="banner banner-warn" role="status"><AlertCircle size={15} /><span>{refused ?? page.notice ?? reading.notice}</span></div>}
+      <PageStage covered={reading.covered}>
         {!page.url && <Empty title="No page open" detail="Enter an address above." />}
         {page.url && page.error && <PageErrorState page={page} />}
         {page.url && !page.error && !inApp && <Empty title="Pages show in the app" detail="This preview runs in a browser, so it has nowhere to put one." />}
