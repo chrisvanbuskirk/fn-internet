@@ -646,7 +646,7 @@ export function specializeLocalTool(
       type: 'function',
       function: {
         name: 'web_search',
-        description: `Search the web using ${configured.join(', ')}. Pass 3-8 keywords (no URLs or site:). Unwritten words show a confirmation card.`,
+        description: `Search the web using ${configured.join(', ')}. Pass 3-8 keywords (no URLs or site:). Unwritten words show a confirmation card.${configured.includes('claude') ? ' A search through claude has notes on what the pages say instead of snippets: answer from them.' : ''}`,
         parameters: {
           type: 'object',
           additionalProperties: false,

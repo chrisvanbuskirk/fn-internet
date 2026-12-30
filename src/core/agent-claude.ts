@@ -18,6 +18,7 @@ export const SEARCH_TOOL = 'WebSearch';
 const SEARCH_MODEL_TURNS = 3;
 const SEARCH_BUDGET_USD = 0.25;
 const SEARCH_HITS_READ = 50;
+const SEARCH_NOTES_READ = 24_000;
 
 const STOPPED: Record<string, string> = {
   error_max_turns: 'The agent used too many steps and was stopped.',
@@ -94,7 +95,7 @@ export function searchToolRefusal(name: string, input: unknown, request: Pick<Na
   return null;
 }
 
-/** The hits in WebSearch's own output, as plain entries for the core to check and bound. Claude Code's summary text is left out. */
+/** The hits in WebSearch's own output, as plain entries for the core to check and bound. */
 export function webSearchHits(output: unknown): unknown[] {
   const results = output && typeof output === 'object' ? (output as { results?: unknown }).results : undefined;
   if (!Array.isArray(results)) return [];
@@ -105,6 +106,19 @@ export function webSearchHits(output: unknown): unknown[] {
     if (hits.length >= SEARCH_HITS_READ) break;
   }
   return hits;
+}
+
+/**
+ * What WebSearch wrote about the pages it found, from the same output. Anthropic sends a page's text encrypted, so Claude
+ * Code hands over titles and addresses, and these notes are all that says what the pages hold. Its errors aren't notes.
+ */
+export function webSearchNotes(output: unknown): string {
+  const results = output && typeof output === 'object' ? (output as { results?: unknown }).results : undefined;
+  if (!Array.isArray(results)) return '';
+  return results.slice(0, SEARCH_HITS_READ)
+    .filter((entry): entry is string => typeof entry === 'string' && !/^\s*web search error/i.test(entry))
+    .map(entry => entry.slice(0, SEARCH_NOTES_READ).trim()).filter(Boolean)
+    .join('\n\n').slice(0, SEARCH_NOTES_READ);
 }
 
 /**
@@ -285,6 +299,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     let searched = false;
     let foreign: string | null = null;
     const hits: unknown[] = [];
+    let notes = '';
     const options: Options = {
       abortController,
       pathToClaudeCodeExecutable: launch.path,
@@ -314,9 +329,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         PostToolUse: [{
           hooks: [async hook => {
             if (!('tool_name' in hook) || hook.tool_name !== SEARCH_TOOL) return {};
-            hits.push(...webSearchHits('tool_response' in hook ? hook.tool_response : undefined));
+            const output = 'tool_response' in hook ? hook.tool_response : undefined;
+            hits.push(...webSearchHits(output));
+            notes = webSearchNotes(output);
             searched = true;
-            // The results are in hand, so the model never reads them.
+            // The results are in hand, so this session's model never reads them.
             return { continue: false, stopReason: 'The search has run.' };
           }],
         }],
@@ -357,7 +374,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     if (foreign) throw new Error(`Claude tried to use ${foreign}, so its search was stopped.`);
     if (!searched) throw new Error('Claude did not search the web. Try asking again.');
-    return { results: hits, cost };
+    return { results: hits, ...(notes ? { notes } : {}), cost };
   }
 
   async *turn(input: TurnInput, signal: AbortSignal): AsyncGenerator<RuntimeEvent> {
