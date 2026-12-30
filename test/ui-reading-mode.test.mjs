@@ -1,0 +1,111 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { FONT_STACKS } from '../ui/src/lib/palettes.ts';
+import { READER_FALLBACK, READER_GIVE_UP_MS, acceptPage, afterAutoAnswer, chooseReadingMode, declinePage, forgetDeclined, onReadingModeChange, pageDeclined, readerLook, readingModeOn } from '../ui/src/lib/reading-mode.ts';
+import { searchSettings } from '../ui/src/lib/settings-nav.ts';
+import { READER_FOLDER, readerScript } from '../scripts/reader-script.mjs';
+
+const css = readFileSync(new URL('../ui/src/styles/app.css', import.meta.url), 'utf8');
+const readerJs = readFileSync(`${READER_FOLDER}/reader.js`, 'utf8');
+const block = selector => css.slice(css.indexOf(`${selector} {`), css.indexOf('}', css.indexOf(`${selector} {`)));
+const token = (text, name) => new RegExp(`${name}:\\s*([^;]+);`).exec(text)?.[1].trim();
+const constants = () => vm.runInNewContext(`${readerJs};({ READER_FONTS, READER_MONO, READER_SANDBOX, READER_POLICY, READER_DROP, READER_KEEP, READER_AS_DIV })`);
+
+test('pages open as they are unless the person turns reading mode on', () => {
+  assert.equal(readingModeOn(), false);
+  const heard = [];
+  const stop = onReadingModeChange(on => heard.push(on));
+  chooseReadingMode(true);
+  assert.equal(readingModeOn(), true);
+  chooseReadingMode(false);
+  stop();
+  chooseReadingMode(true);
+  assert.deepEqual(heard, [true, false]);
+  chooseReadingMode(false);
+});
+
+test('reading mode follows the window\'s colors, font, and text size, and sends the shell only plain colors', () => {
+  const tokens = { '--bg': ' #FBF8F1', '--text': '#0d0d0d', '--text-2': '#5d5d5d', '--tint': '#9a4a0c', '--sunk': '#ece6d8' };
+  assert.deepEqual(readerLook(name => tokens[name] ?? '', 'serif', 125, false), { background: '#fbf8f1', text: '#0d0d0d', muted: '#5d5d5d', link: '#9a4a0c', sunk: '#ece6d8', font: 'serif', size: 125, dark: false });
+  // A token that isn't a plain color, such as one a later stylesheet writes another way, falls back to the app's own.
+  const odd = { '--bg': 'rgb(0 0 0)', '--text': 'var(--x)', '--text-2': '', '--tint': '#12345', '--sunk': 'red' };
+  assert.deepEqual(readerLook(name => odd[name] ?? '', 'system', 100, true), { ...READER_FALLBACK.dark, font: 'system', size: 100, dark: true });
+  assert.equal(readerLook(() => '', 'mono', 1000, false).size, 300);
+  assert.equal(readerLook(() => '', 'mono', 10, false).size, 50);
+});
+
+test('the fallback colors are the app\'s own, in the window and in the reader', () => {
+  const names = { background: '--bg', text: '--text', muted: '--text-2', link: '--tint', sunk: '--sunk' };
+  const modes = { light: block(':root'), dark: block(':root[data-theme="dark"]') };
+  for (const [mode, text] of Object.entries(modes)) {
+    for (const [field, name] of Object.entries(names)) assert.equal(READER_FALLBACK[mode][field], token(text, name), `${mode} ${name}`);
+  }
+  for (const field of Object.keys(names)) {
+    const written = new RegExp(`color\\(look\\.${field}, dark \\? "(#[0-9a-f]{6})" : "(#[0-9a-f]{6})"\\)`).exec(readerJs);
+    assert.ok(written, `reader.js falls back for ${field}`);
+    assert.deepEqual([written[1], written[2]], [READER_FALLBACK.dark[field], READER_FALLBACK.light[field]], field);
+  }
+});
+
+test('the reader\'s fonts are the window\'s fonts', () => {
+  const { READER_FONTS, READER_MONO } = constants();
+  assert.deepEqual(Object.keys(READER_FONTS).sort(), ['mono', 'rounded', 'serif', 'system']);
+  for (const [id, stack] of Object.entries(FONT_STACKS)) assert.equal(READER_FONTS[id], stack, id);
+  assert.equal(READER_FONTS.system, token(block(':root'), '--sans'));
+  assert.equal(READER_MONO, token(block(':root'), '--mono'));
+});
+
+test('the article is drawn in a frame that runs no scripts and loads only pictures', () => {
+  const { READER_SANDBOX, READER_POLICY, READER_DROP, READER_KEEP, READER_AS_DIV } = constants();
+  assert.equal(READER_SANDBOX, 'allow-top-navigation-by-user-activation');
+  assert.equal(READER_POLICY, "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+  for (const name of ['script', 'style', 'iframe', 'frame', 'object', 'embed', 'form', 'input', 'button', 'svg', 'math', 'template', 'link', 'meta', 'base', 'video', 'audio', 'canvas', 'dialog']) {
+    assert.ok(READER_DROP[name], `${name} goes`);
+    assert.ok(!READER_KEEP[name] && !READER_AS_DIV[name], `${name} is never kept`);
+  }
+  for (const name of Object.keys(READER_KEEP)) assert.ok(!READER_DROP[name], `${name} is kept and dropped`);
+});
+
+test('reading mode\'s script is one function that answers with a number and leaves nothing on the page', () => {
+  const run = (call, document, location = { href: 'https://example.com/story' }) => {
+    const context = vm.createContext({ document, location, Symbol, JSON, Object, URL });
+    const answer = vm.runInContext(readerScript(call), context);
+    return { answer, leaked: Object.keys(context).filter(name => !['document', 'location', 'Symbol', 'JSON', 'Object', 'URL'].includes(name)) };
+  };
+  assert.deepEqual(run({ action: 'check', expected: 'https://example.com/story' }, {}), { answer: 3, leaked: [] });
+  assert.deepEqual(run({ action: 'hide', expected: 'https://example.com/story' }, {}), { answer: 3, leaked: [] });
+  // Another page is still there while the next one starts, and a page still loading isn't read yet.
+  assert.deepEqual(run({ action: 'show', expected: 'https://example.com/next', look: {}, auto: true }, { readyState: 'complete' }), { answer: 2, leaked: [] });
+  assert.equal(run({ action: 'show', expected: 'https://example.com/story#part-2', look: {}, auto: true }, { readyState: 'loading' }).answer, 2);
+  // Anything the page breaks along the way is still a number.
+  assert.equal(run({ action: 'show', expected: 'https://example.com/story', look: {}, auto: false }, { readyState: 'complete' }).answer, 0);
+  assert.equal(run({ action: 'unknown' }, {}).answer, 0);
+  assert.equal(run(null, {}).answer, 0);
+});
+
+test('what to do with each answer while a page opens in reading mode', () => {
+  assert.equal(afterAutoAnswer('shown', true, 0), 'done');
+  assert.equal(afterAutoAnswer('hidden', false, 0), 'done');
+  assert.equal(afterAutoAnswer('noArticle', true, 500), 'whenLoaded', 'a page built by its scripts may have its article once it has loaded');
+  assert.equal(afterAutoAnswer('noArticle', false, 500), 'done');
+  assert.equal(afterAutoAnswer('notReady', true, 500), 'again');
+  assert.equal(afterAutoAnswer('notReady', false, READER_GIVE_UP_MS), 'done');
+});
+
+test('a page the person switched back to stays as it is until the page closes', () => {
+  declinePage('https://example.com/story#top');
+  assert.equal(pageDeclined('https://example.com/story'), true);
+  assert.equal(pageDeclined('https://example.com/story#comments'), true);
+  assert.equal(pageDeclined('https://example.com/other'), false);
+  acceptPage('https://example.com/story');
+  assert.equal(pageDeclined('https://example.com/story'), false);
+  declinePage('https://example.com/story');
+  forgetDeclined();
+  assert.equal(pageDeclined('https://example.com/story'), false);
+});
+
+test('Settings search finds reading mode by the words people use for it', () => {
+  for (const query of ['reading mode', 'reader view', 'reader mode', 'block ads']) assert.equal(searchSettings(query)[0]?.anchor, 'settings-pages', query);
+});

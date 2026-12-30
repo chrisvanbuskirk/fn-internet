@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
+import { AArrowUp, AppWindow, Archive, BookOpenText, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { groupRules, type GroupRule } from '../lib/group-rules.ts';
@@ -11,6 +11,7 @@ import type { SettingsSection } from '../lib/settings-nav.ts';
 import { tailnetConflict } from '../lib/tailnet.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
+import { chooseReadingMode, onReadingModeChange, readingModeOn } from '../lib/reading-mode.ts';
 import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
 import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
@@ -53,6 +54,8 @@ export function GeneralPane({ host }: { host: HostState }) {
   const { openOnboarding } = useApp();
   const [size, setSize] = useState<TextSize>(textSize);
   useEffect(() => onTextSize(setSize), []);
+  const [readingMode, setReadingMode] = useState(readingModeOn);
+  useEffect(() => onReadingModeChange(setReadingMode), []);
   const [busy, run] = useTask();
   return (
     <div className="settings-embedded">
@@ -80,6 +83,11 @@ export function GeneralPane({ host }: { host: HostState }) {
           </Row>
         )}
       </Section>
+      {inApp && (
+        <Section id="settings-pages" title="Pages">
+          <Switch icon={BookOpenText} label="Open pages in reading mode" hint="Shows the article on a page without ads, menus, or the rest of the page, in your font, colors, and text size. A page with no article opens as it is. The book button on the page's bar switches between the two." checked={readingMode} onChange={chooseReadingMode} />
+        </Section>
+      )}
       <div id="settings-read-aloud">
         <ReadAloudSettings />
       </div>

@@ -78,7 +78,7 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
     id: 'general',
     group: 'app',
     label: 'General',
-    subtitle: 'Appearance, color themes, font, text size, read aloud, and startup',
+    subtitle: 'Appearance, color themes, font, text size, reading mode, read aloud, and startup',
   },
   {
     id: 'home',
@@ -155,6 +155,7 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'color-theme', section: 'general', label: 'Color theme', description: 'Backgrounds and accent color, one for each mode', keywords: ['color', 'colour', 'palette', 'accent', 'slate', 'paper', 'sepia', 'forest', 'plum'], anchor: 'settings-colors' },
   { id: 'font', section: 'general', label: 'Font', description: 'System, Serif, Rounded, or Mono', keywords: ['font', 'typeface', 'serif', 'rounded', 'mono', 'monospace'], anchor: 'settings-text', control: 'font' },
   { id: 'text-size', section: 'general', label: 'Text size', description: 'Makes everything in the window larger or smaller (⌘+ and ⌘−)', keywords: ['font size', 'text size', 'scale', 'zoom', 'bigger', 'larger', 'smaller', 'readability'], anchor: 'settings-text', control: 'text-size' },
+  { id: 'reading-mode', section: 'general', label: 'Reading mode', description: 'Open pages in reading mode, without ads or the rest of the page', keywords: ['reading mode', 'reader', 'reader mode', 'reader view', 'reading view', 'open pages in reading mode', 'ads', 'no ads', 'block ads', 'ad blocker', 'clutter', 'distraction free', 'browser', 'page', 'pages', 'web page', 'article', 'safari', 'chrome'], anchor: 'settings-pages' },
   { id: 'read-aloud', section: 'general', label: 'Read aloud & voices', description: 'Which service reads, its voice and model, how fast, and whether to ask before each paid use', keywords: ['read aloud', 'listen', 'audio', 'speech', 'tts', 'narration', 'voice', 'voices', 'reading speed', 'speed', 'elevenlabs', 'openai', 'realtime', 'gpt-realtime', 'system voice', 'preview', 'custom voice', 'voice id', 'model', 'models', 'flash', 'turbo', 'cost', 'cloud', 'cloud audio', 'skip', 'skip cloud audio confirmations', 'confirm', 'confirmation', 'confirmations'], anchor: 'settings-read-aloud' },
   { id: 'cloud-voices', section: 'general', label: 'Cloud voices', description: 'Voices and models for non-default OpenAI and ElevenLabs read aloud', keywords: ['cloud', 'cloud voices', 'openai', 'elevenlabs', 'voice', 'voices', 'read aloud', 'audio', 'briefing', 'notes'], anchor: 'settings-cloud-voices' },
   { id: 'startup', section: 'general', label: 'Open at login & Keep running', description: 'Starting in the background, and what closing the window does', keywords: ['open at login', 'autostart', 'auto start', 'startup', 'launch', 'login', 'keep running', 'keep running when the window closes', 'when', 'window', 'closes', 'close window', 'background', 'tray', 'menu bar', 'quit', 'exit'], anchor: 'settings-general' },

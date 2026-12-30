@@ -10,7 +10,7 @@ mod tailscale;
 mod updater;
 mod web_process;
 
-use browser::{PageState, Pane, PaneAction, PaneBounds};
+use browser::{PageState, Pane, PaneAction, PaneBounds, ReaderAction, ReaderLook, ReaderOutcome};
 use serde::Serialize;
 use server::{ServerManager, ServerPaths, ServerStatus};
 use settings::{Overrides, Settings, SettingsChange};
@@ -201,6 +201,12 @@ fn browser_place(app: AppHandle, bounds: Option<PaneBounds>) -> Result<(), Strin
 #[tauri::command]
 fn browser_go(app: AppHandle, action: PaneAction) -> Result<(), String> {
     browser::go(&app, action)
+}
+
+/// Reading mode for the open page. Async, because it waits for the page to answer.
+#[tauri::command]
+async fn browser_reader(app: AppHandle, action: ReaderAction, look: Option<ReaderLook>, auto: Option<bool>) -> Result<ReaderOutcome, String> {
+    browser::reader(&app, action, look, auto.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -709,6 +715,7 @@ pub fn run() {
             browser_open,
             browser_place,
             browser_go,
+            browser_reader,
             browser_close,
             browser_state,
             home_frame,
