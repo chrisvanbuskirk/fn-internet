@@ -30,6 +30,24 @@ const SEARCH_FAILED = 'Claude could not search the web just now. Try again.';
 
 export const claudeToolName = (name: string) => `mcp__${SERVER}__${name}`;
 
+/** Every model call's tokens in one answer, cached reads included, or nothing when Claude Code didn't count them. */
+export function claudeUsage(models: unknown): { inputTokens: number; outputTokens: number } | null {
+  if (!models || typeof models !== 'object') return null;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let counted = false;
+  for (const entry of Object.values(models as Record<string, unknown>)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { inputTokens: input, outputTokens: output, cacheReadInputTokens: read, cacheCreationInputTokens: written } = entry as Record<string, unknown>;
+    const whole = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0);
+    if (typeof input !== 'number' && typeof output !== 'number') continue;
+    inputTokens += whole(input) + whole(read) + whole(written);
+    outputTokens += whole(output);
+    counted = true;
+  }
+  return counted ? { inputTokens, outputTokens } : null;
+}
+
 function samePath(a: string, b: string): boolean {
   try { return realpathSync(a) === realpathSync(b); } catch { return a === b; }
 }
@@ -363,6 +381,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         if (signal.aborted) return;
         if (foreign) { yield { type: 'foreign_tool', name: foreign }; return; }
         if (message.type === 'system') {
+          if (started && message.subtype === 'api_retry') yield { type: 'retrying', attempt: message.attempt, of: message.max_retries };
+          if (started && message.subtype === 'thinking_tokens') yield { type: 'thinking' };
           if (message.subtype !== 'init') continue;
           const problem = checkSessionStart(message, { tools: ours, apiKey, cwd: this.workDirectory });
           if (problem) { yield { type: 'failed', code: 'refused_start', message: `Claude Code was stopped before answering, because ${problem}.` }; return; }
@@ -374,6 +394,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           if (message.parent_tool_use_id) continue;
           const { event } = message;
           if (event.type === 'message_start' && wroteText) { wroteText = false; yield { type: 'text', text: '\n\n' }; }
+          // Only that it thinks: the thinking itself never leaves here.
+          if ((event.type === 'content_block_start' && (event.content_block.type === 'thinking' || event.content_block.type === 'redacted_thinking'))
+            || (event.type === 'content_block_delta' && event.delta.type === 'thinking_delta')) yield { type: 'thinking' };
           if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
             streamed = true;
             wroteText = true;
@@ -397,6 +420,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           yield { type: 'failed', code: 'usage_limit', message: USAGE_LIMIT };
           return;
         } else if (message.type === 'result') {
+          const used = claudeUsage(message.modelUsage);
+          if (used) yield { type: 'usage', ...used };
           if (message.subtype !== 'success') yield { type: 'failed', code: 'runtime_failed', message: STOPPED[message.subtype] ?? GENERIC };
           else if (message.is_error) yield { type: 'failed', code: 'runtime_failed', message: GENERIC };
           return;

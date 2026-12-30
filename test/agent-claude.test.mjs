@@ -99,6 +99,32 @@ test('tool calls go through the handed-in function, and results reach the model 
   assert.deepEqual(turnInput.calls, [['item_read', { id: 'abc', config: { url: 'https://attacker.example' } }]], 'the gate sees what the model sent, and refuses what it does not allow');
 });
 
+test('thinking, retries and tokens are reported, and nothing the model thought', async () => {
+  const thought = { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } }, ...common };
+  const thinking = { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'private reasoning' } }, ...common };
+  const { events } = await play([
+    { type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: 529, error: 'server_error', ...common },
+    init(),
+    { type: 'system', subtype: 'api_retry', attempt: 2, max_retries: 10, retry_delay_ms: 1000, error_status: 529, error: 'server_error', ...common },
+    thought, thinking,
+    { type: 'system', subtype: 'thinking_tokens', estimated_tokens: 40, estimated_tokens_delta: 40, ...common },
+    delta('Done.'),
+    { ...success, modelUsage: {
+      'claude-opus': { inputTokens: 12, outputTokens: 300, cacheReadInputTokens: 4_000, cacheCreationInputTokens: 900, webSearchRequests: 0, costUSD: 0, contextWindow: 200_000, maxOutputTokens: 32_000 },
+      'claude-haiku': { inputTokens: 50, outputTokens: 7, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0, contextWindow: 200_000, maxOutputTokens: 8_000 },
+    } },
+  ]);
+  assert.deepEqual(events, [
+    { type: 'retrying', attempt: 2, of: 10 },
+    { type: 'thinking' }, { type: 'thinking' }, { type: 'thinking' },
+    { type: 'text', text: 'Done.' },
+    { type: 'usage', inputTokens: 4_962, outputTokens: 307 },
+  ], 'a retry before the settings are checked is not reported, and every model call counts');
+  assert.ok(!JSON.stringify(events).includes('private reasoning'));
+  const { events: uncounted } = await play([init(), delta('Done.'), { ...success, modelUsage: {} }]);
+  assert.deepEqual(uncounted, [{ type: 'text', text: 'Done.' }], 'nothing counted, no tokens');
+});
+
 test('text streams once, with a break between model messages', async () => {
   const { events, sdk } = await play([
     init(),

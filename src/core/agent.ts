@@ -18,6 +18,7 @@ import { errorCodeFor, isValidModelId, type ErrorCode } from './types.js';
 import { citationKey, citationParts, normalizeShortCitations, resolveShortId } from './citations.js';
 import { afterField } from './item-position.js';
 import { STOPPED_BEFORE_ANSWERING, STOPPED_BEFORE_FINISHING } from './stopped.js';
+import { activityWords, TurnActivity, type ActivityNow, type AnswerTiming } from './agent-activity.js';
 import type { PositionedPage } from './types.js';
 import { LOCAL_MODEL_RUNTIME_ID, LocalModelRuntime, type LocalModelConfigView, type LocalModelTestResult } from './agent-local.js';
 
@@ -39,6 +40,12 @@ export interface RuntimeStatus {
 
 export type RuntimeEvent =
   | { type: 'text'; text: string }
+  /** The model is reasoning. What it thinks is never passed on, only that it is. */
+  | { type: 'thinking' }
+  /** The provider turned a request away for now, and the runtime will send it again. */
+  | { type: 'retrying'; attempt?: number; of?: number }
+  /** Tokens this answer has used so far, as the runtime counts them: totals, not increments. */
+  | { type: 'usage'; inputTokens?: number; outputTokens?: number }
   // Any event for a tool that is not ours stops the turn.
   | { type: 'foreign_tool'; name: string }
   | { type: 'failed'; code: 'refused_start' | 'usage_limit' | 'runtime_failed'; message: string };
@@ -122,6 +129,10 @@ export type AgentEvent =
   | { type: 'proposal'; proposal: AgentProposal }
   | { type: 'citations'; items: CitedItem[]; text?: string }
   | { type: 'error'; code: string; message: string }
+  /** What the answer is doing now, from what its runtime reports. Each one starts a step; `since` is the server's clock. */
+  | ({ type: 'activity' } & ActivityNow)
+  /** How the answer went, just before `done`. It's stored with the answer too. */
+  | { type: 'timing'; timing: AnswerTiming }
   | { type: 'done'; readUntrusted?: boolean };
 
 export type ProposalOutcome =
@@ -1226,7 +1237,8 @@ export class Agent {
         const { messageCount: _messageCount, waiting: _waiting, context, ...chat } = found;
         yield {
           chat: { ...chat, ...(context ? { context: context.kind === 'item' ? { kind: context.kind, itemId: context.itemId } : context } : {}) },
-          messages: chats.messageAll(id).map(({ chatId: _chatId, ...message }) => message),
+          // How long an answer took is this computer's to know, and a file with it wouldn't import into an older copy.
+          messages: chats.messageAll(id).map(({ chatId: _chatId, timing: _timing, ...message }) => message),
           proposals: chats.proposalAll(id).map(({ chatId: _chatId, windowChange: _windowChange, markerUndo: _markerUndo, ...proposal }) => proposal),
         };
       }
@@ -2089,11 +2101,13 @@ export class Agent {
     let calls = 0;
     let keeper: ReturnType<typeof setInterval> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    // Nothing streams this answer, so its steps reach a window only through what's saved.
+    const activity = new TurnActivity(() => this.now(), activityWords(runtime.name, true), () => { unsaved = true; });
 
     const keepProgress = () => {
       if (!unsaved) return;
       try {
-        this.chats.messageProgress(messageId, answer, used, feeds, shows, links);
+        this.chats.messageProgress(messageId, answer, used, feeds, shows, links, activity.snapshot());
         unsaved = false;
       } catch { /* Retry on next interval or finish. */ }
     };
@@ -2104,7 +2118,7 @@ export class Agent {
       // available, so partial prefixes could resolve ambiguously against earlier resolved citations.
       const cited = text ? this.citations(text) : [];
       const citations: AgentCitation[] = cited.map(({ id, title, sourceName, url, seconds }) => ({ id, title, sourceName, url, ...(seconds === undefined ? {} : { seconds }) }));
-      if (this.chats.messageFinish(messageId, chatId, { text, citations, tools: used, feeds, links, shows, error }, this.iso())) {
+      if (this.chats.messageFinish(messageId, chatId, { text, citations, tools: used, feeds, links, shows, timing: activity.finish(), error }, this.iso())) {
         saved = true;
       }
     };
@@ -2184,7 +2198,9 @@ export class Agent {
           unsaved = true;
           return { status: 'refused', reason: 'Only suggest_sources (once, for websites returned in these results) is available while summarizing approved search results.' };
         }
-        const result = await this.gate.call(name, args, { said: '', latest: '', readStrangers: true, chatId, runtime: runtime.id });
+        let began = false;
+        const result = await this.gate.call(name, args, { said: '', latest: '', readStrangers: true, chatId, runtime: runtime.id, onStart: (startedTool, startedInput) => { began = true; activity.toolStarted(toolStartProgress(startedTool, startedInput, runtime.id)); } })
+          .finally(() => { if (began) activity.toolEnded(); });
         if (result.status === 'ok' && name === 'suggest_sources') {
           const decided = this.gate.decide(name, args);
           if (decided.action !== 'refuse') {
@@ -2236,7 +2252,14 @@ export class Agent {
             controller.abort('too_long');
             break;
           }
+          if (event.text.trim()) activity.writing();
           unsaved = true;
+        } else if (event.type === 'thinking') {
+          activity.thinking();
+        } else if (event.type === 'retrying') {
+          activity.retrying(event.attempt, event.of);
+        } else if (event.type === 'usage') {
+          activity.usage(event.inputTokens, event.outputTokens);
         } else if (event.type === 'foreign_tool') {
           failureMessage = 'The agent tried to use something it is not allowed to, so it was stopped.';
           controller.abort('foreign_tool');
@@ -2460,11 +2483,16 @@ export class Agent {
         if (VALID_SEEN_ITEM_ID.test(citation.id)) seenItemIds.add(citation.id);
       }
     }
+    // Each step goes to the window as it starts, and is saved with the answer so far for a window that reads it instead.
+    const activity = new TurnActivity(() => this.now(), activityWords(runtime.name), now => {
+      queue.push({ type: 'activity', ...now });
+      unsaved = true;
+    });
     // A failed save here must not end the answer. The last one is the one that has to work.
     const keepProgress = () => {
       if (!unsaved) return;
       try {
-        this.chats.messageProgress(messageId, answer, used, feeds, shows, links);
+        this.chats.messageProgress(messageId, answer, used, feeds, shows, links, activity.snapshot());
         unsaved = false;
       } catch { /* The next save tries again. */ }
     };
@@ -2540,6 +2568,7 @@ export class Agent {
       if (spends) paidReads += 1;
       if (writesPage) pagesWritten += 1;
       const effectiveArgs = typeof name === 'string' ? expandTurnToolArgs(name, args, seenItemIds) : args;
+      let began = false;
       let result = await gate.call(name, effectiveArgs, {
         said,
         latest: turn.latest,
@@ -2557,8 +2586,10 @@ export class Agent {
         onStart: (startedTool, startedInput) => {
           const label = toolStartProgress(startedTool, startedInput, runtime.id);
           if (label) queue.push({ type: 'progress', text: label });
+          // A tool with no words of its own, like suggesting replies, isn't a step anyone waits on.
+          if (label) { began = true; activity.toolStarted(label); }
         },
-      });
+      }).finally(() => { if (began) activity.toolEnded(); });
       if (controller.signal.aborted) {
         if (result.status === 'ok' && typeof name === 'string' && gate.readsStrangers(name, effectiveArgs) && !readStrangers) {
           try { this.chats.messageMarkUntrusted(messageId); } catch { /* Best-effort taint mark on abort. */ }
@@ -2724,7 +2755,7 @@ export class Agent {
     const save = (cited: CitedItem[], problem: { code: string; message: string } | null = endedEarly()) => {
       if (saved) return;
       const citations: AgentCitation[] = cited.map(({ id, title, sourceName, url, seconds }) => ({ id, title, sourceName, url, ...(seconds === undefined ? {} : { seconds }) }));
-      if (this.chats.messageFinish(messageId, chatId, { text: answer, citations, tools: used, feeds, links, shows, error: problem?.message ?? null }, this.iso())) {
+      if (this.chats.messageFinish(messageId, chatId, { text: answer, citations, tools: used, feeds, links, shows, timing: activity.finish(), error: problem?.message ?? null }, this.iso())) {
         saved = true;
       }
     };
@@ -2773,11 +2804,13 @@ export class Agent {
         try {
           if (needsAppTarget(parsed.question, earlier.at(-1)?.text)) {
             answer = ASK_FOR_APP_TASK;
+            activity.writing();
             queue.push({ type: 'text', text: answer });
             return;
           }
           if (digest && this.service.itemList({ limit: 1, connectorIds: [...this.readable] }, digest).total === 0) {
             answer = 'Your library has no episodes published yesterday from the selected shows.';
+            activity.writing();
             queue.push({ type: 'text', text: answer });
             return;
           }
@@ -2786,8 +2819,15 @@ export class Agent {
             if (event.type === 'text') {
               answer += event.text;
               if (answer.length > MAX_ANSWER_CHARS) { stop('too_long', 'The answer was too long and was stopped.'); break; }
+              if (event.text.trim()) activity.writing();
               queue.push(event);
               unsaved = true;
+            } else if (event.type === 'thinking') {
+              activity.thinking();
+            } else if (event.type === 'retrying') {
+              activity.retrying(event.attempt, event.of);
+            } else if (event.type === 'usage') {
+              activity.usage(event.inputTokens, event.outputTokens);
             } else if (event.type === 'foreign_tool') {
               stop('foreign_tool', 'The agent tried to use something it is not allowed to, so it was stopped.');
               break;
@@ -2816,6 +2856,7 @@ export class Agent {
       if (problem && (problem.code !== 'stopped' || controller.signal.reason === 'stopped')) yield { type: 'error', ...problem };
       // Release the in-process active lock and SQLite lease BEFORE yielding `done` so an immediate Yes click never hits busy.
       await releaseTurn();
+      yield { type: 'timing', timing: activity.finish() };
       yield { type: 'done', readUntrusted: readStrangers };
     } finally {
       await releaseTurn();

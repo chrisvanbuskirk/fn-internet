@@ -406,6 +406,11 @@ export class ThinkFilter {
     this.expectPrefilled = Boolean(options.expectPrefilledThink);
   }
 
+  /** Whether what came in last is being held back as reasoning: inside a think block, or what may be one. */
+  get hiding(): boolean {
+    return this.inside || (this.expectPrefilled && this.prefilledBuffer.length > 0);
+  }
+
   /** Called when the server explicitly streams separate reasoning fields (`reasoning_content`/`reasoning`). */
   noteSeparateReasoning(): string {
     if (!this.expectPrefilled) return '';
@@ -762,6 +767,19 @@ interface PendingToolCall {
 interface StepResult {
   visibleText: string;
   toolCalls: PendingToolCall[];
+  /** This request's tokens, when the server counted them. */
+  usage?: { inputTokens: number; outputTokens: number };
+}
+
+/** Said by the stream reader when the model reasons: that it does, never what. */
+const THINKING = Symbol('thinking');
+
+/** A server's own count of one request's tokens, or nothing when it sent none or something odd. */
+export function localUsage(payload: unknown): { inputTokens: number; outputTokens: number } | undefined {
+  const usage = (payload as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
+  const whole = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  if (!usage || !whole(usage.prompt_tokens) || !whole(usage.completion_tokens)) return undefined;
+  return { inputTokens: usage.prompt_tokens as number, outputTokens: usage.completion_tokens as number };
 }
 
 /** What the server itself said went wrong: OpenAI's shape, Ollama's, FastAPI's, or plain text. */
@@ -1131,6 +1149,8 @@ export class LocalModelRuntime implements AgentRuntime {
       ?? new LocalModelError(`The local model server reported an error while answering.${quoted(said, key.value)}`);
 
     let emittedAnyText = false;
+    // Every request of this answer, tool steps included.
+    const counted = { inputTokens: 0, outputTokens: 0 };
     let emittedSinceWorkingTool = false;
     for (let step = 0; step < maxTurns; step += 1) {
       if (signal.aborted) return;
@@ -1210,6 +1230,7 @@ export class LocalModelRuntime implements AgentRuntime {
             }
             return;
           }
+          if (text === THINKING) { yield { type: 'thinking' }; continue; }
           if (!hasWorkingTools || stepEmitted) {
             for (const event of flushChunk(text)) yield event;
           } else {
@@ -1224,6 +1245,11 @@ export class LocalModelRuntime implements AgentRuntime {
           }
         }
         stepResult = streamed;
+        if (streamed.usage) {
+          counted.inputTokens += streamed.usage.inputTokens;
+          counted.outputTokens += streamed.usage.outputTokens;
+          yield { type: 'usage', ...counted };
+        }
       } catch (error) {
         if (bufferedText && !isPreToolNarration(bufferedText)) {
           const ready = bufferedText;
@@ -1411,7 +1437,7 @@ export class LocalModelRuntime implements AgentRuntime {
     stepAbort: AbortController,
     expectPrefilledThink: boolean,
     reported: (said: string) => LocalModelError,
-  ): AsyncGenerator<string> {
+  ): AsyncGenerator<string | typeof THINKING> {
     const filter = new ThinkFilter({ expectPrefilledThink });
     const calls: PendingToolCall[] = [];
     out.toolCalls = calls;
@@ -1498,15 +1524,18 @@ export class LocalModelRuntime implements AgentRuntime {
         throw new LocalModelError('The local model server returned invalid JSON.');
       }
       assertPayloadHealthy(payload);
+      out.usage = localUsage(payload) ?? out.usage;
       const choice = (payload as { choices?: { finish_reason?: unknown; message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; tool_calls?: unknown[] } }[] })?.choices?.[0];
       const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
       validateFinishReason(finishReason);
       const message = choice?.message;
       if (message?.reasoning_content || message?.reasoning) {
+        yield THINKING;
         const flushed = filter.noteSeparateReasoning();
         if (flushed) { out.visibleText += flushed; yield flushed; }
       }
       const chunk = emitVisible(message?.content);
+      if (!chunk && filter.hiding) yield THINKING;
       if (chunk) yield chunk;
       const tail = filter.flush();
       if (tail) { out.visibleText += tail; yield tail; }
@@ -1541,8 +1570,8 @@ export class LocalModelRuntime implements AgentRuntime {
       idleTimer.unref?.();
     };
 
-    const dispatchEvent = (): string[] => {
-      const produced: string[] = [];
+    const dispatchEvent = (): (string | typeof THINKING)[] => {
+      const produced: (string | typeof THINKING)[] = [];
       const currentEvent = eventName;
       const data = eventData.join('\n').trim();
       eventName = '';
@@ -1559,6 +1588,8 @@ export class LocalModelRuntime implements AgentRuntime {
         throw new LocalModelError('The local model server returned malformed stream data.');
       }
       assertPayloadHealthy(payload);
+      // Some servers count tokens only when asked; a count is used when one comes, and none is asked for.
+      out.usage = localUsage(payload) ?? out.usage;
       const choice = (payload as {
         choices?: {
           finish_reason?: unknown;
@@ -1572,11 +1603,13 @@ export class LocalModelRuntime implements AgentRuntime {
       const delta = choice?.delta ?? choice?.message;
       if (!delta) return produced;
       if (delta.reasoning_content || delta.reasoning) {
+        produced.push(THINKING);
         const flushed = filter.noteSeparateReasoning();
         if (flushed) { out.visibleText += flushed; produced.push(flushed); }
       }
       const chunk = emitVisible(delta.content);
       if (chunk) produced.push(chunk);
+      else if (typeof delta.content === 'string' && delta.content && filter.hiding) produced.push(THINKING);
       if (Array.isArray(delta.tool_calls)) {
         const flushedBeforeTools = filter.noteToolCall();
         if (flushedBeforeTools) { out.visibleText += flushedBeforeTools; produced.push(flushedBeforeTools); }

@@ -399,9 +399,11 @@ test('LocalModelRuntime handles split UTF-8, multiline SSE, strict error/truncat
         send({ choices: [{ delta: { content: 'nk>planning tool call</think>' } }] });
         send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_abc', function: { name: 'items_list', arguments: '{"lim' } }] } }] });
         send({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'it": 2}' } }] }, finish_reason: 'tool_calls' }] });
+        send({ choices: [], usage: { prompt_tokens: 900, completion_tokens: 40 } });
       } else {
         send({ choices: [{ delta: { reasoning_content: 'Summarize what was returned.' } }] });
         send({ choices: [{ delta: { content: '<think>hidden</think>\nFound 2 items.' }, finish_reason: 'stop' }] });
+        send({ choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 'many' } });
       }
       res.write('data: [DONE]\n\n');
       res.end();
@@ -461,6 +463,10 @@ test('LocalModelRuntime handles split UTF-8, multiline SSE, strict error/truncat
   }
   assert.deepEqual(called, [{ name: 'items_list', args: { limit: 2 } }]);
   assert.equal(events.filter(e => e.type === 'text').map(e => e.text).join(''), 'Found 2 items.');
+  assert.ok(events.filter(e => e.type === 'thinking').length >= 2, 'reasoning fields and think tags both say the model is thinking');
+  assert.ok(events.findIndex(e => e.type === 'thinking') < events.findIndex(e => e.type === 'text'));
+  assert.deepEqual(events.filter(e => e.type === 'usage'), [{ type: 'usage', inputTokens: 900, outputTokens: 40 }], 'a count the server sent is summed over the answer, and an odd one is left out');
+  assert.ok(!/check the library|planning tool call|Summarize what|hidden/.test(JSON.stringify(events)), 'what it thought never leaves the runtime');
   assert.equal(receivedBodies[0].tools[0].function.parameters.$schema, undefined);
   assert.equal(receivedBodies[0].tools[0].function.parameters.additionalProperties, false);
   assert.equal(receivedBodies[0].messages[1].content[1].image_url.url, 'data:image/png;base64,iVBORw0KGgo=');
