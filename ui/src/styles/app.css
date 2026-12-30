@@ -814,6 +814,26 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .show-choices .dir-row { min-height: 44px; padding: 4px 0 }
 .show-choices .dir-row + .dir-row { border-top: 1px solid var(--line) }
 .found-feeds .tile { width: 36px; height: 36px; border-radius: 9px; background: var(--active); box-shadow: none; color: var(--text-2) }
+/* Settings and user guide sections an answer points to. A control shows today's value, and only a click changes it. */
+.answer-settings, .answer-guides { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none }
+.answer-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0 }
+.answer-setting .btn { display: inline-flex; align-items: center; gap: 5px }
+.answer-setting .hint { margin: 0; color: var(--text-2); font-size: 12px }
+.answer-setting.has-control { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised) }
+.answer-setting-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-size: 13px }
+.answer-setting-head .text-btn { color: var(--text-2); font-size: 12px }
+.answer-setting.has-control .look-tiles, .answer-setting.has-control .stepper { justify-content: flex-start }
+.answer-setting .form-section { margin: 0 -14px }
+.answer-setting .form-head { display: none }
+.answer-setting .form-group { background: transparent }
+.answer-guides { display: flex; flex-wrap: wrap; gap: 8px }
+.guide-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; max-width: 100%; padding: 4px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--raised); color: var(--text); font-size: 12.5px; text-align: left; overflow-wrap: anywhere }
+.guide-chip:hover { background: var(--hover) }
+.guide-chip svg { flex: none; color: var(--text-2) }
+/* The line under a card that offers to turn its kind of confirmation off, and what then happens. */
+.proposal-stop-asking { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12.5px }
+.proposal-stop-asking p { margin: 0 0 4px; color: var(--text-2); font-size: 12px; line-height: 1.45 }
+.proposal-stop-actions { display: flex; flex-wrap: wrap; gap: 14px }
 /* People offered after an @ in a message to the agent. */
 .mention-list { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0; display: grid; grid-template-columns: minmax(0, 1fr); max-height: 264px; margin: 0; padding: 4px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); box-shadow: 0 8px 28px rgba(0, 0, 0, .18); list-style: none }
 .mention-list li { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding: 4px 8px; border-radius: 7px; font-size: 13px; cursor: default }

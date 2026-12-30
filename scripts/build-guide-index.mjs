@@ -87,6 +87,19 @@ function readPage(html) {
   return parts;
 }
 
+/** A line too long for one part, as lines of whole sentences that each fit, or the line itself when it fits already. */
+function sentences(line) {
+  if (line.length <= PART) return [line];
+  const out = [];
+  let text = '';
+  for (const sentence of line.split(/(?<=[.!?])\s+/)) {
+    if (text && text.length + sentence.length + 1 > PART) { out.push(text); text = ''; }
+    text = text ? `${text} ${sentence}` : sentence;
+  }
+  if (text) out.push(text);
+  return out;
+}
+
 /** The parts of a page under each h2 or h3, cut at a paragraph when one is long, each with the heading it's under. */
 function sections(file, label, parts) {
   const out = [];
@@ -95,7 +108,7 @@ function sections(file, label, parts) {
   const close = () => {
     let text = '';
     let index = 0;
-    for (const lineText of current.lines) {
+    for (const lineText of current.lines.flatMap(sentences)) {
       if (text && text.length + lineText.length > PART) {
         out.push({ page: file, guide: label, anchor: current.anchor, heading: current.heading, part: index++, text });
         text = '';

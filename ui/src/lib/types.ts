@@ -184,6 +184,8 @@ export interface OpenPageChange { address: string }
 export interface DirectorySearchChange { query: string; kind: OnlineDirectory['kind'] }
 /** A podcast or channel the agent named, for an add button. Nothing is looked up until it's clicked. */
 export type SuggestedShow = import('../../../src/core/types.ts').SuggestedShow;
+export type AnswerHelp = import('../../../src/core/types.ts').AnswerHelp;
+export type StopAsking = import('../../../src/core/types.ts').StopAsking;
 export interface FeedSearchResult { id: string; name: string; author?: string; genre?: string; episodes?: number; description?: string; feedUrl: string | null; connectorId: string; added: boolean; sourceId?: string }
 export interface DirectorySearchResult { provider: string; kind: DirectorySearchChange['kind']; noun: string; items: FeedSearchResult[]; fallbackCountry?: string }
 export interface DirectoryTopResult extends DirectorySearchResult { genre: string | null }
@@ -201,7 +203,7 @@ export type UiWindowAction =
   | { ui: 'open_view'; view: UiNavView; sourceId?: string; folder?: string; settingsSection?: string }
   | { ui: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 80 | 90 | 100 | 110 | 125 | 150 | 175 | 200 };
 
-export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; id: string; digest: string; level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes'; title: string; changes: string[]; windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null; afterReading: boolean; expiresAt: string; status?: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; outcome?: string | null }
+export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; id: string; digest: string; level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes'; title: string; changes: string[]; windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null; afterReading: boolean; stopAsking?: StopAsking; expiresAt: string; status?: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; outcome?: string | null }
 
 export interface AgentModel { id: string; name: string; description: string | null; isDefault: boolean }
 export interface AgentModels { runtime: string; available: boolean; items: AgentModel[] }
@@ -231,7 +233,7 @@ export interface ItemReferences {
 /** `scheduled` is false where the app's own schedule is off, so nothing runs by itself. */
 export interface AutomationList { items: Automation[]; scheduled: boolean }
 export type ChatCitation = import('../../../src/core/types.ts').AgentCitation & { available: boolean };
-export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; scope?: AgentScope | null; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; complete: boolean; readUntrusted?: boolean; chosen?: boolean; hasSideEffects?: boolean; error: string | null; createdAt: string; timing?: AnswerTiming }
+export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; scope?: AgentScope | null; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; help?: AnswerHelp[]; complete: boolean; readUntrusted?: boolean; chosen?: boolean; hasSideEffects?: boolean; error: string | null; createdAt: string; timing?: AnswerTiming }
 export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId: string; chatTitle: string; archived: boolean; messageId: string | null; proposalId: string | null; role: 'user' | 'assistant' | null; createdAt: string; snippet: string; highlights: [number, number][] }
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string; hasAudio?: boolean }
 export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; model?: string; mime: 'audio/mpeg' | 'audio/wav'; bytes: number; chars: number; generatedAt: string }
@@ -296,6 +298,7 @@ export type AgentEvent =
   | { type: 'undo'; undo: QuickChange }
   | { type: 'replies'; replies: string[] }
   | { type: 'shows'; shows: SuggestedShow[] }
+  | { type: 'help'; help: AnswerHelp[] }
   | { type: 'proposal'; proposal: ConfirmationCard }
   | { type: 'citations'; items: CitedItem[]; text?: string }
   | { type: 'error'; code: string; message: string }

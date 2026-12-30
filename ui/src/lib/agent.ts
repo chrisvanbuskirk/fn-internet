@@ -12,7 +12,7 @@ import { nextActivity, type AnswerTiming, type LiveActivity } from './activity.t
 import { STOPPED_BEFORE_ANSWERING, STOPPED_BEFORE_FINISHING } from '../../../src/core/stopped.ts';
 import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent } from './composer-draft.ts';
 export { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent };
-import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, SearchLink, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
+import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, SearchLink, QuickChange, SuggestedShow, AnswerHelp, UiWindowAction } from './types.ts';
 
 interface ProposalOverlay {
   state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired';
@@ -59,6 +59,8 @@ export interface Exchange {
   links?: SearchLink[];
   /** Podcasts or channels it named, each with an add button. They're stored with the answer too. */
   shows?: SuggestedShow[];
+  /** Settings and user guide sections it pointed to, beneath it. They're stored with the answer too. */
+  help?: AnswerHelp[];
   /** Changes it made with no card, each with Undo. They aren't stored, so they're only on the answer while it's on screen. */
   changes?: QuickChange[];
   /** True once a completed tool mutated state, triggered a window action, or incurred external/paid spend. */
@@ -497,6 +499,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       });
     }
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
+    else if (event.type === 'help') update(exchange => ({ ...exchange, help: [...(exchange.help ?? []), ...event.help.filter(entry => !exchange.help?.some(shown => shown.kind === entry.kind && shown.id === entry.id))] }));
     else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope: replyScope, runtime, model } }));
     else if (event.type === 'text') update(exchange => ({
       ...exchange,
