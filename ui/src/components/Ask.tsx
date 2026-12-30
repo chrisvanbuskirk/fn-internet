@@ -1,4 +1,4 @@
-import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { forwardRef, Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Globe, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
 import type { ImageAskAttachment } from '../lib/image-viewer.ts';
 import { agentApi, agentFree, ask, askAgain, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useAgentStatus, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
@@ -21,6 +21,7 @@ import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
 import { SECTION_NAMES } from '../lib/refresh.ts';
 import { singleCitationKey, storedWorkingLabel, unlinkedSearchLinks, verifiedAnswerInlineOptions, workingLabel } from '../lib/live-turn.ts';
 import { canRetryLiveExchange, notReadyReason } from '../lib/runtimes.ts';
+import { clockText, duration, stepLines, storedActivity, timingSummary, tokenDetail, trailText, type AnswerTiming, type LiveActivity } from '../lib/activity.ts';
 import { wasStopped } from '../../../src/core/stopped.ts';
 import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
@@ -476,7 +477,10 @@ function SaveNoteButton({ title, body }: { title?: string | undefined; body: str
 }
 
 /** An answer's own tools, under it. */
-export function AnswerActions({ message, rawText, noteTitle, speechId, openInAgent, automatePrompt, automateTarget = 'note' }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; speechId?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
+export function AnswerActions({ message, rawText, noteTitle, speechId, openInAgent, automatePrompt, automateTarget = 'note', timing }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; speechId?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined; timing?: AnswerTiming | undefined }) {
+  const [stepsShown, setStepsShown] = useState(false);
+  const stepsId = useId();
+  const steps = timing ? stepLines(timing) : [];
   const { navigate } = useApp();
   const body = (rawText ?? message.text).trim();
   const resolvedSpeechId = speechId ?? `chat:${noteTitle ?? ''}:${body.slice(0, 64)}`;
@@ -494,7 +498,14 @@ export function AnswerActions({ message, rawText, noteTitle, speechId, openInAge
         {body && <SaveNoteButton title={noteTitle} body={body} />}
         {automatePrompt?.trim() && <button type="button" className="message-action" title="Turn into an automation" aria-label="Turn into an automation" onClick={automate}><CalendarClock size={13} /></button>}
         {openInAgent && <a className="message-action" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
+        {timing && (
+          <span className="answer-timing">
+            <span title={tokenDetail(timing) ?? undefined}>{timingSummary(timing)}</span>
+            {steps.length > 0 && <button type="button" className="text-btn" aria-expanded={stepsShown} aria-controls={stepsId} onClick={() => setStepsShown(shown => !shown)}>{stepsShown ? 'Hide steps' : 'Steps'}</button>}
+          </span>
+        )}
       </div>
+      {stepsShown && steps.length > 0 && <ol id={stepsId} className="answer-steps">{steps.map((line, index) => <li key={index}>{line}</li>)}</ol>}
       {body && <SpeechConfirmCard targetId={resolvedSpeechId} compact />}
     </div>
   );
@@ -635,6 +646,31 @@ export function Working({ tool, label, onStop, className = 'working', size = 26 
       <span>{label ?? workingLabel(tool)}…</span>
       {onStop && <button type="button" className="text-btn working-stop" onClick={onStop}>Stop</button>}
     </p>
+  );
+}
+
+/**
+ * What the answer is doing now, in the server's words, with how long this step and the whole answer have taken, and the
+ * steps before it underneath. Only the step is announced, because a timer read out every second would drown everything.
+ */
+export function ActivityLine({ activity, onStop }: { activity: LiveActivity; onStop?: (() => void) | undefined }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, []);
+  const trail = trailText(activity.steps);
+  return (
+    <div className="activity">
+      <p className="activity-line">
+        <Orbit size={26} />
+        <span role="status">{activity.now.label}</span>
+        <span className="activity-time" aria-hidden="true">{duration(now - Date.parse(activity.now.since), true)}</span>
+        {onStop && <button type="button" className="text-btn working-stop" onClick={onStop}>Stop</button>}
+        <span className="activity-total" aria-hidden="true">{clockText(now - Date.parse(activity.startedAt))}</span>
+      </p>
+      {trail && <p className="activity-trail">{trail}</p>}
+    </div>
   );
 }
 
@@ -1027,25 +1063,30 @@ export function Answers({ threadKey, onOpen, onChanged, onAgain }: { threadKey: 
             {exchange.proposals.map(proposal => (
               <LiveProposalCard key={proposal.card.id} threadKey={threadKey} chatId={thread!.threadId} exchangeId={exchange.id} exchangeRunning={exchange.running} proposal={proposal} onChanged={onChanged} />
             ))}
-            {exchange.running && <Working tool={exchange.tool ?? null} label={exchange.status} />}
+            {exchange.running && (exchange.activity ? <ActivityLine activity={exchange.activity} /> : <Working tool={exchange.tool ?? null} label={exchange.status} />)}
             {exchange.error && <AnswerEnded error={exchange.error} onAgain={index === count - 1 ? again : undefined} />}
-            {exchange.continuations?.map(continuation => (
+            {exchange.continuations?.map(continuation => {
+              const live = continuation.complete ? null : storedActivity(continuation.timing);
+              return (
               <div key={continuation.id} className="answer answer-continuation">
                 {continuation.text && <AnswerText text={continuation.text} running={!continuation.complete} cited={continuation.citations} links={continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
                 <AnswerAttachments ready={continuation.complete} feeds={continuation.feeds} links={continuation.links} shows={continuation.shows} text={continuation.text} cited={continuation.citations} chatId={thread!.threadId} messageId={continuation.id} />
-                {!continuation.complete && !continuation.error && <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />}
+                {!continuation.complete && !continuation.error && (live
+                  ? <ActivityLine activity={live} onStop={() => void stopChat(thread!.threadId).catch(fail)} />
+                  : <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />)}
                 {continuation.error && <AnswerEnded error={continuation.error} />}
                 {continuation.complete && continuation.text && (
-                  <AnswerActions message={{ role: 'assistant', text: continuation.text, error: continuation.error, citations: continuation.citations, cards: [] }} rawText={continuation.text} noteTitle={exchange.question} speechId={`chat:${continuation.id}`} />
+                  <AnswerActions message={{ role: 'assistant', text: continuation.text, error: continuation.error, citations: continuation.citations, cards: [] }} rawText={continuation.text} noteTitle={exchange.question} speechId={`chat:${continuation.id}`} timing={continuation.timing} />
                 )}
               </div>
-            ))}
+              );
+            })}
             {!exchange.running && (exchange.text || exchange.proposals.length > 0) && (() => {
               const inOnboarding = threadKey === 'onboarding' || threadKey.startsWith('onboarding:');
               const isItemOrNote = threadKey.startsWith('item:') || threadKey.startsWith('note:');
               const isHome = threadKey.startsWith('home:');
               const canAutomate = !inOnboarding && !isItemOrNote;
-              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} speechId={exchange.messageId ? `chat:${exchange.messageId}` : `chat:${exchange.id}`} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} />;
+              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} speechId={exchange.messageId ? `chat:${exchange.messageId}` : `chat:${exchange.id}`} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} timing={exchange.timing} />;
             })()}
           </div>
         </div>

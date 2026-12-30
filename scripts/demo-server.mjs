@@ -496,6 +496,16 @@ const demoRuntime = {
   async *turn(input, signal) {
     const id = /with ID "([^"]+)"/.exec(input.prompt)?.[1];
     const asked = input.prompt.split('Their question:\n').at(-1).toLowerCase();
+    // Type "slowly" to watch each step of an answer: it waits, thinks, is turned away once and tries again, then writes.
+    const slowly = asked.includes('slowly');
+    const pause = ms => new Promise(resolve => setTimeout(resolve, slowly && !signal.aborted ? ms : 0));
+    if (slowly) {
+      await pause(1_500);
+      yield { type: 'thinking' };
+      await pause(3_500);
+      yield { type: 'retrying', attempt: 1, of: 10 };
+      await pause(2_000);
+    }
     if (input.tools.length === 3 && input.tools.some(tool => tool.name === 'podcast_transcript')) {
       const list = await input.callTool('items_list', {});
       for (const episode of list.data.items) {
@@ -557,11 +567,17 @@ const demoRuntime = {
       ? ` Attached image (${input.images[0].slot}, ${input.images[0].contentType}, ${Math.round(Buffer.from(input.images[0].data, 'base64').length / 1024)} KB) was received inline.`
       : '';
     const answer = `This is a synthetic answer from the demo server, so no model was involved.${attached} It would read what the tools return and cite it, like this: ${cited.map(entry => `item:${entry}`).join(' and ')}.`;
+    if (slowly) {
+      yield { type: 'thinking' };
+      await pause(2_500);
+    }
     for (const word of answer.split(/(?<= )/)) {
       if (signal.aborted) return;
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await new Promise(resolve => setTimeout(resolve, slowly ? 90 : 25));
       yield { type: 'text', text: word };
     }
+    // Counted the way a runtime counts, so the line under the answer has tokens to show.
+    yield { type: 'usage', inputTokens: 5_120, outputTokens: answer.split(' ').length * 2 };
     // Every answer ends with replies to click, as a real agent's would after a question.
     await input.callTool('suggest_replies', { replies: ['Tell me more', 'Save the first one', 'That\'s all for now'] });
   },
