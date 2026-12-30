@@ -16,19 +16,22 @@ const card = await getImage({ src: cover, format: 'png', width: 1200 });
 const downloads = [
   {
     name: 'macOS',
-    note: 'macOS 12 or newer. Signed and notarized, with signed in-app updates.',
-    primary: { label: 'Apple Silicon (.dmg)', href: asset(`fn-internet_${VERSION}_aarch64.dmg`) },
-    more: [{ label: 'Intel (.dmg)', href: asset(`fn-internet_${VERSION}_x64.dmg`) }],
+    needs: 'macOS 12 or newer',
+    note: 'Signed and notarized, with signed updates inside the app.',
+    primary: { label: 'Apple silicon', href: asset(`fn-internet_${VERSION}_aarch64.dmg`) },
+    more: [{ label: 'Intel', href: asset(`fn-internet_${VERSION}_x64.dmg`) }],
   },
   {
     name: 'Windows',
-    note: 'Windows 10 or 11 (64-bit). Preview build (unsigned), so SmartScreen may ask you to confirm on first run.',
-    primary: { label: 'Windows installer (.exe)', href: asset(`fn-internet_${VERSION}_x64-setup.exe`) },
+    needs: 'Windows 10 or 11, 64-bit',
+    note: 'An unsigned preview, so SmartScreen may ask you to confirm the first time.',
+    primary: { label: 'Installer', href: asset(`fn-internet_${VERSION}_x64-setup.exe`) },
     more: [],
   },
   {
     name: 'Linux',
-    note: '64-bit x86_64 preview build. AppImage supports signed in-app updates; .deb and .rpm update by reinstalling.',
+    needs: '64-bit x86_64',
+    note: 'A preview. The AppImage gets signed updates inside the app; .deb and .rpm update by reinstalling.',
     primary: { label: 'AppImage', href: asset(`fn-internet_${VERSION}_amd64.AppImage`) },
     more: [
       { label: '.deb', href: asset(`fn-internet_${VERSION}_amd64.deb`) },
@@ -159,19 +162,19 @@ const forOs = { macOS: 'mac', Windows: 'windows', Linux: 'linux' } as Record<str
       <p class="say">Websites, podcasts, people, and YouTube channels share one private library on your computer, with search across all of it and anything you save kept for later.</p>
       <div class="cards">
         <article class="card" id="websites">
-          <Pair name="article" sizes="(min-width: 900px) 520px, 80vw" alt="A NASA article in fn internet: Webb Telescope Brings Hidden Stars to Light, with its photograph." />
+          <Pair name="article" wide="websites" wideSizes="(min-width: 1260px) 540px, 44vw" sizes="80vw" alt="fn internet with a NASA article open: Webb Telescope Brings Hidden Stars to Light, with its photograph." />
           <div class="row"><h3>Websites</h3><p>The whole article, and nothing around it.</p></div>
         </article>
         <article class="card" id="podcasts">
-          <Pair name="episode" sizes="(min-width: 900px) 520px, 80vw" alt="An episode of This American Life in fn internet, with Download to listen, Up Next, and its transcript." />
+          <Pair name="episode" wide="podcasts" wideSizes="(min-width: 1260px) 540px, 44vw" sizes="80vw" alt="fn internet with an episode of This American Life open, with Download to listen, Up Next, and its transcript." />
           <div class="row"><h3>Podcasts</h3><p>Transcripts made on your computer. Sponsor reads skipped.</p></div>
         </article>
         <article class="card" id="people">
-          <Pair name="people-list" sizes="(min-width: 900px) 520px, 80vw" alt="People in fn internet: Science Magazine, The Verge, New Scientist, and other organizations on Bluesky, newest first." />
+          <Pair name="people-list" wide="people" wideSizes="(min-width: 1260px) 540px, 44vw" sizes="80vw" alt="People in fn internet: Science Magazine, The Verge, New Scientist, and other organizations on Bluesky, newest first." />
           <div class="row"><h3>People</h3><p>Bluesky, Mastodon, and X, newest first.</p></div>
         </article>
         <article class="card" id="youtube">
-          <Pair name="video" sizes="(min-width: 900px) 520px, 80vw" alt="A Tom Scott video in fn internet: Aboard the sea forts that once housed radio pirates." />
+          <Pair name="video" wide="youtube" wideSizes="(min-width: 1260px) 540px, 44vw" sizes="80vw" alt="fn internet with a Tom Scott video open: Aboard the sea forts that once housed radio pirates." />
           <div class="row"><h3>YouTube</h3><p>Only your channels. Nothing autoplays.</p></div>
         </article>
       </div>
@@ -228,11 +231,12 @@ const forOs = { macOS: 'mac', Windows: 'windows', Linux: 'linux' } as Record<str
           {downloads.map(platform => (
             <li data-for={forOs[platform.name]}>
               <h3>{platform.name}</h3>
-              <p>{platform.note}</p>
-              <span class="dl">
-                <a href={platform.primary.href}>{platform.primary.label}</a>
-                {platform.more.map(alt => <a class="alt" href={alt.href}>{alt.label}</a>)}
-              </span>
+              <p class="needs">{platform.needs}</p>
+              <p class="note">{platform.note}</p>
+              <div class="dl">
+                <a class="get" href={platform.primary.href}><Icon name="down" size={18} />{platform.primary.label}</a>
+                {platform.more.length > 0 && <p class="also">Also {platform.more.map(alt => <a href={alt.href}>{alt.label}</a>)}</p>}
+              </div>
             </li>
           ))}
         </ul>

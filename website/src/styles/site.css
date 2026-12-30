@@ -222,13 +222,16 @@ h1, h2, h3 { margin: 0; font-family: var(--serif); color: var(--ink); font-optic
 .ready h2 { font-size: clamp(32px, 8.4vw, 46px); line-height: 1.08 }
 .ready .say { max-width: 32em; margin: 12px auto 24px }
 .ready .acts { max-width: 420px; margin: 0 auto }
-.platforms { display: grid; gap: 10px; margin-top: 28px; text-align: left }
-.platforms li { display: grid; gap: 2px; padding: 14px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 16px }
-.platforms h3 { font-size: 19px; font-weight: 650 }
-.platforms p { color: var(--soft); font-size: 14.5px; line-height: 1.45 }
-.platforms .dl { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px }
-.platforms .dl a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; background: var(--go); color: var(--go-text); border-radius: 999px; font-size: 15px; font-weight: 700; text-decoration: none }
-.platforms .dl a.alt { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent) }
+.platforms { display: grid; gap: 12px; margin-top: 28px; text-align: left }
+/* Every card the same: name, what it needs, a note, then one download button at the same height, and any other files under it. */
+.platforms li { display: flex; flex-direction: column; padding: 20px 20px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 16px }
+.platforms h3 { font-size: 20px; font-weight: 650; line-height: 1.2 }
+.platforms .needs { margin: 6px 0 0; color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.4 }
+.platforms .note { margin: 4px 0 0; color: var(--soft); font-size: 14.5px; line-height: 1.45 }
+.platforms .dl { display: grid; align-content: start; gap: 6px; min-height: 102px; margin-top: auto; padding-top: 18px }
+.platforms .get { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 8px 16px; background: var(--go); color: var(--go-text); border-radius: 999px; font-size: 15.5px; font-weight: 700; line-height: 1.2; text-align: center; text-decoration: none }
+.platforms .also { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 14px; margin: 0; color: var(--soft); font-size: 14px }
+.platforms .also a { display: inline-flex; align-items: center; min-height: 32px; color: var(--accent); font-weight: 600 }
 :root[data-os="mac"] .platforms li[data-for="mac"], :root[data-os="windows"] .platforms li[data-for="windows"], :root[data-os="linux"] .platforms li[data-for="linux"] { border-color: color-mix(in srgb, var(--accent) 45%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent) }
 .extra { margin-top: 18px; text-align: left }
 details { border-top: 1px solid var(--line) }
