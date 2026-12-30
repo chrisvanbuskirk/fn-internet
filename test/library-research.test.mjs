@@ -320,12 +320,12 @@ test('podcast citations keep separate valid moments, plain references, sharing a
   assert.equal(service.podcasts.containsMoment(advertised, 241), false);
   const response = `${ref}@0, ${ref}@04.50, ${ref}@4.5, ${ref}@60, ${ref}@61, ${ref}@-1, ${ref}@1:20, ${ref}@2e1, ${ref}@3/4, ${ref}@9@0, item:${other}@1, item:missing@1, ${ref}.`;
   const agent = new Agent(service, { runtimes: [new ScriptedRuntime([[{ say: response }], [{ say: response }]])] });
-  const unplayed = (await play(agent, 'Find the passage')).find(event => event.type === 'citations');
+  const unplayed = (await play(agent, 'Find the passage')).findLast(event => event.type === 'citations');
   assert.deepEqual(unplayed.items.map(entry => [entry.id, entry.seconds]), [[id, 0], [id, 4.5], [id, 60], [id, 61], [id, undefined]],
     'before anyone plays it, moments inside its transcript count');
   service.podcasts.progress(id, { position: 0, duration: 60, completed: false });
   const events = await play(agent, 'Where was it mentioned?');
-  const cited = events.find(event => event.type === 'citations').items;
+  const cited = events.findLast(event => event.type === 'citations').items;
   assert.deepEqual(cited.map(entry => [entry.id, entry.seconds]), [[id, 0], [id, 4.5], [id, undefined]]);
   const { chatId, messageId } = events.find(event => event.type === 'started');
   const records = [...agent.exportChats({ chatId })].map(line => JSON.stringify(line));

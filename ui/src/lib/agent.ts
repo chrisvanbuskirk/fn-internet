@@ -39,6 +39,8 @@ export interface Exchange {
   proposals: Proposal[];
   error: string | null;
   running: boolean;
+  /** When it finished, by this computer's clock. Its last words are still appearing for a moment after. */
+  endedAt?: number;
   /** The server has this turn, so its record outlives this window. */
   started: boolean;
   /** The last tool it used, to say what it's doing. */
@@ -357,10 +359,16 @@ export function seedThread(key: string, chatId: string, runtime: string | null):
   publish(key, thread => thread.threadId === chatId && thread.runtime === runtime ? thread : { ...thread, threadId: chatId, runtime });
 }
 
+/** Longer than the last words take to appear (`useRevealedText`), so the stored record doesn't replace an answer partway through them. */
+const LAST_WORDS_MS = 900;
+
 /** Drops what the stream showed once the stored record has it. A question that never started stays, with its error. */
 export function clearExchanges(key: string): void {
-  const thread = threads.get(key);
-  if (!thread?.exchanges.some(exchange => exchange.started && !exchange.running)) return;
+  const finished = threads.get(key)?.exchanges.filter(exchange => exchange.started && !exchange.running) ?? [];
+  if (!finished.length) return;
+  const wait = Math.max(...finished.map(exchange => (exchange.endedAt ?? 0) + LAST_WORDS_MS - Date.now()));
+  // A clock set back meanwhile must not hold it any longer than that.
+  if (wait > 0 && wait <= LAST_WORDS_MS) { setTimeout(() => clearExchanges(key), wait); return; }
   publish(key, current => ({ ...current, exchanges: current.exchanges.filter(exchange => exchange.running || !exchange.started) }));
 }
 
@@ -549,7 +557,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     }));
   } finally {
     active = null;
-    update(exchange => ({ ...exchange, running: false }));
+    update(exchange => ({ ...exchange, running: false, endedAt: Date.now() }));
     turnEnded();
     if (threads.get(key)?.exchanges.find(exchange => exchange.id === id)?.hasSideEffects) itemsChanged();
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('fn:agent-turn-done'));

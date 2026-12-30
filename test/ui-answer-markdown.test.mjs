@@ -141,7 +141,30 @@ test('keeps indented sub-bullets inside unordered lists instead of literal aster
         'Detail under item one',
         '**Axios**: Headline two',
       ],
+      levels: [0, 1, 0],
     },
+  ]);
+});
+
+test('says how deep a bullet sits, and which numbered item bullets belong under', () => {
+  const read = lines => parseAnswerBlocks(lines.join('\n'));
+  assert.deepEqual(read(['1. **First**', '   - a detail', '     - of a detail', '   - another', '2. **Second**']), [
+    { type: 'ol', start: 1, items: ['**First**'] },
+    { type: 'ul', items: ['a detail', 'of a detail', 'another'], levels: [1, 2, 1] },
+    { type: 'ol', start: 2, items: ['**Second**'] },
+  ]);
+  assert.deepEqual(read(['  - evenly indented', '  - is not nested']), [{ type: 'ul', items: ['evenly indented', 'is not nested'] }]);
+});
+
+test('words indented under a list item stay with it', () => {
+  const read = lines => parseAnswerBlocks(lines.join('\n'));
+  assert.deepEqual(read(['1. **First**', '   Its words.', '', '   More of them.', '2. **Second**', '', 'After the list.']), [
+    { type: 'ol', start: 1, items: ['**First**\nIts words.\nMore of them.', '**Second**'] },
+    { type: 'paragraph', text: 'After the list.' },
+  ]);
+  assert.deepEqual(read(['- One', '  carried on', '- Two', 'Not indented.']), [
+    { type: 'ul', items: ['One\ncarried on', 'Two'] },
+    { type: 'paragraph', text: 'Not indented.' },
   ]);
 });
 

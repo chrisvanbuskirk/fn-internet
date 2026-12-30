@@ -544,6 +544,38 @@ const demoRuntime = {
       await input.callTool('suggest_sources', { shows: [{ name: 'Small Machines', kind: 'podcast' }, { name: 'Slow River', kind: 'podcast' }, { name: 'Small Repairs', kind: 'youtube' }, { name: 'Lamp Notes', kind: 'website', address: 'lampnotes.example.org' }, { name: 'Ada Example', kind: 'bluesky', address: 'fninternet.example.com' }] });
       return;
     }
+    // Type "briefing" for a long answer, with headings, labelled lines, several sources each, and a nested list. It arrives
+    // in uneven bursts, as a real agent's does.
+    if (asked.includes('briefing')) {
+      const { items } = (await input.callTool('items_list', { limit: 12 })).data;
+      const cite = (...at) => at.map(index => `item:${items[index % items.length].id}`).join(', ');
+      const answer = [
+        'Three things stood out this week: repair is getting easier to find, small tools keep beating big ones, and two of your sources disagree about lamps.',
+        '## The stories',
+        '### 1. Repair shops are opening faster than they close',
+        '- **What happened:** A count of independent shops rose for the third year running, with most of the growth in towns of under fifty thousand people. The authors say parts are easier to get than they were.',
+        '- **Why it matters:** It is the first sign that the new rules on spare parts reach people who never read them.',
+        `- **Sources:** ${cite(0, 1, 2, 3)}`,
+        '### 2. A tool that does one thing outsold one that does twenty',
+        '- **What happened:** The simpler of two hand planes sold out twice. Its maker had cut every setting that owners said they never touched.',
+        '- **Why it matters:** People paid more for less to think about.',
+        `- **Source:** ${cite(4)}`,
+        '### 3. Nobody agrees about lamps',
+        `One of your sources says warm light helps people read for longer. (${cite(5)}) Another ran the same test and found no difference. (${cite(6)})`,
+        '## Worth your time',
+        `1. **For a quiet hour:** a long walk through a small workshop. ${cite(7)}\n   - It starts slowly.\n   - The last third is the best part.`,
+        `2. **For the drive:** a conversation about tools worth keeping. ${cite(8)}`,
+        `If you only open one, start with ${cite(0)}.`,
+      ].join('\n\n').replaceAll('\n\n- ', '\n- ').replaceAll('\n\n2. ', '\n2. ');
+      const wordsLeft = answer.split(/(?<=\s)/);
+      for (let burst = 0; wordsLeft.length; burst += 1) {
+        if (signal.aborted) return;
+        await new Promise(resolve => setTimeout(resolve, burst % 5 === 4 ? 620 : 160));
+        yield { type: 'text', text: wordsLeft.splice(0, 4 + (burst * 7) % 13).join('') };
+      }
+      yield { type: 'usage', inputTokens: 18_400, outputTokens: answer.split(' ').length * 2 };
+      return;
+    }
     // Type "quiet" and someone's whole name to see a change made at once, with Undo. Without a name it's a card that lists who.
     if (asked.includes('quiet')) {
       const everyone = await input.callTool('people_list', { limit: 20 });
