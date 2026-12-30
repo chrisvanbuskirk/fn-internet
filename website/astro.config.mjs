@@ -1,7 +1,9 @@
 import { defineConfig } from 'astro/config';
 import { statSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import sharp from 'sharp';
 
 const REPO = 'https://github.com/chrisvanbuskirk/fn-internet';
 const repoRoot = new URL('../', import.meta.url);
@@ -145,9 +147,49 @@ function guides() {
   };
 }
 
+// A whole window is too small to read on a phone, so the page also shows single panes of the screenshots. Each
+// is cut by the same rectangle, in the screenshots' own pixels (2880 by 1800), from the light and the dark
+// picture in src/assets/screens into src/assets/crops, which git ignores. A crop is cut again whenever its
+// screenshot is newer, so new screenshots need nothing more. The list pane is x 432 to 1232; the reader starts
+// at 1232 and its text runs from about 1420 to 2690.
+const CROPS = {
+  'today-list': { from: 'today', left: 432, top: 0, width: 800, height: 1100 },
+  'people-list': { from: 'people', left: 432, top: 0, width: 800, height: 1000 },
+  'article': { from: 'websites', left: 1380, top: 120, width: 1360, height: 1500 },
+  'episode': { from: 'podcasts', left: 1400, top: 120, width: 930, height: 980 },
+  'video': { from: 'youtube', left: 1380, top: 140, width: 1360, height: 1150 },
+};
+
+function crops() {
+  return {
+    name: 'fn-internet-crops',
+    hooks: {
+      'astro:config:setup': async ({ logger }) => {
+        const screens = new URL('src/assets/screens/', import.meta.url);
+        const out = new URL('src/assets/crops/', import.meta.url);
+        await mkdir(out, { recursive: true });
+        let made = 0;
+        for (const [name, { from, ...box }] of Object.entries(CROPS)) {
+          for (const scheme of ['light', 'dark']) {
+            const source = new URL(`${from}-${scheme}.png`, screens);
+            const target = new URL(`${name}-${scheme}.png`, out);
+            const { width, height } = await sharp(fileURLToPath(source)).metadata();
+            if (width !== 2880 || height !== 1800) throw new Error(`${from}-${scheme}.png is ${width} by ${height}; the crops expect 2880 by 1800`);
+            const fresh = await stat(target).then(t => t.mtimeMs >= statSync(source).mtimeMs, () => false);
+            if (fresh) continue;
+            await sharp(fileURLToPath(source)).extract(box).png({ compressionLevel: 6 }).toFile(fileURLToPath(target));
+            made++;
+          }
+        }
+        if (made) logger.info(`cut ${made} phone-sized pictures from the screenshots`);
+      },
+    },
+  };
+}
+
 export default defineConfig({
   site: 'https://fninter.net',
-  integrations: [guides()],
+  integrations: [crops(), guides()],
   build: { inlineStylesheets: 'never' },
   devToolbar: { enabled: false },
 });
