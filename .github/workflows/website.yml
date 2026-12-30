@@ -9,6 +9,7 @@ on:
       - 'docs/**'
       - 'server-assets/openapi.json'
       - 'test/docs.test.mjs'
+      - 'test/website-range.test.mjs'
       - '.github/workflows/website.yml'
   workflow_dispatch:
 
@@ -42,4 +43,4 @@ jobs:
         run: npm run build --prefix website
       - run: npm ci
       - run: npm run build
-      - run: node --import ./test/no-os-store.mjs --test test/docs.test.mjs
+      - run: node --import ./test/no-os-store.mjs --test test/docs.test.mjs test/website-range.test.mjs
