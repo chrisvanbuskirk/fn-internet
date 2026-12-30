@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -66,6 +66,12 @@ test('the user guide index is the guides as they are now, and searching it finds
   // A guide changed without running npm run guides:index fails here.
   execFileSync(process.execPath, ['scripts/build-guide-index.mjs', '--check'], { stdio: 'pipe' });
   assert.ok(GUIDE_SECTIONS.length > 50);
+  // It's only the guides' words, one JSON object a line, so the code checks that leave it out miss nothing.
+  const lines = readFileSync(new URL('../src/core/guide-index.ts', import.meta.url), 'utf8').split('\n');
+  const start = lines.indexOf('export const GUIDE_SECTIONS: readonly GuideSection[] = [');
+  assert.ok(start > 0);
+  assert.deepEqual(lines.slice(start + 1, -2).map(line => JSON.parse(line.replace(/,$/, ''))), GUIDE_SECTIONS.map(section => ({ ...section })));
+  assert.deepEqual(lines.slice(-2), ['];', '']);
   for (const section of GUIDE_SECTIONS) {
     assert.ok(section.text.length > 0 && section.text.length <= 1700, `${section.page}#${section.anchor}`);
     assert.equal(section.text.includes('\u2014'), false, 'the guides the site shows have no em dashes');

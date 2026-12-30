@@ -134,7 +134,7 @@ function sections(file, label, parts) {
 
 const all = guideList().flatMap(({ file, label }) => sections(file, label, readPage(readFileSync(new URL(file, docs), 'utf8'))));
 const body = `// Made by scripts/build-guide-index.mjs from the guides in docs/ that the website shows. Don't edit it: change the
-// guide, then run \`npm run guides:index\`. test/guides.test.mjs fails while the two differ.
+// guide, then run \`npm run guides:index\`. test/agent-help.test.mjs fails while the two differ.
 
 export interface GuideSection {
   /** The guide's file in docs/, which is also its address on fninter.net/docs/. */
