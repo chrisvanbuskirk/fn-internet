@@ -171,6 +171,10 @@ h1, h2, h3 { margin: 0; font-family: var(--serif); color: var(--ink); font-optic
 .say { max-width: 36em; margin: 14px 0 0; color: var(--soft) }
 .say a { color: var(--accent) }
 
+/* The narrated video under the opening paragraph, shown only once its files are in src/assets/video. */
+.film { margin: 28px 0 0 }
+.film video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: var(--night); border-radius: 18px; box-shadow: var(--shadow) }
+
 .night { background: var(--night); color: #f3ede1 }
 .night h2 { color: #f3ede1 }
 .night .kick { color: #ffb347 }

@@ -191,5 +191,7 @@ export default defineConfig({
   site: 'https://fninter.net',
   integrations: [crops(), guides()],
   build: { inlineStylesheets: 'never' },
+  // The CSP allows no data: URLs, so a small file is served as a file too, never inlined into the page.
+  vite: { build: { assetsInlineLimit: 0 } },
   devToolbar: { enabled: false },
 });

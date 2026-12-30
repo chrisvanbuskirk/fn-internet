@@ -58,6 +58,11 @@ const releaseHighlights = [
 
 // What the badge and the download panel call this release: "beta 7" for 0.4.0-beta.7, else the version.
 const beta = VERSION.match(/-beta\.(\d+)$/);
+// The narrated video under the opening paragraph: website/src/assets/video/fn-internet.mp4, with poster.jpg and
+// captions.vtt beside it. Until the video is there, the page shows nothing in its place.
+const videoFiles = import.meta.glob('../assets/video/*.{mp4,jpg,vtt}', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
+const videoFile = (name: string) => videoFiles[`../assets/video/${name}`];
+const film = videoFile('fn-internet.mp4') && videoFile('poster.jpg') ? { mp4: videoFile('fn-internet.mp4'), poster: videoFile('poster.jpg'), vtt: videoFile('captions.vtt') } : null;
 const RELEASE = beta ? `beta ${beta[1]}` : TAG;
 const mac = downloads[0].primary.href;
 const windows = downloads[1].primary.href;
@@ -79,7 +84,7 @@ const forOs = { macOS: 'mac', Windows: 'windows', Linux: 'linux' } as Record<str
         <a class="badge" href="#whats-new">New in {RELEASE}: {releaseHighlights[0].title}</a>
         <h1><span>A functional</span><span class="second">internet.</span></h1>
         <p class="tag">Read the day. Then close the app.</p>
-        <p class="lede">The websites, podcasts, YouTube channels, and people you follow, in one quiet app on your own computer. No ads, no trackers, and no algorithm deciding what comes next.</p>
+        <p class="lede">fn internet brings the sites you read, the people you follow, your podcasts, and your YouTube channels into one library on your own computer. An agent works across all of it with you, pulls the threads together, and searches the web when you ask. Run it on the Claude, Codex, or Grok plan you already have, or on a model that never leaves your own machines. Then reach it from your other devices, privately, over Tailscale.</p>
         <div class="acts for-computer">
           <a class="pill go dl-os" data-for="mac" href={mac}><Icon name="down" />Download for Mac</a>
           <a class="pill go dl-os" data-for="windows" href={windows}><Icon name="down" />Download for Windows</a>
@@ -110,6 +115,21 @@ const forOs = { macOS: 'mac', Windows: 'windows', Linux: 'linux' } as Record<str
       </div>
     </div>
   </section>
+
+  {film && (
+    <section class="sec band" id="how">
+      <div class="w">
+        <p class="kick">How it fits together</p>
+        <h2>Imagine the internet working for you.</h2>
+        <figure class="film">
+          <video controls playsinline preload="none" poster={film.poster} width="1920" height="1080">
+            <source src={film.mp4} type="video/mp4" />
+            {film.vtt && <track kind="captions" srclang="en" label="English" src={film.vtt} default />}
+          </video>
+        </figure>
+      </div>
+    </section>
+  )}
 
   <section class="sec night" id="inside">
     <div class="w">
