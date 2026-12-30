@@ -315,6 +315,7 @@ details[open] summary::after { content: "–" }
   .card .row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px }
   .card h3 { margin-top: 20px; font-size: 28px }
   .card p { font-size: 16px; text-align: right }
+  .card.span { grid-column: 1 / -1 }
   .swipe { display: none }
   .split { display: grid; grid-template-columns: 1fr 1.2fr; align-items: start; gap: 64px }
   .tiles { grid-template-columns: 1fr 1fr; margin-top: 0 }

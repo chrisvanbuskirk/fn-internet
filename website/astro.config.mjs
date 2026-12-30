@@ -158,6 +158,7 @@ const CROPS = {
   'article': { from: 'websites', left: 1380, top: 120, width: 1360, height: 1500 },
   'episode': { from: 'podcasts', left: 1400, top: 120, width: 930, height: 980 },
   'video': { from: 'youtube', left: 1380, top: 140, width: 1360, height: 1150 },
+  'agent-chat': { from: 'agent', left: 1400, top: 120, width: 1320, height: 1452 },
 };
 
 function crops() {
