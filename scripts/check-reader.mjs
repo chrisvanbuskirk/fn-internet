@@ -1,16 +1,18 @@
 // By hand: runs reading mode's script on made-up pages in a real browser, the same script the shell runs in the page
-// pane, and checks what it shows and what it leaves out. It needs Playwright and a browser it can start, which this
-// repository doesn't install: run it where `require('playwright')` works, or with PLAYWRIGHT pointing at the package.
-// It talks only to a listener on 127.0.0.1 and reads no library.
+// pane, and checks what it answers with, what it leaves out, and that it never changes the page. Then it shows the
+// answer the way reading mode's own view does, with the shell's policy, and checks that nothing in it runs. It needs
+// Playwright and a browser it can start, which this repository doesn't install: run it where `require('playwright')`
+// works, or with PLAYWRIGHT pointing at the package. It talks only to a listener on 127.0.0.1 and reads no library.
 //
 //   node scripts/check-reader.mjs                 every check, in Chromium
 //   node scripts/check-reader.mjs --shots DIR     the same, and a picture of reading mode in light and dark in DIR
 //
 // Exits 1 if any check fails.
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { readerScript } from './reader-script.mjs';
+import { READER_FOLDER, readerScript } from './reader-script.mjs';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
@@ -68,17 +70,55 @@ const HOME = `<!doctype html><html><head><title>Harbour Notes</title></head><bod
 <ul>${Array.from({ length: 30 }, (_, n) => `<li><a href="/story/${n}">Story number ${n}</a></li>`).join('')}</ul>
 <footer>Copyright</footer></body></html>`;
 
-// A page that breaks what it can before the script runs. The answer still has to be a number.
+// A page that breaks what it can before the script runs, and puts half a character in its words. The answer still has
+// to be a number or a document that can be written as JSON.
 const HOSTILE = ARTICLE.replace('<script>', `<script>
   JSON.stringify = () => new Date();
+  String.prototype.toWellFormed = function () { return '\\uD800'; };
+  String.prototype.isWellFormed = () => true;
   window.MutationObserver = function () { throw new Error('no'); };
   Object.defineProperty(document, 'readyState', { get: () => 'complete' });
+  document.addEventListener('DOMContentLoaded', () => { document.querySelector('.byline').append('\\uD83D'); });
 </script><script>`);
 
+// A page that watches its own ads, as some sites do, and puts up a wall in place of the article once they're gone.
+const WATCHED = ARTICLE.replace('<script>', `<script>
+  window.addEventListener('load', () => setInterval(() => {
+    const slot = document.getElementById('ad-slot');
+    if (slot && slot.isConnected && slot.offsetHeight > 0) return;
+    const wall = document.createElement('html');
+    wall.innerHTML = '<body><h1 id="wall">Please allow ads on this site</h1></body>';
+    document.replaceChild(wall, document.documentElement);
+  }, 100));
+</script><script>`);
+
+// The same page after its wall went up, and one with its article behind a box that asks first.
+const WALLED = `<!doctype html><html><head><title>Harbour Notes</title></head><body><p>Back to previous page</p>
+<h1>Please allow ads on this site</h1><p>Our site is supported by ads. Please consider allowing ads on this site so that we
+can continue to provide quality content.</p><button>Allow Ads to Continue</button></body></html>`;
+const ASKING = ARTICLE.replace('</body>', `<div style="position:fixed;inset:10% 15%;background:#fff;z-index:99999;padding:2em">
+<h2>We value your privacy</h2><p>We and our partners use cookies.</p><button>Accept all</button></div></body>`);
+// An article that is about ad blockers is still an article.
+const ABOUT_ADS = ARTICLE.replace("<h1>The seven o'clock ferry</h1>", "<h1>How to turn off your ad blocker for one site</h1>");
+
+// What reading mode's view goes out with, as the shell sends it. Read from the shell, so the two can't drift apart.
+const POLICY = readFileSync(join(READER_FOLDER, '..', 'src', 'browser.rs'), 'utf8')
+  .match(/const READER_POLICY: &str = "([^"]+)";/)[1].replace(/\\\n\s*/g, '');
+
+/** The document reading mode's view shows, at `/reader-view`. */
+let shown = '';
+/** How often anything asked for the made-up ad. */
+let adRequests = 0;
 const server = http.createServer((request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
+  if (url.pathname === '/ad.html') adRequests += 1;
   if (url.pathname.startsWith('/pictures/')) { response.writeHead(200, { 'content-type': 'image/png' }); response.end(PNG); return; }
-  const pages = { '/story': ARTICLE, '/home': HOME, '/hostile': HOSTILE, '/ad.html': '<p>AD</p>' };
+  if (url.pathname === '/reader-view') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': POLICY, 'referrer-policy': 'no-referrer' });
+    response.end(shown);
+    return;
+  }
+  const pages = { '/story': ARTICLE, '/home': HOME, '/hostile': HOSTILE, '/watched': WATCHED, '/walled': WALLED, '/asking': ASKING, '/about-ads': ABOUT_ADS, '/ad.html': '<p>AD</p>' };
   const body = pages[url.pathname];
   response.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
   response.end(body ?? 'not found');
@@ -103,35 +143,32 @@ const check = (name, ok, detail) => {
 
 const browser = await playwright.chromium.launch();
 const run = (page, call) => page.evaluate(script => (0, eval)(script), readerScript(call));
-const srcdoc = page => page.evaluate(() => document.querySelector('iframe')?.getAttribute('srcdoc') ?? '');
-const readerFrame = page => page.frames().find(frame => frame.url() === 'about:srcdoc');
+const read = (page, path, look = LIGHT, auto = false) => run(page, { action: 'read', expected: `${base}${path}`, look, auto });
+const snapshot = page => page.evaluate(() => ({ html: document.documentElement.outerHTML, y: window.scrollY, globals: Object.keys(window).length }));
+const isDocument = answer => typeof answer === 'string' && answer.startsWith('<!DOCTYPE html>');
 
 try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
   const dialogs = [];
   page.on('dialog', dialog => { dialogs.push(dialog.message()); void dialog.dismiss(); });
   await page.goto(`${base}/story`);
-  const globalsBefore = await page.evaluate(() => Object.keys(window).length);
+  await page.waitForTimeout(500);
   await page.evaluate(() => window.scrollTo(0, 200));
+  const before = await snapshot(page);
   // The made-up page sets off its own alerts as it loads. Only what happens after reading mode counts.
   dialogs.length = 0;
 
-  check('not ready for another page', await run(page, { action: 'show', expected: `${base}/other`, look: LIGHT, auto: true }) === 2);
-  check('shows the article', await run(page, { action: 'show', expected: `${base}/story`, look: LIGHT, auto: true }) === 1);
-  check('says it is showing', await run(page, { action: 'check' }) === 1);
-  check('adds nothing to the page\'s globals', await page.evaluate(() => Object.keys(window).length) === globalsBefore, 'Readability or reader.js leaked a global');
-  const frame = await page.evaluate(() => {
-    const element = document.querySelector('iframe');
-    return { sandbox: element?.getAttribute('sandbox'), only: document.body.children.length, topIsOurs: !document.getElementById('ad-slot') };
-  });
-  check('the frame runs no scripts', frame.sandbox === 'allow-top-navigation-by-user-activation', frame.sandbox);
-  check('the page is put aside', frame.topIsOurs && frame.only === 1);
-  const html = await srcdoc(page);
+  check('not ready for another page', await run(page, { action: 'read', expected: `${base}/other`, look: LIGHT, auto: true }) === 2);
+  const html = await read(page, '/story', LIGHT, true);
+  check('answers with the article\'s document', isDocument(html), String(html).slice(0, 80));
+  const after = await snapshot(page);
+  check('leaves the page exactly as it was', after.html === before.html && after.y === 200, `${after.html.length} vs ${before.html.length}, y ${after.y}`);
+  check('adds nothing to the page\'s globals', after.globals === before.globals, 'Readability or reader.js leaked a global');
   check('policy allows pictures and nothing else', html.includes(`default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'`));
   for (const [name, gone] of [
     ['no scripts', /<script/i], ['no handlers', /\son[a-z]+=/i], ['no script links', /javascript:/i], ['no frames', /<iframe/i],
     ['no forms', /<form|<input|<button/i], ['no inline styles from the page', /style="color:red/i], ['no menus', /Sport</], ['no ads', /ADVERTISEMENT|SUBSCRIBE NOW/],
-    ['no related stories', /Most popular|Another story/], ['no footer', /Copyright Harbour/], ['no svg', /<svg/i],
+    ['no related stories', /Most popular|Another story/], ['no footer', /Copyright Harbour/], ['no svg', /<svg/i], ['no targets', /target=/i],
   ]) check(name, !gone.test(html), html.match(gone)?.[0]);
   check('leaves out what the page hides', !/Covers the harbour|>Close</.test(html), html.match(/Covers the harbour|>Close</)?.[0]);
   check('keeps the words', paragraphs.every(text => html.includes(text.slice(0, 60))));
@@ -140,47 +177,65 @@ try {
   check('pictures have whole addresses', html.includes(`src="${base}/pictures/ferry.png"`));
   check('lazy pictures load', html.includes(`${base}/pictures/lazy.png`));
   check('srcset is kept whole', html.includes(`${base}/pictures/large.png 1200w`));
-  check('links go to the whole pane', html.includes(`href="${base}/timetable" target="_top"`));
-  check('footnotes stay in the frame', html.includes('href="#note-1"') && html.includes('id="note-1"'));
+  check('links keep their whole address', html.includes(`href="${base}/timetable"`));
+  check('footnotes stay in reading mode', html.includes('href="#note-1"') && html.includes('id="note-1"'));
   check('code and tables stay', html.includes('<pre><code>07:00 depart') && html.includes('<td>Weekdays</td>'));
   check('follows the look', html.includes('#fbf8f1') && html.includes('ui-serif') && html.includes('font-size:18px'));
+  check('a new look draws again', (await read(page, '/story', DARK)).includes('#1a1a1a'));
+  check('no alerts ran in the page', dialogs.length === 0, dialogs.join(', '));
 
-  const reading = readerFrame(page);
-  check('the frame loaded', Boolean(reading));
-  if (reading) {
-    const shown = await reading.evaluate(() => ({ pictures: [...document.images].filter(image => image.complete && image.naturalWidth > 0).length, scripts: document.scripts.length }));
-    check('pictures load in the frame', shown.pictures >= 2, JSON.stringify(shown));
-    await reading.click('p');
-    check('a click in reading mode never reaches the page', await page.evaluate(() => window.hijacked) === 0);
-  }
-  await page.waitForTimeout(700);
-  const after = await page.evaluate(() => ({ late: Boolean(document.getElementById('late-ad')), children: document.body.children.length, heads: document.head.children.length }));
-  check('what the page adds later stays out of sight', !after.late && after.children === 1 && after.heads === 1, JSON.stringify(after));
-  check('no alerts ran', dialogs.length === 0, dialogs.join(', '));
-
-  check('a new look draws again', await run(page, { action: 'show', expected: `${base}/story`, look: DARK, auto: false }) === 1 && (await srcdoc(page)).includes('#1a1a1a'));
-  check('and still leaves out what the page hides', !/Covers the harbour/.test(await srcdoc(page)));
+  // Reading mode's own view, as the shell serves it.
+  const view = await browser.newPage({ viewport: { width: 900, height: 900 } });
+  const viewDialogs = [];
+  view.on('dialog', dialog => { viewDialogs.push(dialog.message()); void dialog.dismiss(); });
+  shown = html;
+  await view.goto(`${base}/reader-view`);
+  await view.waitForTimeout(300);
+  const drawn = await view.evaluate(() => ({ pictures: [...document.images].filter(image => image.complete && image.naturalWidth > 0).length, title: document.querySelector('h1')?.textContent }));
+  check('pictures load in reading mode\'s view', drawn.pictures >= 2, JSON.stringify(drawn));
+  check('it shows the title', drawn.title === 'The seven o\'clock ferry', drawn.title);
+  // Even a document the page had a hand in runs nothing there.
+  shown = html.replace('</body>', '<script>alert("script")</script><img src="x" onerror="alert(\'handler\')"><a id="js" href="javascript:alert(\'link\')">x</a><iframe src="/ad.html"></iframe></body>');
+  adRequests = 0;
+  await view.goto(`${base}/reader-view`);
+  await view.click('#js').catch(() => {});
+  await view.waitForTimeout(300);
+  check('nothing runs in reading mode\'s view, whatever its document holds', viewDialogs.length === 0, viewDialogs.join(', '));
+  check('and it loads no frames', adRequests === 0, `${adRequests} requests for the frame`);
   if (shots) {
-    await page.setViewportSize({ width: 900, height: 900 });
-    await page.screenshot({ path: join(shots, 'reader-dark.png') });
-    await run(page, { action: 'show', expected: `${base}/story`, look: LIGHT, auto: false });
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: join(shots, 'reader-light.png') });
+    shown = await read(page, '/story', DARK);
+    await view.goto(`${base}/reader-view`);
+    await view.waitForTimeout(300);
+    await view.screenshot({ path: join(shots, 'reader-dark.png') });
+    shown = html;
+    await view.goto(`${base}/reader-view`);
+    await view.waitForTimeout(300);
+    await view.screenshot({ path: join(shots, 'reader-light.png') });
   }
 
-  check('hides', await run(page, { action: 'hide' }) === 3);
-  const restored = await page.evaluate(() => ({ ad: Boolean(document.getElementById('ad-slot')), y: window.scrollY, reader: Boolean(document.querySelector('iframe[sandbox]')) }));
-  check('puts the page back where it was', restored.ad && !restored.reader && restored.y === 200, JSON.stringify(restored));
-  check('says it is hidden', await run(page, { action: 'check' }) === 3);
+  // A site that watches its own ads finds them where they were.
+  await page.goto(`${base}/watched`);
+  await page.waitForTimeout(400);
+  check('a page that watches its ads gets read', isDocument(await read(page, '/watched')));
+  await page.waitForTimeout(800);
+  check('and never puts up its wall', await page.evaluate(() => !document.getElementById('wall') && Boolean(document.getElementById('ad-slot'))));
+
+  await page.goto(`${base}/walled`);
+  check('a page that asks for its ads first is left as it is', await read(page, '/walled', LIGHT, true) === 4);
+  await page.goto(`${base}/asking`);
+  check('so is one that puts a question in front of its article', await read(page, '/asking') === 4);
+  await page.goto(`${base}/about-ads`);
+  check('an article about ad blockers is still an article', isDocument(await read(page, '/about-ads')));
 
   await page.goto(`${base}/home`);
-  check('a page with no article stays as it is when opened', await run(page, { action: 'show', expected: `${base}/home`, look: LIGHT, auto: true }) === 0);
-  check('and is left alone', await page.evaluate(() => !document.querySelector('iframe') && document.querySelectorAll('li').length === 30));
+  const homeBefore = await snapshot(page);
+  check('a page with no article answers that', await read(page, '/home', LIGHT, true) === 0);
+  check('and is left alone', (await snapshot(page)).html === homeBefore.html);
 
   await page.goto(`${base}/hostile`);
-  const hostile = await run(page, { action: 'show', expected: `${base}/hostile`, look: LIGHT, auto: false });
-  check('a page that breaks things still gets a number back', typeof hostile === 'number', String(hostile));
-  check('and still gets reading mode', hostile === 1, String(hostile));
+  const hostile = await read(page, '/hostile');
+  check('a page that breaks things still gets an answer that can be written as JSON', typeof hostile === 'number' || (typeof hostile === 'string' && hostile.isWellFormed() && !hostile.includes('\\uD83D')), typeof hostile);
+  check('and still gets reading mode', isDocument(hostile), String(hostile).slice(0, 80));
 } finally {
   await browser.close();
   server.close();

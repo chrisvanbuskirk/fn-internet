@@ -1,23 +1,23 @@
 // Reading mode. The shell runs this inside the page pane, in the page itself, after Readability.js and
 // Readability-readerable.js, all in one function of their own, so nothing is left on the page's globals. It finds the
-// article in the page as the person sees it, then puts the page aside and shows the article in a frame that runs no
-// scripts, in the app's font, colors, and text size. Nothing from the page leaves the pane: the shell gets back one of
-// the numbers below, and the app's window never sees the article.
+// article in a copy of the page as the person sees it and answers with a document of its own for the article, in the
+// app's font, colors, and text size. The page itself is never changed: a site that watches its own page, such as one
+// that looks for missing ads, finds it as it was. The shell shows the document in a view of its own beside the page,
+// which runs no scripts and is never handed to the app's window, the core, or a model.
 //
-// The page's own scripts run beside this and can change anything here, but all they can spoil is their own page, which
-// they could anyway. They never reach the app.
+// The page's own scripts run beside this and can change anything here, but all they can spoil is what reading mode
+// shows of their own page, which they could anyway. The view the shell puts it in runs no scripts whatever it holds.
 
 /* exported fnReader */
 /* global Readability, isProbablyReaderable */
 
-// Every answer is one of these, returned as a literal and never as a value the page could have made, because the shell
-// reads it as JSON and some values would not turn into JSON.
+// The answer is one of these, returned as a literal, or the article's document as a string. The shell reads it as JSON,
+// and some values the page could make would not turn into JSON.
 var READER_NONE = 0;
-var READER_SHOWN = 1;
 var READER_WAIT = 2;
-var READER_HIDDEN = 3;
-
-var READER_STATE = typeof Symbol === "function" ? Symbol.for("fn-internet.reader") : "__fnInternetReader";
+// The page puts something in front of its article, such as a request to allow ads or accept cookies, or a sign-in.
+// Reading mode never gets around that: the page stays as it is, and the person can answer it there.
+var READER_ASKS = 4;
 
 // The same stacks as the window's fonts in ui/src/lib/palettes.ts and --sans and --mono in app.css. A test keeps them so.
 var READER_FONTS = {
@@ -28,14 +28,14 @@ var READER_FONTS = {
 };
 var READER_MONO = READER_FONTS.mono;
 
-// The frame may load pictures and nothing else, and has no scripts, forms, or plug-ins of its own.
+// The view may load pictures and nothing else, and has no scripts, forms, or plug-ins. The shell sends the same policy
+// as a header, which nothing here can change; this copy is for the document on its own.
 var READER_POLICY = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-// A click on a link may take the whole pane to it, as a link on the page would. Nothing else.
-var READER_SANDBOX = "allow-top-navigation-by-user-activation";
 
 var READER_MAX_NODES = 40000;
-var READER_MAX_WALK = 50000;
 var READER_MAX_DEPTH = 80;
+var READER_MAX_WALK = 50000;
+var READER_MAX_CHARS = 8000000;
 var READER_MIN_AUTO_CHARS = 500;
 var READER_MIN_CHARS = 200;
 
@@ -57,54 +57,76 @@ function toSet(words) {
 
 function fnReader(args) {
   try {
-    if (!args || typeof args !== "object") return READER_NONE;
-    if (args.action === "check") return showing() ? READER_SHOWN : READER_HIDDEN;
-    if (args.action === "hide") {
-      hide();
-      return READER_HIDDEN;
-    }
-    if (args.action !== "show") return READER_NONE;
+    if (!args || typeof args !== "object" || args.action !== "read") return READER_NONE;
     if (!samePage(String(location.href), String(args.expected || ""))) return READER_WAIT;
     if (document.readyState === "loading") return READER_WAIT;
-    var current = showing();
-    var lookKey = JSON.stringify(args.look || {});
-    if (current && current.lookKey === lookKey) return READER_SHOWN;
-    // A new look draws the article found before, because the page is put aside and no longer shows what it hides.
-    var article = current ? current.article : find(document.documentElement, args);
-    if (!article) return READER_NONE;
+    if (somethingInFront()) return READER_ASKS;
+    var article = find(document.documentElement, args);
+    if (!article) return asksForAds() ? READER_ASKS : READER_NONE;
     var built = readerDocument(article, args.look || {}, String(location.href));
-    if (current) {
-      current.frame.setAttribute("srcdoc", built);
-      current.lookKey = lookKey;
-      paintShell(current.ours, args.look);
-      return READER_SHOWN;
-    }
-    show(built, article, args.look, lookKey);
-    return READER_SHOWN;
+    if (typeof built !== "string" || built.length > READER_MAX_CHARS) return READER_NONE;
+    return wellFormed(built);
   } catch (error) {
     return READER_NONE;
   }
 }
 
+/**
+ * The document as text that can always be written as JSON, which text with half of a surrogate pair can't be. Made with
+ * nothing but the language itself, because the page may have replaced any function this could call, and its answer
+ * reaches the shell.
+ */
+function wellFormed(value) {
+  var out = "";
+  for (var index = 0; index < value.length; index += 1) {
+    var unit = value[index];
+    if (unit < "\uD800" || unit > "\uDFFF") {
+      out += unit;
+    } else if (unit <= "\uDBFF" && index + 1 < value.length && value[index + 1] >= "\uDC00" && value[index + 1] <= "\uDFFF") {
+      out += unit + value[index + 1];
+      index += 1;
+    } else {
+      out += "\uFFFD";
+    }
+  }
+  return out;
+}
+
+/**
+ * Whether the page covers the middle of the window with a box of its own that stays put, as a request to allow ads,
+ * a cookie question, or a paywall does. A page laid out in such a box with the article in it holds far more words.
+ */
+function somethingInFront() {
+  var width = window.innerWidth;
+  var height = window.innerHeight;
+  if (!width || !height || typeof document.elementFromPoint !== "function") return false;
+  var points = [[0.5, 0.5], [0.5, 0.3], [0.5, 0.7]];
+  for (var index = 0; index < points.length; index += 1) {
+    var node = document.elementFromPoint(width * points[index][0], height * points[index][1]);
+    for (var depth = 0; node && node !== document.body && node !== document.documentElement && depth < 40; depth += 1) {
+      var style = window.getComputedStyle(node);
+      if (style && style.position === "fixed") {
+        var box = node.getBoundingClientRect();
+        var words = String(node.innerText || "").length;
+        if (box.width >= width * 0.4 && box.height >= height * 0.4 && style.visibility !== "hidden" && Number(style.opacity) > 0.1 && words < 2000) return true;
+        break;
+      }
+      node = node.parentElement;
+    }
+  }
+  return false;
+}
+
+/** A page that has put a request to allow ads in place of its article. */
+function asksForAds() {
+  var words = document.body ? String(document.body.innerText || "") : "";
+  if (words.length > 3000) return false;
+  return /\b(?:allow(?:ing)?|enabl(?:e|ing)|whitelist(?:ing)?|turn(?:ing)? off|disabl(?:e|ing)|paus(?:e|ing))\b[^.]{0,40}\bad(?:s\b|vert|.?block)|\bad.?block(?:er|ing)?s?\b[^.]{0,30}\b(?:detected|on|enabled|in use)\b|\busing an? ad.?block/i.test(words);
+}
+
 /** The page without its fragment, so a page that moves to an anchor while it loads is still the same page. */
 function samePage(a, b) {
   return a.split("#")[0] === b.split("#")[0];
-}
-
-function showing() {
-  var state = document[READER_STATE];
-  if (!state) return null;
-  if (document.documentElement !== state.ours) {
-    // The page replaced the whole document itself, so there's nothing left to put back.
-    forget(state);
-    return null;
-  }
-  return state;
-}
-
-function forget(state) {
-  try { if (state.observer) state.observer.disconnect(); } catch (error) { /* The page may have broken it. */ }
-  try { delete document[READER_STATE]; } catch (error) { /* As above. */ }
 }
 
 /** Finds the article in a copy of the page, so the page itself is left as it was. */
@@ -168,7 +190,7 @@ function hiddenNow(element) {
   return Boolean(style) && style.display === "none";
 }
 
-/** The frame's whole document, as markup the frame is given and never runs. */
+/** Reading mode's whole document, as markup for a view that runs no scripts. */
 function readerDocument(article, look, pageUrl) {
   var out = document.implementation.createHTMLDocument("");
   var html = out.documentElement;
@@ -309,11 +331,11 @@ function attributes(from, to, tag, pageUrl) {
   if (tag === "a") {
     var link = address(from.getAttribute("href"), pageUrl);
     if (link && samePage(link, pageUrl) && link.indexOf("#") >= 0) {
-      // A footnote or a heading on the same page moves within the frame.
+      // A footnote or a heading on the same page moves within reading mode.
       to.setAttribute("href", "#" + link.split("#").slice(1).join("#"));
     } else if (link) {
+      // The shell takes the page itself there, as a click on the page would.
       to.setAttribute("href", link);
-      to.setAttribute("target", "_top");
     }
   } else if (tag === "td" || tag === "th") {
     number(from, to, "colspan");
@@ -419,65 +441,4 @@ function readerStyle(look) {
     "::selection{background:" + link + ";color:" + background + "}",
     "@media (max-width:520px){body{padding:28px 18px 72px}}",
   ].join("\n");
-}
-
-/** What shows around the frame, so nothing flashes between the page and the article. */
-function paintShell(root, look) {
-  var dark = look && look.dark === true;
-  var background = color(look && look.background, dark ? "#1a1a1a" : "#ffffff");
-  root.setAttribute("style", "margin:0;padding:0;overflow:hidden;background:" + background + ";color-scheme:" + (dark ? "dark" : "light"));
-}
-
-/** Puts the page aside, whole, and shows the article in its place. */
-function show(built, article, look, lookKey) {
-  var original = document.documentElement;
-  var ours = document.createElement("html");
-  var head = document.createElement("head");
-  var title = document.createElement("title");
-  // The pane's bar keeps showing the page's own title.
-  title.textContent = document.title;
-  head.appendChild(title);
-  var body = document.createElement("body");
-  body.setAttribute("style", "margin:0;padding:0;overflow:hidden");
-  var frame = document.createElement("iframe");
-  frame.setAttribute("sandbox", READER_SANDBOX);
-  frame.setAttribute("title", "Reading mode");
-  // Inline and important, so no style the page manages to add can move it or hide it.
-  frame.setAttribute("style", ["position:fixed", "top:0", "left:0", "width:100%", "height:100%", "margin:0", "padding:0", "border:0", "display:block", "visibility:visible", "opacity:1", "transform:none", "z-index:2147483647", "background:transparent"].join(" !important;") + " !important");
-  frame.setAttribute("srcdoc", built);
-  body.appendChild(frame);
-  ours.appendChild(head);
-  ours.appendChild(body);
-  paintShell(ours, look);
-  var state = { original: original, ours: ours, frame: frame, article: article, lookKey: lookKey, x: window.scrollX, y: window.scrollY, observer: null };
-  document.replaceChild(ours, original);
-  Object.defineProperty(document, READER_STATE, { value: state, configurable: true, enumerable: false, writable: true });
-  // Whatever the page's scripts add after this stays out of sight. A page that broke MutationObserver still gets the
-  // article, without that.
-  try {
-    state.observer = new MutationObserver(function () {
-      [ours, head, body].forEach(function (parent) {
-        for (var child = parent.firstChild; child; ) {
-          var next = child.nextSibling;
-          if (child !== head && child !== body && child !== frame && child !== title) parent.removeChild(child);
-          child = next;
-        }
-      });
-    });
-    [ours, head, body].forEach(function (parent) { state.observer.observe(parent, { childList: true }); });
-  } catch (error) {
-    state.observer = null;
-  }
-  frame.addEventListener("load", function () {
-    try { frame.focus(); } catch (error) { /* Only a convenience. */ }
-  });
-}
-
-/** Puts the page back as it was, where it was. */
-function hide() {
-  var state = showing();
-  if (!state) return;
-  forget(state);
-  document.replaceChild(state.original, state.ours);
-  try { window.scrollTo(state.x, state.y); } catch (error) { /* Only a convenience. */ }
 }

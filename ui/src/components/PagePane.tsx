@@ -4,7 +4,7 @@ import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { linkHost, safeLink } from '../lib/links.ts';
 import { inApp, native } from '../lib/native.ts';
-import { NO_ARTICLE, READER_COVER_MS, READER_GIVE_UP_MS, READER_POLL_MS, STILL_LOADING, acceptPage, afterAutoAnswer, declinePage, forgetDeclined, onReadingModeChange, pageDeclined, readerLook, readingModeOn, type ReaderLook, type ReaderOutcome } from '../lib/reading-mode.ts';
+import { ASKS_FIRST, NO_ARTICLE, READER_COVER_MS, READER_GIVE_UP_MS, READER_POLL_MS, STILL_LOADING, acceptPage, afterAutoAnswer, declinePage, forgetDeclined, onReadingModeChange, pageDeclined, readerLook, readingModeOn, type ReaderLook, type ReaderOutcome } from '../lib/reading-mode.ts';
 import { currentLook, effectiveTheme, onLookChange, systemPrefersDark } from '../lib/theme.ts';
 import { onTextSize, textSize } from '../lib/text-size.ts';
 import type { PageState } from '../lib/types.ts';
@@ -35,13 +35,12 @@ function lookNow(): ReaderLook {
 const wait = (ms: number) => new Promise(done => window.setTimeout(done, ms));
 /** Loads the setting already tried, so coming back to the page doesn't try again. */
 const tried = new Set<number>();
-/** Whether reading mode has shown since the pane opened, so a page brought back from history may still show it. */
-let shownSincePaneOpened = false;
 
 /**
- * Reading mode for the one page: the switch on its bar, and the setting that opens pages in it. The shell does the work
- * inside the page and says only whether it's showing, so this never sees a word of it. While the setting tries a page
- * that's loading, `covered` keeps the page out of sight for a moment, so it doesn't flash up before its article.
+ * Reading mode for the one page: the switch on its bar, and the setting that opens pages in it. The shell reads the page
+ * and shows its article in a view of its own, and says only whether it's showing, so this never sees a word of it.
+ * While the setting tries a page that's loading, `covered` keeps the page out of sight for a moment, so it doesn't
+ * flash up before its article.
  */
 export function useReadingMode(page: PageState) {
   const { fail } = useApp();
@@ -53,14 +52,11 @@ export function useReadingMode(page: PageState) {
   latest.current = page;
   useEffect(() => onReadingModeChange(setAuto), []);
   useEffect(() => {
-    if (page.url) return;
-    forgetDeclined();
-    shownSincePaneOpened = false;
+    if (!page.url) forgetDeclined();
   }, [page.url]);
   useEffect(() => { setNotice(null); }, [page.load]);
-  if (page.reader) shownSincePaneOpened = true;
 
-  const ask = useCallback((action: 'show' | 'hide' | 'check', automatic = false): Promise<ReaderOutcome> =>
+  const ask = useCallback((action: 'show' | 'hide', automatic = false): Promise<ReaderOutcome> =>
     native.browserReader(action, action === 'show' ? lookNow() : undefined, automatic), []);
 
   // The setting, for each page as it loads.
@@ -69,36 +65,32 @@ export function useReadingMode(page: PageState) {
     const load = page.load;
     const url = latest.current.url;
     if (!inApp || !hasPage || !url || tried.has(load)) return;
-    const wanted = auto && !pageDeclined(url);
-    if (!wanted && !shownSincePaneOpened) return;
+    if (!auto || pageDeclined(url)) return;
     let stopped = false;
     const started = Date.now();
     const current = () => !stopped && latest.current.load === load;
-    if (wanted && !latest.current.reader) setCovered(true);
+    if (!latest.current.reader) setCovered(true);
     const uncover = window.setTimeout(() => setCovered(false), READER_COVER_MS);
     void (async () => {
-      if (!wanted) {
-        // Only find out whether the page came back from history still in reading mode.
-        while (current() && latest.current.loading && Date.now() - started < READER_GIVE_UP_MS) await wait(READER_POLL_MS);
-        if (current()) await ask('check').catch(() => 'hidden');
-        if (current()) tried.add(load);
-        return;
-      }
+      let outcome: ReaderOutcome = 'noArticle';
       for (;;) {
         if (!current()) return;
-        const outcome = await ask('show', true).catch((): ReaderOutcome => 'noArticle');
+        outcome = await ask('show', true).catch((): ReaderOutcome => 'noArticle');
         if (!current()) return;
         const next = afterAutoAnswer(outcome, latest.current.loading, Date.now() - started);
         if (next === 'done') break;
         if (next === 'whenLoaded') {
           setCovered(false);
           while (current() && latest.current.loading && Date.now() - started < READER_GIVE_UP_MS) await wait(READER_POLL_MS);
-          if (current()) await ask('show', true).catch(() => 'noArticle');
+          if (current()) outcome = await ask('show', true).catch((): ReaderOutcome => 'noArticle');
           break;
         }
         await wait(READER_POLL_MS);
       }
-      if (current()) tried.add(load);
+      if (!current()) return;
+      tried.add(load);
+      // The person didn't ask, so a page with no article just opens. One that asks something first says so.
+      if (outcome === 'asksFirst') setNotice(ASKS_FIRST);
       setCovered(false);
     })();
     return () => {
@@ -138,6 +130,7 @@ export function useReadingMode(page: PageState) {
           if (outcome === 'notReady' && Date.now() - started < READER_GIVE_UP_MS / 3) { await wait(READER_POLL_MS); continue; }
           if (outcome === 'noArticle') setNotice(NO_ARTICLE);
           if (outcome === 'notReady') setNotice(STILL_LOADING);
+          if (outcome === 'asksFirst') setNotice(ASKS_FIRST);
           break;
         }
       } catch (reason) {

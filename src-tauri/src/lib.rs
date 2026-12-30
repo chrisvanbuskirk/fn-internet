@@ -604,6 +604,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![BACKGROUND_ARG])))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol(stage::SCHEME, |context, request| stage::respond(context.webview_label(), request.uri().path()))
+        .register_uri_scheme_protocol(browser::READER_SCHEME, |context, request| browser::reader_respond(context.app_handle(), context.webview_label(), request.uri().path()))
         .setup(move |app| {
             let handle = app.handle().clone();
             make_main_window(&handle, None)?;
