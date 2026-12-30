@@ -8,6 +8,7 @@ import { openDirectorySearch } from './directory-search.ts';
 import { dispatchUiAction } from './ui-actions.ts';
 import { cardDecided, itemsChanged, turnEnded } from './live-turn.ts';
 import { runtimeInUse } from './runtimes.ts';
+import { nextActivity, type AnswerTiming, type LiveActivity } from './activity.ts';
 import { STOPPED_BEFORE_ANSWERING, STOPPED_BEFORE_FINISHING } from '../../../src/core/stopped.ts';
 import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent } from './composer-draft.ts';
 export { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent };
@@ -44,6 +45,10 @@ export interface Exchange {
   tool?: string;
   /** Live human-readable status from the core while the turn is running. */
   status?: string | undefined;
+  /** What the answer is doing, step by step, from what its runtime reports. A server from before has none. */
+  activity?: LiveActivity;
+  /** How it went, once it has ended. */
+  timing?: AnswerTiming;
   /** The stored answer this is, once the server has started it. */
   messageId?: string;
   /** Results its web searches found that look like feeds, each with an add button. They're stored with the answer too. */
@@ -453,6 +458,11 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       update(exchange => ({ ...exchange, started: true, messageId: event.messageId }));
     }
     else if (event.type === 'progress') update(exchange => ({ ...exchange, status: event.text }));
+    else if (event.type === 'activity') {
+      const { type: _type, ...now } = event;
+      update(exchange => ({ ...exchange, activity: nextActivity(exchange.activity, now) }));
+    }
+    else if (event.type === 'timing') update(exchange => ({ ...exchange, timing: event.timing }));
     else if (event.type === 'tool') update(exchange => ({
       ...exchange,
       tool: event.name,

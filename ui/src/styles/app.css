@@ -312,8 +312,18 @@ main { flex: 1; min-height: 0 }
 .home-answers-bar { display: flex; align-items: center; justify-content: space-between; padding: 2px 0 6px; font-size: 12.5px; color: var(--text-2) }
 .working { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--text-2); font-size: 12.5px }
 .working-stop { margin-left: 4px; font-size: 12px }
+/* What an answer is doing: the step in the server's words, its time, the answer's time, and the steps before it. */
+.activity { display: grid; gap: 2px; margin: 8px 0 }
+.activity-line { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text-2); font-size: 12.5px; font-variant-numeric: tabular-nums }
+.activity-line [role="status"] { color: var(--text) }
+.activity-total { margin-left: auto; color: var(--text-3) }
+.activity-trail { margin: 0 0 0 34px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.answer-timing { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-left: 8px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums }
+.answer-timing .text-btn { color: var(--text-2); font-size: 12px }
+.answer-steps { display: grid; gap: 2px; margin: 4px 0 0; padding-left: 20px; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums }
 .orbit { flex: none }
-.home:not(.has-item) .home-answers .turn > .answer > .working { display: none }
+.home:not(.has-item) .home-answers .turn > .answer > .working,
+.home:not(.has-item) .home-answers .turn > .answer > .activity { display: none }
 .home-working { position: absolute; top: 12px; right: 14px; z-index: 2; display: flex; align-items: center; gap: 10px; margin: 0; padding: 6px 16px 6px 6px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--bg); color: var(--text); font-size: 13px; font-weight: 500; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); pointer-events: none }
 .home-pane { position: absolute; inset: 0 0 0 auto; width: min(560px, 82%); border-left: 1px solid var(--line-strong); box-shadow: -12px 0 32px rgba(0, 0, 0, .14) }
 .home-time input[type="time"] { width: 132px; height: 28px; border-radius: 7px; font-variant-numeric: tabular-nums }
@@ -713,14 +723,14 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .answer-ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px }
 .answer-ended p { flex: 1 1 220px; margin: 0; overflow-wrap: anywhere }
 .answer-error { padding: 8px 11px; border-radius: 9px; background: var(--error-soft) }
-.answer > .working { margin: 0 }
+.answer > .working, .answer > .activity { margin: 0 }
 /* A citation is a link in the sentence, so it wraps with the words around it. */
 .citation { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent); text-decoration-thickness: 1.5px; text-underline-offset: 3px; border-radius: 3px; cursor: pointer }
 .citation:hover { color: var(--accent); text-decoration-color: currentColor }
 .citation-btn { display: inline; padding: 0; border: 0; background: transparent; font: inherit; text-align: left }
 .citation-gone { color: var(--text-3); text-decoration-color: var(--line-strong); cursor: default }
 .citation-gone:hover { color: var(--text-3); text-decoration-color: var(--line-strong) }
-.message-actions { display: flex; gap: 2px; margin: -6px -4px 0 }
+.message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: -6px -4px 0 }
 .question .message-actions { flex: none; margin: 0; opacity: 0; transition: opacity .12s }
 .question:hover .message-actions, .question:focus-within .message-actions { opacity: 1 }
 .message-action { display: inline-grid; place-items: center; width: 26px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3) }

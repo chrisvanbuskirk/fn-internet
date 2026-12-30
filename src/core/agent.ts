@@ -2586,8 +2586,8 @@ export class Agent {
         onStart: (startedTool, startedInput) => {
           const label = toolStartProgress(startedTool, startedInput, runtime.id);
           if (label) queue.push({ type: 'progress', text: label });
-          // A tool with no words of its own, like suggesting replies, isn't a step anyone waits on.
-          if (label) { began = true; activity.toolStarted(label); }
+          // Suggesting replies isn't a step anyone waits on, so it has no words of its own.
+          if (startedTool !== 'suggest_replies') { began = true; activity.toolStarted(label); }
         },
       }).finally(() => { if (began) activity.toolEnded(); });
       if (controller.signal.aborted) {
