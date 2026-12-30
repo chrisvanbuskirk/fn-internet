@@ -95,6 +95,16 @@
       });
     }
 
+    // Larger text, or a narrow screen, can leave no room for Guides beside the name. Then the bar goes without it.
+    const bar = document.querySelector('.top-in');
+    const name = bar?.querySelector('.mark .name');
+    if (name) {
+      const fit = () => { bar.classList.remove('tight'); if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('tight'); };
+      fit();
+      document.fonts?.ready.then(fit);
+      if ('ResizeObserver' in window) { const watch = new ResizeObserver(fit); watch.observe(bar); watch.observe(name); }
+    }
+
     // Send to my computer: the phone's own share sheet, or the link copied where there is none.
     for (const button of document.querySelectorAll('[data-share]')) {
       const label = button.querySelector('[data-label]') ?? button;
