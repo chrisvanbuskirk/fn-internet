@@ -15,7 +15,7 @@ import { useSpeech } from '../lib/speech.tsx';
 import { settledMessages } from '../lib/live-turn.ts';
 import { notReadyReason, storedRetryTarget } from '../lib/runtimes.ts';
 import type { AgentChat, AgentRuntimeStatus, AgentScope, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
-import { AgentSettingsLink, Answers, AskField, BusyElsewhere, FirstUseNotice, NotReady, runtimeChoices, RuntimeFooter, scheduleScrollToBottom, useCopy, useStickToBottom } from '../components/Ask.tsx';
+import { AgentSettingsLink, Answers, AskField, BusyElsewhere, FirstUseNotice, NotReady, runtimeChoices, RuntimeFooter, scheduleScrollToBottom, useCopy, useFollowWhileWriting, useStickToBottom } from '../components/Ask.tsx';
 import { ChatSoFar, loadChat, Message, messageCopy, useStoredChatPoll } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { useMentions } from '../components/Mentions.tsx';
@@ -251,6 +251,7 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const lastStoredId = messages.at(-1)?.id ?? '';
   const lastStoredTextLen = messages.at(-1)?.text.length ?? 0;
   const nearBottomRef = useStickToBottom(last, chatId);
+  useFollowWhileWriting(last, nearBottomRef, hasIncomplete && !running, lastStoredId);
   useEffect(() => {
     if (foundMessage || !messages.length) return;
     const firstForChat = initialScrolledChat.current !== chatId;

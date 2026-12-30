@@ -8,7 +8,8 @@ import { safeLink } from '../lib/links.ts';
 import { settledMessages, storedWorkingLabel } from '../lib/live-turn.ts';
 import { storedRetryTarget } from '../lib/runtimes.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
-import { ActivityLine, AnswerActions, AnswerAttachments, AnswerEnded, AnswerText, ChangeMade, ProposalCard, Question, scheduleScrollToBottom, useStickToBottom, Working } from './Ask.tsx';
+import { AnswerText } from './AnswerText.tsx';
+import { ActivityLine, AnswerActions, AnswerAttachments, AnswerEnded, ChangeMade, ProposalCard, Question, scheduleScrollToBottom, useFollowWhileWriting, useStickToBottom, Working } from './Ask.tsx';
 import { storedActivity } from '../lib/activity.ts';
 
 const MAX_MESSAGES = 2000;
@@ -279,6 +280,7 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   const lastEarlierId = earlier.at(-1)?.id ?? '';
   const lastEarlierTextLen = earlier.at(-1)?.text.length ?? 0;
   const nearBottomRef = useStickToBottom(sectionRef, `${chatId ?? ''}:${earlier.length > 0 ? 1 : 0}`);
+  useFollowWhileWriting(sectionRef, nearBottomRef, hasIncomplete, lastEarlierId);
   // Scroll to bottom on initial load when requested, or when fresh messages arrive while the reader was at the bottom.
   useEffect(() => {
     if (!earlier.length) return;

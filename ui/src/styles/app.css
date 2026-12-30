@@ -699,18 +699,50 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .question-text { min-width: 0; max-width: 100%; padding: 8px 14px 9px; border-radius: 18px 18px 5px 18px; background: var(--bubble); font-size: 14px; font-weight: 450; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
 .answer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; scroll-margin-bottom: 16px }
 .answer-text { margin: 0; font-size: 14.5px; line-height: 1.62; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
-.answer-md { display: grid; gap: 10px; white-space: normal }
-.answer-md p { margin: 0; white-space: pre-wrap }
-.answer-md h3 { margin: 4px 0 0; font-size: 15.5px; font-weight: 600; line-height: 1.35 }
-.answer-md h4 { margin: 4px 0 0; font-size: 14.5px; font-weight: 600; line-height: 1.4 }
-.answer-md ul, .answer-md ol { display: grid; gap: 4px; margin: 0; padding-left: 20px }
+.answer-md { white-space: normal }
+/* More room around a section than inside it, so a long answer reads as parts. A heading sits close to what it names. */
+.answer-md > * { margin: 0 }
+.answer-md > * + * { margin-top: 12px }
+.answer-md p { white-space: pre-wrap }
+.answer-md h3 { font-size: 17px; font-weight: 650; line-height: 1.3; letter-spacing: -.008em }
+.answer-md h4 { font-size: 15px; font-weight: 650; line-height: 1.4 }
+.answer-md > * + h3 { margin-top: 28px }
+.answer-md > * + h4 { margin-top: 22px }
+.answer-md > h3 + * { margin-top: 10px }
+.answer-md > h4 + * { margin-top: 5px }
+.answer-md > h4 + h3, .answer-md > h4 + h4 { margin-top: 18px }
+.answer-md ul, .answer-md ol { padding-left: 22px }
+.answer-md ul { list-style: disc }
 .answer-md li { white-space: pre-wrap }
+.answer-md li + li { margin-top: 6px }
+.answer-md li::marker { color: var(--text-3) }
+.answer-md ol > li::marker { font-variant-numeric: tabular-nums; font-weight: 600 }
+.answer-md li[data-level="1"] { margin-left: 20px; list-style-type: circle }
+.answer-md li[data-level="2"] { margin-left: 40px; list-style-type: circle }
+.answer-md > ol + ul, .answer-md > ul + ul { margin-top: 6px }
+.answer-md > ul + ol, .answer-md > ol + ol { margin-top: 14px }
+/* Lines that each open with a label need no bullet as well. */
+.answer-md ul.is-labelled { padding-left: 0; list-style: none }
+.answer-md ul.is-labelled li[data-level] { margin-left: 22px; list-style: none }
+.answer-label { color: var(--text-2); font-size: .93em; font-weight: 600 }
+/* Where the words came from: the source's name, small and out of the way. Its title is in the tooltip. */
+.source-chip { display: inline-block; max-width: 100%; padding: 0 7px; border-radius: 6px; background: var(--active); color: var(--text-2); font-size: 11.5px; font-weight: 500; line-height: 18px; white-space: nowrap; vertical-align: 1px; cursor: pointer; transition: background .12s, color .12s }
+.source-chip:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text) }
+.source-chip-name { display: inline-block; max-width: 168px; overflow: hidden; text-overflow: ellipsis; vertical-align: top }
+.source-chip.is-awaited { width: 58px; height: 18px; vertical-align: -3px; cursor: default; animation: chip-await 1.4s ease-in-out infinite }
+.source-chip.is-awaited.is-title { width: 180px }
+.answer-sources { display: block; line-height: 24px }
+@keyframes chip-await { 50% { opacity: .45 } }
+/* Words fade in as they are let out (use-revealed-text.ts). Only opacity moves, so nothing shifts under the reader. */
+.word-in { animation: word-in .42s cubic-bezier(.2, .6, .3, 1) both }
+@keyframes word-in { from { opacity: 0 } }
+@media (prefers-reduced-motion: reduce) { .word-in, .source-chip.is-awaited { animation: none } }
 .answer-md strong { font-weight: 600 }
-.answer-md blockquote { margin: 0; padding: 2px 0 2px 12px; border-left: 2.5px solid var(--line-strong); color: var(--text-2); white-space: pre-wrap }
+.answer-md blockquote { padding: 2px 0 2px 12px; border-left: 2.5px solid var(--line-strong); color: var(--text-2); white-space: pre-wrap }
 .answer-md code { padding: 1px 5px; border-radius: 5px; background: var(--active); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em }
-.answer-md pre { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); overflow-x: auto; font-size: 12.5px; line-height: 1.5; white-space: pre }
+.answer-md pre { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); overflow-x: auto; font-size: 12.5px; line-height: 1.5; white-space: pre }
 .answer-md pre code { padding: 0; background: transparent; font-size: inherit }
-.answer-md hr { width: 100%; height: 1px; margin: 4px 0; border: 0; background: var(--line) }
+.answer-md hr { height: 1px; border: 0; background: var(--line) }
 .answer-table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--raised) }
 .answer-table { width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 1.45 }
 .answer-table th, .answer-table td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top }
@@ -725,7 +757,7 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .answer-error { padding: 8px 11px; border-radius: 9px; background: var(--error-soft) }
 .answer > .working, .answer > .activity { margin: 0 }
 /* A citation is a link in the sentence, so it wraps with the words around it. */
-.citation { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent); text-decoration-thickness: 1.5px; text-underline-offset: 3px; border-radius: 3px; cursor: pointer }
+.citation { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); text-decoration-thickness: 1px; text-underline-offset: 3px; border-radius: 3px; cursor: pointer }
 .citation:hover { color: var(--accent); text-decoration-color: currentColor }
 .citation-btn { display: inline; padding: 0; border: 0; background: transparent; font: inherit; text-align: left }
 .citation-gone { color: var(--text-3); text-decoration-color: var(--line-strong); cursor: default }
