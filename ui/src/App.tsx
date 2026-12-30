@@ -9,6 +9,7 @@ import { settingsAnchorFromHash, settingsSectionFromHash, type SettingsSection }
 import { connectionsSectionFromHash, sourceSettingsIdFromHash, type ConnectionsSection } from './lib/connections-nav.ts';
 import { DIRECTORY_SEARCH_EVENT } from './lib/directory-search.ts';
 import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
+import { refreshAgentStatus } from './lib/agent.ts';
 import { inApp, native } from './lib/native.ts';
 import { chooseTextSize, stepTextSize, textSize, textSizeKey } from './lib/text-size.ts';
 import { PlaybackProvider } from './lib/podcast-playback.tsx';
@@ -653,6 +654,14 @@ export function App() {
     const timer = setInterval(() => void loadKeys().catch(() => {}), 5000);
     return () => clearInterval(timer);
   }, [keysUnsettled, loadKeys]);
+
+  // What views were told while keys were locked, such as that an agent isn't ready, is out of date once they open.
+  const keysWereUnsettled = useRef(false);
+  useEffect(() => {
+    if (server?.state !== 'running' || keys === null) return;
+    if (keysWereUnsettled.current && !keysUnsettled) { refreshAgentStatus(); bumpEpoch(); }
+    keysWereUnsettled.current = keysUnsettled;
+  }, [bumpEpoch, keys, keysUnsettled, server?.state]);
 
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsModal !== null;

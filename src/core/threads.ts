@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { ProviderBusyError } from '../connectors/api-http.js';
 import { neverConnected } from '../connectors/network.js';
+import { CredentialsUnavailable } from './credentials.js';
 import { postDetails } from './posts.js';
 import type { Connector, IncomingThread, IncomingThreadNode, IncomingThreadPost, Item, PostDetails, ThreadContext, ThreadCost, ThreadLimits, ThreadNode, ThreadView } from './types.js';
 
@@ -185,7 +186,8 @@ export class Threads {
   private async fetch(item: Item, cost: ThreadCost | null): Promise<ThreadView> {
     const connector = this.host.connector(item.connectorId)!;
     const failed = (error: string) => ({ ...this.read(item.id), error });
-    const access = await this.host.access(item.connectorId).catch(() => null);
+    const access = await this.host.access(item.connectorId).catch(error => error instanceof CredentialsUnavailable ? 'locked' as const : null);
+    if (access === 'locked') return failed(`Saved keys are locked or can't be read, so ${connector.name}'s conversations can't be read right now.`);
     if (!access) return failed(`${connector.name} isn't connected, so its conversations can't be read.`);
     let reservation: ThreadReservation | null = null;
     if (cost && this.host.reserve) {
