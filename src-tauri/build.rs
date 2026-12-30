@@ -23,6 +23,7 @@ const COMMANDS: &[&str] = &[
     "browser_open",
     "browser_place",
     "browser_go",
+    "browser_reader",
     "browser_close",
     "browser_state",
     "home_frame",

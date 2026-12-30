@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { HostSettings, OwnBackup, PageState, ServerStatus, TailscaleStatus, UpdateState } from './types.ts';
+import type { ReaderAction, ReaderLook, ReaderOutcome } from './reading-mode.ts';
 
 export interface NativeSpeechVoice {
   voiceURI: string;
@@ -34,7 +35,8 @@ const previewTailscale = (): TailscaleStatus => ({
   served: Boolean(previewSettings.tailscaleOrigin), conflict: false, funnel: false,
 });
 let previewAutostart = false;
-let previewPage: PageState = { url: null, title: null, loading: false, notice: null, error: null };
+const NO_PREVIEW_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0 };
+let previewPage: PageState = NO_PREVIEW_PAGE;
 const previewPageListeners = new Set<(page: PageState) => void>();
 const setPreviewPage = (page: PageState): PageState => {
   previewPage = page;
@@ -110,12 +112,16 @@ export const native = {
     window.open(url, '_blank', 'noopener,noreferrer');
     return Promise.resolve();
   },
-  browserOpen: (url: string): Promise<PageState> => inApp ? invoke('browser_open', { url }) : Promise.resolve(setPreviewPage({ url, title: null, loading: false, notice: null, error: null })),
+  browserOpen: (url: string): Promise<PageState> => inApp ? invoke('browser_open', { url }) : Promise.resolve(setPreviewPage({ ...NO_PREVIEW_PAGE, url, load: previewPage.load + 1 })),
   browserPlace: (bounds: { x: number; y: number; width: number; height: number } | null): Promise<void> => inApp ? invoke('browser_place', { bounds }) : Promise.resolve(),
   browserGo: (action: 'back' | 'forward' | 'reload'): Promise<void> => inApp ? invoke('browser_go', { action }) : Promise.resolve(),
+  /** Reading mode, run by the shell inside the page. A preview has no page to run it in. */
+  browserReader: (action: ReaderAction, look?: ReaderLook, auto = false): Promise<ReaderOutcome> => inApp
+    ? invoke('browser_reader', { action, look: look ?? null, auto })
+    : Promise.resolve(action === 'show' ? 'noArticle' : 'hidden'),
   browserClose: async (): Promise<void> => {
     if (inApp) return invoke('browser_close');
-    setPreviewPage({ url: null, title: null, loading: false, notice: null, error: null });
+    setPreviewPage({ ...NO_PREVIEW_PAGE, load: previewPage.load });
   },
   browserState: (): Promise<PageState> => inApp ? invoke('browser_state') : Promise.resolve(previewPage),
   onBrowserState: (handler: (page: PageState) => void): (() => void) => {
