@@ -1,0 +1,50 @@
+---
+// One picture of the app, light and dark. `name` is either a whole screenshot in src/assets/screens (2880 by
+// 1800) or a pane cut from one into src/assets/crops (see `crops` in astro.config.mjs). `wide` names another
+// picture to show from 900 pixels up, so a phone gets a pane it can read and a computer the whole window.
+// The dark sources follow the system until someone picks a theme, and then public/site.js points them at that
+// choice, so only the picture that shows is downloaded.
+import { getImage } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+
+interface Props {
+  name: string;
+  wide?: string;
+  alt: string;
+  eager?: boolean;
+  sizes?: string;
+  wideSizes?: string;
+}
+
+const { name, wide, alt, eager = false, sizes = '(min-width: 900px) 560px, 92vw', wideSizes = '(min-width: 1260px) 640px, 52vw' } = Astro.props;
+const screens = import.meta.glob<{ default: ImageMetadata }>('../assets/screens/*.png', { eager: true });
+const crops = import.meta.glob<{ default: ImageMetadata }>('../assets/crops/*.png', { eager: true });
+const file = (picture: string, scheme: 'light' | 'dark') => {
+  const found = crops[`../assets/crops/${picture}-${scheme}.png`] ?? screens[`../assets/screens/${picture}-${scheme}.png`];
+  if (!found) throw new Error(`No picture named ${picture}-${scheme}.png in src/assets/crops or src/assets/screens`);
+  return found.default;
+};
+const widthsFor = (image: ImageMetadata) => [400, 600, 800, 1200, 1600, 2400, image.width].filter((w, i, all) => w <= image.width && all.indexOf(w) === i);
+
+async function sources(picture: string, pictureSizes: string, media?: string) {
+  const out = [];
+  for (const scheme of ['dark', 'light'] as const) {
+    const image = file(picture, scheme);
+    for (const format of ['avif', 'webp'] as const) {
+      const set = await getImage({ src: image, format, widths: widthsFor(image), quality: format === 'avif' ? 62 : 84 });
+      out.push({ scheme, format, srcset: set.srcSet.attribute, width: image.width, height: image.height, media, sizes: pictureSizes });
+    }
+  }
+  return out;
+}
+
+const list = [...(wide ? await sources(wide, wideSizes, '(min-width: 900px)') : []), ...await sources(name, sizes)];
+const base = file(name, 'light');
+const fallback = await getImage({ src: base, format: 'webp', width: Math.min(800, base.width), quality: 84 });
+---
+<picture>
+  {list.map(s => s.scheme === 'dark'
+    ? <source data-dark={s.media ?? ''} media={s.media ? `${s.media} and (prefers-color-scheme: dark)` : '(prefers-color-scheme: dark)'} type={`image/${s.format}`} srcset={s.srcset} sizes={s.sizes} width={s.width} height={s.height} />
+    : <source media={s.media} type={`image/${s.format}`} srcset={s.srcset} sizes={s.sizes} width={s.width} height={s.height} />)}
+  <img src={fallback.src} width={base.width} height={base.height} alt={alt} loading={eager ? 'eager' : 'lazy'} decoding="async" fetchpriority={eager ? 'high' : undefined} />
+</picture>

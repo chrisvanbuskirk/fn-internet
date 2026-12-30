@@ -1,7 +1,8 @@
 ---
 import { getImage } from 'astro:assets';
 import Base from '../layouts/Base.astro';
-import Shot from '../components/Shot.astro';
+import Pair from '../components/Pair.astro';
+import Icon from '../components/Icon.astro';
 import cover from '../assets/screens/websites-light.png';
 import pkg from '../../../package.json';
 
@@ -15,19 +16,22 @@ const card = await getImage({ src: cover, format: 'png', width: 1200 });
 const downloads = [
   {
     name: 'macOS',
-    note: 'macOS 12 or newer. Signed and notarized, with signed in-app updates.',
-    primary: { label: 'Apple Silicon (.dmg)', href: asset(`fn-internet_${VERSION}_aarch64.dmg`) },
-    more: [{ label: 'Intel (.dmg)', href: asset(`fn-internet_${VERSION}_x64.dmg`) }],
+    needs: 'macOS 12 or newer',
+    note: 'Signed and notarized, with signed updates inside the app.',
+    primary: { label: 'Apple silicon', href: asset(`fn-internet_${VERSION}_aarch64.dmg`) },
+    more: [{ label: 'Intel', href: asset(`fn-internet_${VERSION}_x64.dmg`) }],
   },
   {
     name: 'Windows',
-    note: 'Windows 10 or 11 (64-bit). Preview build (unsigned), so SmartScreen may ask you to confirm on first run.',
-    primary: { label: 'Windows installer (.exe)', href: asset(`fn-internet_${VERSION}_x64-setup.exe`) },
+    needs: 'Windows 10 or 11, 64-bit',
+    note: 'An unsigned preview, so SmartScreen may ask you to confirm the first time.',
+    primary: { label: 'Installer', href: asset(`fn-internet_${VERSION}_x64-setup.exe`) },
     more: [],
   },
   {
     name: 'Linux',
-    note: '64-bit x86_64 preview build. AppImage supports signed in-app updates; .deb and .rpm update by reinstalling.',
+    needs: '64-bit x86_64',
+    note: 'A preview. The AppImage gets signed updates inside the app; .deb and .rpm update by reinstalling.',
     primary: { label: 'AppImage', href: asset(`fn-internet_${VERSION}_amd64.AppImage`) },
     more: [
       { label: '.deb', href: asset(`fn-internet_${VERSION}_amd64.deb`) },
@@ -55,51 +59,28 @@ const releaseHighlights = [
   },
 ];
 
-const sections = [
-  { name: 'Websites', text: 'Full articles pulled in cleanly from public feeds without pop-ups or clutter. Organize feeds into folders, automatically skip paywalls, tune per-site fetching, and save any web page to read later.', icon: 'M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z' },
-  { name: 'Podcasts', text: 'Download episodes, make searchable transcripts on your own computer, skip sponsor ads, shorten silences, and export audio clips.', icon: 'M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3' },
-  { name: 'YouTube', text: 'Only the channels you subscribe to, newest first. No recommended rabbit holes and nothing queued up behind what you came to watch.', icon: 'M2.5 17a24 24 0 0 1 0-10 2 2 0 0 1 1.4-1.4 50 50 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24 24 0 0 1 0 10 2 2 0 0 1-1.4 1.4 50 50 0 0 1-16.2 0A2 2 0 0 1 2.5 17ZM10 15l5-3-5-3Z' },
-  { name: 'People', text: 'Everyone you follow on X, Bluesky, and Mastodon in one calm list. Put favorites first and quiet anyone without unfollowing.', icon: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75' },
-  { name: 'Saved', text: 'Bookmark anything in your library or save any link by address to read later. Saved items stay even after older items expire.', icon: 'm19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z' },
-];
+// What the badge and the download panel call this release: "beta 7" for 0.4.0-beta.7, else the version.
+const beta = VERSION.match(/-beta\.(\d+)$/);
+// The narrated video under the opening paragraph, in website/src/assets/video: fn-internet.mp4 and poster.jpg for
+// computers, fn-internet-phone.mp4 and poster-phone.jpg for phones, and captions.vtt for both. Until the computer's
+// cut is there, the page shows nothing in its place.
+const videoFiles = import.meta.glob('../assets/video/*.{mp4,jpg,vtt}', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
+const captionText = import.meta.glob('../assets/video/captions.vtt', { eager: true, query: '?raw', import: 'default' }) as Record<string, string>;
+const videoFile = (name: string) => videoFiles[`../assets/video/${name}`];
+const vtt = captionText['../assets/video/captions.vtt'];
+// What the narrator says, from the captions, for anyone who would rather read it.
+const narration = vtt ? vtt.split(/\r?\n\r?\n/).map((cue) => cue.split(/\r?\n/).filter((line) => line && !/^WEBVTT|^\d+$|-->/.test(line)).join(' ')).filter(Boolean) : [];
+const film = videoFile('fn-internet.mp4') && videoFile('poster.jpg') ? {
+  wide: { mp4: videoFile('fn-internet.mp4'), poster: videoFile('poster.jpg') },
+  phone: videoFile('fn-internet-phone.mp4') && videoFile('poster-phone.jpg') ? { mp4: videoFile('fn-internet-phone.mp4'), poster: videoFile('poster-phone.jpg') } : null,
+  vtt: videoFile('captions.vtt'),
+} : null;
+const RELEASE = beta ? `beta ${beta[1]}` : TAG;
+const mac = downloads[0].primary.href;
+const windows = downloads[1].primary.href;
+const linux = downloads[2].primary.href;
+const forOs = { macOS: 'mac', Windows: 'windows', Linux: 'linux' } as Record<string, string>;
 
-const features = [
-  {
-    id: 'today',
-    shot: 'today',
-    title: 'A daily selection that actually ends',
-    text: 'Today picks up to 20 items across your websites, podcasts, videos, and people, with a plain reason for each pick. Once the morning’s first refresh is in, it stays put through reloads and later refreshes until you ask for a new selection, so you can finish reading and close the app.',
-    alt: 'Today in fn internet: a short list grouped by website, with a NASA article about a cloud where stars are forming open beside it.',
-  },
-  {
-    id: 'podcasts',
-    shot: 'podcasts',
-    title: 'Podcasts that work for you',
-    text: 'Download episodes for offline listening, line them up in Up Next, play at your preferred speed, and jump back into Recently Played shows right where you left off. Transcribe shows on your own computer, search across every word, shorten silences, skip intros and outros, set a sleep timer, and skip sponsor ads automatically. You can export audio clips, or have the agent find sponsor reads for you to approve.',
-    alt: 'Podcasts in fn internet: recent episodes from several shows, with one episode’s download, Up Next, and transcript controls and its notes.',
-  },
-  {
-    id: 'people',
-    shot: 'people',
-    title: 'Social media without the algorithm',
-    text: 'Everyone you follow on X, Bluesky, and Mastodon lives in one People section. Read posts as a single chronological list or go person by person. Favorites stay at the top, quieted accounts stay out of sight, and neither touches who you follow. Paid X collection runs under a hard daily budget you control.',
-    alt: 'People in fn internet: everyone followed on Bluesky, most recent first, with one observatory’s posts open beside the list.',
-  },
-  {
-    id: 'youtube',
-    shot: 'youtube',
-    title: 'Your channels, and nothing else',
-    text: 'YouTube here is just the channels you chose, newest first, with chapters and clean playback. Nothing is recommended, nothing autoplays behind what you came to watch, and nothing fights for the next hour of your day.',
-    alt: 'YouTube in fn internet: new videos from subscribed channels, with one video open beside the list.',
-  },
-  {
-    id: 'add',
-    shot: 'connections',
-    title: 'Bring everything in without the hassle',
-    text: 'On first launch, a full-window setup wizard lets you pick what you want to follow, tap starter tiles, search Apple Podcasts by name, drop an export file or a Google Takeout .zip (with checkboxes to leave out channels you do not want), connect Bluesky or Mastodon, and watch your first posts arrive. Later, Connections lets you browse categories or paste any link.',
-    alt: 'Connections in fn internet: a directory of featured websites, podcasts, and YouTube channels in categories, each with an add button.',
-  },
-];
 ---
 <Base
   title="fn internet: a functional internet, in one private app"
@@ -110,162 +91,184 @@ const features = [
   imageAlt="fn internet with a website open: the sidebar lists Home, Today, Everything, Saved, People, YouTube, Podcasts, and websites beside an article."
 >
   <section class="hero">
-    <div class="wrap">
-      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>{TAG} · Public beta · open source · MIT</p>
-      <h1>A functional internet.</h1>
-      <p class="lede">fn internet gathers the websites, podcasts, videos, and people you choose into one quiet app on your own computer. Strip out the ads, trackers, and algorithmic clutter, keep your data private, and work alongside your own AI agent.</p>
-      <div class="actions">
-        <a class="btn btn-primary" href="#download">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16" /></svg>
-          <span>Download {TAG}</span>
-        </a>
-        <a class="btn" href="/docs/">Read the guides</a>
-      </div>
-    </div>
-    <div class="wrap hero-shot">
-      <div class="shot-bar">
-        <span>The app, with a library of public sources</span>
-        <div class="theme" role="group" aria-label="Theme" data-theme-group="chosen">
-          <button type="button" data-theme-set="auto" aria-pressed="true">Auto</button>
-          <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
-          <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+    <div class="w">
+      <div>
+        <a class="badge" href="#whats-new">New in {RELEASE}: {releaseHighlights[0].title}</a>
+        <h1><span>A functional</span><span class="second">internet.</span></h1>
+        <p class="tag">Read the day. Then close the app.</p>
+        <p class="lede">fn internet brings the sites you read, the people you follow, your podcasts, and your YouTube channels into one library on your own computer. An agent works across all of it with you, pulls the threads together, and searches the web when you ask. Run it on the Claude, Codex, or Grok plan you already have, or on a model that never leaves your own machines. Then reach it from your other devices, privately, over Tailscale.</p>
+        <div class="acts for-computer">
+          <a class="pill go dl-os" data-for="mac" href={mac}><Icon name="down" />Download for Mac</a>
+          <a class="pill go dl-os" data-for="windows" href={windows}><Icon name="down" />Download for Windows</a>
+          <a class="pill go dl-os" data-for="linux" href={linux}><Icon name="down" />Download for Linux</a>
+          <a class="pill go dl-any" href="#download"><Icon name="down" />Download</a>
+          <a class="pill line" href="/docs/">Read the guides</a>
+        </div>
+        <p class="fine for-computer">
+          <span class="dl-os" data-for="mac">For Macs with Apple silicon, macOS 12 or newer. </span>
+          <span class="dl-os" data-for="windows">Windows 10 or 11, 64-bit, an unsigned preview. </span>
+          <span class="dl-os" data-for="linux">The AppImage, for 64-bit x86. </span>
+          Free and open source, <span class="v">version {VERSION}</span>. <a href="#download">All downloads</a>
+        </p>
+        <div class="acts for-phone">
+          <button class="pill go" type="button" data-share><Icon name="share" /><span data-label>Send to my computer</span></button>
+          <a class="pill line" href="#inside">See what’s inside</a>
         </div>
       </div>
-      <Shot name="websites" eager alt="fn internet with a website open: the sidebar lists Home, Today, Everything, Saved, People, YouTube, Podcasts, and websites. A list of space articles is beside one article with its photograph and text." />
+      <div class="stage">
+        <div class="device">
+          <div class="bar" aria-hidden="true"><i></i><i></i><i></i>Today</div>
+          <div class="screen">
+            <Pair name="today-list" wide="today" eager sizes="92vw" wideSizes="(min-width: 1260px) 560px, 44vw" alt="Today in fn internet: a short list for Tuesday, December 29, grouped by website, from Daring Fireball, Kottke, Ars Technica, The Verge, and NASA, with NASA’s article about Orion A open beside it on a computer." />
+          </div>
+          <div class="base" aria-hidden="true"></div>
+        </div>
+        <p class="callout">Up to 20 picks a day, each with a plain reason. Then it ends.</p>
+      </div>
     </div>
   </section>
 
-  <section class="band" id="sections">
-    <div class="wrap">
-      <h2>The internet shouldn’t fight you for every article</h2>
-      <p class="sub">Reading one story or listening to one episode now means wading through pop-ups, trackers, sponsor reads, and feeds designed to keep you scrolling. fn internet isn’t just another RSS reader or podcast player. It brings everything you actually chose into one private library so you can read, listen, and research on your own terms.</p>
-      <ul class="kinds">
-        {sections.map(section => (
-          <li>
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={section.icon} /></svg>
-            <h3>{section.name}</h3>
-            <p>{section.text}</p>
-          </li>
-        ))}
-      </ul>
-    </div>
-  </section>
-
-  {features.map(feature => (
-    <section class="feature" id={feature.id}>
-      <div class="wrap">
-        <div class="feature-head">
-          <h2>{feature.title}</h2>
-          <p>{feature.text}</p>
-        </div>
-        <Shot name={feature.shot} alt={feature.alt} />
+  {film && (
+    <section class="sec band" id="how">
+      <div class="w">
+        <p class="kick">How it fits together</p>
+        <h2>fn internet in 50 seconds</h2>
+        <figure class={film.phone ? 'film two' : 'film'}>
+          {film.phone && (
+            <video class="cut-phone" controls playsinline preload="none" data-poster={film.phone.poster} width="1080" height="1350" aria-label="fn internet in 50 seconds, narrated">
+              <source src={film.phone.mp4} type="video/mp4" />
+              {film.vtt && <track kind="captions" srclang="en" label="English" src={film.vtt} />}
+            </video>
+          )}
+          <video class="cut-wide" controls playsinline preload="none" data-poster={film.wide.poster} width="1920" height="1080" aria-label="fn internet in 50 seconds, narrated">
+            <source src={film.wide.mp4} type="video/mp4" />
+            {film.vtt && <track kind="captions" srclang="en" label="English" src={film.vtt} />}
+          </video>
+        </figure>
+        {narration.length > 0 && (
+          <details class="script">
+            <summary>Read what it says</summary>
+            <p>{narration.join(' ')}</p>
+          </details>
+        )}
       </div>
     </section>
-  ))}
+  )}
 
-  <section class="band" id="agent">
-    <div class="wrap">
-      <h2>Your own AI agent, working on your library</h2>
-      <p class="sub">Connect the Claude Code, Codex, or Grok Build plan you already have, point at a self-hosted Local or Tailscale OpenAI-compatible model server (LM Studio, Ollama, llama.cpp, vLLM, or MLX), or use the app with no agent at all. Research across your articles, podcast transcripts, notes, and social posts, organize your feeds, or build a custom Home page.</p>
-      <ul class="facts">
-        <li>
-          <h3>Research with real citations</h3>
-          <p>Ask questions across articles, podcast transcripts, notes, and social posts using @ and # library mentions, and get clickable links straight to the story or exact timestamp.</p>
-        </li>
-        <li>
-          <h3>Quick edits with Undo, cards for everything big</h3>
-          <p>Everyday edits you ask for, like saving, filing a website in a folder, or adding episodes to Up Next, happen at once with one-click Undo. Anything that spends money, sends something, or removes data waits for your Yes on a card that says what will happen.</p>
-        </li>
-        <li>
-          <h3>Home, automations &amp; audio briefings</h3>
-          <p>On a Mac, Home shows the day as a front page, a newspaper, cards, and more, and the agent can give it a new look when you ask, with Undo. Automations write briefings and living dossiers on your schedule. Articles and answers can be read aloud, and a note can become an audio briefing. <a href="/docs/audio">Read aloud &amp; audio guide</a></p>
-        </li>
-        <li>
-          <h3>Private by default</h3>
-          <p>Every section has its own sharing switch, so the agent never sees anything you keep private. Safety rules are enforced in the app itself, not just in a prompt.</p>
-        </li>
+  <section class="sec night" id="inside">
+    <div class="w">
+      <p class="kick">One quiet app</p>
+      <h2>Everything you follow. Nothing you didn’t.</h2>
+      <p class="say">Websites, podcasts, people, and YouTube channels share one private library on your computer, with search across all of it and anything you save kept for later.</p>
+      <div class="cards">
+        <article class="card" id="websites">
+          <Pair name="article" wide="websites" wideSizes="(min-width: 1260px) 540px, 44vw" sizes="80vw" alt="fn internet with a NASA article open: Webb Telescope Brings Hidden Stars to Light, with its photograph." />
+          <div class="row"><h3>Websites</h3><p>The whole article, and nothing around it.</p></div>
+        </article>
+        <article class="card" id="podcasts">
+          <Pair name="episode" wide="podcasts" wideSizes="(min-width: 1260px) 540px, 44vw" sizes="80vw" alt="fn internet with an episode of This American Life open, with Download to listen, Up Next, and its transcript." />
+          <div class="row"><h3>Podcasts</h3><p>Transcripts made on your computer. Sponsor reads skipped.</p></div>
+        </article>
+        <article class="card" id="people">
+          <Pair name="people-list" wide="people" wideSizes="(min-width: 1260px) 540px, 44vw" sizes="80vw" alt="People in fn internet: Science Magazine, The Verge, New Scientist, and other organizations on Bluesky, newest first." />
+          <div class="row"><h3>People</h3><p>Bluesky, Mastodon, and X, newest first.</p></div>
+        </article>
+        <article class="card" id="youtube">
+          <Pair name="video" wide="youtube" wideSizes="(min-width: 1260px) 540px, 44vw" sizes="80vw" alt="fn internet with a Tom Scott video open: Aboard the sea forts that once housed radio pirates." />
+          <div class="row"><h3>YouTube</h3><p>Only your channels. Nothing autoplays.</p></div>
+        </article>
+        <article class="card span" id="ask">
+          <Pair name="agent-chat" wide="agent" wideSizes="(min-width: 1260px) 1120px, 92vw" sizes="80vw" alt="The agent in fn internet answering “What have my sources said about exoplanets in the past week? A few sentences, with links.” Its three short paragraphs link an Ars Technica article, Bluesky posts from Nature, New Scientist, and ESO, and an episode of Ologies." />
+          <div class="row"><h3>Agent</h3><p>Ask across all of it, with links to the sources.</p></div>
+        </article>
+      </div>
+      <p class="swipe for-phone" aria-hidden="true">Swipe for more</p>
+    </div>
+  </section>
+
+  <section class="sec" id="agent">
+    <div class="w split">
+      <div>
+        <p class="kick">Your own agent</p>
+        <h2>An agent that works on your library</h2>
+        <p class="say">Bring the Claude Code, Codex, or Grok Build plan you already have, or a model you run yourself with LM Studio, Ollama, or another server on your own network. Or use the app with no agent at all.</p>
+        <a class="more" href="/docs/account-setup">Connect an agent <Icon name="arrow" size={18} /></a>
+      </div>
+      <ul class="tiles">
+        <li><span class="t"><Icon name="chat" /></span><h3>Answers with sources</h3><p>Ask across articles, transcripts, notes, and posts, and get links to the story or the exact minute.</p></li>
+        <li><span class="t"><Icon name="undo" /></span><h3>Undo for small things</h3><p>Saving or filing happens at once, with Undo. Anything that spends, sends, or removes waits for your Yes.</p></li>
+        <li><span class="t"><Icon name="clock" /></span><h3>Briefings on a schedule</h3><p>Automations write briefings and living notes, and a note can become an audio briefing.</p></li>
+        <li><span class="t"><Icon name="switch" /></span><h3>Only what you share</h3><p>Each section has its own sharing switch, enforced by the app, not by a prompt.</p></li>
       </ul>
     </div>
   </section>
 
-  <section class="plain" id="private">
-    <div class="wrap">
-      <h2>Your data, behind your own walls</h2>
-      <p class="sub">No account to sign up for, no cloud service tracking what you read, and no middleman between you and your content.</p>
+  <section class="sec band" id="private">
+    <div class="w split">
+      <div>
+        <p class="kick">Private by design</p>
+        <h2>It stays on your computer</h2>
+        <p class="say">No account to sign up for, no cloud service tracking what you read, and no middleman between you and what you follow.</p>
+      </div>
       <ul class="facts">
-        <li>
-          <h3>Stored on your own computer</h3>
-          <p>Your entire library lives in one private file on your own machine, with fast full-text search, weekly backups you can restore from inside the app, and rules you set for how long older items stay around.</p>
-        </li>
-        <li>
-          <h3>Private on your iPhone &amp; iPad</h3>
-          <p>Keep the app running on a Mac at home and read, listen, and chat from your iPhone, iPad, or another Mac over Tailscale. Your library never touches the public internet. <a href="/docs/tailscale">Set up Tailscale</a></p>
-        </li>
-        <li>
-          <h3>Your keys stay on your device</h3>
-          <p>Sign-ins and API keys are encrypted with a key kept in your computer’s own credential store, and each goes only to the service it belongs to.</p>
-        </li>
-        <li>
-          <h3>Open source, no lock-in</h3>
-          <p>Export your subscriptions anytime as standard OPML, keep full backups of your library, or inspect every line of code on GitHub. <a href={`${GITHUB}/tree/main/docs`}>Developer docs</a></p>
-        </li>
+        <li><Icon name="file" size={24} /><div><h3>One private library</h3><p>On your machine, with full-text search and weekly backups you can restore from inside the app.</p></div></li>
+        <li><Icon name="phone" size={24} /><div><h3>Your phone, over Tailscale</h3><p>Leave it running at home and read from your iPhone or iPad on your own private network. <a href="/docs/tailscale">Set up Tailscale</a></p></div></li>
+        <li><Icon name="key" size={24} /><div><h3>Keys stay put</h3><p>Sign-ins and API keys are encrypted with a key in your computer’s own credential store.</p></div></li>
+        <li><Icon name="export" size={24} /><div><h3>No lock-in</h3><p>Export your subscriptions as OPML, keep full backups, and read every line of code on GitHub.</p></div></li>
       </ul>
     </div>
   </section>
 
-  <section class="band" id="download">
-    <div class="wrap">
-      <h2>Download fn internet</h2>
-      <p class="sub">Version {VERSION} (macOS Beta; Windows &amp; Linux preview). Free, open source, and MIT licensed. Every release includes SHA256 checksums and signed in-app updates. Until a 1.0 contract freeze occurs, breaking changes to the HTTP API, MCP tools, and client conformance remain possible.</p>
-      <div class="release-card" aria-labelledby="release-card-heading">
-        <div class="release-card-head">
-          <div>
-            <p class="release-badge">Latest release · {TAG}</p>
-            <h3 id="release-card-heading">What’s new in {TAG}</h3>
-          </div>
-          <a class="btn" href={`${RELEASES}/tag/${TAG}`}>Full release notes</a>
+  <section class="sec" id="download">
+    <div class="w">
+      <div class="ready">
+        <img class="ready-icon" src="/favicon.svg" width="84" height="84" alt="">
+        <h2>Ready for a quieter internet?</h2>
+        <p class="say for-computer">Free and open source for your computer. Version {VERSION} is a beta on macOS and a preview on Windows and Linux, with signed updates and SHA256 checksums.</p>
+        <p class="say for-phone">fn internet runs on a Mac, Windows, or Linux computer. Send yourself the link, and once it’s running at home, read from your phone over Tailscale.</p>
+        <div class="acts for-phone">
+          <button class="pill go" type="button" data-share><Icon name="share" /><span data-label>Send to my computer</span></button>
+          <a class="pill line" href="/docs/tailscale">How phones connect</a>
         </div>
-        <ul class="release-list">
-          {releaseHighlights.map(item => (
-            <li>
-              <strong>{item.title}</strong>
-              <p>{item.text}</p>
+        <p class="phone-note for-phone">For macOS 12 or newer, Windows 10 or 11, and 64-bit Linux.</p>
+        <ul class="platforms for-computer">
+          {downloads.map(platform => (
+            <li data-for={forOs[platform.name]}>
+              <h3>{platform.name}</h3>
+              <p class="needs">{platform.needs}</p>
+              <p class="note">{platform.note}</p>
+              <div class="dl">
+                <a class="get" href={platform.primary.href}><Icon name="down" size={18} />{platform.primary.label}</a>
+                {platform.more.length > 0 && <p class="also">Also {platform.more.map(alt => <a href={alt.href}>{alt.label}</a>)}</p>}
+              </div>
             </li>
           ))}
         </ul>
-      </div>
-      <ul class="downloads">
-        {downloads.map(platform => (
-          <li>
-            <h3>{platform.name}</h3>
-            <p>{platform.note}</p>
-            <div class="dl-actions">
-              <a class="btn btn-primary" href={platform.primary.href}>{platform.primary.label}</a>
-              {platform.more.map(alt => (
-                <a class="btn" href={alt.href}>{alt.label}</a>
-              ))}
+        <div class="extra">
+          <details id="whats-new">
+            <summary>What’s new in {RELEASE}</summary>
+            <div class="open-in">
+              <ul class="notes">
+                {releaseHighlights.map(item => <li><strong>{item.title}.</strong> {item.text}</li>)}
+              </ul>
+              <p class="links"><a href={`${RELEASES}/tag/${TAG}`}>Full release notes</a><a href={`${RELEASES}/latest`}>All downloads &amp; checksums</a></p>
             </div>
-          </li>
-        ))}
-      </ul>
-      <div class="get get-source">
-        <div>
-          <h3>Or build from source</h3>
-          <p class="sub">Want to inspect the code, run headless, or build the Apple companion app? Clone the repository or browse all release files and checksums on GitHub. Bug reports are open on GitHub Issues during Beta; external pull requests remain closed during solo maintenance before 1.0.</p>
-          <div class="actions">
-            <a class="btn" href={`${RELEASES}/latest`}>All downloads &amp; checksums</a>
-            <a class="btn" href={`${GITHUB}/issues`}>Report a bug</a>
-            <a class="btn" href="/docs/overview">Start with the overview</a>
-          </div>
-        </div>
-        <div class="code">
-          <button type="button" class="copy" data-copy>Copy</button>
-          <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
-          <pre tabindex="0"><code>git clone https://github.com/chrisvanbuskirk/fn-internet.git
+          </details>
+          <details id="source">
+            <summary>Build it from source</summary>
+            <div class="open-in">
+              <div class="code">
+                <button type="button" class="copy" data-copy>Copy</button>
+                <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
+                <pre tabindex="0"><code>git clone https://github.com/chrisvanbuskirk/fn-internet.git
 cd fn-internet
 npm ci
 npm run desktop:dev</code></pre>
-          <p>Requires Node.js 24 or newer and Rust. Launches an isolated development library so nothing touches your personal files.</p>
+              </div>
+              <p>Needs Node.js 24 or newer and Rust. It starts an isolated development library, so nothing touches your own. Until 1.0, the HTTP API and MCP tools may still change in ways that break clients.</p>
+              <p class="links"><a href={`${GITHUB}/issues`}>Report a bug</a><a href="/docs/overview">Start with the overview</a></p>
+            </div>
+          </details>
         </div>
       </div>
     </div>
