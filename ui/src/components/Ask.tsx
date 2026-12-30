@@ -518,7 +518,11 @@ const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbou
  * What the agent wants to do, put to the person as a choice. The words are the app's own account of what happens, never
  * the model's, so a misled model can't misdescribe what a click does.
  */
-export function ProposalCard({ card, state: given, decision, message, notice, applyDisabled = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; applyDisabled?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
+/**
+ * `answering` says the answer this card came with is still being written. A card can be answered at once all the same:
+ * a yes to a search waits on the server for those last words, then runs, so the buttons never wait.
+ */
+export function ProposalCard({ card, state: given, decision, message, notice, answering = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; answering?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
   const { announce, fail, navigate } = useApp();
   const [audioRemoved, setAudioRemoved] = useState(false);
   const [removingAudio, setRemovingAudio] = useState(false);
@@ -575,8 +579,7 @@ export function ProposalCard({ card, state: given, decision, message, notice, ap
             <button
               type="button"
               className="reply reply-yes"
-              disabled={state === 'working' || applyDisabled}
-              title={applyDisabled ? 'Waiting for the current answer to finish…' : undefined}
+              disabled={state === 'working'}
               onClick={() => choose('apply')}
             >
               {applying
@@ -588,12 +591,15 @@ export function ProposalCard({ card, state: given, decision, message, notice, ap
             </button>
           </div>
           {applying && isAudioCost && <p className="hint" role="status">Synthesizing speech and saving MP3…</p>}
-          {applying && isWebSearch && (
-            <p className="hint" role="status">
-              Running web search…{' '}
-              <button type="button" className="text-btn working-stop" onClick={() => void stopChat(chatId ?? null).catch(fail)}>Stop</button>
-            </p>
-          )}
+          {applying && isWebSearch && (answering
+            // Stop here would stop the answer, which only lets the search start sooner, so it isn't offered until the search runs.
+            ? <p className="hint" role="status">Searches as soon as this answer ends.</p>
+            : (
+              <p className="hint" role="status">
+                Running web search…{' '}
+                <button type="button" className="text-btn working-stop" onClick={() => void stopChat(chatId ?? null).catch(fail)}>Stop</button>
+              </p>
+            ))}
           {state === 'open' && notice && <p className="hint" role="status">{notice}</p>}
           {until && <p className="hint">{until}</p>}
         </>
@@ -947,7 +953,7 @@ function LiveProposalCard({ threadKey, chatId, exchangeId, exchangeRunning, prop
       decision={decision}
       message={message}
       notice={notice}
-      applyDisabled={exchangeRunning && isWebSearchCard(proposal.card)}
+      answering={exchangeRunning}
       chatId={chatId}
       audioNoteId={audioNoteId}
       queueChanged={queueChanged}

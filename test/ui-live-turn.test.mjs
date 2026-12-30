@@ -126,7 +126,8 @@ test('unlinkedSearchLinks excludes feed rows and links already cited inline whil
 });
 
 test('storedWorkingLabel never claims Searching the web when web_search is pending, refused, or errored', () => {
-  assert.equal(storedWorkingLabel({ text: '', tools: [{ name: 'web_search', status: 'pending' }] }), 'Waiting for approval');
+  // The card can be answered at once, so the turn isn't waiting on anyone: the model is writing its last words.
+  assert.equal(storedWorkingLabel({ text: '', tools: [{ name: 'web_search', status: 'pending' }] }), 'Finishing the answer');
   assert.equal(storedWorkingLabel({ text: '', tools: [{ name: 'web_search', status: 'refused' }] }), 'Working');
   assert.equal(storedWorkingLabel({ text: '', tools: [{ name: 'web_search', status: 'error' }] }), 'Working');
 });
@@ -148,14 +149,14 @@ test('unlinkedSearchLinks matches AnswerText parser on balanced parens, undersco
   assert.equal(result.inlineCount, 3, 'all three prose URLs match AnswerText inline rendering');
   assert.deepEqual(result.items, [inUnclosedFence], 'URL inside unclosed code fence stays in SearchLinks instead of vanishing');
 
-  // Pending search card after an earlier succeeded web_search must report Waiting for approval.
+  // Pending search card after an earlier succeeded web_search reports the answer finishing, not a search.
   assert.equal(
     storedWorkingLabel({
       text: '',
       tools: [{ name: 'web_search', status: 'ok' }, { name: 'web_search', status: 'pending' }],
       links: [boldLabeled],
     }),
-    'Waiting for approval',
+    'Finishing the answer',
   );
 
   // Citation link whose label happens to be a verified URL keeps that web link visible in SearchLinks.

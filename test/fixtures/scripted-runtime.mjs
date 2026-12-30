@@ -1,7 +1,8 @@
 /**
  * Stands in for a CLI, with no login and no model. Each turn plays the next script, and a step does
  * what a misled model might try: `say` writes text, `call` calls a tool, `foreign` reports a tool
- * that is not ours, `fail` ends the turn, `crash` throws, and `hang` waits to be stopped.
+ * that is not ours, `fail` ends the turn, `crash` throws, `hang` waits to be stopped, and `wait` pauses for so many
+ * milliseconds, as a model does between a tool's result and its next words.
  */
 export class ScriptedRuntime {
   constructor(scripts, { id = 'scripted', name = 'Scripted', ready = true, problem = null, method = 'subscription', plan = 'test', models } = {}) {
@@ -27,6 +28,8 @@ export class ScriptedRuntime {
     this.inputs.push(input);
     signal.addEventListener('abort', () => { this.stopped += 1; }, { once: true });
     for (const step of this.scripts.shift() ?? []) {
+      if (signal.aborted) return;
+      if (step.wait) await new Promise(resolve => setTimeout(resolve, step.wait));
       if (signal.aborted) return;
       if (step.say) yield { type: 'text', text: step.say };
       if (step.call) this.results.push(await input.callTool(step.call.name, step.call.args));

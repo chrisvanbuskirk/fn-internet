@@ -562,7 +562,7 @@ test('search intent parser blocks negation, library-only scope, opinion verbs, r
   assert.equal(webSearchDecision('What are other outlets saying about this?', 'native', 'Kwanzaa celebrations').action, 'confirm');
 });
 
-test('pending web_search ends turn cleanly before done, retryable busy leaves card open, and approval holds lock/lease through search and continuation', async t => {
+test('pending web_search ends turn cleanly before done, and approval holds lock/lease through search and continuation', async t => {
   const { service, calls, state } = library(t, { keys: false });
   service.credentialSet('brave.apiKey', KEYS.brave);
   await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
@@ -592,23 +592,16 @@ test('pending web_search ends turn cleanly before done, retryable busy leaves ca
   const run = await agent.begin({ question: 'Let me know about other stories about Kwanzaa around the web.' });
   const events = [];
   let proposal;
-  let midTurnOutcome;
   let doneStatus;
   for await (const event of run(new AbortController().signal)) {
     events.push(event);
-    if (event.type === 'proposal') {
-      proposal = event.proposal;
-      // Clicking Yes BEFORE `done` must return retryable: true and leave the proposal open in SQLite!
-      midTurnOutcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
-    }
+    if (event.type === 'proposal') proposal = event.proposal;
     if (event.type === 'done') {
       doneStatus = await agent.status();
     }
   }
   assert.ok(proposal);
-  assert.equal(midTurnOutcome.status, 'unavailable');
-  assert.equal(midTurnOutcome.retryable, true, 'busy contention marks outcome retryable');
-  assert.equal(agent.readProposal(proposal.id).status, 'open', 'card stays open on retryable busy');
+  assert.equal(agent.readProposal(proposal.id).status, 'open');
   assert.equal(doneStatus.busy, false, 'active lock is released BEFORE done is yielded');
   assert.equal(events.some(e => e.type === 'error'), false, 'pending web_search stop is not an error');
   const chatId = events.find(e => e.type === 'started').chatId;
@@ -662,6 +655,86 @@ test('pending web_search ends turn cleanly before done, retryable busy leaves ca
   // First call (attacker.example) was refused; second call (kwanzaa.synthetic-host.org) was refused because only 1 call is allowed; attacker never suggested.
   assert.equal(runtime.results.at(-3)?.status, 'refused');
   assert.equal(Boolean(cont?.shows?.some(s => s.address === 'attacker.example')), false);
+});
+
+test('a yes while its answer is still being written is kept, and the search runs once that answer ends', async t => {
+  const { service, calls, state } = library(t, { keys: false });
+  service.credentialSet('brave.apiKey', KEYS.brave);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+  state.answer = () => ({ web: { results: [{ title: 'Kwanzaa Guide', url: 'https://kwanzaa.synthetic-host.org/guide', description: 'Holiday history.' }] } });
+  const runtime = new ScriptedRuntime([
+    [
+      { call: { name: 'web_search', args: { query: 'Kwanzaa stories' } } },
+      // A model takes a while to write its last words after the card is up.
+      { wait: 150 },
+      { say: 'Approve the search card below and I\'ll summarize the results.' },
+    ],
+    [{ say: 'Read [Kwanzaa Guide](https://kwanzaa.synthetic-host.org/guide).' }],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const run = await agent.begin({ question: 'Let me know about other stories about Kwanzaa around the web.' });
+  let chatId;
+  let early;
+  let settledEarly = false;
+  let answerWhenSearched;
+  const baseFetcher = service.keyedFetcher;
+  service.keyedFetcher = async (provider, url, options) => {
+    answerWhenSearched = agent.readChat(chatId).messages.items.find(m => m.role === 'assistant');
+    return baseFetcher(provider, url, options);
+  };
+  for await (const event of run(new AbortController().signal)) {
+    if (event.type === 'started') chatId = event.chatId;
+    if (event.type === 'proposal') {
+      // The person says yes the moment the card shows, while the model is still writing.
+      early = agent.decide(event.proposal.id, { digest: event.proposal.digest, decision: 'apply' });
+      void early.then(() => { settledEarly = true; });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(settledEarly, false, 'the yes waits rather than being turned away');
+      assert.equal(agent.readProposal(event.proposal.id).status, 'open', 'nothing runs while the answer is being written');
+      assert.equal(calls.length, 0);
+    }
+  }
+  const outcome = await early;
+  assert.equal(outcome.status, 'applied', 'the early yes runs the search');
+  assert.ok(outcome.continuationMessageId);
+  assert.equal(calls.length, 1, 'searched once');
+  assert.equal(answerWhenSearched?.complete, true, 'the search started only after the answer ended');
+  assert.match(answerWhenSearched?.text ?? '', /Approve the search card/, 'and the answer was not cut short');
+  let continuation;
+  for (let i = 0; i < 60; i += 1) {
+    continuation = agent.readChat(chatId).messages.items.find(m => m.id === outcome.continuationMessageId);
+    if (continuation?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(continuation?.complete, true);
+  assert.match(continuation?.text ?? '', /Kwanzaa Guide/);
+});
+
+test('a yes on a search card while another chat is answering is turned away for now, and the card stays open', async t => {
+  const { service, calls, state } = library(t, { keys: false });
+  service.credentialSet('brave.apiKey', KEYS.brave);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+  state.answer = () => ({ web: { results: [] } });
+  const runtime = new ScriptedRuntime([
+    [{ call: { name: 'web_search', args: { query: 'Kwanzaa stories' } } }],
+    [{ hang: true }],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const first = await agent.begin({ question: 'Let me know about other stories about Kwanzaa around the web.' });
+  let proposal;
+  for await (const event of first(new AbortController().signal)) if (event.type === 'proposal') proposal = event.proposal;
+  const other = await agent.begin({ question: 'What is new?', fresh: true });
+  const stop = new AbortController();
+  const draining = (async () => { for await (const _event of other(stop.signal)) { /* It hangs until stopped. */ } })();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const outcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(outcome.status, 'unavailable');
+  assert.equal(outcome.retryable, true);
+  assert.match(outcome.message, /another chat/);
+  assert.equal(agent.readProposal(proposal.id).status, 'open');
+  assert.equal(calls.length, 0);
+  stop.abort();
+  await draining;
 });
 
 test('Stop cancels in-flight approved search, zero-result search skips continuation, continuation errors persist, and startup recovers abandoned working cards', async t => {

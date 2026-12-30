@@ -155,7 +155,7 @@ export const messageCopy = (message: ChatMessage): CopyMessage => ({
   cards: message.proposals.map(card => ({ title: card.title, changes: card.changes, state: storedState(card), outcome: card.outcome ?? null })),
 });
 
-function StoredCard({ card, chatId, onDecided }: { card: ConfirmationCard; chatId: string; onDecided(outcome: ConfirmationOutcome): void }) {
+function StoredCard({ card, chatId, answering, onDecided }: { card: ConfirmationCard; chatId: string; answering: boolean; onDecided(outcome: ConfirmationOutcome): void }) {
   const overlay = useProposalOverlay(card.id);
   const serverState = storedState(card);
   const serverSettled = serverState === 'applied' || serverState === 'declined' || serverState === 'failed' || serverState === 'expired';
@@ -189,6 +189,7 @@ function StoredCard({ card, chatId, onDecided }: { card: ConfirmationCard; chatI
       decision={overlay?.decision}
       message={effectiveMessage}
       notice={effectiveNotice}
+      answering={answering}
       chatId={chatId}
       audioNoteId={overlay?.audioNoteId}
       queueChanged={overlay?.queueChanged}
@@ -214,7 +215,7 @@ export function Message({ message, chatId, found, onDecided, onAgain, onCited, n
       {message.text && <AnswerText text={message.text} running={!message.complete} cited={message.citations} links={message.links} onOpen={open} />}
       <AnswerAttachments ready={message.complete} feeds={message.feeds} links={message.links} shows={message.shows} text={message.text} cited={message.citations} chatId={chatId} messageId={message.id} />
       {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
-      {message.proposals.map(card => <StoredCard key={card.id} card={card} chatId={chatId} onDecided={onDecided} />)}
+      {message.proposals.map(card => <StoredCard key={card.id} card={card} chatId={chatId} answering={!message.complete} onDecided={onDecided} />)}
       {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(message)} onStop={() => void stopChat(chatId).catch(fail)} />}
       {message.error && <AnswerEnded error={message.error} onAgain={changes.length ? undefined : onAgain} />}
       {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} speechId={`chat:${message.id}`} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
