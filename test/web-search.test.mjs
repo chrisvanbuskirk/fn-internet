@@ -394,6 +394,9 @@ test('article follow-up search proposes a cost card after reading, runs once on 
   assert.deepEqual(cont?.feeds, [{ title: 'AI Safety Oversight Feed', url: 'https://oversight.synthetic-host.org/feed.xml' }]);
   assert.equal(calls.length, 1, 'cascading web_search in continuation did not run');
   assert.equal(runtime.results.at(-1)?.status, 'refused');
+  assert.ok(cont?.timing && !('now' in cont.timing), 'the summary keeps how it went too, once it ends');
+  assert.ok(cont.timing.steps.every(step => step.step !== 'writing' || step.label === 'Writing the summary'));
+  assert.ok(cont.timing.steps.every(step => step.step !== 'waiting' || step.label === 'Waiting for the local model'));
 });
 
 test('local-model unnamed search resolves sole/default provider into a cost card, respects busy check, and falls back cleanly without a ready runtime', async t => {

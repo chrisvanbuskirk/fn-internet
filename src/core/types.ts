@@ -1,3 +1,4 @@
+import type { AnswerTiming } from './agent-activity.js';
 import type { z } from 'zod';
 
 import type { Keep } from './retention.js';
@@ -995,6 +996,8 @@ export interface AgentMessage {
   links?: SearchLink[];
   /** Podcasts and channels this answer named, each with an add button. The names are the model's, and nothing is looked up until the person clicks. */
   shows?: SuggestedShow[];
+  /** How long this answer took and where the time went, from what its runtime reported. While it's written, `now` says the step it's on. Answers from before this was kept, and imported ones, have none. */
+  timing?: AnswerTiming;
   error: string | null;
   createdAt: string;
 }

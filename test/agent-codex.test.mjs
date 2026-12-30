@@ -176,6 +176,30 @@ test('anything that is not ours stops the turn, and no approval is ever given', 
   }
 });
 
+test('reasoning, retries and tokens are reported, and nothing the model reasoned', { timeout: 20_000 }, async t => {
+  const usage = (inputTokens, outputTokens) => ({ notify: 'thread/tokenUsage/updated', params: { threadId: 'thread-1', turnId: 'turn-1', tokenUsage: { total: { totalTokens: inputTokens + outputTokens, inputTokens, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens, reasoningOutputTokens: 0 }, last: { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: null } } });
+  const { runtime } = setup(t, { steps: [
+    { notify: 'error', params: { error: { message: 'private detail' }, willRetry: true, threadId: 'thread-1', turnId: 'turn-1' } },
+    { notify: 'error', params: { error: { message: 'private detail' }, willRetry: true, threadId: 'thread-1', turnId: 'turn-1' } },
+    item('reasoning', { summary: [], content: [] }),
+    { notify: 'item/reasoning/summaryTextDelta', params: { itemId: 'i', delta: 'private reasoning', summaryIndex: 0 } },
+    { notify: 'item/reasoning/textDelta', params: { itemId: 'i', delta: 'private reasoning', contentIndex: 0 } },
+    usage(1_000, 20),
+    item('agentMessage'), delta('Done.'),
+    usage(2_500, 60),
+    done,
+  ] });
+  const events = await play(runtime);
+  assert.deepEqual(events, [
+    { type: 'retrying', attempt: 1 }, { type: 'retrying', attempt: 2 },
+    { type: 'thinking' }, { type: 'thinking' }, { type: 'thinking' },
+    { type: 'usage', inputTokens: 1_000, outputTokens: 20 },
+    { type: 'text', text: 'Done.' },
+    { type: 'usage', inputTokens: 2_500, outputTokens: 60 },
+  ]);
+  assert.ok(!JSON.stringify(events).includes('private'));
+});
+
 test('errors are reported in plain words, with nothing from the program', { timeout: 60_000 }, async t => {
   const failed = (codexErrorInfo, message = 'private detail') => ({ notify: 'turn/completed', params: { turn: { id: 'turn-1', status: 'failed', error: { message, codexErrorInfo } } } });
   for (const [steps, code, text] of [
@@ -194,7 +218,7 @@ test('errors are reported in plain words, with nothing from the program', { time
     assert.ok(!JSON.stringify(events).includes('private detail'));
   }
   const { runtime: retrying } = setup(t, { steps: [{ notify: 'error', params: { error: { message: 'private detail' }, willRetry: true } }, delta('Recovered.'), done] });
-  assert.deepEqual(await play(retrying), [{ type: 'text', text: 'Recovered.' }]);
+  assert.deepEqual(await play(retrying), [{ type: 'retrying', attempt: 1 }, { type: 'text', text: 'Recovered.' }], 'a retry says only that it happened');
   const { runtime: refusing } = setup(t, { failStart: 'thread/start' });
   const refused = await play(refusing);
   assert.equal(refused[0].code, 'runtime_failed');

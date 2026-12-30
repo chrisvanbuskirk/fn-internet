@@ -56,6 +56,7 @@ async function play(runtime, turnInput = input(), signal = new AbortController()
 }
 
 const chunk = text => ({ notify: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+const thought = text => ({ notify: 'session/update', params: { update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } } } });
 const hook = (toolName, toolInput = { id: 'item-1' }, extra = {}) => ({ ask: '_x.ai/hooks/run', params: { hookCallbackId: 'fn-internet-gate', hookEventName: 'pre_tool_use', toolName, toolUseId: 'call-1', toolInput, toolInputTruncated: false, ...extra } });
 const call = (name, args) => ({ ask: '_x.ai/mcp/sdk_call', message: { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name, arguments: args } } });
 const toolCall = (rawInput, extra = {}) => ({ notify: 'session/update', params: { update: { sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'use_tool', status: 'pending', rawInput, ...extra } } });
@@ -94,6 +95,12 @@ test('a session starts with private homes, exact settings, a clean environment, 
   for (const report of ['_x.ai/session/info', '_x.ai/commands/list', '_x.ai/mcp/list', '_x.ai/hooks/list']) assert.equal(sent(logged, report).length, 1, report);
   const [prompt] = sent(logged, 'session/prompt');
   assert.deepEqual(prompt.params.prompt, [{ type: 'text', text: 'A private question' }]);
+});
+
+test('a thought says only that Grok is thinking', { timeout: 20_000 }, async t => {
+  const { runtime } = setup(t, { steps: [thought('private reasoning'), thought('more of it'), chunk('Stub answer.')] });
+  const events = await play(runtime);
+  assert.deepEqual(events, [{ type: 'thinking' }, { type: 'thinking' }, { type: 'text', text: 'Stub answer.' }]);
 });
 
 test('the private Grok home holds only this app\'s settings, which allow our tools and nothing that would ask', { timeout: 20_000 }, async t => {
