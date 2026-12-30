@@ -182,6 +182,10 @@ const MAX_OUTCOMES_IN_PROMPT = 10;
 // A crashed process cannot release its chat, so the claim runs out shortly after the deadline would have.
 const TURN_LEASE_MARGIN_MS = 30_000;
 const PROGRESS_SAVE_MS = 1_000;
+// A yes to a search card can come while its answer is still being written. Its last words take seconds, and a phone
+// gives up on a request after two and a half minutes, search included, so a yes that waits longer is turned away and
+// its card stays open.
+const EARLY_YES_WAIT_MS = 45_000;
 const BUSY = 'The agent is already answering a question.';
 const AUTOMATION_WAITS_FOR_KEYS = "Waiting, because this agent's saved key is locked. It runs once saved keys open.";
 const EXPORT_FORMAT = 'fn-internet-chats';
@@ -716,6 +720,10 @@ export class Agent {
   private readonly fixedReadable: readonly string[] | undefined;
   private readonly programHidden: readonly string[] | undefined;
   private active: AbortController | null = null;
+  /** Who is waiting for the answer in progress to end. */
+  private readonly freed = new Set<() => void>();
+  /** Search cards a person said yes to while their answer was still being written. */
+  private readonly waitingToRun = new Set<string>();
   private activeRuntimeId: string | null = null;
   private activeChatId: string | null = null;
   private activeMessageId: string | null = null;
@@ -942,6 +950,28 @@ export class Agent {
     this.activeChatId = null;
     this.activeMessageId = null;
     this.activeOwnerDeviceId = null;
+    // A waiter carries on after the code that freed the turn has run, chat lease included, because it resumes later.
+    for (const wake of [...this.freed]) wake();
+  }
+
+  /**
+   * Waits while this chat's own answer finishes, so a card clicked while the agent is still writing runs once it ends
+   * rather than being refused. Gives up at once when another chat is answering, and after `ms`.
+   */
+  private async untilChatFree(chatId: string, ms: number): Promise<boolean> {
+    // Real time, because this waits on a timer, whatever clock the library's dates come from.
+    const end = Date.now() + ms;
+    while (this.active !== null) {
+      const left = end - Date.now();
+      if (this.activeChatId !== chatId || left <= 0) return false;
+      await new Promise<void>(resolve => {
+        const wake = () => { clearTimeout(timer); this.freed.delete(wake); resolve(); };
+        const timer = setTimeout(wake, left);
+        timer.unref?.();
+        this.freed.add(wake);
+      });
+    }
+    return true;
   }
 
   private localModelRuntime(): LocalModelRuntime | null {
@@ -1798,7 +1828,19 @@ export class Agent {
     const unavailable: ProposalOutcome = { status: 'unavailable', message: 'This proposal has expired or was already used.' };
     if (proposal.status !== 'open') return unavailable;
     if (this.active !== null) {
-      return { status: 'unavailable', message: 'Wait for the current answer to finish before running this search.', retryable: true };
+      // A yes that comes while its own answer is still being written is kept, and the search runs when that answer ends.
+      // The summary is a turn of its own in this chat, and a chat answers one turn at a time.
+      if (this.activeChatId !== proposal.chatId) {
+        return { status: 'unavailable', message: 'The agent is answering in another chat. Try again when it finishes.', retryable: true };
+      }
+      if (this.waitingToRun.has(proposal.id)) return { status: 'unavailable', message: 'This search is already waiting for the answer to end.', retryable: true };
+      this.waitingToRun.add(proposal.id);
+      let free: boolean;
+      try { free = await this.untilChatFree(proposal.chatId, EARLY_YES_WAIT_MS); }
+      finally { this.waitingToRun.delete(proposal.id); }
+      if (!free) return { status: 'unavailable', message: this.activeChatId === proposal.chatId ? 'The answer is still being written. Try again when it ends.' : 'The agent is answering in another chat. Try again when it finishes.', retryable: true };
+      const now = this.chats.proposalFind(proposal.id);
+      if (now?.status !== 'open') return unavailable;
     }
     const chat = this.chats.chatFind(proposal.chatId);
     if (!chat) return unavailable;

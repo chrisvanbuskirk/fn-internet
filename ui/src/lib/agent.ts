@@ -456,8 +456,9 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     else if (event.type === 'tool') update(exchange => ({
       ...exchange,
       tool: event.name,
+      // A card is up, and the model is still writing its last words. The card says what it waits for.
       ...(event.status === 'pending'
-        ? { status: 'Waiting for approval' }
+        ? { status: 'Finishing the answer' }
         : event.status === 'refused' || event.status === 'error'
           ? { status: 'Working' }
           : {}),
@@ -725,29 +726,13 @@ function overlayFromOutcome(decision: 'apply' | 'decline', outcome: Confirmation
   return { state: 'failed', decision, message: outcome.message, notice: null, ...(outcome.status === 'failed' && outcome.localFailure ? { localFailure: true as const } : {}) };
 }
 
-/** Retries briefly when a person clicks Yes right as the originating answer is finishing its final words. */
-async function decideCardSettling(
-  card: ConfirmationCard,
-  decision: 'apply' | 'decline',
-  context?: { chatId?: string; threadKey?: string },
-): Promise<ConfirmationOutcome> {
-  let outcome = await decideCard(card, decision, context);
-  if (decision !== 'apply') return outcome;
-  for (let retry = 0; retry < 6; retry += 1) {
-    if (outcome.status !== 'unavailable' || !outcome.retryable || !/Wait for the current answer to finish/i.test(outcome.message)) break;
-    await new Promise(resolve => setTimeout(resolve, 400));
-    outcome = await decideCard(card, decision, context);
-  }
-  return outcome;
-}
-
 /** Decides a stored card through the shared proposal state store so live/stored handoffs stay seamless. */
 export async function decideStoredCard(card: ConfirmationCard, decision: 'apply' | 'decline', chatId: string): Promise<ConfirmationOutcome> {
   if (proposalStates.get(card.id)?.state === 'working') {
     return { status: 'unavailable', message: 'This card is already being processed.', retryable: true };
   }
   setProposalOverlay(card.id, { state: 'working', decision, message: null, notice: null });
-  const outcome = await decideCardSettling(card, decision, { chatId });
+  const outcome = await decideCard(card, decision, { chatId });
   setProposalOverlay(card.id, overlayFromOutcome(decision, outcome));
   cardDecided();
   if (outcome.status === 'applied') itemsChanged();
@@ -770,7 +755,8 @@ export async function decide(key: string, exchangeId: number, card: Confirmation
   };
   syncOverlay({ state: 'working', decision, message: null, notice: null });
   const chatId = threads.get(key)?.threadId ?? undefined;
-  const outcome = await decideCardSettling(card, decision, { ...(chatId ? { chatId } : {}), threadKey: key });
+  // A yes on a search card while its answer is still being written waits on the server, and runs when the answer ends.
+  const outcome = await decideCard(card, decision, { ...(chatId ? { chatId } : {}), threadKey: key });
   syncOverlay(overlayFromOutcome(decision, outcome));
   cardDecided();
   if (outcome.status === 'applied') itemsChanged();
