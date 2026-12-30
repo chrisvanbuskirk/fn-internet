@@ -86,6 +86,8 @@ export interface AgentRuntime {
   status(): Promise<RuntimeStatus>;
   /** Forces a fresh live auth/readiness probe (bypassing startup caches) before billing-sensitive actions. */
   refreshStatus?(): Promise<RuntimeStatus>;
+  /** It has a saved key that can't be read until the system store opens, so work nobody is waiting for should wait too. */
+  waitsForKeys?(): boolean;
   /** What this login can run, from the CLI itself. It starts the CLI, and never asks a model anything. */
   models?(): Promise<AgentModel[]>;
   turn(input: TurnInput, signal: AbortSignal): AsyncIterable<RuntimeEvent>;
@@ -181,6 +183,7 @@ const MAX_OUTCOMES_IN_PROMPT = 10;
 const TURN_LEASE_MARGIN_MS = 30_000;
 const PROGRESS_SAVE_MS = 1_000;
 const BUSY = 'The agent is already answering a question.';
+const AUTOMATION_WAITS_FOR_KEYS = "Waiting, because this agent's saved key is locked. It runs once saved keys open.";
 const EXPORT_FORMAT = 'fn-internet-chats';
 const EXPORT_VERSION = 1;
 const MAX_IMPORT_FAILURES = 20;
@@ -732,6 +735,8 @@ export class Agent {
     this.homeDeadlineMs = Math.max(options.homeDeadlineMs ?? 300_000, this.deadlineMs);
     this.confirmationMs = options.confirmationMs ?? 7 * 24 * 60 * 60_000;
     this.now = options.now ?? Date.now;
+    // What was learned about a runtime while its key was locked says nothing once the key can be used.
+    this.service.onKeysOpened(() => { this.modelLists.clear(); this.localModelRuntime()?.invalidate(); });
     this.service.podcasts.chapterGenerator = (input, signal) => this.generatePodcastChapters(input, signal);
     try {
       // Only recover `web_search` working cards (which hold a SQLite turn lease); ordinary cards do not hold a lease
@@ -1412,7 +1417,7 @@ export class Agent {
   /**
    * Starts one run: a new chat whose message is the automation's words. It resolves once the run has its chat, with a
    * promise for the rest. The answer is stored as it's written, as in any chat. A failure to start is recorded, so the
-   * run waits for its next time, unless the agent was busy, when the next look tries again.
+   * run waits for its next time, unless the agent was busy or its key was locked, when the next look tries again.
    */
   async startAutomation(id: string, signal: AbortSignal, { scheduled = false }: { scheduled?: boolean } = {}): Promise<{ chatId: string; finished: Promise<void> }> {
     const automation = this.automationFound(id);
@@ -1426,7 +1431,7 @@ export class Agent {
         ...(automation.model ? { model: automation.model } : {}),
       }, 'automation', { automation, scheduled });
     } catch (error) {
-      if (!(error instanceof AgentRequestError && error.message === BUSY)) {
+      if (!(error instanceof AgentRequestError && error.message === BUSY) && !await this.waitsForKeys(automation)) {
         this.chats.automationRan(id, { at, chatId: null, error: error instanceof AgentRequestError ? error.message : 'The automation could not start.' });
       }
       throw error;
@@ -1479,6 +1484,11 @@ export class Agent {
       .sort((a, b) => (lastAutomationSlot(a.hours, a.days, now) ?? 0) - (lastAutomationSlot(b.hours, b.days, now) ?? 0));
     for (const due of dueList) {
       if (signal.aborted) return null;
+      // It keeps its turn, as one missed while the computer slept does.
+      if (await this.waitsForKeys(due)) {
+        if (due.lastError !== AUTOMATION_WAITS_FOR_KEYS) this.chats.automationWaits(due.id, AUTOMATION_WAITS_FOR_KEYS);
+        continue;
+      }
       if (due.scope?.skipIfEmpty) {
         try {
           const since = automationWindowSince(due.scope.window, due.lastSuccessAt ?? null, now);
@@ -1502,6 +1512,19 @@ export class Agent {
       return started.chatId;
     }
     return null;
+  }
+
+  /**
+   * Whether the agent an automation would use has a key that's locked. With no agent chosen it's the first one ready, so one
+   * that's only waiting for its key isn't passed over for the next.
+   */
+  private async waitsForKeys(automation: Pick<Automation, 'runtime'>): Promise<boolean> {
+    if (automation.runtime) return this.runtimes.get(automation.runtime)?.waitsForKeys?.() ?? false;
+    for (const runtime of this.runtimes.values()) {
+      if (runtime.waitsForKeys?.()) return true;
+      if ((await runtime.status()).ready) return false;
+    }
+    return false;
   }
 
   private automationFound(id: string): Automation {

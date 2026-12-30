@@ -860,6 +860,8 @@ interface ChatMessage {
   tool_call_id?: string;
 }
 
+const KEY_LOCKED = "This server's saved API key is locked, or waiting for someone to approve this computer's credential store prompt. It works again as soon as saved keys open.";
+
 /**
  * Runs a user's own OpenAI-compatible local or Tailscale model server (LM Studio, Ollama, llama.cpp, vLLM, MLX)
  * with strict loopback/private/Tailscale DNS pinning, verified HTTPS outside loopback, and our core's tool gate.
@@ -882,6 +884,10 @@ export class LocalModelRuntime implements AgentRuntime {
     this.source = options.source;
     this.transport = options.transport ?? createPinnedLocalTransport();
     this.now = options.now ?? Date.now;
+  }
+
+  waitsForKeys(): boolean {
+    return this.source.config() !== null && this.source.apiKey().locked;
   }
 
   invalidate(): void {
@@ -914,7 +920,7 @@ export class LocalModelRuntime implements AgentRuntime {
       return { reachable: false, models: [], problem: 'The saved local model API key cannot be read. Remove and save it again in Settings → Agent.', checkedAt };
     }
     if (key.locked) {
-      return { reachable: false, models: [], problem: 'Saved keys are locked. Unlock them to use the local model API key.', checkedAt };
+      return { reachable: false, models: [], problem: KEY_LOCKED, checkedAt };
     }
     const timeout = AbortSignal.timeout(timeoutMs);
     const merged = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -1087,7 +1093,7 @@ export class LocalModelRuntime implements AgentRuntime {
       return;
     }
     if (key.locked) {
-      yield { type: 'failed', code: 'refused_start', message: 'Saved keys are locked. Unlock them to use the local model API key.' };
+      yield { type: 'failed', code: 'refused_start', message: KEY_LOCKED };
       return;
     }
 

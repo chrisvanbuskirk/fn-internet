@@ -626,6 +626,8 @@ export function createWebServer(service: InternetService, options: WebServerOpti
   if (scheduler) {
     schedulers.set(server, scheduler);
     server.once('listening', () => scheduler.start());
+    // A refresh that ran while saved keys were locked left whatever needs one, and the next hour can be most of a day away.
+    server.once('close', service.onKeysOpened(() => scheduler.catchUp()));
     // A watched conversation is only read again where the schedule runs, so a server started with refresh off never does.
     server.once('listening', () => {
       let checking = false;

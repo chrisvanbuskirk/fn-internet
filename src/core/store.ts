@@ -1583,6 +1583,11 @@ export class Store {
       .run(run.at, Number(Boolean(run.succeeded)), run.at, run.chatId, run.error, run.noteId ?? null, id);
   }
 
+  /** Says why an automation hasn't run yet, without counting as a run. */
+  automationWaits(id: string, reason: string): void {
+    this.db.prepare('UPDATE automations SET last_error = ? WHERE id = ?').run(reason, id);
+  }
+
   automationDelete(id: string): boolean {
     return Number(this.db.prepare('DELETE FROM automations WHERE id = ?').run(id).changes) === 1;
   }

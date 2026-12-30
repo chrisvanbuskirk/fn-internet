@@ -126,18 +126,24 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private readonly sdk: Sdk | undefined;
   private readonly listModelsMs: number;
   private readonly apiKey: () => string | undefined;
+  private readonly apiKeyLocked: () => boolean;
 
-  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'> & { refresh?(force?: boolean): Promise<Awaited<ReturnType<AgentCliDetector['status']>>> }; workDirectory: string; appVersion?: string; sdk?: Sdk; listModelsMs?: number; apiKey?: () => string | undefined }) {
+  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'> & { refresh?(force?: boolean): Promise<Awaited<ReturnType<AgentCliDetector['status']>>> }; workDirectory: string; appVersion?: string; sdk?: Sdk; listModelsMs?: number; apiKey?: () => string | undefined; apiKeyLocked?: () => boolean }) {
     this.listModelsMs = options.listModelsMs ?? LIST_MODELS_MS;
     this.detector = options.detector;
     this.workDirectory = options.workDirectory;
     this.version = options.appVersion ?? 'dev';
     this.sdk = options.sdk;
     this.apiKey = options.apiKey ?? (() => undefined);
+    this.apiKeyLocked = options.apiKeyLocked ?? (() => false);
   }
 
   private savedApiKey(): string | undefined {
     try { return this.apiKey(); } catch { return undefined; }
+  }
+
+  waitsForKeys(): boolean {
+    return this.apiKeyLocked();
   }
 
   async status(): Promise<RuntimeStatus> {
@@ -159,6 +165,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         : cli.problem ? 'Claude Code could not be run. Check it in Settings → Agent.'
           : known.broken && version ? brokenVersionProblem('Claude Code', version, known.broken)
           : savedKey ? null
+          // Its own sign-in still works for a person's question. Without one, what's missing is the key, not a sign-in.
+          : this.apiKeyLocked() && cli.signedIn !== true ? "Your saved Anthropic API key is locked, or waiting for someone to approve this computer's credential store prompt. It works again as soon as saved keys open."
           : cli.signedIn === false ? SIGNED_OUT
             : cli.signedIn === null ? 'Could not read whether Claude Code is signed in. Check it in Settings → Agent.' : null;
     return {
