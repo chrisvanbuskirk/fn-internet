@@ -894,20 +894,44 @@ test('Round 2 hardening: strict provider/negation/operator rules, pinned default
   assert.match(fcRefused.reason, /not to use Firecrawl/);
   assert.equal(calls.length, 0);
 
-  // 3. Shared 4-search cap counts both immediate runs and newly proposed pending web_search cards in the same answer.
+  // 3. An answer gets one search card, and the shared 4-search cap counts both immediate runs and that card.
   const capRt = new ScriptedRuntime([[
     { call: search('brave', 'lamps') },
     { call: search('brave', 'lamps alpha') },
     { call: search('brave', 'lamps beta') },
-    { call: search('brave', 'lamps gamma') },
+    { call: search('brave', 'lamps alpha') },
+    { call: search('brave', 'lamps') },
+    { call: search('brave', 'lamps') },
     { call: search('brave', 'lamps') },
     { say: 'Done.' },
   ]], { id: 'claude-code', name: 'Claude Code' });
   const capAgent = new Agent(service, { runtimes: [capRt] });
   const capRun = await capAgent.begin({ question: 'Search Brave for lamps' });
-  for await (const _e of capRun(new AbortController().signal)) { /* drain */ }
-  assert.deepEqual(capRt.results.map(r => r.status), ['ok', 'pending', 'pending', 'pending', 'refused']);
-  assert.match(capRt.results[4].reason, /enough paid reads/);
+  const capCards = [];
+  for await (const event of capRun(new AbortController().signal)) if (event.type === 'proposal') capCards.push(event.proposal);
+  assert.deepEqual(capRt.results.map(r => r.status), ['ok', 'pending', 'refused', 'pending', 'ok', 'ok', 'refused']);
+  assert.match(capRt.results[2].reason, /already has a search card/);
+  assert.match(capRt.results[6].reason, /enough paid reads/, 'a refused card and a repeated one take no slot');
+  assert.deepEqual(capCards.map(card => card.changes[0]), ['Query: lamps alpha']);
+
+  // Several searches asked for together, before any of them hears back, still make one card, and the next answer gets its own.
+  const together = new ScriptedRuntime([], { id: 'codex', name: 'Codex' });
+  together.turn = async function* (input) {
+    this.results.push(...await Promise.all(['lilac', 'lilac pruning', 'lilac pruning season'].map(query => input.callTool('web_search', { provider: 'brave', query }))));
+    yield { type: 'text', text: 'Approve the card.' };
+  };
+  const togetherAgent = new Agent(service, { runtimes: [together] });
+  const cardsIn = async request => {
+    const cards = [];
+    const run = await togetherAgent.begin(request);
+    let chatId;
+    for await (const event of run(new AbortController().signal)) { if (event.type === 'started') chatId = event.chatId; if (event.type === 'proposal') cards.push(event.proposal.changes[0]); }
+    return { cards, chatId };
+  };
+  const firstAnswer = await cardsIn({ question: 'Use Brave to find more articles about this' });
+  assert.deepEqual(firstAnswer.cards, ['Query: lilac']);
+  assert.deepEqual(together.results.map(result => result.status), ['pending', 'refused', 'refused']);
+  assert.deepEqual((await cardsIn({ question: 'Use Brave to find even more about this', chatId: firstAnswer.chatId })).cards, ['Query: lilac']);
 
   // 4. Mixed task ("Search the web about this and also list my library items") completes BOTH without aborting items_list.
   const mixedRt = new ScriptedRuntime([[
@@ -1187,7 +1211,7 @@ test('refused concurrent web searches do not consume paid-read budget and progra
   assert.equal(progResults[0]?.status, 'refused');
   assert.equal(progResults[0]?.reason, 'Only a person can run web searches, and a program sent this message.');
 
-  // 3. Duplicate and proposal-cap-refused web_search cards refund both webSearchTotal and paidReads.
+  // 3. A repeated search card, and ones refused because an answer gets one, refund both webSearchTotal and paidReads.
   const dupResults = [];
   const dupRt = {
     id: 'local-model', name: 'Local model',
@@ -1207,8 +1231,8 @@ test('refused concurrent web searches do not consume paid-read budget and progra
   for await (const _e of dupRun(new AbortController().signal)) { /* drain */ }
   assert.deepEqual(
     dupResults.map(r => r.status),
-    ['pending', 'pending', 'pending', 'pending', 'refused', 'ok'],
-    'duplicate and cap-refused proposals refund webSearchTotal and paidReads so the 4th direct search still runs',
+    ['pending', 'pending', 'refused', 'refused', 'refused', 'ok'],
+    'repeated and refused cards refund webSearchTotal and paidReads, so the direct search still runs',
   );
 });
 

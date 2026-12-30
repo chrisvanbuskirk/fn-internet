@@ -2476,6 +2476,7 @@ export class Agent {
     let reaching = 0;
     let proposed = 0;
     let paidReads = 0;
+    let searchCard: string | null = null;
     let { readStrangers } = turn;
     const used: AgentMessage['tools'] = [];
     const feeds: SearchFeed[] = [];
@@ -2676,6 +2677,12 @@ export class Agent {
           return { status: 'refused', reason: 'The person already declined this proposal.' };
         }
         const waiting = earlierCards.find(entry => entry.status === 'open' && (result.tool !== 'web_search' || entry.messageId === messageId));
+        // A model can ask for several searches at once, before it hears that a card is waiting. The person gets one to weigh.
+        if (isWebSearch && searchCard !== null && waiting?.id !== searchCard) {
+          releaseWebSearchSlot();
+          noteTool(shown, 'refused');
+          return { status: 'refused', reason: 'This answer already has a search card, and one is enough. Do not call web_search again. Briefly invite the person to approve that card, and they can ask for another search after it.' };
+        }
         // A failed send may still have gone out, so what it would send can't be offered again from this chat.
         if (outgoing !== null && earlierCards.some(entry => ['working', 'applied'].includes(entry.status) || (entry.status === 'failed' && mayHaveGoneOut(entry.outcome)))) {
           releaseWebSearchSlot();
@@ -2694,6 +2701,7 @@ export class Agent {
           noteTool(shown, 'refused');
           return { status: 'refused', reason: 'That change could not be proposed.' };
         }
+        if (isWebSearch) searchCard = proposal.id;
         noteTool(shown, 'pending');
         if (!emittedProposalIds.has(proposal.id)) {
           emittedProposalIds.add(proposal.id);
