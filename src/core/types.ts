@@ -49,6 +49,7 @@ export interface PostDetails {
   card?: { url: string; title: string; description?: string | undefined; site?: string | undefined; image?: string | undefined } | undefined;
   quote?: { author: PostPerson; text: string; links: PostLink[]; media: PostMedia[]; url?: string | undefined; at?: string | undefined; warning?: string | undefined; sensitive?: boolean | undefined } | undefined;
   quotesUrl?: string | undefined;
+  quoteUnavailable?: 'deleted' | 'private' | 'withheld' | undefined;
   repostedBy?: PostPerson | undefined;
   replyTo?: { handle: string; name?: string | undefined } | undefined;
   counts?: { replies?: number | undefined; reposts?: number | undefined; likes?: number | undefined; quotes?: number | undefined } | undefined;

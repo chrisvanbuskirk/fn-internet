@@ -71,7 +71,8 @@ export interface OAuthTokenFields {
 export type TokenFetcher = (provider: 'x' | 'youtube', fields: OAuthTokenFields, signal: AbortSignal) => Promise<unknown>;
 
 const PROXIES: Record<BlueskyProxy, string> = { appview: 'did:web:api.bsky.app#bsky_appview', chat: 'did:web:api.bsky.chat#bsky_chat' };
-const X_READS = /^\/2\/(?:users\/(?:me|by\/username\/[A-Za-z0-9_]{1,15}|[0-9]{1,19}(?:\/(?:tweets|following|followers|mentions|liked_tweets|bookmarks|owned_lists|timelines\/reverse_chronological))?)|lists\/[0-9]{1,19}\/tweets|tweets\/(?:search\/recent|[0-9]{1,19})|dm_events|dm_conversations\/with\/[0-9]{1,19}\/dm_events)$/;
+// `/2/tweets` and `/2/users` look several up by ID, which is how collection reads the posts its posts quote, and who wrote them.
+const X_READS = /^\/2\/(?:users(?:\/(?:me|by\/username\/[A-Za-z0-9_]{1,15}|[0-9]{1,19}(?:\/(?:tweets|following|followers|mentions|liked_tweets|bookmarks|owned_lists|timelines\/reverse_chronological))?))?|lists\/[0-9]{1,19}\/tweets|tweets(?:\/(?:search\/recent|[0-9]{1,19}))?|dm_events|dm_conversations\/with\/[0-9]{1,19}\/dm_events)$/;
 // Reads that use the person's own Bluesky sign-in. They go through its host, which passes them on.
 const BLUESKY_READS = new Set(['app.bsky.feed.getTimeline', 'app.bsky.feed.searchPosts', 'app.bsky.feed.getPosts', 'app.bsky.feed.getAuthorFeed', 'app.bsky.feed.getActorLikes', 'app.bsky.feed.getListFeed', 'app.bsky.graph.getLists', 'app.bsky.graph.getList', 'app.bsky.actor.getProfile', 'app.bsky.graph.getFollows', 'app.bsky.graph.getFollowers', 'app.bsky.notification.listNotifications', 'chat.bsky.convo.listConvos', 'chat.bsky.convo.getMessages', 'chat.bsky.convo.getConvoForMembers'].map(method => `/xrpc/${method}`));
 

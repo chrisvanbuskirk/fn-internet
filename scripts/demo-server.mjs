@@ -63,6 +63,12 @@ const SHOWS = {
 const X_PEOPLE = [
   ['1', 'avery', 'Avery Lin'], ['2', 'jordanmakes', 'Jordan Reyes'], ['3', 'robin_w', 'Robin Walsh'], ['4', 'samfield', 'Sam Field'], ['5', 'noor', 'Noor Haddad'], ['6', 'kaiwrites', 'Kai Morgan'],
 ];
+// Which of X_POSTS quote another post, by its place: the post it quotes, and the handle in the link X sends.
+const X_QUOTES = { 2: ['8999', 'jordanmakes'], 4: ['8998', 'lenabuilds'], 6: ['8997', 'samfield'] };
+const X_QUOTED = {
+  '8999': { author_id: '2', text: 'The best software leaves room for quiet days.', created_at: new Date(Date.now() - 5 * 3_600_000).toISOString(), attachments: { media_keys: ['q1'] } },
+  '8998': { author_id: '77', text: 'Our first draft of the shed plans was wrong in six places. The second draft was wrong in two. Shipping the third.', created_at: new Date(Date.now() - 9 * 3_600_000).toISOString() },
+};
 const X_POSTS = [
   'Spent the morning deleting apps from my phone. Nobody warned me how quiet it would get. Highly recommend.',
   'A good tool disappears. A great tool makes you forget you ever did it the old way.',
@@ -239,6 +245,14 @@ const api = async (value, options) => {
   }
   if (url.pathname === '/2/users/me') return { data: { id: '123', username: 'fninternet', name: 'fn internet', public_metrics: { following_count: 6 } } };
   if (url.pathname.endsWith('/following')) return { data: X_PEOPLE.map(([id, username, name]) => ({ id, username, name, profile_image_url: image(`x-${id}`) })) };
+  // The posts the timeline's posts quote, and who wrote the one by someone the demo account doesn't follow. 8997 was deleted.
+  if (url.pathname === '/2/tweets') {
+    const ids = (url.searchParams.get('ids') ?? '').split(',');
+    const data = ids.flatMap(id => X_QUOTED[id] ? [{ id, ...X_QUOTED[id] }] : []);
+    const errors = ids.filter(id => !X_QUOTED[id]).map(id => ({ value: id, resource_id: id, resource_type: 'tweet', parameter: 'ids', title: 'Not Found Error', type: 'https://api.twitter.com/2/problems/resource-not-found' }));
+    return { data, includes: { media: [{ media_key: 'q1', type: 'photo', url: image('walk'), alt_text: 'A footpath through a quiet field', width: 640, height: 400 }] }, ...(errors.length ? { errors } : {}) };
+  }
+  if (url.pathname === '/2/users') return { data: [{ id: '77', username: 'lenabuilds', name: 'Lena Ortiz', profile_image_url: image('x-77') }] };
   if (/^\/2\/tweets\/\d+$/.test(url.pathname)) {
     const id = url.pathname.split('/').pop();
     const author = X_PEOPLE[0];
@@ -278,9 +292,10 @@ const api = async (value, options) => {
   }
   if (url.pathname.endsWith('/reverse_chronological')) {
     return {
-      data: X_POSTS.map((text, index) => ({ id: String(9000 + index), author_id: X_PEOPLE[index % X_PEOPLE.length][0], text: index === 1 ? `${text} https://t.co/demo1` : text, created_at: hours(1 + index * 3),
+      data: X_POSTS.map((text, index) => ({ id: String(9000 + index), author_id: X_PEOPLE[index % X_PEOPLE.length][0], text: index === 1 ? `${text} https://t.co/demo1` : X_QUOTES[index] ? `${text} https://t.co/dq${index}` : text, created_at: hours(1 + index * 3),
         public_metrics: { reply_count: index * 3, retweet_count: index * 7, like_count: index * 41, quote_count: index },
         ...(index === 1 ? { entities: { urls: [{ start: text.length + 1, end: text.length + 21, url: 'https://t.co/demo1', expanded_url: 'https://writing.example.com/on-tools', display_url: 'writing.example.com/on-tools', title: 'On tools that disappear', description: 'The best ones make you forget you ever did it the old way.', images: [{ url: image('tools') }] }] } } : {}),
+        ...(X_QUOTES[index] ? { referenced_tweets: [{ type: 'quoted', id: X_QUOTES[index][0] }], entities: { urls: [{ start: text.length + 1, end: text.length + 20, url: `https://t.co/dq${index}`, expanded_url: `https://twitter.com/${X_QUOTES[index][1]}/status/${X_QUOTES[index][0]}`, display_url: `twitter.com/${X_QUOTES[index][1]}/status/${X_QUOTES[index][0]}` }] } } : {}),
         ...(index === 0 ? { attachments: { media_keys: ['m1'] } } : {}) })),
       includes: { media: [{ media_key: 'm1', type: 'photo', url: image('phone'), alt_text: 'A phone with an almost empty home screen', width: 640, height: 480 }] },
     };

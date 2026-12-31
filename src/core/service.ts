@@ -30,14 +30,14 @@ import { classifyPublicFetchError, extractPublicArticle, pageContents } from './
 import { defaultElevenLabsCostMultiplier, ELEVENLABS_DEFAULT_MODEL, ELEVENLABS_DEFAULT_VOICE, ELEVENLABS_MODEL_PATTERN, ELEVENLABS_PRESET_MODELS, ELEVENLABS_PRESET_VOICES, fetchApiJson, fetchKeyedJson, listElevenLabsModels, listElevenLabsVoices, OPENAI_DEFAULT_VOICE, OPENAI_REALTIME_MODEL, OPENAI_TTS_VOICE_LIST, OPENAI_TTS_VOICES, postProviderJson, ProviderBusyError, ProviderRefusedError, ProviderUnavailableError, synthesizeSpeech, type ApiFetcher, type ElevenLabsModelsFetcher, type ElevenLabsVoicesFetcher, type KeyedFetcher, type ProviderWriter, type SpeechAudioMime, type SpeechModelOption, type SpeechProvider, type SpeechSynthesizer, type SpeechVoiceOption } from '../connectors/api-http.js';
 import { mastodonFollows, mastodonMe } from '../connectors/mastodon.js';
 import { mastodonOwner } from './channel-mastodon.js';
-import { postImage, postWords, type AgentImageSlot, type PostImageSlot } from './posts.js';
+import { postImage, postWords, type AgentImageSlot, type PostDetails, type PostImageSlot } from './posts.js';
 import { blueskyProfile, blueskyFollows, blueskyPackUri, blueskyStarterPack, blueskyStarterPackSearch, type BlueskyStarterPack, type PublicBlueskyIdentity } from '../connectors/bluesky-graph.js';
 import { blueskyActor, blueskyActorFromInput } from '../connectors/bluesky.js';
 import { ChannelAccess } from './channels.js';
-import { fetchXHome } from '../connectors/x-home.js';
+import { fetchXHome, fetchXQuotedPosts, fetchXUsers } from '../connectors/x-home.js';
 import { DAY_MS, DEFAULT_KEEP, keepCutoff, keepsLess, MAX_KEEP_DAYS, withinKeep, type Keep } from './retention.js';
 import { atSlot, DEFAULT_REFRESH_HOURS, clockLabel, HOME_TIMES_MAX, homeDay, homeSlot, nextClock, homeTimesRefusal, isDue, nextRun, parseClock, SCHEDULE_SECTIONS, type HomeTime, type ScheduleSection } from './schedule.js';
-import { budgetDay, POST_COST_MICROS, POSTS_PER_CHECK, rankXItems, X_COOLDOWN_MS, xFeedSettings, xFeedSettingsPatch, xFeedSettingsRevision, xFollowCheck, type XFeedSettings, type XFeedSettingsPatch } from './x-feed.js';
+import { budgetDay, MEDIA_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK, QUOTE_MOST_MICROS, QUOTES_PER_CHECK, rankXItems, USER_COST_MICROS, X_COOLDOWN_MS, xFeedSettings, xFeedSettingsPatch, xFeedSettingsRevision, xFollowCheck, type XFeedSettings, type XFeedSettingsPatch } from './x-feed.js';
 import { CATALOG, CATALOG_SECTIONS } from './catalog.js';
 import { directoryAddInput, DirectorySearch, DirectorySearchError, ONLINE_DIRECTORIES, onlineDirectories, podcastReader, type DirectoryKind, type DirectorySearchInput, type DirectoryTopInput } from './directory-search.js';
 import { lookUpYoutubeChannel, youtubeChannelFeed, youtubeChannelFromFeed, type YoutubeAuth } from '../connectors/youtube-search.js';
@@ -521,6 +521,7 @@ export class InternetService {
   reach: ((hosts: readonly string[]) => Promise<boolean>) | null = null;
   /** Refreshes that stopped partway because this computer went offline. */
   private readonly cutOff = new WeakSet<CollectionRun>();
+  private xQuotesBusy = false;
   private readonly briefingAudio: BriefingAudioStore;
   /** Incremented whenever the local model endpoint or saved API key changes (not on model-only or search-provider edits) so stale probes/turns invalidate immediately. */
   private localModelGen = 0;
@@ -1606,6 +1607,7 @@ export class InternetService {
       });
       this.accounts.assertIdentity('x',identity);
       const inserted = this.store.commitXPosts(identity.id,token,this.now(),reserved.days,reserved.limit,batch.returned,batch.newestId,posts, { run, people, filtered });
+      await this.xQuotesFill(identity, access, new Set(batch.items.flatMap(post => post.item.post?.quotesUrl ? [post.item.externalId] : [])));
       return {status:'ok' as const,fetched:batch.returned,inserted,hasMore:batch.hasMore,budget:this.store.xBudget(identity.id,this.now())};
     } catch (error) {
       if (neverConnected(error)) {
@@ -1626,6 +1628,88 @@ export class InternetService {
         finish(collectionFailure(error));
       });
       return {status:'error' as const,error:message,fetched:0,inserted:0,budget:this.store.xBudget(identity.id,this.now())};
+    }
+  }
+
+  /**
+   * Reads the posts that X posts quote, after a collection, from what the day's allowance has left, as the owner chose on
+   * December 31, 2026. The posts just collected go first, then older ones in the library, newest first, but only from what
+   * is left beyond one more collection's worth, so filling in the past never holds back what's new. Who wrote a quoted post
+   * comes from who the account follows, and only the rest are looked up. Each read reserves the most it could cost and gives
+   * back what X didn't charge. A failure here never fails the collection, and a post whose quote X won't give is marked, so
+   * it's never asked for again.
+   */
+  private async xQuotesFill(identity: { id: string; binding: string }, access: string, fresh: ReadonlySet<string>): Promise<void> {
+    if (this.xQuotesBusy) return;
+    this.xQuotesBusy = true;
+    try {
+      const wanted = this.store.xQuotesWanted(identity.id, 500);
+      if (!wanted.length) return;
+      const { remainingMicros } = this.store.xBudget(identity.id, this.now());
+      const freshIds = new Set(wanted.filter(row => fresh.has(row.externalId)).map(row => row.quotedId));
+      const keep = POSTS_PER_CHECK * POST_COST_MICROS;
+      const ids: string[] = [];
+      let left = remainingMicros;
+      for (const row of [...wanted.filter(entry => freshIds.has(entry.quotedId)), ...wanted]) {
+        if (ids.length >= QUOTES_PER_CHECK || ids.includes(row.quotedId)) continue;
+        const floor = freshIds.has(row.quotedId) ? 0 : keep;
+        if (left - QUOTE_MOST_MICROS < floor) continue;
+        ids.push(row.quotedId);
+        left -= QUOTE_MOST_MICROS;
+      }
+      if (!ids.length) return;
+      this.accounts.assertIdentity('x', identity);
+      const most = ids.length * QUOTE_MOST_MICROS;
+      const reserved = this.store.reserveXSpend(identity.id, most, this.now());
+      if (!reserved) return;
+      let charged = 0;
+      let lookup: Awaited<ReturnType<typeof fetchXQuotedPosts>>;
+      try {
+        lookup = await fetchXQuotedPosts(ids, access, this.providerApi);
+      } catch (error) {
+        // X got nothing to charge for when it refused or was never reached. Anything else may have been charged in full.
+        if (neverConnected(error) || error instanceof ProviderRefusedError) this.store.releaseXSpend(identity.id, reserved.days, most);
+        else this.store.releaseXSpend(identity.id, reserved.days, most - ids.length * (POST_COST_MICROS + 4 * MEDIA_COST_MICROS));
+        return;
+      }
+      charged += lookup.billedPosts * POST_COST_MICROS + lookup.billedMedia * MEDIA_COST_MICROS;
+      const people = this.store.xPeopleByRemoteId(identity.id);
+      const strangers = [...new Set([...lookup.posts.values()].map(post => post.authorId))].filter(id => !people.has(id));
+      const goneAuthors = new Set<string>();
+      if (strangers.length) {
+        try {
+          const found = await fetchXUsers(strangers, access, this.providerApi);
+          charged += found.billedUsers * USER_COST_MICROS;
+          for (const [id, person] of found.people) people.set(id, person);
+          for (const id of found.missing) goneAuthors.add(id);
+        } catch (error) {
+          if (!neverConnected(error) && !(error instanceof ProviderRefusedError)) charged += strangers.length * USER_COST_MICROS;
+        }
+      }
+      if (charged < most) this.store.releaseXSpend(identity.id, reserved.days, most - charged);
+      else this.store.chargeXSpend(identity.id, reserved.days, charged - most);
+      // X wouldn't say who wrote one, so it's named by the handle in a link to it, from any post that quotes it.
+      const handles = new Map<string, string>();
+      for (const row of wanted) {
+        const handle = row.post.quotesUrl ? /^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status/i.exec(row.post.quotesUrl)?.[1] : undefined;
+        if (handle && handle.toLowerCase() !== 'i') handles.set(row.quotedId, handle);
+      }
+      const updates = wanted.flatMap((row): { itemId: string; post: PostDetails }[] => {
+        const missing = lookup.missing.get(row.quotedId);
+        if (missing) return [{ itemId: row.itemId, post: { ...row.post, quoteUnavailable: missing } }];
+        const found = lookup.posts.get(row.quotedId);
+        if (!found) return [];
+        const handle = handles.get(row.quotedId);
+        const author = people.get(found.authorId) ?? (handle ? { name: handle, handle } : undefined);
+        if (!author) return goneAuthors.has(found.authorId) ? [{ itemId: row.itemId, post: { ...row.post, quoteUnavailable: 'withheld' } }] : [];
+        return [{ itemId: row.itemId, post: { ...row.post, quote: { author, ...found.quote, url: `https://x.com/${author.handle}/status/${row.quotedId}` } } }];
+      });
+      this.accounts.assertIdentity('x', identity);
+      if (updates.length) this.store.postQuotesFill(updates);
+    } catch {
+      // A post without its quote still reads, and the next collection tries again.
+    } finally {
+      this.xQuotesBusy = false;
     }
   }
 
