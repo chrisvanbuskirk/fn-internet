@@ -1,3 +1,4 @@
+mod background;
 mod browser;
 mod discovery;
 mod home_watch;
@@ -679,7 +680,8 @@ pub fn run() {
             let settings = overrides.effective(&saved);
             let data_dir = std::env::var_os("FN_INTERNET_DATA_DIR").map(PathBuf::from).or(development);
             let binary = server::bundled_binary()?;
-            let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log, no_automatic_backups: overrides.no_refresh }, &settings);
+            let socket = (overrides == Overrides::default()).then(|| config_dir.join("server.sock"));
+            let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log, no_automatic_backups: overrides.no_refresh, socket }, &settings);
             server.start(&settings);
             app.manage(Pane::default());
             let app_version = app.package_info().version.to_string();
@@ -709,7 +711,8 @@ pub fn run() {
                     let state = discovery_app.state::<AppState>();
                     let settings = state.current();
                     if let Some(ref origin) = settings.tailscale_origin {
-                        if state.server.status().state == "running" {
+                        // One that runs by itself tells the phones itself, and goes on once this app has quit.
+                        if state.server.status().state == "running" && !state.server.runs_by_itself() {
                             if let Some(announcement) = tailscale::discovery_snapshot(origin, settings.tailnet_port, settings.port) {
                                 // Sharing or the server may have been stopped while Tailscale answered.
                                 if state.current() == settings && state.server.status().state == "running" {
@@ -807,7 +810,7 @@ pub fn run() {
             let _ = speech::stop(app);
             voice::cancel_all();
             if let Some(state) = app.try_state::<AppState>() {
-                state.server.stop();
+                state.server.quit();
             }
         }
         #[cfg(target_os = "macos")]

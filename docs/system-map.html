@@ -292,7 +292,7 @@
 <tr><td>MCP client</td><td>The 18 tools marked for MCP in the <a href="../src/core/tools.ts">table</a> (reading, searching, notes, non-X feed management, and chatting with the on-board agent), run directly as this account</td><td>Deciding any card, account setup, schedules, retention, podcast management, directory search, whole article text, hidden source kinds (<code>site</code>, <code>saved-page</code>, <code>subscriber-feed</code>), and paid X collection</td></tr>
 </tbody>
 </table>
-<p><strong>Keys:</strong> the shell's settings hold no secrets. The agent token crosses only a private pipe and a private file on this computer. A device token crosses the tailnet inside Tailscale and HTTPS, and only its hash is stored. Provider keys stay in the credentials folder, go only to their own provider, and never enter a request URL, a source's configuration, SQLite, or any response.</p>
+<p><strong>Keys:</strong> the shell's settings hold no secrets. The agent token crosses only a private pipe, or a socket only this account can open for a server that runs by itself, and a private file on this computer. A device token crosses the tailnet inside Tailscale and HTTPS, and only its hash is stored. Provider keys stay in the credentials folder, go only to their own provider, and never enter a request URL, a source's configuration, SQLite, or any response.</p>
 
 <h2 id="main-flows">Main flows</h2>
 

@@ -246,9 +246,14 @@ pub fn status(https_port: u16, local_port: u16) -> TailscaleStatus {
 
 pub fn discovery_snapshot(origin: &str, https_port: u16, local_port: u16) -> Option<crate::discovery::Announcement> {
     let (client, serve) = snapshots()?;
-    let status = interpret(&client, &serve, https_port, local_port);
+    announcement(origin, https_port, local_port, &client, &serve)
+}
+
+/// Nothing is said unless this exact address leads here, and only privately.
+pub fn announcement(origin: &str, https_port: u16, local_port: u16, client: &Value, serve: &Value) -> Option<crate::discovery::Announcement> {
+    let status = interpret(client, serve, https_port, local_port);
     if !status.connected || !status.served || status.funnel || status.origin.as_deref()? != origin { return None; }
-    crate::discovery::Announcement::from_peers(origin, &client)
+    crate::discovery::Announcement::from_peers(origin, client)
 }
 
 /// Tailscale prints an approval address when Serve is not yet on for this tailnet.
