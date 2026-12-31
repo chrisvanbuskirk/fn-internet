@@ -264,12 +264,12 @@ test('in per-source mode, more X checks are a cost card that states the most the
   const { proposals } = await say(service, 'Check X every hour', [set({ scope: 'section', section: 'x', hours: EVERY_HOUR })]);
   assert.equal(proposals[0].level, 'cost');
   const lines = proposals[0].changes.join(' ');
-  assert.match(lines, /up to \$1\.20 a day for posts, compared with \$0\.15/);
+  assert.match(lines, /up to \$6\.00 a day for posts and their pictures, compared with \$0\.75/);
   assert.match(lines, /daily allowance does not limit/);
   assert.doesNotMatch(lines, /allowance still applies/);
   const standard = await say(service, 'Refresh more by default', [set({ scope: 'default', hours: [1, 2, 3, 4] })]);
   assert.equal(standard.proposals[0].level, 'cost', 'X follows the default');
-  assert.match(standard.proposals[0].changes.join(' '), /up to \$0\.20 a day for posts, compared with \$0\.15/);
+  assert.match(standard.proposals[0].changes.join(' '), /up to \$1\.00 a day for posts and their pictures, compared with \$0\.75/);
 });
 
 test('in per-source mode, the cost follows each source\'s own schedule and size', async t => {
@@ -278,9 +278,9 @@ test('in per-source mode, the cost follows each source\'s own schedule and size'
   service.sourceScheduleSet(second.id, [7]);
   const one = await say(service, 'Check that person every hour', [set({ scope: 'source', sourceId: person.id, hours: EVERY_HOUR })]);
   assert.equal(one.proposals[0].level, 'cost');
-  assert.match(one.proposals[0].changes.join(' '), /up to \$1\.70 a day for posts, compared with \$0\.65/);
+  assert.match(one.proposals[0].changes.join(' '), /up to \$8\.50 a day for posts and their pictures, compared with \$3\.25/);
   const section = await say(service, 'Check X every hour', [set({ scope: 'section', section: 'x', hours: EVERY_HOUR })]);
-  assert.match(section.proposals[0].changes.join(' '), /up to \$1\.70 a day for posts/, 'the source with its own hours stays on them');
+  assert.match(section.proposals[0].changes.join(' '), /up to \$8\.50 a day for posts and their pictures/, 'the source with its own hours stays on them');
   const site = await say(service, 'Refresh that site every hour', [set({ scope: 'source', sourceId: rss.id, hours: EVERY_HOUR })]);
   assert.equal(site.proposals[0].level, 'review', 'that site is not on X');
   service.sourceUpdate(person.id, { enabled: false });

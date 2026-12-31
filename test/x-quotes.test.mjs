@@ -121,7 +121,7 @@ test('a quote X says was deleted or is private is marked once, and never asked f
 });
 
 test('older posts fill in only from what is left beyond one more collection, and the newest go first', async t => {
-  const f = await fixture(t, { budgetCents: 30 });
+  const f = await fixture(t, { budgetCents: 130 });
   // The first lookup can't reach X, so these wait, and the allowance comes back.
   f.state.lookup = () => { throw new ProviderUnreachedError('no connection'); };
   f.state.timeline = [quoting('5001', '1', '9001', 'jordan'), quoting('5002', '3', '9002', 'stranger77')];
@@ -129,8 +129,8 @@ test('older posts fill in only from what is left beyond one more collection, and
   assert.equal(f.post('5001').quote, undefined);
   assert.equal(f.spent(), 1);
 
-  // $0.30 a day and $0.015 spent once this collection is in. The fresh quote's most, $0.035, leaves $0.25, one collection's
-  // worth, so there's nothing beyond it for the older one.
+  // $1.30 a day and $0.015 spent once this collection is in. The fresh quote's most, $0.035, leaves $1.25, which one
+  // collection needs (50 posts with four pictures each), so there's nothing beyond it for the older one.
   f.state.lookup = null;
   f.state.calls.length = 0;
   f.advance(3_600_000);
@@ -141,7 +141,7 @@ test('older posts fill in only from what is left beyond one more collection, and
   assert.equal(f.post('5001').quote.text, 'The quoted words, by someone followed', 'an older post quoting the same post fills in with it');
   assert.equal(f.post('5002').quote, undefined, 'the older one waits');
 
-  f.service.xFeedConfigure({ ...f.service.xFeed().settings, dailyBudgetCents: 100 });
+  f.service.xFeedConfigure({ ...f.service.xFeed().settings, dailyBudgetCents: 200 });
   f.state.calls.length = 0;
   f.advance(3_600_000);
   await f.collect();

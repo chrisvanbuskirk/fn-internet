@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { literalText } from '../core/channel-types.js';
 import type { Connector, IncomingItem, IncomingThread, IncomingThreadNode, IncomingThreadPost } from '../core/types.js';
-import { POST_COST_MICROS } from '../core/x-feed.js';
+import { MEDIA_COST_MICROS, PICTURES_PER_POST, POST_COST_MICROS, USER_COST_MICROS } from '../core/x-feed.js';
 import { fetchApiJson, ProviderRefusedError, type ApiFetcher } from './api-http.js';
 import { imageUrl } from './images.js';
 import { steadyImage } from './post-text.js';
@@ -13,11 +13,16 @@ const id = /^[0-9]{1,19}$/;
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: string) => value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
 
-/** Hard caps and worst-case cost ceiling for one explicit X conversation load (target + parent/quote + up to 10 recent replies). */
+/**
+ * Hard caps and worst-case cost ceiling for one explicit X conversation load (target + parent/quote + up to 10 recent replies):
+ * each post, who wrote it, and up to four pictures, which X bills too.
+ */
 export const X_THREAD_MAX_REPLIES = 10;
 export const X_THREAD_MAX_POSTS = 13;
-const X_USER_READ_MICROS = 10_000;
-export const X_THREAD_MAX_MICROS = X_THREAD_MAX_POSTS * (POST_COST_MICROS + X_USER_READ_MICROS);
+export const X_THREAD_MAX_MICROS = X_THREAD_MAX_POSTS * (POST_COST_MICROS + USER_COST_MICROS + PICTURES_PER_POST * MEDIA_COST_MICROS);
+/** What X bills for what a load returned. Pictures are counted once each, as X does within a day. */
+const threadBill = (posts: number, users: number, pictures: number) =>
+  Math.min(X_THREAD_MAX_MICROS, posts * POST_COST_MICROS + users * USER_COST_MICROS + pictures * MEDIA_COST_MICROS);
 
 const TWEET_FIELDS = 'author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets,attachments,public_metrics,entities,note_tweet,possibly_sensitive';
 const USER_FIELDS = 'name,username,profile_image_url';
@@ -195,7 +200,7 @@ export function createXConnector(fetcher: ApiFetcher = fetchApiJson): Connector 
           extraNotes.push('Your X API plan did not allow reading recent replies.');
         } else {
           // Call 1 already reached X; attach its billed cost so Threads.fetch settles Call 1 accurately instead of treating Call 2 neverConnected as 0.
-          const call1Micros = Math.min(X_THREAD_MAX_MICROS, billedPosts * POST_COST_MICROS + billedUsers * X_USER_READ_MICROS);
+          const call1Micros = threadBill(billedPosts, billedUsers, mediaByKey.size);
           if (error instanceof Error) Object.assign(error, { billedMicros: call1Micros });
           throw error;
         }
@@ -276,7 +281,7 @@ export function createXConnector(fetcher: ApiFetcher = fetchApiJson): Connector 
         }
       }
 
-      const billedMicros = Math.min(X_THREAD_MAX_MICROS, billedPosts * POST_COST_MICROS + billedUsers * X_USER_READ_MICROS);
+      const billedMicros = threadBill(billedPosts, billedUsers, mediaByKey.size);
       return {
         ancestors,
         moreAncestors,

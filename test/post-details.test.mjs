@@ -359,7 +359,7 @@ test('an X post takes its name and picture from who you follow', async t => {
   const { items } = await fetchXHome(accountId, 'synthetic-token-1234', 5, null, async () => ({ data: [{ id: '1001', author_id: '7', text: 'Hello' }], meta: { result_count: 1 } }));
   const run = collectionRun('app', 'x', now), people = store.xSources(accountId);
   store.atomically(() => store.collection.plan(run, [...people, { id: '', connectorId: 'x' }]));
-  assert.equal(store.commitXPosts(accountId, 'home', now, lease.days, lease.limit, 1, '1001', items, { run, people, filtered: new Map() }), 1);
+  assert.equal(store.commitXPosts(accountId, 'home', now, lease.days, lease.limit, 1, 0, '1001', items, { run, people, filtered: new Map() }), 1);
   const [source] = store.xSources(accountId);
   assert.equal(source.avatarUrl, 'https://pbs.twimg.com/kai.jpg');
   const [item] = service.itemList({ sourceId: source.id }).items;

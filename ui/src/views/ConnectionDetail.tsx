@@ -13,7 +13,7 @@ import { ago, moment, money, moneyMicros, parseDailyAllowanceCents, plural, refr
 import { safeLink } from '../lib/links.ts';
 import { native } from '../lib/native.ts';
 import { usePage } from '../lib/usePage.ts';
-import { refreshMessage } from '../lib/x-refresh.ts';
+import { refreshMessage, X_POST_MOST_MICROS } from '../lib/x-refresh.ts';
 import type { Account, AccountReconcileResult, AgentSending, BlueskyStatus, ConnectorInfo, Item, ItemTotals, MastodonStatus, Page, PublicSource, RetentionStatus, Schedules, SectionSchedule, SourceRemoval, SourceRetention, SourceSchedule, XFeedPage, XPerson, XRefreshResult, XSettings } from '../lib/types.ts';
 import { XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
 import { KeepEditor, storedText } from '../components/KeepEditor.tsx';
@@ -513,7 +513,7 @@ export function SectionRefresh({ section, id, bare, onlyIfCustom, onSaved, idPre
   const postsPerCheck = schedule.postsPerCheck;
   const xExtraHint = postsPerCheck !== undefined
     ? (picked: readonly number[]) => picked.length
-      ? `up to ${money((picked.length * postsPerCheck * 5000) / 10_000)} a day for posts`
+      ? `up to ${money((picked.length * postsPerCheck * X_POST_MOST_MICROS) / 10_000)} a day for posts and their pictures`
       : null
     : undefined;
   const editor = (
@@ -854,7 +854,7 @@ function Collecting({ page, canStart, onSave, onChanged, onScheduled }: { page: 
           <div className="meter" role="img" aria-label={budget.accountingUnavailable ? `${money(budget.usedOrReservedCents)} recorded today; spending ledger unverified` : `${money(budget.usedOrReservedCents)} of ${money(budget.limitCents)} used today`}><i style={{ width: `${used}%` }} /></div>
           <p className="hint">{budget.accountingUnavailable
             ? `${money(budget.usedOrReservedCents)} recorded today; today's spending ledger could not be verified, so paid X reads are paused for today.`
-            : `${money(budget.usedOrReservedCents)} of ${money(budget.limitCents)} spent today, enough for about ${budget.remainingPosts.toLocaleString()} more posts.`}</p>
+            : `${money(budget.usedOrReservedCents)} of ${money(budget.limitCents)} spent today, enough for up to ${budget.remainingPosts.toLocaleString()} more posts, fewer with pictures.`}</p>
         </div>
         <ActionRow disabled={busy} onClick={() => void run(() => onSave({ enabled: false }, 'X collection stopped.'))}>Stop collecting</ActionRow>
       </> : <>

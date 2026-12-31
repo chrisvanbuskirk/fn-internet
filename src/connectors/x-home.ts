@@ -125,7 +125,8 @@ export async function fetchXHome(accountId: string, token: string, limit: number
     items.push({ authorId: entry.author_id, item: { externalId: entry.id, url: `https://x.com/i/status/${entry.id}`, title, summary: line.slice(0,1000) || title, kind: 'post',
       ...(publishedAt ? { publishedAt } : {}), ...(artwork ? { imageUrl: artwork } : {}), post } });
   }
-  return { items, returned: rows.length, newestId: newest, hasMore: Boolean(record(response.meta).next_token) };
+  // X bills each picture it includes, once, however many posts carry it.
+  return { items, returned: rows.length, billedMedia: mediaByKey.size, newestId: newest, hasMore: Boolean(record(response.meta).next_token) };
 }
 
 /** What a quoted post can be on X, without who wrote it, which comes from who you follow or a lookup of its own. */

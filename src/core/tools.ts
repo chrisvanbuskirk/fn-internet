@@ -16,7 +16,7 @@ import { MAX_KEEP_DAYS } from './retention.js';
 import { folderFilterValue, isoDateValue, normalizeIsoBound, researchInput, researchTerms } from './research.js';
 import { clockLabel, HOME_TIMES_MAX, parseClock, SCHEDULE_SECTIONS, type ScheduleSection } from './schedule.js';
 import { modelPost, shortModelPost } from './posts.js';
-import { FOLLOW_COST_MICROS, MAX_DAILY_BUDGET_CENTS, OWNED_FOLLOW_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK } from './x-feed.js';
+import { FOLLOW_COST_MICROS, MAX_DAILY_BUDGET_CENTS, MEDIA_COST_MICROS, OWNED_FOLLOW_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK, X_POST_MOST_MICROS } from './x-feed.js';
 import { checkPage, HomeChoiceError, HomeRefused, MAX_PAGE_BYTES } from './home.js';
 import { analyzeSearchIntent, CLI_SEARCH_INFO, isCliSearchProvider, keyProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type CliSearchProvider, type WebSearchPolicyOptions, type WebSearchProvider, type WebSearchResult } from './web-search.js';
 import { HOME_BRIEF, HOME_FORMAT } from './home-guide.js';
@@ -528,11 +528,15 @@ const xFollowsScheduled = (service: InternetService) => `Scheduled refreshes als
 /** What an MCP client is told. Two models agreeing is not a person's decision, and this is real money. */
 const X_NEEDS_A_PERSON = 'That can cost money at X, so a person has to do it in the app or the CLI. An MCP client cannot.';
 
+/** What X charges for a post and each of its pictures, in a card's words. */
+const X_POST_PRICES = `X charges ${money(POST_COST_MICROS)} per post and ${money(MEDIA_COST_MICROS)} per picture`;
+
 function xPostCost(service: InternetService): string[] {
-  const { remainingPosts } = service.xAllowance().budget;
-  const posts = Math.min(POSTS_PER_CHECK, remainingPosts);
+  // A check only asks for as many posts as the allowance could pay for with four pictures each.
+  const room = Math.floor(service.xAllowance().budget.remainingMicros / X_POST_MOST_MICROS);
+  const posts = Math.min(POSTS_PER_CHECK, room < 5 ? 0 : room);
   if (!posts) return ['Today\'s post allowance is used up, so this reads no X posts and costs nothing.'];
-  return [`X charges ${money(POST_COST_MICROS)} per post, so X posts in this cost at most ${money(POST_COST_MICROS * posts)}.`, `A check reads at most ${POSTS_PER_CHECK} posts, so a busy day can leave gaps. Today's allowance has ${remainingPosts} posts left.`];
+  return [`${X_POST_PRICES}, so X posts in this cost at most ${money(X_POST_MOST_MICROS * posts)}.`, `A check reads at most ${POSTS_PER_CHECK} posts, and only as many as today's allowance could pay for with four pictures each, now ${posts}, so a busy day can leave gaps.`];
 }
 
 /** What running scheduled work can spend, in a card's words: posts, and the follow check that comes due every week. Settings and a chat's control show the same lines. */
@@ -546,7 +550,7 @@ export function scheduleCost(service: InternetService): string[] {
 function syncCost(service: InternetService, sourceId?: string): string[] {
   const exposure = service.xExposure(sourceId);
   if (exposure.mode === 'feed') return xPostCost(service);
-  if (exposure.mode === 'per_source') return [`X charges ${money(POST_COST_MICROS)} per post, so X posts in this cost at most ${money(POST_COST_MICROS * exposure.posts)}. The daily allowance does not limit these sources.`];
+  if (exposure.mode === 'per_source') return [`${X_POST_PRICES}, so X posts in this cost at most ${money(X_POST_MOST_MICROS * exposure.posts)}. The daily allowance does not limit these sources.`];
   return ['This costs nothing.'];
 }
 
@@ -783,9 +787,9 @@ function moreXChecks(service: InternetService, change: Parameters<InternetServic
 
 function scheduleXCost({ before, after, allowance }: { before: number; after: number; allowance: boolean }): string[] {
   if (before === after) return [];
-  const most = (posts: number) => money(posts * POST_COST_MICROS);
+  const most = (posts: number) => money(posts * X_POST_MOST_MICROS);
   const gaps = `A check reads at most ${POSTS_PER_CHECK} posts, so a busy day can leave gaps.`;
-  return [`X charges ${money(POST_COST_MICROS)} per post, so this can cost up to ${most(after)} a day for posts, compared with ${most(before)}. ${allowance ? 'Your daily allowance still applies.' : 'The daily allowance does not limit these sources.'}`, ...(allowance && after < before ? [gaps] : [])];
+  return [`${X_POST_PRICES}, so this can cost up to ${most(after)} a day for posts and their pictures, compared with ${most(before)}. ${allowance ? 'Your daily allowance still applies.' : 'The daily allowance does not limit these sources.'}`, ...(allowance && after < before ? [gaps] : [])];
 }
 
 /** Says what a card points at. What was read is a stranger's, so it is quoted. */
@@ -1276,7 +1280,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         const budget = dailyBudgetCents ?? current.settings.dailyBudgetCents;
         const changes: string[] = [];
         if (username) changes.push(`Account: @${username}.`);
-        if (enabled !== undefined) changes.push(enabled ? `Turn X collection on. Scheduled refreshes then read posts, at ${money(POST_COST_MICROS)} each, up to ${money(budget * 10_000)} a day.` : 'Turn X collection off. Stored posts stay, and scheduled refreshes stop checking your X follows.');
+        if (enabled !== undefined) changes.push(enabled ? `Turn X collection on. Scheduled refreshes then read posts, at ${money(POST_COST_MICROS)} each and ${money(MEDIA_COST_MICROS)} a picture, up to ${money(budget * 10_000)} a day.` : 'Turn X collection off. Stored posts stay, and scheduled refreshes stop checking your X follows.');
         if (enabled === true) changes.push(xFollowsScheduled(service));
         if (dailyBudgetCents !== undefined) changes.push(`Set the daily post allowance to ${money(dailyBudgetCents * 10_000)}, from ${money(current.settings.dailyBudgetCents * 10_000)}. Other X charges are separate.`);
         if (activateFollows) changes.push(`Collect from everyone imported from your X follows, ${current.people} people. Posts arrive through one shared request, within the allowance.`);
@@ -1456,7 +1460,7 @@ export const TOOLS: readonly ToolDefinition[] = [
           const act = person ? enabled ? 'Stop quieting them.' : 'Quiet them.' : enabled ? 'Resume it.' : 'Pause it.';
           changes.push(several ? `${act} ${effects[0]}` : effects[0]!, ...effects.slice(1));
         }
-        if (enabled === true && connectorId === 'x') changes.push(service.xResumeCosts() ? `X charges ${money(POST_COST_MICROS)} per post collected.` : 'X already sends their posts in the one shared request, so this costs nothing more.');
+        if (enabled === true && connectorId === 'x') changes.push(service.xResumeCosts() ? `${X_POST_PRICES} collected.` : 'X already sends their posts in the one shared request, so this costs nothing more.');
         // The first person collected one by one is what turns X on, which brings its weekly follow check back.
         if (enabled === true && connectorId === 'x' && service.xExposure(id).mode !== 'none' && service.xExposure().mode === 'none') changes.push(xFollowsScheduled(service));
         if (weight !== undefined) changes.push(`Set its ranking weight to ${weight}.`);

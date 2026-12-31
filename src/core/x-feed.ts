@@ -47,8 +47,15 @@ export const POSTS_PER_CHECK = 50;
 /** What X charges for a picture a read includes, and for a person, both read from X's pricing page on December 31, 2026. */
 export const MEDIA_COST_MICROS = 5000;
 export const USER_COST_MICROS = 10_000;
-/** X lets a post carry at most four pictures, so this is the most one quoted post can cost: itself, its pictures, and who wrote it. */
-export const QUOTE_MOST_MICROS = POST_COST_MICROS + 4 * MEDIA_COST_MICROS + USER_COST_MICROS;
+/** X lets a post carry at most four pictures, and bills each one a read includes. */
+export const PICTURES_PER_POST = 4;
+/**
+ * The most one collected post can cost: itself and its pictures. X's bill for pictures isn't known until it answers, so a
+ * collection reserves this for each post it asks for and gives back what X didn't charge, which keeps a day within its allowance.
+ */
+export const X_POST_MOST_MICROS = POST_COST_MICROS + PICTURES_PER_POST * MEDIA_COST_MICROS;
+/** The most one quoted post can cost: itself, its pictures, and who wrote it. */
+export const QUOTE_MOST_MICROS = X_POST_MOST_MICROS + USER_COST_MICROS;
 /** Most quoted posts read after one collection, in one lookup. */
 export const QUOTES_PER_CHECK = 100;
 /** How long X's shared request waits after its last try before a refresh may make it again. Collect now on X's own page doesn't wait. */

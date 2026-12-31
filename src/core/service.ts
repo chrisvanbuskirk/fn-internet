@@ -37,7 +37,7 @@ import { ChannelAccess } from './channels.js';
 import { fetchXHome, fetchXQuotedPosts, fetchXUsers } from '../connectors/x-home.js';
 import { DAY_MS, DEFAULT_KEEP, keepCutoff, keepsLess, MAX_KEEP_DAYS, withinKeep, type Keep } from './retention.js';
 import { atSlot, DEFAULT_REFRESH_HOURS, clockLabel, HOME_TIMES_MAX, homeDay, homeSlot, nextClock, homeTimesRefusal, isDue, nextRun, parseClock, SCHEDULE_SECTIONS, type HomeTime, type ScheduleSection } from './schedule.js';
-import { budgetDay, MEDIA_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK, QUOTE_MOST_MICROS, QUOTES_PER_CHECK, rankXItems, USER_COST_MICROS, X_COOLDOWN_MS, xFeedSettings, xFeedSettingsPatch, xFeedSettingsRevision, xFollowCheck, type XFeedSettings, type XFeedSettingsPatch } from './x-feed.js';
+import { budgetDay, MEDIA_COST_MICROS, POST_COST_MICROS, POSTS_PER_CHECK, QUOTE_MOST_MICROS, QUOTES_PER_CHECK, rankXItems, USER_COST_MICROS, X_COOLDOWN_MS, X_POST_MOST_MICROS, xFeedSettings, xFeedSettingsPatch, xFeedSettingsRevision, xFollowCheck, type XFeedSettings, type XFeedSettingsPatch } from './x-feed.js';
 import { CATALOG, CATALOG_SECTIONS } from './catalog.js';
 import { directoryAddInput, DirectorySearch, DirectorySearchError, ONLINE_DIRECTORIES, onlineDirectories, podcastReader, type DirectoryKind, type DirectorySearchInput, type DirectoryTopInput } from './directory-search.js';
 import { lookUpYoutubeChannel, youtubeChannelFeed, youtubeChannelFromFeed, type YoutubeAuth } from '../connectors/youtube-search.js';
@@ -975,10 +975,12 @@ export class InternetService {
   private threadCost(item: Item): ThreadCost | null {
     if (item.connectorId !== 'x') return null;
     const hasOAuth = !this.credentials.locked() && Boolean(this.accounts.accountIdentity('x'));
+    // Rounded up, so it's never less than the most it can cost.
+    const cents = (micros: number) => `$${(Math.ceil(micros / 10_000) / 100).toFixed(2)}`;
     return {
       maxMicros: X_THREAD_MAX_MICROS,
       maxPosts: X_THREAD_MAX_POSTS,
-      summary: `Loads up to ${X_THREAD_MAX_REPLIES} recent replies (from the last 7 days) plus this post, its parent, and any quoted post. Costs up to $0.20 on your X API account${hasOAuth ? ' and counts against your daily X allowance' : ''}.`,
+      summary: `Loads up to ${X_THREAD_MAX_REPLIES} recent replies (from the last 7 days) plus this post, its parent, and any quoted post. Costs up to ${cents(X_THREAD_MAX_MICROS)} on your X API account${hasOAuth ? ' and counts against your daily X allowance' : ''}.`,
       confirmRequired: true,
     };
   }
@@ -1569,7 +1571,7 @@ export class InternetService {
     });
     const skipOffline = () => {
       this.store.atomically(() => {
-        this.store.releaseXSpend(identity.id, reserved.days, reserved.limit * POST_COST_MICROS);
+        this.store.releaseXSpend(identity.id, reserved.days, reserved.limit * X_POST_MOST_MICROS);
         this.store.xFeedPutBack(identity.id, token, reserved.previousAttemptAt);
         finish('offline');
       });
@@ -1585,7 +1587,7 @@ export class InternetService {
       // Nothing went to X, so it charged nothing, and the allowance goes back.
       const message = `X collection didn't start: ${this.accountProblem(error) ?? 'signing in to X failed.'} Nothing was sent to X, so nothing was charged.`;
       this.store.atomically(() => {
-        this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*POST_COST_MICROS);
+        this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*X_POST_MOST_MICROS);
         this.store.xFeedError(identity.id,token,message);
         finish(error instanceof CredentialsUnavailable ? 'credentials_locked' : error instanceof AccountError ? 'credentials_required' : 'failed');
       });
@@ -1606,7 +1608,7 @@ export class InternetService {
         return [];
       });
       this.accounts.assertIdentity('x',identity);
-      const inserted = this.store.commitXPosts(identity.id,token,this.now(),reserved.days,reserved.limit,batch.returned,batch.newestId,posts, { run, people, filtered });
+      const inserted = this.store.commitXPosts(identity.id,token,this.now(),reserved.days,reserved.limit,batch.returned,batch.billedMedia,batch.newestId,posts, { run, people, filtered });
       await this.xQuotesFill(identity, access, new Set(batch.items.flatMap(post => post.item.post?.quotesUrl ? [post.item.externalId] : [])));
       return {status:'ok' as const,fetched:batch.returned,inserted,hasMore:batch.hasMore,budget:this.store.xBudget(identity.id,this.now())};
     } catch (error) {
@@ -1614,7 +1616,7 @@ export class InternetService {
         if (!force && await this.looksOffline()) return skipOffline();
         const message = 'X couldn\'t be reached. Nothing was sent to it, so nothing was charged, and the allowance is back.';
         this.store.atomically(() => {
-          this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*POST_COST_MICROS);
+          this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*X_POST_MOST_MICROS);
           this.store.xFeedError(identity.id,token,message);
           finish('service_unavailable');
         });
@@ -1622,8 +1624,12 @@ export class InternetService {
       }
       const code = error instanceof Error ? /HTTP (\d{3})/.exec(error.message)?.[1] : undefined;
       const why = code === '402' ? ' X says the developer account has no credit left.' : code === '401' || code === '403' ? ' X refused the sign-in or the app\'s access.' : code === '429' ? ' X asked the app to slow down.' : '';
-      const message = `X collection could not finish${code ? ` (provider HTTP ${code})` : ''}.${why} Check your account access and X credit balance. The reserved allowance is retained to prevent uncertain requests from exceeding the local limit.`;
+      // X answered with a refusal and returned nothing, so it charged nothing. Holding back a whole check's worst case, pictures
+      // and all, would stop collection for the rest of a small day over a request X turned away.
+      const refused = error instanceof ProviderRefusedError;
+      const message = `X collection could not finish${code ? ` (provider HTTP ${code})` : ''}.${why} Check your account access and X credit balance. ${refused ? 'X refused the request, so nothing was charged, and the allowance is back.' : 'The reserved allowance is retained to prevent uncertain requests from exceeding the local limit.'}`;
       this.store.atomically(() => {
+        if (refused) this.store.releaseXSpend(identity.id,reserved.days,reserved.limit*X_POST_MOST_MICROS);
         this.store.xFeedError(identity.id,token,message);
         finish(collectionFailure(error));
       });
@@ -1647,7 +1653,7 @@ export class InternetService {
       if (!wanted.length) return;
       const { remainingMicros } = this.store.xBudget(identity.id, this.now());
       const freshIds = new Set(wanted.filter(row => fresh.has(row.externalId)).map(row => row.quotedId));
-      const keep = POSTS_PER_CHECK * POST_COST_MICROS;
+      const keep = POSTS_PER_CHECK * X_POST_MOST_MICROS;
       const ids: string[] = [];
       let left = remainingMicros;
       for (const row of [...wanted.filter(entry => freshIds.has(entry.quotedId)), ...wanted]) {
@@ -1669,7 +1675,7 @@ export class InternetService {
       } catch (error) {
         // X got nothing to charge for when it refused or was never reached. Anything else may have been charged in full.
         if (neverConnected(error) || error instanceof ProviderRefusedError) this.store.releaseXSpend(identity.id, reserved.days, most);
-        else this.store.releaseXSpend(identity.id, reserved.days, most - ids.length * (POST_COST_MICROS + 4 * MEDIA_COST_MICROS));
+        else this.store.releaseXSpend(identity.id, reserved.days, most - ids.length * X_POST_MOST_MICROS);
         return;
       }
       charged += lookup.billedPosts * POST_COST_MICROS + lookup.billedMedia * MEDIA_COST_MICROS;
@@ -2914,7 +2920,7 @@ export class InternetService {
       sections: SCHEDULE_SECTIONS.map(section => {
         const schedule = this.sectionSchedule(section);
         const paidChecks = section === 'x' && this.xExposure().mode === 'feed' ? schedule.effectiveHours.length : 0;
-        return { id: section, ...schedule, nextAt: nextAt(schedule.effectiveHours), sourcesWithOwn: ownHours(section), ...(paidChecks ? { xMostPerDayMicros: paidChecks * POSTS_PER_CHECK * POST_COST_MICROS, postsPerCheck: POSTS_PER_CHECK } : {}) };
+        return { id: section, ...schedule, nextAt: nextAt(schedule.effectiveHours), sourcesWithOwn: ownHours(section), ...(paidChecks ? { xMostPerDayMicros: paidChecks * POSTS_PER_CHECK * X_POST_MOST_MICROS, postsPerCheck: POSTS_PER_CHECK } : {}) };
       }),
     };
   }
