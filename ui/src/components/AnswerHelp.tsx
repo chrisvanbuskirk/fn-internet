@@ -1,14 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { BookOpen, Minus, Plus, Settings as SettingsIcon } from 'lucide-react';
 import { agentApi } from '../lib/agent.ts';
 import { openPage } from '../lib/browser.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { inApp } from '../lib/native.ts';
-import { settingEntry, settingPlace } from '../lib/settings-nav.ts';
+import { settingEntry, settingPlace, settingsItem, type SettingControl } from '../lib/settings-nav.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
 import type { AgentWebSearchSettings, AnswerHelp, StopAsking } from '../lib/types.ts';
+import { SectionKeep, SectionRefresh, SourceKeep, SourceRefresh } from '../views/ConnectionDetail.tsx';
 import { FontTiles, ThemeTiles } from './Appearance.tsx';
 import { PlaybackSettings } from './PlaybackSettings.tsx';
+import { PodcastLibrarySettings } from './PodcastLibrary.tsx';
+import { PodcastSettings } from './PodcastSettings.tsx';
+import { ReadAloudSettings } from './ReadAloudSettings.tsx';
+import { ColorThemeRows, ReadingModeSwitch, ScheduledWork, StartupSwitches, useHostState } from './SettingControls.tsx';
+import { Section } from './form.tsx';
 
 /** Where every user guide section lives. A stored link anywhere else isn't one the server wrote, so it isn't shown. */
 const GUIDES_SITE = 'https://fninter.net/docs/';
@@ -32,13 +38,15 @@ export function TextSizeStepper() {
  * today's name and place, and a control shows the value it has now. Only the person's own click changes anything.
  */
 export function AnswerHelpList({ help }: { help: readonly AnswerHelp[] }) {
-  const settings = help.filter((entry): entry is Extract<AnswerHelp, { kind: 'setting' }> => entry.kind === 'setting');
+  const settings = help.filter((entry): entry is Extract<AnswerHelp, { kind: 'setting' | 'source' | 'group' }> => entry.kind === 'setting' || entry.kind === 'source' || entry.kind === 'group');
   const guides = help.filter((entry): entry is Extract<AnswerHelp, { kind: 'guide' }> => entry.kind === 'guide' && entry.url.startsWith(GUIDES_SITE));
   return (
     <div className="answer-card-group answer-help">
       {settings.length > 0 && <>
         <p className="answer-list-label">{settings.length === 1 ? 'Setting' : 'Settings'}</p>
-        <ul className="answer-settings">{settings.map(entry => <SettingHelp key={entry.id} entry={entry} />)}</ul>
+        <ul className="answer-settings">{settings.map(entry => entry.kind === 'setting'
+          ? <SettingHelp key={`setting:${entry.id}`} entry={entry} />
+          : entry.kind === 'source' ? <SourceHelp key={`source:${entry.id}:${entry.show}`} entry={entry} /> : <GroupHelp key={`group:${entry.id}:${entry.show}`} entry={entry} />)}</ul>
       </>}
       {guides.length > 0 && <>
         <p className="answer-list-label">In the user guide</p>
@@ -58,21 +66,9 @@ function SettingHelp({ entry }: { entry: Extract<AnswerHelp, { kind: 'setting' }
   const hash = today ? today.hash : entry.hash;
   const open = () => { if (section) openSettings(section, anchor); else if (hash) openPlace(hash); };
   // Only today's list says what's a control, so a stored answer can't make anything else into one.
-  const control = today?.control === 'theme' ? <ThemeTiles />
-    : today?.control === 'font' ? <FontTiles />
-      : today?.control === 'text-size' && inApp ? <TextSizeStepper />
-        : today?.control === 'podcast-playback' ? <PlaybackSettings />
-          : null;
+  const control = today?.control ? <SettingControlFor control={today.control} /> : null;
   const place = section || hash ? <button type="button" className="text-btn" onClick={open}>{where}</button> : <span className="hint">{where}</span>;
-  if (control) {
-    return (
-      <li className="answer-setting has-control">
-        <div className="answer-setting-head"><strong>{label}</strong>{place}</div>
-        {control}
-        <p className="hint">Shows what's set now. It changes only when you change it.</p>
-      </li>
-    );
-  }
+  if (control && drawn(today!.control!)) return <ControlItem label={label} place={place}>{control}</ControlItem>;
   return (
     <li className="answer-setting">
       {section || hash
@@ -80,6 +76,72 @@ function SettingHelp({ entry }: { entry: Extract<AnswerHelp, { kind: 'setting' }
         : <strong>{label}</strong>}
       <span className="hint">{where}</span>
     </li>
+  );
+}
+
+/** Some controls are the app's own window: in a browser preview they're links, as they are on a phone. */
+const drawn = (control: SettingControl) => inApp || !['text-size', 'reading-mode', 'startup', 'scheduled-work'].includes(control);
+
+function ControlItem({ label, place, children }: { label: string; place: ReactNode; children: ReactNode }) {
+  return (
+    <li className="answer-setting has-control">
+      <div className="answer-setting-head"><strong>{label}</strong>{place}</div>
+      {children}
+      <p className="hint">Shows what's set now. It changes only when you change it, and says first what a change costs or removes.</p>
+    </li>
+  );
+}
+
+function SettingControlFor({ control }: { control: SettingControl }) {
+  const prefix = `chat-${useId().replace(/[^a-z0-9]/gi, '')}-`;
+  switch (control) {
+    case 'theme': return <ThemeTiles />;
+    case 'font': return <FontTiles />;
+    case 'text-size': return <TextSizeStepper />;
+    case 'color-theme': return <Section><ColorThemeRows /></Section>;
+    case 'reading-mode': return <Section><ReadingModeSwitch /></Section>;
+    case 'read-aloud': return <ReadAloudSettings inChat />;
+    case 'startup': case 'scheduled-work': return <HostControl control={control} prefix={prefix} />;
+    case 'podcast-downloads': return <PodcastLibrarySettings part="defaults" idPrefix={prefix} />;
+    case 'podcast-storage': return <PodcastLibrarySettings part="storage" idPrefix={prefix} />;
+    case 'podcast-playback': return <PlaybackSettings />;
+  }
+}
+
+/** Startup and scheduled work are the shell's settings, so they're read from it when shown. */
+function HostControl({ control, prefix }: { control: 'startup' | 'scheduled-work'; prefix: string }) {
+  const host = useHostState();
+  if (!host.settings) return <p className="hint">Loading…</p>;
+  return control === 'startup'
+    ? <Section><StartupSwitches host={host} /></Section>
+    : <ScheduledWork settings={host.settings} info={host.info} onSettings={host.setSettings} id={`${prefix}schedule`} idPrefix={prefix} />;
+}
+
+/** One source, drawn from today's library: a source removed since shows as gone, and a show is only a show if it still is. */
+function SourceHelp({ entry }: { entry: Extract<AnswerHelp, { kind: 'source' }> }) {
+  const { sources, openSourceSettings } = useApp();
+  const prefix = `chat-${useId().replace(/[^a-z0-9]/gi, '')}-`;
+  const source = sources.find(row => row.id === entry.id);
+  if (!source) return <li className="answer-setting"><strong>{entry.name}</strong><span className="hint">No longer in your library.</span></li>;
+  const place = <button type="button" className="text-btn" onClick={() => openSourceSettings(source.id)}>Its settings</button>;
+  const control = entry.show === 'refresh' ? <SourceRefresh sourceId={source.id} idPrefix={prefix} />
+    : entry.show === 'keep' ? <SourceKeep sourceId={source.id} idPrefix={prefix} />
+      : source.connectorId === 'podcast' ? <PodcastSettings sourceId={source.id} inChat /> : null;
+  if (!control) return <li className="answer-setting"><button type="button" className="btn btn-small" onClick={() => openSourceSettings(source.id)}><SettingsIcon size={14} aria-hidden="true" /> Open {source.name}</button></li>;
+  return <ControlItem label={source.name} place={place}>{control}</ControlItem>;
+}
+
+/** A section's refresh hours or keep rule, as Settings › Refresh & Storage has them by group. */
+function GroupHelp({ entry }: { entry: Extract<AnswerHelp, { kind: 'group' }> }) {
+  const { openSettings } = useApp();
+  const prefix = `chat-${useId().replace(/[^a-z0-9]/gi, '')}-`;
+  const place = <button type="button" className="text-btn" onClick={() => openSettings('library', 'settings-groups')}>Settings › {settingsItem('library').label}</button>;
+  return (
+    <ControlItem label={entry.label} place={place}>
+      {entry.show === 'refresh'
+        ? <SectionRefresh section={entry.id} id={`${prefix}${entry.id}-refresh`} idPrefix={prefix} />
+        : <SectionKeep section={entry.id} id={`${prefix}${entry.id}-keep`} idPrefix={prefix} />}
+    </ControlItem>
   );
 }
 

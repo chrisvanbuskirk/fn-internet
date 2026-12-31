@@ -1017,13 +1017,23 @@ export interface SearchLink { title: string; url: string }
  */
 export interface SuggestedShow { name: string; kind: SuggestedKind; address?: string; id?: string }
 /**
- * A setting or a user guide section beneath an answer. A setting with a `control` is drawn as that control, showing the
- * value it has when it's shown, and the rest open Settings at their row (`section` and `anchor`) or the place `hash`
- * names. A guide section links to its page on the site.
+ * A setting, a source, a section, or a user guide section beneath an answer. A setting with a `control` is drawn as that
+ * control, showing the value it has when it's shown, and the rest open Settings at their row (`section` and `anchor`) or
+ * the place `hash` names. A source or section is drawn as its own control. A guide section links to its page on the site.
  */
 export type AnswerHelp =
   | { kind: 'setting'; id: string; label: string; where: string; control?: SettingControl; section?: SettingsSection; anchor?: string; hash?: string }
-  | { kind: 'guide'; id: string; guide: string; heading: string; url: string };
+  | { kind: 'guide'; id: string; guide: string; heading: string; url: string }
+  /** One source's refresh times or keep rule, or a show's podcast settings, by its id. The window draws today's. */
+  | { kind: 'source'; id: string; show: SourceHelp; name: string; connectorId: string }
+  /** A section's refresh times or keep rule, such as every podcast's. */
+  | { kind: 'group'; id: HelpGroup; show: GroupHelp; label: string };
+/** What a chat shows for one source: when it refreshes, how long its items stay, or a show's downloads and alerts. */
+export type SourceHelp = 'refresh' | 'keep' | 'podcast';
+/** A section with its own refresh and keep rule, as `SCHEDULE_SECTIONS` in schedule.ts lists them. Spelled out, because the window reads this file. */
+export type HelpGroup = 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon';
+/** What a chat shows for a section: when it refreshes, or how long its items stay. */
+export type GroupHelp = 'refresh' | 'keep';
 export type SuggestedKind = 'podcast' | 'youtube' | 'website' | 'bluesky';
 
 export interface AppSettingsChange {

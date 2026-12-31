@@ -530,8 +530,8 @@ function xPostCost(service: InternetService): string[] {
   return [`X charges ${money(POST_COST_MICROS)} per post, so X posts in this cost at most ${money(POST_COST_MICROS * posts)}.`, `A check reads at most ${POSTS_PER_CHECK} posts, so a busy day can leave gaps. Today's allowance has ${remainingPosts} posts left.`];
 }
 
-/** What a schedule can spend each time it runs: posts, and the follow check that comes due every week. */
-function scheduleCost(service: InternetService): string[] {
+/** What running scheduled work can spend, in a card's words: posts, and the follow check that comes due every week. Settings and a chat's control show the same lines. */
+export function scheduleCost(service: InternetService): string[] {
   const lines: string[] = [];
   if (service.xExposure().mode !== 'none') lines.push('Each scheduled refresh can read paid X posts, within what X collection allows.');
   if (service.accountStatus().items.some(item => item.provider === 'x' && item.connected && !item.followCheck?.stopped)) lines.push(xFollowsScheduled(service));
@@ -584,6 +584,9 @@ export const HELP_SHOWN = {
 /** How many settings, and how many user guide sections, one answer can show beneath it. */
 export const MAX_HELP_SETTINGS = 4;
 export const MAX_HELP_GUIDES = 2;
+/** How many sources and sections one call can show as their own controls. */
+export const MAX_HELP_SOURCES = 3;
+export const MAX_HELP_GROUPS = 2;
 /** What the agent can put an add button under its answer for. Mastodon people come from follows, and X charges for each post. */
 const SUGGESTED_KINDS = ['podcast', 'youtube', 'website', 'bluesky'] as const;
 
@@ -3540,21 +3543,29 @@ export const TOOLS: readonly ToolDefinition[] = [
   }),
   tool({
     name: 'suggest_settings',
-    description: 'Show the person the settings and user guide sections your answer is about, beneath it. Give settings and guides by the ids settings_search and guide_search returned in this chat. A setting with control: true appears there as its own control with today\'s value, which only the person can change; every other one is a button that opens Settings at that row, and a guide section is a link to that page of the guide. Nothing changes until they use it, so never say a setting changed. Write your answer first, and call this once, at the end of an answer.',
+    description: 'Show the person the settings, sources, and user guide sections your answer is about, beneath it, for when they are finding out what they can change rather than asking for one change. Give settings and guides by the ids settings_search and guide_search returned in this chat. A setting with control: true appears there as its own control with today\'s value; every other one is a button that opens Settings at that row, and a guide section is a link to that page of the guide. sources shows one source by its id from sources_list or sources_find: refresh for when it refreshes, keep for how long its items stay, or podcast for a show\'s downloads, audio storage, transcripts, release alerts, and Up Next. groups shows a section\'s refresh or keep: rss (websites), podcast, youtube, x, bluesky, or mastodon. Only the person can change any of these, and each says what it costs or removes before it does, so never say anything changed. When the person asks outright for one change with its value, such as a time or a number, make it with the tool for it instead. Write your answer first, and call this once, at the end of an answer.',
     inputSchema: z.strictObject({
       settings: z.array(z.string().trim().min(1).max(40)).max(MAX_HELP_SETTINGS).optional().describe('Setting ids from settings_search.'),
       guides: z.array(z.string().trim().min(1).max(120)).max(MAX_HELP_GUIDES).optional().describe('Section ids from guide_search.'),
+      sources: z.array(z.strictObject({ id: identifier, show: z.enum(['refresh', 'keep', 'podcast']) })).max(MAX_HELP_SOURCES).optional().describe('Sources, by id, and what to show for each.'),
+      groups: z.array(z.strictObject({ section: z.enum(SCHEDULE_SECTIONS), show: z.enum(['refresh', 'keep']) })).max(MAX_HELP_GROUPS).optional().describe('Sections, and what to show for each.'),
     }),
     annotations: readOnly, effect: 'local_read', mcp: false,
     agent: {
       offered: true, confirm: 'none', ownText: true,
       // Ids only: the app writes every word and address on these from its own lists, so a model can't put one of its own there.
-      check: (_context, { settings = [], guides = [] }) => {
-        if (!settings.length && !guides.length) return 'Give at least one setting id from settings_search or section id from guide_search.';
+      check: (context, { settings = [], guides = [], sources = [], groups = [] }) => {
+        if (!settings.length && !guides.length && !sources.length && !groups.length) return 'Give at least one setting id from settings_search, section id from guide_search, source, or group.';
         const setting = settings.find(id => !settingEntry(id));
         if (setting !== undefined) return `There is no setting with the id ${shortened(setting, 40)}. Use an id settings_search returned.`;
         const guide = guides.find(id => !guideSection(id));
         if (guide !== undefined) return `There is no user guide section with the id ${shortened(guide, 120)}. Use an id guide_search returned.`;
+        // A source a model may name is one it could read, so a program's hidden kinds and unshared connectors stay out.
+        for (const { id, show } of sources) {
+          const refusal = sourceRefusal(context, id);
+          if (refusal) return refusal;
+          if (show === 'podcast' && context.service.sourceRead(id).connectorId !== 'podcast') return 'podcast is only for a podcast show. Use refresh or keep for this source.';
+        }
         return null;
       },
     },

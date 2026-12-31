@@ -502,7 +502,7 @@ export function Latest({ path, read, onNavigate }: { path: string; read?: string
 
 const SECTION_NAMES: Record<string, string> = { rss: 'Websites', podcast: 'Podcasts', youtube: 'YouTube', x: 'X', bluesky: 'Bluesky', mastodon: 'Mastodon' };
 
-export function SectionRefresh({ section, id, bare, onlyIfCustom, onSaved }: { section: SectionSchedule['id']; id?: string; bare?: boolean; onlyIfCustom?: boolean; onSaved?(): Promise<void> }) {
+export function SectionRefresh({ section, id, bare, onlyIfCustom, onSaved, idPrefix = '' }: { section: SectionSchedule['id']; id?: string; bare?: boolean; onlyIfCustom?: boolean; onSaved?(): Promise<void>; idPrefix?: string }) {
   const { announce, bumpEpoch, epoch, fail, loadSources } = useApp();
   const [schedule, setSchedule] = useState<SectionSchedule | null>(null);
   const [standard, setStandard] = useState<number[]>([]);
@@ -517,7 +517,7 @@ export function SectionRefresh({ section, id, bare, onlyIfCustom, onSaved }: { s
       : null
     : undefined;
   const editor = (
-    <ScheduleEditor icon={Clock} id={`refresh-${section}`} {...(section === 'podcast' ? { label: 'Check feeds' } : {})} hours={schedule.hours} inherited={standard} sameLabel="Same as default" canTurnOff nextAt={schedule.nextAt} extraHint={xExtraHint} onSave={async hours => {
+    <ScheduleEditor icon={Clock} id={`${idPrefix}refresh-${section}`} {...(section === 'podcast' ? { label: 'Check feeds' } : {})} hours={schedule.hours} inherited={standard} sameLabel="Same as default" canTurnOff nextAt={schedule.nextAt} extraHint={xExtraHint} onSave={async hours => {
       take(await api<Schedules>(`/schedules/sections/${section}`, { method: 'PUT', body: { hours } }));
       await Promise.all([loadSources(), onSaved?.()]);
       bumpEpoch();
@@ -527,7 +527,7 @@ export function SectionRefresh({ section, id, bare, onlyIfCustom, onSaved }: { s
   return bare ? editor : <Section id={id ?? `settings-${section}-refresh`} title="Refresh">{editor}</Section>;
 }
 
-export function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
+export function SourceRefresh({ sourceId, onNavigate, idPrefix = '' }: { sourceId: string; onNavigate?(): void; idPrefix?: string }) {
   const { announce, epoch, fail, loadSources, openSettings } = useApp();
   const [schedule, setSchedule] = useState<SourceSchedule | null>(null);
   const path = `/sources/${encodeURIComponent(sourceId)}/schedule`;
@@ -537,7 +537,7 @@ export function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNa
     <Section title="Refresh">
       {schedule.shared
         ? <p className="hint">Everyone on X refreshes together, as one request. Set this in <a href="#settings/accounts/x" onClick={event => { event.preventDefault(); onNavigate?.(); openSettings('account-x'); }}>Settings → X</a>.</p>
-        : <ScheduleEditor icon={Clock} id={`refresh-${sourceId}`} hours={schedule.hours} inherited={schedule.inheritedHours} sameLabel={`Same as ${SECTION_NAMES[schedule.section] ?? 'its section'}`} canTurnOff nextAt={schedule.nextAt} onSave={async hours => {
+        : <ScheduleEditor icon={Clock} id={`${idPrefix}refresh-${sourceId}`} hours={schedule.hours} inherited={schedule.inheritedHours} sameLabel={`Same as ${SECTION_NAMES[schedule.section] ?? 'its section'}`} canTurnOff nextAt={schedule.nextAt} onSave={async hours => {
             setSchedule(await api<SourceSchedule>(path, { method: 'PUT', body: { hours } }));
         await loadSources();
             announce('Schedule saved.');
@@ -548,14 +548,14 @@ export function SourceRefresh({ sourceId, onNavigate }: { sourceId: string; onNa
 
 const removedText = (removed: number) => removed ? `Removed ${plural(removed, 'stored item')}.` : 'Saved.';
 
-export function SectionKeep({ section, id, bare, onlyIfCustom }: { section: SectionSchedule['id']; id?: string; bare?: boolean; onlyIfCustom?: boolean }) {
+export function SectionKeep({ section, id, bare, onlyIfCustom, idPrefix = '' }: { section: SectionSchedule['id']; id?: string; bare?: boolean; onlyIfCustom?: boolean; idPrefix?: string }) {
   const { announce, bumpEpoch, epoch, fail, loadSources, loadStatus } = useApp();
   const [status, setStatus] = useState<RetentionStatus | null>(null);
   useEffect(() => { void api<RetentionStatus>('/retention').then(setStatus).catch(fail); }, [epoch, fail]);
   const row = status?.sections.find(entry => entry.id === section);
   if (!status || !row || (onlyIfCustom && row.keep === null)) return null;
   const editor = (
-    <KeepEditor icon={Archive} id={`keep-${section}`} target={{ scope: 'section', section }} keep={row.keep} inherited={status.default.keep} sameLabel="Same as default" onSave={async (keep, removes, expectedAfter, allowKeepsLess) => {
+    <KeepEditor icon={Archive} id={`${idPrefix}keep-${section}`} target={{ scope: 'section', section }} keep={row.keep} inherited={status.default.keep} sameLabel="Same as default" onSave={async (keep, removes, expectedAfter, allowKeepsLess) => {
       const next = await api<RetentionStatus & { removed: number }>(`/retention/sections/${section}`, { method: 'PUT', body: { keep, removes, expectedAfter, allowKeepsLess } });
       setStatus(next);
       await Promise.all([loadStatus(), loadSources()]);
@@ -566,7 +566,7 @@ export function SectionKeep({ section, id, bare, onlyIfCustom }: { section: Sect
   return bare ? editor : <Section id={id ?? `settings-${section}-keep`} title="Keep" footer={storedText(row.stored)}>{editor}</Section>;
 }
 
-export function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavigate?(): void }) {
+export function SourceKeep({ sourceId, onNavigate, idPrefix = '' }: { sourceId: string; onNavigate?(): void; idPrefix?: string }) {
   const { announce, bumpEpoch, epoch, fail, loadSources, loadStatus, openSettings } = useApp();
   const [retention, setRetention] = useState<SourceRetention | null>(null);
   const path = `/sources/${encodeURIComponent(sourceId)}/retention`;
@@ -579,7 +579,7 @@ export function SourceKeep({ sourceId, onNavigate }: { sourceId: string; onNavig
     </>}>
       {retention.shared
         ? <p className="hint">Everyone on X is one feed. Set this in <a href="#settings/accounts/x" onClick={event => { event.preventDefault(); onNavigate?.(); openSettings('account-x'); }}>Settings → X</a>.</p>
-        : <KeepEditor icon={Archive} id={`keep-${sourceId}`} target={{ scope: 'source', sourceId }} keep={retention.keep} inherited={retention.inheritedKeep} sameLabel={`Same as ${SECTION_NAMES[retention.section] ?? 'its section'}`} onSave={async (keep, removes, expectedAfter, allowKeepsLess) => {
+        : <KeepEditor icon={Archive} id={`${idPrefix}keep-${sourceId}`} target={{ scope: 'source', sourceId }} keep={retention.keep} inherited={retention.inheritedKeep} sameLabel={`Same as ${SECTION_NAMES[retention.section] ?? 'its section'}`} onSave={async (keep, removes, expectedAfter, allowKeepsLess) => {
             const next = await api<SourceRetention & { removed: number }>(path, { method: 'PUT', body: { keep, removes, expectedAfter, allowKeepsLess } });
             setRetention(next);
             await Promise.all([loadStatus(), loadSources()]);
