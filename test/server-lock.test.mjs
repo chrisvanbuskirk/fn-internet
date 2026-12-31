@@ -22,11 +22,19 @@ const noStore = ['--import', new URL('./no-os-store.mjs', import.meta.url).href]
 function library(t) {
   const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-server-lock-'))));
   const children = [];
+  const releases = [];
   t.after(async () => {
+    // First what this process holds. Letting go twice does nothing.
+    for (const release of releases) release();
     for (const child of children) if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await once(child, 'exit'); }
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
-  return { dir, children };
+  const hold = async (note, wait) => {
+    const release = await holdServer(dir, note, wait);
+    releases.push(release);
+    return release;
+  };
+  return { dir, children, hold };
 }
 
 async function freePort() {
@@ -51,32 +59,32 @@ async function start({ dir, children }, port, version) {
 }
 
 test('a second server is refused by name, and the next one gets the library once the first lets go', async t => {
-  const { dir } = library(t);
-  const letGo = await holdServer(dir, { port: 4317, version: '0.4.0-beta.7' });
-  const refused = await holdServer(dir, { port: 4400 }, 0).then(() => null, error => error);
+  const { dir, hold } = library(t);
+  const letGo = await hold({ port: 4317, version: '0.4.0-beta.7' });
+  const refused = await hold({ port: 4400 }, 0).then(() => null, error => error);
   assert.ok(refused instanceof LibraryInUse);
   assert.deepEqual(startFailure(refused), { code: 'library_in_use', message: 'fn internet 0.4.0-beta.7 is already running with this library, on port 4317. Quit it, then try again.' });
   assert.equal(JSON.parse(readFileSync(join(dir, SERVER_NOTE_FILE), 'utf8')).port, 4317, 'and the note is still the first one\'s');
 
   letGo();
   assert.equal(existsSync(join(dir, SERVER_NOTE_FILE)), false);
-  const next = await holdServer(dir, { port: 4400 }, 0);
+  const next = await hold({ port: 4400 }, 0);
   letGo();
-  await assert.rejects(holdServer(dir, { port: 4500 }, 0), /Another fn internet server is already running with this library, on port 4400\./, 'letting go twice does nothing to the next one');
+  await assert.rejects(hold({ port: 4500 }, 0), /Another fn internet server is already running with this library, on port 4400\./, 'letting go twice does nothing to the next one');
   next();
 });
 
 test('it waits for a server that is still closing', async t => {
-  const { dir } = library(t);
-  const letGo = await holdServer(dir, { port: 4317 });
+  const { hold } = library(t);
+  const letGo = await hold({ port: 4317 });
   setTimeout(letGo, 300);
-  (await holdServer(dir, { port: 4317 }, 10_000))();
+  (await hold({ port: 4317 }, 10_000))();
 });
 
 test('a note that is missing, broken, or not from the app only makes the message shorter', async t => {
-  const { dir } = library(t);
-  const letGo = await holdServer(dir, { port: 4317, version: '1.0.0' });
-  const said = () => holdServer(dir, { port: 4400 }, 0).then(() => null, error => error.message);
+  const { dir, hold } = library(t);
+  const letGo = await hold({ port: 4317, version: '1.0.0' });
+  const said = () => hold({ port: 4400 }, 0).then(() => null, error => error.message);
   for (const note of ['{', 'null', '{"port":"4317"}', '{"port":70000,"version":"1.0.0"}']) {
     writeFileSync(join(dir, SERVER_NOTE_FILE), note);
     assert.equal(await said(), 'Another fn internet server is already running with this library. Quit it, then try again.');
