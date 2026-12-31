@@ -59,23 +59,17 @@ jobs:
           X="/Applications/Spike.app/Contents/MacOS/Spike"
           part() { echo; echo "=== $*"; now; }
           show() { launchctl print "$T" 2>&1 | grep -E "state =|pid =|last exit|runs =|path =|program =|job state|properties|spawn type|minimum runtime|exit timeout" ; tail -n "${1:-4}" $L; }
-          sw_vers -productVersion
-          part "unsigned bundle, not in Applications"; cp -R v1 unsigned; codesign --remove-signature unsigned/Spike.app; unsigned/Spike.app/Contents/MacOS/Spike status
+          set +e
           cp -R v1/Spike.app /Applications/
-          part "status before"; "$X" status
-          part "on"; "$X" on; sleep 2; show
-          part "on again"; "$X" on
-          part "kill -9 right after start"; pkill -9 spike-server; sleep 3; show; sleep 30; show
-          part "kill -9 once it has run past the throttle"; sleep 32; now; pkill -9 spike-server; sleep 2; show
-          part "asked to stop: stays stopped?"; touch /tmp/agent-stop; sleep 35; show
-          part "kickstart"; launchctl kickstart "$T"; echo "rc $?"; sleep 1; show
-          part "asked to stop, then kickstart within the throttle"; touch /tmp/agent-stop; sleep 1; show; launchctl kickstart "$T"; echo "rc $?"; sleep 1; show
-          part "kickstart one that runs"; launchctl kickstart "$T"; echo "rc $?"; sleep 1; show 2
-          part "TERM"; sleep 31; pkill -TERM spike-server; sleep 2; show
-          part "fails at start, then kickstart between tries"; echo fail > $M; pkill -9 spike-server; sleep 5; show 6; now; launchctl kickstart "$T"; echo "rc $?"; sleep 2; show 6; echo run > $M; now; launchctl kickstart "$T"; echo "rc $?"; sleep 2; show 6
-          part "update: stop, replace the app, kickstart"; touch /tmp/agent-stop; sleep 1; rm -rf /Applications/Spike.app; cp -R v2/Spike.app /Applications/; "$X" status; launchctl kickstart "$T"; echo "rc $?"; sleep 3; show
-          part "register over it"; "$X" on; sleep 2; show
-          part "off and on"; "$X" off; sleep 1; show; "$X" on; sleep 2; show
-          part "off"; "$X" off; sleep 2; show; "$X" status
-          part "kickstart when off"; launchctl kickstart "$T"; echo "rc $?"
-          log show --last 6m --predicate 'process == "launchd" AND eventMessage CONTAINS "org.example.spike"' --style compact 2>/dev/null | cut -c1-260 | tail -60
+          for n in 1 5; do
+            "$X" off; sleep 1
+            python3 -c "import re,sys;p='/Applications/Spike.app/Contents/Library/LaunchAgents/org.example.spike.server.plist';s=open(p).read();open(p,'w').write(re.sub(r'<integer>\\d+</integer><key>ProcessType', '<integer>$n</integer><key>ProcessType', s))"
+            codesign --force -s - /Applications/Spike.app; : > $L
+            part "interval $n: on, then kill -9 at once"; "$X" on; sleep 0.3; pkill -9 spike-server; sleep 7; show 6
+            part "interval $n: asked, kickstart at once, twice"; for i in 1 2; do touch /tmp/agent-stop; sleep 0.4; launchctl kickstart "$T"; now; sleep 0.3; done; show 8
+            part "interval $n: fails at start"; echo fail > $M; pkill -9 spike-server; sleep 16; show 12; echo run > $M; sleep 6
+          done
+          part "off, on at once"; "$X" off; now; launchctl print "$T" 2>&1 | head -2; "$X" on; sleep 1; show 6
+          part "off"; "$X" off; now; sleep 1; pgrep -l spike-server; tail -2 $L; launchctl kickstart "$T"; echo "rc $?"
+          part "on, app deleted while it runs"; "$X" on; sleep 1; rm -rf /Applications/Spike.app; sleep 3; show 2; pkill -9 spike-server; sleep 7; show 3
+          exit 0
