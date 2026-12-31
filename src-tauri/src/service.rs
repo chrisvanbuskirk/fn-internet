@@ -3,6 +3,8 @@
 //! on is only ever asked of the system, because the person can also turn it off in System Settings.
 use serde::Serialize;
 use std::process::Child;
+use std::thread;
+use std::time::Duration;
 
 /// The launch agent's name, which starts with the app's own identifier.
 pub const LABEL: &str = "com.fninternet.desktop.server";
@@ -51,9 +53,42 @@ pub fn turn_off() -> Result<Service, String> {
 }
 
 /// Has the system start it now. One that was asked to stop stays stopped otherwise, until the next login. This does nothing
-/// to one that's running. What it gives back fails when the system can't start it.
+/// to one that's running. What it gives back fails when the system doesn't know the service.
 pub fn start() -> Option<Child> {
+    // Apple's own words are that an app has to do this again once it's been updated, or its service may not start. It
+    // changes nothing for one that's on, and doesn't turn on one that the person turned off.
+    let _ = system::register();
     system::start().map_err(|error| eprintln!("Could not ask the system for the background server: {error}")).ok()
+}
+
+/// Whether the system has it on and can't even start the program, which it goes on trying every few seconds. For a minute or
+/// two at a time, macOS 15 was seen to do this to every service added then: its records have the service and not the app it
+/// belongs to. Trying again never helped, and turning it off and on did once that had passed. The server itself never ends
+/// this way.
+pub fn stuck() -> bool {
+    system::last_end().is_some_and(|said| cannot_start(&said))
+}
+
+/// What `launchctl list` says of a service that isn't running and whose last end was EX_CONFIG, 78, in a wait status.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn cannot_start(said: &str) -> bool {
+    !said.contains("\"PID\" =") && said.contains(&format!("\"LastExitStatus\" = {};", 78 << 8))
+}
+
+/// Off and on again, for one the system can't start. Off is what the person didn't ask for, so this doesn't give up while
+/// the system still refuses, which it can for a moment after turning one off.
+pub fn renew() {
+    if system::unregister().is_err() {
+        return;
+    }
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(500));
+        let _ = system::register();
+        if matches!(system::state(), Service::On | Service::NeedsApproval) {
+            return;
+        }
+    }
+    eprintln!("The background server was turned off and on again, and stayed off.");
 }
 
 /// Where the person allows it.
@@ -74,7 +109,7 @@ pub fn command(arguments: &[String]) -> Option<i32> {
     };
     match answer {
         Ok(state) => {
-            println!("{}", serde_json::json!({ "ok": true, "state": state }));
+            println!("{}", serde_json::json!({ "ok": true, "state": state, "stuck": state == Service::On && stuck() }));
             Some(0)
         }
         Err(error) => {
@@ -147,6 +182,11 @@ mod system {
         }
     }
 
+    pub fn last_end() -> Option<String> {
+        let output = Command::new("/bin/launchctl").args(["list", LABEL]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
     /// SMAppService has no way to start one that's registered and stopped. This is launchd's own, and it waits for as long as
     /// launchd does between two starts.
     pub fn start() -> std::io::Result<Child> {
@@ -176,6 +216,10 @@ mod system {
     }
 
     pub fn open_approval() {}
+
+    pub fn last_end() -> Option<String> {
+        None
+    }
 
     pub fn start() -> io::Result<Child> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
@@ -215,6 +259,16 @@ mod tests {
         assert_eq!(LABEL.strip_suffix(".server"), config["identifier"].as_str());
         // The server's own default, so it reads the settings of the app that has it.
         assert!(include_str!("../../src/adapters/app-files.ts").contains(&format!("APP_ID = {}", config["identifier"]).replace('"', "'")));
+    }
+
+    #[test]
+    fn a_service_the_system_cannot_start_is_told_from_one_that_stopped() {
+        let said = |lines: &str| format!("{{\n\t\"LimitLoadToSessionType\" = \"Aqua\";\n\t\"Label\" = \"{LABEL}\";\n\t\"OnDemand\" = true;\n{lines}\t\"Program\" = \"Contents/MacOS/fn-internet-server\";\n}};\n");
+        assert!(cannot_start(&said("\t\"LastExitStatus\" = 19968;\n")));
+        for fine in ["\t\"LastExitStatus\" = 0;\n", "\t\"LastExitStatus\" = 9;\n", "\t\"LastExitStatus\" = 36608;\n", "\t\"LastExitStatus\" = 19968;\n\t\"PID\" = 812;\n", ""] {
+            assert!(!cannot_start(&said(fine)), "{fine}");
+        }
+        assert!(!stuck());
     }
 
     #[test]

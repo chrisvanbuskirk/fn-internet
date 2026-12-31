@@ -5,7 +5,7 @@
 // It puts the app in /Applications and makes a library, so it runs only on GitHub's own Macs, and only where neither exists.
 // node scripts/check-mac-background.mjs "src-tauri/target/release/bundle/macos/fn internet.app"
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -32,12 +32,17 @@ const say = message => console.log(`✓ ${message}`);
 const run = (command, args) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 
 /** What the app itself says and does about the service, with no window. */
-function service(asked) {
+const service = asked => ask(asked).state;
+function ask(asked) {
   const { stdout } = spawnSync(program('fn-internet'), ['--background-server', asked], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 30_000 });
   const answer = JSON.parse(stdout || '{}');
   if (!answer.ok) fail(`"${asked}" didn't work: ${stdout}`);
-  return answer.state;
+  return answer;
 }
+
+/** macOS's own log of the last few minutes. */
+const macSaid = about => (spawnSync('/usr/bin/log', ['show', '--style', 'compact', '--last', '8m', '--predicate', about], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '')
+  .split('\n').filter(line => /^\d/.test(line)).map(line => line.slice(0, 500));
 
 /** Every server there is, and what started it: launchd is 1. */
 const servers = () => run('/bin/ps', ['-axo', 'pid=,ppid=,comm=']).split('\n').map(line => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
@@ -70,6 +75,7 @@ const openApp = async () => { run('/usr/bin/open', [installed]); await until('th
 const quitApp = async () => { run('/usr/bin/osascript', ['-e', `tell application "${NAME}" to quit`]); await until('the app has quit', 20, () => apps().length === 0); };
 
 let failed = true;
+let stuck = false;
 try {
   run('/usr/bin/ditto', [built, installed]);
   // An unsigned copy can't be registered. This is a signature with no name in it, inside out.
@@ -79,6 +85,15 @@ try {
   say('Off until it\'s turned on');
 
   if (service('on') !== 'on') fail('macOS didn\'t turn it on.');
+  // For a minute or two at a time, macOS can't start any service that's new to it. The app keeps at it, and so does this.
+  for (let tries = 0; await sleep(2000), ask('status').stuck; tries++) {
+    if (tries === 12) fail('macOS never started it.');
+    console.log('macOS can\'t start it yet. Off and on again…');
+    await sleep(20_000);
+    service('off');
+    await sleep(1000);
+    if (service('on') !== 'on') fail('macOS didn\'t turn it on again.');
+  }
   const { found: first, took } = await until('the server runs by itself', 60, byItself);
   if (service('on') !== 'on') fail('Turning it on twice should change nothing.');
   say(`Turned on, macOS starts it and it answers (${took} s)`);
@@ -87,6 +102,16 @@ try {
   process.kill(first, 'SIGKILL');
   const killed = await until('macOS started another server', 40, () => byItself({ not: first }));
   say(`Killed, it comes back (${killed.took} s)`);
+
+  // The one way the system can't even start it that can be made to happen: there's nothing there to start.
+  const server = program('fn-internet-server');
+  renameSync(server, `${server}-away`);
+  process.kill(killed.found, 'SIGKILL');
+  await until('the app says macOS can\'t start it', 20, () => ask('status').stuck);
+  renameSync(`${server}-away`, server);
+  await until('it starts now there\'s something to start', 40, byItself);
+  if (ask('status').stuck) fail('It runs, so it isn\'t stuck.');
+  say('The app can tell when macOS can\'t start it');
 
   await hello('{"do":"stop"}\n');
   await until('the server has stopped', 20, () => top().length === 0);
@@ -130,10 +155,11 @@ try {
   failed = false;
 } finally {
   if (failed) {
+    // Only for this one fault, which macOS names in its own log: a service in its records without the app it belongs to.
+    try { stuck = ask('status').stuck && macSaid(`process == "backgroundtaskmanagementd" AND eventMessage CONTAINS "fullPath is nil" AND eventMessage CONTAINS "${ID}"`).length > 0; } catch { /* The app isn't there to ask. */ }
     console.error('Servers:', JSON.stringify(top()), 'Apps:', JSON.stringify(apps()));
     console.error(spawnSync('/bin/launchctl', ['print', SERVICE], { encoding: 'utf8' }).stdout.split('\n').filter(line => /state =|pid =|last exit|runs =|spawn|error/.test(line)).join('\n'));
-    const said = spawnSync('/usr/bin/log', ['show', '--style', 'compact', '--last', '3m', '--predicate', `eventMessage CONTAINS "${ID}" OR eventMessage CONTAINS "fn-internet-server"`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '';
-    console.error(said.split('\n').filter(line => /^\d.* (launchd|xpcproxy|smd|amfid|kernel|syspolicyd|backgroundtaskmanagementd)\[/.test(line) && !/target\/release|effectiveItem|itemWithAppURL/.test(line)).slice(0, 60).map(line => line.slice(0, 500)).join('\n'));
+    console.error(macSaid(`eventMessage CONTAINS "${ID}" OR eventMessage CONTAINS "fn-internet-server"`).filter(line => / (launchd|xpcproxy|smd|amfid|kernel|syspolicyd|backgroundtaskmanagementd)\[/.test(line) && !/target\/release|effectiveItem|itemWithAppURL/.test(line)).slice(-60).join('\n'));
     for (const path of [log, join(files, 'server-status.json')]) try { console.error(`${path}:\n${readFileSync(path, 'utf8').slice(-3000)}`); } catch { /* It never got that far. */ }
   }
   // Everything here was made by this script: none of it was there when it started.
@@ -141,4 +167,9 @@ try {
   try { service('off'); } catch (error) { console.error(error.message); }
   await sleep(2000);
   for (const path of [installed, files, library]) rmSync(path, { recursive: true, force: true });
+  if (stuck) {
+    // Nothing in this repository can put that right.
+    console.log('::warning title=Background server not checked::macOS couldn\'t start any new service on this runner, so the rest went unchecked.');
+    process.exit(0);
+  }
 }

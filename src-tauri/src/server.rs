@@ -22,6 +22,9 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longer than launchd leaves between two starts and a server waits for the last one to let go of the library, together.
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(25);
+/// macOS was seen to fail to start any new service for a minute or two at a time.
+const MEND_EVERY: Duration = Duration::from_secs(30);
+const MENDS: usize = 20;
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 /// The longest sentence the window shows about why the server didn't start.
 const MAX_ERROR_DETAIL: usize = 300;
@@ -383,16 +386,39 @@ impl ServerManager {
             }
             let version = manager.app.package_info().version.to_string();
             let before = manager.last_word();
-            let mut asked = service::start();
+            // Both of these register it, so never while the person may be turning it off.
+            let ask = |renew: bool| {
+                let _lifecycle = manager.lifecycle.lock().unwrap();
+                if manager.inner.lock().unwrap().generation != generation {
+                    return None;
+                }
+                if renew {
+                    service::renew();
+                }
+                service::start()
+            };
+            let mut asked = ask(false);
             let mut found = Found::Nobody;
+            let mut renewed = false;
+            let mut looked = Instant::now();
             wait_until(SERVICE_TIMEOUT, || {
                 if manager.inner.lock().unwrap().generation != generation {
                     return true;
                 }
                 found = manager.look(&version);
                 let refused = asked.as_mut().is_none_or(|asked| asked.try_wait().is_ok_and(|ended| ended.is_some_and(|status| !status.success())));
+                let mut stuck = false;
+                if matches!(found, Found::Nobody) && looked.elapsed() >= Duration::from_secs(1) {
+                    looked = Instant::now();
+                    stuck = service::stuck();
+                    if stuck && !renewed {
+                        eprintln!("The system can't start the background server, so it's turned off and on again.");
+                        asked = ask(true);
+                        (renewed, stuck, looked) = (true, false, Instant::now());
+                    }
+                }
                 let word = manager.last_word();
-                !matches!(found, Found::Nobody) || refused || (word["state"] == "failed" && word != before)
+                !matches!(found, Found::Nobody) || refused || stuck || (word["state"] == "failed" && word != before)
             });
             let _lifecycle = manager.lifecycle.lock().unwrap();
             if manager.inner.lock().unwrap().generation != generation {
@@ -403,7 +429,27 @@ impl ServerManager {
                 _ => {
                     eprintln!("The background server didn't answer, so this app starts its own.");
                     manager.start_own(&settings, generation);
+                    if service::stuck() {
+                        manager.mend_service(generation);
+                    }
                 }
+            }
+        });
+    }
+
+    /// While this app runs its own server, keeps at a service the system can't start, so it's there to take over when the
+    /// app quits. The system starts it then, and it finds the library in use, says so, and ends, which is how it's known to
+    /// be well.
+    fn mend_service(&self, generation: u64) {
+        let manager = self.clone();
+        thread::spawn(move || {
+            for _ in 0..MENDS {
+                thread::sleep(MEND_EVERY);
+                let _lifecycle = manager.lifecycle.lock().unwrap();
+                if manager.inner.lock().unwrap().generation != generation || manager.service() != Service::On || !service::stuck() {
+                    return;
+                }
+                service::renew();
             }
         });
     }
@@ -667,6 +713,9 @@ impl ServerManager {
         self.stop_locked(false);
         // The background server couldn't have the library while this app had it. Quitting is what it's there for.
         if own && self.service() == Service::On {
+            if service::stuck() {
+                service::renew();
+            }
             let _ = service::start();
         }
     }
