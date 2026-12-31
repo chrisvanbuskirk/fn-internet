@@ -65,10 +65,15 @@ test('while it listens, the box shows the bars over what was typed, in the chat 
   for (const file of ['../ui/src/views/Agent.tsx', '../ui/src/components/Ask.tsx']) {
     const source = await readFile(new URL(file, import.meta.url), 'utf8');
     assert.match(source, /\$\{voice\.surface \? ' is-voice' : ''\}/, file);
-    assert.match(source, /\{voice\.surface\}\n\s+\{voice\.button\}/, file);
+    assert.match(source, /\{voice\.surface\}\r?\n\s+\{voice\.button\}/, file);
   }
   const css = await readFile(new URL('../ui/src/styles/app.css', import.meta.url), 'utf8');
   assert.match(css, /\.ask-row\.is-voice input, \.ask-row\.is-voice textarea \{ color: transparent; caret-color: transparent \}/);
+});
+
+test('a window that reloads stops the recording it left on', async () => {
+  const shell = await readFile(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  assert.match(shell, /\.on_page_load\(\|_window, payload\| \{\s+if matches!\(payload\.event\(\), tauri::webview::PageLoadEvent::Started\) \{\s+voice::cancel_all\(\);/);
 });
 
 test('the timer reads minutes and seconds', () => {

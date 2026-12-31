@@ -15,9 +15,11 @@ const docs = new URL('docs/', root);
 const target = new URL('src/core/guide-index.ts', root);
 /** About how much of a guide one result holds. A longer part of a page is cut at a paragraph. */
 const PART = 1_600;
+/** A file as text with \n line ends, because git on Windows checks files out with \r\n. */
+const text = url => readFileSync(url, 'utf8').replace(/\r\n/g, '\n');
 
 function guideList() {
-  const script = readFileSync(new URL('assets/docs.js', docs), 'utf8');
+  const script = text(new URL('assets/docs.js', docs));
   const found = script.match(/const GUIDES = (\[\n[\s\S]*?\n {2}\]);\n/);
   if (!found) throw new Error('docs/assets/docs.js: the list of guides is not where it is expected');
   const shown = [];
@@ -132,7 +134,7 @@ function sections(file, label, parts) {
   return out;
 }
 
-const all = guideList().flatMap(({ file, label }) => sections(file, label, readPage(readFileSync(new URL(file, docs), 'utf8'))));
+const all = guideList().flatMap(({ file, label }) => sections(file, label, readPage(text(new URL(file, docs)))));
 const body = `// Made by scripts/build-guide-index.mjs from the guides in docs/ that the website shows. Don't edit it: change the
 // guide, then run \`npm run guides:index\`. test/agent-help.test.mjs fails while the two differ.
 
@@ -156,7 +158,7 @@ ${all.map(section => `  ${JSON.stringify(section)},`).join('\n')}
 
 if (process.argv.includes('--check')) {
   let now = '';
-  try { now = readFileSync(target, 'utf8'); } catch { /* Missing counts as out of date. */ }
+  try { now = text(target); } catch { /* Missing counts as out of date. */ }
   if (now !== body) {
     console.error('src/core/guide-index.ts is not what the guides in docs/ make now. Run: npm run guides:index');
     process.exit(1);
