@@ -19,6 +19,7 @@ import { AgentSettingsLink, Answers, AskField, BusyElsewhere, FirstUseNotice, No
 import { ChatSoFar, loadChat, Message, messageCopy, useStoredChatPoll } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { useMentions } from '../components/Mentions.tsx';
+import { useVoiceInput } from '../lib/voice-input.tsx';
 import { Empty, SearchBox, Segmented } from '../components/ui.tsx';
 
 type Tab = 'chats' | 'reading' | 'activity' | 'archived' | 'notes';
@@ -91,6 +92,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
     box.style.height = `${box.scrollHeight + 2}px`;
   }, [draft, noticed, runtime?.ready]);
   const mentions = useMentions(draft, setDraft, field);
+  const voice = useVoiceInput({ field, limit: MAX_COMPOSER_CHARS, onText: setDraft, disabled: !runtime?.ready });
   // Text handed over from the Browser view, Automations, or Command Palette targets a new chat once and waits to be finished.
   useEffect(() => {
     if (chat) return;
@@ -116,7 +118,8 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
   if (!noticed && runtime.ready) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} choices={!chat?.runtime ? switcherChoices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div>;
   const send = () => {
     const question = draft.trim();
-    if (!question || busy || !runtime.ready) return;
+    // While the mic is on, Enter waits for the words rather than sending half a message.
+    if (!question || busy || !runtime.ready || voice.active) return;
     void agentFree().then(free => {
       if (!free) return;
       setDraft('');
@@ -125,21 +128,26 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
   };
   return (
     <form className="ask-bar chat-composer" onSubmit={event => { event.preventDefault(); send(); }}>
-      <div className="ask-row">
+      <div className={`ask-row${voice.button ? ' has-mic' : ''}`}>
         <textarea ref={field} aria-label="Message" data-ask-field={chat ? `chat:${chat.id}` : 'agent'} rows={1} placeholder="Ask, or tell it what to change…" maxLength={MAX_COMPOSER_CHARS} value={draft} {...mentions.aria} onChange={event => setDraft(event.currentTarget.value)} onSelect={mentions.onSelect} onBlur={mentions.onBlur} onKeyDown={event => {
           if (mentions.onKeyDown(event)) return;
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
         }} />
         {mentions.list}
+        {voice.button}
         {busy
           ? <button type="button" className="icon-btn send-btn is-stop" title="Stop" aria-label="Stop" onClick={stopAsking}><Square size={11} fill="currentColor" /></button>
-          : <button type="submit" className="icon-btn send-btn" title="Send" aria-label="Send" disabled={!draft.trim() || !runtime.ready}><ArrowUp size={15} /></button>}
+          : <button type="submit" className="icon-btn send-btn" title="Send" aria-label="Send" disabled={!draft.trim() || !runtime.ready || voice.active}><ArrowUp size={15} /></button>}
       </div>
       <BusyElsewhere />
       {!runtime.ready && <NotReady runtime={runtime} />}
-      <p className="ask-state">
-        <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!chat?.runtime} model={model} onModelChange={setModel} busy={busy} />
-      </p>
+      <div className="ask-foot">
+        <p className="ask-state" aria-hidden={voice.status ? true : undefined}>
+          <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!chat?.runtime} model={model} onModelChange={setModel} busy={busy} />
+        </p>
+        {voice.status}
+      </div>
+      {voice.message}
     </form>
   );
 }

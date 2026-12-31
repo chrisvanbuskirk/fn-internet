@@ -21,6 +21,7 @@ export { useHostState, type HostState } from '../components/SettingControls.tsx'
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
+import { VoiceInputSettings } from '../components/VoiceInputSettings.tsx';
 import { backupKind, ConfirmRestore, OlderBackupsRow, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
@@ -80,6 +81,7 @@ export function GeneralPane({ host }: { host: HostState }) {
       <div id="settings-read-aloud">
         <ReadAloudSettings />
       </div>
+      {inApp && host.settings && <VoiceInputSettings settings={host.settings} onSettings={host.setSettings} />}
       <Section id="settings-general" title={host.settings ? 'Startup' : undefined}>
         <StartupSwitches host={host} />
       </Section>

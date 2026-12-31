@@ -8,6 +8,7 @@ mod speech;
 pub mod stage;
 mod tailscale;
 mod updater;
+mod voice;
 mod web_process;
 
 use browser::{PageState, Pane, PaneAction, PaneBounds, ReaderAction, ReaderLook, ReaderOutcome};
@@ -89,7 +90,11 @@ fn make_main_window(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
     }
     let server_address = tauri::is_dev().then(|| app.config().build.dev_url.clone()).flatten();
     // Only the scheme, because a refused address can hold whatever a page chose to send.
-    stage::guarded(WebviewWindowBuilder::from_config(app, &window)?, server_address, |url| eprintln!("The app window refused to go to a {} address.", url.scheme())).build()?;
+    stage::guarded(WebviewWindowBuilder::from_config(app, &window)?, server_address, |url| eprintln!("The app window refused to go to a {} address.", url.scheme()))
+        // The microphone, camera, and location are refused to the window and anything in it, with no prompt. Voice input
+        // records in the shell, and the window only gets the words back.
+        .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny)
+        .build()?;
     Ok(())
 }
 
@@ -102,6 +107,7 @@ fn open_without_home(app: &AppHandle) {
     // The new window opens on Today, so it has no page to say it's alive for.
     app.state::<AppState>().home_watch.lock().unwrap().stop();
     let _ = speech::stop(app);
+    voice::cancel_all();
     browser::close(app);
     let app = app.clone();
     // On a thread of its own, because finding the window's content process waits on the main thread.
@@ -169,6 +175,31 @@ fn speech_speak(app: AppHandle, request: speech::NativeSpeakRequest) -> Result<(
 #[tauri::command]
 fn speech_stop(app: AppHandle) -> Result<(), String> {
     speech::stop(&app)
+}
+
+/// Voice input: which Whisper models are in the models folder, which one a recording uses, and the microphone's permission.
+#[tauri::command]
+fn voice_status(state: tauri::State<'_, AppState>) -> voice::VoiceStatus {
+    voice::status(&state.current().voice_input)
+}
+
+/// Starts recording for the mic beside a message box. Asks for the microphone the first time, which can wait on the person.
+#[tauri::command]
+async fn voice_start(app: AppHandle, request: voice::VoiceStart) -> Result<(), String> {
+    let settings = app.state::<AppState>().current().voice_input;
+    tauri::async_runtime::spawn_blocking(move || voice::start(&app, &settings, request)).await.map_err(|_| "Could not start recording.".to_string())?
+}
+
+/// Stops recording and answers with the words, transcribed on this computer. The audio is dropped.
+#[tauri::command]
+async fn voice_stop(app: AppHandle, id: u64) -> Result<voice::VoiceText, String> {
+    let settings = app.state::<AppState>().current().voice_input;
+    tauri::async_runtime::spawn_blocking(move || voice::stop(&settings, id)).await.map_err(|_| "Could not turn that into text.".to_string())?
+}
+
+#[tauri::command]
+async fn voice_cancel(id: u64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || voice::cancel(id)).await;
 }
 
 /// Feed links are untrusted, so the window can only ask for plain public web addresses.
@@ -716,6 +747,8 @@ pub fn run() {
                     // Otherwise a video keeps playing with nothing on screen.
                     browser::close(window.app_handle());
                 }
+                // A microphone left on with no window to stop it would keep listening.
+                voice::cancel_all();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -751,6 +784,10 @@ pub fn run() {
             speech_voices,
             speech_speak,
             speech_stop,
+            voice_status,
+            voice_start,
+            voice_stop,
+            voice_cancel,
             update_status,
             check_for_update,
             install_update,
@@ -761,6 +798,7 @@ pub fn run() {
         RunEvent::ExitRequested { code: None, api, .. } if app.try_state::<AppState>().is_some_and(|state| state.replacing_window.load(Ordering::SeqCst)) => api.prevent_exit(),
         RunEvent::Exit => {
             let _ = speech::stop(app);
+            voice::cancel_all();
             if let Some(state) = app.try_state::<AppState>() {
                 state.server.stop();
             }

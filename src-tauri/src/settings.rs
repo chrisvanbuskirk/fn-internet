@@ -69,6 +69,8 @@ pub struct Settings {
     pub keep_running: bool,
     pub agent_cli_paths: AgentCliPaths,
     pub podcast_tools: PodcastTools,
+    /// The mic beside a chat's message box. The shell alone uses it, so changing it never restarts the server.
+    pub voice_input: crate::voice::VoiceInputSettings,
 }
 
 impl Default for Settings {
@@ -85,6 +87,7 @@ impl Default for Settings {
             keep_running: true,
             agent_cli_paths: AgentCliPaths::default(),
             podcast_tools: PodcastTools::default(),
+            voice_input: crate::voice::VoiceInputSettings::default(),
         }
     }
 }
@@ -99,6 +102,7 @@ pub struct SettingsChange {
     pub keep_running: Option<bool>,
     pub agent_cli_paths: Option<AgentCliPaths>,
     pub podcast_tools: Option<PodcastTools>,
+    pub voice_input: Option<crate::voice::VoiceInputSettings>,
 }
 
 /// What this launch was told to do differently, for testing a release build. It only affects how this
@@ -190,6 +194,7 @@ impl Settings {
         for path in self.agent_cli_paths.all().into_iter().chain(self.podcast_tools.all()).flatten() {
             validate_cli_path(path)?;
         }
+        self.voice_input.validate()?;
         Ok(())
     }
 
@@ -215,6 +220,9 @@ impl Settings {
             next.agent_cli_paths = paths.cleaned();
         }
         if let Some(tools) = change.podcast_tools { next.podcast_tools = tools.cleaned(); }
+        if let Some(voice) = change.voice_input {
+            next.voice_input = voice.cleaned();
+        }
         next
     }
 
@@ -436,5 +444,20 @@ mod tests {
             .collect();
         assert!(leftover.is_empty(), "leftover temp files: {leftover:?}");
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn voice_input_is_saved_without_restarting_the_server() {
+        let before = real_settings();
+        let change = SettingsChange { voice_input: Some(crate::voice::VoiceInputSettings { model: Some(" ggml-small.bin ".into()), language: Some("en".into()) }), ..SettingsChange::default() };
+        let after = before.apply(change);
+        assert_eq!(after.voice_input.model.as_deref(), Some("ggml-small.bin"));
+        assert!(after.validate().is_ok());
+        assert!(!before.restart_required(&after), "the server never uses it");
+        let path_like = Settings { voice_input: crate::voice::VoiceInputSettings { model: Some("../ggml-base.bin".into()), language: None }, ..real_settings() };
+        assert!(path_like.validate().is_err(), "a model is a name in the models folder, never a path");
+        // A settings file from before voice input still loads, with nothing chosen.
+        let old: Settings = serde_json::from_str(r#"{"port":4317,"refreshHours":[7]}"#).unwrap();
+        assert_eq!(old.voice_input, crate::voice::VoiceInputSettings::default());
     }
 }

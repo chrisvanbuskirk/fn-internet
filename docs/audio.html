@@ -10,7 +10,7 @@
 <body>
 <main>
 <h1>Read aloud &amp; audio</h1>
-<p>fn internet includes four audio features, all designed around free on-device tools first and explicit cost confirmation whenever an external API is used: on-device Read Aloud for articles and agent replies, optional cloud Read Aloud with OpenAI Realtime or ElevenLabs, saved audio briefings for notes, and a full podcast player with local or cloud transcription.</p>
+<p>fn internet includes five audio features, all designed around free on-device tools first and explicit cost confirmation whenever an external API is used: on-device Read Aloud for articles and agent replies, optional cloud Read Aloud with OpenAI Realtime or ElevenLabs, saved audio briefings for notes, a full podcast player with local or cloud transcription, and voice input, which turns what you say into text for the agent.</p>
 
 <table>
 <thead><tr><th>Feature</th><th>Where it runs</th><th>Cost</th><th>Where you can listen</th></tr></thead>
@@ -20,6 +20,7 @@
 <tr><td><strong>ElevenLabs Read Aloud</strong></td><td>ElevenLabs API (<code>eleven_flash_v2_5</code> default, switchable to Turbo v2.5, Multilingual v2, v3, or live account models), encoded on your host computer</td><td>Flash/Turbo: 0.5× credits (~$0.04/1,000 API, up to ~$0.15 on smaller plans); Multilingual/v3: 1× credits (up to ~$0.30/1,000), confirmed by default</td><td>Desktop, plus iPhone, iPad, Android (approved devices)</td></tr>
 <tr><td><strong>Note audio briefings</strong></td><td>Generated on host computer, saved privately in your library</td><td>OpenAI Realtime or ElevenLabs, confirmed each time</td><td>Desktop, iPhone, iPad, Android</td></tr>
 <tr><td><strong>Podcast playback &amp; local transcripts</strong></td><td>On your computer (FFmpeg + Whisper)</td><td>Free</td><td>Desktop, iPhone, iPad, Android</td></tr>
+<tr><td><strong>Voice input</strong></td><td>On your computer (Whisper)</td><td>Free</td><td>Desktop (Mac, Windows, Linux)</td></tr>
 <tr><td><strong>ElevenLabs podcast transcription</strong></td><td>ElevenLabs Scribe v3 (manual click on host computer only)</td><td>330 credits/min (~$0.22/hr on standard plans)</td><td>Started on host computer; saved transcripts readable on desktop, iPhone, iPad, Android</td></tr>
 </tbody>
 </table>
@@ -78,8 +79,21 @@
 <p>fn internet includes a complete podcast player and transcript pipeline across desktop and mobile. See <a href="desktop.html#podcast-player">Podcast player and Up Next</a> and <a href="desktop.html#podcast-transcription">Local podcast transcription</a> for full playback controls, chapters, sponsor skipping, silence shortening, voice boost, Up Next queues, and audio clip exports.</p>
 <p>For transcripts, you can stay completely free and local on your computer with FFmpeg and <code>whisper-cli</code> (configurable under <strong>Settings → Podcasts</strong>), or manually click <strong>Transcribe with ElevenLabs</strong> on an individual episode to run ElevenLabs Scribe v3 with automatic speaker diarization and editable speaker names. ElevenLabs transcription never runs automatically on scheduled downloads, and if the app closes or restarts mid-upload, fn internet marks the job interrupted rather than re-queuing it so you are never double-billed.</p>
 
+<h2 id="voice-input">Voice input</h2>
+<p>In the desktop app, a mic button sits beside the agent's message box and beside every Ask field. Press it and speak, and what you said appears in the box as text, where you can read it and change it. Nothing is sent until you press Send.</p>
+<ul>
+<li><strong>Click, or hold.</strong> Click the mic to start and click it again to stop, or hold it down while you speak and let go. A timer shows while it listens, and the ring around the mic grows as you speak. <code>Esc</code> throws the recording away. It stops by itself after two minutes.</li>
+<li><strong>Free, on your computer.</strong> Whisper, an open speech recognition model, turns your voice into text on this computer. Your voice never leaves it, and it needs no key or account.</li>
+<li><strong>Choosing a model.</strong> Open <strong>Settings → General → Voice input</strong> and download one. <strong>Base</strong> (148 MB) is quickest and fine for short messages. <strong>Large v3 Turbo</strong> (574 MB) makes fewer mistakes. On a Mac with Apple silicon, Whisper runs on the graphics chip, so Large v3 Turbo is quick there too. On Windows, Linux, or an Intel Mac it runs on the processor alone and is many times slower than Base, so a short message can take 20 seconds. <strong>Automatic</strong> uses Large v3 Turbo on Apple silicon and Base everywhere else, when it's downloaded. These are the same models podcast transcripts use, so one download serves both.</li>
+<li><strong>Language.</strong> Automatic hears which language you speak. Choosing yours in Settings is a little quicker and surer.</li>
+<li><strong>The microphone.</strong> On a Mac, macOS asks the first time you press the mic. If you said no, turn fn internet on in <strong>System Settings → Privacy &amp; Security → Microphone</strong>. On Windows, <strong>Settings → Privacy &amp; security → Microphone</strong> has to let desktop apps use it. Windows and Linux record from the default microphone in your sound settings. Pages in the Browser view can never use the microphone, and neither can a Home page.</li>
+<li><strong>Older computers.</strong> On Windows, Linux, or an Intel Mac, Whisper needs a processor from about 2013 or later. On an older one, the mic doesn't appear.</li>
+</ul>
+<p>On an iPhone, iPad, or Android phone, the keyboard's own dictation works in the message box for now.</p>
+
 <h2 id="audio-privacy">Privacy &amp; cost safeguards</h2>
 <ul>
+<li><strong>Your voice stays on your computer:</strong> Voice input records only while the mic is on, and Whisper turns it into text on this computer. Only the words reach the app's window, and they go to the agent only when you press Send.</li>
 <li><strong>System voices stay offline:</strong> Automatic voice selection prefers local installed voices over remote network voices.</li>
 <li><strong>Private media proxying:</strong> On iPhone, iPad, and Android, downloaded podcast episodes and note audio briefings stream directly from your own Mac over Tailscale, never exposing your phone to third-party ad trackers.</li>
 <li><strong>No silent spending:</strong> Every cloud speech call, note audio briefing, and ElevenLabs podcast transcription requires an explicit click (with separate one-at-a-time locks for Read Aloud and note briefings). Cloud Read Aloud and note briefings show a concrete dollar ceiling beforehand by default, and ElevenLabs podcast transcription shows a cost estimate before uploading. Confirmation prompts can only be skipped for your own direct Listen and note audio clicks via the host-only switch in Settings; agent tool proposals and ElevenLabs podcast transcription always ask first.</li>

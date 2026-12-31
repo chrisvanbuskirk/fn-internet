@@ -83,7 +83,7 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
     id: 'general',
     group: 'app',
     label: 'General',
-    subtitle: 'Appearance, color themes, font, text size, reading mode, read aloud, and startup',
+    subtitle: 'Appearance, color themes, font, text size, reading mode, read aloud, voice input, and startup',
   },
   {
     id: 'home',
@@ -162,6 +162,7 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'text-size', section: 'general', label: 'Text size', description: 'Makes everything in the window larger or smaller (⌘+ and ⌘−)', keywords: ['font size', 'text size', 'scale', 'zoom', 'bigger', 'larger', 'smaller', 'readability'], anchor: 'settings-text', control: 'text-size' },
   { id: 'reading-mode', section: 'general', label: 'Reading mode', description: 'Open pages in reading mode, without ads or the rest of the page', keywords: ['reading mode', 'reader', 'reader mode', 'reader view', 'reading view', 'open pages in reading mode', 'ads', 'no ads', 'block ads', 'ad blocker', 'clutter', 'distraction free', 'browser', 'page', 'pages', 'web page', 'article', 'safari', 'chrome'], anchor: 'settings-pages', control: 'reading-mode' },
   { id: 'read-aloud', section: 'general', label: 'Read aloud & voices', description: 'Which service reads, its voice and model, how fast, and whether to ask before each paid use', keywords: ['read aloud', 'listen', 'audio', 'speech', 'tts', 'narration', 'voice', 'voices', 'reading speed', 'speed', 'elevenlabs', 'openai', 'realtime', 'gpt-realtime', 'system voice', 'preview', 'custom voice', 'voice id', 'model', 'models', 'flash', 'turbo', 'cost', 'cloud', 'cloud audio', 'skip', 'skip cloud audio confirmations', 'confirm', 'confirmation', 'confirmations'], anchor: 'settings-read-aloud', control: 'read-aloud' },
+  { id: 'voice-input', section: 'general', label: 'Voice input', description: 'The mic beside a message box: which Whisper model turns what you say into text on this computer, and in which language', keywords: ['voice input', 'voice', 'mic', 'microphone', 'dictation', 'dictate', 'speak', 'talk', 'speech to text', 'speech recognition', 'whisper', 'whisper model', 'model', 'language', 'push to talk', 'hold to talk'], anchor: 'settings-voice-input' },
   { id: 'cloud-voices', section: 'general', label: 'Cloud voices', description: 'Voices and models for non-default OpenAI and ElevenLabs read aloud', keywords: ['cloud', 'cloud voices', 'openai', 'elevenlabs', 'voice', 'voices', 'read aloud', 'audio', 'briefing', 'notes'], anchor: 'settings-cloud-voices' },
   { id: 'startup', section: 'general', label: 'Open at login & Keep running', description: 'Starting in the background, and what closing the window does', keywords: ['open at login', 'autostart', 'auto start', 'startup', 'launch', 'login', 'keep running', 'keep running when the window closes', 'when', 'window', 'closes', 'close window', 'background', 'tray', 'menu bar', 'quit', 'exit'], anchor: 'settings-general', control: 'startup' },
   { id: 'setup-guide', section: 'general', label: 'Setup guide', description: 'Walk through sections, imports, accounts, and an agent again', keywords: ['setup', 'set up', 'onboarding', 'guide', 'first run', 'wizard', 'takeout', 'sections'], anchor: 'settings-setup' },

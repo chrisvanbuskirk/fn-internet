@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import type { HostSettings, OwnBackup, PageState, ServerStatus, TailscaleStatus, UpdateState } from './types.ts';
+import type { HostSettings, OwnBackup, PageState, ServerStatus, TailscaleStatus, UpdateState, VoiceStatus, VoiceText } from './types.ts';
 import type { ReaderAction, ReaderLook, ReaderOutcome } from './reading-mode.ts';
 
 export interface NativeSpeechVoice {
@@ -24,12 +24,19 @@ export interface NativeSpeechEvent {
   kind: 'start' | 'end' | 'cancel' | 'error';
 }
 
+export interface NativeVoiceEvent {
+  id: number;
+  /** level: how loud, 0 to 1, ten times a second. limit: the recording reached its two minutes. error: the microphone stopped. */
+  kind: 'level' | 'limit' | 'error';
+  level?: number;
+}
+
 export const inApp = '__TAURI_INTERNALS__' in window;
 
 // Outside the app window (design previews in a browser) these stand in for the host, against
 // the synthetic demo server. They are never reachable from the packaged app.
 const previewUrl = (import.meta.env.VITE_API_BASE as string | undefined) ?? 'http://127.0.0.1:4399';
-let previewSettings: HostSettings = { port: 4399, tailnetPort: 8444, tailscaleOrigin: null, tailscaleOnlySelf: false, tailscaleUserLogin: null, refreshEnabled: true, refreshHours: [7, 12, 19], keepRunning: true, agentCliPaths: { claude: null, codex: null, grok: null }, podcastTools: { ffmpeg: null, ffprobe: null, whisper: null, model: null } };
+let previewSettings: HostSettings = { port: 4399, tailnetPort: 8444, tailscaleOrigin: null, tailscaleOnlySelf: false, tailscaleUserLogin: null, refreshEnabled: true, refreshHours: [7, 12, 19], keepRunning: true, agentCliPaths: { claude: null, codex: null, grok: null }, podcastTools: { ffmpeg: null, ffprobe: null, whisper: null, model: null }, voiceInput: { model: null, language: null } };
 const previewTailscale = (): TailscaleStatus => ({
   installed: true, connected: true, backendState: 'Running', hostName: 'studio.example-tailnet.ts.net', userLogin: 'owner@example.org', origin: 'https://studio.example-tailnet.ts.net:8444',
   served: Boolean(previewSettings.tailscaleOrigin), conflict: false, funnel: false,
@@ -53,7 +60,7 @@ export const native = {
   agentToken: (): Promise<string | null> => inApp ? invoke('agent_token') : Promise.resolve('demo-agent-token'),
   restartServer: (): Promise<void> => inApp ? invoke('restart_server') : Promise.resolve(),
   getSettings: (): Promise<HostSettings> => inApp ? invoke('get_settings') : Promise.resolve(previewSettings),
-  updateSettings: async (change: Partial<Pick<HostSettings, 'port' | 'tailscaleOnlySelf' | 'refreshEnabled' | 'refreshHours' | 'keepRunning' | 'agentCliPaths' | 'podcastTools'>>): Promise<HostSettings> => {
+  updateSettings: async (change: Partial<Pick<HostSettings, 'port' | 'tailscaleOnlySelf' | 'refreshEnabled' | 'refreshHours' | 'keepRunning' | 'agentCliPaths' | 'podcastTools' | 'voiceInput'>>): Promise<HostSettings> => {
     if (inApp) return invoke('update_settings', { change });
     previewSettings = { ...previewSettings, ...change, ...(change.tailscaleOnlySelf ? { tailscaleUserLogin: previewTailscale().userLogin } : {}) };
     return previewSettings;
@@ -109,6 +116,19 @@ export const native = {
   browserReaderListen: (request: { id: number; load: number; part: number; voiceUri: string | null; rate: number; volume: number }): Promise<{ parts: number }> => inApp
     ? invoke<{ parts: number }>('browser_reader_listen', { request })
     : Promise.reject(new Error('Listening in reading mode is only in the desktop app.')),
+  /**
+   * Voice input. The shell records and transcribes on this computer, and the window only ever gets the words back.
+   * A browser preview has no microphone of the app's, so it says voice input isn't there.
+   */
+  voiceStatus: (): Promise<VoiceStatus | null> => inApp ? invoke<VoiceStatus>('voice_status') : Promise.resolve(null),
+  voiceStart: (id: number): Promise<void> => inApp ? invoke('voice_start', { request: { id } }) : Promise.reject(new Error('Voice input is only in the desktop app.')),
+  voiceStop: (id: number): Promise<VoiceText> => inApp ? invoke<VoiceText>('voice_stop', { id }) : Promise.reject(new Error('Voice input is only in the desktop app.')),
+  voiceCancel: (id: number): Promise<void> => inApp ? invoke('voice_cancel', { id }) : Promise.resolve(),
+  onVoiceEvent: (handler: (event: NativeVoiceEvent) => void): (() => void) => {
+    if (!inApp) return () => {};
+    const stop = getCurrentWebview().listen<NativeVoiceEvent>('voice-input-event', message => handler(message.payload));
+    return () => { void stop.then(unlisten => unlisten()); };
+  },
   onNativeSpeechEvent: (handler: (event: NativeSpeechEvent) => void): (() => void) => {
     if (!inApp) return () => {};
     const stop = getCurrentWebview().listen<NativeSpeechEvent>('native-speech-event', message => handler(message.payload));

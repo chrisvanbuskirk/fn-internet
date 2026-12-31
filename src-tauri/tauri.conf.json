@@ -83,12 +83,14 @@
     "linux": {
       "deb": {
         "depends": [
-          "libayatana-appindicator3-1"
+          "libayatana-appindicator3-1",
+          "libasound2"
         ]
       },
       "rpm": {
         "depends": [
-          "libappindicator-gtk3"
+          "libappindicator-gtk3",
+          "alsa-lib"
         ]
       }
     }
