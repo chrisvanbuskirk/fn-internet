@@ -50,9 +50,12 @@ jobs:
           A="/Applications/fn internet.app"; S="$A/Contents/MacOS/fn-internet-server"; T="gui/$(id -u)/com.fninternet.desktop.server"; X="$A/Contents/MacOS/fn-internet"
           show() { launchctl print "$T" 2>&1 | grep -E "state =|pid =|last exit|runs =|error|reason"; }
           logs() { log show --style compact --last "$1" --predicate 'eventMessage CONTAINS "fninternet" OR eventMessage CONTAINS "fn-internet" OR eventMessage CONTAINS "fn internet"' 2>/dev/null | grep -v "build_script\|mdworker\|codesign\[" | cut -c1-420 | head -"$2"; }
+          LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          key() { sleep 8; show; log show --style compact --last 9s --predicate 'eventMessage CONTAINS "Resolved" OR eventMessage CONTAINS "spawn" OR eventMessage CONTAINS "constraint" OR eventMessage CONTAINS "LWCR"' 2>/dev/null | grep "fn-internet\|fninternet\|fn internet" | cut -c1-500 | head -12; $LS -dump | grep "path:.*fn internet.app" ; }
           ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S"; codesign --force --sign - "$A"
-          echo "=== cold: on without ever running the server"; "$X" --background-server on; sleep 9; show; logs 14s 60
-          echo "=== after running it by hand once"; "$S" --check-key-store load; sleep 11; show
-          echo "=== off, on"; "$X" --background-server off; sleep 1; "$X" --background-server on; sleep 7; show
-          "$X" --background-server off; sleep 1; rm -rf "$A" ~/Library/Application\ Support/com.fninternet.desktop ~/Library/Application\ Support/fn\ internet
+          echo "=== another copy registered first"; $LS -f "$PWD/built/fn internet.app"; "$X" --background-server on; key; "$X" --background-server off
+          echo "=== and again last"; $LS -f "$A"; $LS -f "$PWD/built/fn internet.app"; "$X" --background-server on; key
+          echo "=== it is registered while on, then killed"; $LS -f "$PWD/built/fn internet.app"; pkill -9 -f "fn-internet-server --service"; key; "$X" --background-server off
+          echo "=== the other copy was opened"; "$PWD/built/fn internet.app/Contents/MacOS/fn-internet" --background-server status; open -g "$PWD/built/fn internet.app"; sleep 6; pkill -x fn-internet; sleep 3; "$X" --background-server on; key; "$X" --background-server off
+          sleep 1; rm -rf "$A" ~/Library/Application\ Support/com.fninternet.desktop ~/Library/Application\ Support/fn\ internet
       - run: node scripts/check-mac-background.mjs "built/fn internet.app"
