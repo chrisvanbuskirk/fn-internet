@@ -54,7 +54,11 @@ const localRuntime = service => new LocalModelRuntime({ source: { config: () => 
 /** A library with keys saved, opened again by a program the store hasn't answered yet. */
 async function waiting(t, { connectors = [], at = local(6), prepare = async () => {}, runtimes = service => [localRuntime(service)] } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'fn-keys-late-')));
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  // One hook, closing the library before its folder goes: Windows won't remove an open database, and a hook that throws
+  // skips the ones after it, which would leave the library open and the file running.
+  let release = () => {};
+  let opened = null;
+  t.after(() => { release(); opened?.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
   const clock = { now: at };
   const keyStore = store();
   const open = () => {
@@ -67,8 +71,9 @@ async function waiting(t, { connectors = [], at = local(6), prepare = async () =
     await prepare(before);
   } finally { before.service.close(); }
   const approve = keyStore.hold();
+  release = approve;
   const { service, agent } = open();
-  t.after(() => { approve(); service.close(); });
+  opened = service;
   await service.credentialsReady(20);
   assert.equal(service.credentialStatus().keys.state, 'waiting');
   return { service, agent, clock, keyStore, async approve() { approve(); await service.credentialsReady(5_000); assert.equal(service.credentialStatus().keys.state, 'encrypted'); } };

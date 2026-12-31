@@ -65,7 +65,7 @@ test('while it listens, the box shows the bars over what was typed, in the chat 
   for (const file of ['../ui/src/views/Agent.tsx', '../ui/src/components/Ask.tsx']) {
     const source = await readFile(new URL(file, import.meta.url), 'utf8');
     assert.match(source, /\$\{voice\.surface \? ' is-voice' : ''\}/, file);
-    assert.match(source, /\{voice\.surface\}\n\s+\{voice\.button\}/, file);
+    assert.match(source, /\{voice\.surface\}\r?\n\s+\{voice\.button\}/, file);
   }
   const css = await readFile(new URL('../ui/src/styles/app.css', import.meta.url), 'utf8');
   assert.match(css, /\.ask-row\.is-voice input, \.ask-row\.is-voice textarea \{ color: transparent; caret-color: transparent \}/);
