@@ -66,6 +66,9 @@ The interface is an application that opens to content, with plain labels. Home i
 | `src/core/connections.ts` | URL/handle discovery and proposed source setup |
 | `src/core/types.ts` | Source, item, connector, and operation contracts |
 | `src/core/tools.ts` | The one table of agent-facing tools and the fixed policy for what a model may reach |
+| `src/core/settings-map.ts` | Every row in Settings, with a stable id, where it is, and the words people use for it. Settings' own search and the agent's `settings_search` both read it, and a chat stores the ids, so an id never changes or goes to another setting |
+| `src/core/guides.ts`, `src/core/guide-index.ts`, `scripts/build-guide-index.mjs` | The agent's copy of the user guides and its search. `docs/` doesn't ship with the app, so `npm run guides:index` builds the 11 user-facing guides into `guide-index.ts`, without the sections the site leaves out |
+| `src/core/answer-help.ts` | The settings and guide sections shown under an answer, built only from those two lists by id. `ui/src/components/AnswerHelp.tsx` draws them, the control for theme, font, text size, and podcast playback, a link for everything else, and a card's offer to stop asking |
 | `src/core/research.ts` | `library_research`: one search across items, transcripts, notes, and chats, ranked and cut into cited passages. Items have their own full-text index, kept by triggers in `src/core/store.ts` |
 | `src/core/agent.ts` | Runs one question at a time through a CLI runtime and the tool gate; confirmations and turn limits |
 | `ui/src/components/Ask.tsx` | The Ask field, answers, and confirmation cards. It decides nothing: cards and their text come from the core |
@@ -254,6 +257,7 @@ Requires Node 24 or newer. Install dependencies with `npm ci`; build with `npm r
 - The site publishes the 11 user-facing guide pages (index plus 10 topic guides) at `fninter.net/docs/`, copied from `docs/` when it's built, so those pages must read clearly for non-technical users, with no em dashes (U+2014). Developer, API, architecture, operations, and planning guides stay in the repository (a group marked `'repository'` in `GUIDES` in `docs/assets/docs.js` is left out, and so is any part of a page inside `<section data-where="repository">`). Put new plans and developer docs in a marked group, and write every guide the site shows for an everyday reader first.
 - They should stay beautiful. Use the parts in `docs/assets/docs.css`, take colors only from its tokens, and look at a page you change in light and dark, and at a narrow window. A page loads nothing from the network.
 - Use placeholders such as `host.tailnet.ts.net` for real addresses and accounts.
+- A change to a user-facing guide needs `npm run guides:index` in the same PR, so the agent's copy matches. `test/agent-help.test.mjs` fails while it's stale. A new row in Settings goes in `src/core/settings-map.ts` with an id of its own.
 - A tool offered over MCP, or a change to what it refuses there, goes in [the MCP guide](docs/mcp.html) in the same PR.
 - `test/docs.test.mjs` checks routes, MCP tool names, links, and the list of guides. It can't tell whether a guide is still true, so don't take a pass to mean that it is.
 
