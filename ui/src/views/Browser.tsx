@@ -6,7 +6,7 @@ import { openPage } from '../lib/browser.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
 import { inApp, native } from '../lib/native.ts';
-import { PageErrorState, PageStage, ReaderButton, usePageState, useReadingMode } from '../components/PagePane.tsx';
+import { ListenButton, PageErrorState, PageStage, ReaderButton, usePageState, useReadingMode } from '../components/PagePane.tsx';
 import { Empty } from '../components/ui.tsx';
 
 /** A page of the person's own choosing, by address. A page opened from an item opens beside the list instead. */
@@ -62,6 +62,7 @@ export function BrowserView() {
           }} onBlur={() => { typing.current = false; setAddress(page.url ?? ''); }} onChange={event => setAddress(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.blur(); }} />
         </form>
         <ReaderButton page={page} mode={reading} />
+        <ListenButton page={page} />
         <button type="button" className="icon-btn" title="Save page to read later" aria-label="Save page to read later" disabled={!external || saving} onClick={saveLater}><Bookmark size={15} /></button>
         <button type="button" className="icon-btn" title="Ask the agent about this page" aria-label="Ask the agent about this page" disabled={!page.url} onClick={askAbout}><MessageSquare size={15} /></button>
         <button type="button" className="icon-btn" title="Open in your browser" aria-label="Open in your browser" disabled={!external} onClick={() => { if (external) void native.openExternal(external).catch(fail); }}><ArrowUpRight size={15} /></button>

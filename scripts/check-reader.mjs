@@ -1,6 +1,7 @@
 // By hand: runs reading mode's script on made-up pages in a real browser, the same script the shell runs in the page
-// pane, and checks what it answers with, what it leaves out, and that it never changes the page. Then it shows the
-// answer the way reading mode's own view does, with the shell's policy, and checks that nothing in it runs. It needs
+// pane, and checks what it answers with, what it leaves out, what it would read aloud, and that it never changes the
+// page. Then it shows the answer the way reading mode's own view does, with the shell's policy, and checks that nothing
+// in it runs. It needs
 // Playwright and a browser it can start, which this repository doesn't install: run it where `require('playwright')`
 // works, or with PLAYWRIGHT pointing at the package. It talks only to a listener on 127.0.0.1 and reads no library.
 //
@@ -70,15 +71,18 @@ const HOME = `<!doctype html><html><head><title>Harbour Notes</title></head><bod
 <ul>${Array.from({ length: 30 }, (_, n) => `<li><a href="/story/${n}">Story number ${n}</a></li>`).join('')}</ul>
 <footer>Copyright</footer></body></html>`;
 
-// A page that breaks what it can before the script runs, and puts half a character in its words. The answer still has
-// to be a number or a document that can be written as JSON.
+// A page that breaks what it can before the script runs, and puts half a character and a NUL in its words. The answer
+// still has to be a number or an article that can be written as JSON, with only its own NUL.
 const HOSTILE = ARTICLE.replace('<script>', `<script>
   JSON.stringify = () => new Date();
   String.prototype.toWellFormed = function () { return '\\uD800'; };
   String.prototype.isWellFormed = () => true;
   window.MutationObserver = function () { throw new Error('no'); };
   Object.defineProperty(document, 'readyState', { get: () => 'complete' });
-  document.addEventListener('DOMContentLoaded', () => { document.querySelector('.byline').append('\\uD83D'); });
+  document.addEventListener('DOMContentLoaded', () => {
+    document.querySelector('.byline').append('\\uD83D');
+    document.querySelector('p').append('\\u0000');
+  });
 </script><script>`);
 
 // A page that watches its own ads, as some sites do, and puts up a wall in place of the article once they're gone.
@@ -145,7 +149,15 @@ const browser = await playwright.chromium.launch();
 const run = (page, call) => page.evaluate(script => (0, eval)(script), readerScript(call));
 const read = (page, path, look = LIGHT, auto = false) => run(page, { action: 'read', expected: `${base}${path}`, look, auto });
 const snapshot = page => page.evaluate(() => ({ html: document.documentElement.outerHTML, y: window.scrollY, globals: Object.keys(window).length }));
-const isDocument = answer => typeof answer === 'string' && answer.startsWith('<!DOCTYPE html>');
+// An article is its words to read aloud, a NUL, and its document, as the shell splits it.
+const article = answer => {
+  if (typeof answer !== 'string' || !answer.includes('\u0000')) return null;
+  const at = answer.indexOf('\u0000');
+  const document = answer.slice(at + 1);
+  return document.startsWith('<!DOCTYPE html>') ? { spoken: answer.slice(0, at), document } : null;
+};
+const isDocument = answer => article(answer) !== null;
+const documentOf = answer => article(answer)?.document ?? String(answer);
 
 try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
@@ -159,8 +171,10 @@ try {
   dialogs.length = 0;
 
   check('not ready for another page', await run(page, { action: 'read', expected: `${base}/other`, look: LIGHT, auto: true }) === 2);
-  const html = await read(page, '/story', LIGHT, true);
-  check('answers with the article\'s document', isDocument(html), String(html).slice(0, 80));
+  const answer = await read(page, '/story', LIGHT, true);
+  check('answers with the article\'s words and document', isDocument(answer), String(answer).slice(0, 80));
+  const html = documentOf(answer);
+  const spoken = article(answer)?.spoken ?? '';
   const after = await snapshot(page);
   check('leaves the page exactly as it was', after.html === before.html && after.y === 200, `${after.html.length} vs ${before.html.length}, y ${after.y}`);
   check('adds nothing to the page\'s globals', after.globals === before.globals, 'Readability or reader.js leaked a global');
@@ -181,8 +195,11 @@ try {
   check('footnotes stay in reading mode', html.includes('href="#note-1"') && html.includes('id="note-1"'));
   check('code and tables stay', html.includes('<pre><code>07:00 depart') && html.includes('<td>Weekdays</td>'));
   check('follows the look', html.includes('#fbf8f1') && html.includes('ui-serif') && html.includes('font-size:18px'));
-  check('a new look draws again', (await read(page, '/story', DARK)).includes('#1a1a1a'));
+  check('a new look draws again', documentOf(await read(page, '/story', DARK)).includes('#1a1a1a'));
   check('no alerts ran in the page', dialogs.length === 0, dialogs.join(', '));
+  check('reads aloud the title first', spoken.startsWith('The seven o\'clock ferry\n'), spoken.slice(0, 60));
+  check('then each paragraph on a line of its own', paragraphs.every(text => spoken.split('\n').includes(text.replace(/\s+/g, ' ').trim())));
+  check('and not its code, captions, ads, or what the page hides', !/07:00 depart|The ferry at the landing|ADVERTISEMENT|Covers the harbour|<|>/.test(spoken), spoken.match(/07:00 depart|The ferry at the landing|ADVERTISEMENT|Covers the harbour|<|>/)?.[0]);
 
   // Reading mode's own view, as the shell serves it.
   const view = await browser.newPage({ viewport: { width: 900, height: 900 } });
@@ -203,7 +220,7 @@ try {
   check('nothing runs in reading mode\'s view, whatever its document holds', viewDialogs.length === 0, viewDialogs.join(', '));
   check('and it loads no frames', adRequests === 0, `${adRequests} requests for the frame`);
   if (shots) {
-    shown = await read(page, '/story', DARK);
+    shown = documentOf(await read(page, '/story', DARK));
     await view.goto(`${base}/reader-view`);
     await view.waitForTimeout(300);
     await view.screenshot({ path: join(shots, 'reader-dark.png') });
@@ -236,6 +253,7 @@ try {
   const hostile = await read(page, '/hostile');
   check('a page that breaks things still gets an answer that can be written as JSON', typeof hostile === 'number' || (typeof hostile === 'string' && hostile.isWellFormed() && !hostile.includes('\\uD83D')), typeof hostile);
   check('and still gets reading mode', isDocument(hostile), String(hostile).slice(0, 80));
+  check('with one NUL, between its words and its document', typeof hostile === 'string' && hostile.split('\u0000').length === 2);
 } finally {
   await browser.close();
   server.close();

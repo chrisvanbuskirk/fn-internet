@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertCircle, ArrowLeft, ArrowUpRight, Bookmark, BookOpenText, RotateCw, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ArrowUpRight, Bookmark, BookOpenText, Headphones, Pause, Play, RotateCw, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { linkHost, safeLink } from '../lib/links.ts';
 import { inApp, native } from '../lib/native.ts';
 import { ASKS_FIRST, NO_ARTICLE, READER_COVER_MS, READER_GIVE_UP_MS, READER_POLL_MS, STILL_LOADING, acceptPage, afterAutoAnswer, declinePage, forgetDeclined, onReadingModeChange, pageDeclined, readerLook, readingModeOn, type ReaderLook, type ReaderOutcome } from '../lib/reading-mode.ts';
 import { currentLook, effectiveTheme, onLookChange, systemPrefersDark } from '../lib/theme.ts';
+import { useSpeech } from '../lib/speech.tsx';
 import { onTextSize, textSize } from '../lib/text-size.ts';
 import type { PageState } from '../lib/types.ts';
 import { Empty } from './ui.tsx';
@@ -155,6 +156,40 @@ export function ReaderButton({ page, mode }: { page: PageState; mode: ReturnType
 }
 
 /**
+ * Listen, while reading mode shows an article, on a Mac: the Mac's own voice reads it, in the same bar as an item read
+ * aloud. The shell holds the article's words and speaks them itself, so they never come to the window, the core, or a
+ * model, and no cloud voice is offered. Reading stops when the page changes or goes back to the whole page.
+ */
+export function ListenButton({ page }: { page: PageState }) {
+  const speech = useSpeech();
+  const { session, stop } = speech;
+  const listeningTo = session?.target.kind === 'page' ? session.target.load ?? null : null;
+  useEffect(() => {
+    if (listeningTo !== null && (!page.reader || listeningTo !== page.load)) stop();
+  }, [listeningTo, page.reader, page.load, stop]);
+  const listening = useRef(listeningTo);
+  listening.current = listeningTo;
+  useEffect(() => () => { if (listening.current !== null) stop(); }, [stop]);
+  if (!inApp || !speech.nativeSpeechAvailable || !page.reader || page.error) return null;
+  const mine = listeningTo === page.load;
+  const playing = mine && session?.playing === true;
+  const label = !mine ? 'Listen' : playing ? 'Pause listening' : 'Resume listening';
+  const listen = () => {
+    if (mine) {
+      speech.togglePlayPause();
+      return;
+    }
+    const host = linkHost(page.url) ?? '';
+    speech.startSystemSpeech({ id: `page:${page.load}`, kind: 'page', title: page.title || host || 'This page', subtitle: host, text: '', load: page.load });
+  };
+  return (
+    <button type="button" className={`icon-btn${mine ? ' is-on' : ''}`} title={`${label} (the Mac’s own voice)`} aria-label={label} onClick={listen}>
+      {!mine ? <Headphones size={15} /> : playing ? <Pause size={15} /> : <Play size={15} />}
+    </button>
+  );
+}
+
+/**
  * The empty box the page is drawn over. The page is a native view above the window, so it follows this box, and hides
  * when the box goes. Only one of these is ever showing, because each view that has one replaces the last. `covered`
  * hides the page while the box stays, for reading mode to take its place.
@@ -231,6 +266,7 @@ export function PageBeside({ back, onClose }: { back: string; onClose(): void })
         <span className="page-beside-title" title={page.url ?? undefined} data-tauri-drag-region>{page.title || linkHost(page.url) || 'Opening…'}</span>
         <button type="button" className="icon-btn" title="Reload" aria-label="Reload" disabled={!page.url} onClick={() => void native.browserGo('reload').catch(fail)}><RotateCw size={15} className={page.loading ? 'spinning' : ''} /></button>
         <ReaderButton page={page} mode={reading} />
+        <ListenButton page={page} />
         <button type="button" className="icon-btn" title="Save page to read later" aria-label="Save page to read later" disabled={!external || saving} onClick={saveLater}><Bookmark size={15} /></button>
         <button type="button" className="icon-btn" title="Open in your browser" aria-label="Open in your browser" disabled={!external} onClick={() => { if (external) void native.openExternal(external).catch(fail); }}><ArrowUpRight size={15} /></button>
         <button type="button" className="icon-btn" title="Close the page (Esc). This ends any sign-in on it." aria-label="Close the page" onClick={close}><X size={15} /></button>

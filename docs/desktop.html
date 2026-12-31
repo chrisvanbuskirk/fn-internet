@@ -150,7 +150,7 @@
 <tr><td>Camera, microphone, location</td><td>Refused, with no prompt.</td></tr>
 <tr><td>Storage</td><td>The pane's own, kept in memory. <strong>Sign-ins don't persist:</strong> cookies and anything else a page stores end when you close the page, or when the app or its window closes, and never reach the app's window. No history is kept.</td></tr>
 <tr><td>The agent</td><td>It can't see the pane. See <a href="prompt-injection.html">prompt injection</a>.</td></tr>
-<tr><td>Reading mode</td><td>The app runs one script of its own in the page, which finds the article and shows it in a frame that runs no scripts and loads nothing but pictures. Nothing from the page reaches the window, your library, or the agent: the app only learns whether reading mode is showing.</td></tr>
+<tr><td>Reading mode</td><td>The app runs one script of its own in the page, which finds the article and shows it in a frame that runs no scripts and loads nothing but pictures. Nothing from the page reaches the window, your library, or the agent: the app only learns whether reading mode is showing. <strong>Listen</strong> has your Mac read the article with its own voice, which keeps the words on your Mac and never sends them anywhere.</td></tr>
 <tr><td>Switching views</td><td>The page keeps running, so a video keeps playing while you read something else. Close the page to stop it.</td></tr>
 <tr><td>Closing the window</td><td>Ends the page, so a video doesn't keep playing with nothing on screen.</td></tr>
 </tbody>
@@ -166,6 +166,7 @@
 <li>A page that puts something in front of its article, such as a request to allow ads, a cookie question, or a sign-in, opens as it is, with a note that says so. Answer it on the page, then press the book button. Reading mode never gets around a paywall or a request like that: what the page doesn't show you, reading mode can't either. The app blocks no ads itself; reading mode only leaves them out of what it shows.</li>
 <li>It finds the article with Mozilla's Readability, the same as Firefox's reader view. On a page it can't make sense of, the button says it found no article and leaves the page as it was.</li>
 <li>Videos, audio, and other things that need a page's own scripts are left out. Switch back to the page to see them.</li>
+<li><strong>Listen</strong> (the headphones button beside the book button, on a Mac) reads the article aloud: its title, then its words, without code, pictures, or captions. It plays in the same bar as an article in your library, with pause, the previous and next part, speed, and volume, in the voice chosen under <strong>Settings → General → Read aloud</strong>. It always uses your Mac's own free voices, even when a cloud voice is your default, because the words never leave your Mac. It stops when you go to another page or back to the whole page. On Windows and Linux, reading mode has no Listen yet.</li>
 </ul>
 
 <h2 id="homes-frame">Home's frame</h2>

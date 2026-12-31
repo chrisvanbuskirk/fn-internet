@@ -126,7 +126,8 @@ export function SpeechBar() {
                 <i className="scrub-fill" style={{ width: `${progressPct}%` }} />
               </span>
             </span>
-            <time>of {session.chunkCount}</time>
+            {/* Reading mode's article says how many parts it has once its first starts. */}
+            <time>of {session.chunkCount || '…'}</time>
           </div>
         ) : (
           <div className="playback-scrub">
