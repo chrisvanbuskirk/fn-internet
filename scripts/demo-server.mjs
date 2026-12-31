@@ -573,8 +573,10 @@ const demoRuntime = {
       }
       return;
     }
-    // "Search card" asks for a search in words the agent chose, so it's a card, which offers to stop asking.
+    // "Search card" asks for a search in words the agent chose, so it's a card, which offers to stop asking. "Search card after
+    // reading" reads the library first, so the card says it was suggested after reading, and the offer names that risk.
     if (asked.includes('search card')) {
+      if (asked.includes('after reading')) await input.callTool('items_list', { limit: 3 });
       await input.callTool('web_search', { query: 'standing desk reviews' });
       for (const word of 'The search is waiting on the card above. '.split(/(?<= )/)) yield { type: 'text', text: word };
       return;

@@ -215,19 +215,27 @@ test('a search card in a clean chat on this computer offers to stop asking, and 
   const program = await turn(agent, runtime, [call('web_search', { query: 'standing desk reviews' })], { question: 'Search the web for the best desks' }, 'program');
   assert.equal(program.events.find(event => event.type === 'proposal')?.proposal.stopAsking, undefined);
 
-  // After reading strangers' words, a card never offers to stop asking.
+  // After reading strangers' words the switch still skips a search the person asked for, so that card offers it too. The owner
+  // chose this on December 31, 2026, and the window says before the click that a page could steer those words.
   service.sourceAdd({ connectorId: 'rss', name: 'Desks', config: { url: 'https://desks.synthetic-host.org/feed.xml' } });
-  const read = await turn(agent, runtime, [call('items_list', {}), call('web_search', { query: 'standing desk reviews' })], { question: 'Search the web for the best desks' });
+  const read = await turn(agent, runtime, [call('items_list', {}), call('web_search', { query: 'AI new ideas scientific discovery skeptics' })], { question: 'Can you find any other articles about this? Search on the internet?' });
   assert.deepEqual(read.results.map(result => result.status), ['ok', 'pending']);
   assert.equal(read.events.at(-1).readUntrusted, true);
   const after = read.events.find(event => event.type === 'proposal').proposal;
   assert.equal(after.afterReading, true);
-  assert.equal(after.stopAsking, undefined);
+  assert.equal(after.stopAsking, 'web-search-confirmations');
+  assert.equal(agent.readProposal(after.id).stopAsking, 'web-search-confirmations');
+  // A program that read the same is still refused, and never offered anything.
+  const programRead = await turn(agent, runtime, [call('items_list', {}), call('web_search', { query: 'AI new ideas scientific discovery skeptics' })], { question: 'Can you find any other articles about this? Search on the internet?' }, 'program');
+  assert.equal(programRead.events.find(event => event.type === 'proposal')?.proposal.stopAsking, undefined);
 
-  // Once the person turns it on, a search they ask for runs at once, so there's no card to offer it on.
+  // Once the person turns it on, a search they ask for runs at once, so there's no card to offer it on, after reading too.
   service.webSearchSettingsUpdate({ skipConfirmation: true });
   const skipped = await turn(agent, runtime, [call('web_search', { query: 'standing desk reviews' })], { question: 'Search the web for the best desks' });
   assert.equal(skipped.events.some(event => event.type === 'proposal'), false);
+  const skippedAfter = await turn(agent, runtime, [call('items_list', {}), call('web_search', { query: 'AI new ideas scientific discovery skeptics' })], { question: 'Can you find any other articles about this? Search on the internet?' });
+  assert.deepEqual(skippedAfter.results.map(result => result.status), ['ok', 'ok']);
+  assert.equal(skippedAfter.events.some(event => event.type === 'proposal'), false);
 
   // A search nobody asked for is refused whatever the switch says, as before.
   const unasked = await turn(agent, runtime, [call('web_search', { query: 'standing desk reviews' })], { question: 'What did I save about desks?' });
@@ -247,6 +255,12 @@ test('a browser card offers to stop asking only where the switch would have open
   assert.equal(card.stopAsking, undefined);
   const device = await turn(agent, runtime, [call('browser_open', { address: 'https://en.wikipedia.org/wiki/Standing_desk' })], { question: 'Open Wikipedia on standing desks' }, 'person', { onThisComputer: false });
   assert.equal(device.events.find(event => event.type === 'proposal')?.proposal.stopAsking, undefined);
+  // After reading, a page the agent opens could carry what it read in its address, so a browser card never offers it there.
+  service.sourceAdd({ connectorId: 'rss', name: 'Desks', config: { url: 'https://desks.synthetic-host.org/feed.xml' } });
+  const read = await turn(agent, runtime, [call('items_list', {}), call('browser_open', { address: 'https://en.wikipedia.org/wiki/Standing_desk' })], { question: 'Open Wikipedia on standing desks' });
+  assert.deepEqual(read.results.map(result => result.status), ['ok', 'pending']);
+  assert.equal(read.events.at(-1).readUntrusted, true);
+  assert.equal(read.events.find(event => event.type === 'proposal').proposal.stopAsking, undefined);
 });
 
 test('the agent can show the switch that stops search cards, and can\'t turn it on itself', async t => {

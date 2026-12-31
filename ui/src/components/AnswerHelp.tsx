@@ -157,11 +157,13 @@ function GuideHelp({ entry }: { entry: Extract<AnswerHelp, { kind: 'guide' }> })
   );
 }
 
-const STOP_ASKING: Record<StopAsking, { field: 'skipConfirmation' | 'skipBrowserConfirmation'; offer: string; done: string; off: string; back: string }> = {
+const STOP_ASKING: Record<StopAsking, { field: 'skipConfirmation' | 'skipBrowserConfirmation'; offer: string; done: string; afterReading?: string; off: string; back: string }> = {
   'web-search-confirmations': {
     field: 'skipConfirmation',
     offer: 'Don\'t ask before searches I ask for',
     done: 'Searches you ask for now run at once, without a card, and a saved search key is charged without asking. Automations and paired devices still get a card.',
+    // Said before the click, on a card the agent worded after reading, because that's what the switch stops checking.
+    afterReading: 'This includes searches the agent words after reading an article, which a page could try to steer, so you won\'t see the words before they go to the search service.',
     off: 'Web search confirmations turned off.',
     back: 'Web search confirmations turned on.',
   },
@@ -178,7 +180,7 @@ const STOP_ASKING: Record<StopAsking, { field: 'skipConfirmation' | 'skipBrowser
  * The line under a card the app would have run at once with this switch on. The core decides which cards get it, never
  * a model, and it's the same switch as in Settings, so Undo there or here turns it back.
  */
-export function StopAskingLine({ setting, open }: { setting: StopAsking; open: boolean }) {
+export function StopAskingLine({ setting, open, afterReading = false }: { setting: StopAsking; open: boolean; afterReading?: boolean }) {
   const { announce, epoch, openSettings } = useApp();
   const words = STOP_ASKING[setting];
   const [skipping, setSkipping] = useState<boolean | null>(null);
@@ -211,7 +213,10 @@ export function StopAskingLine({ setting, open }: { setting: StopAsking; open: b
             </div>
           </div>
         )
-        : <button type="button" className="text-btn" disabled={busy} onClick={() => set(true)}>{words.offer}</button>}
+        : <>
+          <button type="button" className="text-btn" disabled={busy} onClick={() => set(true)}>{words.offer}</button>
+          {afterReading && words.afterReading && <p>{words.afterReading}</p>}
+        </>}
     </div>
   );
 }

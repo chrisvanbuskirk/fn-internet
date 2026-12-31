@@ -471,7 +471,7 @@ function AgentWebSearchSection() {
       <Switch
         icon={ShieldCheck}
         label="Skip web search confirmations"
-        hint="Searches you ask for run at once, without a card."
+        hint="Searches you ask for run at once, without a card, even ones the agent words after reading an article, which a page could try to steer."
         checked={settings.skipConfirmation}
         disabled={busy}
         onChange={next => void run(async () => {
