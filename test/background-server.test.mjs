@@ -298,3 +298,15 @@ test('a killed one leaves a socket nobody answers at, and the next one takes its
   await until('running', second);
   assert.equal((await (await joinIt()).next()).event, 'hello');
 });
+
+test('the window may do each thing its server settings ask the shell for', () => {
+  const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const allowed = JSON.parse(source('src-tauri/capabilities/default.json')).permissions;
+  for (const command of ['background_server', 'set_background_server', 'stop_server', 'open_login_items', 'restart_server']) {
+    assert.match(source('ui/src/lib/native.ts'), new RegExp(`invoke\\('${command}'`));
+    assert.match(source('src-tauri/build.rs'), new RegExp(`"${command}"`));
+    assert.match(source('src-tauri/src/lib.rs'), new RegExp(`^ {12}${command},$`, 'm'));
+    // Without this the window is refused, and the setting would just never show.
+    assert.ok(allowed.includes(`allow-${command.replaceAll('_', '-')}`), command);
+  }
+});
