@@ -1,7 +1,9 @@
 //! The page pane: one child webview over the window's Browser view. It shows other people's pages, so
 //! it holds no permissions, gets no events, and its storage ends when it closes. Reading mode shows a page's article in
-//! a second child webview of the same kind, in the pane's place, and leaves the page itself as it was.
+//! a second child webview of the same kind, in the pane's place, and leaves the page itself as it was. It can read the
+//! article aloud with the computer's own voice, which the shell speaks itself.
 
+use crate::speech;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -28,6 +30,8 @@ const NOT_PUBLIC: &str = "Only public web addresses open here.";
 const READER_WAIT: Duration = Duration::from_secs(8);
 /// The longest answer reading mode reads, as JSON. The script keeps its document well under this.
 const READER_MAX_ANSWER: usize = 24 * 1024 * 1024;
+/// The most of an article's words reading mode reads aloud, as in reader.js.
+const READER_MAX_SPOKEN: usize = 300_000;
 /// Reading mode's view loads pictures and nothing else. It runs no scripts, whatever its document holds, because
 /// that document came from a page, and the page's own scripts could have had a hand in it.
 const READER_POLICY: &str = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; \
@@ -189,18 +193,32 @@ pub struct Pane {
     reading: Mutex<Option<Reading>>,
     /// Counts every article reading mode shows, so its view never shows one from before.
     articles: AtomicU64,
+    /// What the voice last started reading of reading mode's article, by the window's number for it.
+    listening: Mutex<Option<u64>>,
 }
 
 struct Reading {
     id: u64,
     document: String,
+    /// The article's words in the parts they're read aloud in. They stay here: the window only learns how many.
+    parts: Vec<String>,
 }
 
 /// A page starts loading: it has no reading mode yet, and a new number. `apply_bounds` then puts the page back.
 fn begin_load(app: &AppHandle, page: &mut PageState) {
     page.reader = false;
     page.load = app.state::<Pane>().loads.fetch_add(1, Ordering::SeqCst) + 1;
-    *app.state::<Pane>().reading.lock().unwrap() = None;
+    end_reading(app);
+}
+
+/// Reading mode has no article any more, and the voice stops if it's still reading it.
+fn end_reading(app: &AppHandle) {
+    let pane = app.state::<Pane>();
+    *pane.reading.lock().unwrap() = None;
+    let listening = pane.listening.lock().unwrap().take();
+    if let Some(id) = listening {
+        let _ = speech::stop_if_saying(app, id);
+    }
 }
 
 fn is_public_v4(ip: Ipv4Addr) -> bool {
@@ -752,7 +770,7 @@ pub fn close(app: &AppHandle) {
     if let Some(reader) = app.get_webview(READER_VIEW) {
         let _ = reader.close();
     }
-    *app.state::<Pane>().reading.lock().unwrap() = None;
+    end_reading(app);
     if let Some(webview) = app.get_webview(PANE) {
         let _ = webview.close();
     }
@@ -855,20 +873,26 @@ fn reader_script(call: &ReaderCall) -> Result<String, String> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum ReaderAnswer {
-    Article(String),
+    Article { document: String, spoken: String },
     NotReady,
     AsksFirst,
     NoArticle,
 }
 
-/// The page's answer is JSON it could have tampered with. Only a document, or one of two numbers, means anything, and a
-/// document is only ever shown in reading mode's view, which runs no scripts.
+/// The page's answer is JSON it could have tampered with. Only an article, or one of two numbers, means anything. An
+/// article is its words to read aloud, a NUL, and its document, which is only ever shown in reading mode's view, which
+/// runs no scripts. The words are only ever read aloud by the computer's own voice.
 fn reader_answer(answer: &str) -> ReaderAnswer {
     if answer.len() > READER_MAX_ANSWER {
         return ReaderAnswer::NoArticle;
     }
     match serde_json::from_str::<serde_json::Value>(answer.trim()) {
-        Ok(serde_json::Value::String(document)) if document.starts_with("<!DOCTYPE html>") => ReaderAnswer::Article(document),
+        Ok(serde_json::Value::String(article)) => match article.split_once('\0') {
+            Some((spoken, document)) if document.starts_with("<!DOCTYPE html>") => {
+                ReaderAnswer::Article { document: document.to_string(), spoken: spoken.chars().take(READER_MAX_SPOKEN).collect() }
+            }
+            _ => ReaderAnswer::NoArticle,
+        },
         Ok(serde_json::Value::Number(number)) if number.as_i64() == Some(2) => ReaderAnswer::NotReady,
         Ok(serde_json::Value::Number(number)) if number.as_i64() == Some(4) => ReaderAnswer::AsksFirst,
         _ => ReaderAnswer::NoArticle,
@@ -953,10 +977,10 @@ fn reader_builder(app: &AppHandle, address: Url, look: &ReaderLook) -> Result<We
 }
 
 /// Puts an article in reading mode's view, made the first time, and the view in the page's place.
-fn show_reading(app: &AppHandle, document: String, look: &ReaderLook) -> Result<(), String> {
+fn show_reading(app: &AppHandle, document: String, spoken: &str, look: &ReaderLook) -> Result<(), String> {
     let pane = app.state::<Pane>();
     let id = pane.articles.fetch_add(1, Ordering::SeqCst) + 1;
-    *pane.reading.lock().unwrap() = Some(Reading { id, document });
+    *pane.reading.lock().unwrap() = Some(Reading { id, document, parts: speech::parts(spoken) });
     let address = reader_address(id);
     let shown = (|| match app.get_webview(READER_VIEW) {
         Some(reader) => {
@@ -973,7 +997,7 @@ fn show_reading(app: &AppHandle, document: String, look: &ReaderLook) -> Result<
     let reader = match shown {
         Ok(reader) => reader,
         Err(error) => {
-            *pane.reading.lock().unwrap() = None;
+            end_reading(app);
             return Err(error);
         }
     };
@@ -987,7 +1011,7 @@ fn show_reading(app: &AppHandle, document: String, look: &ReaderLook) -> Result<
 
 /// Puts the page back, which was never changed, as it was and where it was.
 fn stop_reading(app: &AppHandle) -> Result<(), String> {
-    *app.state::<Pane>().reading.lock().unwrap() = None;
+    end_reading(app);
     publish(app, |page| page.reader = false);
     apply_bounds(app)?;
     if app.state::<Pane>().bounds.lock().unwrap().is_some() {
@@ -1039,8 +1063,8 @@ pub async fn reader(app: &AppHandle, action: ReaderAction, look: Option<ReaderLo
         return Ok(ReaderOutcome::NotReady);
     }
     match reader_answer(&answer) {
-        ReaderAnswer::Article(document) => {
-            show_reading(app, document, &look)?;
+        ReaderAnswer::Article { document, spoken } => {
+            show_reading(app, document, &spoken, &look)?;
             Ok(ReaderOutcome::Shown)
         }
         ReaderAnswer::NotReady => Ok(ReaderOutcome::NotReady),
@@ -1048,6 +1072,56 @@ pub async fn reader(app: &AppHandle, action: ReaderAction, look: Option<ReaderLo
         ReaderAnswer::NoArticle | ReaderAnswer::AsksFirst if page.reader => Ok(ReaderOutcome::Shown),
         ReaderAnswer::AsksFirst => Ok(ReaderOutcome::AsksFirst),
         ReaderAnswer::NoArticle => Ok(ReaderOutcome::NoArticle),
+    }
+}
+
+/// What the window asks to hear: one part of reading mode's article, by number, for the page it was shown for.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReaderListen {
+    /// The window's number for this part, which the voice's `native-speech-event`s carry.
+    id: u64,
+    load: u64,
+    part: usize,
+    voice_uri: Option<String>,
+    rate: f64,
+    volume: f64,
+}
+
+/// All the window learns of the article it hears: how many parts it has.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderListening {
+    parts: usize,
+}
+
+/// Reads one part of reading mode's article aloud with the computer's own voice. The words stay in the shell and go
+/// only to the voice, never to the window, the core, or a model.
+pub fn listen(app: &AppHandle, request: ReaderListen) -> Result<ReaderListening, String> {
+    let page = state(app);
+    let pane = app.state::<Pane>();
+    let (text, parts) = {
+        let reading = pane.reading.lock().unwrap();
+        let reading = reading
+            .as_ref()
+            .filter(|_| page.reader && page.load == request.load)
+            .ok_or("Reading mode isn't showing that article any more.")?;
+        let text = part_to_read(&reading.parts, request.part)?;
+        (text.to_string(), reading.parts.len())
+    };
+    *pane.listening.lock().unwrap() = Some(request.id);
+    speech::speak(
+        app,
+        speech::NativeSpeakRequest { id: request.id, text, voice_uri: request.voice_uri, rate: request.rate, volume: request.volume },
+    )?;
+    Ok(ReaderListening { parts })
+}
+
+fn part_to_read(parts: &[String], part: usize) -> Result<&str, String> {
+    match parts.get(part) {
+        Some(text) => Ok(text),
+        None if parts.is_empty() => Err("This article has no words to read aloud.".to_string()),
+        None => Err("That's past the end of the article.".to_string()),
     }
 }
 
@@ -1132,15 +1206,39 @@ mod tests {
 
     #[test]
     fn only_a_document_or_not_yet_means_anything() {
-        assert_eq!(reader_answer(r#""<!DOCTYPE html><html><body>An article</body></html>""#), ReaderAnswer::Article("<!DOCTYPE html><html><body>An article</body></html>".to_string()));
+        assert_eq!(
+            reader_answer(r#""A title\nAn article\u0000<!DOCTYPE html><html><body>An article</body></html>""#),
+            ReaderAnswer::Article { document: "<!DOCTYPE html><html><body>An article</body></html>".to_string(), spoken: "A title\nAn article".to_string() }
+        );
+        assert_eq!(
+            reader_answer(r#""\u0000<!DOCTYPE html><p>\u0000</p>""#),
+            ReaderAnswer::Article { document: "<!DOCTYPE html><p>\0</p>".to_string(), spoken: String::new() }
+        );
+        let long = format!("\"{}\\u0000<!DOCTYPE html>\"", "a".repeat(READER_MAX_SPOKEN + 10));
+        assert!(matches!(reader_answer(&long), ReaderAnswer::Article { spoken, .. } if spoken.len() == READER_MAX_SPOKEN));
         assert_eq!(reader_answer("2"), ReaderAnswer::NotReady);
         assert_eq!(reader_answer(" 2\n"), ReaderAnswer::NotReady);
         assert_eq!(reader_answer("4"), ReaderAnswer::AsksFirst);
-        for other in ["", "0", "1", "3", "5", "null", "true", "\"2\"", "2.5", "-1", "{\"document\":\"<!DOCTYPE html>\"}", "[\"<!DOCTYPE html>\"]", "\"<html>no doctype</html>\"", "\"\""] {
+        for other in ["", "0", "1", "3", "5", "null", "true", "\"2\"", "2.5", "-1", "{\"document\":\"<!DOCTYPE html>\"}", "[\"<!DOCTYPE html>\"]", "\"<html>no doctype</html>\"", "\"\"", "\"<!DOCTYPE html><p>No words first</p>\"", "\"words\\u0000<html>no doctype</html>\"", "\"<!DOCTYPE html>\\u0000words after\""] {
             assert_eq!(reader_answer(other), ReaderAnswer::NoArticle, "{other}");
         }
-        let huge = format!("\"<!DOCTYPE html>{}\"", "a".repeat(READER_MAX_ANSWER));
+        let huge = format!("\"\\u0000<!DOCTYPE html>{}\"", "a".repeat(READER_MAX_ANSWER));
         assert_eq!(reader_answer(&huge), ReaderAnswer::NoArticle);
+    }
+
+    #[test]
+    fn reading_mode_reads_aloud_only_its_own_words_and_tells_the_window_only_how_many_parts() {
+        let parts = vec!["A title".to_string(), "A paragraph.".to_string()];
+        assert_eq!(part_to_read(&parts, 1), Ok("A paragraph."));
+        assert_eq!(part_to_read(&parts, 2), Err("That's past the end of the article.".to_string()));
+        assert_eq!(part_to_read(&[], 0), Err("This article has no words to read aloud.".to_string()));
+        assert_eq!(serde_json::to_string(&ReaderListening { parts: 2 }).unwrap(), r#"{"parts":2}"#);
+        let asked = r#"{"id":7,"load":3,"part":0,"voiceUri":null,"rate":1.0,"volume":1.0}"#;
+        let listen: ReaderListen = serde_json::from_str(asked).unwrap();
+        assert_eq!((listen.id, listen.load, listen.part), (7, 3, 0));
+        // The window can't hand the voice words of its own here, or name some other text to read.
+        assert!(serde_json::from_str::<ReaderListen>(r#"{"id":7,"load":3,"part":0,"voiceUri":null,"rate":1.0,"volume":1.0,"text":"Other words"}"#).is_err());
+        assert!(READER.contains(&format!("var READER_MAX_SPOKEN = {READER_MAX_SPOKEN};")));
     }
 
     #[test]

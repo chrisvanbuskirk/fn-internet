@@ -24,6 +24,7 @@ const COMMANDS: &[&str] = &[
     "browser_place",
     "browser_go",
     "browser_reader",
+    "browser_reader_listen",
     "browser_close",
     "browser_state",
     "home_frame",
