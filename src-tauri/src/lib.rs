@@ -214,8 +214,10 @@ fn browser_close(app: AppHandle) {
     browser::close(&app);
 }
 
+/// What the page is now. It also looks at the page's history again, and says so with the next state if that moved.
 #[tauri::command]
 fn browser_state(app: AppHandle) -> PageState {
+    browser::check_history(&app);
     browser::state(&app)
 }
 

@@ -35,7 +35,7 @@ const previewTailscale = (): TailscaleStatus => ({
   served: Boolean(previewSettings.tailscaleOrigin), conflict: false, funnel: false,
 });
 let previewAutostart = false;
-const NO_PREVIEW_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0 };
+const NO_PREVIEW_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0, canGoBack: false, canGoForward: false };
 let previewPage: PageState = NO_PREVIEW_PAGE;
 const previewPageListeners = new Set<(page: PageState) => void>();
 const setPreviewPage = (page: PageState): PageState => {
