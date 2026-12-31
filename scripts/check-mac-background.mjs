@@ -132,6 +132,8 @@ try {
   if (failed) {
     console.error('Servers:', JSON.stringify(top()), 'Apps:', JSON.stringify(apps()));
     console.error(spawnSync('/bin/launchctl', ['print', SERVICE], { encoding: 'utf8' }).stdout.split('\n').filter(line => /state =|pid =|last exit|runs =|spawn|error/.test(line)).join('\n'));
+    const said = spawnSync('/usr/bin/log', ['show', '--style', 'compact', '--last', '3m', '--predicate', `eventMessage CONTAINS "${ID}" OR eventMessage CONTAINS "fn-internet-server"`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '';
+    console.error(said.split('\n').filter(line => /^\d.* (launchd|xpcproxy|smd|amfid|kernel|syspolicyd|backgroundtaskmanagementd)\[/.test(line) && !/target\/release|effectiveItem|itemWithAppURL/.test(line)).slice(0, 60).map(line => line.slice(0, 500)).join('\n'));
     for (const path of [log, join(files, 'server-status.json')]) try { console.error(`${path}:\n${readFileSync(path, 'utf8').slice(-3000)}`); } catch { /* It never got that far. */ }
   }
   // Everything here was made by this script: none of it was there when it started.

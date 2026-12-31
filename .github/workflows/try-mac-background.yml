@@ -12,6 +12,10 @@ jobs:
   try:
     runs-on: macos-15
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        time: [1, 2]
     env:
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
@@ -24,38 +28,10 @@ jobs:
         with:
           node-version: 26
           cache: npm
-      - id: app
-        uses: actions/cache/restore@v4
-        with:
-          path: built.tar
-          key: try-app-${{ hashFiles('src/**', 'src-tauri/**', 'ui/**', 'scripts/build-sidecar.mjs', 'package-lock.json', 'server-assets/**') }}
-      - if: steps.app.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
-      - if: steps.app.outputs.cache-hit != 'true'
-        run: |
-          npm ci
-          npm run sidecar
-          npx tauri build --bundles app --no-sign
-          tar -cf built.tar -C src-tauri/target/release/bundle/macos "fn internet.app"
-      - if: steps.app.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: built.tar
-          key: ${{ steps.app.outputs.cache-primary-key }}
-      - run: mkdir built && tar -xf built.tar -C built
-      - name: Why it doesn't start
-        shell: bash
-        run: |
-          set +e
-          A="/Applications/fn internet.app"; S="$A/Contents/MacOS/fn-internet-server"; T="gui/$(id -u)/com.fninternet.desktop.server"; X="$A/Contents/MacOS/fn-internet"
-          show() { launchctl print "$T" 2>&1 | grep -E "state =|pid =|last exit|runs =|error|reason"; }
-          logs() { log show --style compact --last "$1" --predicate 'eventMessage CONTAINS "fninternet" OR eventMessage CONTAINS "fn-internet" OR eventMessage CONTAINS "fn internet"' 2>/dev/null | grep -v "build_script\|mdworker\|codesign\[" | cut -c1-420 | head -"$2"; }
-          LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-          key() { sleep 8; show; log show --style compact --last 9s --predicate 'eventMessage CONTAINS "Resolved" OR eventMessage CONTAINS "spawn" OR eventMessage CONTAINS "constraint" OR eventMessage CONTAINS "LWCR"' 2>/dev/null | grep "fn-internet\|fninternet\|fn internet" | cut -c1-500 | head -12; $LS -dump | grep "path:.*fn internet.app" ; }
-          ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S"; codesign --force --sign - "$A"
-          echo "=== another copy registered first"; $LS -f "$PWD/built/fn internet.app"; "$X" --background-server on; key; "$X" --background-server off
-          echo "=== and again last"; $LS -f "$A"; $LS -f "$PWD/built/fn internet.app"; "$X" --background-server on; key
-          echo "=== it is registered while on, then killed"; $LS -f "$PWD/built/fn internet.app"; pkill -9 -f "fn-internet-server --service"; key; "$X" --background-server off
-          echo "=== the other copy was opened"; "$PWD/built/fn internet.app/Contents/MacOS/fn-internet" --background-server status; open -g "$PWD/built/fn internet.app"; sleep 6; pkill -x fn-internet; sleep 3; "$X" --background-server on; key; "$X" --background-server off
-          sleep 1; rm -rf "$A" ~/Library/Application\ Support/com.fninternet.desktop ~/Library/Application\ Support/fn\ internet
-      - run: node scripts/check-mac-background.mjs "built/fn internet.app"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run sidecar
+      - run: npx tauri build --bundles app --no-sign
+      - run: node scripts/check-mac-background.mjs "src-tauri/target/release/bundle/macos/fn internet.app"
+      - if: always()
+        run: node scripts/check-mac-background.mjs "src-tauri/target/release/bundle/macos/fn internet.app"
