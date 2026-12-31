@@ -708,7 +708,7 @@ export class LibraryInUse extends Error {}
 const RESTORE_LOCK_FILE = '.restore.lock';
 const STALE_RESTORE_LOCK_MS = 2 * 60 * 60_000;
 
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; }
   catch (error) { return error instanceof Error && 'code' in error && error.code === 'EPERM'; }

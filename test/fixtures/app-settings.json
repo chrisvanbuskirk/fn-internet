@@ -1,0 +1,40 @@
+{
+  "new": ["--port", "4317", "--refresh-hours", "7,12,19"],
+  "read": [
+    { "name": "What a new app saves",
+      "settings": {"port": 4317, "tailnetPort": 8444, "tailscaleOrigin": null, "tailscaleOnlySelf": false, "tailscaleUserLogin": null, "refreshEnabled": true, "refreshHours": [7, 12, 19], "keepRunning": true, "agentCliPaths": {"claude": null, "codex": null, "grok": null}, "podcastTools": {"ffmpeg": null, "ffprobe": null, "whisper": null, "model": null}},
+      "args": ["--port", "4317", "--refresh-hours", "7,12,19"] },
+    { "name": "Refresh turned off keeps its hours for later",
+      "settings": {"port": 5000, "refreshEnabled": false, "refreshHours": [6]},
+      "args": ["--port", "5000"] },
+    { "name": "Everything chosen",
+      "settings": {"port": 4400, "tailscaleOrigin": "https://studio.example.ts.net:8444", "tailscaleOnlySelf": true, "tailscaleUserLogin": "owner@example.org", "refreshEnabled": true, "refreshHours": [0, 23], "agentCliPaths": {"claude": "/opt/claude", "codex": "/opt/codex", "grok": "/opt/grok"}, "podcastTools": {"ffmpeg": "/opt/ffmpeg", "ffprobe": "/opt/ffprobe", "whisper": "/opt/whisper", "model": "/opt/model.bin"}},
+      "args": ["--port", "4400", "--tailscale-origin", "https://studio.example.ts.net:8444", "--tailscale-user", "owner@example.org", "--refresh-hours", "0,23", "--claude-path", "/opt/claude", "--codex-path", "/opt/codex", "--grok-path", "/opt/grok", "--podcast-ffmpeg", "/opt/ffmpeg", "--podcast-ffprobe", "/opt/ffprobe", "--podcast-whisper", "/opt/whisper", "--podcast-model", "/opt/model.bin"] },
+    { "name": "Shared with the whole tailnet, by an account the app remembers",
+      "settings": {"port": 4317, "refreshEnabled": false, "tailscaleOrigin": "https://studio.example.ts.net:8444", "tailscaleOnlySelf": false, "tailscaleUserLogin": "owner@example.org"},
+      "args": ["--port", "4317", "--tailscale-origin", "https://studio.example.ts.net:8444"] },
+    { "name": "An account without sharing",
+      "settings": {"port": 4317, "refreshEnabled": false, "tailscaleOnlySelf": true, "tailscaleUserLogin": "owner@example.org"},
+      "args": ["--port", "4317"] },
+    { "name": "Something a later version added",
+      "settings": {"port": 4317, "refreshEnabled": false, "somethingNew": {"on": true}},
+      "args": ["--port", "4317"] }
+  ],
+  "damaged": [
+    {"port": 80},
+    {"port": 70000},
+    {"port": "5000"},
+    {"port": null},
+    {"port": 5000, "refreshHours": []},
+    {"port": 5000, "refreshHours": [7, 7]},
+    {"port": 5000, "refreshHours": [24]},
+    {"port": 5000, "refreshEnabled": "yes"},
+    {"port": 5000, "tailscaleOrigin": "http://studio.example.ts.net"},
+    {"port": 5000, "tailscaleOrigin": "https://example.com"},
+    {"port": 5000, "tailscaleUserLogin": "two words"},
+    {"port": 5000, "tailscaleUserLogin": ""},
+    {"port": 5000, "agentCliPaths": {"claude": "claude"}},
+    {"port": 5000, "agentCliPaths": null},
+    {"port": 5000, "podcastTools": {"model": ""}}
+  ]
+}

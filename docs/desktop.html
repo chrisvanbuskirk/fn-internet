@@ -122,7 +122,7 @@
 <h2 id="what-the-shell-owns">What the shell owns</h2>
 <table>
 <thead><tr><th>Concern</th><th>Behavior</th></tr></thead>
-<tbody><tr><td>Server lifetime</td><td>Starts with the app. The server exits when the shell's pipe closes, on every platform and even after a shell crash. A crash restarts it up to five times with increasing delays; a busy port waits for a decision.</td></tr>
+<tbody><tr><td>Server lifetime</td><td>Starts with the app. The server exits when the shell's pipe closes, on every platform and even after a shell crash. A crash restarts it up to five times with increasing delays; a busy port waits for a decision. If <a href="#a-server-that-runs-by-itself">a server is already running by itself</a>, the app joins that one instead of starting its own.</td></tr>
 <tr><td>One instance</td><td>A second launch focuses the existing window, since one library has one server.</td></tr>
 <tr><td>One server per library</td><td>A server holds a lock in the library folder for as long as it runs, whatever port it uses. Another one waits up to 10 seconds, in case the first is closing, and then says which version is running and on which port, and stops. The system drops the lock when the server ends, even after a crash, so nothing needs cleaning up. The CLI and MCP clients don't take it, and work beside the server as before. A server from before this doesn't take it either, so an old copy on another port isn't noticed.</td></tr>
 <tr><td>Closing the window</td><td>The server keeps running and the app stays in the menu bar or tray. Quit from there. With no tray available, or with <strong>Keep running when the window closes</strong> off, closing the window quits.</td></tr>
@@ -139,6 +139,26 @@
 </table>
 <p>Settings shows all of this, along with the library folder (<strong>Refresh &amp; Storage</strong>) and server log (<strong>Server &amp; About</strong>). Settings live in the app's config directory and hold no secrets. The server log is in the app's log directory. When something goes wrong that the app has no plan for, the log gets one line with the time, the part of the API, the kind of error, and what it said, with saved keys taken out and web addresses cut to their host.</p>
 <p>If the server can't start, the window says why: the port is taken, the library's file is damaged, its disk is full, another program has it open, or its folder can't be read or written. <strong>Try again</strong> starts it again once that's put right, and <strong>Show log</strong> opens the log. When the library itself is the problem, it also lists the newest backups, so you can <a href="operations.html#restore-in-the-app">go back to one</a> from there.</p>
+
+<h3 id="a-server-that-runs-by-itself">A server that runs by itself</h3>
+<p>The packaged server can also run with no app to start it: <code>fn-internet-server --service</code>. <strong>Nothing starts it this way yet.</strong> The app has no setting for it and still starts its own server each time it opens. This is the part a background service needs first, so that collecting and phones can carry on after the app quits.</p>
+<p>What the shell does for the server it starts, this one does for itself:</p>
+<table>
+<thead><tr><th>Concern</th><th>A server the app started</th><th>A server that runs by itself</th></tr></thead>
+<tbody><tr><td>Choices</td><td>The shell passes them as arguments</td><td>It reads the app's own <code>desktop-settings.json</code> once, when it starts, and never writes it. Arguments it was given itself win. If the file is damaged, it uses what a new app starts with, as the app does.</td></tr>
+<tr><td>Log</td><td>The shell opens <code>server.log</code> for it</td><td>It writes the same <code>server.log</code>, with a line when it starts and when it's asked to stop</td></tr>
+<tr><td>How it's doing</td><td>Events on a private pipe</td><td>The same events on <code>server.sock</code>, beside the settings, in a folder and a file only your account can open. <code>server-status.json</code> says how it last was, and why it couldn't start, for when nobody answers there. It never holds the agent token.</td></tr>
+<tr><td>Phones</td><td>The shell announces the shared address every 30 seconds</td><td>The server does, with the same checks</td></tr>
+<tr><td>New podcast episodes</td><td>The shell shows the notice</td><td>The notice waits in the library until the app is open to show it</td></tr>
+<tr><td>Stopping</td><td>When the pipe closes</td><td>When it gets <code>SIGTERM</code>, or the app asks it to on the socket. Closing the app doesn't stop it.</td></tr>
+</tbody>
+</table>
+<p>When the app opens, it looks at the socket first. It joins a server of its own version on its own library, and starts its own otherwise, which then says that the library is in use and by which version. An app launched with <code>FN_INTERNET_PORT</code> or <code>FN_INTERNET_NO_REFRESH</code> never joins one. Quitting the app leaves that server running. Restarting the server, changing a setting that needs a restart, restoring a backup, and installing an update ask it to stop first, and the app then starts its own, because nothing would start the other one again.</p>
+<p>To try one on a development library, with the app closed:</p>
+<pre><code class="language-sh">src-tauri/binaries/fn-internet-server-* --service --settings .data/dev/desktop-settings.json --data-dir .data/dev \
+  --port 4327 --dev-origin http://localhost:1420 --dev-plain-credentials
+</code></pre>
+<p>Run <code>npm run desktop:dev</code> from another terminal and it joins. Without <code>--settings</code>, it reads the installed app's settings and serves the real library, so give both whenever you test. Windows has no socket here yet, because other accounts can read a named pipe by default: a server there runs and announces, and the app can't join it.</p>
 </section>
 
 <h2 id="the-browser-view">The Browser view</h2>

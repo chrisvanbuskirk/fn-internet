@@ -1,4 +1,5 @@
-//! Owns the bundled API server process: start, supervision, and graceful shutdown.
+//! Owns the bundled API server process: start, supervision, and graceful shutdown. It joins one that already runs by itself.
+use crate::background::{self, Background, Events};
 use crate::settings::Settings;
 use tauri_plugin_notification::NotificationExt;
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -40,10 +42,14 @@ pub struct ServerStatus {
     pub version: String,
 }
 
-struct Run {
-    child: Arc<Mutex<Child>>,
-    stdin: Option<ChildStdin>,
+enum Run {
+    /// Started here. Closing its pipe is what stops it.
+    Child { child: Arc<Mutex<Child>>, stdin: Option<ChildStdin> },
+    /// Running by itself before this app opened, and still running after it quits. `gone` once it has closed its end.
+    Background { server: Background, gone: Arc<AtomicBool> },
 }
+
+type Reader = (thread::JoinHandle<()>, mpsc::Receiver<()>);
 
 struct Inner {
     status: ServerStatus,
@@ -98,21 +104,40 @@ fn is_server_status_target(target: &EventTarget) -> bool {
         )
 }
 
-fn terminate_run(mut run: Run) {
-    drop(run.stdin.take());
-    let deadline = Instant::now() + STOP_TIMEOUT;
+fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
-        if run.child.lock().unwrap().try_wait().unwrap_or(None).is_some() {
-            return;
+        if done() {
+            return true;
         }
         thread::sleep(Duration::from_millis(50));
     }
-    let mut child = run.child.lock().unwrap();
-    let _ = child.kill();
-    let _ = child.wait();
+    false
 }
 
-fn join_reader(reader: Option<(thread::JoinHandle<()>, mpsc::Receiver<()>)>) {
+/// Ends a server that was started here. One that runs by itself is only left, unless `stop` asks it to end as well.
+fn end_run(run: Run, stop: bool) {
+    match run {
+        Run::Child { child, stdin } => {
+            drop(stdin);
+            if wait_until(STOP_TIMEOUT, || child.lock().unwrap().try_wait().unwrap_or(None).is_some()) {
+                return;
+            }
+            let mut child = child.lock().unwrap();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        Run::Background { server, gone } => {
+            if stop {
+                server.stop();
+                wait_until(STOP_TIMEOUT, || gone.load(Ordering::SeqCst));
+            }
+            server.leave();
+        }
+    }
+}
+
+fn join_reader(reader: Option<Reader>) {
     if let Some((handle, done)) = reader {
         if done.recv_timeout(READER_DRAIN_TIMEOUT).is_ok() {
             let _ = handle.join();
@@ -145,6 +170,8 @@ pub struct ServerPaths {
     pub data_dir: Option<PathBuf>,
     pub log: PathBuf,
     pub no_automatic_backups: bool,
+    /// Where a server that runs by itself would be. None for a launch told to run differently from what's saved.
+    pub socket: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -307,9 +334,14 @@ impl ServerManager {
             (previous, inner.generation, inner.status.clone())
         };
         if let Some(run) = previous {
-            terminate_run(run);
+            end_run(run, false);
         }
         self.publish(status);
+        let version = self.app.package_info().version.to_string();
+        if let Some(found) = self.paths.socket.as_deref().and_then(|socket| background::join(socket, &version, self.paths.data_dir.as_deref())) {
+            self.follow(found, settings, generation);
+            return;
+        }
         if let Err(error) = self.spawn(settings, generation) {
             eprintln!("Could not start the fn internet server: {error}");
             self.fail(generation, "missing_binary");
@@ -368,26 +400,45 @@ impl ServerManager {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let child = Arc::new(Mutex::new(child));
-        if let Err(orphaned) = self.inner.lock().unwrap().install_run(generation, Run { child: child.clone(), stdin }) {
-            terminate_run(orphaned);
+        if let Err(orphaned) = self.inner.lock().unwrap().install_run(generation, Run::Child { child: child.clone(), stdin }) {
+            end_run(orphaned, false);
             return Ok(());
         }
 
-        let reader = stdout.map(|stdout| {
-            let manager = self.clone();
-            let (done_tx, done_rx) = mpsc::channel();
-            let handle = thread::spawn(move || {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    manager.on_event(generation, &line);
-                }
-                let _ = done_tx.send(());
-            });
-            (handle, done_rx)
+        let reader = stdout.map(|stdout| self.read_events(generation, BufReader::new(stdout), || ()));
+        self.watch(generation, move || child.lock().unwrap().try_wait().unwrap_or(None).is_some(), reader, settings);
+        Ok(())
+    }
+
+    /// Listens to a server that was already running by itself, as to one started here.
+    fn follow(&self, (server, events): (Background, Events), settings: &Settings, generation: u64) {
+        let gone = Arc::new(AtomicBool::new(false));
+        if let Err(orphaned) = self.inner.lock().unwrap().install_run(generation, Run::Background { server, gone: gone.clone() }) {
+            end_run(orphaned, false);
+            return;
+        }
+        let ended = gone.clone();
+        let reader = self.read_events(generation, events, move || ended.store(true, Ordering::SeqCst));
+        self.watch(generation, move || gone.load(Ordering::SeqCst), Some(reader), settings);
+    }
+
+    fn read_events(&self, generation: u64, events: impl BufRead + Send + 'static, ended: impl FnOnce() + Send + 'static) -> Reader {
+        let manager = self.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            for line in events.lines().map_while(Result::ok) {
+                manager.on_event(generation, &line);
+            }
+            ended();
+            let _ = done_tx.send(());
         });
+        (handle, done_rx)
+    }
+
+    fn watch(&self, generation: u64, exited: impl Fn() -> bool + Send + 'static, reader: Option<Reader>, settings: &Settings) {
         let manager = self.clone();
         let settings = settings.clone();
-        thread::spawn(move || manager.supervise(generation, child, reader, settings));
-        Ok(())
+        thread::spawn(move || manager.supervise(generation, exited, reader, settings));
     }
 
     fn on_event(&self, generation: u64, line: &str) {
@@ -402,6 +453,11 @@ impl ServerManager {
                     inner.status.state = "running".into();
                     inner.status.error = None;
                     inner.status.error_detail = None;
+                    // A server that runs by itself may have been given its own port.
+                    if let Some(port) = event["port"].as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port > 0) {
+                        inner.status.port = port;
+                        inner.status.url = format!("http://127.0.0.1:{port}");
+                    }
                     inner.status.data_dir = event["dataDir"].as_str().map(str::to_string).or(inner.status.data_dir.take());
                     inner.agent_token = agent_token(&event);
                 }
@@ -440,15 +496,14 @@ impl ServerManager {
     fn supervise(
         &self,
         generation: u64,
-        child: Arc<Mutex<Child>>,
-        mut reader: Option<(thread::JoinHandle<()>, mpsc::Receiver<()>)>,
+        exited: impl Fn() -> bool,
+        mut reader: Option<Reader>,
         settings: Settings,
     ) {
         let started_at = Instant::now();
         loop {
             thread::sleep(Duration::from_millis(250));
-            let exited = child.lock().unwrap().try_wait().unwrap_or(None).is_some();
-            if !exited {
+            if !exited() {
                 let hung_starting = {
                     let inner = self.inner.lock().unwrap();
                     if inner.generation != generation {
@@ -467,7 +522,7 @@ impl ServerManager {
                         (inner.run.take(), code)
                     };
                     if let Some(run) = timed_out_run {
-                        terminate_run(run);
+                        end_run(run, false);
                     }
                     join_reader(reader.take());
                     self.fail(generation, &error_code);
@@ -490,7 +545,8 @@ impl ServerManager {
         }
     }
 
-    fn stop_locked(&self) {
+    /// `stop` is for a server that runs by itself: whether to ask it to end, or only to leave it.
+    fn stop_locked(&self, stop: bool) {
         let run = {
             let mut inner = self.inner.lock().unwrap();
             inner.generation += 1;
@@ -502,19 +558,30 @@ impl ServerManager {
         };
         crate::sync_sign_in_menu(&self.app);
         if let Some(run) = run {
-            terminate_run(run);
+            end_run(run, stop);
         }
     }
 
-    /// Closing the pipe asks the server to finish in-flight work and close the database.
+    /// Closing the pipe asks the server to finish in-flight work and close the database. One that runs by itself is asked too.
     pub fn stop(&self) {
         let _lifecycle = self.lifecycle.lock().unwrap();
-        self.stop_locked();
+        self.stop_locked(true);
+    }
+
+    /// For when the app quits. It stops the server the app started, and leaves one that runs by itself running.
+    pub fn quit(&self) {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.stop_locked(false);
+    }
+
+    /// Whether the server was running by itself before this app joined it. Such a server announces itself to phones.
+    pub fn runs_by_itself(&self) -> bool {
+        matches!(self.inner.lock().unwrap().run, Some(Run::Background { .. }))
     }
 
     pub fn restart(&self, settings: &Settings) {
         let _lifecycle = self.lifecycle.lock().unwrap();
-        self.stop_locked();
+        self.stop_locked(true);
         self.start_locked(settings);
     }
 
@@ -570,7 +637,7 @@ impl ServerManager {
         let _lifecycle = self.lifecycle.lock().unwrap();
         let previous = self.inner.lock().unwrap().status.clone();
         let was_failed = previous.state == "failed";
-        self.stop_locked();
+        self.stop_locked(true);
         let status = {
             let mut inner = self.inner.lock().unwrap();
             inner.status.state = "restoring".into();
@@ -684,6 +751,31 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["--grok-path", "/opt/grok"]));
     }
 
+    /// `src/adapters/app-files.ts` reads the same file for a server that runs by itself, so the two can't come apart.
+    #[test]
+    fn saved_settings_become_the_same_arguments_as_for_a_server_that_runs_by_itself() {
+        let fixture = include_str!("../../test/fixtures/app-settings.json");
+        let fixture: serde_json::Value = serde_json::from_str(&if cfg!(windows) { fixture.replace("\"/opt/", "\"C:/opt/") } else { fixture.into() }).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop-settings.json");
+        let load = |settings: &serde_json::Value| {
+            fs::write(&path, settings.to_string()).unwrap();
+            Settings::load(&path)
+        };
+        for case in fixture["read"].as_array().unwrap() {
+            let args = arguments(&load(&case["settings"]), "1.0.0", None);
+            // Which app it is comes first, and what only a development build says comes last.
+            assert_eq!([&args[0], &args[3], &args[4]], ["--desktop", "--app-version", "1.0.0"]);
+            let end = args.iter().position(|arg| arg == "--dev-origin").unwrap_or(args.len());
+            let chosen: Vec<&String> = args[1..3].iter().chain(&args[5..end]).collect();
+            assert_eq!(serde_json::json!(chosen), case["args"], "{}", case["name"]);
+        }
+        for damaged in fixture["damaged"].as_array().unwrap() {
+            assert_eq!(load(damaged), Settings::default(), "{damaged}");
+        }
+        assert_eq!(serde_json::json!(["--port", crate::settings::DEFAULT_PORT.to_string(), "--refresh-hours", Settings::default().refresh_hours.iter().map(u8::to_string).collect::<Vec<_>>().join(",")]), fixture["new"]);
+    }
+
     fn test_inner(generation: u64) -> Inner {
         Inner {
             status: ServerStatus {
@@ -718,7 +810,7 @@ mod tests {
         };
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let stdin = child.stdin.take();
-        Run { child: Arc::new(Mutex::new(child)), stdin }
+        Run::Child { child: Arc::new(Mutex::new(child)), stdin }
     }
 
     #[test]
@@ -740,7 +832,7 @@ mod tests {
 
         let stale = spawn_dummy_run();
         let rejected = inner.install_run(1, stale).expect_err("stale generation must be rejected");
-        terminate_run(rejected);
+        end_run(rejected, false);
         assert!(inner.run.is_none());
 
         let first = spawn_dummy_run();
@@ -749,10 +841,10 @@ mod tests {
 
         let duplicate = spawn_dummy_run();
         let rejected = inner.install_run(2, duplicate).expect_err("duplicate run must be rejected");
-        terminate_run(rejected);
+        end_run(rejected, false);
 
         if let Some(run) = inner.run.take() {
-            terminate_run(run);
+            end_run(run, false);
         }
     }
 
