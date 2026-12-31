@@ -31794,6 +31794,11 @@
             "format": "uri",
             "description": "A quoted post known only by its address."
           },
+          "quoteUnavailable": {
+            "type": "string",
+            "enum": ["deleted", "private", "withheld"],
+            "description": "Why the quoted post can't be shown, when its network said so: deleted, from a private account, or withheld (blocked, detached, waiting for approval, or its author's account is gone). Absent while a quote is still to be read."
+          },
           "repostedBy": {
             "$ref": "#/components/schemas/PostPerson"
           },

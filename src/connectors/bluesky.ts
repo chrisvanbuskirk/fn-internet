@@ -96,6 +96,16 @@ function quoteFrom(embed: Record<string, unknown>): PostDetails['quote'] {
     ...(match ? { url: `https://bsky.app/profile/${encodeURIComponent(match[1]!)}/post/${encodeURIComponent(match[2]!)}` } : {}), ...(at ? { at } : {}) };
 }
 
+/** Why a post Bluesky says this one quotes can't be shown: it was deleted, or blocked or detached by someone. */
+function quoteMissingFrom(embed: Record<string, unknown>): PostDetails['quoteUnavailable'] {
+  const outer = record(embed.record) ? embed.record : null;
+  const quoted = outer && record(outer.record) ? outer.record : outer;
+  // Feeds, lists, and starter packs can be quoted too, and they aren't posts.
+  if (!quoted || typeof quoted.uri !== 'string' || !/^at:\/\/[^/]+\/app\.bsky\.feed\.post\//.test(quoted.uri)) return undefined;
+  if (quoted.notFound === true) return 'deleted';
+  return quoted.blocked === true || quoted.detached === true ? 'withheld' : undefined;
+}
+
 const POST_URI = /^at:\/\/(did:[^/?#\s]+)\/app\.bsky\.feed\.post\/([A-Za-z0-9._:-]{1,512})$/;
 
 /** One post as Bluesky's AppView shows it, checked and in the app's words, with nothing about how it was reached. */
@@ -111,6 +121,7 @@ function normalized(post: Record<string, unknown>) {
   const media = mediaFrom(visual);
   const card = cardFrom(visual);
   const quote = quoteFrom(embed);
+  const quoteUnavailable = quote ? undefined : quoteMissingFrom(embed);
   const line = oneLine(words) || mediaTitle(media) || card?.title || (quote ? oneLine(quote.text) : '');
   if (!line) return null;
   const firstImage = Array.isArray(visual.images) && record(visual.images[0]) ? visual.images[0] : {};
@@ -119,7 +130,7 @@ function normalized(post: Record<string, unknown>) {
   const artwork = sensitive ? undefined : steadyImage(firstImage.thumb) ?? steadyImage(visual.thumbnail) ?? steadyImage(external.thumb);
   const details: PostDetails = {
     text: words, links: linksFrom(words, post.record.facets), author, media,
-    ...(card ? { card } : {}), ...(quote ? { quote } : {}),
+    ...(card ? { card } : {}), ...(quote ? { quote } : {}), ...(quoteUnavailable ? { quoteUnavailable } : {}),
     counts: { replies: counted(post.replyCount), reposts: counted(post.repostCount), likes: counted(post.likeCount), quotes: counted(post.quoteCount) },
     ...(sensitive ? { sensitive: true } : {}),
   };

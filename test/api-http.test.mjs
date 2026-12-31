@@ -48,7 +48,7 @@ test('provider transport pins public DNS and limits credentials to their owning 
 
 test('provider transport rejects foreign endpoints and misplaced secrets before DNS', async t => {
   const resolver = t.mock.method(dns, 'lookup', async () => { throw new Error('unexpected DNS'); });
-  for (const url of ['http://api.x.com/2/users/1/tweets', 'https://127.0.0.1/2/users/1/tweets', 'https://evil.example/2/users/1/tweets', 'https://api.x.com:8444/2/users/1/tweets', 'https://user:pass@api.x.com/2/users/1/tweets', 'https://api.x.com/2/users/1/tweets#x', 'https://api.x.com/2/tweets']) {
+  for (const url of ['http://api.x.com/2/users/1/tweets', 'https://127.0.0.1/2/users/1/tweets', 'https://evil.example/2/users/1/tweets', 'https://api.x.com:8444/2/users/1/tweets', 'https://user:pass@api.x.com/2/users/1/tweets', 'https://api.x.com/2/users/1/tweets#x', 'https://api.x.com/2/tweets/search/all', 'https://api.x.com/2/users/search']) {
     await assert.rejects(fetchApiJson(url, context()));
   }
   await assert.rejects(fetchApiJson('https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed', { ...context(), bearerToken: 'secret' }), /cannot be sent/);

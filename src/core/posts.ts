@@ -41,6 +41,8 @@ export const postDetails = z.strictObject({
   card: z.strictObject({ url: web, title: z.string().min(1).max(300), description: z.string().max(600).optional(), site: z.string().max(200).optional(), image: image.optional() }).optional(),
   quote: quoted.optional(),
   quotesUrl: web.optional(),
+  // Why a quoted post can't be shown, when its network said so: it was deleted, its account is private, or it was withheld.
+  quoteUnavailable: z.enum(['deleted', 'private', 'withheld']).optional(),
   repostedBy: person.optional(),
   replyTo: z.strictObject({ handle: z.string().min(1).max(300), name: z.string().max(200).optional() }).optional(),
   counts: z.strictObject({ replies: count.optional(), reposts: count.optional(), likes: count.optional(), quotes: count.optional() }).optional(),
@@ -111,6 +113,7 @@ export function modelPost(post: PostDetails, full: boolean) {
     ...(post.card ? { card: { ...(post.card.url.length <= 300 ? { url: post.card.url } : {}), title: clipped(post.card.title, 600), ...(post.card.description ? { description: clipped(post.card.description, 900) } : {}) } } : {}),
     ...(post.quote ? { quote: { author: named(post.quote.author), text: clipped(post.quote.text, 1500), ...(post.quote.url && post.quote.url.length <= 300 ? { url: post.quote.url } : {}), ...(post.quote.warning ? { warning: post.quote.warning } : {}) } } : {}),
     ...(post.quotesUrl && post.quotesUrl.length <= 300 ? { quotesUrl: post.quotesUrl } : {}),
+    ...(post.quoteUnavailable ? { quoteUnavailable: post.quoteUnavailable } : {}),
     ...(post.warning ? { warning: post.warning } : {}),
   };
 }

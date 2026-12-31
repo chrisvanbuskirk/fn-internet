@@ -64,6 +64,19 @@ function cardFrom(status: z.infer<typeof statusBody>): PostDetails['card'] {
   return { url, title, ...(description ? { description } : {}), ...(site ? { site } : {}), ...(image ? { image } : {}) };
 }
 
+/**
+ * Why a post this one quotes can't be shown: deleted, private (followers-only, which is never kept), or withheld, which is
+ * every other state Mastodon gives a quote that isn't accepted, such as waiting for its author or revoked.
+ */
+function quoteMissingFrom(status: z.infer<typeof statusBody>): PostDetails['quoteUnavailable'] {
+  const parsed = quoteShape.safeParse(status.quote);
+  if (!parsed.success || (!parsed.data.state && !parsed.data.quoted_status)) return undefined;
+  const { state, quoted_status: quoted } = parsed.data;
+  if (state === 'deleted') return 'deleted';
+  if (state === 'unauthorized' || (quoted && !SHOWN.has(quoted.visibility))) return 'private';
+  return state && state !== 'accepted' ? 'withheld' : undefined;
+}
+
 function quoteFrom(status: z.infer<typeof statusBody>, instance: string): PostDetails['quote'] {
   const parsed = quoteShape.safeParse(status.quote);
   const quoted = parsed.success ? parsed.data.quoted_status : null;
@@ -81,12 +94,13 @@ function statusPost(shown: z.infer<typeof statusBody>, instance: string) {
   const media = mediaFrom(shown);
   const card = cardFrom(shown);
   const quote = quoteFrom(shown, instance);
+  const quoteUnavailable = quote ? undefined : quoteMissingFrom(shown);
   const line = oneLine(text) || mediaTitle(media) || card?.title || (quote ? oneLine(quote.text) : '');
   if (!line) return null;
   const warning = literalText(shown.spoiler_text, 300);
   const post: PostDetails = {
     text, links: usableLinks(text, links), author: personFrom(shown.account, instance), media,
-    ...(card ? { card } : {}), ...(quote ? { quote } : {}),
+    ...(card ? { card } : {}), ...(quote ? { quote } : {}), ...(quoteUnavailable ? { quoteUnavailable } : {}),
     counts: { replies: shown.replies_count, reposts: shown.reblogs_count, likes: shown.favourites_count },
     ...(warning ? { warning } : {}), ...(shown.sensitive ? { sensitive: true } : {}),
   };

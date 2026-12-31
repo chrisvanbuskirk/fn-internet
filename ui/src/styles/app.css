@@ -452,7 +452,10 @@ a.post-card:hover { background: var(--hover) }
 .post-quote-text { display: -webkit-box; overflow: hidden; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; white-space: pre-line; -webkit-box-orient: vertical; -webkit-line-clamp: 4 }
 .post-quote-text.is-full { display: block; font-size: 15px; line-height: 1.45; -webkit-line-clamp: unset; user-select: text; -webkit-user-select: text }
 .post-quote-open { color: var(--text-2); font-size: 12px }
-.post-quote-only { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; text-decoration: none }
+.post-quote-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; color: var(--text-3); font-size: 12px; line-height: 1.4; text-decoration: none }
+.post-quote-note svg { flex: none }
+.post-quote-note-open { color: var(--accent) }
+a.post-quote-note:hover .post-quote-note-open { text-decoration: underline }
 .post-counts { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 3px; color: var(--text-3); font-size: 11px }
 .post-counts > span { display: inline-flex; align-items: center; gap: 4px }
 .post-reveal { margin-bottom: 14px }

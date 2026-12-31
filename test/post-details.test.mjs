@@ -562,3 +562,24 @@ test('what a person reads in a post is what mutes and search see', async t => {
   assert.equal(rankXItems([{ item, weight: 1 }], { ...settings, mutedWords: ['findme'] }, new Set(), Date.now()).length, 0);
   assert.equal(rankXItems([{ item, weight: 1 }], { ...settings, mutedWords: ['nothing'] }, new Set(), Date.now()).length, 1);
 });
+
+test('a quote that can\'t be shown says why, on Bluesky and Mastodon', async () => {
+  const states = await mastodon([
+    toot('1', '70', { quote: { state: 'deleted', quoted_status: null } }),
+    toot('1', '71', { quote: { state: 'unauthorized', quoted_status: null } }),
+    toot('1', '72', { quote: { state: 'accepted', quoted_status: toot('8', '82', { visibility: 'private' }) } }),
+    toot('1', '73', { quote: { state: 'pending', quoted_status: null } }),
+    toot('1', '74', { quote: { state: 'revoked', quoted_status: toot('8', '83') } }),
+    toot('1', '75', { quote: null }),
+  ]);
+  assert.deepEqual(states.map(item => [item.post.quoteUnavailable, item.post.quote]), [['deleted', undefined], ['private', undefined], ['private', undefined], ['withheld', undefined], ['withheld', undefined], [undefined, undefined]], 'a followers-only post is never kept, even quoted');
+  const view = record => ({ embed: { $type: 'app.bsky.embed.record#view', record } });
+  const { items } = await bluesky([
+    { post: sky('g', 'Gone', view({ $type: 'app.bsky.embed.record#viewNotFound', uri: `at://${OTHER}/app.bsky.feed.post/g1`, notFound: true })) },
+    { post: sky('h', 'Blocked', view({ $type: 'app.bsky.embed.record#viewBlocked', uri: `at://${OTHER}/app.bsky.feed.post/h1`, blocked: true, author: { did: OTHER } })) },
+    { post: sky('i', 'Detached', { embed: { $type: 'app.bsky.embed.recordWithMedia#view', record: { record: { $type: 'app.bsky.embed.record#viewDetached', uri: `at://${OTHER}/app.bsky.feed.post/i1`, detached: true } }, media: { images: [] } } }) },
+    { post: sky('j', 'A feed', view({ $type: 'app.bsky.feed.defs#generatorView', uri: `at://${OTHER}/app.bsky.feed.generator/j1`, notFound: true })) },
+  ]);
+  assert.deepEqual(items.map(item => item.post.quoteUnavailable), ['deleted', 'withheld', 'withheld', undefined], 'only a quoted post counts, not a feed');
+  for (const item of [...states, ...items]) assert.ok(postDetails.safeParse(item.post).success, item.title);
+});
