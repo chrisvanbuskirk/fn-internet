@@ -172,7 +172,7 @@ test('X has one schedule, for its one shared request', async t => {
   assert.equal(service.scheduleAnyDue(), false, 'turning collection on does not spend on the next launch');
   service.scheduleSetSection('x', [7]);
   const x = () => service.scheduleStatus().sections.find(row => row.id === 'x');
-  assert.equal(x().xMostPerDayMicros, 250_000);
+  assert.equal(x().xMostPerDayMicros, 1_250_000, 'one check of 50 posts, each with up to four pictures');
   service.agentStore().db.prepare("UPDATE sources SET schedule = '[3]' WHERE id = ?").run(person.id);
   assert.equal(x().sourcesWithOwn, 0, 'hours left from before the shared request do nothing, so they are not an exception');
   assert.equal(x().postsPerCheck, 50);
@@ -314,7 +314,7 @@ test('the agent proposes schedule changes, and more X checks are a cost it has t
 
   const more = await say(service, 'Check X every hour', [set({ scope: 'section', section: 'x', hours: [1, 2, 3, 4, 5, 6] })]);
   assert.equal(more.proposals[0].level, 'cost');
-  assert.match(more.proposals[0].changes.join(' '), /up to \$1\.50 a day for posts, compared with \$0\.75/);
+  assert.match(more.proposals[0].changes.join(' '), /up to \$7\.50 a day for posts and their pictures, compared with \$3\.75/);
   assert.match(more.proposals[0].changes.join(' '), /daily allowance still applies/);
 
   const fewer = await say(service, 'Check X once a day', [set({ scope: 'section', section: 'x', hours: [7] })]);

@@ -18,7 +18,7 @@ import { citationParts } from './citations.js';
 import { libraryFault, RefusedError } from './failures.js';
 import { BLOGROLL_EXCLUDED_HOSTS, extractItemLinks, normalizeLink } from './links.js';
 import { postDetails, postWords, type PostDetails } from './posts.js';
-import { xFeedSettings, xFeedSettingsRevision, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
+import { xFeedSettings, xFeedSettingsRevision, budgetDay, hidesWords, MEDIA_COST_MICROS, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS, X_POST_MOST_MICROS } from './x-feed.js';
 import { DEFAULT_REFRESH_HOURS } from './schedule.js';
 import { youtubeImage } from '../connectors/images.js';
 import { itemPosition, listPosition } from './item-position.js';
@@ -2158,24 +2158,27 @@ export class Store {
         if (this.xLedgerUnverifiable(accountId, day)) return 0;
         const used = this.xUsedMicros(accountId, day);
         if (used === null) return 0;
-        return Math.max(0, Math.floor((state.settings.dailyBudgetCents * 10000 - used) / POST_COST_MICROS));
+        // Room for each post's pictures too, because X bills them and how many there are isn't known until it answers.
+        return Math.max(0, Math.floor((state.settings.dailyBudgetCents * 10000 - used) / X_POST_MOST_MICROS));
       }));
       const reason: 'paused' | 'no_people' | 'busy' | 'cooldown' | 'budget_exhausted' | 'stale' | null = !state.settings.enabled ? 'paused' : !this.xSources(accountId).some(source=>source.enabled) ? 'no_people' : state.leaseUntil && Date.parse(state.leaseUntil) > now ? 'busy'
         : !force && state.lastAttemptAt && now - Date.parse(state.lastAttemptAt) < X_COOLDOWN_MS ? 'cooldown' : available < 5 ? 'budget_exhausted' : null;
       const limit = Math.min(requested, 50, available);
       if (reason) return { reason, limit: 0, cursor: state.cursor, days, previousAttemptAt: state.lastAttemptAt };
-      for(const day of days)this.db.prepare(`INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros`).run(accountId,day,limit*POST_COST_MICROS);
+      for(const day of days)this.db.prepare(`INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros`).run(accountId,day,limit*X_POST_MOST_MICROS);
       this.db.prepare(`UPDATE x_feed_state SET lease_token=?,lease_until=?,last_attempt_at=? WHERE account_id=?`).run(token,new Date(now+120000).toISOString(),new Date(now).toISOString(),accountId);
       return { reason: null, limit, cursor: state.cursor, days, previousAttemptAt: state.lastAttemptAt };
     });
   }
 
-  commitXPosts(accountId: string, token: string, now: number, days: string[], reserved: number, returned: number, cursor: string | null, posts: { authorId: string; item: IncomingItem }[],
+  /** `pictures` is how many X included with the posts, which it bills each, so the reservation settles on what it charged. */
+  commitXPosts(accountId: string, token: string, now: number, days: string[], reserved: number, returned: number, pictures: number, cursor: string | null, posts: { authorId: string; item: IncomingItem }[],
       log: { run: CollectionRun; people: Source[]; filtered: ReadonlyMap<string, { excluded: number; outsideRetention: number }> }) {
     return this.atomically(() => {
       const lock = this.db.prepare('SELECT * FROM x_feed_state WHERE account_id=?').get(accountId);
       if (lock?.lease_token !== token || Date.parse(String(lock.lease_until)) <= now) throw new Error('X collection lease expired.');
       if (returned > reserved || returned < 0) throw new Error('X exceeded its reserved post allowance.');
+      if (!Number.isSafeInteger(pictures) || pictures < 0) throw new Error('X returned an invalid picture count.');
       const enabled = this.xFeedState(accountId).settings.enabled;
       const sources = this.db.prepare(`SELECT s.*, a.remote_id FROM sources s JOIN account_sources a ON a.source_id=s.id WHERE a.provider='x' AND a.account_id=? AND a.present=1 AND s.enabled=1`).all(accountId);
       const authors = new Map(sources.map(row=>[String(row.remote_id),sourceFromRow(row)]));
@@ -2220,7 +2223,9 @@ export class Store {
       }
       total.excluded += returned - accounted;
       this.collection.finish(log.run.id, '', returned ? 'checked' : 'empty', now, total);
-      for(const day of days)this.db.prepare('UPDATE x_post_budget SET used_micros=used_micros-? WHERE account_id=? AND day=?').run((reserved-returned)*POST_COST_MICROS,accountId,day);
+      // More pictures than four a post would be past the reservation. They're charged anyway, so they're counted anyway.
+      const charged = returned * POST_COST_MICROS + pictures * MEDIA_COST_MICROS;
+      for(const day of days)this.db.prepare('UPDATE x_post_budget SET used_micros=MAX(0,used_micros-?) WHERE account_id=? AND day=?').run(reserved*X_POST_MOST_MICROS-charged,accountId,day);
       this.db.prepare('UPDATE x_feed_state SET cursor=?,last_checked_at=?,last_error=NULL,lease_token=NULL,lease_until=NULL WHERE account_id=?').run(cursor,new Date(now).toISOString(),accountId);
       return total.inserted;
     });

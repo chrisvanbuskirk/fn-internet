@@ -6353,7 +6353,7 @@
       "post": {
         "operationId": "loadThread",
         "summary": "Read the conversation around a post from Bluesky, Mastodon, or X (cost-confirmed)",
-        "description": "For Bluesky and Mastodon: at most 10 earlier posts, two levels of replies, 40 posts, and 30 seconds. For X: requires `confirm: true` (and `agent.approve` from paired devices), caps at 10 recent replies from the last 7 days plus the target post, its parent, and any quoted post (at most $0.20 on your X API account, counted against the daily X allowance when connected via OAuth). Kept in memory for 15 minutes and never written to the library. Two requests for one post share one read, and asking again within 30 seconds returns what was just read. A failed read keeps what was read before and says why in `error`.",
+        "description": "For Bluesky and Mastodon: at most 10 earlier posts, two levels of replies, 40 posts, and 30 seconds. For X: requires `confirm: true` (and `agent.approve` from paired devices), caps at 10 recent replies from the last 7 days plus the target post, its parent, and any quoted post (at most $0.46 with their pictures on your X API account, counted against the daily X allowance when connected via OAuth). Kept in memory for 15 minutes and never written to the library. Two requests for one post share one read, and asking again within 30 seconds returns what was just read. A failed read keeps what was read before and says why in `error`.",
         "parameters": [
           {
             "name": "id",
@@ -26113,7 +26113,8 @@
           },
           "remainingPosts": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "The most posts what's left of today's allowance could pay for at the post price alone. X also charges for each picture, so fewer when posts carry pictures, and a check asks only for as many as could each have four."
           },
           "postCostMicros": {
             "type": "integer",
@@ -30551,7 +30552,7 @@
           },
           "xMostPerDayMicros": {
             "type": "integer",
-            "description": "On X, while collection is on: the most these checks can cost per day for posts, in millionths of a dollar. The daily allowance still applies."
+            "description": "On X, while collection is on: the most these checks can cost per day for posts and their pictures, in millionths of a dollar. The daily allowance still applies."
           },
           "postsPerCheck": {
             "type": "integer"

@@ -4,6 +4,7 @@ import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { money, moment } from '../lib/format.ts';
 import { native } from '../lib/native.ts';
+import { X_POST_MOST_MICROS } from '../lib/x-refresh.ts';
 import { chooseReadingMode, onReadingModeChange, readingModeOn } from '../lib/reading-mode.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import type { HostSettings, Schedules, ServerInfo } from '../lib/types.ts';
@@ -104,7 +105,7 @@ export function ScheduledWork({ settings, info, onSettings, id, idPrefix = '' }:
       <Switch icon={RefreshCw} label="Run scheduled work" hint="Refreshes, account checks, podcast downloads, automations, watched conversations, daily cleanup, and the check for agent updates, while this computer is awake. Off stops all of them. Automatic backups still run." checked={settings.refreshEnabled} disabled={busy}
         onChange={next => void run(async () => { onSettings(await native.updateSettings({ refreshEnabled: next })); announce(next ? 'Scheduled work is on.' : 'Scheduled work is off.'); })} />
       {schedules && <ScheduleEditor id={`${idPrefix}default-schedule`} label="Refresh" icon={Clock} hours={schedules.default.hours} inherited={schedules.default.hours} nextAt={settings.refreshEnabled ? info?.schedule?.nextRunAt ?? schedules.default.nextAt : null}
-        extraHint={xPerCheck === undefined ? undefined : picked => picked.length ? `X follows these too: up to ${money((picked.length * xPerCheck * 5000) / 10_000)} a day for posts` : null}
+        extraHint={xPerCheck === undefined ? undefined : picked => picked.length ? `X follows these too: up to ${money((picked.length * xPerCheck * X_POST_MOST_MICROS) / 10_000)} a day for posts and their pictures` : null}
         onSave={async hours => {
           setSchedules(await api<Schedules>('/schedules/default', { method: 'PUT', body: { hours } }));
           onSettings({ ...settings });

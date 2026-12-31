@@ -1,5 +1,8 @@
 import type { XRefreshResult } from './types.ts';
 
+/** The most one collected X post can cost: $0.005 for it and $0.005 for each of up to four pictures, as the core reserves. */
+export const X_POST_MOST_MICROS = 25_000;
+
 const SKIPPED: Readonly<Record<string, string>> = {
   paused: 'Collection is paused.',
   not_connected: 'Authorize your X account in Settings.',

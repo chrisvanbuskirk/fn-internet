@@ -94,8 +94,9 @@ test('with no allowance left, the card says it reads nothing', async t => {
   const { service } = await library(t);
   connected(service);
   const allowance = service.xAllowance();
-  service.xAllowance = () => ({ ...allowance, budget: { ...allowance.budget, remainingPosts: 0 } });
+  service.xAllowance = () => ({ ...allowance, budget: { ...allowance.budget, remainingPosts: 4, remainingMicros: 24_999 * 4 } });
   const { proposal } = await propose(service, [{ name: 'x_feed_refresh', args: {} }]);
+  // Less than five posts' worth, each with four pictures, is too little for a check.
   assert.match(proposal.changes.join(' '), /used up/);
 });
 
@@ -157,7 +158,8 @@ test('a refresh is free unless it would read X, and the card tells which', async
 
   service.sourceAdd({ connectorId: 'x', name: 'Person', config: { username: 'person', limit: 10 } });
   const paid = await propose(service, [{ name: 'sync', args: {} }], { level: 'cost' });
-  assert.match(paid.proposal.changes.join(' '), /at most \$0\.05/);
+  // Ten posts, each with up to four pictures X bills too.
+  assert.match(paid.proposal.changes.join(' '), /\$0\.005 per picture, so X posts in this cost at most \$0\.25/);
   assert.match(paid.proposal.changes.join(' '), /daily allowance does not limit/);
 
   const hidden = service.sourceAdd({ connectorId: 'x', name: 'Hidden', config: { username: 'hidden', limit: 10 } });

@@ -363,7 +363,7 @@ export interface ThreadTarget { externalId: string; ref?: string | undefined }
 
 /** Upfront cost and limit disclosure for a paid conversation provider (such as X). */
 export interface ThreadCost {
-  /** Worst-case cost in USD micro-dollars (e.g. 195_000 for $0.195). */
+  /** Worst-case cost in USD micro-dollars (e.g. 455_000 for $0.455). */
   maxMicros: number;
   /** Hard cap on posts fetched in one load. */
   maxPosts: number;
