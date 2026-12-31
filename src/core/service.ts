@@ -524,6 +524,7 @@ export class InternetService {
   private readonly briefingAudio: BriefingAudioStore;
   /** Incremented whenever the local model endpoint or saved API key changes (not on model-only or search-provider edits) so stale probes/turns invalidate immediately. */
   private localModelGen = 0;
+  private readonly keysOpened = new Set<() => void>();
   private synthesizingNoteAudio = false;
   private synthesizingSpeech = false;
   /** Short-lived in-memory cache of synthesized read-aloud clips keyed by preview digest so retries never bill twice. */
@@ -549,6 +550,10 @@ export class InternetService {
     this.now = accountOptions.now ?? Date.now;
     this.dataPath = resolve(dataDir);
     this.credentials = new CredentialStore(resolve(dataDir), accountOptions.keyStore ? { keyStore: accountOptions.keyStore } : {});
+    this.credentials.setOpenedListener(() => {
+      // This runs while the keys are being taken in, and nothing it starts may get in the way of that.
+      for (const listener of this.keysOpened) { try { listener(); } catch { /* The keys are open all the same. */ } }
+    });
     this.accounts = new AccountManager(resolve(dataDir), { ...accountOptions, credentials: this.credentials });
     this.store = new Store(resolve(dataDir), { now: this.now });
     this.podcasts = new PodcastLibrary(this.store, this.dataPath, this.now, () => this.todayIds(), () => this.elevenLabsApiKey());
@@ -583,7 +588,7 @@ export class InternetService {
       access: async connectorId => {
         if (connectorId === 'bluesky') return {};
         if (connectorId === 'x') {
-          if (this.credentials.locked()) return null;
+          this.credentials.requireUnlocked();
           const identity = this.accounts.accountIdentity('x');
           if (identity) {
             const accessToken = await this.accounts.accessToken('x');
@@ -593,7 +598,7 @@ export class InternetService {
           const bearerToken = this.credentials.get('x.bearerToken');
           return bearerToken ? { accessToken: bearerToken } : null;
         }
-        const account = connectorId === 'mastodon' && !this.credentials.locked() ? this.channels.mastodonAccount() : null;
+        const account = connectorId === 'mastodon' ? this.channels.mastodonAccount() : null;
         const accessToken = account ? this.credentials.get('mastodon.accessToken') : undefined;
         return account && accessToken ? { instance: account.instance, accessToken } : null;
       },
@@ -1040,6 +1045,11 @@ export class InternetService {
   }
 
   credentialStatus(): { items: CredentialStatus[]; keys: KeysStatus } { return { ...this.credentials.statuses(), keys: this.credentials.keysStatus() }; }
+  /** Tells `listener` each time saved keys that were locked open, as when a person answers the system store's prompt late. */
+  onKeysOpened(listener: () => void): () => void {
+    this.keysOpened.add(listener);
+    return () => { this.keysOpened.delete(listener); };
+  }
   /** Something is showing that keys are locked, so look again, never sooner than the last refusal allows. */
   credentialsLookAgain(): void { this.credentials.lookAgain(); }
   /** Gives the system store this long to hand over the key. Anything that needs the key works once it does. */
@@ -1087,6 +1097,11 @@ export class InternetService {
   /** The saved Anthropic API key, passed only to the user's local Claude Code CLI process. */
   claudeApiKey(): string | undefined {
     return this.credentials.get('anthropic.apiKey');
+  }
+
+  /** Whether that key is saved but can't be read until the system store opens, which isn't the same as having none. */
+  claudeApiKeyLocked(): boolean {
+    return this.credentials.locked() && this.keySaved('anthropic.apiKey');
   }
 
   /** Monotonic counter bumped when the local-model server URL, credential, or connection changes. */
@@ -1401,7 +1416,6 @@ export class InternetService {
 
   /** The saved ElevenLabs API key, used only when the user explicitly requests ElevenLabs podcast transcription. */
   private elevenLabsApiKey(): string | undefined {
-    if (this.credentials.locked()) return undefined;
     return this.credentials.get('elevenlabs.apiKey');
   }
 

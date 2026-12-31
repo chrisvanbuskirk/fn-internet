@@ -239,7 +239,7 @@ test('hours the app already ran at become the default once, and never replace a 
 });
 
 test('the HTTP API reads and changes schedules, and checks what it is given', async t => {
-  const { service, add } = library(t);
+  const { service, add, connectX } = library(t);
   const source = add('rss', 'Site');
   const server = createWebServer(service);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -249,6 +249,11 @@ test('the HTTP API reads and changes schedules, and checks what it is given', as
     return { status: response.status, json: await response.json() };
   };
   assert.deepEqual((await call('/schedules')).json.default.hours, [7, 12, 19]);
+  // What turning scheduled work on would cost, in the card's own words, so a chat's control can say it first.
+  assert.deepEqual((await call('/schedules')).json.runningCost, []);
+  await connectX();
+  const cost = (await call('/schedules')).json.runningCost;
+  assert.ok(cost.some(line => /paid X posts/.test(line)), JSON.stringify(cost));
   assert.equal((await call('/schedules/default', 'PUT', { hours: [8] }, false)).status, 403);
   assert.deepEqual((await call('/schedules/default', 'PUT', { hours: [8] })).json.default.hours, [8]);
   assert.equal((await call('/schedules/default', 'PUT', { hours: [] })).status, 400);

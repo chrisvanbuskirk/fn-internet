@@ -44,7 +44,8 @@ export function storedWorkingLabel(message: {
   }
   const last = tools.at(-1);
   if (last?.name === 'web_search') {
-    if (last.status === 'pending') return 'Waiting for approval';
+    // The card is up and usable. What's left of the turn is the model's last words.
+    if (last.status === 'pending') return 'Finishing the answer';
     if (last.status === 'refused' || last.status === 'error') return 'Working';
   }
   if (searched) {

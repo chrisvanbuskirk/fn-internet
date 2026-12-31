@@ -8,7 +8,9 @@ import { safeLink } from '../lib/links.ts';
 import { settledMessages, storedWorkingLabel } from '../lib/live-turn.ts';
 import { storedRetryTarget } from '../lib/runtimes.ts';
 import type { AgentChat, ChatMessage, ConfirmationCard, ConfirmationOutcome, Item, Page } from '../lib/types.ts';
-import { AnswerActions, AnswerAttachments, AnswerEnded, AnswerText, ChangeMade, ProposalCard, Question, scheduleScrollToBottom, useStickToBottom, Working } from './Ask.tsx';
+import { AnswerText } from './AnswerText.tsx';
+import { ActivityLine, AnswerActions, AnswerAttachments, AnswerEnded, ChangeMade, ProposalCard, Question, scheduleScrollToBottom, useFollowWhileWriting, useStickToBottom, Working } from './Ask.tsx';
+import { storedActivity } from '../lib/activity.ts';
 
 const MAX_MESSAGES = 2000;
 const POLL_DELAY_MS = 800;
@@ -155,7 +157,7 @@ export const messageCopy = (message: ChatMessage): CopyMessage => ({
   cards: message.proposals.map(card => ({ title: card.title, changes: card.changes, state: storedState(card), outcome: card.outcome ?? null })),
 });
 
-function StoredCard({ card, chatId, onDecided }: { card: ConfirmationCard; chatId: string; onDecided(outcome: ConfirmationOutcome): void }) {
+function StoredCard({ card, chatId, answering, onDecided }: { card: ConfirmationCard; chatId: string; answering: boolean; onDecided(outcome: ConfirmationOutcome): void }) {
   const overlay = useProposalOverlay(card.id);
   const serverState = storedState(card);
   const serverSettled = serverState === 'applied' || serverState === 'declined' || serverState === 'failed' || serverState === 'expired';
@@ -189,6 +191,7 @@ function StoredCard({ card, chatId, onDecided }: { card: ConfirmationCard; chatI
       decision={overlay?.decision}
       message={effectiveMessage}
       notice={effectiveNotice}
+      answering={answering}
       chatId={chatId}
       audioNoteId={overlay?.audioNoteId}
       queueChanged={overlay?.queueChanged}
@@ -209,15 +212,18 @@ export function Message({ message, chatId, found, onDecided, onAgain, onCited, n
   };
   const changes = useMessageChanges(message.id);
   if (message.role === 'user') return <Question ref={ref} text={message.text} found={found} />;
+  const live = message.complete ? null : storedActivity(message.timing);
   return (
     <div ref={ref} className={`answer${found ? ' is-found' : ''}`}>
       {message.text && <AnswerText text={message.text} running={!message.complete} cited={message.citations} links={message.links} onOpen={open} />}
-      <AnswerAttachments ready={message.complete} feeds={message.feeds} links={message.links} shows={message.shows} text={message.text} cited={message.citations} chatId={chatId} messageId={message.id} />
+      <AnswerAttachments ready={message.complete} feeds={message.feeds} links={message.links} shows={message.shows} help={message.help} text={message.text} cited={message.citations} chatId={chatId} messageId={message.id} />
       {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
-      {message.proposals.map(card => <StoredCard key={card.id} card={card} chatId={chatId} onDecided={onDecided} />)}
-      {!message.complete && !message.error && <Working tool={message.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(message)} onStop={() => void stopChat(chatId).catch(fail)} />}
+      {message.proposals.map(card => <StoredCard key={card.id} card={card} chatId={chatId} answering={!message.complete} onDecided={onDecided} />)}
+      {!message.complete && !message.error && (live
+        ? <ActivityLine activity={live} onStop={() => void stopChat(chatId).catch(fail)} />
+        : <Working tool={message.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(message)} onStop={() => void stopChat(chatId).catch(fail)} />)}
       {message.error && <AnswerEnded error={message.error} onAgain={changes.length ? undefined : onAgain} />}
-      {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} speechId={`chat:${message.id}`} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} />}
+      {message.complete && (message.text || message.proposals.length > 0) && <AnswerActions message={messageCopy(message)} rawText={message.text} noteTitle={noteTitle} speechId={`chat:${message.id}`} openInAgent={openInAgent} automatePrompt={automatePrompt} automateTarget={automateTarget} timing={message.timing} />}
     </div>
   );
 }
@@ -274,6 +280,7 @@ export function ChatSoFar({ threadKey, scrollToEnd = false, onOpen, onChanged }:
   const lastEarlierId = earlier.at(-1)?.id ?? '';
   const lastEarlierTextLen = earlier.at(-1)?.text.length ?? 0;
   const nearBottomRef = useStickToBottom(sectionRef, `${chatId ?? ''}:${earlier.length > 0 ? 1 : 0}`);
+  useFollowWhileWriting(sectionRef, nearBottomRef, hasIncomplete, lastEarlierId);
   // Scroll to bottom on initial load when requested, or when fresh messages arrive while the reader was at the bottom.
   useEffect(() => {
     if (!earlier.length) return;

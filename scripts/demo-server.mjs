@@ -496,6 +496,16 @@ const demoRuntime = {
   async *turn(input, signal) {
     const id = /with ID "([^"]+)"/.exec(input.prompt)?.[1];
     const asked = input.prompt.split('Their question:\n').at(-1).toLowerCase();
+    // Type "slowly" to watch each step of an answer: it waits, thinks, is turned away once and tries again, then writes.
+    const slowly = asked.includes('slowly');
+    const pause = ms => new Promise(resolve => setTimeout(resolve, slowly && !signal.aborted ? ms : 0));
+    if (slowly) {
+      await pause(1_500);
+      yield { type: 'thinking' };
+      await pause(3_500);
+      yield { type: 'retrying', attempt: 1, of: 10 };
+      await pause(2_000);
+    }
     if (input.tools.length === 3 && input.tools.some(tool => tool.name === 'podcast_transcript')) {
       const list = await input.callTool('items_list', {});
       for (const episode of list.data.items) {
@@ -534,6 +544,81 @@ const demoRuntime = {
       await input.callTool('suggest_sources', { shows: [{ name: 'Small Machines', kind: 'podcast' }, { name: 'Slow River', kind: 'podcast' }, { name: 'Small Repairs', kind: 'youtube' }, { name: 'Lamp Notes', kind: 'website', address: 'lampnotes.example.org' }, { name: 'Ada Example', kind: 'bluesky', address: 'fninternet.example.com' }] });
       return;
     }
+    // "How often do my podcasts update?" shows when podcasts refresh, beside scheduled work and the default hours.
+    if (/\bhow often\b/.test(asked)) {
+      await input.callTool('schedule_read', {});
+      for (const word of 'Podcasts follow the default hours, 7:00, 12:00, and 19:00, while scheduled work is on. You can change either right here. '.split(/(?<= )/)) yield { type: 'text', text: word };
+      await input.callTool('suggest_settings', { groups: [{ section: 'podcast', show: 'refresh' }], settings: ['scheduled-work'] });
+      return;
+    }
+    // "Can this show download by itself?" shows the first show's own podcast settings and when it refreshes.
+    if (/\bdownload\b.*\bby itself\b/.test(asked)) {
+      const show = (await input.callTool('sources_list', { connectorId: 'podcast', limit: 1 })).data?.items?.[0];
+      for (const word of `Yes. ${show?.name ?? 'A show'} can download new episodes when a refresh finds them, and add them to Up Next. It's off for now. `.split(/(?<= )/)) yield { type: 'text', text: word };
+      if (show) await input.callTool('suggest_settings', { sources: [{ id: show.id, show: 'podcast' }, { id: show.id, show: 'refresh' }] });
+      return;
+    }
+    // Type a question about a setting, such as "can I make the text serif?", or "how do I read on my phone?", to see the
+    // agent find settings and user guide sections and show them beneath its answer. It never changes one.
+    if (/\b(can i|could i|setting|settings|how do i|stop asking)\b/.test(asked)) {
+      const settings = (await input.callTool('settings_search', { query: asked })).data?.settings ?? [];
+      const sections = /\bhow do i\b/.test(asked) ? (await input.callTool('guide_search', { query: asked })).data?.sections ?? [] : [];
+      const first = settings[0];
+      const answer = first
+        ? `Yes. ${first.name} is in ${first.where}: ${first.does.replace(/\.?$/, '.')} You can change it right here, or open it in Settings.`
+        : sections[0] ? `The user guide covers this under ${sections[0].heading}.` : 'The app has no setting for that.';
+      for (const word of answer.split(/(?<= )/)) { yield { type: 'text', text: word }; await new Promise(resolve => setTimeout(resolve, 20)); }
+      if (settings.length || sections.length) {
+        await input.callTool('suggest_settings', { ...(settings.length ? { settings: settings.slice(0, 2).map(setting => setting.id) } : {}), ...(sections.length ? { guides: sections.slice(0, 1).map(section => section.id) } : {}) });
+      }
+      return;
+    }
+    // "Search card" asks for a search in words the agent chose, so it's a card, which offers to stop asking. "Search card after
+    // reading" reads the library first, so the card says it was suggested after reading, and the offer names that risk.
+    if (asked.includes('search card')) {
+      if (asked.includes('after reading')) await input.callTool('items_list', { limit: 3 });
+      await input.callTool('web_search', { query: 'standing desk reviews' });
+      for (const word of 'The search is waiting on the card above. '.split(/(?<= )/)) yield { type: 'text', text: word };
+      return;
+    }
+    // "Open wikipedia" asks to open a page, which is a card while browser open confirmations are on.
+    if (asked.includes('open wikipedia')) {
+      await input.callTool('browser_open', { address: 'https://en.wikipedia.org/wiki/Standing_desk' });
+      for (const word of 'It opens once you say yes on the card. '.split(/(?<= )/)) yield { type: 'text', text: word };
+      return;
+    }
+    // Type "briefing" for a long answer, with headings, labelled lines, several sources each, and a nested list. It arrives
+    // in uneven bursts, as a real agent's does.
+    if (asked.includes('briefing')) {
+      const { items } = (await input.callTool('items_list', { limit: 12 })).data;
+      const cite = (...at) => at.map(index => `item:${items[index % items.length].id}`).join(', ');
+      const answer = [
+        'Three things stood out this week: repair is getting easier to find, small tools keep beating big ones, and two of your sources disagree about lamps.',
+        '## The stories',
+        '### 1. Repair shops are opening faster than they close',
+        '- **What happened:** A count of independent shops rose for the third year running, with most of the growth in towns of under fifty thousand people. The authors say parts are easier to get than they were.',
+        '- **Why it matters:** It is the first sign that the new rules on spare parts reach people who never read them.',
+        `- **Sources:** ${cite(0, 1, 2, 3)}`,
+        '### 2. A tool that does one thing outsold one that does twenty',
+        '- **What happened:** The simpler of two hand planes sold out twice. Its maker had cut every setting that owners said they never touched.',
+        '- **Why it matters:** People paid more for less to think about.',
+        `- **Source:** ${cite(4)}`,
+        '### 3. Nobody agrees about lamps',
+        `One of your sources says warm light helps people read for longer. (${cite(5)}) Another ran the same test and found no difference. (${cite(6)})`,
+        '## Worth your time',
+        `1. **For a quiet hour:** a long walk through a small workshop. ${cite(7)}\n   - It starts slowly.\n   - The last third is the best part.`,
+        `2. **For the drive:** a conversation about tools worth keeping. ${cite(8)}`,
+        `If you only open one, start with ${cite(0)}.`,
+      ].join('\n\n').replaceAll('\n\n- ', '\n- ').replaceAll('\n\n2. ', '\n2. ');
+      const wordsLeft = answer.split(/(?<=\s)/);
+      for (let burst = 0; wordsLeft.length; burst += 1) {
+        if (signal.aborted) return;
+        await new Promise(resolve => setTimeout(resolve, burst % 5 === 4 ? 620 : 160));
+        yield { type: 'text', text: wordsLeft.splice(0, 4 + (burst * 7) % 13).join('') };
+      }
+      yield { type: 'usage', inputTokens: 18_400, outputTokens: answer.split(' ').length * 2 };
+      return;
+    }
     // Type "quiet" and someone's whole name to see a change made at once, with Undo. Without a name it's a card that lists who.
     if (asked.includes('quiet')) {
       const everyone = await input.callTool('people_list', { limit: 20 });
@@ -557,11 +642,17 @@ const demoRuntime = {
       ? ` Attached image (${input.images[0].slot}, ${input.images[0].contentType}, ${Math.round(Buffer.from(input.images[0].data, 'base64').length / 1024)} KB) was received inline.`
       : '';
     const answer = `This is a synthetic answer from the demo server, so no model was involved.${attached} It would read what the tools return and cite it, like this: ${cited.map(entry => `item:${entry}`).join(' and ')}.`;
+    if (slowly) {
+      yield { type: 'thinking' };
+      await pause(2_500);
+    }
     for (const word of answer.split(/(?<= )/)) {
       if (signal.aborted) return;
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await new Promise(resolve => setTimeout(resolve, slowly ? 90 : 25));
       yield { type: 'text', text: word };
     }
+    // Counted the way a runtime counts, so the line under the answer has tokens to show.
+    yield { type: 'usage', inputTokens: 5_120, outputTokens: answer.split(' ').length * 2 };
     // Every answer ends with replies to click, as a real agent's would after a question.
     await input.callTool('suggest_replies', { replies: ['Tell me more', 'Save the first one', 'That\'s all for now'] });
   },

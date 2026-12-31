@@ -2,7 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import type { HostSettings, OwnBackup, PageState, ServerStatus, TailscaleStatus, UpdateState } from './types.ts';
+import type { HostSettings, OwnBackup, PageState, ServerStatus, TailscaleStatus, UpdateState, VoiceStatus, VoiceText } from './types.ts';
+import type { ReaderAction, ReaderLook, ReaderOutcome } from './reading-mode.ts';
 
 export interface NativeSpeechVoice {
   voiceURI: string;
@@ -23,18 +24,26 @@ export interface NativeSpeechEvent {
   kind: 'start' | 'end' | 'cancel' | 'error';
 }
 
+export interface NativeVoiceEvent {
+  id: number;
+  /** level: the loudest sample since the last one, 0 to 1, twenty times a second. limit: the recording reached its two minutes. error: the microphone stopped. */
+  kind: 'level' | 'limit' | 'error';
+  level?: number;
+}
+
 export const inApp = '__TAURI_INTERNALS__' in window;
 
 // Outside the app window (design previews in a browser) these stand in for the host, against
 // the synthetic demo server. They are never reachable from the packaged app.
 const previewUrl = (import.meta.env.VITE_API_BASE as string | undefined) ?? 'http://127.0.0.1:4399';
-let previewSettings: HostSettings = { port: 4399, tailnetPort: 8444, tailscaleOrigin: null, tailscaleOnlySelf: false, tailscaleUserLogin: null, refreshEnabled: true, refreshHours: [7, 12, 19], keepRunning: true, agentCliPaths: { claude: null, codex: null, grok: null }, podcastTools: { ffmpeg: null, ffprobe: null, whisper: null, model: null } };
+let previewSettings: HostSettings = { port: 4399, tailnetPort: 8444, tailscaleOrigin: null, tailscaleOnlySelf: false, tailscaleUserLogin: null, refreshEnabled: true, refreshHours: [7, 12, 19], keepRunning: true, agentCliPaths: { claude: null, codex: null, grok: null }, podcastTools: { ffmpeg: null, ffprobe: null, whisper: null, model: null }, voiceInput: { model: null, language: null } };
 const previewTailscale = (): TailscaleStatus => ({
   installed: true, connected: true, backendState: 'Running', hostName: 'studio.example-tailnet.ts.net', userLogin: 'owner@example.org', origin: 'https://studio.example-tailnet.ts.net:8444',
   served: Boolean(previewSettings.tailscaleOrigin), conflict: false, funnel: false,
 });
 let previewAutostart = false;
-let previewPage: PageState = { url: null, title: null, loading: false, notice: null, error: null };
+const NO_PREVIEW_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0, canGoBack: false, canGoForward: false, historyKnown: true };
+let previewPage: PageState = NO_PREVIEW_PAGE;
 const previewPageListeners = new Set<(page: PageState) => void>();
 const setPreviewPage = (page: PageState): PageState => {
   previewPage = page;
@@ -51,7 +60,7 @@ export const native = {
   agentToken: (): Promise<string | null> => inApp ? invoke('agent_token') : Promise.resolve('demo-agent-token'),
   restartServer: (): Promise<void> => inApp ? invoke('restart_server') : Promise.resolve(),
   getSettings: (): Promise<HostSettings> => inApp ? invoke('get_settings') : Promise.resolve(previewSettings),
-  updateSettings: async (change: Partial<Pick<HostSettings, 'port' | 'tailscaleOnlySelf' | 'refreshEnabled' | 'refreshHours' | 'keepRunning' | 'agentCliPaths' | 'podcastTools'>>): Promise<HostSettings> => {
+  updateSettings: async (change: Partial<Pick<HostSettings, 'port' | 'tailscaleOnlySelf' | 'refreshEnabled' | 'refreshHours' | 'keepRunning' | 'agentCliPaths' | 'podcastTools' | 'voiceInput'>>): Promise<HostSettings> => {
     if (inApp) return invoke('update_settings', { change });
     previewSettings = { ...previewSettings, ...change, ...(change.tailscaleOnlySelf ? { tailscaleUserLogin: previewTailscale().userLogin } : {}) };
     return previewSettings;
@@ -100,6 +109,26 @@ export const native = {
     ? invoke('speech_speak', { request })
     : Promise.reject(new Error('Native system speech is only available in the desktop app.')),
   speechStop: (): Promise<void> => inApp ? invoke('speech_stop') : Promise.resolve(),
+  /**
+   * Has the Mac's own voice read one part of reading mode's article, by number, for the page it shows. The shell keeps
+   * the article's words and speaks them itself: all that comes back is how many parts there are.
+   */
+  browserReaderListen: (request: { id: number; load: number; part: number; voiceUri: string | null; rate: number; volume: number }): Promise<{ parts: number }> => inApp
+    ? invoke<{ parts: number }>('browser_reader_listen', { request })
+    : Promise.reject(new Error('Listening in reading mode is only in the desktop app.')),
+  /**
+   * Voice input. The shell records and transcribes on this computer, and the window only ever gets the words back.
+   * A browser preview has no microphone of the app's, so it says voice input isn't there.
+   */
+  voiceStatus: (): Promise<VoiceStatus | null> => inApp ? invoke<VoiceStatus>('voice_status') : Promise.resolve(null),
+  voiceStart: (id: number): Promise<void> => inApp ? invoke('voice_start', { request: { id } }) : Promise.reject(new Error('Voice input is only in the desktop app.')),
+  voiceStop: (id: number): Promise<VoiceText> => inApp ? invoke<VoiceText>('voice_stop', { id }) : Promise.reject(new Error('Voice input is only in the desktop app.')),
+  voiceCancel: (id: number): Promise<void> => inApp ? invoke('voice_cancel', { id }) : Promise.resolve(),
+  onVoiceEvent: (handler: (event: NativeVoiceEvent) => void): (() => void) => {
+    if (!inApp) return () => {};
+    const stop = getCurrentWebview().listen<NativeVoiceEvent>('voice-input-event', message => handler(message.payload));
+    return () => { void stop.then(unlisten => unlisten()); };
+  },
   onNativeSpeechEvent: (handler: (event: NativeSpeechEvent) => void): (() => void) => {
     if (!inApp) return () => {};
     const stop = getCurrentWebview().listen<NativeSpeechEvent>('native-speech-event', message => handler(message.payload));
@@ -110,12 +139,18 @@ export const native = {
     window.open(url, '_blank', 'noopener,noreferrer');
     return Promise.resolve();
   },
-  browserOpen: (url: string): Promise<PageState> => inApp ? invoke('browser_open', { url }) : Promise.resolve(setPreviewPage({ url, title: null, loading: false, notice: null, error: null })),
+  /** A page from somewhere else in the app begins a visit, and one typed in the page's own bar `continues` it. */
+  browserOpen: (url: string, continues = false): Promise<PageState> => inApp ? invoke('browser_open', { url, continues }) : Promise.resolve(setPreviewPage({ ...NO_PREVIEW_PAGE, url, load: previewPage.load + 1 })),
   browserPlace: (bounds: { x: number; y: number; width: number; height: number } | null): Promise<void> => inApp ? invoke('browser_place', { bounds }) : Promise.resolve(),
-  browserGo: (action: 'back' | 'forward' | 'reload'): Promise<void> => inApp ? invoke('browser_go', { action }) : Promise.resolve(),
+  /** Whether the page moved. Back from the first page of a visit, or Forward with nothing ahead, leaves it where it is. */
+  browserGo: (action: 'back' | 'forward' | 'reload'): Promise<boolean> => inApp ? invoke('browser_go', { action }) : Promise.resolve(false),
+  /** Reading mode, run by the shell inside the page. A preview has no page to run it in. */
+  browserReader: (action: ReaderAction, look?: ReaderLook, auto = false): Promise<ReaderOutcome> => inApp
+    ? invoke('browser_reader', { action, look: look ?? null, auto })
+    : Promise.resolve(action === 'show' ? 'noArticle' : 'hidden'),
   browserClose: async (): Promise<void> => {
     if (inApp) return invoke('browser_close');
-    setPreviewPage({ url: null, title: null, loading: false, notice: null, error: null });
+    setPreviewPage({ ...NO_PREVIEW_PAGE, load: previewPage.load });
   },
   browserState: (): Promise<PageState> => inApp ? invoke('browser_state') : Promise.resolve(previewPage),
   onBrowserState: (handler: (page: PageState) => void): (() => void) => {
@@ -143,6 +178,8 @@ export const native = {
   installUpdate: (): Promise<void> => inApp ? invoke('install_update') : Promise.resolve(),
   onUpdateStatus: (handler: (state: UpdateState) => void): (() => void) => subscribe('update-status', handler),
   onCheckForUpdates: (handler: () => void): (() => void) => subscribe('check-for-updates', handler),
+  /** Back (-1) or Forward (1) from the Go menu, which has ⌘[ and ⌘] even while the page has the keyboard. */
+  onGo: (handler: (by: -1 | 1) => void): (() => void) => subscribe<number>('go', by => handler(by < 0 ? -1 : 1)),
   onServerStatus: (handler: (status: ServerStatus) => void): (() => void) => subscribe('server-status', handler),
   onTrayRefresh: (handler: () => void): (() => void) => subscribe('tray-refresh', handler),
   onSignInReview: (handler: () => void): (() => void) => {

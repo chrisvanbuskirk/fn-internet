@@ -1325,7 +1325,9 @@ export class PodcastLibrary {
         throw new PodcastError('ElevenLabs transcription was interrupted after starting. Request it again if you still need it to avoid duplicate charges.');
       }
       this.setProgress('transcript', token, { provider: 'elevenlabs', stage: 'downloading', progress: null });
-      const apiKey = this.elevenLabsKey();
+      let apiKey: string | undefined;
+      try { apiKey = this.elevenLabsKey(); }
+      catch { throw new PodcastError("ElevenLabs can't be used while its saved key is locked or can't be read. Request this transcript again once saved keys open.", 'not_set_up'); }
       if (!apiKey) throw new PodcastError('Add your ElevenLabs API key in Settings → API Providers first.', 'not_set_up');
       const resolved = await this.resolveTranscriptAudio(item, token, temporary, signal);
       recordedFile = resolved.recordedFile;

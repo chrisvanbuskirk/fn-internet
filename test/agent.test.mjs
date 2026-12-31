@@ -205,8 +205,16 @@ test('an answer streams as it arrives, with its tool calls and citations', async
   const response = await turn(question(open));
   assert.equal(response.status, 200);
   assert.match(response.headers['content-type'], /application\/x-ndjson/);
-  const events = response.text.trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(events.map(event => event.type), ['started', 'progress', 'tool', 'text', 'text', 'citations', 'done']);
+  const all = response.text.trim().split('\n').map(line => JSON.parse(line));
+  // What the answer is doing, step by step, is checked on its own below.
+  const events = all.filter(event => event.type !== 'activity' && event.type !== 'timing');
+  assert.deepEqual(events.map(event => event.type), ['started', 'progress', 'tool', 'text', 'text', 'citations', 'citations', 'done']);
+  const cites = events.filter(event => event.type === 'citations').map(event => event.items.map(cited => cited.id));
+  assert.deepEqual(cites[0], [open.id], 'a source is named as soon as its reference is finished, and one still being written waits');
+  assert.deepEqual(all.filter(event => event.type === 'activity').map(({ step, label }) => [step, label]), [
+    ['waiting', 'Waiting for Scripted'], ['tool', 'Reading item'], ['waiting', 'Waiting for Scripted'], ['writing', 'Writing the answer'],
+  ]);
+  assert.equal(all.at(-2).type, 'timing', 'how it went comes just before done');
   assert.equal(events[0].runtime, 'scripted');
   assert.deepEqual(events[1], { type: 'progress', text: 'Reading item' });
   assert.deepEqual(events[2], { type: 'tool', name: 'item_read', status: 'ok', readUntrusted: true });

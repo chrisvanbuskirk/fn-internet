@@ -454,6 +454,9 @@ export class GrokRuntime implements AgentRuntime {
             afterTool = false;
             wroteText = true;
             yield { type: 'text', text: update.content.text };
+          } else if (kind === 'agent_thought_chunk') {
+            // Only that it thinks: the thought itself never leaves here.
+            yield { type: 'thinking' };
           } else if (kind === 'tool_call' || kind === 'tool_call_update') {
             const refused = grokToolCallRefusal(update, ours);
             if (refused) { yield { type: 'foreign_tool', name: refused }; return; }

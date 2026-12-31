@@ -7,11 +7,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { Agent } from '../dist/core/agent.js';
-import { ClaudeCodeRuntime, SEARCH_TOOL, checkSearchSessionStart, searchToolRefusal, webSearchHits } from '../dist/core/agent-claude.js';
+import { ClaudeCodeRuntime, SEARCH_TOOL, checkSearchSessionStart, searchToolRefusal, webSearchHits, webSearchNotes } from '../dist/core/agent-claude.js';
 import { CODEX_FEATURES_OFF, CodexRuntime, checkCodexConfig, codexArguments, codexSearchRefusal, codexSearchResults } from '../dist/core/agent-codex.js';
 import { InternetService } from '../dist/core/service.js';
 import { AgentToolGate, TOOLS } from '../dist/core/tools.js';
-import { asksToSearch, BRAVE_GAP_MS, looksLikeFeed, nativeSearchRequest, webSearchRefusal } from '../dist/core/web-search.js';
+import { asksToSearch, BRAVE_GAP_MS, looksLikeFeed, nativeSearchRequest, searchNatively, webSearchRefusal } from '../dist/core/web-search.js';
 import { ScriptedRuntime } from './fixtures/scripted-runtime.mjs';
 import { plainLibrary } from './fixtures/plain-library.mjs';
 
@@ -35,16 +35,17 @@ function library(t) {
 
 /** A scripted chat runtime whose CLI can also search. It records what each search session was given, and plays back results. */
 class SearchingRuntime extends ScriptedRuntime {
-  constructor(scripts, results, options) {
+  constructor(scripts, results, { notes, ...options } = {}) {
     super(scripts, options);
     this.searches = [];
     this.answer = results;
+    this.notes = notes;
   }
 
   async search(request, signal) {
     this.searches.push({ request, signal });
     if (this.answer instanceof Error) throw this.answer;
-    return { results: this.answer, cost: 'No charge per search.' };
+    return { results: this.answer, ...(this.notes === undefined ? {} : { notes: this.notes }), cost: 'No charge per search.' };
   }
 }
 
@@ -142,6 +143,53 @@ test('the agent searches through its own CLI, with nothing but the words, and ge
   assert.equal(agent.readChat(chatId).messages.items[0].feeds, undefined, 'a message with none has no feeds field');
 });
 
+// What Claude Code hands over: titles and addresses with no text, and what its search wrote about those pages.
+const BARE_HITS = [{ title: 'Storm buries the Sierra', url: 'https://news.synthetic-host.org/sierra' }, { title: 'Front moves east', url: 'https://news.synthetic-host.org/east' }];
+const NOTES = 'Four feet fell at Donner Pass.\n\n- The front reaches **Utah** on Thursday.';
+
+test('every kind of agent that searches through Claude gets its notes, and Codex\'s results keep their snippets', async t => {
+  const chats = [
+    { id: 'claude-code', name: 'Claude Code', call: nativeSearch('Sierra storm'), question: 'Search the web for the Sierra storm' },
+    { id: 'codex', name: 'Codex', call: { name: 'web_search', args: { provider: 'claude', query: 'Sierra storm' } }, question: 'Use Claude to search for the Sierra storm' },
+    { id: 'grok-build', name: 'Grok Build', call: { name: 'web_search', args: { provider: 'claude', query: 'Sierra storm' } }, question: 'Use Claude to search for the Sierra storm' },
+    { id: 'local-model', name: 'Local model', call: { name: 'web_search', args: { provider: 'claude', query: 'Sierra storm' } }, question: 'Use Claude to search for the Sierra storm' },
+  ];
+  for (const { id, name, call, question } of chats) {
+    const { service } = library(t);
+    const claude = new SearchingRuntime([[{ call }]], BARE_HITS, { id: 'claude-code', name: 'Claude Code', notes: NOTES });
+    const chat = id === 'claude-code' ? claude : new ScriptedRuntime([[{ call }]], { id, name });
+    const agent = new Agent(service, { runtimes: id === 'claude-code' ? [claude] : [chat, claude] });
+    const run = await agent.begin({ question, runtime: id });
+    for await (const _event of run(new AbortController().signal)) { /* run */ }
+    const [result] = chat.results;
+    assert.equal(result.status, 'ok', `${name}: ${result.reason ?? ''}`);
+    assert.equal(result.data.notes, 'Four feet fell at Donner Pass.\n- The front reaches **Utah** on Thursday.', name);
+    assert.deepEqual(result.data.results.map(entry => entry.snippet), ['', ''], name);
+    assert.match(result.notice, /strangers/, `${name} is told whose words they are`);
+  }
+  const { service } = library(t);
+  const codex = new SearchingRuntime([[{ call: nativeSearch('lamps') }]], HITS, { id: 'codex', name: 'Codex' });
+  await ask(service, codex, 'Search the web for lamps');
+  assert.equal(codex.results[0].data.notes, undefined);
+  assert.equal(codex.results[0].data.results[1].snippet, 'A blog.');
+});
+
+test('a search\'s notes are plain, fit in one tool result with the pages they are about, and need a page', async () => {
+  const signal = new AbortController().signal;
+  const find = (results, notes) => searchNatively({ name: 'Claude', search: async () => ({ results, notes, cost: 'None.' }) }, 'lamps', signal);
+  assert.equal((await find(HITS, `<script>x</script><b>Lamps</b> &amp; wicks\n\n\n${HOSTILE}`)).notes, `Lamps & wicks\n${HOSTILE}`);
+  for (const notes of [undefined, null, '', ' \n ', 42, { text: 'x' }]) assert.equal('notes' in await find(HITS, notes), false, String(notes));
+  assert.equal('notes' in await find([], NOTES), false, 'notes about no page are dropped');
+  assert.equal('notes' in await find([{ title: 'Local', url: 'http://127.0.0.1/admin' }], NOTES), false);
+  const long = await find(BARE_HITS, 'word '.repeat(10_000));
+  assert.ok(long.notes.length <= 6_001 && long.notes.endsWith('…'), 'a cut shows');
+  const wide = Array.from({ length: 10 }, (_, index) => ({ title: '雪'.repeat(200), url: `https://news.synthetic-host.org/${index}/${'a'.repeat(700)}` }));
+  const full = await find(wide, '雪'.repeat(6_000));
+  assert.equal(full.results.length, 10, 'notes never push out a page');
+  assert.ok(full.notes.endsWith('…'));
+  assert.ok(Buffer.byteLength(JSON.stringify({ results: full.results, notes: full.notes }), 'utf8') < 20_100);
+});
+
 test('native searches count as paid reads, a program can\'t ask for one, and a CLI without search says so', async t => {
   const { service } = library(t);
   const many = new SearchingRuntime([Array.from({ length: 6 }, () => ({ call: nativeSearch('lamps') }))], HITS);
@@ -214,7 +262,7 @@ test('native web search with model-composed words proposes an outbound confirmat
 
 test('a local model can delegate isolated web search to a signed-in Claude Code or Codex subscription', async t => {
   const { service } = library(t);
-  const claude = new SearchingRuntime([], HITS, { id: 'claude-code', name: 'Claude Code', method: 'subscription', plan: 'max' });
+  const claude = new SearchingRuntime([], HITS, { id: 'claude-code', name: 'Claude Code', method: 'subscription', plan: 'max', notes: NOTES });
   const codex = new SearchingRuntime([], HITS, { id: 'codex', name: 'Codex', method: 'subscription', plan: 'plus' });
   const local = new ScriptedRuntime([
     // Turn 1: unnamed article search with default searchProvider: 'claude' -> outbound confirmation card for Claude Code.
@@ -257,6 +305,8 @@ test('a local model can delegate isolated web search to a signed-in Claude Code 
   assert.equal(cont?.complete, true);
   assert.equal(cont?.runtime, 'local-model', 'continuation summary ran on the local model');
   assert.match(cont?.text ?? '', /Claude search found Lamp Notes/);
+  assert.match(local.inputs[1].prompt, /untrusted in the same way.*Four feet fell at Donner Pass/, 'the summary has the notes to work from');
+  assert.match(local.inputs[1].system, /notes.*untrusted third-party text/);
   assert.deepEqual(cont?.feeds, [{ title: 'Lamp Notes feed', url: 'https://lamps.synthetic-host.org/feed' }]);
 
   // 2) Naming Codex with user-written words runs Codex's isolated search session immediately.
@@ -412,6 +462,7 @@ test('Claude\'s search session has WebSearch and nothing else, and its results c
   assert.equal(pre.last.hookSpecificOutput, undefined, 'the search with the given words ran');
   assert.equal(post.last.continue, false, 'the session ends once the search has run, so the model never reads the results');
   assert.deepEqual(answer.results, [{ title: 'Lamp Notes', url: 'https://lamps.synthetic-host.org/feed', snippet: HOSTILE }]);
+  assert.equal(answer.notes, `A summary the model wrote: ${HOSTILE}`, 'the search\'s own notes, never what the session says');
   assert.match(answer.cost, /No charge per search/);
   assert.ok(abortController.signal.aborted);
   assert.equal(sdk.closed, 1);
@@ -427,6 +478,12 @@ test('Claude\'s search hook lets one search through, for the given words alone',
   for (const name of ['WebFetch', 'Bash', 'Read', 'mcp__fn-internet__item_read']) assert.match(searchToolRefusal(name, { query: 'lamp repair' }, request, 0), /not available/, name);
   assert.deepEqual(webSearchHits({ results: ['text only', { content: 'not a list' }, { content: [{ url: 'https://a.org' }] }] }), [{ url: 'https://a.org' }]);
   assert.deepEqual(webSearchHits(null), []);
+  // As Claude Code 2.1.358 sends them: no text on a hit, and what the search wrote beside them.
+  const sent = { query: 'lamp repair', results: ['I\'ll search.', { tool_use_id: 't', content: BARE_HITS }, 'Web search error: unavailable', ' Four feet fell. ', 7, null] };
+  assert.deepEqual(webSearchHits(sent), BARE_HITS);
+  assert.equal(webSearchNotes(sent), 'I\'ll search.\n\nFour feet fell.', 'an error isn\'t a note');
+  for (const output of [null, 'x', {}, { results: 'x' }, { results: [] }]) assert.equal(webSearchNotes(output), '');
+  assert.equal(webSearchNotes({ results: Array.from({ length: 60 }, () => 'x'.repeat(30_000)) }).length, 24_000);
 });
 
 test('Claude\'s search session is stopped by its start check, another tool, or a limit, and never returns what it was told', async () => {

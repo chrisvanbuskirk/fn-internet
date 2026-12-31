@@ -73,6 +73,9 @@ const MAX_DATE_CHARS = 40;
 const MAX_RESULT_URL = 1_000;
 // What reaches a model has to fit in one tool result, whatever a company sends back.
 const MAX_RESULTS_BYTES = 20_000;
+const MAX_NOTES_CHARS = 6_000;
+// Less room than this holds nothing worth reading.
+const LEAST_NOTES_BYTES = 200;
 const MAX_ENTRIES_READ = 50;
 const REQUEST_MS = 35_000;
 // Brave's free plan answers one query a second, and a model can ask for several at once.
@@ -91,7 +94,8 @@ export interface WebSearchHost {
 
 /** `feed` says the address looks like an RSS or Atom feed. It's a hint for showing an add button, and adding reads it first. */
 export interface WebResult { title: string; url: string; snippet: string; date?: string; feed?: true }
-export interface WebSearchResult { provider: string; query: string; results: WebResult[]; cost: string }
+/** `notes` is what the search itself wrote about the pages it found, for a search that doesn't hand over their text. Strangers' words, like a snippet. */
+export interface WebSearchResult { provider: string; query: string; results: WebResult[]; notes?: string; cost: string }
 export type WebPage = { url: string; cost: string } & PageContents;
 
 // One spelling of each word, so a query is checked the way a person would read it.
@@ -593,8 +597,8 @@ export interface NativeSearch {
   forbidApiKey?: boolean;
 }
 
-/** What a session found, before the core bounds it, and what it cost, in the CLI's own terms. */
-export interface NativeSearchAnswer { results: unknown[]; cost: string }
+/** What a session found, before the core bounds it, what its search wrote about those pages, if it did, and what it cost, in the CLI's own terms. */
+export interface NativeSearchAnswer { results: unknown[]; notes?: string; cost: string }
 
 /** A CLI that can search the web in a session of its own. */
 export interface NativeSearcher {
@@ -643,6 +647,19 @@ export function nativeSearchRequest(query: string, forbidApiKey = false): Native
   };
 }
 
+/** A search's own notes as plain lines, in the room its results leave. Without a result there's no page for them to be about. */
+function boundedNotes(notes: unknown, results: readonly WebResult[]): string {
+  if (typeof notes !== 'string' || !results.length) return '';
+  const read = notes.slice(0, MAX_NOTES_CHARS * 4);
+  const lines = read.split('\n').map(line => plainText(line, read.length)).filter(Boolean).join('\n');
+  const room = MAX_RESULTS_BYTES - Buffer.byteLength(JSON.stringify(results), 'utf8');
+  if (room < LEAST_NOTES_BYTES) return '';
+  const cut = (length: number) => length < lines.length ? `${lines.slice(0, length).trimEnd()}…` : lines;
+  let length = MAX_NOTES_CHARS;
+  while (Buffer.byteLength(JSON.stringify(cut(length)), 'utf8') > room) length = Math.floor(length * 0.8);
+  return cut(length);
+}
+
 /** A session's answer, whichever CLI ran it, as the same bounded plain results the companies' are. Strangers' words, kept nowhere. */
 export async function searchNatively(searcher: NativeSearcher | undefined, query: string, outerSignal?: AbortSignal, forbidApiKey = false): Promise<WebSearchResult> {
   if (!searcher) throw new Error('The agent running this chat can\'t search the web by itself. Name Brave, Firecrawl, or Perplexity to search with a key.');
@@ -651,7 +668,9 @@ export async function searchNatively(searcher: NativeSearcher | undefined, query
   const signal = outerSignal ? AbortSignal.any([outerSignal, timeout]) : timeout;
   const answer = await searcher.search(nativeSearchRequest(query, forbidApiKey), signal);
   const entries = Array.isArray(answer.results) ? answer.results.slice(0, MAX_ENTRIES_READ) : [];
-  return { provider: searcher.name, query, results: bounded(entries.map(entry => webResult(entry, 'snippet'))), cost: answer.cost };
+  const results = bounded(entries.map(entry => webResult(entry, 'snippet')));
+  const notes = boundedNotes(answer.notes, results);
+  return { provider: searcher.name, query, results, ...(notes ? { notes } : {}), cost: answer.cost };
 }
 
 /** Firecrawl reads one public page. A PDF isn't parsed, because Firecrawl charges for each of its pages. */

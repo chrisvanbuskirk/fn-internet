@@ -589,6 +589,7 @@ export class CodexRuntime implements AgentRuntime {
 
       const ours = new Set(input.tools.map(tool => tool.name));
       let wroteText = false;
+      let retries = 0;
       for (;;) {
         const message = queue.shift();
         if (!message) {
@@ -625,7 +626,18 @@ export class CodexRuntime implements AgentRuntime {
             return;
           }
           if (item.type === 'agentMessage' && wroteText) { wroteText = false; yield { type: 'text', text: '\n\n' }; }
-        } else if (method === 'error' && !params?.willRetry) {
+          if (item.type === 'reasoning') yield { type: 'thinking' };
+        } else if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta' || method === 'item/reasoning/summaryPartAdded') {
+          // Only that it reasons: what it reasons never leaves here.
+          yield { type: 'thinking' };
+        } else if (method === 'thread/tokenUsage/updated') {
+          // A thread is this one answer, so its total is the answer's.
+          const total = params?.tokenUsage?.total;
+          if (total && typeof total === 'object') yield { type: 'usage', inputTokens: total.inputTokens, outputTokens: total.outputTokens };
+        } else if (method === 'error' && params?.willRetry) {
+          retries += 1;
+          yield { type: 'retrying', attempt: retries };
+        } else if (method === 'error') {
           yield failureOf(params?.error);
           return;
         } else if (method === 'turn/completed') {

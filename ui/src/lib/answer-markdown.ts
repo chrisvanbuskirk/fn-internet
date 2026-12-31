@@ -11,7 +11,8 @@
 export type AnswerBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4; text: string }
   | { type: 'paragraph'; text: string }
-  | { type: 'ul'; items: string[] }
+  /** `levels` is there only when some item sits under another, and says how deep each one is. */
+  | { type: 'ul'; items: string[]; levels?: number[] }
   | { type: 'ol'; start: number; items: string[] }
   | { type: 'quote'; lines: string[] }
   | { type: 'code'; text: string }
@@ -46,6 +47,8 @@ const HR = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const UL_ITEM = /^[ \t]{0,12}[-*•]\s+(.*)$/;
 const OL_ITEM = /^\s{0,3}(\d+)[.)]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
+const INDENTED = /^(?: {2,}|\t)[ \t]*\S/;
+const MAX_LIST_LEVEL = 2;
 const TABLE_SEP = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/;
 const MAX_TABLE_COLS = 12;
 const MAX_TABLE_ROWS = 100;
@@ -88,6 +91,29 @@ const isBlockStart = (lines: readonly string[], index: number): boolean => {
   return FENCE.test(line) || HEADING.test(line) || HR.test(line) || UL_ITEM.test(line) || OL_ITEM.test(line) || QUOTE.test(line) || isTableStart(lines, index);
 };
 
+const indentOf = (line: string): number => /^[ \t]*/.exec(line)![0].replace(/\t/g, '    ').length;
+
+/**
+ * How many lines from `index` carry on the list item above: an indented line of words, or one after a single blank
+ * line, as an agent writes a paragraph under its numbered point. Anything that starts a block of its own ends the item.
+ */
+const carriesOnItem = (lines: readonly string[], index: number): number => {
+  const words = (at: number) => at < lines.length && INDENTED.test(lines[at]!) && !isBlockStart(lines, at);
+  if (words(index)) return 1;
+  return lines[index]?.trim() === '' && words(index + 1) ? 2 : 0;
+};
+
+/** How deep each item sits, from its indentation against the items above it. `under` is a list these ones sit inside. */
+function listLevels(indents: readonly number[], under: boolean): number[] {
+  const open: number[] = [];
+  const base = under ? 1 : 0;
+  return indents.map(indent => {
+    while (open.length > 1 && indent <= open.at(-2)! + 1) open.pop();
+    if (!open.length || indent > open.at(-1)! + 1) open.push(indent);
+    return Math.min(MAX_LIST_LEVEL, base + open.length - 1);
+  });
+}
+
 /** Splits an agent answer into structured blocks in one pass over its lines. */
 export function parseAnswerBlocks(raw: string): AnswerBlock[] {
   const lines = raw.replace(/\r\n?/g, '\n').split('\n');
@@ -129,13 +155,22 @@ export function parseAnswerBlocks(raw: string): AnswerBlock[] {
 
     if (UL_ITEM.test(line)) {
       const items: string[] = [];
+      const indents: number[] = [];
       while (i < lines.length) {
         const match = UL_ITEM.exec(lines[i]!);
-        if (!match) break;
-        items.push(match[1]!);
-        i += 1;
+        if (match) {
+          items.push(match[1]!);
+          indents.push(indentOf(lines[i]!));
+          i += 1;
+          continue;
+        }
+        const more = carriesOnItem(lines, i);
+        if (!more) break;
+        i += more;
+        items[items.length - 1] += `\n${lines[i - 1]!.trim()}`;
       }
-      blocks.push({ type: 'ul', items });
+      const levels = listLevels(indents, blocks.at(-1)?.type === 'ol' && indents[0]! >= 2);
+      blocks.push({ type: 'ul', items, ...(levels.some(level => level > 0) ? { levels } : {}) });
       continue;
     }
 
@@ -145,9 +180,15 @@ export function parseAnswerBlocks(raw: string): AnswerBlock[] {
       const items: string[] = [];
       while (i < lines.length) {
         const match = OL_ITEM.exec(lines[i]!);
-        if (!match) break;
-        items.push(match[2]!);
-        i += 1;
+        if (match) {
+          items.push(match[2]!);
+          i += 1;
+          continue;
+        }
+        const more = carriesOnItem(lines, i);
+        if (!more) break;
+        i += more;
+        items[items.length - 1] += `\n${lines[i - 1]!.trim()}`;
       }
       blocks.push({ type: 'ol', start, items });
       continue;

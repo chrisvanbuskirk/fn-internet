@@ -18,6 +18,7 @@ export const SEARCH_TOOL = 'WebSearch';
 const SEARCH_MODEL_TURNS = 3;
 const SEARCH_BUDGET_USD = 0.25;
 const SEARCH_HITS_READ = 50;
+const SEARCH_NOTES_READ = 24_000;
 
 const STOPPED: Record<string, string> = {
   error_max_turns: 'The agent used too many steps and was stopped.',
@@ -29,6 +30,24 @@ const GENERIC = 'Claude Code stopped unexpectedly. Try again.';
 const SEARCH_FAILED = 'Claude could not search the web just now. Try again.';
 
 export const claudeToolName = (name: string) => `mcp__${SERVER}__${name}`;
+
+/** Every model call's tokens in one answer, cached reads included, or nothing when Claude Code didn't count them. */
+export function claudeUsage(models: unknown): { inputTokens: number; outputTokens: number } | null {
+  if (!models || typeof models !== 'object') return null;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let counted = false;
+  for (const entry of Object.values(models as Record<string, unknown>)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { inputTokens: input, outputTokens: output, cacheReadInputTokens: read, cacheCreationInputTokens: written } = entry as Record<string, unknown>;
+    const whole = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0);
+    if (typeof input !== 'number' && typeof output !== 'number') continue;
+    inputTokens += whole(input) + whole(read) + whole(written);
+    outputTokens += whole(output);
+    counted = true;
+  }
+  return counted ? { inputTokens, outputTokens } : null;
+}
 
 function samePath(a: string, b: string): boolean {
   try { return realpathSync(a) === realpathSync(b); } catch { return a === b; }
@@ -76,7 +95,7 @@ export function searchToolRefusal(name: string, input: unknown, request: Pick<Na
   return null;
 }
 
-/** The hits in WebSearch's own output, as plain entries for the core to check and bound. Claude Code's summary text is left out. */
+/** The hits in WebSearch's own output, as plain entries for the core to check and bound. */
 export function webSearchHits(output: unknown): unknown[] {
   const results = output && typeof output === 'object' ? (output as { results?: unknown }).results : undefined;
   if (!Array.isArray(results)) return [];
@@ -87,6 +106,19 @@ export function webSearchHits(output: unknown): unknown[] {
     if (hits.length >= SEARCH_HITS_READ) break;
   }
   return hits;
+}
+
+/**
+ * What WebSearch wrote about the pages it found, from the same output. Anthropic sends a page's text encrypted, so Claude
+ * Code hands over titles and addresses, and these notes are all that says what the pages hold. Its errors aren't notes.
+ */
+export function webSearchNotes(output: unknown): string {
+  const results = output && typeof output === 'object' ? (output as { results?: unknown }).results : undefined;
+  if (!Array.isArray(results)) return '';
+  return results.slice(0, SEARCH_HITS_READ)
+    .filter((entry): entry is string => typeof entry === 'string' && !/^\s*web search error/i.test(entry))
+    .map(entry => entry.slice(0, SEARCH_NOTES_READ).trim()).filter(Boolean)
+    .join('\n\n').slice(0, SEARCH_NOTES_READ);
 }
 
 /**
@@ -126,18 +158,24 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private readonly sdk: Sdk | undefined;
   private readonly listModelsMs: number;
   private readonly apiKey: () => string | undefined;
+  private readonly apiKeyLocked: () => boolean;
 
-  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'> & { refresh?(force?: boolean): Promise<Awaited<ReturnType<AgentCliDetector['status']>>> }; workDirectory: string; appVersion?: string; sdk?: Sdk; listModelsMs?: number; apiKey?: () => string | undefined }) {
+  constructor(options: { detector: Pick<AgentCliDetector, 'status' | 'launch'> & { refresh?(force?: boolean): Promise<Awaited<ReturnType<AgentCliDetector['status']>>> }; workDirectory: string; appVersion?: string; sdk?: Sdk; listModelsMs?: number; apiKey?: () => string | undefined; apiKeyLocked?: () => boolean }) {
     this.listModelsMs = options.listModelsMs ?? LIST_MODELS_MS;
     this.detector = options.detector;
     this.workDirectory = options.workDirectory;
     this.version = options.appVersion ?? 'dev';
     this.sdk = options.sdk;
     this.apiKey = options.apiKey ?? (() => undefined);
+    this.apiKeyLocked = options.apiKeyLocked ?? (() => false);
   }
 
   private savedApiKey(): string | undefined {
     try { return this.apiKey(); } catch { return undefined; }
+  }
+
+  waitsForKeys(): boolean {
+    return this.apiKeyLocked();
   }
 
   async status(): Promise<RuntimeStatus> {
@@ -159,6 +197,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         : cli.problem ? 'Claude Code could not be run. Check it in Settings → Agent.'
           : known.broken && version ? brokenVersionProblem('Claude Code', version, known.broken)
           : savedKey ? null
+          // Its own sign-in still works for a person's question. Without one, what's missing is the key, not a sign-in.
+          : this.apiKeyLocked() && cli.signedIn !== true ? "Your saved Anthropic API key is locked, or waiting for someone to approve this computer's credential store prompt. It works again as soon as saved keys open."
           : cli.signedIn === false ? SIGNED_OUT
             : cli.signedIn === null ? 'Could not read whether Claude Code is signed in. Check it in Settings → Agent.' : null;
     return {
@@ -259,6 +299,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     let searched = false;
     let foreign: string | null = null;
     const hits: unknown[] = [];
+    let notes = '';
     const options: Options = {
       abortController,
       pathToClaudeCodeExecutable: launch.path,
@@ -288,9 +329,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         PostToolUse: [{
           hooks: [async hook => {
             if (!('tool_name' in hook) || hook.tool_name !== SEARCH_TOOL) return {};
-            hits.push(...webSearchHits('tool_response' in hook ? hook.tool_response : undefined));
+            const output = 'tool_response' in hook ? hook.tool_response : undefined;
+            hits.push(...webSearchHits(output));
+            notes = webSearchNotes(output);
             searched = true;
-            // The results are in hand, so the model never reads them.
+            // The results are in hand, so this session's model never reads them.
             return { continue: false, stopReason: 'The search has run.' };
           }],
         }],
@@ -331,7 +374,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     if (foreign) throw new Error(`Claude tried to use ${foreign}, so its search was stopped.`);
     if (!searched) throw new Error('Claude did not search the web. Try asking again.');
-    return { results: hits, cost };
+    return { results: hits, ...(notes ? { notes } : {}), cost };
   }
 
   async *turn(input: TurnInput, signal: AbortSignal): AsyncGenerator<RuntimeEvent> {
@@ -355,6 +398,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         if (signal.aborted) return;
         if (foreign) { yield { type: 'foreign_tool', name: foreign }; return; }
         if (message.type === 'system') {
+          if (started && message.subtype === 'api_retry') yield { type: 'retrying', attempt: message.attempt, of: message.max_retries };
+          if (started && message.subtype === 'thinking_tokens') yield { type: 'thinking' };
           if (message.subtype !== 'init') continue;
           const problem = checkSessionStart(message, { tools: ours, apiKey, cwd: this.workDirectory });
           if (problem) { yield { type: 'failed', code: 'refused_start', message: `Claude Code was stopped before answering, because ${problem}.` }; return; }
@@ -366,6 +411,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           if (message.parent_tool_use_id) continue;
           const { event } = message;
           if (event.type === 'message_start' && wroteText) { wroteText = false; yield { type: 'text', text: '\n\n' }; }
+          // Only that it thinks: the thinking itself never leaves here.
+          if ((event.type === 'content_block_start' && (event.content_block.type === 'thinking' || event.content_block.type === 'redacted_thinking'))
+            || (event.type === 'content_block_delta' && event.delta.type === 'thinking_delta')) yield { type: 'thinking' };
           if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
             streamed = true;
             wroteText = true;
@@ -389,6 +437,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           yield { type: 'failed', code: 'usage_limit', message: USAGE_LIMIT };
           return;
         } else if (message.type === 'result') {
+          const used = claudeUsage(message.modelUsage);
+          if (used) yield { type: 'usage', ...used };
           if (message.subtype !== 'success') yield { type: 'failed', code: 'runtime_failed', message: STOPPED[message.subtype] ?? GENERIC };
           else if (message.is_error) yield { type: 'failed', code: 'runtime_failed', message: GENERIC };
           return;

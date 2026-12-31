@@ -8,10 +8,11 @@ import { openDirectorySearch } from './directory-search.ts';
 import { dispatchUiAction } from './ui-actions.ts';
 import { cardDecided, itemsChanged, turnEnded } from './live-turn.ts';
 import { runtimeInUse } from './runtimes.ts';
+import { nextActivity, type AnswerTiming, type LiveActivity } from './activity.ts';
 import { STOPPED_BEFORE_ANSWERING, STOPPED_BEFORE_FINISHING } from '../../../src/core/stopped.ts';
 import { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent } from './composer-draft.ts';
 export { composerDraft, composerIntent, consumeComposerIntent, CREATE_AUTOMATION, FILL_MY_LIBRARY, setComposerDraft, setComposerIntent, type ComposerIntent };
-import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, SearchLink, QuickChange, SuggestedShow, UiWindowAction } from './types.ts';
+import type { AgentChat, AgentEvent, CitedItem, AgentModel, AgentModels, AgentRuntimeStatus, AgentScope, AgentStatus, AppSettingsChange, ChatMessage, ConfirmationCard, DirectorySearchChange, ConfirmationOutcome, Item, OpenPageChange, SearchFeed, SearchLink, QuickChange, SuggestedShow, AnswerHelp, UiWindowAction } from './types.ts';
 
 interface ProposalOverlay {
   state: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired';
@@ -38,12 +39,18 @@ export interface Exchange {
   proposals: Proposal[];
   error: string | null;
   running: boolean;
+  /** When it finished, by this computer's clock. Its last words are still appearing for a moment after. */
+  endedAt?: number;
   /** The server has this turn, so its record outlives this window. */
   started: boolean;
   /** The last tool it used, to say what it's doing. */
   tool?: string;
   /** Live human-readable status from the core while the turn is running. */
   status?: string | undefined;
+  /** What the answer is doing, step by step, from what its runtime reports. A server from before has none. */
+  activity?: LiveActivity;
+  /** How it went, once it has ended. */
+  timing?: AnswerTiming;
   /** The stored answer this is, once the server has started it. */
   messageId?: string;
   /** Results its web searches found that look like feeds, each with an add button. They're stored with the answer too. */
@@ -52,6 +59,8 @@ export interface Exchange {
   links?: SearchLink[];
   /** Podcasts or channels it named, each with an add button. They're stored with the answer too. */
   shows?: SuggestedShow[];
+  /** Settings and user guide sections it pointed to, beneath it. They're stored with the answer too. */
+  help?: AnswerHelp[];
   /** Changes it made with no card, each with Undo. They aren't stored, so they're only on the answer while it's on screen. */
   changes?: QuickChange[];
   /** True once a completed tool mutated state, triggered a window action, or incurred external/paid spend. */
@@ -352,10 +361,16 @@ export function seedThread(key: string, chatId: string, runtime: string | null):
   publish(key, thread => thread.threadId === chatId && thread.runtime === runtime ? thread : { ...thread, threadId: chatId, runtime });
 }
 
+/** Longer than the last words take to appear (`useRevealedText`), so the stored record doesn't replace an answer partway through them. */
+const LAST_WORDS_MS = 900;
+
 /** Drops what the stream showed once the stored record has it. A question that never started stays, with its error. */
 export function clearExchanges(key: string): void {
-  const thread = threads.get(key);
-  if (!thread?.exchanges.some(exchange => exchange.started && !exchange.running)) return;
+  const finished = threads.get(key)?.exchanges.filter(exchange => exchange.started && !exchange.running) ?? [];
+  if (!finished.length) return;
+  const wait = Math.max(...finished.map(exchange => (exchange.endedAt ?? 0) + LAST_WORDS_MS - Date.now()));
+  // A clock set back meanwhile must not hold it any longer than that.
+  if (wait > 0 && wait <= LAST_WORDS_MS) { setTimeout(() => clearExchanges(key), wait); return; }
   publish(key, current => ({ ...current, exchanges: current.exchanges.filter(exchange => exchange.running || !exchange.started) }));
 }
 
@@ -453,11 +468,17 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       update(exchange => ({ ...exchange, started: true, messageId: event.messageId }));
     }
     else if (event.type === 'progress') update(exchange => ({ ...exchange, status: event.text }));
+    else if (event.type === 'activity') {
+      const { type: _type, ...now } = event;
+      update(exchange => ({ ...exchange, activity: nextActivity(exchange.activity, now) }));
+    }
+    else if (event.type === 'timing') update(exchange => ({ ...exchange, timing: event.timing }));
     else if (event.type === 'tool') update(exchange => ({
       ...exchange,
       tool: event.name,
+      // A card is up, and the model is still writing its last words. The card says what it waits for.
       ...(event.status === 'pending'
-        ? { status: 'Waiting for approval' }
+        ? { status: 'Finishing the answer' }
         : event.status === 'refused' || event.status === 'error'
           ? { status: 'Working' }
           : {}),
@@ -478,6 +499,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
       });
     }
     else if (event.type === 'shows') update(exchange => ({ ...exchange, shows: [...(exchange.shows ?? []), ...event.shows.filter(show => !exchange.shows?.some(shown => shown.kind === show.kind && shown.name === show.name))] }));
+    else if (event.type === 'help') update(exchange => ({ ...exchange, help: [...(exchange.help ?? []), ...event.help.filter(entry => !exchange.help?.some(shown => shown.kind === entry.kind && shown.id === entry.id))] }));
     else if (event.type === 'replies') publish(key, thread => ({ ...thread, replies: { replies: event.replies, scope: replyScope, runtime, model } }));
     else if (event.type === 'text') update(exchange => ({
       ...exchange,
@@ -538,7 +560,7 @@ export async function ask(key: string, scope: AgentScope | null, question: strin
     }));
   } finally {
     active = null;
-    update(exchange => ({ ...exchange, running: false }));
+    update(exchange => ({ ...exchange, running: false, endedAt: Date.now() }));
     turnEnded();
     if (threads.get(key)?.exchanges.find(exchange => exchange.id === id)?.hasSideEffects) itemsChanged();
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('fn:agent-turn-done'));
@@ -725,29 +747,13 @@ function overlayFromOutcome(decision: 'apply' | 'decline', outcome: Confirmation
   return { state: 'failed', decision, message: outcome.message, notice: null, ...(outcome.status === 'failed' && outcome.localFailure ? { localFailure: true as const } : {}) };
 }
 
-/** Retries briefly when a person clicks Yes right as the originating answer is finishing its final words. */
-async function decideCardSettling(
-  card: ConfirmationCard,
-  decision: 'apply' | 'decline',
-  context?: { chatId?: string; threadKey?: string },
-): Promise<ConfirmationOutcome> {
-  let outcome = await decideCard(card, decision, context);
-  if (decision !== 'apply') return outcome;
-  for (let retry = 0; retry < 6; retry += 1) {
-    if (outcome.status !== 'unavailable' || !outcome.retryable || !/Wait for the current answer to finish/i.test(outcome.message)) break;
-    await new Promise(resolve => setTimeout(resolve, 400));
-    outcome = await decideCard(card, decision, context);
-  }
-  return outcome;
-}
-
 /** Decides a stored card through the shared proposal state store so live/stored handoffs stay seamless. */
 export async function decideStoredCard(card: ConfirmationCard, decision: 'apply' | 'decline', chatId: string): Promise<ConfirmationOutcome> {
   if (proposalStates.get(card.id)?.state === 'working') {
     return { status: 'unavailable', message: 'This card is already being processed.', retryable: true };
   }
   setProposalOverlay(card.id, { state: 'working', decision, message: null, notice: null });
-  const outcome = await decideCardSettling(card, decision, { chatId });
+  const outcome = await decideCard(card, decision, { chatId });
   setProposalOverlay(card.id, overlayFromOutcome(decision, outcome));
   cardDecided();
   if (outcome.status === 'applied') itemsChanged();
@@ -770,7 +776,8 @@ export async function decide(key: string, exchangeId: number, card: Confirmation
   };
   syncOverlay({ state: 'working', decision, message: null, notice: null });
   const chatId = threads.get(key)?.threadId ?? undefined;
-  const outcome = await decideCardSettling(card, decision, { ...(chatId ? { chatId } : {}), threadKey: key });
+  // A yes on a search card while its answer is still being written waits on the server, and runs when the answer ends.
+  const outcome = await decideCard(card, decision, { ...(chatId ? { chatId } : {}), threadKey: key });
   syncOverlay(overlayFromOutcome(decision, outcome));
   cardDecided();
   if (outcome.status === 'applied') itemsChanged();

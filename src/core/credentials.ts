@@ -173,6 +173,7 @@ export class CredentialStore {
   private readonly keyStore: KeyStore;
   private onStoreFailure: ((error: KeyStoreUnavailable) => void) | undefined;
   private lastLoggedStoreFailure: KeyStoreFailure | undefined;
+  private onOpened: (() => void) | undefined;
   private keys: KeyRing | undefined;
   private keyProblem = LOCKED;
   private askedStore = false;
@@ -205,6 +206,11 @@ export class CredentialStore {
   /** Reports OS credential store / keyring load failures once per transition so packaged-app issues reach the log. */
   setStoreFailureReporter(reporter: (error: KeyStoreUnavailable) => void): void {
     this.onStoreFailure = reporter;
+  }
+
+  /** Called each time keys that were locked can be used, so whatever was held back or told so can go on. */
+  setOpenedListener(listener: () => void): void {
+    this.onOpened = listener;
   }
 
   private noteStoreFailure(error: unknown): void {
@@ -396,7 +402,9 @@ export class CredentialStore {
       if (key.length !== 32) throw new Error('Wrong key length.');
       return [id, createSecretKey(key)];
     }));
+    const wasLocked = this.locked();
     this.keys = { libraryId, current: ring.current, byId };
+    if (wasLocked) this.onOpened?.();
     return ring;
   }
 

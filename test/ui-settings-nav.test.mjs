@@ -28,6 +28,8 @@ test('search and the settings pages agree: every entry has somewhere to land, ev
   // Dynamic ids made from a name: a section's refresh hours, an account card, and individual API provider cards.
   const anchors = new Set([
     ...[...code.matchAll(/id="(settings-[a-z-]+)"/g)].map(match => match[1]),
+    // A part of a page a chat can show too, which has no id there: id={part ? undefined : 'settings-...'}.
+    ...[...code.matchAll(/id=\{[a-zA-Z]+ \? undefined : '(settings-[a-z-]+)'\}/g)].map(match => match[1]),
     ...[...code.matchAll(/<SectionRefresh section="([a-z]+)"(?:\s+onlyIfCustom)?\s*\/>/g)].map(match => `settings-${match[1]}-refresh`),
     ...['x', 'youtube'].map(provider => `settings-${provider}-account`),
     ...['anthropic', 'brave', 'firecrawl', 'perplexity', 'elevenlabs', 'openai'].map(provider => `settings-provider-${provider}`),

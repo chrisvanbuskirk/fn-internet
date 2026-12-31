@@ -8,7 +8,9 @@ import { isNetwork } from './lib/people.ts';
 import { settingsAnchorFromHash, settingsSectionFromHash, type SettingsSection } from './lib/settings-nav.ts';
 import { connectionsSectionFromHash, sourceSettingsIdFromHash, type ConnectionsSection } from './lib/connections-nav.ts';
 import { DIRECTORY_SEARCH_EVENT } from './lib/directory-search.ts';
-import { canStep, currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
+import { arrowStep, samePress, type PageArrows } from './lib/arrows.ts';
+import { currentEntry, openAt, openedItem as opened, rememberItem as remember, replaceVisit, startTrail, stepTrail, type Trail, visit } from './lib/history.ts';
+import { refreshAgentStatus } from './lib/agent.ts';
 import { inApp, native } from './lib/native.ts';
 import { chooseTextSize, stepTextSize, textSize, textSizeKey } from './lib/text-size.ts';
 import { PlaybackProvider } from './lib/podcast-playback.tsx';
@@ -171,23 +173,47 @@ export function App() {
   const followLabel = useRef<string | undefined>(undefined);
   // Where the arrows go. It's only for this window, and starts again when the app does.
   const trail = useRef<Trail>(startTrail(`#${initialContentHash}`));
-  const [canGoBack, setCanGoBack] = useState(false);
-  const [canGoForward, setCanGoForward] = useState(false);
+  const [trailEnds, setTrailEnds] = useState<{ back: string | null; forward: string | null }>({ back: null, forward: null });
+  const canGoBack = trailEnds.back !== null;
+  const canGoForward = trailEnds.forward !== null;
+  // While a page shows, what holds it, so the one pair of arrows moves the page first. See `ui/src/lib/arrows.ts`.
+  const pageArrows = useRef<PageArrows | null>(null);
+  const [pageOwner, setPageOwner] = useState<PageArrows | null>(null);
+  // Presses wait their turn, because the shell answers whether the page moved, and the next press goes on from there.
+  const stepping = useRef<Promise<void>>(Promise.resolve());
+  // When the window last took ⌘[ or ⌘] itself, so the Go menu's copy of that press does nothing.
+  const keyStepAt = useRef(Number.NEGATIVE_INFINITY);
   const [homeFrame, setHomeFrame] = useState<{ available: boolean; address: string } | null>(null);
   const openedHome = useRef(false);
 
   const moveTrail = useCallback((next: Trail) => {
     trail.current = next;
-    setCanGoBack(canStep(next, -1));
-    setCanGoForward(canStep(next, 1));
+    setTrailEnds({ back: next.entries[next.index - 1]?.hash ?? null, forward: next.entries[next.index + 1]?.hash ?? null });
   }, []);
   // The trail moves first, so the address change that follows is already where it is.
-  const step = useCallback((by: -1 | 1) => {
+  const stepPlace = useCallback((by: -1 | 1) => {
     const next = stepTrail(trail.current, by);
     if (next === trail.current) return;
     moveTrail(next);
     location.replace(`#${currentEntry(next).hash}`);
   }, [moveTrail]);
+  const step = useCallback((by: -1 | 1) => {
+    stepping.current = stepping.current.then(async () => {
+      const owner = pageArrows.current;
+      const where = await arrowStep(by, owner, way => native.browserGo(way < 0 ? 'back' : 'forward'));
+      if (where === 'leave') owner?.leave?.();
+      else if (where === 'place') stepPlace(by);
+    });
+  }, [stepPlace]);
+  const claimPageArrows = useCallback((owner: PageArrows) => {
+    pageArrows.current = owner;
+    setPageOwner(owner);
+    return () => {
+      if (pageArrows.current !== owner) return;
+      pageArrows.current = null;
+      setPageOwner(null);
+    };
+  }, []);
   const navigate = useCallback((hash: string, options?: { replace?: boolean; item?: string }) => {
     // Navigating to a new destination supersedes restoring focus to the button that opened a modal.
     returnFocusRef.current = null;
@@ -654,6 +680,14 @@ export function App() {
     return () => clearInterval(timer);
   }, [keysUnsettled, loadKeys]);
 
+  // What views were told while keys were locked, such as that an agent isn't ready, is out of date once they open.
+  const keysWereUnsettled = useRef(false);
+  useEffect(() => {
+    if (server?.state !== 'running' || keys === null) return;
+    if (keysWereUnsettled.current && !keysUnsettled) { refreshAgentStatus(); bumpEpoch(); }
+    keysWereUnsettled.current = keysUnsettled;
+  }, [bumpEpoch, keys, keysUnsettled, server?.state]);
+
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsModal !== null;
   const connectionsOpenRef = useRef(false);
@@ -783,7 +817,7 @@ export function App() {
       // In a browser these are the browser's own, and it does the same thing with them.
       const size = inApp ? textSizeKey(event.key) : null;
       if (size) { event.preventDefault(); chooseTextSize(stepTextSize(textSize(), size)); }
-      if (event.key === '[' || event.key === ']') { event.preventDefault(); returnFocusRef.current = null; setPaletteOpen(false); setShortcutsOpen(false); step(event.key === '[' ? -1 : 1); }
+      if (event.key === '[' || event.key === ']') { event.preventDefault(); keyStepAt.current = performance.now(); returnFocusRef.current = null; setPaletteOpen(false); setShortcutsOpen(false); step(event.key === '[' ? -1 : 1); }
       if (event.key === '4') { event.preventDefault(); setPaletteOpen(false); setShortcutsOpen(false); if (connectionsOpenRef.current) closeConnections(); else openConnections(); return; }
       if (event.key === '5') { event.preventDefault(); setPaletteOpen(false); setShortcutsOpen(false); openSettings(); return; }
       const place = ['today', 'everything', 'saved', 'connections', 'settings', 'agent', 'browser'][Number(event.key) - 1];
@@ -813,6 +847,15 @@ export function App() {
     };
   }, [captureFocus, closeConnections, closeSettings, loadKeys, loadStatus, moveTrail, openConnections, openSettings, server?.state, step, suspendOnboardingIfOpen]);
 
+  // The Go menu's Back and Forward, which have ⌘[ and ⌘] while the page or reading mode has the keyboard too.
+  useEffect(() => native.onGo(by => {
+    if (onboardingOpenRef.current || samePress(keyStepAt.current, performance.now())) return;
+    returnFocusRef.current = null;
+    setPaletteOpen(false);
+    setShortcutsOpen(false);
+    step(by);
+  }), [step]);
+
   const refreshing = refreshingLocally || Boolean(status?.syncing);
   const settingsOpen = settingsModal !== null;
   const connectionsOpen = connectionsModal !== null;
@@ -820,8 +863,8 @@ export function App() {
   // A link to a person from anywhere else, such as an answer's citation, names their source. Their page is in People.
   const personOpen = route.view === 'source' && sources.some(source => source.id === route.sourceId && isNetwork(source.connectorId));
   const value = useMemo<AppContextValue | null>(() => server && {
-    route, navigate, canGoBack, canGoForward, goBack, goForward, rememberedItem, rememberItem, openedItem, status, peopleUnread, sources, sourcesLoaded, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSettings, openPlace, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, openOnboarding, bumpEpoch, openSignal,
-  }, [announce, bumpEpoch, canGoBack, canGoForward, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, onboardingOpen, openConnections, openOnboarding, openPlace, openSettings, openSignal, openSourceSettings, panel, peopleUnread, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, sourcesLoaded, status]);
+    route, navigate, canGoBack, canGoForward, backPlace: trailEnds.back, forwardPlace: trailEnds.forward, pageArrows: pageOwner, claimPageArrows, goBack, goForward, rememberedItem, rememberItem, openedItem, status, peopleUnread, sources, sourcesLoaded, server, epoch, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, announce, fail, keys, loadKeys, homeFrame, settingsOpen, connectionsOpen, sourceSettingsOpen, onboardingOpen, openSettings, openPlace, closeSettings, openConnections, closeConnections, openSourceSettings, closeSourceSettings, openOnboarding, bumpEpoch, openSignal,
+  }, [announce, bumpEpoch, canGoBack, canGoForward, claimPageArrows, closeConnections, closeSettings, closeSourceSettings, connectionsOpen, epoch, fail, goBack, goForward, homeFrame, keys, loadKeys, loadSources, loadStatus, navigate, onboardingOpen, openConnections, openOnboarding, openPlace, openSettings, openSignal, openSourceSettings, pageOwner, panel, peopleUnread, refreshAll, refreshSection, refreshSource, refreshing, rememberItem, rememberedItem, route, server, settingsOpen, sourceSettingsOpen, sources, sourcesLoaded, status, trailEnds]);
 
   if (!server || !value) return <Boot server={null} onChange={setServer} />;
   // First start or a failure only takes over the window until a library is available.

@@ -1,5 +1,6 @@
 import { CollectionLog, collectionCounts } from './collection-log.js';
 import type { CollectionCounts, CollectionRun } from './types.js';
+import type { AnswerTiming } from './agent-activity.js';
 import { podcastLinks } from './podcast-audio.js';
 import { PodcastStore } from './podcast-store.js';
 import { OLDEST_UPGRADABLE, SCHEMA, SCHEMA_VERSION, STEPS } from './schema.js';
@@ -30,7 +31,7 @@ const parseConfig = (value: unknown): Record<string, unknown> => {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch { return {}; }
 };
-import type { AccountSourceProvider, AppSettingsChange, DirectorySearchChange, FeedImportResult, OpenPageChange, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, SearchLink, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, ItemReferences, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, ChangeGone, PositionedPage, ItemText, UiNavView } from './types.js';
+import type { AccountSourceProvider, AppSettingsChange, DirectorySearchChange, FeedImportResult, OpenPageChange, SubscriptionKind, AccountReconciliationStatus, AccountSourceProposal, AgentChat, ChatContext, ChatOrigin, AutomationRun, AgentMessage, AgentProposal, SearchFeed, SearchLink, AgentSearchHit, ChatRecordCounts, EditionSelection, Note, ItemReferences, Item, ItemPage, ItemPosition, ItemQuery, LibraryStatus, Page, RefreshFailure, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, Source, SyncBatch, IncomingItem, SuggestedShow, AnswerHelp, ChangeGone, PositionedPage, ItemText, UiNavView } from './types.js';
 
 // The file keeps its original name, so a library made before the app was renamed still opens.
 export const LIBRARY_FILE = 'fn-internet.sqlite';
@@ -210,8 +211,17 @@ function automationFromRow(row: Row): Automation {
   };
 }
 
+/** A stored timing, or nothing for an answer from before it was kept or one whose timing can't be read. */
+function timingFrom(value: unknown): { timing?: AnswerTiming } {
+  if (typeof value !== 'string') return {};
+  try {
+    const timing = JSON.parse(value) as AnswerTiming;
+    return timing && typeof timing === 'object' && Number.isFinite(timing.ms) && Array.isArray(timing.steps) ? { timing } : {};
+  } catch { return {}; }
+}
+
 function messageFromRow(row: Row): AgentMessage {
-  return { id: String(row.id), chatId: String(row.chat_id), seq: Number(row.seq), role: row.role as AgentMessage['role'], text: String(row.text), scope: row.scope === null ? null : JSON.parse(String(row.scope)), citations: JSON.parse(String(row.citations)), tools: JSON.parse(String(row.tools)), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, complete: Boolean(row.complete), readUntrusted: Boolean(row.read_untrusted), ...(row.chosen ? { chosen: true } : {}), ...(typeof row.feeds === 'string' && row.feeds !== '[]' ? { feeds: JSON.parse(row.feeds) } : {}), ...(typeof row.links === 'string' && row.links !== '[]' ? { links: JSON.parse(row.links) } : {}), ...(typeof row.shows === 'string' && row.shows !== '[]' ? { shows: JSON.parse(row.shows) } : {}), error: row.error === null ? null : String(row.error), createdAt: String(row.created_at) };
+  return { id: String(row.id), chatId: String(row.chat_id), seq: Number(row.seq), role: row.role as AgentMessage['role'], text: String(row.text), scope: row.scope === null ? null : JSON.parse(String(row.scope)), citations: JSON.parse(String(row.citations)), tools: JSON.parse(String(row.tools)), runtime: row.runtime === null ? null : String(row.runtime), model: typeof row.model === 'string' ? row.model : null, complete: Boolean(row.complete), readUntrusted: Boolean(row.read_untrusted), ...(row.chosen ? { chosen: true } : {}), ...(typeof row.feeds === 'string' && row.feeds !== '[]' ? { feeds: JSON.parse(row.feeds) } : {}), ...(typeof row.links === 'string' && row.links !== '[]' ? { links: JSON.parse(row.links) } : {}), ...(typeof row.shows === 'string' && row.shows !== '[]' ? { shows: JSON.parse(row.shows) } : {}), ...(typeof row.help === 'string' && row.help !== '[]' ? { help: JSON.parse(row.help) } : {}), ...timingFrom(row.timing), error: row.error === null ? null : String(row.error), createdAt: String(row.created_at) };
 }
 
 /**
@@ -230,7 +240,7 @@ function noteFromRow(row: Row): Note {
 function proposalFromRow(row: Row, podcasts: PodcastStore): AgentProposal {
   const marker = row.tool === 'podcast_mark' ? JSON.parse(String(row.input)) as { id: string; token: string } : null;
   const canUndo = marker && (row.status === 'open' || (row.status === 'applied' && podcasts.markerState(marker.id).batches.some(b => b.batch === marker.token)));
-  return { ...(canUndo ? { markerUndo: { id: marker.id, batch: marker.token } } : {}), id: String(row.id), chatId: String(row.chat_id), messageId: String(row.message_id), digest: String(row.digest), level: row.level as AgentProposal['level'], title: String(row.title), changes: JSON.parse(String(row.changes)), windowChange: windowChangeFor(String(row.tool), JSON.parse(String(row.input))), afterReading: Boolean(row.after_reading), status: row.status as AgentProposal['status'], outcome: row.outcome === null ? null : String(row.outcome), createdAt: String(row.created_at), expiresAt: String(row.expires_at), decidedAt: row.decided_at === null ? null : String(row.decided_at) };
+  return { ...(canUndo ? { markerUndo: { id: marker.id, batch: marker.token } } : {}), id: String(row.id), chatId: String(row.chat_id), messageId: String(row.message_id), digest: String(row.digest), level: row.level as AgentProposal['level'], title: String(row.title), changes: JSON.parse(String(row.changes)), windowChange: windowChangeFor(String(row.tool), JSON.parse(String(row.input))), afterReading: Boolean(row.after_reading), ...(row.status === 'open' && (row.stop_asking === 'web-search-confirmations' || row.stop_asking === 'browser-confirmations') ? { stopAsking: row.stop_asking } : {}), status: row.status as AgentProposal['status'], outcome: row.outcome === null ? null : String(row.outcome), createdAt: String(row.created_at), expiresAt: String(row.expires_at), decidedAt: row.decided_at === null ? null : String(row.decided_at) };
 }
 
 const CHAT_COLUMNS = `*, (SELECT COUNT(*) FROM agent_messages m WHERE m.chat_id = agent_chats.id) AS message_count,
@@ -1583,6 +1593,11 @@ export class Store {
       .run(run.at, Number(Boolean(run.succeeded)), run.at, run.chatId, run.error, run.noteId ?? null, id);
   }
 
+  /** Says why an automation hasn't run yet, without counting as a run. */
+  automationWaits(id: string, reason: string): void {
+    this.db.prepare('UPDATE automations SET last_error = ? WHERE id = ?').run(reason, id);
+  }
+
   automationDelete(id: string): boolean {
     return Number(this.db.prepare('DELETE FROM automations WHERE id = ?').run(id).changes) === 1;
   }
@@ -1679,15 +1694,16 @@ export class Store {
   }
 
   /** Keeps an answer as it is written, so a crash loses at most the last moment of it. */
-  messageProgress(id: string, text: string, tools: AgentMessage['tools'], feeds: SearchFeed[] = [], shows: SuggestedShow[] = [], links: SearchLink[] = []): void {
-    this.db.prepare('UPDATE agent_messages SET text = ?, tools = ?, feeds = ?, links = ?, shows = ? WHERE id = ? AND complete = 0').run(text, JSON.stringify(tools), JSON.stringify(feeds), JSON.stringify(links), JSON.stringify(shows), id);
+  messageProgress(id: string, text: string, tools: AgentMessage['tools'], feeds: SearchFeed[] = [], shows: SuggestedShow[] = [], links: SearchLink[] = [], timing?: AnswerTiming, help: AnswerHelp[] = []): void {
+    this.db.prepare('UPDATE agent_messages SET text = ?, tools = ?, feeds = ?, links = ?, shows = ?, help = ?, timing = COALESCE(?, timing) WHERE id = ? AND complete = 0').run(text, JSON.stringify(tools), JSON.stringify(feeds), JSON.stringify(links), JSON.stringify(shows), JSON.stringify(help), timing ? JSON.stringify(timing) : null, id);
   }
 
-  messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[] }, now: string): boolean {
+  messageFinish(id: string, chatId: string, result: Pick<AgentMessage, 'text' | 'citations' | 'tools' | 'error'> & { feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; help?: AnswerHelp[]; timing?: AnswerTiming }, now: string): boolean {
     let updated = false;
     this.atomically(() => {
-      const changed = Number(this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, links = ?, shows = ?, error = ?, complete = 1 WHERE id = ? AND chat_id = ?')
-        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.links ?? []), JSON.stringify(result.shows ?? []), result.error, id, chatId).changes);
+      // A finished answer's timing has no step it's on, and one finished without a timing keeps none from while it was written.
+      const changed = Number(this.db.prepare('UPDATE agent_messages SET text = ?, citations = ?, tools = ?, feeds = ?, links = ?, shows = ?, help = ?, timing = ?, error = ?, complete = 1 WHERE id = ? AND chat_id = ?')
+        .run(result.text, JSON.stringify(result.citations), JSON.stringify(result.tools), JSON.stringify(result.feeds ?? []), JSON.stringify(result.links ?? []), JSON.stringify(result.shows ?? []), JSON.stringify(result.help ?? []), result.timing ? JSON.stringify({ ...result.timing, now: undefined }) : null, result.error, id, chatId).changes);
       if (changed !== 1) return;
       updated = true;
       if (result.citations.length) {
@@ -1701,7 +1717,7 @@ export class Store {
 
   /** An unfinished answer in a chat nobody holds was left by a process that died. */
   messageSettle(chatId: string, now: string, error: string): void {
-    this.db.prepare(`UPDATE agent_messages SET complete = 1, error = COALESCE(error, ?) WHERE chat_id = ? AND complete = 0
+    this.db.prepare(`UPDATE agent_messages SET complete = 1, error = COALESCE(error, ?), timing = CASE WHEN json_valid(timing) THEN json_remove(timing, '$.now') ELSE NULL END WHERE chat_id = ? AND complete = 0
       AND EXISTS (SELECT 1 FROM agent_chats c WHERE c.id = ? AND (c.turn_until IS NULL OR c.turn_until <= ?))`).run(error, chatId, chatId, now);
   }
 
@@ -1725,9 +1741,9 @@ export class Store {
   }
 
   proposalAdd(proposal: AgentProposal, tool: string, input: unknown): AgentProposal {
-    this.db.prepare(`INSERT INTO agent_proposals(id, chat_id, message_id, tool, input, digest, level, title, changes, after_reading, status, outcome, created_at, expires_at, decided_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(proposal.id, proposal.chatId, proposal.messageId, tool, JSON.stringify(input), proposal.digest, proposal.level, proposal.title, JSON.stringify(proposal.changes), Number(proposal.afterReading), proposal.status, proposal.outcome, proposal.createdAt, proposal.expiresAt, proposal.decidedAt);
+    this.db.prepare(`INSERT INTO agent_proposals(id, chat_id, message_id, tool, input, digest, level, title, changes, after_reading, stop_asking, status, outcome, created_at, expires_at, decided_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(proposal.id, proposal.chatId, proposal.messageId, tool, JSON.stringify(input), proposal.digest, proposal.level, proposal.title, JSON.stringify(proposal.changes), Number(proposal.afterReading), proposal.stopAsking ?? null, proposal.status, proposal.outcome, proposal.createdAt, proposal.expiresAt, proposal.decidedAt);
     return tool === 'podcast_mark' ? this.proposalFind(proposal.id)! : proposal;
   }
 

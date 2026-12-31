@@ -394,6 +394,9 @@ test('article follow-up search proposes a cost card after reading, runs once on 
   assert.deepEqual(cont?.feeds, [{ title: 'AI Safety Oversight Feed', url: 'https://oversight.synthetic-host.org/feed.xml' }]);
   assert.equal(calls.length, 1, 'cascading web_search in continuation did not run');
   assert.equal(runtime.results.at(-1)?.status, 'refused');
+  assert.ok(cont?.timing && !('now' in cont.timing), 'the summary keeps how it went too, once it ends');
+  assert.ok(cont.timing.steps.every(step => step.step !== 'writing' || step.label === 'Writing the summary'));
+  assert.ok(cont.timing.steps.every(step => step.step !== 'waiting' || step.label === 'Waiting for the local model'));
 });
 
 test('local-model unnamed search resolves sole/default provider into a cost card, respects busy check, and falls back cleanly without a ready runtime', async t => {
@@ -562,7 +565,7 @@ test('search intent parser blocks negation, library-only scope, opinion verbs, r
   assert.equal(webSearchDecision('What are other outlets saying about this?', 'native', 'Kwanzaa celebrations').action, 'confirm');
 });
 
-test('pending web_search ends turn cleanly before done, retryable busy leaves card open, and approval holds lock/lease through search and continuation', async t => {
+test('pending web_search ends turn cleanly before done, and approval holds lock/lease through search and continuation', async t => {
   const { service, calls, state } = library(t, { keys: false });
   service.credentialSet('brave.apiKey', KEYS.brave);
   await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
@@ -592,23 +595,16 @@ test('pending web_search ends turn cleanly before done, retryable busy leaves ca
   const run = await agent.begin({ question: 'Let me know about other stories about Kwanzaa around the web.' });
   const events = [];
   let proposal;
-  let midTurnOutcome;
   let doneStatus;
   for await (const event of run(new AbortController().signal)) {
     events.push(event);
-    if (event.type === 'proposal') {
-      proposal = event.proposal;
-      // Clicking Yes BEFORE `done` must return retryable: true and leave the proposal open in SQLite!
-      midTurnOutcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
-    }
+    if (event.type === 'proposal') proposal = event.proposal;
     if (event.type === 'done') {
       doneStatus = await agent.status();
     }
   }
   assert.ok(proposal);
-  assert.equal(midTurnOutcome.status, 'unavailable');
-  assert.equal(midTurnOutcome.retryable, true, 'busy contention marks outcome retryable');
-  assert.equal(agent.readProposal(proposal.id).status, 'open', 'card stays open on retryable busy');
+  assert.equal(agent.readProposal(proposal.id).status, 'open');
   assert.equal(doneStatus.busy, false, 'active lock is released BEFORE done is yielded');
   assert.equal(events.some(e => e.type === 'error'), false, 'pending web_search stop is not an error');
   const chatId = events.find(e => e.type === 'started').chatId;
@@ -662,6 +658,86 @@ test('pending web_search ends turn cleanly before done, retryable busy leaves ca
   // First call (attacker.example) was refused; second call (kwanzaa.synthetic-host.org) was refused because only 1 call is allowed; attacker never suggested.
   assert.equal(runtime.results.at(-3)?.status, 'refused');
   assert.equal(Boolean(cont?.shows?.some(s => s.address === 'attacker.example')), false);
+});
+
+test('a yes while its answer is still being written is kept, and the search runs once that answer ends', async t => {
+  const { service, calls, state } = library(t, { keys: false });
+  service.credentialSet('brave.apiKey', KEYS.brave);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+  state.answer = () => ({ web: { results: [{ title: 'Kwanzaa Guide', url: 'https://kwanzaa.synthetic-host.org/guide', description: 'Holiday history.' }] } });
+  const runtime = new ScriptedRuntime([
+    [
+      { call: { name: 'web_search', args: { query: 'Kwanzaa stories' } } },
+      // A model takes a while to write its last words after the card is up.
+      { wait: 150 },
+      { say: 'Approve the search card below and I\'ll summarize the results.' },
+    ],
+    [{ say: 'Read [Kwanzaa Guide](https://kwanzaa.synthetic-host.org/guide).' }],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const run = await agent.begin({ question: 'Let me know about other stories about Kwanzaa around the web.' });
+  let chatId;
+  let early;
+  let settledEarly = false;
+  let answerWhenSearched;
+  const baseFetcher = service.keyedFetcher;
+  service.keyedFetcher = async (provider, url, options) => {
+    answerWhenSearched = agent.readChat(chatId).messages.items.find(m => m.role === 'assistant');
+    return baseFetcher(provider, url, options);
+  };
+  for await (const event of run(new AbortController().signal)) {
+    if (event.type === 'started') chatId = event.chatId;
+    if (event.type === 'proposal') {
+      // The person says yes the moment the card shows, while the model is still writing.
+      early = agent.decide(event.proposal.id, { digest: event.proposal.digest, decision: 'apply' });
+      void early.then(() => { settledEarly = true; });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(settledEarly, false, 'the yes waits rather than being turned away');
+      assert.equal(agent.readProposal(event.proposal.id).status, 'open', 'nothing runs while the answer is being written');
+      assert.equal(calls.length, 0);
+    }
+  }
+  const outcome = await early;
+  assert.equal(outcome.status, 'applied', 'the early yes runs the search');
+  assert.ok(outcome.continuationMessageId);
+  assert.equal(calls.length, 1, 'searched once');
+  assert.equal(answerWhenSearched?.complete, true, 'the search started only after the answer ended');
+  assert.match(answerWhenSearched?.text ?? '', /Approve the search card/, 'and the answer was not cut short');
+  let continuation;
+  for (let i = 0; i < 60; i += 1) {
+    continuation = agent.readChat(chatId).messages.items.find(m => m.id === outcome.continuationMessageId);
+    if (continuation?.complete) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(continuation?.complete, true);
+  assert.match(continuation?.text ?? '', /Kwanzaa Guide/);
+});
+
+test('a yes on a search card while another chat is answering is turned away for now, and the card stays open', async t => {
+  const { service, calls, state } = library(t, { keys: false });
+  service.credentialSet('brave.apiKey', KEYS.brave);
+  await service.localModelConfigUpdate({ baseUrl: 'http://127.0.0.1:1234/v1', searchProvider: 'brave' });
+  state.answer = () => ({ web: { results: [] } });
+  const runtime = new ScriptedRuntime([
+    [{ call: { name: 'web_search', args: { query: 'Kwanzaa stories' } } }],
+    [{ hang: true }],
+  ], { id: 'local-model', name: 'Local model' });
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const first = await agent.begin({ question: 'Let me know about other stories about Kwanzaa around the web.' });
+  let proposal;
+  for await (const event of first(new AbortController().signal)) if (event.type === 'proposal') proposal = event.proposal;
+  const other = await agent.begin({ question: 'What is new?', fresh: true });
+  const stop = new AbortController();
+  const draining = (async () => { for await (const _event of other(stop.signal)) { /* It hangs until stopped. */ } })();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const outcome = await agent.decide(proposal.id, { digest: proposal.digest, decision: 'apply' });
+  assert.equal(outcome.status, 'unavailable');
+  assert.equal(outcome.retryable, true);
+  assert.match(outcome.message, /another chat/);
+  assert.equal(agent.readProposal(proposal.id).status, 'open');
+  assert.equal(calls.length, 0);
+  stop.abort();
+  await draining;
 });
 
 test('Stop cancels in-flight approved search, zero-result search skips continuation, continuation errors persist, and startup recovers abandoned working cards', async t => {
@@ -818,20 +894,44 @@ test('Round 2 hardening: strict provider/negation/operator rules, pinned default
   assert.match(fcRefused.reason, /not to use Firecrawl/);
   assert.equal(calls.length, 0);
 
-  // 3. Shared 4-search cap counts both immediate runs and newly proposed pending web_search cards in the same answer.
+  // 3. An answer gets one search card, and the shared 4-search cap counts both immediate runs and that card.
   const capRt = new ScriptedRuntime([[
     { call: search('brave', 'lamps') },
     { call: search('brave', 'lamps alpha') },
     { call: search('brave', 'lamps beta') },
-    { call: search('brave', 'lamps gamma') },
+    { call: search('brave', 'lamps alpha') },
+    { call: search('brave', 'lamps') },
+    { call: search('brave', 'lamps') },
     { call: search('brave', 'lamps') },
     { say: 'Done.' },
   ]], { id: 'claude-code', name: 'Claude Code' });
   const capAgent = new Agent(service, { runtimes: [capRt] });
   const capRun = await capAgent.begin({ question: 'Search Brave for lamps' });
-  for await (const _e of capRun(new AbortController().signal)) { /* drain */ }
-  assert.deepEqual(capRt.results.map(r => r.status), ['ok', 'pending', 'pending', 'pending', 'refused']);
-  assert.match(capRt.results[4].reason, /enough paid reads/);
+  const capCards = [];
+  for await (const event of capRun(new AbortController().signal)) if (event.type === 'proposal') capCards.push(event.proposal);
+  assert.deepEqual(capRt.results.map(r => r.status), ['ok', 'pending', 'refused', 'pending', 'ok', 'ok', 'refused']);
+  assert.match(capRt.results[2].reason, /already has a search card/);
+  assert.match(capRt.results[6].reason, /enough paid reads/, 'a refused card and a repeated one take no slot');
+  assert.deepEqual(capCards.map(card => card.changes[0]), ['Query: lamps alpha']);
+
+  // Several searches asked for together, before any of them hears back, still make one card, and the next answer gets its own.
+  const together = new ScriptedRuntime([], { id: 'codex', name: 'Codex' });
+  together.turn = async function* (input) {
+    this.results.push(...await Promise.all(['lilac', 'lilac pruning', 'lilac pruning season'].map(query => input.callTool('web_search', { provider: 'brave', query }))));
+    yield { type: 'text', text: 'Approve the card.' };
+  };
+  const togetherAgent = new Agent(service, { runtimes: [together] });
+  const cardsIn = async request => {
+    const cards = [];
+    const run = await togetherAgent.begin(request);
+    let chatId;
+    for await (const event of run(new AbortController().signal)) { if (event.type === 'started') chatId = event.chatId; if (event.type === 'proposal') cards.push(event.proposal.changes[0]); }
+    return { cards, chatId };
+  };
+  const firstAnswer = await cardsIn({ question: 'Use Brave to find more articles about this' });
+  assert.deepEqual(firstAnswer.cards, ['Query: lilac']);
+  assert.deepEqual(together.results.map(result => result.status), ['pending', 'refused', 'refused']);
+  assert.deepEqual((await cardsIn({ question: 'Use Brave to find even more about this', chatId: firstAnswer.chatId })).cards, ['Query: lilac']);
 
   // 4. Mixed task ("Search the web about this and also list my library items") completes BOTH without aborting items_list.
   const mixedRt = new ScriptedRuntime([[
@@ -1111,7 +1211,7 @@ test('refused concurrent web searches do not consume paid-read budget and progra
   assert.equal(progResults[0]?.status, 'refused');
   assert.equal(progResults[0]?.reason, 'Only a person can run web searches, and a program sent this message.');
 
-  // 3. Duplicate and proposal-cap-refused web_search cards refund both webSearchTotal and paidReads.
+  // 3. A repeated search card, and ones refused because an answer gets one, refund both webSearchTotal and paidReads.
   const dupResults = [];
   const dupRt = {
     id: 'local-model', name: 'Local model',
@@ -1131,8 +1231,8 @@ test('refused concurrent web searches do not consume paid-read budget and progra
   for await (const _e of dupRun(new AbortController().signal)) { /* drain */ }
   assert.deepEqual(
     dupResults.map(r => r.status),
-    ['pending', 'pending', 'pending', 'pending', 'refused', 'ok'],
-    'duplicate and cap-refused proposals refund webSearchTotal and paidReads so the 4th direct search still runs',
+    ['pending', 'pending', 'refused', 'refused', 'refused', 'ok'],
+    'repeated and refused cards refund webSearchTotal and paidReads, so the direct search still runs',
   );
 });
 

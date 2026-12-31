@@ -9,7 +9,7 @@ import { podcastLinks } from './podcast-audio.js';
  * up with exactly what this file makes, so the two can't drift apart. When a version ships to a real library, save its
  * schema as `test/fixtures/schema-N.sql`, definitions only, so that test keeps upgrading from it.
  */
-export const SCHEMA_VERSION = 48;
+export const SCHEMA_VERSION = 50;
 
 /**
  * The oldest version this app upgrades. Everything before it was made while the app was being built, before its first
@@ -371,6 +371,8 @@ CREATE TABLE agent_messages (
   complete INTEGER NOT NULL DEFAULT 1, error TEXT, created_at TEXT NOT NULL, read_untrusted INTEGER NOT NULL DEFAULT 0, model TEXT, chosen INTEGER NOT NULL DEFAULT 0, feeds TEXT NOT NULL DEFAULT '[]',
   shows TEXT NOT NULL DEFAULT '[]',
   links TEXT NOT NULL DEFAULT '[]',
+  timing TEXT,
+  help TEXT NOT NULL DEFAULT '[]',
   UNIQUE(chat_id, seq)
   );
 CREATE TABLE agent_proposals (
@@ -379,7 +381,7 @@ CREATE TABLE agent_proposals (
   level TEXT NOT NULL, title TEXT NOT NULL, changes TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('open', 'working', 'applied', 'declined', 'failed', 'expired')),
   outcome TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, decided_at TEXT
-  , after_reading INTEGER NOT NULL DEFAULT 0);
+  , after_reading INTEGER NOT NULL DEFAULT 0, stop_asking TEXT);
 CREATE INDEX agent_chats_updated ON agent_chats(updated_at DESC);
 CREATE INDEX agent_proposals_chat ON agent_proposals(chat_id, created_at);
 CREATE TABLE agent_search_docs (
@@ -770,4 +772,9 @@ export const STEPS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
   },
   // Verified web search result URLs kept with the message that found them (never populated on chat import).
   48: db => db.exec("ALTER TABLE agent_messages ADD COLUMN links TEXT NOT NULL DEFAULT '[]'"),
+  // How long an answer took and where the time went. Answers from before have none.
+  49: db => db.exec('ALTER TABLE agent_messages ADD COLUMN timing TEXT'),
+  // The settings and user guide sections an answer pointed to, and the confirmation switch a card can offer to turn off.
+  50: db => db.exec(`ALTER TABLE agent_messages ADD COLUMN help TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE agent_proposals ADD COLUMN stop_asking TEXT;`),
 };

@@ -8,9 +8,10 @@ mod speech;
 pub mod stage;
 mod tailscale;
 mod updater;
+mod voice;
 mod web_process;
 
-use browser::{PageState, Pane, PaneAction, PaneBounds};
+use browser::{PageState, Pane, PaneAction, PaneBounds, ReaderAction, ReaderLook, ReaderOutcome};
 use serde::Serialize;
 use server::{ServerManager, ServerPaths, ServerStatus};
 use settings::{Overrides, Settings, SettingsChange};
@@ -89,7 +90,11 @@ fn make_main_window(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
     }
     let server_address = tauri::is_dev().then(|| app.config().build.dev_url.clone()).flatten();
     // Only the scheme, because a refused address can hold whatever a page chose to send.
-    stage::guarded(WebviewWindowBuilder::from_config(app, &window)?, server_address, |url| eprintln!("The app window refused to go to a {} address.", url.scheme())).build()?;
+    stage::guarded(WebviewWindowBuilder::from_config(app, &window)?, server_address, |url| eprintln!("The app window refused to go to a {} address.", url.scheme()))
+        // The microphone, camera, and location are refused to the window and anything in it, with no prompt. Voice input
+        // records in the shell, and the window only gets the words back.
+        .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny)
+        .build()?;
     Ok(())
 }
 
@@ -102,6 +107,7 @@ fn open_without_home(app: &AppHandle) {
     // The new window opens on Today, so it has no page to say it's alive for.
     app.state::<AppState>().home_watch.lock().unwrap().stop();
     let _ = speech::stop(app);
+    voice::cancel_all();
     browser::close(app);
     let app = app.clone();
     // On a thread of its own, because finding the window's content process waits on the main thread.
@@ -171,6 +177,31 @@ fn speech_stop(app: AppHandle) -> Result<(), String> {
     speech::stop(&app)
 }
 
+/// Voice input: which Whisper models are in the models folder, which one a recording uses, and the microphone's permission.
+#[tauri::command]
+fn voice_status(state: tauri::State<'_, AppState>) -> voice::VoiceStatus {
+    voice::status(&state.current().voice_input)
+}
+
+/// Starts recording for the mic beside a message box. Asks for the microphone the first time, which can wait on the person.
+#[tauri::command]
+async fn voice_start(app: AppHandle, request: voice::VoiceStart) -> Result<(), String> {
+    let settings = app.state::<AppState>().current().voice_input;
+    tauri::async_runtime::spawn_blocking(move || voice::start(&app, &settings, request)).await.map_err(|_| "Could not start recording.".to_string())?
+}
+
+/// Stops recording and answers with the words, transcribed on this computer. The audio is dropped.
+#[tauri::command]
+async fn voice_stop(app: AppHandle, id: u64) -> Result<voice::VoiceText, String> {
+    let settings = app.state::<AppState>().current().voice_input;
+    tauri::async_runtime::spawn_blocking(move || voice::stop(&settings, id)).await.map_err(|_| "Could not turn that into text.".to_string())?
+}
+
+#[tauri::command]
+async fn voice_cancel(id: u64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || voice::cancel(id)).await;
+}
+
 /// Feed links are untrusted, so the window can only ask for plain public web addresses.
 fn external_url(value: &str) -> Result<Url, String> {
     let url = Url::parse(value).map_err(|_| "That link is not a valid address.".to_string())?;
@@ -189,8 +220,8 @@ fn open_external(app: AppHandle, url: String) -> Result<(), String> {
 
 // Async, because building a webview from a command on the main thread can deadlock on Windows.
 #[tauri::command]
-async fn browser_open(app: AppHandle, url: String) -> Result<PageState, String> {
-    browser::open(&app, &url)
+async fn browser_open(app: AppHandle, url: String, continues: Option<bool>) -> Result<PageState, String> {
+    browser::open(&app, &url, continues.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -198,9 +229,22 @@ fn browser_place(app: AppHandle, bounds: Option<PaneBounds>) -> Result<(), Strin
     browser::place(&app, bounds)
 }
 
+/// Whether the page moved. When it can't, the window's arrows go on to a place instead.
 #[tauri::command]
-fn browser_go(app: AppHandle, action: PaneAction) -> Result<(), String> {
+fn browser_go(app: AppHandle, action: PaneAction) -> Result<bool, String> {
     browser::go(&app, action)
+}
+
+/// Reading mode for the open page. Async, because it waits for the page to answer.
+#[tauri::command]
+async fn browser_reader(app: AppHandle, action: ReaderAction, look: Option<ReaderLook>, auto: Option<bool>) -> Result<ReaderOutcome, String> {
+    browser::reader(&app, action, look, auto.unwrap_or(false)).await
+}
+
+/// Reads one part of reading mode's article aloud with the Mac's own voice. The article's words stay in the shell.
+#[tauri::command]
+fn browser_reader_listen(app: AppHandle, request: browser::ReaderListen) -> Result<browser::ReaderListening, String> {
+    browser::listen(&app, request)
 }
 
 #[tauri::command]
@@ -208,8 +252,10 @@ fn browser_close(app: AppHandle) {
     browser::close(&app);
 }
 
+/// What the page is now. It also looks at the page's history again, and says so with the next state if that moved.
 #[tauri::command]
 fn browser_state(app: AppHandle) -> PageState {
+    browser::check_history(&app);
     browser::state(&app)
 }
 
@@ -502,6 +548,14 @@ fn take_sign_in_review(state: tauri::State<'_, AppState>) -> Option<String> {
     state.server.take_sign_in_review()
 }
 
+const GO_BACK: &str = "go-back";
+const GO_FORWARD: &str = "go-forward";
+
+/// Back or Forward from the menu, for the window's arrows to do. The window knows where they go.
+fn go_from_menu(app: &AppHandle, by: i8) {
+    let _ = app.emit_to(tauri::EventTarget::webview("main"), "go", by);
+}
+
 fn trigger_update_check(app: &AppHandle) {
     show_main(app);
     let _ = app.emit_to(tauri::EventTarget::webview("main"), "check-for-updates", ());
@@ -514,6 +568,13 @@ fn install_app_menu(app: &AppHandle) -> tauri::Result<()> {
         let check_updates = MenuItemBuilder::with_id("check-updates", "Check for Updates…").build(app)?;
         app_submenu.insert(&check_updates, 1)?;
     }
+    // The menu has the keys even while a page has the keyboard, which the window's own shortcuts never see.
+    let back = MenuItemBuilder::with_id(GO_BACK, "Back").accelerator("CmdOrCtrl+[").build(app)?;
+    let forward = MenuItemBuilder::with_id(GO_FORWARD, "Forward").accelerator("CmdOrCtrl+]").build(app)?;
+    let go = tauri::menu::SubmenuBuilder::new(app, "Go").item(&back).item(&forward).build()?;
+    let items = menu.items()?;
+    let window_menu = items.iter().position(|item| matches!(item, MenuItemKind::Submenu(submenu) if submenu.text().is_ok_and(|text| text == "Window")));
+    menu.insert(&go, window_menu.unwrap_or(items.len()))?;
     app.set_menu(menu)?;
     Ok(())
 }
@@ -598,6 +659,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![BACKGROUND_ARG])))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol(stage::SCHEME, |context, request| stage::respond(context.webview_label(), request.uri().path()))
+        .register_uri_scheme_protocol(browser::READER_SCHEME, |context, request| browser::reader_respond(context.app_handle(), context.webview_label(), request.uri().path()))
         .setup(move |app| {
             let handle = app.handle().clone();
             make_main_window(&handle, None)?;
@@ -670,10 +732,11 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "check-updates" {
-                trigger_update_check(app);
-            }
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "check-updates" => trigger_update_check(app),
+            GO_BACK => go_from_menu(app, -1),
+            GO_FORWARD => go_from_menu(app, 1),
+            _ => {}
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -684,6 +747,8 @@ pub fn run() {
                     // Otherwise a video keeps playing with nothing on screen.
                     browser::close(window.app_handle());
                 }
+                // A microphone left on with no window to stop it would keep listening.
+                voice::cancel_all();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -709,6 +774,8 @@ pub fn run() {
             browser_open,
             browser_place,
             browser_go,
+            browser_reader,
+            browser_reader_listen,
             browser_close,
             browser_state,
             home_frame,
@@ -717,6 +784,10 @@ pub fn run() {
             speech_voices,
             speech_speak,
             speech_stop,
+            voice_status,
+            voice_start,
+            voice_stop,
+            voice_cancel,
             update_status,
             check_for_update,
             install_update,
@@ -727,6 +798,7 @@ pub fn run() {
         RunEvent::ExitRequested { code: None, api, .. } if app.try_state::<AppState>().is_some_and(|state| state.replacing_window.load(Ordering::SeqCst)) => api.prevent_exit(),
         RunEvent::Exit => {
             let _ = speech::stop(app);
+            voice::cancel_all();
             if let Some(state) = app.try_state::<AppState>() {
                 state.server.stop();
             }

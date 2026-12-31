@@ -98,10 +98,10 @@ Reading one article or listening to one episode now means getting past pop-ups, 
 
 | | |
 | --- | --- |
-| **Reading** | A section for each kind of source: Websites, Podcasts, YouTube, and People, plus Saved and an Everything archive. Full articles for feeds that only send a summary, folders, full-text search, Read Aloud, and keyboard shortcuts throughout. |
+| **Reading** | A section for each kind of source: Websites, Podcasts, YouTube, and People, plus Saved and an Everything archive. Full articles for feeds that only send a summary, reading mode for web pages, folders, full-text search, Read Aloud, and keyboard shortcuts throughout. |
 | **Adding sources** | A setup guide on first run, a directory you browse by category, Apple Podcasts search, any pasted link, OPML files, and Google Takeout for YouTube. |
 | **Home** (macOS) | Today's selection as a page of its own, as a front page, a newspaper, cards, and more. Choose a theme, or ask the agent for a new look, with Undo. |
-| **The agent** | Ask across articles, transcripts, notes, and posts, with citations. Everyday edits you ask for happen at once with Undo, and anything that spends, sends, or removes waits for your Yes on a card. Notes, automations, and audio briefings too. |
+| **The agent** | Ask across articles, transcripts, notes, and posts, with citations, typed or spoken (your voice becomes text on your own computer). Ask what you can change, and the setting appears under the answer. Everyday edits you ask for happen at once with Undo, and anything that spends, sends, or removes waits for your Yes on a card. Notes, automations, and audio briefings too. |
 | **Your devices** | One click shares the library on your tailnet. Each phone, iPad, or computer is approved on the host, and you choose what it may do. |
 | **Your data** | Weekly backups for a new library, Restore from the app, retention rules, OPML export, and saved keys encrypted with your system's credential store. |
 
@@ -121,7 +121,7 @@ Every release includes `SHA256SUMS.txt`, and every update is checked against the
 
 ### Build from source
 
-You need Node.js 24 or newer, Rust, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
+You need Node.js 24 or newer, Rust, the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system, and CMake, which builds whisper.cpp into the app for voice input (`brew install cmake` on a Mac; on Debian or Ubuntu also `libclang-dev` and `libasound2-dev`).
 
 ```bash
 git clone https://github.com/chrisvanbuskirk/fn-internet.git

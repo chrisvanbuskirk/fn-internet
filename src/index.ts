@@ -42,5 +42,5 @@ export function createAgent(service: InternetService, options: { paths?: AgentCl
       generation: () => service.localModelGeneration(),
     },
   });
-  return { detector, agent: new Agent(service, { runtimes: [new ClaudeCodeRuntime({ ...shared, apiKey: () => service.claudeApiKey() }), new CodexRuntime(shared), new GrokRuntime(shared), localModel] }) };
+  return { detector, agent: new Agent(service, { runtimes: [new ClaudeCodeRuntime({ ...shared, apiKey: () => service.claudeApiKey(), apiKeyLocked: () => service.claudeApiKeyLocked() }), new CodexRuntime(shared), new GrokRuntime(shared), localModel] }) };
 }

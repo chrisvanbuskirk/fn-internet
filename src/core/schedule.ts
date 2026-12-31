@@ -184,6 +184,9 @@ export class RefreshScheduler {
   private offlineTries = 0;
   private lastTickAt: number;
   private running = false;
+  private ticking = false;
+  /** Something changed that lets work through which a refresh would have left. */
+  private again = false;
   private stopped = true;
   private lastRunAt: string | null = null;
   private lastOk: boolean | null = null;
@@ -216,6 +219,20 @@ export class RefreshScheduler {
   }
 
   /**
+   * Collects what's still due now rather than at the next hour, once what kept it from being collected has gone, such as
+   * saved keys being locked. With nothing due it does nothing.
+   */
+  catchUp(): void {
+    if (this.stopped) return;
+    if (this.running) { this.again = true; return; }
+    if (!this.options.anyDue()) return;
+    this.retryAt = this.now();
+    if (this.ticking) return;
+    clearTimeout(this.timer);
+    void this.tick();
+  }
+
+  /**
    * Whether a refresh is about to run: its hour has come, or it's to be tried again shortly. This isn't the same as
    * something being due. What a refresh leaves for the next hour, such as X once the day's allowance is spent or a
    * service that's down, stays due without another refresh coming for it.
@@ -238,6 +255,7 @@ export class RefreshScheduler {
 
   private async tick(): Promise<void> {
     if (this.stopped) return;
+    this.ticking = true;
     const now = this.now();
     // A wall-clock jump much larger than one tick means the machine woke from sleep: give Wi-Fi fresh 1-minute retries.
     if (now - this.lastTickAt > TICK_MS * 2) this.offlineTries = 0;
@@ -256,8 +274,9 @@ export class RefreshScheduler {
       const work = this.fire();
       this.options.track?.(work);
       await work;
-      if (this.stopped) return;
     }
+    this.ticking = false;
+    if (this.stopped) return;
     // Wall-clock polling notices a slot that passed during sleep; a long timer would not.
     const after = this.next();
     const wait = after === null ? TICK_MS : Math.max(0, Math.min(TICK_MS, after - this.now()));
@@ -294,6 +313,8 @@ export class RefreshScheduler {
         this.due = nextRun(this.options.hours(), after);
         // If a scheduled slot passed while a sleep-interrupted refresh was unwinding, catch up on the next tick instead of skipping it.
         if (retryIn === null && nextWhileRunning !== null && nextWhileRunning <= after && this.options.anyDue()) retryIn = TICK_MS;
+        if (retryIn === null && this.again && this.options.anyDue()) retryIn = 0;
+        this.again = false;
         this.retryAt = retryIn === null ? null : after + retryIn;
       }
     }

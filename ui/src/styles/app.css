@@ -312,8 +312,18 @@ main { flex: 1; min-height: 0 }
 .home-answers-bar { display: flex; align-items: center; justify-content: space-between; padding: 2px 0 6px; font-size: 12.5px; color: var(--text-2) }
 .working { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--text-2); font-size: 12.5px }
 .working-stop { margin-left: 4px; font-size: 12px }
+/* What an answer is doing: the step in the server's words, its time, the answer's time, and the steps before it. */
+.activity { display: grid; gap: 2px; margin: 8px 0 }
+.activity-line { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text-2); font-size: 12.5px; font-variant-numeric: tabular-nums }
+.activity-line [role="status"] { color: var(--text) }
+.activity-total { margin-left: auto; color: var(--text-3) }
+.activity-trail { margin: 0 0 0 34px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.answer-timing { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-left: 8px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums }
+.answer-timing .text-btn { color: var(--text-2); font-size: 12px }
+.answer-steps { display: grid; gap: 2px; margin: 4px 0 0; padding-left: 20px; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums }
 .orbit { flex: none }
-.home:not(.has-item) .home-answers .turn > .answer > .working { display: none }
+.home:not(.has-item) .home-answers .turn > .answer > .working,
+.home:not(.has-item) .home-answers .turn > .answer > .activity { display: none }
 .home-working { position: absolute; top: 12px; right: 14px; z-index: 2; display: flex; align-items: center; gap: 10px; margin: 0; padding: 6px 16px 6px 6px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--bg); color: var(--text); font-size: 13px; font-weight: 500; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); pointer-events: none }
 .home-pane { position: absolute; inset: 0 0 0 auto; width: min(560px, 82%); border-left: 1px solid var(--line-strong); box-shadow: -12px 0 32px rgba(0, 0, 0, .14) }
 .home-time input[type="time"] { width: 132px; height: 28px; border-radius: 7px; font-variant-numeric: tabular-nums }
@@ -670,6 +680,35 @@ html[data-platform="mac"] .side-top { padding-left: 76px }
 p.ask-bar.chat-composer { padding-block: 12px }
 .chat-composer .ask-row textarea { min-height: 46px; padding: 12px 48px 12px 14px; border-radius: 16px; background: var(--raised); font-size: 14px; line-height: 1.45; box-shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 6px 20px rgba(0, 0, 0, .07) }
 .chat-composer .ask-row .send-btn { top: auto; right: 9px; bottom: 9px }
+/* The mic sits just left of Send, and the box leaves room for both. Its ring grows with how loud the voice is. */
+.ask-row.has-mic input { padding-right: 64px }
+.ask-row.has-mic textarea { padding-right: 64px }
+.chat-composer .ask-row.has-mic textarea { padding-right: 82px }
+.ask-row .mic-btn { right: 32px; border-radius: 50% }
+.chat-composer .ask-row .mic-btn { top: auto; right: 41px; bottom: 9px }
+.mic-btn.is-live, .mic-btn.is-live:hover:not(:disabled) { background: var(--error); color: var(--bg); box-shadow: 0 0 0 calc(2px + var(--level, 0) * 7px) var(--error-soft); transition: box-shadow 60ms linear }
+/* While it listens, the box shows the bars and the time, and what was typed waits, unseen, under them. */
+.ask-row.is-voice input, .ask-row.is-voice textarea { color: transparent; caret-color: transparent }
+.ask-row.is-voice input::placeholder, .ask-row.is-voice textarea::placeholder { color: transparent }
+.voice-surface { position: absolute; top: 1px; bottom: 1px; left: 1px; right: 64px; display: flex; align-items: center; gap: 8px; padding-left: 10px; pointer-events: none; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums }
+.chat-composer .voice-surface { right: 80px; padding-left: 14px; font-size: 13px }
+.voice-surface .voice-time { flex: none; min-width: 2.4em }
+.voice-wave { flex: 1; min-width: 0; height: 20px; color: var(--text); -webkit-mask-image: linear-gradient(to right, transparent, #000 36px); mask-image: linear-gradient(to right, transparent, #000 36px) }
+.chat-composer .voice-wave { height: 28px }
+.voice-surface.is-starting .voice-dot { background: var(--text-3); animation: none }
+.voice-state { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; margin: 4px 2px 0; color: var(--text-2); font-size: 11.5px; font-variant-numeric: tabular-nums }
+.voice-state.is-problem { color: var(--error); line-height: 1.4 }
+/* While it listens, its line covers the footer's, which keeps its place, so the mic doesn't move under the pointer. */
+.ask-foot { position: relative }
+.ask-foot > .ask-state[aria-hidden="true"] { visibility: hidden }
+.ask-foot > .voice-state { position: absolute; inset: 0; margin: 0; padding: 0 2px; flex-wrap: nowrap; overflow: hidden; white-space: nowrap }
+.chat-composer .ask-foot > .voice-state { padding: 0 6px }
+.voice-state .text-btn { font-size: inherit }
+.voice-hint { color: var(--text-3) }
+.voice-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--error); animation: chip-await 1.2s ease-in-out infinite }
+.voice-state.is-quiet { color: var(--warn) }
+.chat-composer .voice-state.is-problem { margin: 6px 6px 0 }
+@media (prefers-reduced-motion: reduce) { .voice-dot { animation: none } .mic-btn.is-live { transition: none } }
 .chat-composer .ask-state { margin: 6px 6px 0 }
 .chat-composer .ask-notice { padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised) }
 .ask-whole { display: flex; align-items: center; gap: 6px; margin: 6px 2px 0; color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere }
@@ -689,18 +728,50 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .question-text { min-width: 0; max-width: 100%; padding: 8px 14px 9px; border-radius: 18px 18px 5px 18px; background: var(--bubble); font-size: 14px; font-weight: 450; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
 .answer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; scroll-margin-bottom: 16px }
 .answer-text { margin: 0; font-size: 14.5px; line-height: 1.62; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
-.answer-md { display: grid; gap: 10px; white-space: normal }
-.answer-md p { margin: 0; white-space: pre-wrap }
-.answer-md h3 { margin: 4px 0 0; font-size: 15.5px; font-weight: 600; line-height: 1.35 }
-.answer-md h4 { margin: 4px 0 0; font-size: 14.5px; font-weight: 600; line-height: 1.4 }
-.answer-md ul, .answer-md ol { display: grid; gap: 4px; margin: 0; padding-left: 20px }
+.answer-md { white-space: normal }
+/* More room around a section than inside it, so a long answer reads as parts. A heading sits close to what it names. */
+.answer-md > * { margin: 0 }
+.answer-md > * + * { margin-top: 12px }
+.answer-md p { white-space: pre-wrap }
+.answer-md h3 { font-size: 17px; font-weight: 650; line-height: 1.3; letter-spacing: -.008em }
+.answer-md h4 { font-size: 15px; font-weight: 650; line-height: 1.4 }
+.answer-md > * + h3 { margin-top: 28px }
+.answer-md > * + h4 { margin-top: 22px }
+.answer-md > h3 + * { margin-top: 10px }
+.answer-md > h4 + * { margin-top: 5px }
+.answer-md > h4 + h3, .answer-md > h4 + h4 { margin-top: 18px }
+.answer-md ul, .answer-md ol { padding-left: 22px }
+.answer-md ul { list-style: disc }
 .answer-md li { white-space: pre-wrap }
+.answer-md li + li { margin-top: 6px }
+.answer-md li::marker { color: var(--text-3) }
+.answer-md ol > li::marker { font-variant-numeric: tabular-nums; font-weight: 600 }
+.answer-md li[data-level="1"] { margin-left: 20px; list-style-type: circle }
+.answer-md li[data-level="2"] { margin-left: 40px; list-style-type: circle }
+.answer-md > ol + ul, .answer-md > ul + ul { margin-top: 6px }
+.answer-md > ul + ol, .answer-md > ol + ol { margin-top: 14px }
+/* Lines that each open with a label need no bullet as well. */
+.answer-md ul.is-labelled { padding-left: 0; list-style: none }
+.answer-md ul.is-labelled li[data-level] { margin-left: 22px; list-style: none }
+.answer-label { color: var(--text-2); font-size: .93em; font-weight: 600 }
+/* Where the words came from: the source's name, small and out of the way. Its title is in the tooltip. */
+.source-chip { display: inline-block; max-width: 100%; padding: 0 7px; border-radius: 6px; background: var(--active); color: var(--text-2); font-size: 11.5px; font-weight: 500; line-height: 18px; white-space: nowrap; vertical-align: 1px; cursor: pointer; transition: background .12s, color .12s }
+.source-chip:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text) }
+.source-chip-name { display: inline-block; max-width: 168px; overflow: hidden; text-overflow: ellipsis; vertical-align: top }
+.source-chip.is-awaited { width: 58px; height: 18px; vertical-align: -3px; cursor: default; animation: chip-await 1.4s ease-in-out infinite }
+.source-chip.is-awaited.is-title { width: 180px }
+.answer-sources { display: block; line-height: 24px }
+@keyframes chip-await { 50% { opacity: .45 } }
+/* Words fade in as they are let out (use-revealed-text.ts). Only opacity moves, so nothing shifts under the reader. */
+.word-in { animation: word-in .42s cubic-bezier(.2, .6, .3, 1) both }
+@keyframes word-in { from { opacity: 0 } }
+@media (prefers-reduced-motion: reduce) { .word-in, .source-chip.is-awaited { animation: none } }
 .answer-md strong { font-weight: 600 }
-.answer-md blockquote { margin: 0; padding: 2px 0 2px 12px; border-left: 2.5px solid var(--line-strong); color: var(--text-2); white-space: pre-wrap }
+.answer-md blockquote { padding: 2px 0 2px 12px; border-left: 2.5px solid var(--line-strong); color: var(--text-2); white-space: pre-wrap }
 .answer-md code { padding: 1px 5px; border-radius: 5px; background: var(--active); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em }
-.answer-md pre { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); overflow-x: auto; font-size: 12.5px; line-height: 1.5; white-space: pre }
+.answer-md pre { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); overflow-x: auto; font-size: 12.5px; line-height: 1.5; white-space: pre }
 .answer-md pre code { padding: 0; background: transparent; font-size: inherit }
-.answer-md hr { width: 100%; height: 1px; margin: 4px 0; border: 0; background: var(--line) }
+.answer-md hr { height: 1px; border: 0; background: var(--line) }
 .answer-table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--raised) }
 .answer-table { width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 1.45 }
 .answer-table th, .answer-table td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top }
@@ -713,14 +784,14 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .answer-ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px }
 .answer-ended p { flex: 1 1 220px; margin: 0; overflow-wrap: anywhere }
 .answer-error { padding: 8px 11px; border-radius: 9px; background: var(--error-soft) }
-.answer > .working { margin: 0 }
+.answer > .working, .answer > .activity { margin: 0 }
 /* A citation is a link in the sentence, so it wraps with the words around it. */
-.citation { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent); text-decoration-thickness: 1.5px; text-underline-offset: 3px; border-radius: 3px; cursor: pointer }
+.citation { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); text-decoration-thickness: 1px; text-underline-offset: 3px; border-radius: 3px; cursor: pointer }
 .citation:hover { color: var(--accent); text-decoration-color: currentColor }
 .citation-btn { display: inline; padding: 0; border: 0; background: transparent; font: inherit; text-align: left }
 .citation-gone { color: var(--text-3); text-decoration-color: var(--line-strong); cursor: default }
 .citation-gone:hover { color: var(--text-3); text-decoration-color: var(--line-strong) }
-.message-actions { display: flex; gap: 2px; margin: -6px -4px 0 }
+.message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: -6px -4px 0 }
 .question .message-actions { flex: none; margin: 0; opacity: 0; transition: opacity .12s }
 .question:hover .message-actions, .question:focus-within .message-actions { opacity: 1 }
 .message-action { display: inline-grid; place-items: center; width: 26px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3) }
@@ -772,6 +843,26 @@ p.ask-bar.ask-state { margin: 0; padding-block: 10px }
 .show-choices .dir-row { min-height: 44px; padding: 4px 0 }
 .show-choices .dir-row + .dir-row { border-top: 1px solid var(--line) }
 .found-feeds .tile { width: 36px; height: 36px; border-radius: 9px; background: var(--active); box-shadow: none; color: var(--text-2) }
+/* Settings and user guide sections an answer points to. A control shows today's value, and only a click changes it. */
+.answer-settings, .answer-guides { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none }
+.answer-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0 }
+.answer-setting .btn { display: inline-flex; align-items: center; gap: 5px }
+.answer-setting .hint { margin: 0; color: var(--text-2); font-size: 12px }
+.answer-setting.has-control { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised) }
+.answer-setting-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-size: 13px }
+.answer-setting-head .text-btn { color: var(--text-2); font-size: 12px }
+.answer-setting.has-control .look-tiles, .answer-setting.has-control .stepper { justify-content: flex-start }
+.answer-setting .form-section { margin: 0 -14px }
+.answer-setting .form-head { display: none }
+.answer-setting .form-group { background: transparent }
+.answer-guides { display: flex; flex-wrap: wrap; gap: 8px }
+.guide-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; max-width: 100%; padding: 4px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--raised); color: var(--text); font-size: 12.5px; text-align: left; overflow-wrap: anywhere }
+.guide-chip:hover { background: var(--hover) }
+.guide-chip svg { flex: none; color: var(--text-2) }
+/* The line under a card that offers to turn its kind of confirmation off, and what then happens. */
+.proposal-stop-asking { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12.5px }
+.proposal-stop-asking p { margin: 0 0 4px; color: var(--text-2); font-size: 12px; line-height: 1.45 }
+.proposal-stop-actions { display: flex; flex-wrap: wrap; gap: 14px }
 /* People offered after an @ in a message to the agent. */
 .mention-list { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0; display: grid; grid-template-columns: minmax(0, 1fr); max-height: 264px; margin: 0; padding: 4px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); box-shadow: 0 8px 28px rgba(0, 0, 0, .18); list-style: none }
 .mention-list li { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding: 4px 8px; border-radius: 7px; font-size: 13px; cursor: default }

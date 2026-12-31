@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, FileText, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
 import { agentApi, agentFree, ask, claimRetry, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
-import { automationStarterPrompts } from '../lib/composer-draft.ts';
+import { sampleContext, useSampleRequests } from '../lib/sample-requests.ts';
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
 import { excerptTime } from '../../../src/core/podcast-excerpts.ts';
@@ -15,10 +15,11 @@ import { useSpeech } from '../lib/speech.tsx';
 import { settledMessages } from '../lib/live-turn.ts';
 import { notReadyReason, storedRetryTarget } from '../lib/runtimes.ts';
 import type { AgentChat, AgentRuntimeStatus, AgentScope, AgentStatus, Automation, BackupFile, ChatMessage, ChatSearchHit, Item, Note, NoteAudioMeta, NoteAudioStatus, Page } from '../lib/types.ts';
-import { AgentSettingsLink, Answers, AskField, BusyElsewhere, FirstUseNotice, NotReady, runtimeChoices, RuntimeFooter, scheduleScrollToBottom, useCopy, useStickToBottom } from '../components/Ask.tsx';
+import { AgentSettingsLink, Answers, AskField, BusyElsewhere, FirstUseNotice, NotReady, runtimeChoices, RuntimeFooter, scheduleScrollToBottom, useCopy, useFollowWhileWriting, useStickToBottom } from '../components/Ask.tsx';
 import { ChatSoFar, loadChat, Message, messageCopy, useStoredChatPoll } from '../components/StoredChat.tsx';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from '../components/Menu.tsx';
 import { useMentions } from '../components/Mentions.tsx';
+import { useVoiceInput } from '../lib/voice-input.tsx';
 import { Empty, SearchBox, Segmented } from '../components/ui.tsx';
 
 type Tab = 'chats' | 'reading' | 'activity' | 'archived' | 'notes';
@@ -91,6 +92,7 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
     box.style.height = `${box.scrollHeight + 2}px`;
   }, [draft, noticed, runtime?.ready]);
   const mentions = useMentions(draft, setDraft, field);
+  const voice = useVoiceInput({ field, limit: MAX_COMPOSER_CHARS, onText: setDraft, disabled: !runtime?.ready });
   // Text handed over from the Browser view, Automations, or Command Palette targets a new chat once and waits to be finished.
   useEffect(() => {
     if (chat) return;
@@ -116,7 +118,8 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
   if (!noticed && runtime.ready) return <div className="ask-bar chat-composer"><FirstUseNotice runtime={runtime} choices={!chat?.runtime ? switcherChoices : undefined} onDone={() => markNoticeSeen(runtime.id)} /></div>;
   const send = () => {
     const question = draft.trim();
-    if (!question || busy || !runtime.ready) return;
+    // While the mic is on, Enter waits for the words rather than sending half a message.
+    if (!question || busy || !runtime.ready || voice.active) return;
     void agentFree().then(free => {
       if (!free) return;
       setDraft('');
@@ -125,21 +128,27 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
   };
   return (
     <form className="ask-bar chat-composer" onSubmit={event => { event.preventDefault(); send(); }}>
-      <div className="ask-row">
+      <div className={`ask-row${voice.button ? ' has-mic' : ''}${voice.surface ? ' is-voice' : ''}`}>
         <textarea ref={field} aria-label="Message" data-ask-field={chat ? `chat:${chat.id}` : 'agent'} rows={1} placeholder="Ask, or tell it what to change…" maxLength={MAX_COMPOSER_CHARS} value={draft} {...mentions.aria} onChange={event => setDraft(event.currentTarget.value)} onSelect={mentions.onSelect} onBlur={mentions.onBlur} onKeyDown={event => {
           if (mentions.onKeyDown(event)) return;
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
         }} />
         {mentions.list}
+        {voice.surface}
+        {voice.button}
         {busy
           ? <button type="button" className="icon-btn send-btn is-stop" title="Stop" aria-label="Stop" onClick={stopAsking}><Square size={11} fill="currentColor" /></button>
-          : <button type="submit" className="icon-btn send-btn" title="Send" aria-label="Send" disabled={!draft.trim() || !runtime.ready}><ArrowUp size={15} /></button>}
+          : <button type="submit" className="icon-btn send-btn" title="Send" aria-label="Send" disabled={!draft.trim() || !runtime.ready || voice.active}><ArrowUp size={15} /></button>}
       </div>
       <BusyElsewhere />
       {!runtime.ready && <NotReady runtime={runtime} />}
-      <p className="ask-state">
-        <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!chat?.runtime} model={model} onModelChange={setModel} busy={busy} />
-      </p>
+      <div className="ask-foot">
+        <p className="ask-state" aria-hidden={voice.status ? true : undefined}>
+          <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!chat?.runtime} model={model} onModelChange={setModel} busy={busy} />
+        </p>
+        {voice.status}
+      </div>
+      {voice.message}
     </form>
   );
 }
@@ -251,6 +260,7 @@ function Conversation({ chatId, foundMessage, status, reload, editing, actions, 
   const lastStoredId = messages.at(-1)?.id ?? '';
   const lastStoredTextLen = messages.at(-1)?.text.length ?? 0;
   const nearBottomRef = useStickToBottom(last, chatId);
+  useFollowWhileWriting(last, nearBottomRef, hasIncomplete && !running, lastStoredId);
   useEffect(() => {
     if (foundMessage || !messages.length) return;
     const firstForChat = initialScrolledChat.current !== chatId;
@@ -753,18 +763,10 @@ export function AgentView() {
   const under = (element: Element): MenuPlace => ({ x: 0, y: 0, under: element.getBoundingClientRect() });
   const onNotes = tab === 'notes';
   const presentKinds = new Set(sources.map(source => source.connectorId));
-  const starterPrompts = (() => {
-    const prompts: string[] = [];
-    if (sources.length > 0) prompts.push('Brief me on Today’s top stories');
-    if (presentKinds.has('rss') && status.readable.includes('rss')) prompts.push('What unread articles from my websites are worth reading?');
-    if (['x', 'bluesky', 'mastodon'].some(id => presentKinds.has(id) && status.readable.includes(id))) prompts.push('What are the people I follow talking about today?');
-    if (presentKinds.has('podcast') && status.readable.includes('podcast')) prompts.push('Summarize key ideas from my recent podcast transcripts');
-    if (status.readable.includes('saved-page')) prompts.push('Review my Saved links and group them by topic');
-    if (sources.length > 0) prompts.push('Which of my sources have been quiet or noisy lately?');
-    return prompts.slice(0, 6);
-  })();
-  const automationPrompts = automationStarterPrompts(presentKinds, status.readable, sources.length > 0);
-  const visiblePrompts = intent === 'automation' ? automationPrompts : starterPrompts;
+  // The requests a blank chat offers to send with one click: a different few each time one opens. Which can work is the core's.
+  const blank = !chatId && !note && !creatingNote;
+  const offering = blank && !unsent?.exchanges.length && Boolean(activeRuntime?.ready) && starterNoticeSeen;
+  const samplePrompts = useSampleRequests(intent === 'automation' ? 'automation' : 'chat', sampleContext(presentKinds, status.readable, activeRuntime), blank, offering);
   const sendStarter = (prompt: string) => {
     if (!activeRuntime?.ready || agentBusy) return;
     void agentFree().then(free => {
@@ -890,9 +892,9 @@ export function AgentView() {
                   title={intent === 'automation' ? 'Describe the automation you want' : 'Ask about your library, or ask it to change something'}
                   detail={intent === 'automation' ? 'Say what to run, which sources or folders to cover, and when. You can review and approve the card before anything is saved.' : 'Type @ for people or # for sources, folders, and notes. Changes wait for confirmation unless explicitly requested with Undo.'}
                 >
-                  {activeRuntime?.ready && starterNoticeSeen && visiblePrompts.length > 0 && (
+                  {offering && samplePrompts.length > 0 && (
                     <div className="starter-chips" role="group" aria-label="Suggested prompts">
-                      {visiblePrompts.map(prompt => (
+                      {samplePrompts.map(prompt => (
                         <button key={prompt} type="button" className="reply" disabled={agentBusy} onClick={() => sendStarter(prompt)}>{prompt}</button>
                       ))}
                     </div>

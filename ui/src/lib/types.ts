@@ -1,5 +1,6 @@
 export type { CitedItem, FullTextMode, InboxEvent, InboxPage, InboxRefresh, ItemFetchTextResult, Person, PeoplePage, SearchLink, SourceFetchTextResult, ThreadNode, ThreadView, PostDetails, PostLink, PostMedia, PostPerson, Item, ItemText, ItemPage, EditionItem, DailyEdition, Page, SyncResult, RefreshFailure, RefreshProgress, RefreshRun, RefreshRunDetail, RefreshScope, RefreshStartedBy, RefreshStep, AccountReconcileResult, KeysStatus, HomeDesignList, HomePageNode, HomeSchedule, HomeMore, HomeVersion, HomeView, OnboardingKind, OnboardingState, OnboardingStepId, OnboardingView } from '../../../src/core/types.ts';
 import type { AccountReconciliationStatus, AccountStatus, EditionItem, CitedItem, Item, Page, RefreshRunDetail, SearchLink, SyncResult } from '../../../src/core/types.ts';
+import type { ActivityNow, AnswerTiming } from '../../../src/core/agent-activity.ts';
 
 export type PublicSource = import('../../../src/core/types.ts').SourceView;
 export type Status = import('../../../src/core/types.ts').LibraryStatus & { syncing: boolean };
@@ -88,7 +89,24 @@ export interface HostSettings {
   keepRunning: boolean;
   agentCliPaths: { claude: string | null; codex: string | null; grok: string | null };
   podcastTools: { ffmpeg: string | null; ffprobe: string | null; whisper: string | null; model: string | null };
+  /** The mic beside a message box: a Whisper model's file name in the models folder, and a language code. Null picks for you. */
+  voiceInput?: VoiceInputChoice;
 }
+export interface VoiceInputChoice { model: string | null; language: string | null }
+/** What the shell says about voice input. Only the app's own window gets it. */
+export interface VoiceStatus {
+  /** A model is there, and the processor can run Whisper. */
+  available: boolean;
+  processor: boolean;
+  modelsFolder: string;
+  models: { name: string; bytes: number }[];
+  chosen: string | null;
+  model: string | null;
+  language: string | null;
+  microphone: 'granted' | 'denied' | 'restricted' | 'undetermined' | 'unknown';
+  gpu: boolean;
+}
+export interface VoiceText { text: string; heard: 'speech' | 'quiet' | 'silent'; seconds: number; transcribeMs: number }
 export interface AgentCliStatus {
   id: 'claude' | 'codex' | 'grok';
   name: string;
@@ -178,11 +196,19 @@ export type AgentImageSlot = import('../../../src/core/types.ts').AgentImageSlot
 export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true; imageSlot?: AgentImageSlot } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
 
 export interface PageError { kind: 'certificate' | 'load'; title: string; detail: string }
-export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null }
+/**
+ * `reader` says whether the pane shows reading mode, and `load` changes each time a page starts loading. `canGoBack` and
+ * `canGoForward` are the page's own history within this visit, which began when a page was opened from somewhere else
+ * in the app. `historyKnown` says the shell can tell, so the window's arrows can move the page first. Where it can't
+ * (Windows), the page keeps arrows of its own.
+ */
+export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null; reader: boolean; load: number; canGoBack: boolean; canGoForward: boolean; historyKnown: boolean }
 export interface OpenPageChange { address: string }
 export interface DirectorySearchChange { query: string; kind: OnlineDirectory['kind'] }
 /** A podcast or channel the agent named, for an add button. Nothing is looked up until it's clicked. */
 export type SuggestedShow = import('../../../src/core/types.ts').SuggestedShow;
+export type AnswerHelp = import('../../../src/core/types.ts').AnswerHelp;
+export type StopAsking = import('../../../src/core/types.ts').StopAsking;
 export interface FeedSearchResult { id: string; name: string; author?: string; genre?: string; episodes?: number; description?: string; feedUrl: string | null; connectorId: string; added: boolean; sourceId?: string }
 export interface DirectorySearchResult { provider: string; kind: DirectorySearchChange['kind']; noun: string; items: FeedSearchResult[]; fallbackCountry?: string }
 export interface DirectoryTopResult extends DirectorySearchResult { genre: string | null }
@@ -200,7 +226,7 @@ export type UiWindowAction =
   | { ui: 'open_view'; view: UiNavView; sourceId?: string; folder?: string; settingsSection?: string }
   | { ui: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 80 | 90 | 100 | 110 | 125 | 150 | 175 | 200 };
 
-export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; id: string; digest: string; level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes'; title: string; changes: string[]; windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null; afterReading: boolean; expiresAt: string; status?: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; outcome?: string | null }
+export interface ConfirmationCard { markerUndo?: { id: string; batch: string }; id: string; digest: string; level: 'one_click' | 'review' | 'outbound' | 'cost' | 'send' | 'removes'; title: string; changes: string[]; windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null; afterReading: boolean; stopAsking?: StopAsking; expiresAt: string; status?: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired'; outcome?: string | null }
 
 export interface AgentModel { id: string; name: string; description: string | null; isDefault: boolean }
 export interface AgentModels { runtime: string; available: boolean; items: AgentModel[] }
@@ -230,7 +256,7 @@ export interface ItemReferences {
 /** `scheduled` is false where the app's own schedule is off, so nothing runs by itself. */
 export interface AutomationList { items: Automation[]; scheduled: boolean }
 export type ChatCitation = import('../../../src/core/types.ts').AgentCitation & { available: boolean };
-export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; scope?: AgentScope | null; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; complete: boolean; readUntrusted?: boolean; chosen?: boolean; hasSideEffects?: boolean; error: string | null; createdAt: string }
+export interface ChatMessage { id: string; seq: number; role: 'user' | 'assistant'; text: string; scope?: AgentScope | null; citations: ChatCitation[]; tools?: { name: string; status: string }[]; proposals: ConfirmationCard[]; feeds?: SearchFeed[]; links?: SearchLink[]; shows?: SuggestedShow[]; help?: AnswerHelp[]; complete: boolean; readUntrusted?: boolean; chosen?: boolean; hasSideEffects?: boolean; error: string | null; createdAt: string; timing?: AnswerTiming }
 export interface ChatSearchHit { kind: 'title' | 'message' | 'proposal'; chatId: string; chatTitle: string; archived: boolean; messageId: string | null; proposalId: string | null; role: 'user' | 'assistant' | null; createdAt: string; snippet: string; highlights: [number, number][] }
 export interface Note { id: string; title: string; body: string; createdBy: 'person' | 'agent'; createdAt: string; updatedAt: string; hasAudio?: boolean }
 export interface NoteAudioMeta { noteId: string; provider: 'openai' | 'elevenlabs'; voice: string; model?: string; mime: 'audio/mpeg' | 'audio/wav'; bytes: number; chars: number; generatedAt: string }
@@ -295,9 +321,12 @@ export type AgentEvent =
   | { type: 'undo'; undo: QuickChange }
   | { type: 'replies'; replies: string[] }
   | { type: 'shows'; shows: SuggestedShow[] }
+  | { type: 'help'; help: AnswerHelp[] }
   | { type: 'proposal'; proposal: ConfirmationCard }
   | { type: 'citations'; items: CitedItem[]; text?: string }
   | { type: 'error'; code: string; message: string }
+  | ({ type: 'activity' } & ActivityNow)
+  | { type: 'timing'; timing: AnswerTiming }
   | { type: 'done'; readUntrusted?: boolean };
 export interface Device { id: string; name: string; canApprove: boolean; createdAt: string; lastUsedAt: string | null; scopes: string[] | null }
 /** A device asking to sign in, waiting for an answer on this computer. */
@@ -319,7 +348,7 @@ export interface RetentionStatus {
 export interface SourceRetention { sourceId: string; section: string; keep: Keep | null; effectiveKeep: Keep; inheritedKeep: Keep; from: 'source' | 'section' | 'default'; shared: boolean; stored: ItemTotals }
 export interface RetentionPreview { before: Keep; after: Keep; keepsLess: boolean; removes: number; backupFirst: boolean; paidPosts: boolean }
 export interface SectionSchedule { id: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon'; hours: number[] | null; effectiveHours: number[]; from: 'section' | 'default'; nextAt: string | null; sourcesWithOwn?: number; xMostPerDayMicros?: number; postsPerCheck?: number }
-export interface Schedules { default: { hours: number[]; nextAt: string | null }; sections: SectionSchedule[] }
+export interface Schedules { default: { hours: number[]; nextAt: string | null }; sections: SectionSchedule[]; runningCost?: string[] }
 export type ScheduledJob =
   | { kind: 'refresh'; hours: number[]; nextAt: string | null }
   | { kind: 'section'; section: SectionSchedule['id']; hours: number[]; from: 'section' | 'default'; nextAt: string | null }

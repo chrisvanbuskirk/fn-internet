@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AArrowUp, AppWindow, Archive, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
+import { AArrowUp, AppWindow, Archive, BookOpenText, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { groupRules, type GroupRule } from '../lib/group-rules.ts';
@@ -15,10 +15,13 @@ import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, 
 import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
 import { HomeThemes } from '../components/HomeThemes.tsx';
-import { FontTiles, PaletteTiles, ThemeTiles } from '../components/Appearance.tsx';
+import { FontTiles, ThemeTiles } from '../components/Appearance.tsx';
+import { ColorThemeRows, ReadingModeSwitch, ScheduledWork, StartupSwitches, type HostState } from '../components/SettingControls.tsx';
+export { useHostState, type HostState } from '../components/SettingControls.tsx';
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
+import { VoiceInputSettings } from '../components/VoiceInputSettings.tsx';
 import { backupKind, ConfirmRestore, OlderBackupsRow, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
@@ -40,20 +43,11 @@ function uptimeLabel(startedAt?: string): string | null {
   return `up ${days}d ${hours % 24}h`;
 }
 
-export interface HostState {
-  settings: HostSettings | null;
-  setSettings(next: HostSettings): void;
-  info: ServerInfo | null;
-  autostart: boolean;
-  setAutostart(next: boolean): void;
-  theme: Theme;
-}
 
 export function GeneralPane({ host }: { host: HostState }) {
   const { openOnboarding } = useApp();
   const [size, setSize] = useState<TextSize>(textSize);
   useEffect(() => onTextSize(setSize), []);
-  const [busy, run] = useTask();
   return (
     <div className="settings-embedded">
       <Section id="settings-appearance" title="Theme">
@@ -62,8 +56,7 @@ export function GeneralPane({ host }: { host: HostState }) {
         </Row>
       </Section>
       <Section id="settings-colors" title="Color theme" footer="Changes the backgrounds and accent color around Home. Text keeps its own colors, and Home keeps the colors of its design.">
-        <Row label="Light" icon={Sun}><PaletteTiles mode="light" /></Row>
-        <Row label="Dark" icon={Moon}><PaletteTiles mode="dark" /></Row>
+        <ColorThemeRows />
       </Section>
       <Section id="settings-text" title="Text">
         <Row label="Font" icon={TypeIcon} hint="Uses fonts already on this computer.">
@@ -80,18 +73,17 @@ export function GeneralPane({ host }: { host: HostState }) {
           </Row>
         )}
       </Section>
+      {inApp && (
+        <Section id="settings-pages" title="Pages">
+          <ReadingModeSwitch />
+        </Section>
+      )}
       <div id="settings-read-aloud">
         <ReadAloudSettings />
       </div>
+      {inApp && host.settings && <VoiceInputSettings settings={host.settings} onSettings={host.setSettings} />}
       <Section id="settings-general" title={host.settings ? 'Startup' : undefined}>
-        {host.settings && (
-          <Switch icon={Power} label="Open at login" hint="Starts in the background after you log in, so your other devices can reach the library." checked={host.autostart} disabled={busy}
-            onChange={next => void run(async () => { host.setAutostart(await native.setAutostart(next)); })} />
-        )}
-        {host.settings && (
-          <Switch icon={AppWindow} label="Keep running when the window closes" hint="The server stays available. Quit from the menu bar or system tray." checked={host.settings.keepRunning} disabled={busy}
-            onChange={next => void run(async () => host.setSettings(await native.updateSettings({ keepRunning: next })))} />
-        )}
+        <StartupSwitches host={host} />
       </Section>
       <Section id="settings-setup" title="Setup guide" footer="Walk through choosing sections, OPML and YouTube imports, social accounts, and connecting an agent again.">
         <ActionRow onClick={openOnboarding}>Run setup guide</ActionRow>
@@ -228,35 +220,6 @@ export function PodcastsPane({ host }: { host: HostState }) {
         </>
       )}
     </div>
-  );
-}
-
-function ScheduleSection({ settings, info, onSettings }: { settings: HostSettings; info: ServerInfo | null; onSettings(next: HostSettings): void }) {
-  const { announce, bumpEpoch, epoch, fail, loadSources, server } = useApp();
-  const [schedules, setSchedules] = useState<Schedules | null>(null);
-  const [busy, run] = useTask();
-  useEffect(() => {
-    if (server.state !== 'running') return;
-    let active = true;
-    void api<Schedules>('/schedules').then(next => { if (active) setSchedules(next); }).catch(error => { if (active) fail(error); });
-    return () => { active = false; };
-  }, [epoch, fail, server.state]);
-  return (
-    <Section id="settings-refresh" title="Schedule" footer={<>
-      <p>These hours are the default for every group below. Changing the switch restarts the server, which ends an answer or an account sign-in in progress.</p>
-      {info?.schedule?.offlineSince && <p>This computer has looked offline since {moment(info.schedule.offlineSince)}, so nothing was refreshed or marked as failed. It tries again every few minutes.</p>}
-      {info?.schedule?.lastRunAt && <p className={info.schedule.lastOk ? undefined : 'error-text'}>Last run {moment(info.schedule.lastRunAt)}{info.schedule.lastOk ? '' : '. Some sources did not finish.'}</p>}
-    </>}>
-      <Switch icon={RefreshCw} label="Run scheduled work" hint="Refreshes, account checks, podcast downloads, automations, watched conversations, daily cleanup, and the check for agent updates, while this computer is awake. Off stops all of them. Automatic backups still run." checked={settings.refreshEnabled} disabled={busy}
-        onChange={next => void run(async () => { onSettings(await native.updateSettings({ refreshEnabled: next })); announce(next ? 'Scheduled work is on.' : 'Scheduled work is off.'); })} />
-      {schedules && <ScheduleEditor id="default-schedule" label="Refresh" icon={Clock} hours={schedules.default.hours} inherited={schedules.default.hours} nextAt={settings.refreshEnabled ? info?.schedule?.nextRunAt ?? schedules.default.nextAt : null} onSave={async hours => {
-        setSchedules(await api<Schedules>('/schedules/default', { method: 'PUT', body: { hours } }));
-        onSettings({ ...settings });
-        await loadSources();
-        bumpEpoch();
-        announce('Schedule saved.');
-      }} />}
-    </Section>
   );
 }
 
@@ -455,7 +418,7 @@ export function LibraryPane({ host }: { host: HostState }) {
   const { server, status, fail } = useApp();
   return (
     <div className="settings-embedded">
-      {host.settings && <ScheduleSection settings={host.settings} info={host.info} onSettings={host.setSettings} />}
+      {host.settings && <ScheduledWork id="settings-refresh" settings={host.settings} info={host.info} onSettings={host.setSettings} />}
       <StorageSection />
       <GroupsSection scheduled={host.settings?.refreshEnabled !== false} />
       <Section id="settings-library" title="Library" footer="Holds your database, saved keys, and sign-ins. The backups below leave keys and sign-ins out, so after restoring one on another computer, you save those again.">
@@ -508,7 +471,7 @@ function AgentWebSearchSection() {
       <Switch
         icon={ShieldCheck}
         label="Skip web search confirmations"
-        hint="Searches you ask for run at once, without a card."
+        hint="Searches you ask for run at once, without a card, even ones the agent words after reading an article, which a page could try to steer."
         checked={settings.skipConfirmation}
         disabled={busy}
         onChange={next => void run(async () => {
@@ -966,27 +929,3 @@ function AboutSection({ version }: { version: string }) {
   );
 }
 
-export function useHostState(): HostState {
-  const { server, epoch, fail } = useApp();
-  const [settings, setSettings] = useState<HostSettings | null>(null);
-  const [info, setInfo] = useState<ServerInfo | null>(null);
-  const [autostart, setAutostart] = useState(false);
-  const [theme, setTheme] = useState<Theme>(storedTheme);
-  useEffect(() => onThemeChange(setTheme), []);
-  useEffect(() => {
-    void native.getSettings().then(setSettings).catch(fail);
-    void native.getAutostart().then(setAutostart).catch(() => {});
-  }, [fail]);
-  useEffect(() => {
-    if (server.state === 'running') void api<ServerInfo>('/server').then(setInfo).catch(fail);
-  }, [epoch, fail, server.state, settings]);
-  const offlineSince = info?.schedule?.offlineSince ?? null;
-  useEffect(() => {
-    if (server.state !== 'running' || !offlineSince) return;
-    const timer = window.setInterval(() => {
-      void api<ServerInfo>('/server').then(setInfo).catch(() => {});
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [offlineSince, server.state]);
-  return { settings, setSettings, info, autostart, setAutostart, theme };
-}

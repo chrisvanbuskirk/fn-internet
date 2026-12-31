@@ -1,4 +1,4 @@
-import { forwardRef, Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { forwardRef, Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, ArrowUpRight, AudioLines, BookmarkPlus, CalendarClock, Check, Copy, Globe, Headphones, Plus, RefreshCw, Rss, Square, Trash2, X } from 'lucide-react';
 import type { ImageAskAttachment } from '../lib/image-viewer.ts';
 import { agentApi, agentFree, ask, askAgain, chooseRuntime, decide, undoChange, markNoticeSeen, setPendingAutomationDraft, startNewChat, stopAsking, stopChat, stopElsewhere, useAgentBusy, useAgentStatus, useBusyElsewhere, useModels, useNoticeSeen, usePlaceChat, useProposalOverlay, useThread, type Exchange, type Proposal } from '../lib/agent.ts';
@@ -8,23 +8,26 @@ import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import { askOnHome } from '../lib/home-frame.ts';
 import { native } from '../lib/native.ts';
-import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchLink, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
+import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchLink, SearchFeedAddResult, SuggestedShow, AnswerHelp, SyncResult } from '../lib/types.ts';
 import { api, noteAudioUrl } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { safeLink, youtubeUrlAt } from '../lib/links.ts';
 import { addTitle, showMatch, SUGGESTED_NAMES, suggestionNote } from '../lib/shows.ts';
-import { citationKey, citationParts, type CitationRef } from '../../../src/core/citations.ts';
-import { parseAnswerBlocks, parseAnswerInline, type AnswerInline, type ParseInlineOptions } from '../lib/answer-markdown.ts';
+import type { CitationRef } from '../../../src/core/citations.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { audioTime } from '../lib/podcasts.ts';
+import { AnswerText } from './AnswerText.tsx';
+import { AnswerHelpList, StopAskingLine } from './AnswerHelp.tsx';
 import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
 import { SECTION_NAMES } from '../lib/refresh.ts';
 import { singleCitationKey, storedWorkingLabel, unlinkedSearchLinks, verifiedAnswerInlineOptions, workingLabel } from '../lib/live-turn.ts';
 import { canRetryLiveExchange, notReadyReason } from '../lib/runtimes.ts';
+import { clockText, duration, stepLines, storedActivity, timingSummary, tokenDetail, trailText, type AnswerTiming, type LiveActivity } from '../lib/activity.ts';
 import { wasStopped } from '../../../src/core/stopped.ts';
 import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { useMentions } from './Mentions.tsx';
+import { useVoiceInput } from '../lib/voice-input.tsx';
 import { ChatListenButton, SpeechConfirmCard } from './ReadAloudControl.tsx';
 
 const ACCOUNT_LOGIN_LABEL: Record<string, string> = {
@@ -50,29 +53,6 @@ export function runtimeTooltip(runtime: AgentRuntimeStatus): string {
   return parts.join(' · ');
 }
 
-const CITED_LENGTH = 72;
-/** A long title is cut at a word, so a citation reads as part of the sentence. The whole title is in its tooltip. */
-const citedTitle = (title: string) => {
-  const words = title.replace(/\s+/g, ' ').trim();
-  if (words.length <= CITED_LENGTH) return words;
-  const cut = words.slice(0, CITED_LENGTH);
-  return `${cut.slice(0, cut.lastIndexOf(' ') > 40 ? cut.lastIndexOf(' ') : CITED_LENGTH).replace(/[\s,;:.-]+$/, '')}…`;
-};
-
-const normalizeTitleMatch = (value: string): string =>
-  value.replace(/\s+/g, ' ').replace(/^["“”'‘’]+|["“”'‘’.,;:!?]+$/g, '').trim().toLowerCase();
-
-function inlinePlainText(nodes: readonly AnswerInline[]): string {
-  return nodes.map(node => (
-    node.type === 'text' || node.type === 'code'
-      ? node.text
-      : node.type === 'url'
-        ? node.text
-        : inlinePlainText(node.children)
-  )).join('');
-}
-
-const LEADING_PAREN_CITE = /^([ \t]*)\([ \t]*(item:[A-Za-z0-9-]+(?:@\d{1,6}(?:\.\d{1,17})?)?)[ \t]*\)/;
 const NEAR_BOTTOM_PX = 140;
 const SCROLL_CONTAINER_SELECTOR = '.detail-scroll, .home-answers, .single-scroll, .wiz-helper-thread';
 const isNearBottom = (el: Element): boolean => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
@@ -132,228 +112,60 @@ export function scheduleScrollToBottom(
   };
 }
 
+/** The follower stops this long after the last word, once it has finished appearing. */
+const FOLLOW_AFTER_MS = 900;
+/** How quickly the page catches up with a new line. */
+const GLIDE_MS = 110;
+/** Further behind than this, such as after a tall card, it goes there at once. */
+const GLIDE_MAX_PX = 900;
+
 /**
- * Only core-verified library citations and exact core-verified web_search links become interactive.
- * Markdown renders text-only formatting (no HTML, arbitrary links, or images).
+ * Keeps an answer's last line in view while it's being written, gliding down as lines appear. Scrolling up stops it at
+ * once, however small the scroll, so someone reading back isn't pulled away, and going back to the end starts it again.
  */
-export function AnswerText<T extends CitationRef & { title: string; sourceName: string; url?: string; available?: boolean }>({ text, running, cited, links, onOpen }: {
-  text: string; running: boolean; cited: readonly T[]; links?: readonly SearchLink[] | undefined; onOpen(item: T): void;
-}) {
-  const player = usePodcastPlayback();
-  const { fail, navigate, sources } = useApp();
-  const known = useMemo(() => new Map(cited.map(item => [citationKey(item), item])), [cited]);
-  const verifiedLinks = useMemo(() => {
-    const map = new Map<string, SearchLink>();
-    for (const entry of links ?? []) {
-      const safe = safeLink(entry.url);
-      if (safe && !map.has(safe)) map.set(safe, { title: entry.title || safe, url: safe });
-    }
-    return map;
-  }, [links]);
-  const sourcesByName = useMemo(() => {
-    const map = new Map<string, PublicSource>();
-    for (const source of sources) {
-      const key = source.name.trim().toLowerCase();
-      if (key && !map.has(key)) map.set(key, source);
-    }
-    return map;
-  }, [sources]);
-
-  const singleCitation = useCallback((value: string): T | undefined => {
-    const key = singleCitationKey(value);
-    return key ? known.get(key) : undefined;
-  }, [known]);
-
-  const inlineOptions = useMemo<ParseInlineOptions>(
-    () => verifiedAnswerInlineOptions(verifiedLinks, known),
-    [verifiedLinks, known],
-  );
-
-  const renderCitationNode = (item: T, key: string, customLabel?: ReactNode): ReactNode => {
-    const label = customLabel ?? (citedTitle(item.title) + (item.seconds === undefined ? '' : ` · ${audioTime(item.seconds)}`));
-    if (item.seconds !== undefined && item.available === false) return <span key={key} title="This citation is unavailable">{label}</span>;
-    const open = () => {
-      if (item.seconds === undefined) { onOpen(item); return; }
-      const ytUrl = item.url ? youtubeUrlAt(item.url, item.seconds) : null;
-      if (ytUrl) { void openPage(ytUrl).catch(fail); return; }
-      void player.openPassage(item, item.seconds).catch(fail);
+export function useFollowWhileWriting(anchorRef: RefObject<HTMLElement | null>, nearBottomRef: { current: boolean }, writing: boolean, bindKey?: unknown) {
+  useEffect(() => {
+    const anchor = anchorRef.current;
+    const scroller = anchor?.closest(SCROLL_CONTAINER_SELECTOR);
+    if (!anchor || !scroller || !writing) return;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let away = false;
+    let frame = 0;
+    let last = 0;
+    const gap = () => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    const glide = (time: number) => {
+      frame = 0;
+      const left = gap();
+      if (away || left < 1) return;
+      const elapsed = Math.min(64, time - last);
+      last = time;
+      scroller.scrollTop += still || left > GLIDE_MAX_PX ? left : Math.max(1, left * (1 - Math.exp(-elapsed / GLIDE_MS)));
+      frame = requestAnimationFrame(glide);
     };
-    return <span key={key} role="link" tabIndex={0} className="citation" title={`${item.title}\n${item.sourceName}`} onClick={open}
-      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{label}</span>;
-  };
-
-  const renderWebLinkNode = (link: SearchLink, key: string, customLabel?: ReactNode): ReactNode => {
-    const open = () => { void openPage(link.url).catch(fail); };
-    return <span key={key} role="link" tabIndex={0} className="citation" title={`${link.title}\n${link.url}`} onClick={open}
-      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>{customLabel ?? link.title}</span>;
-  };
-
-  const renderPlainSegment = (raw: string, prefix: string): ReactNode => {
-    const parts = citationParts(raw);
-    const out: ReactNode[] = [];
-    let consumeClosingParen = false;
-    for (let index = 0; index < parts.length; index += 1) {
-      const part = parts[index]!;
-      if (typeof part === 'string') {
-        let textChunk = part;
-        if (consumeClosingParen) {
-          consumeClosingParen = false;
-          if (textChunk.startsWith(')')) textChunk = textChunk.slice(1);
-        }
-        // Check if this plain segment ends with `Title (` immediately before a matching citation `(item:ID)`.
-        const nextPart = parts[index + 1];
-        const afterNext = parts[index + 2];
-        if (nextPart && typeof nextPart !== 'string' && typeof afterNext === 'string' && afterNext.startsWith(')')) {
-          const item = known.get(citationKey(nextPart));
-          if (item && textChunk.trimEnd().endsWith('(')) {
-            const openParenAt = textChunk.lastIndexOf('(');
-            const beforeParen = textChunk.slice(0, openParenAt);
-            const trimmedBefore = beforeParen.trimEnd();
-            const titleNorm = normalizeTitleMatch(item.title);
-            if (titleNorm && trimmedBefore.length >= item.title.length && normalizeTitleMatch(trimmedBefore.slice(-item.title.length)) === titleNorm) {
-              const keptPrefix = trimmedBefore.slice(0, trimmedBefore.length - item.title.length);
-              if (keptPrefix) out.push(keptPrefix);
-              out.push(renderCitationNode(item, `${prefix}-c-${index}`));
-              consumeClosingParen = true;
-              index += 1;
-              continue;
-            }
-          }
-        }
-        if (textChunk) out.push(textChunk);
-        continue;
-      }
-      const item = known.get(citationKey(part));
-      if (!item) {
-        if (!running) out.push(part.raw);
-        continue;
-      }
-      out.push(renderCitationNode(item, `${prefix}-c-${index}`));
-    }
-    return out;
-  };
-
-  const renderInline = (nodes: readonly AnswerInline[], prefix: string, insideLink = false): ReactNode => {
-    const out: ReactNode[] = [];
-    let trimNextText = 0;
-    for (let index = 0; index < nodes.length; index += 1) {
-      const node = nodes[index]!;
-      const key = `${prefix}-${index}`;
-      if (node.type === 'text') {
-        const textValue = trimNextText > 0 ? node.text.slice(trimNextText) : node.text;
-        trimNextText = 0;
-        if (textValue) out.push(<Fragment key={key}>{insideLink ? textValue : renderPlainSegment(textValue, key)}</Fragment>);
-        continue;
-      }
-      trimNextText = 0;
-      if (node.type === 'url') {
-        const matched = !insideLink ? verifiedLinks.get(node.url) : undefined;
-        out.push(matched ? renderWebLinkNode(matched, key, node.text) : node.text);
-        continue;
-      }
-      if (node.type === 'link') {
-        const hasLabel = inlinePlainText(node.children).trim().length > 0;
-        if (!insideLink && node.kind === 'citation') {
-          const citedRef = known.get(node.target);
-          if (citedRef) {
-            const inner = hasLabel
-              ? (citedRef.seconds === undefined
-                ? renderInline(node.children, key, true)
-                : <>{renderInline(node.children, key, true)} · {audioTime(citedRef.seconds)}</>)
-              : undefined;
-            out.push(renderCitationNode(citedRef, key, inner));
-            continue;
-          }
-        } else if (!insideLink) {
-          const verifiedLink = verifiedLinks.get(node.target);
-          if (verifiedLink) {
-            out.push(renderWebLinkNode(verifiedLink, key, hasLabel ? renderInline(node.children, key, true) : verifiedLink.title));
-            continue;
-          }
-        }
-        out.push(<Fragment key={key}>{renderInline(node.children, key, insideLink)}</Fragment>);
-        continue;
-      }
-      if (node.type === 'code') {
-        const citedCode = !insideLink ? singleCitation(node.text.trim()) : undefined;
-        out.push(citedCode ? renderCitationNode(citedCode, key) : <code key={key}>{node.text}</code>);
-        continue;
-      }
-      if (node.type === 'strong' || node.type === 'em') {
-        // Collapse `**Story Title** (item:ID)` into a single bold/italic clickable citation link when the title matches.
-        if (!insideLink) {
-          const nextNode = nodes[index + 1];
-          if (nextNode?.type === 'text') {
-            const parenMatch = LEADING_PAREN_CITE.exec(nextNode.text);
-            if (parenMatch) {
-              const item = singleCitation(parenMatch[2]!);
-              if (item && normalizeTitleMatch(inlinePlainText(node.children)) === normalizeTitleMatch(item.title)) {
-                trimNextText = parenMatch[0].length;
-                const inner = node.type === 'strong'
-                  ? <strong>{renderInline(node.children, key, true)}</strong>
-                  : <em>{renderInline(node.children, key, true)}</em>;
-                out.push(renderCitationNode(item, key, inner));
-                continue;
-              }
-            }
-          }
-        }
-        out.push(node.type === 'strong'
-          ? <strong key={key}>{renderInline(node.children, key, insideLink)}</strong>
-          : <em key={key}>{renderInline(node.children, key, insideLink)}</em>);
-        continue;
-      }
-      out.push(<del key={key}>{renderInline(node.children, key, insideLink)}</del>);
-    }
-    return out;
-  };
-  const blocks = parseAnswerBlocks(text.replace(/\n{3,}/g, '\n\n'));
-  const inline = (value: string, key: string) => renderInline(parseAnswerInline(value, 0, inlineOptions), key);
-  return (
-    <div className="answer-text answer-md">
-      {blocks.map((block, index) => {
-        const key = `b-${index}`;
-        if (block.type === 'paragraph') return <p key={key}>{inline(block.text, key)}</p>;
-        if (block.type === 'heading') return block.level <= 2
-          ? <h3 key={key}>{inline(block.text, key)}</h3>
-          : <h4 key={key}>{inline(block.text, key)}</h4>;
-        if (block.type === 'ul') return <ul key={key}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{inline(item, `${key}-${j}`)}</li>)}</ul>;
-        if (block.type === 'ol') return <ol key={key} start={block.start > 1 ? block.start : undefined}>{block.items.map((item, j) => <li key={`${key}-${j}`}>{inline(item, `${key}-${j}`)}</li>)}</ol>;
-        if (block.type === 'quote') return <blockquote key={key}>{inline(block.lines.join('\n'), key)}</blockquote>;
-        if (block.type === 'code') return <pre key={key}><code>{block.text}</code></pre>;
-        if (block.type === 'table') {
-          return (
-            <div key={key} className="answer-table-wrap">
-              <table className="answer-table">
-                <thead>
-                  <tr>{block.headers.map((header, j) => <th key={`${key}-h-${j}`}>{inline(header, `${key}-h-${j}`)}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {block.rows.map((row, r) => (
-                    <tr key={`${key}-r-${r}`}>
-                      {row.map((cell, c) => {
-                        const cellHasAction = verifiedLinks.size > 0 && /https?:\/\//i.test(cell);
-                        const lookup = c === 0 && !cellHasAction && !singleCitation(cell) ? cell.trim().replace(/^\*\*|\*\*$/g, '').trim().toLowerCase() : '';
-                        const matched = lookup ? sourcesByName.get(lookup) : undefined;
-                        return (
-                          <td key={`${key}-r-${r}-c-${c}`}>
-                            {matched
-                              ? <button type="button" className="answer-source-link" title={`Open ${matched.name}`} onClick={() => navigate(`source/${encodeURIComponent(matched.id)}`)}>{matched.name}</button>
-                              : inline(cell, `${key}-r-${r}-c-${c}`)}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          );
-        }
-        return <hr key={key} />;
-      })}
-    </div>
-  );
+    const follow = () => {
+      if (away || frame || !nearBottomRef.current) return;
+      last = performance.now() - 16;
+      frame = requestAnimationFrame(glide);
+    };
+    const onWheel = (event: Event) => { if ((event as WheelEvent).deltaY < 0) away = true; };
+    const onScroll = () => { if (away && gap() < 8) away = false; };
+    const grown = new ResizeObserver(follow);
+    grown.observe(anchor);
+    // Some chats end in an empty marker, so what holds it is what grows.
+    if (anchor.parentElement && anchor.parentElement !== scroller) grown.observe(anchor.parentElement);
+    scroller.addEventListener('wheel', onWheel, { passive: true });
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      const stop = () => {
+        cancelAnimationFrame(frame);
+        grown.disconnect();
+        scroller.removeEventListener('wheel', onWheel);
+        scroller.removeEventListener('scroll', onScroll);
+      };
+      // The last words are still appearing when an answer finishes.
+      setTimeout(stop, FOLLOW_AFTER_MS);
+    };
+  }, [anchorRef, nearBottomRef, writing, bindKey]);
 }
 
 /** Copies, then says so in the window's notice. Words still being fetched can be passed as a promise. */
@@ -476,7 +288,10 @@ function SaveNoteButton({ title, body }: { title?: string | undefined; body: str
 }
 
 /** An answer's own tools, under it. */
-export function AnswerActions({ message, rawText, noteTitle, speechId, openInAgent, automatePrompt, automateTarget = 'note' }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; speechId?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined }) {
+export function AnswerActions({ message, rawText, noteTitle, speechId, openInAgent, automatePrompt, automateTarget = 'note', timing }: { message: CopyMessage; rawText?: string | undefined; noteTitle?: string | undefined; speechId?: string | undefined; openInAgent?: string | undefined; automatePrompt?: string | undefined; automateTarget?: 'note' | 'home' | 'chat' | undefined; timing?: AnswerTiming | undefined }) {
+  const [stepsShown, setStepsShown] = useState(false);
+  const stepsId = useId();
+  const steps = timing ? stepLines(timing) : [];
   const { navigate } = useApp();
   const body = (rawText ?? message.text).trim();
   const resolvedSpeechId = speechId ?? `chat:${noteTitle ?? ''}:${body.slice(0, 64)}`;
@@ -494,7 +309,14 @@ export function AnswerActions({ message, rawText, noteTitle, speechId, openInAge
         {body && <SaveNoteButton title={noteTitle} body={body} />}
         {automatePrompt?.trim() && <button type="button" className="message-action" title="Turn into an automation" aria-label="Turn into an automation" onClick={automate}><CalendarClock size={13} /></button>}
         {openInAgent && <a className="message-action" href={`#agent/${encodeURIComponent(openInAgent)}`} title="Open in Agent" aria-label="Open in Agent"><ArrowUpRight size={13} /></a>}
+        {timing && (
+          <span className="answer-timing">
+            <span title={tokenDetail(timing) ?? undefined}>{timingSummary(timing)}</span>
+            {steps.length > 0 && <button type="button" className="text-btn" aria-expanded={stepsShown} aria-controls={stepsId} onClick={() => setStepsShown(shown => !shown)}>{stepsShown ? 'Hide steps' : 'Steps'}</button>}
+          </span>
+        )}
       </div>
+      {stepsShown && steps.length > 0 && <ol id={stepsId} className="answer-steps">{steps.map((line, index) => <li key={index}>{line}</li>)}</ol>}
       {body && <SpeechConfirmCard targetId={resolvedSpeechId} compact />}
     </div>
   );
@@ -518,7 +340,11 @@ const LEVEL_LABEL: Partial<Record<ConfirmationCard['level'], string>> = { outbou
  * What the agent wants to do, put to the person as a choice. The words are the app's own account of what happens, never
  * the model's, so a misled model can't misdescribe what a click does.
  */
-export function ProposalCard({ card, state: given, decision, message, notice, applyDisabled = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; applyDisabled?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
+/**
+ * `answering` says the answer this card came with is still being written. A card can be answered at once all the same:
+ * a yes to a search waits on the server for those last words, then runs, so the buttons never wait.
+ */
+export function ProposalCard({ card, state: given, decision, message, notice, answering = false, chatId, audioNoteId, queueChanged, onChoose }: { card: ConfirmationCard; state: Proposal['state']; decision?: 'apply' | 'decline' | undefined; message: string | null; notice?: string | null | undefined; answering?: boolean | undefined; chatId?: string | null | undefined; audioNoteId?: string | undefined; queueChanged?: boolean | undefined; onChoose(decision: 'apply' | 'decline'): void }) {
   const { announce, fail, navigate } = useApp();
   const [audioRemoved, setAudioRemoved] = useState(false);
   const [removingAudio, setRemovingAudio] = useState(false);
@@ -575,8 +401,7 @@ export function ProposalCard({ card, state: given, decision, message, notice, ap
             <button
               type="button"
               className="reply reply-yes"
-              disabled={state === 'working' || applyDisabled}
-              title={applyDisabled ? 'Waiting for the current answer to finish…' : undefined}
+              disabled={state === 'working'}
               onClick={() => choose('apply')}
             >
               {applying
@@ -588,16 +413,20 @@ export function ProposalCard({ card, state: given, decision, message, notice, ap
             </button>
           </div>
           {applying && isAudioCost && <p className="hint" role="status">Synthesizing speech and saving MP3…</p>}
-          {applying && isWebSearch && (
-            <p className="hint" role="status">
-              Running web search…{' '}
-              <button type="button" className="text-btn working-stop" onClick={() => void stopChat(chatId ?? null).catch(fail)}>Stop</button>
-            </p>
-          )}
+          {applying && isWebSearch && (answering
+            // Stop here would stop the answer, which only lets the search start sooner, so it isn't offered until the search runs.
+            ? <p className="hint" role="status">Searches as soon as this answer ends.</p>
+            : (
+              <p className="hint" role="status">
+                Running web search…{' '}
+                <button type="button" className="text-btn working-stop" onClick={() => void stopChat(chatId ?? null).catch(fail)}>Stop</button>
+              </p>
+            ))}
           {state === 'open' && notice && <p className="hint" role="status">{notice}</p>}
           {until && <p className="hint">{until}</p>}
         </>
       ) : state === 'failed' ? <p className="error-text" role="alert">{message}</p> : <p className="proposal-outcome">{message ?? SETTLED[state]}</p>}
+      {card.stopAsking && <StopAskingLine setting={card.stopAsking} open={state === 'open'} afterReading={card.afterReading} />}
       {state === 'applied' && audioNoteId && (
         audioRemoved
           ? <p className="hint">Audio briefing removed.</p>
@@ -629,6 +458,31 @@ export function Working({ tool, label, onStop, className = 'working', size = 26 
       <span>{label ?? workingLabel(tool)}…</span>
       {onStop && <button type="button" className="text-btn working-stop" onClick={onStop}>Stop</button>}
     </p>
+  );
+}
+
+/**
+ * What the answer is doing now, in the server's words, with how long this step and the whole answer have taken, and the
+ * steps before it underneath. Only the step is announced, because a timer read out every second would drown everything.
+ */
+export function ActivityLine({ activity, onStop }: { activity: LiveActivity; onStop?: (() => void) | undefined }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, []);
+  const trail = trailText(activity.steps);
+  return (
+    <div className="activity">
+      <p className="activity-line">
+        <Orbit size={26} />
+        <span role="status">{activity.now.label}</span>
+        <span className="activity-time" aria-hidden="true">{duration(now - Date.parse(activity.now.since), true)}</span>
+        {onStop && <button type="button" className="text-btn working-stop" onClick={onStop}>Stop</button>}
+        <span className="activity-total" aria-hidden="true">{clockText(now - Date.parse(activity.startedAt))}</span>
+      </p>
+      {trail && <p className="activity-trail">{trail}</p>}
+    </div>
   );
 }
 
@@ -866,12 +720,13 @@ function SearchLinks({ links, feeds, text, cited }: { links: SearchLink[]; feeds
   );
 }
 
-/** Renders an answer's discovered feeds, unlinked verified web search results, and suggested shows once complete. */
-export function AnswerAttachments({ ready, feeds, links, shows, text, cited, chatId, messageId }: {
+/** Renders an answer's discovered feeds, unlinked verified web search results, suggested shows, and the settings and guide sections it points to, once complete. */
+export function AnswerAttachments({ ready, feeds, links, shows, help, text, cited, chatId, messageId }: {
   ready: boolean;
   feeds?: SearchFeed[] | undefined;
   links?: SearchLink[] | undefined;
   shows?: SuggestedShow[] | undefined;
+  help?: AnswerHelp[] | undefined;
   text?: string | undefined;
   cited?: readonly CitationRef[] | undefined;
   chatId: string | null;
@@ -883,6 +738,7 @@ export function AnswerAttachments({ ready, feeds, links, shows, text, cited, cha
       {feeds && feeds.length > 0 && <SearchFeeds feeds={feeds} chatId={chatId} messageId={messageId} />}
       {links && links.length > 0 && <SearchLinks links={links} feeds={feeds} text={text} cited={cited} />}
       {shows && shows.length > 0 && <SuggestedShows shows={shows} label="Follow in your library" />}
+      {help && help.length > 0 && <AnswerHelpList help={help} />}
     </>
   );
 }
@@ -947,7 +803,7 @@ function LiveProposalCard({ threadKey, chatId, exchangeId, exchangeRunning, prop
       decision={decision}
       message={message}
       notice={notice}
-      applyDisabled={exchangeRunning && isWebSearchCard(proposal.card)}
+      answering={exchangeRunning}
       chatId={chatId}
       audioNoteId={audioNoteId}
       queueChanged={queueChanged}
@@ -988,11 +844,13 @@ export function Answers({ threadKey, onOpen, onChanged, onAgain }: { threadKey: 
   const count = thread?.exchanges.length ?? 0;
   const latest = thread?.exchanges.at(-1);
   const proposalCount = latest?.proposals.length ?? 0;
-  const continuationSig = latest?.continuations?.map(entry => `${entry.id}:${entry.text.length}:${entry.complete ? 1 : 0}:${entry.error ? 1 : 0}`).join('|') ?? '';
+  const continuationSig = latest?.continuations?.map(entry => `${entry.id}:${entry.complete ? 1 : 0}:${entry.error ? 1 : 0}`).join('|') ?? '';
   const repliesSig = !busy && !latest?.running && thread?.replies?.replies.length ? thread.replies.replies.join('\n') : '';
   const attachSig = !latest?.running ? `${latest?.feeds?.length ?? 0}:${latest?.links?.length ?? 0}:${latest?.shows?.length ?? 0}` : '';
   const nearBottomRef = useStickToBottom(last, `${threadKey}:${count > 0 || Boolean(repliesSig) ? 1 : 0}`);
-  // Keep new questions in view, and keep streaming content, cards, attachments, and reply buttons scrolled when the reader was at the bottom.
+  const writing = Boolean(latest?.running || latest?.continuations?.some(entry => !entry.complete && !entry.error));
+  useFollowWhileWriting(last, nearBottomRef, writing, latest?.id);
+  // Keep new questions, cards, attachments, and reply buttons in view when the reader was at the bottom. The words themselves are followed as they appear.
   useEffect(() => {
     const newTurn = count > prevCount.current;
     prevCount.current = count;
@@ -1000,7 +858,7 @@ export function Answers({ threadKey, onOpen, onChanged, onAgain }: { threadKey: 
     if (!newTurn && !latest?.running && !continuationSig && proposalCount === 0 && !latest?.text && !latest?.error && !repliesSig && !attachSig) return;
     if (!newTurn && !nearBottomRef.current) return;
     return scheduleScrollToBottom(last, nearBottomRef, { fallbackIntoView: newTurn });
-  }, [count, busy, latest?.running, latest?.text, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, repliesSig, attachSig, nearBottomRef]);
+  }, [count, busy, latest?.running, latest?.tool, latest?.status, latest?.error, continuationSig, proposalCount, repliesSig, attachSig, nearBottomRef]);
   if (!count) return repliesSig ? <div ref={last}><Replies threadKey={threadKey} /></div> : null;
   // Only for the last question, when the runtime is ready and nothing irreversible already ran.
   const again = latest && canRetryLiveExchange(latest, busy, threadKey, status.runtimes)
@@ -1016,30 +874,35 @@ export function Answers({ threadKey, onOpen, onChanged, onAgain }: { threadKey: 
           <Question text={exchange.question} />
           <div className="answer">
             {exchange.text && <AnswerText text={exchange.text} running={exchange.running} cited={exchange.citations} links={exchange.links} onOpen={onOpen} />}
-            <AnswerAttachments ready={!exchange.running} feeds={exchange.feeds} links={exchange.links} shows={exchange.shows} text={exchange.text} cited={exchange.citations} chatId={thread!.threadId} messageId={exchange.messageId} />
+            <AnswerAttachments ready={!exchange.running} feeds={exchange.feeds} links={exchange.links} shows={exchange.shows} help={exchange.help} text={exchange.text} cited={exchange.citations} chatId={thread!.threadId} messageId={exchange.messageId} />
             {exchange.changes?.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoChange(threadKey, exchange.id, change.id)} />)}
             {exchange.proposals.map(proposal => (
               <LiveProposalCard key={proposal.card.id} threadKey={threadKey} chatId={thread!.threadId} exchangeId={exchange.id} exchangeRunning={exchange.running} proposal={proposal} onChanged={onChanged} />
             ))}
-            {exchange.running && <Working tool={exchange.tool ?? null} label={exchange.status} />}
+            {exchange.running && (exchange.activity ? <ActivityLine activity={exchange.activity} /> : <Working tool={exchange.tool ?? null} label={exchange.status} />)}
             {exchange.error && <AnswerEnded error={exchange.error} onAgain={index === count - 1 ? again : undefined} />}
-            {exchange.continuations?.map(continuation => (
+            {exchange.continuations?.map(continuation => {
+              const live = continuation.complete ? null : storedActivity(continuation.timing);
+              return (
               <div key={continuation.id} className="answer answer-continuation">
                 {continuation.text && <AnswerText text={continuation.text} running={!continuation.complete} cited={continuation.citations} links={continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
-                <AnswerAttachments ready={continuation.complete} feeds={continuation.feeds} links={continuation.links} shows={continuation.shows} text={continuation.text} cited={continuation.citations} chatId={thread!.threadId} messageId={continuation.id} />
-                {!continuation.complete && !continuation.error && <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />}
+                <AnswerAttachments ready={continuation.complete} feeds={continuation.feeds} links={continuation.links} shows={continuation.shows} help={continuation.help} text={continuation.text} cited={continuation.citations} chatId={thread!.threadId} messageId={continuation.id} />
+                {!continuation.complete && !continuation.error && (live
+                  ? <ActivityLine activity={live} onStop={() => void stopChat(thread!.threadId).catch(fail)} />
+                  : <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />)}
                 {continuation.error && <AnswerEnded error={continuation.error} />}
                 {continuation.complete && continuation.text && (
-                  <AnswerActions message={{ role: 'assistant', text: continuation.text, error: continuation.error, citations: continuation.citations, cards: [] }} rawText={continuation.text} noteTitle={exchange.question} speechId={`chat:${continuation.id}`} />
+                  <AnswerActions message={{ role: 'assistant', text: continuation.text, error: continuation.error, citations: continuation.citations, cards: [] }} rawText={continuation.text} noteTitle={exchange.question} speechId={`chat:${continuation.id}`} timing={continuation.timing} />
                 )}
               </div>
-            ))}
+              );
+            })}
             {!exchange.running && (exchange.text || exchange.proposals.length > 0) && (() => {
               const inOnboarding = threadKey === 'onboarding' || threadKey.startsWith('onboarding:');
               const isItemOrNote = threadKey.startsWith('item:') || threadKey.startsWith('note:');
               const isHome = threadKey.startsWith('home:');
               const canAutomate = !inOnboarding && !isItemOrNote;
-              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} speechId={exchange.messageId ? `chat:${exchange.messageId}` : `chat:${exchange.id}`} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} />;
+              return <AnswerActions message={exchangeCopy(exchange)} rawText={exchange.text} noteTitle={exchange.question} speechId={exchange.messageId ? `chat:${exchange.messageId}` : `chat:${exchange.id}`} automatePrompt={canAutomate ? exchange.question : undefined} automateTarget={isHome ? 'home' : 'note'} openInAgent={thread?.threadId && !threadKey.startsWith('chat:') && !inOnboarding ? thread.threadId : undefined} timing={exchange.timing} />;
             })()}
           </div>
         </div>
@@ -1131,6 +994,7 @@ export const AskField = forwardRef<HTMLInputElement, {
   const busy = useAgentBusy();
   const input = useRef<HTMLInputElement | null>(null);
   const mentions = useMentions(draft, setDraft, input);
+  const voice = useVoiceInput({ field: input, limit: 2000, onText: setDraft, disabled: !runtime.ready });
   useEffect(() => {
     const onPrefill = (event: Event) => {
       const detail = (event as CustomEvent<{ threadKey?: string; text?: string; attachment?: ImageAskAttachment }>).detail;
@@ -1157,7 +1021,7 @@ export const AskField = forwardRef<HTMLInputElement, {
   const switcherChoices = runtimeChoices(runtime, choices);
   const submit = () => {
     const question = draft.trim();
-    if (!question || busy || !runtime.ready) return;
+    if (!question || busy || !runtime.ready || voice.active) return;
     const savedDraft = draft;
     const savedWhole = whole;
     const savedAttachment = attachedImage;
@@ -1219,7 +1083,7 @@ export const AskField = forwardRef<HTMLInputElement, {
           </button>
         </div>
       )}
-      <div className="ask-row">
+      <div className={`ask-row${voice.button ? ' has-mic' : ''}${voice.surface ? ' is-voice' : ''}`}>
         <input ref={node => { input.current = node; if (typeof ref === 'function') ref(node); else if (ref) ref.current = node; }} aria-label="Ask" data-ask-field={threadKey} placeholder={attachedImage ? 'Ask about this image…' : placeholder} maxLength={2000} value={draft} {...mentions.aria}
           onChange={event => setDraft(event.currentTarget.value)} onSelect={mentions.onSelect} onBlur={mentions.onBlur} onKeyDown={event => {
           // While people are offered, the arrows, Enter, and Escape are the list's.
@@ -1229,18 +1093,24 @@ export const AskField = forwardRef<HTMLInputElement, {
           onEscape?.();
         }} />
         {mentions.list}
+        {voice.surface}
+        {voice.button}
         {busy
           ? <button type="button" className="icon-btn send-btn is-stop" title="Stop" aria-label="Stop" onClick={stopAsking}><Square size={11} fill="currentColor" /></button>
-          : <button type="submit" className="icon-btn send-btn" title="Ask" aria-label="Ask" disabled={!draft.trim() || !runtime.ready}><ArrowUp size={15} /></button>}
+          : <button type="submit" className="icon-btn send-btn" title="Ask" aria-label="Ask" disabled={!draft.trim() || !runtime.ready || voice.active}><ArrowUp size={15} /></button>}
       </div>
       <BusyElsewhere />
       {!runtime.ready && <NotReady runtime={runtime} />}
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
-      <p className="ask-state">
-        <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!kept} model={model} onModelChange={setModel} busy={busy} />
-        {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
-        {newChat && !busy && <> · {newChat}</>}
-      </p>
+      <div className="ask-foot">
+        <p className="ask-state" aria-hidden={voice.status ? true : undefined}>
+          <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!kept} model={model} onModelChange={setModel} busy={busy} />
+          {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
+          {newChat && !busy && <> · {newChat}</>}
+        </p>
+        {voice.status}
+      </div>
+      {voice.message}
     </form>
   );
 });

@@ -1,5 +1,6 @@
 ---
 import '../styles/site.css';
+import Icon from '../components/Icon.astro';
 
 interface Props {
   title: string;
@@ -25,8 +26,10 @@ const GITHUB = 'https://github.com/chrisvanbuskirk/fn-internet';
 {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={canonical} />}
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" data-theme-color="light">
-<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)" data-theme-color="dark">
+<meta name="theme-color" content="#faf6ef" media="(prefers-color-scheme: light)" data-theme-color="light">
+<meta name="theme-color" content="#0f1522" media="(prefers-color-scheme: dark)" data-theme-color="dark">
+<link rel="preload" href="/fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="fn internet">
 <meta property="og:title" content={title}>
@@ -42,63 +45,65 @@ const GITHUB = 'https://github.com/chrisvanbuskirk/fn-internet';
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
-  <div class="top-in">
-    <a class="brand" href="/" aria-label="fn internet, home">
-      <img src="/favicon.svg" width="28" height="28" alt="">
-      <span>fn internet</span>
+  <div class="w top-in">
+    <a class="mark" href="/" aria-label="fn internet, home">
+      <img src="/favicon.svg" width="38" height="38" alt="">
+      <span class="name">fn internet</span>
     </a>
-    <nav class="top-nav" aria-label="Site">
-      <a href="/#sections">Why it exists</a>
-      <a href="/#podcasts">Podcasts</a>
-      <a href="/#agent">The agent</a>
+    <nav class="nav" aria-label="Site">
+      <a href="/#inside">Features</a>
+      <a href="/#agent">Agent</a>
       <a href="/#private">Privacy</a>
-      <a href="/#download">Download</a>
       <a href="/docs/">Guides</a>
+      <a href={GITHUB}>GitHub</a>
     </nav>
-    <div class="top-end">
-      <a class="top-guides" href="/docs/">Guides</a>
-      <div class="theme" role="group" aria-label="Theme" data-theme-group="chosen">
-        <button type="button" data-theme-set="auto" aria-pressed="true">Auto</button>
-        <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
-        <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
-      </div>
-      <a class="btn btn-quiet" href={GITHUB}>
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-        <span>GitHub</span>
-      </a>
-    </div>
+    <a class="navlink" href="/docs/">Guides</a>
+    <button class="round" type="button" data-theme-toggle aria-pressed="false" aria-label="Dark theme">
+      <span class="moon"><Icon name="moon" /></span><span class="sun"><Icon name="sun" /></span>
+    </button>
+    <a class="pill go top-dl" href="/#download"><Icon name="down" size={18} />Download</a>
   </div>
 </header>
 <main id="main">
   <slot />
 </main>
 <footer class="foot">
-  <div class="foot-in">
-    <div class="foot-brand">
-      <img src="/favicon.svg" width="24" height="24" alt="">
-      <span>fn internet</span>
-    </div>
-    <nav class="foot-nav" aria-label="More">
-      <a href="/#download">Download</a>
-      <a href="/docs/">Guides</a>
-      <a href="/docs/overview">Overview</a>
-      <a href="/docs/tailscale">Phone &amp; iPad</a>
-      <a href="/docs/account-setup">Account setup</a>
-      <a href="/privacy">Privacy</a>
-      <a href="/terms">Terms</a>
-      <a href={GITHUB}>GitHub</a>
-      <a href={`${GITHUB}/blob/main/LICENSE`}>MIT License</a>
-    </nav>
-    <div class="foot-theme">
-      <span>Theme</span>
-      <div class="theme" role="group" aria-label="Theme" data-theme-group="chosen">
-        <button type="button" data-theme-set="auto" aria-pressed="true">Auto</button>
-        <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
-        <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+  <div class="w foot-in">
+    <img class="foot-icon" src="/favicon.svg" width="56" height="56" alt="">
+    <nav class="cols" aria-label="More">
+      <div>
+        <p class="col-h">The app</p>
+        <a href="/#download">Download</a>
+        <a href={`${GITHUB}/releases`}>Release notes</a>
+        <a href={GITHUB}>GitHub</a>
+        <a href={`${GITHUB}/issues`}>Report a bug</a>
       </div>
+      <div>
+        <p class="col-h">Guides</p>
+        <a href="/docs/">All guides</a>
+        <a href="/docs/overview">Getting started</a>
+        <a href="/docs/tailscale">Phone &amp; iPad</a>
+        <a href="/docs/account-setup">Accounts &amp; agents</a>
+      </div>
+      <div>
+        <p class="col-h">Legal</p>
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+        <a href={`${GITHUB}/blob/main/LICENSE`}>MIT License</a>
+      </div>
+    </nav>
+    <div class="foot-end">
+      <div class="foot-theme">
+        <span>Theme</span>
+        <div class="theme" role="group" aria-label="Theme" data-theme-group="chosen">
+          <button type="button" data-theme-set="auto" aria-pressed="true">Auto</button>
+          <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+          <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+      <p class="note">fn internet is independent open-source software. It isn’t affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, xAI, X, Bluesky, Mastodon, Google, Tailscale, or any publisher or person shown here. The screenshots are the app with a library of public websites, podcasts, channels, and organizations’ accounts. The articles, posts, pictures, and artwork in them belong to the people who made them.</p>
+      <p class="note">© 2026 Chris Van Buskirk</p>
     </div>
-    <p class="foot-note">fn internet is independent open-source software. It isn’t affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, xAI, X, Bluesky, Mastodon, Google, Tailscale, or any publisher or person shown here. The screenshots are the app with a library of public websites, podcasts, channels, and organizations’ accounts. The articles, posts, pictures, and artwork in them belong to the people who made them.</p>
-    <p class="foot-note">© 2026 Chris Van Buskirk</p>
   </div>
 </footer>
 </body>
