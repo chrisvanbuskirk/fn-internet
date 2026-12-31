@@ -24,14 +24,39 @@ jobs:
         with:
           node-version: 26
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
+      - id: app
+        uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.cargo/registry
-            src-tauri/target
-          key: try-mac-${{ hashFiles('src-tauri/Cargo.lock') }}
-      - run: npm ci
-      - run: npm run sidecar
-      - run: npx tauri build --bundles app --no-sign
-      - run: node scripts/check-mac-background.mjs "src-tauri/target/release/bundle/macos/fn internet.app"
+          path: built.tar
+          key: try-app-${{ hashFiles('src/**', 'src-tauri/**', 'ui/**', 'scripts/build-sidecar.mjs', 'package-lock.json', 'server-assets/**') }}
+      - if: steps.app.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.app.outputs.cache-hit != 'true'
+        run: |
+          npm ci
+          npm run sidecar
+          npx tauri build --bundles app --no-sign
+          tar -cf built.tar -C src-tauri/target/release/bundle/macos "fn internet.app"
+      - if: steps.app.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: built.tar
+          key: ${{ steps.app.outputs.cache-primary-key }}
+      - run: mkdir built && tar -xf built.tar -C built
+      - name: Why it doesn't start
+        shell: bash
+        run: |
+          set +e
+          A="/Applications/fn internet.app"; S="$A/Contents/MacOS/fn-internet-server"; T="gui/$(id -u)/com.fninternet.desktop.server"
+          ditto "built/fn internet.app" "$A"
+          codesign -dvvv "$S" 2>&1 | head -12
+          "$S" --check-key-store load; echo "as built rc $?"
+          codesign --force --sign - "$S"; codesign --force --sign - "$A"
+          "$S" --check-key-store load; echo "signed again rc $?"
+          codesign -dvvv "$S" 2>&1 | head -12; codesign --verify --deep --strict -v "$A"; ls -la@ "$A/Contents/MacOS" "$A/Contents/Library/LaunchAgents"
+          plutil -lint "$A/Contents/Library/LaunchAgents/com.fninternet.desktop.server.plist"
+          "$A/Contents/MacOS/fn-internet" --background-server on; sleep 8
+          launchctl print "$T"
+          log show --style compact --last 40s --predicate 'process == "launchd" OR process == "xpcproxy" OR process == "smd" OR process == "backgroundtaskmanagementd" OR process == "amfid" OR process == "taskgated-helper" OR process == "kernel"' 2>/dev/null | grep -i "fninternet\|fn-internet\|fn internet\|xpcproxy\|amfi" | cut -c1-500 | head -70
+          "$A/Contents/MacOS/fn-internet" --background-server off; sleep 1; rm -rf "$A" ~/Library/Application\ Support/com.fninternet.desktop ~/Library/Application\ Support/fn\ internet
+      - run: node scripts/check-mac-background.mjs "built/fn internet.app"
