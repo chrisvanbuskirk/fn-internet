@@ -26,7 +26,7 @@ export interface NativeSpeechEvent {
 
 export interface NativeVoiceEvent {
   id: number;
-  /** level: how loud, 0 to 1, ten times a second. limit: the recording reached its two minutes. error: the microphone stopped. */
+  /** level: the loudest sample since the last one, 0 to 1, twenty times a second. limit: the recording reached its two minutes. error: the microphone stopped. */
   kind: 'level' | 'limit' | 'error';
   level?: number;
 }

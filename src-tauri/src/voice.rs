@@ -26,6 +26,9 @@ const SMALLEST_MODEL: u64 = 10 * 1024 * 1024;
 const KEEP_LOADED: Duration = Duration::from_secs(10 * 60);
 /// What a recording too quiet to hold speech is, at its loudest 20 ms.
 const QUIET: f32 = 0.004;
+/// How often the window hears how loud the microphone is.
+const LEVEL_EVERY_MS: u64 = 50;
+
 /// Below this the microphone gave nothing at all, which is a switched-off or blocked microphone, not a quiet room.
 const SILENT: f32 = 0.000_05;
 
@@ -576,8 +579,9 @@ fn record(app: &AppHandle, id: u64, stopped: mpsc::Receiver<()>, opened: mpsc::S
     }
     let _ = opened.send(Ok(()));
     let mut limit_told = false;
+    // Twenty levels a second, enough for the window's line of bars to move smoothly with the voice.
     loop {
-        match stopped.recv_timeout(Duration::from_millis(100)) {
+        match stopped.recv_timeout(Duration::from_millis(LEVEL_EVERY_MS)) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let level = std::mem::take(&mut *peak.lock().unwrap());
