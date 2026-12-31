@@ -47,12 +47,12 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.91.0';
+export const CONTRACT_VERSION = '1.92.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
  */
-export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'podcasts.follow-defaults', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.cards-during-answer', 'agent.activity', 'agent.help', 'agent.proposal-continuation', 'threads.x', 'x.feed.patch', 'retention.expected-after'] as const;
+export const CAPABILITIES = ['sign-in', 'sign-in.refresh-grace', 'changes', 'changed-at', 'error-codes', 'idempotency-key', 'edition-kept', 'media-links', 'changes.chats', 'pages.after', 'bluesky.starter-packs', 'podcasts.queue', 'podcasts.local-transcripts', 'podcasts.transcript-search', 'podcasts.transcript-search.after', 'podcasts.moment-citations', 'podcasts.playback-preferences', 'podcasts.chapters-and-ads', 'podcasts.clips', 'podcasts.discovery-alerts', 'podcasts.reviewed-markers', 'podcasts.prefer-local-transcripts', 'podcasts.private-audio-links', 'podcasts.sponsor-skipping', 'podcasts.follow-defaults', 'item-text', 'collection-log', 'item-text.whole', 'items.mark-read', 'items.save-url', 'items.fetch-text', 'sources.folders', 'items.comments', 'chats.origin', 'items.references', 'items.related', 'notes.audio', 'speech.read-aloud', 'speech.read-aloud.remote', 'agent.image-review', 'agent.local-model', 'agent.cards-during-answer', 'agent.activity', 'agent.help', 'agent.proposal-continuation', 'threads.x', 'x.feed.patch', 'retention.expected-after', 'agent.samples'] as const;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 // Long enough for a store that answers at once. One waiting on a person carries on after the server has started.
 const CREDENTIALS_WAIT_MS = 5_000;
@@ -917,7 +917,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           json(res, 201, await service.devices().pair(await readJson(req)));
           return true;
         }
-        if (!/^\/api\/agent\/(?:status|sharing|web-search|local-model(?:\/test)?|sending(?:\/mastodon)?|stop|models|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
+        if (!/^\/api\/agent\/(?:status|sharing|web-search|local-model(?:\/test)?|sending(?:\/mastodon)?|stop|models|samples|devices(?:\/[^/]+)?|devices\/requests\/[^/]+|messages|chats(?:\/[^/]+(?:\/(?:messages|stop|feeds))?)?|automations(?:\/[^/]+(?:\/run)?)?|proposals(?:\/[^/]+)?|undo)$/.test(path)) {
           return false;
         }
         // Starts a CLI under someone's own login, so only callers on this computer holding the token, or a device the
@@ -933,7 +933,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
         if (!agent) throw new HttpError(403, 'The agent needs this computer with its token, or a paired device.');
         const [, , , area, id, messages] = path.split('/');
         // Anything that widens what a device or a model can reach, or takes the library elsewhere, stays on this computer.
-        const forDevices = area === 'models' || area === 'messages' || (area === 'chats' && id !== 'export' && id !== 'import' && (req.method !== 'DELETE' || device?.canApprove)) || area === 'proposals' || (area === 'undo' && Boolean(device?.canApprove)) || (area === 'devices' && id === device?.id && req.method === 'DELETE');
+        const forDevices = area === 'models' || area === 'samples' || area === 'messages' || (area === 'chats' && id !== 'export' && id !== 'import' && (req.method !== 'DELETE' || device?.canApprove)) || area === 'proposals' || (area === 'undo' && Boolean(device?.canApprove)) || (area === 'devices' && id === device?.id && req.method === 'DELETE');
         if (device && !forDevices) throw new HttpError(403, 'That can only be done on the computer running fn internet.', 'this_computer_only');
         // `after` only reaches a list that takes it, because `query` refuses it anywhere else.
         const paging = (values: Record<string, string>) => ({ limit: integer(values.limit, 'limit', 1, 100) ?? 50, offset: integer(values.offset, 'offset', 0, 1_000_000) ?? 0, ...(values.after === undefined ? {} : { after: values.after }) });
@@ -941,6 +941,18 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           method(req, ['GET']);
           const values = query(url, ['runtime']);
           json(res, 200, await agent.models(values.runtime ? { runtime: values.runtime } : {}));
+        } else if (area === 'samples') {
+          // A blank chat's requests for a client that isn't the app's window. A device that can't approve counts as a program.
+          method(req, ['GET']);
+          const values = query(url, ['runtime', 'seed', 'shown', 'limit']);
+          const seed = integer(values.seed, 'seed', 0, 0xffff_ffff);
+          const limit = integer(values.limit, 'limit', 1, 6);
+          json(res, 200, await agent.samples({
+            ...(values.runtime ? { runtime: values.runtime } : {}),
+            ...(seed === undefined ? {} : { seed }),
+            ...(values.shown ? { shown: values.shown.split(',').filter(Boolean) } : {}),
+            ...(limit === undefined ? {} : { limit }),
+          }, !device || device.canApprove));
         } else if (area === 'undo') {
           // Takes back one change the agent made with no card. The ID is made here and kept in memory, so it names nothing else.
           method(req, ['POST']); query(url, []);

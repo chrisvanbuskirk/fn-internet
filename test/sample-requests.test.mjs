@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  AUTOMATION_SAMPLE_COUNT, AUTOMATION_SAMPLES, CHAT_SAMPLE_COUNT, CHAT_SAMPLES, SHOWN_KEPT, rememberShown, sampleRequests, searchCostsNothing,
+  AUTOMATION_SAMPLE_COUNT, AUTOMATION_SAMPLES, CHAT_SAMPLE_COUNT, CHAT_SAMPLES, SHOWN_KEPT, deviceSamples, rememberShown, sampleRequests, searchCostsNothing,
 } from '../dist/core/sample-requests.js';
 import { TOOLS } from '../dist/core/tools.js';
 import { asksToSearch } from '../dist/core/web-search.js';
@@ -146,4 +146,28 @@ test('a web search sample needs an agent whose plan pays for its own search', ()
 test('automation samples are drafts of the words Create with chat starts with', () => {
   for (const sample of AUTOMATION_SAMPLES) assert.ok(sample.text.startsWith(CREATE_AUTOMATION), sample.id);
   for (const sample of CHAT_SAMPLES) assert.ok(!sample.text.startsWith(CREATE_AUTOMATION), sample.id);
+});
+
+test('another device is offered nothing only the window can do, and a program nothing that needs the person', () => {
+  const person = deviceSamples(true);
+  const program = deviceSamples(false);
+  // Settings and Home draw beneath the answer only in the window, and automations are made on this computer.
+  for (const sample of person) {
+    assert.ok(!['setting', 'home', 'automation'].includes(sample.kind), sample.id);
+    assert.notEqual(sample.uses, 'settings_search', sample.id);
+  }
+  assert.ok(!person.some(sample => AUTOMATION_SAMPLES.includes(sample)));
+  // A device that can't approve speaks as a program: no directory, search or note made from its words.
+  for (const sample of program) {
+    assert.ok(!['podcast_search', 'podcast_top', 'web_search', 'note_save'].includes(sample.uses), sample.id);
+    assert.equal(TOOLS.find(entry => entry.name === sample.uses).agent.personOnly, undefined, sample.id);
+  }
+  assert.ok(program.length < person.length && person.length < CHAT_SAMPLES.length);
+  // Still enough for a handful in a full library and a new one, with some of each family where it can.
+  for (const pool of [person, program]) {
+    const handful = pick(pool, full, 9);
+    assert.equal(handful.length, CHAT_SAMPLE_COUNT);
+    assert.deepEqual(new Set(handful.map(sample => sample.family)), new Set(['library', 'app']));
+    assert.ok(pick(pool, empty, 9).length >= 2);
+  }
 });

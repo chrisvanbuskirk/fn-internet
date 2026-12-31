@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.91.0",
+    "version": "1.92.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -17323,6 +17323,107 @@
         ]
       }
     },
+    "/agent/samples": {
+      "get": {
+        "operationId": "listAgentSamples",
+        "summary": "Pick the requests a blank chat offers",
+        "description": "With `agent.samples`: a few requests a blank chat can offer to send with one click, picked for this library, what is shared with the agent, and the agent that will answer, so each new chat can show a different few. Ones in `shown` come last, the oldest of them first, and the rest in the order `seed` shuffles them; never two of one kind or about one section. The same `seed`, `shown`, and library give the same few, so send one seed for each blank chat and keep it while that chat is open. None needs the desktop window (a setting's control, Home, or an automation), and none spends, posts, sends, or removes anything by itself. A web search is offered only where the agent searches on its own plan. A device that can't approve counts as a program and gets none whose words must be the person's. Send a request's `text` as an ordinary message. Asks no model anything.",
+        "parameters": [
+          {
+            "name": "X-Fn-Internet-Agent",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "This server run's agent token, on this computer, or a paired device's token from anywhere that can reach this server."
+          },
+          {
+            "name": "runtime",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "description": "The agent that will answer. The first ready agent if left out."
+          },
+          {
+            "name": "seed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "description": "Orders requests shown equally long ago. A new one each call if left out."
+          },
+          {
+            "name": "shown",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2500
+            },
+            "description": "Comma-separated `id`s this client showed before, newest first, at most 60. Unknown ones are ignored."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 6,
+              "default": 4
+            },
+            "description": "How many to pick."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The requests, library ones first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSamples"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "From another device: no token, or one that has expired or been taken back. Refresh once, then sign in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "JSON error: invalid configuration/input or provider failure (400), rejected origin/header/browser binding (403), invalid method (405), oversized body (413), unsupported content type (415), or local server failure (500).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": [
+              "agent"
+            ]
+          }
+        ]
+      }
+    },
     "/sources/{id}/removal": {
       "get": {
         "operationId": "previewSourceRemoval",
@@ -26433,7 +26534,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand. `items.references` adds `GET /items/{id}/references` to list citing notes and authorized chats for an item. `items.related` adds `GET /items/{id}/related` to find cross-medium items and posts sharing a normalized URL. `notes.audio` adds local WAV or MP3 audio briefings for notes via `GET /notes/{id}/audio`, `GET /notes/{id}/audio/meta`, `POST /notes/{id}/audio`, and `DELETE /notes/{id}/audio`. `speech.read-aloud` adds desktop read-aloud settings, voice and model listing, cost preview, and confirmed synthesis via `GET/PATCH /speech/settings`, `POST /speech/voices`, `POST /speech/models`, `POST /speech/preview`, and `POST /speech/synthesize`. `speech.read-aloud.remote` allows paired devices granted `library.write` and `agent.approve` to call `POST /speech/preview` and `POST /speech/synthesize` so mobile apps can stream server-encoded OpenAI Realtime or ElevenLabs read-aloud audio over Tailscale without API keys leaving the host computer. `agent.image-review` adds optional `imageSlot` on an item-scoped `AgentQuestion` so a person can attach one library image slot to a single agent turn through the server's private image proxy. `items.fetch-text` adds on-demand plain-HTTP public article fetching via `POST /items/{id}/fetch-text`, per-website `fullText` status and `fullTextMode` on `PATCH /sources/{id}`, and `POST /sources/{id}/fetch-text` for backfilling recent excerpt items. `agent.local-model` adds the self-hosted local or Tailscale OpenAI-compatible agent runtime (`local-model`) and host-only configuration/test routes `GET/PUT /agent/local-model` and `POST /agent/local-model/test`. `agent.cards-during-answer` means a card can be answered while the answer it came with is still being written: a yes to a web search card waits for that answer to end, then runs, so a client need not hold the button back until the stream ends. `agent.activity` adds `activity` and `timing` stream events and `timing` on `AgentChatMessage`: what an answer is doing as each step starts (waiting for the runtime, thinking, a tool, trying again, writing), and afterwards how long it took and where the time went, with tokens where the runtime counts them. Reasoning is only ever counted, never sent. `agent.help` adds a `help` stream event and `help` on `AgentChatMessage`: the settings and user guide sections an answer pointed to, which the agent names only by id and the server writes from its own lists, and optional `stopAsking` on `AgentProposal`, the confirmation switch on the host that would have run that card at once, which a client on the host may offer to turn on with `PATCH /agent/web-search`. `agent.proposal-continuation` adds optional `continuationMessageId` on `AgentProposalOutcome` when approving a `web_search` confirmation card starts a follow-up assistant message summarizing the search results, plus optional `searchProvider` and `configuredSearchProviders` on `LocalModelConfig` and `LocalModelUpdate`. `threads.x` adds cost-confirmed, strictly capped one-shot conversation and quoted-post loading for X via `POST /items/{id}/thread` with `{ \"confirm\": true }` (disclosed via optional `cost`, `canWatch`, and `quoted` fields on `ThreadView`). `x.feed.patch` adds `PATCH /x/feed/settings` for scoped updates, account-bound `settingsRevision` on `XFeedPage`, and optional `expectedRevision` on `PUT` and `PATCH /x/feed/settings` returning `409` `code: \"stale\"` on concurrent change. `retention.expected-after` adds optional `expectedAfter` on retention `PUT` routes returning `409` `code: \"stale\"` if the effective keep rule changed after preview. `podcasts.follow-defaults` adds optional `followDefaults` on `POST /podcasts/sources/{id}/preview` and `PUT /podcasts/sources/{id}` to atomically bind a show to live library defaults with token validation."
+            "description": "Features a client may need to look for, by stable name. Within v1 a name is only added, never taken away. `sign-in` is device sign-in with OAuth and PKCE; `sign-in.refresh-grace` means a refresh token just swapped works again for a minute, until its replacement is used. `changes` is `GET /changes`, and `changed-at` is `at` on changing an item's read or saved and an episode's position, where a later change wins. `error-codes` is `code` and `field` on every error. `idempotency-key` is `Idempotency-Key` on every change, so a retry gets the first answer. `edition-kept` is `kept` on a day's selection, which a read keeps only for today, tomorrow, and Home's day. `media-links` is `GET /podcasts/episodes/{id}/play` and the `/media` links it gives, and pictures with an ETag to keep a copy by. `changes.chats` is `chats` and `notes` in `GET /changes`, and their removals. `pages.after` is `after` and `nextAfter` on chats, notes, the refresh log, and automation runs, as items, people, and mentions have. `bluesky.starter-packs` is searching Bluesky's starter packs and reading their people. `podcasts.queue` provides the shared Up Next list and queuePosition on episode changes. `podcasts.local-transcripts` adds local-only transcription, timing provenance, batch requests and model installation in Settings. `podcasts.transcript-search` searches stored transcripts across episodes. `podcasts.transcript-search.after` means that search goes newest first, takes `after`, and returns `nextAfter`, where before it went best match first and paged by offset only. `podcasts.moment-citations` adds validated seconds to podcast citations in answers and stored chats. `podcasts.playback-preferences` gives the library defaults, per-show playback overrides, and silence spans bound to the current episode download. `podcasts.chapters-and-ads` provides chapter provenance, embedded chapter end times and manual ad-break ranges. `podcasts.clips` adds audio clip export on the host. `podcasts.discovery-alerts` adds publisher and shared-host recommendations and per-show desktop release alerts. `podcasts.reviewed-markers` supports recording-specific ad marker review and Undo. `podcasts.prefer-local-transcripts` supports the prefer-local setting for new libraries and individual shows. `podcasts.private-audio-links` means the server removes supported analytics prefixes from podcast audio destinations before offering a stream or starting a download. `podcasts.sponsor-skipping` adds an optional playback rule for sponsor chapters and listener-approved ad breaks. `item-text`: an item says `hasText` when the library holds its whole text, and `GET /items/{id}/text` returns it. `item-text.whole` means that text says `whole`, and an item `textWhole`, only when it is surely the whole article, where before every text was taken to be, and an item says `textTruncated` when its text was cut. `collection-log` provides durable per-source collection events through GET /collection-log. `items.mark-read` adds POST /items/mark-read to mark matching unread items read in one transaction. `items.save-url` adds POST /items/save-url to save any public web address to read later without adding a source. `sources.folders` adds optional `folder` on sources, `PATCH /sources/{id}`, `POST /sources`, and OPML import/export. `items.comments` adds optional `commentsUrl` on items from RSS `<comments>` discussion links. `chats.origin` means each chat says where it was started, in `origin`, and what story or section it is about, in `context`; `GET /agent/chats` takes `origin` to list only some; `GET /agent/chats/current` finds the chat a story or a section already has; and `POST /agent/messages` sends a first message with no chat made beforehand. `items.references` adds `GET /items/{id}/references` to list citing notes and authorized chats for an item. `items.related` adds `GET /items/{id}/related` to find cross-medium items and posts sharing a normalized URL. `notes.audio` adds local WAV or MP3 audio briefings for notes via `GET /notes/{id}/audio`, `GET /notes/{id}/audio/meta`, `POST /notes/{id}/audio`, and `DELETE /notes/{id}/audio`. `speech.read-aloud` adds desktop read-aloud settings, voice and model listing, cost preview, and confirmed synthesis via `GET/PATCH /speech/settings`, `POST /speech/voices`, `POST /speech/models`, `POST /speech/preview`, and `POST /speech/synthesize`. `speech.read-aloud.remote` allows paired devices granted `library.write` and `agent.approve` to call `POST /speech/preview` and `POST /speech/synthesize` so mobile apps can stream server-encoded OpenAI Realtime or ElevenLabs read-aloud audio over Tailscale without API keys leaving the host computer. `agent.image-review` adds optional `imageSlot` on an item-scoped `AgentQuestion` so a person can attach one library image slot to a single agent turn through the server's private image proxy. `items.fetch-text` adds on-demand plain-HTTP public article fetching via `POST /items/{id}/fetch-text`, per-website `fullText` status and `fullTextMode` on `PATCH /sources/{id}`, and `POST /sources/{id}/fetch-text` for backfilling recent excerpt items. `agent.local-model` adds the self-hosted local or Tailscale OpenAI-compatible agent runtime (`local-model`) and host-only configuration/test routes `GET/PUT /agent/local-model` and `POST /agent/local-model/test`. `agent.cards-during-answer` means a card can be answered while the answer it came with is still being written: a yes to a web search card waits for that answer to end, then runs, so a client need not hold the button back until the stream ends. `agent.activity` adds `activity` and `timing` stream events and `timing` on `AgentChatMessage`: what an answer is doing as each step starts (waiting for the runtime, thinking, a tool, trying again, writing), and afterwards how long it took and where the time went, with tokens where the runtime counts them. Reasoning is only ever counted, never sent. `agent.help` adds a `help` stream event and `help` on `AgentChatMessage`: the settings and user guide sections an answer pointed to, which the agent names only by id and the server writes from its own lists, and optional `stopAsking` on `AgentProposal`, the confirmation switch on the host that would have run that card at once, which a client on the host may offer to turn on with `PATCH /agent/web-search`. `agent.proposal-continuation` adds optional `continuationMessageId` on `AgentProposalOutcome` when approving a `web_search` confirmation card starts a follow-up assistant message summarizing the search results, plus optional `searchProvider` and `configuredSearchProviders` on `LocalModelConfig` and `LocalModelUpdate`. `threads.x` adds cost-confirmed, strictly capped one-shot conversation and quoted-post loading for X via `POST /items/{id}/thread` with `{ \"confirm\": true }` (disclosed via optional `cost`, `canWatch`, and `quoted` fields on `ThreadView`). `x.feed.patch` adds `PATCH /x/feed/settings` for scoped updates, account-bound `settingsRevision` on `XFeedPage`, and optional `expectedRevision` on `PUT` and `PATCH /x/feed/settings` returning `409` `code: \"stale\"` on concurrent change. `retention.expected-after` adds optional `expectedAfter` on retention `PUT` routes returning `409` `code: \"stale\"` if the effective keep rule changed after preview. `podcasts.follow-defaults` adds optional `followDefaults` on `POST /podcasts/sources/{id}/preview` and `PUT /podcasts/sources/{id}` to atomically bind a show to live library defaults with token validation. `agent.samples` adds `GET /agent/samples`: a few requests a blank chat on another device can offer to send with one click, a different few each time, chosen for the library, what's shared, and the agent."
           },
           "tailscaleOrigin": {
             "type": [
@@ -31377,6 +31478,39 @@
                 "isDefault": {
                   "type": "boolean",
                   "description": "What the CLI runs when nothing is chosen."
+                }
+              }
+            }
+          }
+        }
+      },
+      "AgentSamples": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "text"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9-]{1,40}$",
+                  "description": "Stable. Keep it to send back in `shown`."
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 80,
+                  "description": "The words to show on the button and send, plain text."
                 }
               }
             }
