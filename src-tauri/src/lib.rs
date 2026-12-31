@@ -189,8 +189,8 @@ fn open_external(app: AppHandle, url: String) -> Result<(), String> {
 
 // Async, because building a webview from a command on the main thread can deadlock on Windows.
 #[tauri::command]
-async fn browser_open(app: AppHandle, url: String) -> Result<PageState, String> {
-    browser::open(&app, &url)
+async fn browser_open(app: AppHandle, url: String, continues: Option<bool>) -> Result<PageState, String> {
+    browser::open(&app, &url, continues.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -198,8 +198,9 @@ fn browser_place(app: AppHandle, bounds: Option<PaneBounds>) -> Result<(), Strin
     browser::place(&app, bounds)
 }
 
+/// Whether the page moved. When it can't, the window's arrows go on to a place instead.
 #[tauri::command]
-fn browser_go(app: AppHandle, action: PaneAction) -> Result<(), String> {
+fn browser_go(app: AppHandle, action: PaneAction) -> Result<bool, String> {
     browser::go(&app, action)
 }
 
@@ -516,6 +517,14 @@ fn take_sign_in_review(state: tauri::State<'_, AppState>) -> Option<String> {
     state.server.take_sign_in_review()
 }
 
+const GO_BACK: &str = "go-back";
+const GO_FORWARD: &str = "go-forward";
+
+/// Back or Forward from the menu, for the window's arrows to do. The window knows where they go.
+fn go_from_menu(app: &AppHandle, by: i8) {
+    let _ = app.emit_to(tauri::EventTarget::webview("main"), "go", by);
+}
+
 fn trigger_update_check(app: &AppHandle) {
     show_main(app);
     let _ = app.emit_to(tauri::EventTarget::webview("main"), "check-for-updates", ());
@@ -528,6 +537,13 @@ fn install_app_menu(app: &AppHandle) -> tauri::Result<()> {
         let check_updates = MenuItemBuilder::with_id("check-updates", "Check for Updates…").build(app)?;
         app_submenu.insert(&check_updates, 1)?;
     }
+    // The menu has the keys even while a page has the keyboard, which the window's own shortcuts never see.
+    let back = MenuItemBuilder::with_id(GO_BACK, "Back").accelerator("CmdOrCtrl+[").build(app)?;
+    let forward = MenuItemBuilder::with_id(GO_FORWARD, "Forward").accelerator("CmdOrCtrl+]").build(app)?;
+    let go = tauri::menu::SubmenuBuilder::new(app, "Go").item(&back).item(&forward).build()?;
+    let items = menu.items()?;
+    let window_menu = items.iter().position(|item| matches!(item, MenuItemKind::Submenu(submenu) if submenu.text().is_ok_and(|text| text == "Window")));
+    menu.insert(&go, window_menu.unwrap_or(items.len()))?;
     app.set_menu(menu)?;
     Ok(())
 }
@@ -685,10 +701,11 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "check-updates" {
-                trigger_update_check(app);
-            }
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "check-updates" => trigger_update_check(app),
+            GO_BACK => go_from_menu(app, -1),
+            GO_FORWARD => go_from_menu(app, 1),
+            _ => {}
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

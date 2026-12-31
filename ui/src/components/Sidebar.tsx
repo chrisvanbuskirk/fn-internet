@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, AudioLines, Bookmark, CheckCheck, Download, History, CalendarClock, CalendarDays, ChevronDown, Folder, Globe, House, Layers, Link2, MessageSquare, Moon, Pause, RefreshCw, Search, Settings, SlidersHorizontal, Sun, Users, AtSign } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api } from '../lib/api.ts';
+import { arrowsNow, placeName } from '../lib/arrows.ts';
 import { useApp } from '../lib/context.ts';
 import { monogram, plural, refreshedText } from '../lib/format.ts';
 import { groupWebsitesByFolder, loadCollapsed, loadCollapsedFolders, saveCollapsed, saveCollapsedFolders, toggleFolder, toggleGroup, type SideGroup } from '../lib/side-groups.ts';
@@ -9,6 +10,7 @@ import { chooseTheme, effectiveTheme, onThemeChange, oppositeTheme, storedTheme,
 import { YouTubeGlyph } from './glyphs.tsx';
 import { isNetwork } from '../lib/people.ts';
 import { Menu, SEPARATOR, type MenuEntry, type MenuPlace } from './Menu.tsx';
+import { usePageState } from './PagePane.tsx';
 
 type SideSource = ReturnType<typeof useApp>['sources'][number];
 
@@ -26,8 +28,11 @@ export function Sidebar({
   onInstallUpdate?(): void;
   onOpenPalette?(): void;
 } = {}) {
-  const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, epoch, bumpEpoch, announce, fail, canGoBack, canGoForward, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections, openSourceSettings } = useApp();
+  const { route, status, peopleUnread, sources, server, refreshing, panel, showPanel, refreshAll, refreshSection, refreshSource, loadStatus, loadSources, epoch, bumpEpoch, announce, fail, backPlace, forwardPlace, pageArrows, goBack, goForward, homeFrame, settingsOpen, connectionsOpen, openSettings, openConnections, openSourceSettings } = useApp();
   const cards = useWaitingCards(epoch);
+  // The one pair of arrows. While a page shows, they move it first, then go back to where it was opened.
+  const page = usePageState();
+  const arrows = arrowsNow(page, pageArrows, backPlace === null ? null : placeName(backPlace, sources), forwardPlace === null ? null : placeName(forwardPlace, sources));
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [collapsedFolders, setCollapsedFolders] = useState(loadCollapsedFolders);
   const [theme, setTheme] = useState<Theme>(storedTheme);
@@ -230,8 +235,8 @@ export function Sidebar({
     <aside className="sidebar">
       <div className="side-top" data-tauri-drag-region>
         <div className="side-history" role="group" aria-label="History">
-          <button type="button" className="icon-btn" disabled={!canGoBack} title="Back (⌘[)" aria-label="Back" onClick={goBack}><ArrowLeft size={15} /></button>
-          <button type="button" className="icon-btn" disabled={!canGoForward} title="Forward (⌘])" aria-label="Forward" onClick={goForward}><ArrowRight size={15} /></button>
+          <button type="button" className="icon-btn" disabled={!arrows.back.on} title={arrows.back.title} aria-label="Back" onClick={goBack}><ArrowLeft size={15} /></button>
+          <button type="button" className="icon-btn" disabled={!arrows.forward.on} title={arrows.forward.title} aria-label="Forward" onClick={goForward}><ArrowRight size={15} /></button>
         </div>
         {/* It starts a refresh and opens the panel that follows it, or, while one runs, opens and closes that. */}
         <div className="side-actions">

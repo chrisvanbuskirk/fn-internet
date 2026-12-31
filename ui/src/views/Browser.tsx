@@ -11,7 +11,7 @@ import { Empty } from '../components/ui.tsx';
 
 /** A page of the person's own choosing, by address. A page opened from an item opens beside the list instead. */
 export function BrowserView() {
-  const { fail, navigate, announce, loadStatus } = useApp();
+  const { fail, navigate, announce, loadStatus, claimPageArrows } = useApp();
   const [saving, runSave] = useTask();
   const page = usePageState();
   const reading = useReadingMode(page);
@@ -20,6 +20,10 @@ export function BrowserView() {
   const typing = useRef(false);
   const selectedOnFocus = useRef(false);
   useEffect(() => { if (!typing.current) setAddress(page.url ?? ''); }, [page.url]);
+  // The sidebar's arrows move the page while one shows, then go back to where it was opened. Where the shell can't
+  // tell where the page is in its history (Windows), the page keeps arrows of its own, and the sidebar's move places.
+  const held = Boolean(page.url) && page.historyKnown;
+  useEffect(() => held ? claimPageArrows({}) : undefined, [claimPageArrows, held]);
 
   const external = safeLink(page.url);
   const go = (action: 'back' | 'forward' | 'reload') => void native.browserGo(action).catch(fail);
@@ -40,9 +44,10 @@ export function BrowserView() {
     <div className="browser">
       {/* A page can move its own history without loading, so reaching the bar has the shell look at it again. */}
       <div className="detail-bar browser-bar" data-tauri-drag-region onPointerEnter={() => { if (page.url) void native.browserState().catch(() => {}); }}>
-        {/* The page's own history. A page that couldn't load can still go back to the one before it, so Back stays on then. */}
-        <button type="button" className="icon-btn" title="Back" aria-label="Back" disabled={!page.url || !(page.canGoBack || page.error)} onClick={() => go('back')}><ArrowLeft size={15} /></button>
-        <button type="button" className="icon-btn" title="Forward" aria-label="Forward" disabled={!page.url || !page.canGoForward} onClick={() => go('forward')}><ArrowRight size={15} /></button>
+        {!page.historyKnown && <>
+          <button type="button" className="icon-btn" title="Back" aria-label="Back" disabled={!page.url} onClick={() => go('back')}><ArrowLeft size={15} /></button>
+          <button type="button" className="icon-btn" title="Forward" aria-label="Forward" disabled={!page.url} onClick={() => go('forward')}><ArrowRight size={15} /></button>
+        </>}
         <button type="button" className="icon-btn" title="Reload" aria-label="Reload" disabled={!page.url} onClick={() => go('reload')}><RotateCw size={15} className={page.loading ? 'spinning' : ''} /></button>
         <form className="browser-address" onSubmit={event => {
           event.preventDefault();
@@ -50,7 +55,8 @@ export function BrowserView() {
           event.currentTarget.querySelector('input')?.blur();
           setRefused(null);
           // A refusal says why here, and leaves what they typed to fix.
-          void openPage(typed).catch((reason: unknown) => {
+          // An address typed here goes on from the page showing, so Back can return to it.
+          void openPage(typed, true).catch((reason: unknown) => {
             setRefused(typeof reason === 'string' ? reason : 'That page could not be opened.');
             setAddress(typed);
           });

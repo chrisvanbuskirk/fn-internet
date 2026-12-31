@@ -11,7 +11,7 @@ import { onTextSize, textSize } from '../lib/text-size.ts';
 import type { PageState } from '../lib/types.ts';
 import { Empty } from './ui.tsx';
 
-const NO_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0, canGoBack: false, canGoForward: false };
+const NO_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0, canGoBack: false, canGoForward: false, historyKnown: true };
 
 /** What the shell says about its one page: its address, title, whether it's loading, and anything it refused. */
 export function usePageState(): PageState {
@@ -245,12 +245,18 @@ export function PageErrorState({ page }: { page: PageState }) {
  * which also ends any sign-in on it. `onClose` does the closing, because whoever opened the page knows when it ends.
  */
 export function PageBeside({ back, onClose }: { back: string; onClose(): void }) {
-  const { fail, announce, loadStatus } = useApp();
+  const { fail, announce, loadStatus, claimPageArrows } = useApp();
   const [saving, runSave] = useTask();
   const page = usePageState();
   const reading = useReadingMode(page);
   const external = safeLink(page.url);
   const close = onClose;
+  // The sidebar's arrows move the page while it shows, and Back from its first page closes it, as the button below does.
+  const closing = useRef(onClose);
+  closing.current = onClose;
+  const held = Boolean(page.url) && page.historyKnown;
+  const leaveTo = back.toLowerCase();
+  useEffect(() => held ? claimPageArrows({ leave: () => closing.current(), leaveTo }) : undefined, [claimPageArrows, held, leaveTo]);
   const saveLater = () => {
     if (!external) return;
     void runSave(async () => {
