@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        time: [1, 2]
+        time: [1, 2, 3]
     env:
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
@@ -28,10 +28,40 @@ jobs:
         with:
           node-version: 26
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - run: npm ci
-      - run: npm run sidecar
-      - run: npx tauri build --bundles app --no-sign
-      - run: node scripts/check-mac-background.mjs "src-tauri/target/release/bundle/macos/fn internet.app"
-      - if: always()
-        run: node scripts/check-mac-background.mjs "src-tauri/target/release/bundle/macos/fn internet.app"
+      - id: app
+        uses: actions/cache/restore@v4
+        with:
+          path: built.tar
+          key: try-app-
+          restore-keys: try-app-
+      - run: mkdir built && tar -xf built.tar -C built
+      - name: How it goes wrong, and what puts it right
+        shell: bash
+        run: |
+          set +e
+          A="/Applications/fn internet.app"; S="$A/Contents/MacOS/fn-internet-server"; T="gui/$(id -u)/com.fninternet.desktop.server"; X="$A/Contents/MacOS/fn-internet"
+          LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          ok() { sleep 2.5; launchctl print "$T" 2>&1 | grep -q "state = running" && echo "works: $1" || { echo "BROKEN: $1"; return 1; }; }
+          again() { "$X" --background-server off >/dev/null; sleep 1; "$X" --background-server on >/dev/null; }
+          items() { sudo sfltool dumpbtm 2>/dev/null | grep -B2 -A16 -i "fn internet\|fninternet\|fn-internet" | grep -i "uuid\|name:\|type:\|disposition\|identifier\|url:\|container\|parent" | cut -c1-200; }
+          end=$((SECONDS+170)); n=0
+          while [ $SECONDS -lt $end ]; do
+            n=$((n+1)); how=$((n%4))
+            [ -e "$X" ] && "$X" --background-server off >/dev/null; pkill -9 -f "fn-internet-server --service"; pkill -x fn-internet
+            sudo sfltool resetbtm >/dev/null 2>&1; $LS -u "$A" 2>/dev/null; rm -rf "$A"; sleep 2
+            case $how in
+              0) name="copy, sign, on" ; ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S" 2>/dev/null; codesign --force --sign - "$A" 2>/dev/null;;
+              1) name="copy, sign, status, on"; ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S" 2>/dev/null; codesign --force --sign - "$A" 2>/dev/null; "$X" --background-server status >/dev/null;;
+              2) name="copy, sign, status just before the signature, on"; ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S" 2>/dev/null; "$X" --background-server status >/dev/null; codesign --force --sign - "$A" 2>/dev/null;;
+              3) name="as 0, and the built copy registered"; $LS -f "$PWD/built/fn internet.app"; ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S" 2>/dev/null; codesign --force --sign - "$A" 2>/dev/null;;
+            esac
+            "$X" --background-server on >/dev/null
+            if ! ok "$n $name"; then
+              [ -z "$shown" ] && { shown=1; items; }
+              again; ok "  off and on" && continue
+              $LS -f "$A"; again; ok "  registered with LaunchServices, off and on" && continue
+              open -g "$A"; sleep 5; again; ok "  opened, off and on" && continue
+              pkill -x fn-internet; mv "$A" "/Applications/x.app"; sleep 1; mv "/Applications/x.app" "$A"; $LS -f "$A"; again; ok "  moved away and back, off and on" && continue
+              items
+            fi
+          done
