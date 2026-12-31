@@ -56,23 +56,21 @@ jobs:
           open "$A"; for i in $(seq 1 30); do curl -sf $U/server >/dev/null && break; sleep 1; done; sleep 2; who "opened, off"
           curl -s -X PATCH -H 'X-Fn-Internet: 1' -H 'Content-Type: application/json' -d '{"status":"skipped"}' $U/onboarding | cut -c1-200; echo
           osascript -e 'tell application "fn internet" to quit'; sleep 3; open "$A"; sleep 7
-          system_profiler SPDisplaysDataType | grep -i resolution
-          key 'tell process "fn-internet" to set frontmost to true'
-          key 'keystroke "k" using command down'; sleep 1; key 'keystroke "server running in the background"'; sleep 2; shot palette
-          key 'key code 36'; sleep 3; shot settings
-          key 'tell process "fn-internet" to get {position, size} of window 1'
           cat > ax.swift <<'S'
           import ApplicationServices
           import AppKit
           let app = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.fninternet.desktop" }!
           let want = CommandLine.arguments[1]
           func attr(_ e: AXUIElement, _ n: String) -> AnyObject? { var v: AnyObject?; AXUIElementCopyAttributeValue(e, n as CFString, &v); return v }
-          var seen = 0
+          var seen = 0, others: [String] = []
           func find(_ e: AXUIElement) -> AXUIElement? {
             seen += 1; if seen > 20000 { return nil }
-            let said = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { attr(e, $0) as? String }.joined(separator: "|")
-            let role = attr(e, kAXRoleAttribute) as? String ?? ""
-            if ["AXCheckBox", "AXSwitch", "AXButton"].contains(role), said.contains(want) { return e }
+            let said = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].compactMap { attr(e, $0) as? String }.filter { !$0.isEmpty }.joined(separator: "|")
+            var names: CFArray?; AXUIElementCopyActionNames(e, &names)
+            if (names as? [String] ?? []).contains("AXPress"), !said.isEmpty {
+              if said.hasPrefix(want) || said.contains("|" + want) { return e }
+              others.append(said)
+            }
             for c in attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let f = find(c) { return f } }
             return nil
           }
@@ -80,10 +78,11 @@ jobs:
           AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, true as CFTypeRef)
           Thread.sleep(forTimeInterval: 1)
           print("trusted", AXIsProcessTrusted())
-          if let e = find(root) { print("found", attr(e, kAXRoleAttribute) as? String ?? "", "value", attr(e, kAXValueAttribute) ?? "nil" as AnyObject); print("press", AXUIElementPerformAction(e, kAXPressAction as CFString).rawValue) } else { print("not found among", seen) }
+          if let e = find(root) { print("found", attr(e, kAXRoleAttribute) as? String ?? "", "value", attr(e, kAXValueAttribute) ?? "nil" as AnyObject); print("press", AXUIElementPerformAction(e, kAXPressAction as CFString).rawValue) } else { print("not found among", seen, others.suffix(45)) }
           S
           swiftc ax.swift -o ax
-          ./ax "Keep the server running in the background"; sleep 5; who "switched on"; shot on
+          ./ax "Settings (";  sleep 2; ./ax "Server & About"; sleep 2; shot settings
+          ./ax "Keep the server running in the background"; sleep 6; who "switched on"; shot on
           ./ax "Stop the server"; sleep 7; who "stopped"; shot stopped
           ./ax "Start"; sleep 4; who "started"; shot started
           osascript -e 'tell application "fn internet" to quit'; sleep 3; who "quit"
