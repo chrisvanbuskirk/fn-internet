@@ -29,6 +29,9 @@ tauri-plugin-notification = "2.8.1"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 url = "2"
+# Voice input: the microphone, and whisper.cpp to turn speech into text on this computer.
+cpal = "0.18"
+whisper-rs = "0.16"
 
 # To end a frozen page's process and report Browser load/certificate errors. All already come with Tauri.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -37,6 +40,10 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSObject", "NSString", "NSDictionary", "NSError", "NSThread", "NSURL"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKNavigationResponse", "WKDownload"] }
+
+# whisper.cpp on the GPU, on Apple silicon only: Intel Macs run it on the CPU, as Windows and Linux do.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
 
 # To read whether the page pane has an earlier or a later page. Already comes with Tauri.
 [target.'cfg(target_os = "linux")'.dependencies]

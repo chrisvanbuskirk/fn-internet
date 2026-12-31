@@ -3,6 +3,9 @@
 <plist version="1.0">
 <dict>
   <!-- The Browser view has to open old sites that only speak http. This covers web views only. -->
+  <!-- Shown when macOS first asks whether fn internet may use the microphone, for voice input. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>fn internet uses the microphone only while the mic button is on, to turn what you say into text on this computer.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoadsInWebContent</key>

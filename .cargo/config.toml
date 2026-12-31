@@ -1,0 +1,5 @@
+# whisper.cpp, which voice input builds into the shell, would otherwise be tuned to the processor of whichever machine
+# builds it, so an installer made on a newer one would stop the app on an older computer. With this off it uses a fixed
+# set of instructions, which `processor_ok` in `src-tauri/src/voice.rs` checks for before Whisper runs.
+[env]
+GGML_NATIVE = "OFF"

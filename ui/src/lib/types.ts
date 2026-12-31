@@ -89,7 +89,24 @@ export interface HostSettings {
   keepRunning: boolean;
   agentCliPaths: { claude: string | null; codex: string | null; grok: string | null };
   podcastTools: { ffmpeg: string | null; ffprobe: string | null; whisper: string | null; model: string | null };
+  /** The mic beside a message box: a Whisper model's file name in the models folder, and a language code. Null picks for you. */
+  voiceInput?: VoiceInputChoice;
 }
+export interface VoiceInputChoice { model: string | null; language: string | null }
+/** What the shell says about voice input. Only the app's own window gets it. */
+export interface VoiceStatus {
+  /** A model is there, and the processor can run Whisper. */
+  available: boolean;
+  processor: boolean;
+  modelsFolder: string;
+  models: { name: string; bytes: number }[];
+  chosen: string | null;
+  model: string | null;
+  language: string | null;
+  microphone: 'granted' | 'denied' | 'restricted' | 'undetermined' | 'unknown';
+  gpu: boolean;
+}
+export interface VoiceText { text: string; heard: 'speech' | 'quiet' | 'silent'; seconds: number; transcribeMs: number }
 export interface AgentCliStatus {
   id: 'claude' | 'codex' | 'grok';
   name: string;

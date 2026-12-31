@@ -27,6 +27,7 @@ import { wasStopped } from '../../../src/core/stopped.ts';
 import { Orbit } from './Orbit.tsx';
 import { BlueskyGlyph, YouTubeGlyph } from './glyphs.tsx';
 import { useMentions } from './Mentions.tsx';
+import { useVoiceInput } from '../lib/voice-input.tsx';
 import { ChatListenButton, SpeechConfirmCard } from './ReadAloudControl.tsx';
 
 const ACCOUNT_LOGIN_LABEL: Record<string, string> = {
@@ -993,6 +994,7 @@ export const AskField = forwardRef<HTMLInputElement, {
   const busy = useAgentBusy();
   const input = useRef<HTMLInputElement | null>(null);
   const mentions = useMentions(draft, setDraft, input);
+  const voice = useVoiceInput({ field: input, limit: 2000, onText: setDraft, disabled: !runtime.ready });
   useEffect(() => {
     const onPrefill = (event: Event) => {
       const detail = (event as CustomEvent<{ threadKey?: string; text?: string; attachment?: ImageAskAttachment }>).detail;
@@ -1019,7 +1021,7 @@ export const AskField = forwardRef<HTMLInputElement, {
   const switcherChoices = runtimeChoices(runtime, choices);
   const submit = () => {
     const question = draft.trim();
-    if (!question || busy || !runtime.ready) return;
+    if (!question || busy || !runtime.ready || voice.active) return;
     const savedDraft = draft;
     const savedWhole = whole;
     const savedAttachment = attachedImage;
@@ -1081,7 +1083,7 @@ export const AskField = forwardRef<HTMLInputElement, {
           </button>
         </div>
       )}
-      <div className="ask-row">
+      <div className={`ask-row${voice.button ? ' has-mic' : ''}`}>
         <input ref={node => { input.current = node; if (typeof ref === 'function') ref(node); else if (ref) ref.current = node; }} aria-label="Ask" data-ask-field={threadKey} placeholder={attachedImage ? 'Ask about this image…' : placeholder} maxLength={2000} value={draft} {...mentions.aria}
           onChange={event => setDraft(event.currentTarget.value)} onSelect={mentions.onSelect} onBlur={mentions.onBlur} onKeyDown={event => {
           // While people are offered, the arrows, Enter, and Escape are the list's.
@@ -1091,18 +1093,23 @@ export const AskField = forwardRef<HTMLInputElement, {
           onEscape?.();
         }} />
         {mentions.list}
+        {voice.button}
         {busy
           ? <button type="button" className="icon-btn send-btn is-stop" title="Stop" aria-label="Stop" onClick={stopAsking}><Square size={11} fill="currentColor" /></button>
-          : <button type="submit" className="icon-btn send-btn" title="Ask" aria-label="Ask" disabled={!draft.trim() || !runtime.ready}><ArrowUp size={15} /></button>}
+          : <button type="submit" className="icon-btn send-btn" title="Ask" aria-label="Ask" disabled={!draft.trim() || !runtime.ready || voice.active}><ArrowUp size={15} /></button>}
       </div>
       <BusyElsewhere />
       {!runtime.ready && <NotReady runtime={runtime} />}
       {articleHost && <label className="ask-whole"><input type="checkbox" checked={whole} disabled={busy} onChange={event => setWhole(event.currentTarget.checked)} />Read the whole article from {articleHost}</label>}
-      <p className="ask-state">
-        <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!kept} model={model} onModelChange={setModel} busy={busy} />
-        {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
-        {newChat && !busy && <> · {newChat}</>}
-      </p>
+      <div className="ask-foot">
+        <p className="ask-state" aria-hidden={voice.status ? true : undefined}>
+          <RuntimeFooter runtime={runtime} choices={switcherChoices} canSwitch={!kept} model={model} onModelChange={setModel} busy={busy} />
+          {carried && onShow && !busy && <> · <button type="button" className="text-btn" onClick={onShow}>Show chat</button></>}
+          {newChat && !busy && <> · {newChat}</>}
+        </p>
+        {voice.status}
+      </div>
+      {voice.message}
     </form>
   );
 });

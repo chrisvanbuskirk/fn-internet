@@ -13,7 +13,9 @@ export const ENTITLEMENTS = join(repo, 'src-tauri', 'Entitlements.plist');
 export const IDENTITY_SETTING = 'fn-internet.macosSigningIdentity';
 export const TEAM_SETTING = 'fn-internet.macosTeamId';
 
-const NEEDED = ['com.apple.security.cs.allow-jit', 'com.apple.security.cs.allow-unsigned-executable-memory'];
+// Node compiles JavaScript at runtime, and voice input records the microphone, which the hardened runtime blocks without
+// its entitlement. Tauri signs the app and the server it bundles with one file, so both have all three.
+const NEEDED = ['com.apple.security.cs.allow-jit', 'com.apple.security.cs.allow-unsigned-executable-memory', 'com.apple.security.device.audio-input'];
 
 /** Optional 10-character Apple Team ID (from APPLE_TEAM_ID or git config). Null verifies any real non-adhoc team. */
 export function signingTeam(value) {

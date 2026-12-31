@@ -680,6 +680,25 @@ html[data-platform="mac"] .side-top { padding-left: 76px }
 p.ask-bar.chat-composer { padding-block: 12px }
 .chat-composer .ask-row textarea { min-height: 46px; padding: 12px 48px 12px 14px; border-radius: 16px; background: var(--raised); font-size: 14px; line-height: 1.45; box-shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 6px 20px rgba(0, 0, 0, .07) }
 .chat-composer .ask-row .send-btn { top: auto; right: 9px; bottom: 9px }
+/* The mic sits just left of Send, and the box leaves room for both. Its ring grows with how loud the voice is. */
+.ask-row.has-mic input { padding-right: 64px }
+.ask-row.has-mic textarea { padding-right: 64px }
+.chat-composer .ask-row.has-mic textarea { padding-right: 82px }
+.ask-row .mic-btn { right: 32px; border-radius: 50% }
+.chat-composer .ask-row .mic-btn { top: auto; right: 41px; bottom: 9px }
+.mic-btn.is-live, .mic-btn.is-live:hover:not(:disabled) { background: var(--error); color: var(--bg); box-shadow: 0 0 0 calc(2px + var(--level, 0) * 7px) var(--error-soft); transition: box-shadow .1s linear }
+.voice-state { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; margin: 4px 2px 0; color: var(--text-2); font-size: 11.5px; font-variant-numeric: tabular-nums }
+.voice-state.is-problem { color: var(--error); line-height: 1.4 }
+/* While it listens, its line covers the footer's, which keeps its place, so the mic doesn't move under the pointer. */
+.ask-foot { position: relative }
+.ask-foot > .ask-state[aria-hidden="true"] { visibility: hidden }
+.ask-foot > .voice-state { position: absolute; inset: 0; margin: 0; padding: 0 2px; flex-wrap: nowrap; overflow: hidden; white-space: nowrap }
+.chat-composer .ask-foot > .voice-state { padding: 0 6px }
+.voice-state .text-btn { font-size: inherit }
+.voice-hint { color: var(--text-3) }
+.voice-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--error); animation: chip-await 1.2s ease-in-out infinite }
+.chat-composer .voice-state.is-problem { margin: 6px 6px 0 }
+@media (prefers-reduced-motion: reduce) { .voice-dot { animation: none } .mic-btn.is-live { transition: none } }
 .chat-composer .ask-state { margin: 6px 6px 0 }
 .chat-composer .ask-notice { padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised) }
 .ask-whole { display: flex; align-items: center; gap: 6px; margin: 6px 2px 0; color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere }
