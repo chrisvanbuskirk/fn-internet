@@ -102,6 +102,13 @@ export const native = {
     ? invoke('speech_speak', { request })
     : Promise.reject(new Error('Native system speech is only available in the desktop app.')),
   speechStop: (): Promise<void> => inApp ? invoke('speech_stop') : Promise.resolve(),
+  /**
+   * Has the Mac's own voice read one part of reading mode's article, by number, for the page it shows. The shell keeps
+   * the article's words and speaks them itself: all that comes back is how many parts there are.
+   */
+  browserReaderListen: (request: { id: number; load: number; part: number; voiceUri: string | null; rate: number; volume: number }): Promise<{ parts: number }> => inApp
+    ? invoke<{ parts: number }>('browser_reader_listen', { request })
+    : Promise.reject(new Error('Listening in reading mode is only in the desktop app.')),
   onNativeSpeechEvent: (handler: (event: NativeSpeechEvent) => void): (() => void) => {
     if (!inApp) return () => {};
     const stop = getCurrentWebview().listen<NativeSpeechEvent>('native-speech-event', message => handler(message.payload));

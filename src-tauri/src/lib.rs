@@ -209,6 +209,12 @@ async fn browser_reader(app: AppHandle, action: ReaderAction, look: Option<Reade
     browser::reader(&app, action, look, auto.unwrap_or(false)).await
 }
 
+/// Reads one part of reading mode's article aloud with the Mac's own voice. The article's words stay in the shell.
+#[tauri::command]
+fn browser_reader_listen(app: AppHandle, request: browser::ReaderListen) -> Result<browser::ReaderListening, String> {
+    browser::listen(&app, request)
+}
+
 #[tauri::command]
 fn browser_close(app: AppHandle) {
     browser::close(&app);
@@ -717,6 +723,7 @@ pub fn run() {
             browser_place,
             browser_go,
             browser_reader,
+            browser_reader_listen,
             browser_close,
             browser_state,
             home_frame,

@@ -11,6 +11,7 @@ const SYSTEM_VOICE_STORAGE_KEY = 'fn-speech-system-voice';
 const MAX_CACHED_CLIPS = 6;
 const MAX_SPEECH_PAYLOAD_CHARS = 40_000;
 const NATIVE_START_WATCHDOG_MS = 4_000;
+const PAGE_LISTEN_MAC_ONLY = 'Listening in reading mode uses the Mac’s own voices, so it is only in the Mac app.';
 const SPEECH_SETTINGS_EVENT = 'fn:speech-settings-changed';
 
 export function speechSettingsChanged(): void {
@@ -25,10 +26,16 @@ export function speedOptions(currentSpeed: number): number[] {
 export interface SpeechTarget {
   /** Stable identifier for the article or chat message being read aloud. */
   id: string;
-  kind: 'article' | 'chat';
+  /**
+   * `page` is the article reading mode shows. Its words never come to the window: the shell holds them and the Mac's own
+   * voice reads them, so `text` is empty and only the free system voice on a Mac can read it.
+   */
+  kind: 'article' | 'chat' | 'page';
   title: string;
   subtitle: string;
   text: string;
+  /** For `page`: the page load whose reading mode article this is, as the shell numbers it. */
+  load?: number;
 }
 
 export interface SpeechPendingConfirm {
@@ -117,6 +124,8 @@ function useSpeechController() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const chunksRef = useRef<string[]>([]);
   const chunkIndexRef = useRef(0);
+  // Reading mode's article, while it's what is read aloud. The shell holds its words; this knows only how many parts.
+  const pageRef = useRef<{ load: number; parts: number } | null>(null);
   const generationRef = useRef(0);
   const settingsSeqRef = useRef(0);
   const previewReqRef = useRef(0);
@@ -266,8 +275,12 @@ function useSpeechController() {
     resetAudio();
     chunksRef.current = [];
     chunkIndexRef.current = 0;
+    pageRef.current = null;
     setSession(null);
   }, [resetAudio, stopEngines]);
+
+  /** How many parts the text being read aloud has, wherever its words are kept. */
+  const partCount = useCallback(() => pageRef.current ? pageRef.current.parts : chunksRef.current.length, []);
 
   // Stop read-aloud if the user starts a podcast episode.
   useEffect(() => {
@@ -333,8 +346,12 @@ function useSpeechController() {
   const speakChunk = useCallback((index: number, gen: number, overrideRate?: number, overrideVolume?: number) => {
     if ((!nativeSpeechRef.current && !webSpeechAvailable) || gen !== generationRef.current) return;
     const chunks = chunksRef.current;
-    if (index < 0 || index >= chunks.length) {
+    const page = pageRef.current;
+    // Reading mode's article has an unknown number of parts until the shell answers for the first.
+    const known = page ? (page.parts > 0 || index > 0) : true;
+    if (index < 0 || (known && index >= partCount())) {
       clearWatchdog();
+      pageRef.current = null;
       setSession(null);
       return;
     }
@@ -344,6 +361,32 @@ function useSpeechController() {
     const rate = overrideRate ?? speedRef.current;
     const vol = overrideVolume ?? volumeRef.current;
     setSession(prev => prev ? { ...prev, playing: true, chunkIndex: index, voiceLabel: voice ? voice.name : 'Default voice' } : null);
+
+    if (page) {
+      if (!nativeSpeechRef.current) return;
+      clearWatchdog();
+      watchdogRef.current = window.setTimeout(() => {
+        if (gen !== generationRef.current) return;
+        watchdogRef.current = undefined;
+        void native.speechStop().catch(() => {});
+        setSession(prev => prev ? { ...prev, playing: false } : null);
+        fail(new Error('Your system speech voice did not start. Try refreshing system voices or choosing another voice in Settings.'));
+      }, NATIVE_START_WATCHDOG_MS);
+      void native.browserReaderListen({ id: gen, load: page.load, part: index, voiceUri: voice?.voiceURI ?? null, rate, volume: vol })
+        .then(answer => {
+          if (gen !== generationRef.current || pageRef.current !== page) return;
+          page.parts = answer.parts;
+          setSession(prev => prev ? { ...prev, chunkCount: answer.parts } : null);
+        })
+        .catch((error: unknown) => {
+          if (gen !== generationRef.current) return;
+          clearWatchdog();
+          pageRef.current = null;
+          setSession(null);
+          fail(new Error(typeof error === 'string' ? error : error instanceof Error ? error.message : 'Your system speech voice stopped unexpectedly.'));
+        });
+      return;
+    }
 
     if (nativeSpeechRef.current) {
       clearWatchdog();
@@ -395,7 +438,7 @@ function useSpeechController() {
       fail(new Error('Your system speech voice stopped unexpectedly.'));
     };
     synth.speak(utterance);
-  }, [clearWatchdog, fail, webSpeechAvailable]);
+  }, [clearWatchdog, fail, partCount, webSpeechAvailable]);
 
   const setSystemVoiceUri = useCallback((uri: string) => {
     systemVoiceUriRef.current = uri;
@@ -424,10 +467,11 @@ function useSpeechController() {
       const current = sessionRef.current;
       if (!current || current.mode !== 'system' || !current.playing) return;
       const nextIndex = chunkIndexRef.current + 1;
-      if (nextIndex < chunksRef.current.length) {
+      if (nextIndex < partCount()) {
         const nextGen = ++generationRef.current;
         speakChunk(nextIndex, nextGen);
       } else {
+        pageRef.current = null;
         setSession(null);
       }
     } else if (event.kind === 'cancel') {
@@ -436,9 +480,35 @@ function useSpeechController() {
       setSession(prev => prev ? { ...prev, playing: false } : null);
       fail(new Error('The selected system speech voice could not play. Try refreshing voices or picking another voice in Settings.'));
     }
-  }), [clearWatchdog, fail, speakChunk]);
+  }), [clearWatchdog, fail, partCount, speakChunk]);
 
   const startSystemSpeech = useCallback((target: SpeechTarget) => {
+    if (target.kind === 'page') {
+      if (!nativeSpeechRef.current || target.load === undefined) {
+        fail(new Error(PAGE_LISTEN_MAC_ONLY));
+        return;
+      }
+      stop();
+      setPendingConfirm(null);
+      podcast.pause();
+      const pageVoice = chooseBestSystemVoice(systemVoicesRef.current, systemVoiceUriRef.current, navigator.language || 'en-US');
+      pageRef.current = { load: target.load, parts: 0 };
+      const pageGen = ++generationRef.current;
+      setSession({
+        target,
+        mode: 'system',
+        providerLabel: 'System voice (Free)',
+        voiceLabel: pageVoice ? pageVoice.name : 'Default voice',
+        playing: true,
+        chunkIndex: 0,
+        chunkCount: 0,
+        time: 0,
+        duration: 0,
+        truncated: false,
+      });
+      speakChunk(0, pageGen);
+      return;
+    }
     if (!systemAvailable) {
       fail(new Error('System speech voices are not available in this window. Configure OpenAI or ElevenLabs in Settings to read aloud.'));
       return;
@@ -526,6 +596,11 @@ function useSpeechController() {
   }, []);
 
   const requestListen = useCallback(async (target: SpeechTarget, chosenProvider?: ReadAloudProvider) => {
+    // Reading mode's article is only ever read by the Mac's own voice, which never sends its words anywhere.
+    if (target.kind === 'page') {
+      startSystemSpeech(target);
+      return;
+    }
     const currentSettings = settingsRef.current;
     const provider: ReadAloudProvider = chosenProvider ?? currentSettings?.provider ?? 'system';
     if (provider === 'system') {
@@ -661,7 +736,7 @@ function useSpeechController() {
   const stepChunk = useCallback((delta: -1 | 1) => {
     const current = sessionRef.current;
     if (!current || current.mode !== 'system') return;
-    const nextIndex = Math.max(0, Math.min(chunksRef.current.length - 1, chunkIndexRef.current + delta));
+    const nextIndex = Math.max(0, Math.min(partCount() - 1, chunkIndexRef.current + delta));
     chunkIndexRef.current = nextIndex;
     if (current.playing) {
       const gen = ++generationRef.current;
@@ -669,7 +744,7 @@ function useSpeechController() {
     } else {
       setSession(prev => prev ? { ...prev, chunkIndex: nextIndex } : null);
     }
-  }, [speakChunk]);
+  }, [partCount, speakChunk]);
 
   const seek = useCallback((seconds: number) => {
     const player = audioRef.current;
@@ -786,6 +861,7 @@ function useSpeechController() {
     audioRef,
     audioEvents,
     systemAvailable,
+    nativeSpeechAvailable,
     settings,
     updateSettings,
     systemVoices,

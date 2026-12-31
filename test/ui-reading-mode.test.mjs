@@ -99,6 +99,36 @@ test('the document reading mode answers with can always be written as JSON', () 
   }
 });
 
+test('the article\'s words leave out NULs, which mark where its document starts, and stop at a limit', () => {
+  const { wellFormed } = constants();
+  assert.equal(wellFormed('one\u0000two\u0000'), 'onetwo');
+  assert.equal(wellFormed('a long line', 6), 'a long');
+  assert.equal(wellFormed('ab\u{1F600}', 3), 'ab\u{1F600}', 'a pair at the limit stays whole');
+  assert.equal(wellFormed({ length: 1e9 }, 10), '', 'only text is answered');
+});
+
+test('reading mode reads aloud its title, then a line for each paragraph, without code, pictures, or captions', () => {
+  // A copy of an article as reading mode builds it, with only what the walk uses.
+  const text = value => ({ nodeType: 3, nodeValue: value });
+  const element = (localName, ...children) => {
+    const node = { nodeType: 1, localName, firstChild: children[0] ?? null };
+    children.forEach((child, index) => { child.nextSibling = children[index + 1] ?? null; });
+    return node;
+  };
+  const body = element('div',
+    element('p', text('The ferry left '), element('em', text('at seven')), text(', as   it always does.')),
+    element('h2', text('What came next')),
+    element('figure', element('img'), element('figcaption', text('A caption'))),
+    element('pre', element('code', text('let x = 1;'))),
+    element('ul', element('li', text('One')), element('li', text('Two'), element('br'), text('lines'))),
+    element('div', text('   ')),
+    text('Words straight in the article.'),
+  );
+  const spoken = vm.runInNewContext(`${readerJs};spokenText("A title", body)`, { body });
+  assert.equal(spoken, ['A title', 'The ferry left at seven, as it always does.', 'What came next', 'One', 'Two', 'lines', 'Words straight in the article.'].join('\n'));
+  assert.equal(vm.runInNewContext(`${readerJs};spokenText("", body)`, { body: element('div') }), '');
+});
+
 test('a page that asks for its ads first is left as it is', () => {
   const asks = words => vm.runInNewContext(`${readerJs};asksForAds()`, { document: { body: { innerText: words } } });
   for (const wall of ['Please allow ads on this site', 'Allow Ads to Continue', 'Please disable your ad blocker to continue reading.', 'Adblock detected', 'It looks like you are using an ad blocker.', 'Turn off your adblocker and refresh the page']) {

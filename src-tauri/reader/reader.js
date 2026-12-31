@@ -5,14 +5,18 @@
 // that looks for missing ads, finds it as it was. The shell shows the document in a view of its own beside the page,
 // which runs no scripts and is never handed to the app's window, the core, or a model.
 //
+// It answers with the article's words too, as plain text, which the shell keeps beside the document and reads aloud
+// itself with the computer's own voices when the person presses Listen. That text never leaves the shell either.
+//
 // The page's own scripts run beside this and can change anything here, but all they can spoil is what reading mode
-// shows of their own page, which they could anyway. The view the shell puts it in runs no scripts whatever it holds.
+// shows, or says, of their own page, which they could anyway. The view the shell puts it in runs no scripts whatever it
+// holds.
 
 /* exported fnReader */
 /* global Readability, isProbablyReaderable */
 
-// The answer is one of these, returned as a literal, or the article's document as a string. The shell reads it as JSON,
-// and some values the page could make would not turn into JSON.
+// The answer is one of these, returned as a literal, or the article as one string: its words to read aloud, a NUL, and
+// its document. The shell reads it as JSON, and some values the page could make would not turn into JSON.
 var READER_NONE = 0;
 var READER_WAIT = 2;
 // The page puts something in front of its article, such as a request to allow ads or accept cookies, or a sign-in.
@@ -38,6 +42,8 @@ var READER_MAX_WALK = 50000;
 var READER_MAX_CHARS = 8000000;
 var READER_MIN_AUTO_CHARS = 500;
 var READER_MIN_CHARS = 200;
+// The most of an article's words that reading mode reads aloud: a long one, around fifty thousand words.
+var READER_MAX_SPOKEN = 300000;
 
 // Dropped with everything inside them.
 var READER_DROP = toSet("script style noscript iframe frame frameset object embed applet video audio source track canvas svg math form input button select option optgroup textarea template link meta base title head dialog portal slot nav aside footer menu map area");
@@ -48,6 +54,10 @@ var READER_AS_DIV = toSet("section article main header details summary center ad
 // Never shown on any page, yet they still mean something to Readability: the page's own data about the article, and
 // the pictures behind a lazy or responsive one.
 var READER_HIDDEN_ANYWAY = toSet("script style noscript template link meta title base source track param area map datalist rp head");
+// Read aloud as part of the line around them. Anything else starts a line of its own.
+var READER_INLINE = toSet("a em i strong b u s del ins mark small sub sup abbr cite q time kbd var samp dfn code span");
+// Never read aloud: code, pictures, and what's said under them.
+var READER_UNSPOKEN = toSet("pre img figcaption");
 
 function toSet(words) {
   var set = Object.create(null);
@@ -64,23 +74,27 @@ function fnReader(args) {
     var article = find(document.documentElement, args);
     if (!article) return asksForAds() ? READER_ASKS : READER_NONE;
     var built = readerDocument(article, args.look || {}, String(location.href));
-    if (typeof built !== "string" || built.length > READER_MAX_CHARS) return READER_NONE;
-    return wellFormed(built);
+    if (!built || typeof built.document !== "string" || built.document.length > READER_MAX_CHARS) return READER_NONE;
+    return wellFormed(built.spoken, READER_MAX_SPOKEN) + "\u0000" + wellFormed(built.document, READER_MAX_CHARS);
   } catch (error) {
     return READER_NONE;
   }
 }
 
 /**
- * The document as text that can always be written as JSON, which text with half of a surrogate pair can't be. Made with
- * nothing but the language itself, because the page may have replaced any function this could call, and its answer
- * reaches the shell.
+ * Text that can always be written as JSON, which text with half of a surrogate pair can't be, and that holds no NUL,
+ * which marks where the words end and the document starts. Made with nothing but the language itself, because the page
+ * may have replaced any function this could call, and its answer reaches the shell.
  */
-function wellFormed(value) {
+function wellFormed(value, limit) {
+  if (typeof value !== "string") return "";
+  var most = typeof limit === "number" ? limit : value.length;
   var out = "";
-  for (var index = 0; index < value.length; index += 1) {
+  for (var index = 0; index < value.length && index < most; index += 1) {
     var unit = value[index];
-    if (unit < "\uD800" || unit > "\uDFFF") {
+    if (unit === "\u0000") {
+      continue;
+    } else if (unit < "\uD800" || unit > "\uDFFF") {
       out += unit;
     } else if (unit <= "\uDBFF" && index + 1 < value.length && value[index + 1] >= "\uDC00" && value[index + 1] <= "\uDFFF") {
       out += unit + value[index + 1];
@@ -190,7 +204,7 @@ function hiddenNow(element) {
   return Boolean(style) && style.display === "none";
 }
 
-/** Reading mode's whole document, as markup for a view that runs no scripts. */
+/** Reading mode's whole document, as markup for a view that runs no scripts, and its words to read aloud. */
 function readerDocument(article, look, pageUrl) {
   var out = document.implementation.createHTMLDocument("");
   var html = out.documentElement;
@@ -230,7 +244,48 @@ function readerDocument(article, look, pageUrl) {
   copyChildren(article.content, body, out, pageUrl, budget, 0);
   main.appendChild(body);
   out.body.appendChild(main);
-  return "<!DOCTYPE html>" + html.outerHTML;
+  return { document: "<!DOCTYPE html>" + html.outerHTML, spoken: spokenText(title, body) };
+}
+
+/**
+ * The article's words as it's read aloud: its title, then one line for each paragraph, heading, list item, or cell, from
+ * reading mode's own copy. The shell splits long lines and reads them one by one.
+ */
+function spokenText(title, body) {
+  var lines = [];
+  var line = { words: "", total: 0 };
+  if (title) lines.push(title);
+  spokenLines(body, lines, line, 0);
+  endLine(lines, line);
+  return lines.join("\n");
+}
+
+function spokenLines(from, lines, line, depth) {
+  for (var node = from.firstChild; node; node = node.nextSibling) {
+    if (line.total > READER_MAX_SPOKEN) return;
+    if (node.nodeType === 3) {
+      line.words += node.nodeValue || "";
+      continue;
+    }
+    if (node.nodeType !== 1) continue;
+    var name = String(node.localName || "").toLowerCase();
+    if (READER_UNSPOKEN[name] || name === "br" || name === "hr") {
+      endLine(lines, line);
+      continue;
+    }
+    var inline = READER_INLINE[name] === true;
+    if (!inline) endLine(lines, line);
+    if (depth < READER_MAX_DEPTH) spokenLines(node, lines, line, depth + 1);
+    if (!inline) endLine(lines, line);
+  }
+}
+
+function endLine(lines, line) {
+  var words = String(line.words).replace(/\s+/g, " ").trim();
+  line.words = "";
+  if (!words) return;
+  lines.push(words);
+  line.total += words.length + 1;
 }
 
 function paragraph(out, className, words) {

@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 const MAX_SPEAK_CHARS: usize = 16_000;
+/// About how much the window reads aloud at a time, as `splitIntoSpeechChunks` in ui/src/lib/speech-text.ts does.
+const PART_CHARS: usize = 420;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +111,49 @@ pub fn stop(app: &AppHandle) -> Result<(), String> {
     macos::stop(app)
 }
 
+/// Stops the voice only while it's still saying what `id` started, so nothing read aloud since is cut off.
+pub fn stop_if_saying(app: &AppHandle, id: u64) -> Result<(), String> {
+    macos::stop_if_saying(app, id)
+}
+
+/// Splits text into the parts it's read aloud in, one after another: a line at a time, and a long line at the end of a
+/// sentence, or else a word, near `PART_CHARS`. The same as `splitIntoSpeechChunks` in ui/src/lib/speech-text.ts.
+pub fn parts(text: &str) -> Vec<String> {
+    text.split(['\n', '\r'])
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .flat_map(|line| split_line(&line, PART_CHARS))
+        .collect()
+}
+
+fn split_line(line: &str, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = line.trim();
+    while rest.chars().nth(limit).is_some() {
+        let window: Vec<(usize, char)> = rest.char_indices().take(limit + 1).collect();
+        let sentence = (limit * 45 / 100..window.len()).rev().find(|&at| {
+            matches!(window[at].1, '.' | '!' | '?' | ';') && matches!(window.get(at + 1), None | Some((_, ' ')))
+        });
+        let split = match sentence {
+            Some(at) => at + 1,
+            None => match window.iter().rposition(|&(_, ch)| ch == ' ') {
+                Some(at) if at > limit * 30 / 100 => at,
+                _ => limit,
+            },
+        };
+        let byte = rest.char_indices().nth(split).map_or(rest.len(), |(at, _)| at);
+        let piece = rest[..byte].trim();
+        if !piece.is_empty() {
+            out.push(piece.to_string());
+        }
+        rest = rest[byte..].trim();
+    }
+    if !rest.is_empty() {
+        out.push(rest.to_string());
+    }
+    out
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{format_voice_name, NativeSpeechEvent, NativeSpeechVoice, NativeSpeechVoicesResult};
@@ -186,6 +231,10 @@ mod macos {
             if let Ok(mut guard) = self.ivars().active.lock() {
                 *guard = active;
             }
+        }
+
+        fn active_id(&self) -> Option<u64> {
+            self.ivars().active.lock().ok().and_then(|guard| guard.as_ref().map(|active| active.id))
         }
 
         fn emit_matching(&self, ptr: usize, kind: &'static str, clear: bool) {
@@ -433,6 +482,18 @@ mod macos {
         app.run_on_main_thread(stop_on_main)
             .map_err(|_| "Could not stop system speech.".to_string())
     }
+
+    pub(super) fn stop_if_saying(app: &AppHandle, id: u64) -> Result<(), String> {
+        app.run_on_main_thread(move || {
+            CONTROLLER.with(|cell| {
+                let mut ctrl = cell.borrow_mut();
+                if ctrl.delegate.as_ref().is_some_and(|delegate| delegate.active_id() == Some(id)) {
+                    teardown_controller(&mut ctrl);
+                }
+            });
+        })
+        .map_err(|_| "Could not stop system speech.".to_string())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -458,11 +519,52 @@ mod macos {
     pub(super) fn stop(_app: &AppHandle) -> Result<(), String> {
         Ok(())
     }
+
+    pub(super) fn stop_if_saying(_app: &AppHandle, _id: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_read_a_line_at_a_time() {
+        assert_eq!(parts("A title\n\n  First   paragraph.\r\nSecond\tone.  \n \n"), ["A title", "First paragraph.", "Second one."]);
+        assert!(parts("").is_empty());
+        assert!(parts(" \n\t\n").is_empty());
+    }
+
+    #[test]
+    fn a_long_line_is_split_at_a_sentence_or_a_word() {
+        let sentence = "This sentence has a few words in it. ";
+        let line = sentence.repeat(40);
+        let split = parts(&line);
+        assert!(split.len() > 1);
+        for part in &split {
+            assert!(part.chars().count() <= PART_CHARS, "{part}");
+            assert!(part.ends_with('.'), "{part}");
+        }
+        assert_eq!(split.join(" "), line.trim());
+
+        let words = "word ".repeat(300);
+        let split = parts(&words);
+        assert!(split.iter().all(|part| part.chars().count() <= PART_CHARS && part.split(' ').all(|word| word == "word")));
+        assert_eq!(split.join(" "), words.trim());
+
+        let unbroken = "x".repeat(1000);
+        assert_eq!(parts(&unbroken).concat(), unbroken);
+        assert_eq!(parts(&unbroken)[0].chars().count(), PART_CHARS);
+    }
+
+    #[test]
+    fn parts_never_split_a_character() {
+        let line = "é😀".repeat(500);
+        let split = parts(&line);
+        assert_eq!(split.concat(), line);
+        assert!(split.iter().all(|part| part.chars().count() <= PART_CHARS));
+    }
 
     #[test]
     fn rate_multiplier_maps_within_avfoundation_bounds() {

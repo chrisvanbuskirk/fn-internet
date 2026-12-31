@@ -32,6 +32,7 @@
     "allow-browser-place",
     "allow-browser-go",
     "allow-browser-reader",
+    "allow-browser-reader-listen",
     "allow-browser-close",
     "allow-browser-state",
     "allow-home-frame",
