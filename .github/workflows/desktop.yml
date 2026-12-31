@@ -1,14 +1,18 @@
 name: Desktop
 
-# Runs the macOS desktop shell, interface, sidecar, and key store checks on PRs into main, tags, and manual runs.
-# Windows, Linux, and Intel Mac checks run on version tags or by hand with -f hosted=true; installers run on tags or -f bundle=true.
+# Runs the macOS desktop shell, interface, sidecar, and key store checks, and an unsigned release build of the Apple silicon app, on PRs into main, merges into develop, tags, and manual runs.
+# Windows, Linux, and Intel Mac checks run on every merge into develop, on version tags, or by hand with -f hosted=true; installers run on tags or -f bundle=true.
+# Running the tag's checks on develop as changes land means a release day starts with them already passing: beta 8's Windows and link failures were in develop for days before its tag.
 # Version tags (v*) also verify manifest versions, sign & notarize macOS installers (via the `release` environment), and publish a Draft GitHub Release.
 on:
   pull_request:
     branches: [main]
     paths-ignore: ['**/*.md', 'docs/**', 'website/**']
   push:
+    branches: [develop]
     tags: ['v*']
+    # Path filters never apply to tags, so this only skips develop merges that change nothing the app is built from.
+    paths-ignore: ['**/*.md', 'docs/**', 'website/**']
   workflow_dispatch:
     inputs:
       hosted:
@@ -25,7 +29,8 @@ permissions:
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer PR commit or develop merge replaces the older run; a tag's run always finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/develop' }}
 
 env:
   NODE_VERSION: 26
@@ -67,11 +72,16 @@ jobs:
       - run: npm run sidecar
       - run: node scripts/smoke-sidecar.mjs
       - run: cargo test --manifest-path src-tauri/Cargo.toml
+      # cargo test builds for this Mac's own macOS version, but the app is built for macOS 12, and only then do some links need more
+      # (beta 8's tag build failed on whisper.cpp's `@available`). So build the app the way the installer does, unsigned. Tags build the signed one in Bundle instead.
+      - name: Release build of the app (unsigned)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: npx tauri build --bundles app --no-sign
       # Writes a random value to the runner account's own credential store and removes it, inside the packaged server.
       - run: python3 scripts/with-test-keychain.py node scripts/check-keystore.mjs
 
   shell:
-    if: inputs.hosted || startsWith(github.ref, 'refs/tags/v')
+    if: inputs.hosted || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/develop'
     name: Shell and interface (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -101,7 +111,7 @@ jobs:
 
   key-store:
     # Writes a random value to each system's real credential store and removes it, inside the packaged server.
-    if: inputs.hosted || startsWith(github.ref, 'refs/tags/v')
+    if: inputs.hosted || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/develop'
     name: Key store (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
