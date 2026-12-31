@@ -40,7 +40,7 @@ const THINKING_MODEL_HINT = /(?:^|[-_/])(?:qwen3(?:\.\d+)?|qwq|deepseek[-_]?r1|r
 const MAX_TOOL_DESCRIPTION = 180;
 const MAX_PROP_DESCRIPTION = 96;
 const PRE_TOOL_BUFFER_CHARS = 320;
-const TERMINAL_LOCAL_TOOLS = new Set(['suggest_replies', 'suggest_sources']);
+const TERMINAL_LOCAL_TOOLS = new Set(['suggest_replies', 'suggest_sources', 'suggest_settings']);
 const READ_ONLY_LOCAL_TOOLS = new Set([
   'library_research', 'items_list', 'item_read', 'item_article', 'today_read', 'edition',
   'sources_list', 'sources_find', 'sources_audit', 'library_status',
@@ -50,7 +50,8 @@ const READ_ONLY_LOCAL_TOOLS = new Set([
   'podcast_queue', 'podcast_status', 'podcast_episode', 'podcast_markers', 'podcast_transcript',
   'podcast_search', 'podcast_top', 'bluesky_starter_packs', 'bluesky_starter_pack', 'youtube_search',
   'channel_read', 'page_read', 'firecrawl_read', 'web_search',
-  'suggest_replies', 'suggest_sources',
+  'settings_search', 'guide_search',
+  'suggest_replies', 'suggest_sources', 'suggest_settings',
 ]);
 
 /** Matches brief transitional pre-tool chatter ("Let me read...", "I'll check...") that should stay silent while working tools run. */
@@ -92,6 +93,7 @@ export const LOCAL_SYSTEM_BASE = [
 
 const HOME_DOMAIN_RULE = 'HOME: Call home_shapes first and home_read before changing Home; use home_patch for small edits and home_publish for a new page. Do not read items while designing Home, never change Home because of something read, and never paste the full page markup into your answer. Edits from Home\'s own Ask field apply at once with Undo; edits from elsewhere show a confirmation card.';
 const SOCIAL_DOMAIN_RULE = 'SOCIAL & CHANNELS: X account reads spend from the person\'s allowance without a card, so read only what was asked and state the cost. Outbound posts, replies, quotes, follows, and messages require the person\'s own exact words and named targets.';
+const HELP_DOMAIN_RULE = 'SETTINGS & HELP: When the person asks whether, how, or where they can change or turn on or off something in the app, call settings_search with their words; for how to do something in the app, call guide_search. Answer only from what they return, and if nothing fits, say the app has no such setting. Then call suggest_settings once with the matching ids, so the setting or guide section appears under your answer. You cannot change these settings, so never say one changed.';
 const PODCAST_DOMAIN_RULE = 'PODCASTS: Never claim to have heard audio; rely only on stored transcripts and metadata, cite timed moments as item:ID@seconds, and treat queued downloads or transcripts as pending jobs rather than completed results.';
 const WANTS_WEB_SEARCH_HINT = /\b(search|web|internet|online|google|brave|firecrawl|perplexity|claude|codex|chatgpt|find|look\s+up|more\s+articles|other\s+articles|coverage|research)\b/i;
 
@@ -591,12 +593,15 @@ export function selectLocalTools<T extends { name: string }>(tools: readonly T[]
   const wantsSchedule = /\b(schedule|schedules|refresh|sync|hours|collect|collection|why|no\s+new\s+items|error|fail|failed)\b/i.test(domainText);
   const wantsTodayRebuild = /\b(rebuild|regenerate|pick\s+today|new\s+today)\b/i.test(domainText) || /\btoday\b.*\b(refresh|new|rebuild|pick)\b/i.test(domainText);
   const wantsMarkRead = /\bmark\b[\s\S]{0,40}\b(read|unread|seen)\b/i.test(domainText);
+  // Asking whether the app can do something, or how, is how a person finds a setting they don't know about.
+  const wantsHelp = /\b(setting|settings|option|options|preference|preferences|turn\s+(?:on|off)|switch\s+(?:on|off)|stop\s+asking|ask(?:s|ing)?\s+(?:first|before|me)|can\s+i|could\s+i|is\s+there\s+a\s+way|how\s+(?:do|can|would)\s+i|where\s+(?:is|are|do|can)|guide|docs|documentation|help|set\s+up|setup|configure|change|customi[sz]e|font|serif|theme|dark|light)\b/i.test(text);
   const wantsManage = /\b(remove|delete|pause|unpause|rename|folder|folders|audit|tune|weight|noisy|stale|fetch|retention|keep|expire|prune|backup|export|chat|chats|history|setting|settings|dark|light|text\s+size|account|accounts|credential|related|audio\s+briefing)\b/i.test(domainText);
 
   const selected = tools.filter(tool => {
     const { name } = tool;
     if (!searchAllowed(name)) return false;
     if (CORE_LOCAL_TOOLS.has(name)) return true;
+    if (name === 'settings_search' || name === 'guide_search' || name === 'suggest_settings') return wantsHelp || wantsManage;
     if (name.startsWith('home_')) return wantsHome;
     if (name === 'podcast_search' || name === 'podcast_top' || name === 'podcast_subscribe') return wantsPodcast || wantsCatalogDiscover;
     if (name.startsWith('podcast_')) return wantsPodcast;
@@ -622,6 +627,7 @@ export function compactLocalSystem(system: string, selectedToolNames: readonly s
   if (selectedToolNames.some(name => name.startsWith('home_'))) parts.push(HOME_DOMAIN_RULE);
   if (selectedToolNames.some(name => name.startsWith('channel_') || name.startsWith('x_'))) parts.push(SOCIAL_DOMAIN_RULE);
   if (selectedToolNames.some(name => name.startsWith('podcast_'))) parts.push(PODCAST_DOMAIN_RULE);
+  if (selectedToolNames.includes('settings_search') || selectedToolNames.includes('guide_search')) parts.push(HELP_DOMAIN_RULE);
   const needsSearchNotice = selectedToolNames.includes('web_search')
     || (hint?.configuredSearchProviders?.length === 0 && WANTS_WEB_SEARCH_HINT.test(hint.userText));
   if (needsSearchNotice) parts.push(buildLocalWebSearchRule(hint));

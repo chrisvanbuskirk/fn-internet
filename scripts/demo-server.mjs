@@ -544,6 +544,33 @@ const demoRuntime = {
       await input.callTool('suggest_sources', { shows: [{ name: 'Small Machines', kind: 'podcast' }, { name: 'Slow River', kind: 'podcast' }, { name: 'Small Repairs', kind: 'youtube' }, { name: 'Lamp Notes', kind: 'website', address: 'lampnotes.example.org' }, { name: 'Ada Example', kind: 'bluesky', address: 'fninternet.example.com' }] });
       return;
     }
+    // Type a question about a setting, such as "can I make the text serif?", or "how do I read on my phone?", to see the
+    // agent find settings and user guide sections and show them beneath its answer. It never changes one.
+    if (/\b(can i|could i|setting|settings|how do i|stop asking)\b/.test(asked)) {
+      const settings = (await input.callTool('settings_search', { query: asked })).data?.settings ?? [];
+      const sections = /\bhow do i\b/.test(asked) ? (await input.callTool('guide_search', { query: asked })).data?.sections ?? [] : [];
+      const first = settings[0];
+      const answer = first
+        ? `Yes. ${first.name} is in ${first.where}: ${first.does.replace(/\.?$/, '.')} You can change it right here, or open it in Settings.`
+        : sections[0] ? `The user guide covers this under ${sections[0].heading}.` : 'The app has no setting for that.';
+      for (const word of answer.split(/(?<= )/)) { yield { type: 'text', text: word }; await new Promise(resolve => setTimeout(resolve, 20)); }
+      if (settings.length || sections.length) {
+        await input.callTool('suggest_settings', { ...(settings.length ? { settings: settings.slice(0, 2).map(setting => setting.id) } : {}), ...(sections.length ? { guides: sections.slice(0, 1).map(section => section.id) } : {}) });
+      }
+      return;
+    }
+    // "Search card" asks for a search in words the agent chose, so it's a card, which offers to stop asking.
+    if (asked.includes('search card')) {
+      await input.callTool('web_search', { query: 'standing desk reviews' });
+      for (const word of 'The search is waiting on the card above. '.split(/(?<= )/)) yield { type: 'text', text: word };
+      return;
+    }
+    // "Open wikipedia" asks to open a page, which is a card while browser open confirmations are on.
+    if (asked.includes('open wikipedia')) {
+      await input.callTool('browser_open', { address: 'https://en.wikipedia.org/wiki/Standing_desk' });
+      for (const word of 'It opens once you say yes on the card. '.split(/(?<= )/)) yield { type: 'text', text: word };
+      return;
+    }
     // Type "briefing" for a long answer, with headings, labelled lines, several sources each, and a nested list. It arrives
     // in uneven bursts, as a real agent's does.
     if (asked.includes('briefing')) {

@@ -1,4 +1,5 @@
 import type { AnswerTiming } from './agent-activity.js';
+import type { SettingControl, SettingsSection } from './settings-map.js';
 import type { z } from 'zod';
 
 import type { Keep } from './retention.js';
@@ -996,6 +997,8 @@ export interface AgentMessage {
   links?: SearchLink[];
   /** Podcasts and channels this answer named, each with an add button. The names are the model's, and nothing is looked up until the person clicks. */
   shows?: SuggestedShow[];
+  /** Settings and user guide sections this answer pointed to, beneath it. The agent only names each by its id, and everything shown comes from the app's own lists. Imports never have any. */
+  help?: AnswerHelp[];
   /** How long this answer took and where the time went, from what its runtime reported. While it's written, `now` says the step it's on. Answers from before this was kept, and imported ones, have none. */
   timing?: AnswerTiming;
   error: string | null;
@@ -1013,6 +1016,14 @@ export interface SearchLink { title: string; url: string }
  * one when several share its name.
  */
 export interface SuggestedShow { name: string; kind: SuggestedKind; address?: string; id?: string }
+/**
+ * A setting or a user guide section beneath an answer. A setting with a `control` is drawn as that control, showing the
+ * value it has when it's shown, and the rest open Settings at their row (`section` and `anchor`) or the place `hash`
+ * names. A guide section links to its page on the site.
+ */
+export type AnswerHelp =
+  | { kind: 'setting'; id: string; label: string; where: string; control?: SettingControl; section?: SettingsSection; anchor?: string; hash?: string }
+  | { kind: 'guide'; id: string; guide: string; heading: string; url: string };
 export type SuggestedKind = 'podcast' | 'youtube' | 'website' | 'bluesky';
 
 export interface AppSettingsChange {
@@ -1115,6 +1126,9 @@ export type RestoredLibrary = { dataDir: string } & ChatRecordCounts;
 export interface RestoredBackup { restored: string; setAside: string | null; counts: ChatRecordCounts['counts'] }
 
 /** A change the agent proposed. Its text comes from the core, and only a person's decision runs it. */
+/** The confirmation switches a card can offer to turn off: Settings, Agent, Web search & browser. */
+export type StopAsking = 'web-search-confirmations' | 'browser-confirmations';
+
 export interface AgentProposal {
   id: string;
   chatId: string;
@@ -1130,6 +1144,8 @@ export interface AgentProposal {
   windowChange: AppSettingsChange | OpenPageChange | DirectorySearchChange | UiWindowAction | null;
   /** The agent had read feed text by then, so that text may be where this idea came from. */
   afterReading: boolean;
+  /** A switch on this computer that would have run this with no card. The card offers to turn it on, and the app decides that, never a model. */
+  stopAsking?: StopAsking;
   status: 'open' | 'working' | 'applied' | 'declined' | 'failed' | 'expired';
   outcome: string | null;
   createdAt: string;

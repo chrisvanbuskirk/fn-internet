@@ -216,7 +216,7 @@ export function Message({ message, chatId, found, onDecided, onAgain, onCited, n
   return (
     <div ref={ref} className={`answer${found ? ' is-found' : ''}`}>
       {message.text && <AnswerText text={message.text} running={!message.complete} cited={message.citations} links={message.links} onOpen={open} />}
-      <AnswerAttachments ready={message.complete} feeds={message.feeds} links={message.links} shows={message.shows} text={message.text} cited={message.citations} chatId={chatId} messageId={message.id} />
+      <AnswerAttachments ready={message.complete} feeds={message.feeds} links={message.links} shows={message.shows} help={message.help} text={message.text} cited={message.citations} chatId={chatId} messageId={message.id} />
       {changes.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoMessageChange(message.id, change.id)} />)}
       {message.proposals.map(card => <StoredCard key={card.id} card={card} chatId={chatId} answering={!message.complete} onDecided={onDecided} />)}
       {!message.complete && !message.error && (live

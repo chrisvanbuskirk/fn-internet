@@ -8,7 +8,7 @@ import { useApp, useTask } from '../lib/context.ts';
 import { plural } from '../lib/format.ts';
 import { askOnHome } from '../lib/home-frame.ts';
 import { native } from '../lib/native.ts';
-import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchLink, SearchFeedAddResult, SuggestedShow, SyncResult } from '../lib/types.ts';
+import type { AgentRuntimeStatus, AgentScope, CitedItem, ConfirmationCard, ConnectionPlan, DirectoryAddResult, DirectorySearchResult, FeedSearchResult, Item, QuickChange, PublicSource, SearchFeed, SearchLink, SearchFeedAddResult, SuggestedShow, AnswerHelp, SyncResult } from '../lib/types.ts';
 import { api, noteAudioUrl } from '../lib/api.ts';
 import { openPage } from '../lib/browser.ts';
 import { safeLink, youtubeUrlAt } from '../lib/links.ts';
@@ -17,6 +17,7 @@ import type { CitationRef } from '../../../src/core/citations.ts';
 import { usePodcastPlayback } from '../lib/podcast-playback.tsx';
 import { audioTime } from '../lib/podcasts.ts';
 import { AnswerText } from './AnswerText.tsx';
+import { AnswerHelpList, StopAskingLine } from './AnswerHelp.tsx';
 import { UndoAdMarkers } from './PodcastAdBreaks.tsx';
 import { SECTION_NAMES } from '../lib/refresh.ts';
 import { singleCitationKey, storedWorkingLabel, unlinkedSearchLinks, verifiedAnswerInlineOptions, workingLabel } from '../lib/live-turn.ts';
@@ -424,6 +425,7 @@ export function ProposalCard({ card, state: given, decision, message, notice, an
           {until && <p className="hint">{until}</p>}
         </>
       ) : state === 'failed' ? <p className="error-text" role="alert">{message}</p> : <p className="proposal-outcome">{message ?? SETTLED[state]}</p>}
+      {card.stopAsking && !card.afterReading && <StopAskingLine setting={card.stopAsking} open={state === 'open'} />}
       {state === 'applied' && audioNoteId && (
         audioRemoved
           ? <p className="hint">Audio briefing removed.</p>
@@ -717,12 +719,13 @@ function SearchLinks({ links, feeds, text, cited }: { links: SearchLink[]; feeds
   );
 }
 
-/** Renders an answer's discovered feeds, unlinked verified web search results, and suggested shows once complete. */
-export function AnswerAttachments({ ready, feeds, links, shows, text, cited, chatId, messageId }: {
+/** Renders an answer's discovered feeds, unlinked verified web search results, suggested shows, and the settings and guide sections it points to, once complete. */
+export function AnswerAttachments({ ready, feeds, links, shows, help, text, cited, chatId, messageId }: {
   ready: boolean;
   feeds?: SearchFeed[] | undefined;
   links?: SearchLink[] | undefined;
   shows?: SuggestedShow[] | undefined;
+  help?: AnswerHelp[] | undefined;
   text?: string | undefined;
   cited?: readonly CitationRef[] | undefined;
   chatId: string | null;
@@ -734,6 +737,7 @@ export function AnswerAttachments({ ready, feeds, links, shows, text, cited, cha
       {feeds && feeds.length > 0 && <SearchFeeds feeds={feeds} chatId={chatId} messageId={messageId} />}
       {links && links.length > 0 && <SearchLinks links={links} feeds={feeds} text={text} cited={cited} />}
       {shows && shows.length > 0 && <SuggestedShows shows={shows} label="Follow in your library" />}
+      {help && help.length > 0 && <AnswerHelpList help={help} />}
     </>
   );
 }
@@ -869,7 +873,7 @@ export function Answers({ threadKey, onOpen, onChanged, onAgain }: { threadKey: 
           <Question text={exchange.question} />
           <div className="answer">
             {exchange.text && <AnswerText text={exchange.text} running={exchange.running} cited={exchange.citations} links={exchange.links} onOpen={onOpen} />}
-            <AnswerAttachments ready={!exchange.running} feeds={exchange.feeds} links={exchange.links} shows={exchange.shows} text={exchange.text} cited={exchange.citations} chatId={thread!.threadId} messageId={exchange.messageId} />
+            <AnswerAttachments ready={!exchange.running} feeds={exchange.feeds} links={exchange.links} shows={exchange.shows} help={exchange.help} text={exchange.text} cited={exchange.citations} chatId={thread!.threadId} messageId={exchange.messageId} />
             {exchange.changes?.map(change => <ChangeMade key={change.id} change={change} onUndo={() => undoChange(threadKey, exchange.id, change.id)} />)}
             {exchange.proposals.map(proposal => (
               <LiveProposalCard key={proposal.card.id} threadKey={threadKey} chatId={thread!.threadId} exchangeId={exchange.id} exchangeRunning={exchange.running} proposal={proposal} onChanged={onChanged} />
@@ -881,7 +885,7 @@ export function Answers({ threadKey, onOpen, onChanged, onAgain }: { threadKey: 
               return (
               <div key={continuation.id} className="answer answer-continuation">
                 {continuation.text && <AnswerText text={continuation.text} running={!continuation.complete} cited={continuation.citations} links={continuation.links} onOpen={item => void api<Item>(`/items/${encodeURIComponent(item.id)}`).then(onOpen).catch(() => {})} />}
-                <AnswerAttachments ready={continuation.complete} feeds={continuation.feeds} links={continuation.links} shows={continuation.shows} text={continuation.text} cited={continuation.citations} chatId={thread!.threadId} messageId={continuation.id} />
+                <AnswerAttachments ready={continuation.complete} feeds={continuation.feeds} links={continuation.links} shows={continuation.shows} help={continuation.help} text={continuation.text} cited={continuation.citations} chatId={thread!.threadId} messageId={continuation.id} />
                 {!continuation.complete && !continuation.error && (live
                   ? <ActivityLine activity={live} onStop={() => void stopChat(thread!.threadId).catch(fail)} />
                   : <Working tool={continuation.tools?.at(-1)?.name ?? null} label={storedWorkingLabel(continuation)} onStop={() => void stopChat(thread!.threadId).catch(fail)} />)}

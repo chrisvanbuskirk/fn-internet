@@ -21,11 +21,13 @@ import { checkPage, HomeChoiceError, HomeRefused, MAX_PAGE_BYTES } from './home.
 import { analyzeSearchIntent, CLI_SEARCH_INFO, isCliSearchProvider, keyProvider, resolveLocalSearchProvider, WEB_RESULTS, WEB_SEARCH_PROVIDERS, webPageRefusal, webSearchDecision, type CliSearchProvider, type WebSearchPolicyOptions, type WebSearchProvider, type WebSearchResult } from './web-search.js';
 import { HOME_BRIEF, HOME_FORMAT } from './home-guide.js';
 import { HOME_STARTERS } from './home-starters.js';
+import { findSettings, settingEntry } from './settings-map.js';
+import { guideSection, searchGuides } from './guides.js';
 import { AUTOMATION_CONNECTORS, AUTOMATION_WINDOWS, MAX_AUTOMATION_NAME, MAX_AUTOMATIONS, type AutomationScope } from './automations.js';
 import { itemPosition } from './item-position.js';
 import { markerRanges } from './podcast-chapters.js';
 import type { PlaybackPatch } from './podcast-playback.js';
-import { MAX_ITEM_TEXT, MOST_PEOPLE_AT_ONCE, type EditionItem, type Item, type ItemText, type Page, type Person, type Source, type UiNavView } from './types.js';
+import { MAX_ITEM_TEXT, MOST_PEOPLE_AT_ONCE, type StopAsking, type EditionItem, type Item, type ItemText, type Page, type Person, type Source, type UiNavView } from './types.js';
 
 /** What a tool can do, whichever adapter calls it. */
 export type ToolEffect =
@@ -159,6 +161,12 @@ interface AgentOffer<Input> {
   requested?(context: ToolContext, input: Input, turn: TurnFacts): string | null;
   /** For a tool that needs no card when a person asks. True runs it now, false makes a card, and a string refuses with that reason. */
   atOnce?(context: ToolContext, input: Input, turn: TurnFacts): boolean | string;
+  /**
+   * The switch on this computer that, turned on, would have run this at once instead of making a card. The card then offers to
+   * turn it on. It's asked only for a person's own message on this computer, in a chat that hasn't read anything, and never
+   * for a card that can spend, so it can't talk anyone into turning off what guards them most.
+   */
+  skippedBy?(context: ToolContext, input: Input, turn: TurnFacts): StopAsking | null;
   /** Writes Home's page, so it counts against how many pages one turn can make. */
   writesPage?: true;
   /** Writing a page takes longer than an answer does, so using this gives the turn longer. The core sets how long, never a model. */
@@ -560,6 +568,22 @@ export const REPLIES_SHOWN = {
   buttons: 'Shown beneath your written answer, holding only these replies.',
   note: 'The person sees only the text you write and these buttons, never what a tool returned. If your answer isn\'t written out yet, write it now in full, with item:ID for each item you name. Don\'t repeat what you already wrote.',
 } as const;
+/** Whether a page the person asked for opens with no card when browser open confirmations are skipped on this computer. */
+function opensAtOnce(service: InternetService, address: string, { program, scheduled, onThisComputer, latest, readStrangers, said }: TurnFacts): boolean {
+  if (program || scheduled || !onThisComputer) return false;
+  if (!asksToOpenBrowser(latest)) return false;
+  if (personSpelling(said, address) !== null) return true;
+  if (service.itemUrlKnown(address) || service.foundPageUrlKnown(address) || service.sourceSiteKnown(address)) return true;
+  return !readStrangers ? true : isCleanRequestedBrowserUrl(address);
+}
+/** What suggest_settings hands back to a model. The app draws each one from its own lists, so all a model can do is name them. */
+export const HELP_SHOWN = {
+  shown: 'Shown beneath your written answer.',
+  note: 'Nothing has changed: the person changes a setting there if they want to. If your answer isn\'t written out yet, write it now. Don\'t repeat what you already wrote.',
+} as const;
+/** How many settings, and how many user guide sections, one answer can show beneath it. */
+export const MAX_HELP_SETTINGS = 4;
+export const MAX_HELP_GUIDES = 2;
 /** What the agent can put an add button under its answer for. Mastodon people come from follows, and X charges for each post. */
 const SUGGESTED_KINDS = ['podcast', 'youtube', 'website', 'bluesky'] as const;
 
@@ -3187,6 +3211,10 @@ export const TOOLS: readonly ToolDefinition[] = [
         if (decision.action === 'confirm') return false;
         return decision.reason;
       },
+      skippedBy: ({ service, agent, runtime }, { provider, query }, { latest, said, cliSearchProviders }) => {
+        if (!latest || service.webSearchSettings().skipConfirmation) return null;
+        return webSearchDecision(latest, provider, query, said, webSearchPolicyOptions(service, agent, runtime, cliSearchProviders, true)).action === 'run' ? 'web-search-confirmations' : null;
+      },
       card: ({ agent, runtime }, { provider, query }) => {
         const cliCard = (cli: CliSearchProvider) => {
           const info = CLI_SEARCH_INFO[cli];
@@ -3286,14 +3314,8 @@ export const TOOLS: readonly ToolDefinition[] = [
         if (facts && !facts.program && !facts.scheduled && asksToOpenBrowser(facts.latest) && isCleanRequestedBrowserUrl(address)) return [];
         return [{ field: 'address' }];
       },
-      atOnce: ({ service }, { address }, { program, scheduled, onThisComputer, latest, readStrangers, said }) => {
-        if (program || scheduled || !onThisComputer) return false;
-        if (!service.webSearchSettings().skipBrowserConfirmation) return false;
-        if (!asksToOpenBrowser(latest)) return false;
-        if (personSpelling(said, address) !== null) return true;
-        if (service.itemUrlKnown(address) || service.foundPageUrlKnown(address) || service.sourceSiteKnown(address)) return true;
-        return !readStrangers ? true : isCleanRequestedBrowserUrl(address);
-      },
+      atOnce: ({ service }, { address }, turn) => service.webSearchSettings().skipBrowserConfirmation && opensAtOnce(service, address, turn),
+      skippedBy: ({ service }, { address }, turn) => !service.webSearchSettings().skipBrowserConfirmation && opensAtOnce(service, address, turn) ? 'browser-confirmations' : null,
       check: (_context, { address }) => pageRefusal(address),
       card: (_context, { address }) => {
         const { host, href } = parsePageUrl(address);
@@ -3493,6 +3515,50 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
     },
     run: () => ({ shown: true }),
+  }),
+  tool({
+    name: 'settings_search',
+    description: 'Find the app\'s settings for what the person wants to change, turn on or off, or set up, in their words, such as "dark mode", "skip sponsors", or "stop asking before searches". Use it whenever they ask whether, how, or where they can change something, and answer from what it returns, never from memory: if nothing fits, say the app has no such setting. Returns up to six, each with its id, name, where it is, and what it does. You can\'t change any of them: show the ones that fit with suggest_settings.',
+    inputSchema: z.strictObject({ query: z.string().trim().min(1).max(200) }),
+    annotations: readOnly, effect: 'local_read', mcp: false,
+    agent: { offered: true, confirm: 'none', ownText: true },
+    run: (_context, { query }) => {
+      const settings = findSettings(query).map(hit => ({ id: hit.id, name: hit.label, where: hit.where, does: hit.description, ...(settingEntry(hit.id)?.control ? { control: true } : {}) }));
+      return settings.length ? { settings } : { settings, note: 'No setting matched those words. Try other words for the same thing once, and if nothing fits, say the app has no setting for it.' };
+    },
+  }),
+  tool({
+    name: 'guide_search',
+    description: 'Search the fn internet user guide, the app\'s own help pages, for how to do something or how a part of the app works, such as reading on a phone, connecting an account, or what a backup keeps. Use it when the person asks how to do something in the app, and answer from what it returns, never from memory. Returns up to three sections, each with its id, its guide, its heading, and its text. Point them to a section that answers it with suggest_settings.',
+    inputSchema: z.strictObject({ query: z.string().trim().min(1).max(200) }),
+    annotations: readOnly, effect: 'local_read', mcp: false,
+    agent: { offered: true, confirm: 'none', ownText: true },
+    run: (_context, { query }) => {
+      const sections = searchGuides(query);
+      return sections.length ? { sections } : { sections, note: 'Nothing in the user guide matched those words.' };
+    },
+  }),
+  tool({
+    name: 'suggest_settings',
+    description: 'Show the person the settings and user guide sections your answer is about, beneath it. Give settings and guides by the ids settings_search and guide_search returned in this chat. A setting with control: true appears there as its own control with today\'s value, which only the person can change; every other one is a button that opens Settings at that row, and a guide section is a link to that page of the guide. Nothing changes until they use it, so never say a setting changed. Write your answer first, and call this once, at the end of an answer.',
+    inputSchema: z.strictObject({
+      settings: z.array(z.string().trim().min(1).max(40)).max(MAX_HELP_SETTINGS).optional().describe('Setting ids from settings_search.'),
+      guides: z.array(z.string().trim().min(1).max(120)).max(MAX_HELP_GUIDES).optional().describe('Section ids from guide_search.'),
+    }),
+    annotations: readOnly, effect: 'local_read', mcp: false,
+    agent: {
+      offered: true, confirm: 'none', ownText: true,
+      // Ids only: the app writes every word and address on these from its own lists, so a model can't put one of its own there.
+      check: (_context, { settings = [], guides = [] }) => {
+        if (!settings.length && !guides.length) return 'Give at least one setting id from settings_search or section id from guide_search.';
+        const setting = settings.find(id => !settingEntry(id));
+        if (setting !== undefined) return `There is no setting with the id ${shortened(setting, 40)}. Use an id settings_search returned.`;
+        const guide = guides.find(id => !guideSection(id));
+        if (guide !== undefined) return `There is no user guide section with the id ${shortened(guide, 120)}. Use an id guide_search returned.`;
+        return null;
+      },
+    },
+    run: () => HELP_SHOWN,
   }),
   tool({
     name: 'today_rebuild',
@@ -3867,7 +3933,7 @@ export type AgentDecision =
 
 export type AgentToolResult =
   | { status: 'ok'; data: unknown }
-  | { status: 'pending'; level: Exclude<AgentConfirmation, 'none'>; tool: string; input: unknown }
+  | { status: 'pending'; level: Exclude<AgentConfirmation, 'none'>; tool: string; input: unknown; stopAsking?: StopAsking }
   | { status: 'refused'; reason: string }
   | { status: 'error'; error: string };
 
@@ -4293,7 +4359,12 @@ export class AgentToolGate {
       if (typeof answer === 'string') return { status: 'refused', reason: answer };
       if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers, turn.chatId, turn.runtime, true, turn.onStart, turn.signal);
     }
-    return { status: 'pending', level: settled.level, tool: settled.tool, input: settled.input };
+    let stopAsking: StopAsking | null = null;
+    if (agent.skippedBy && here && !turn.program && !turn.scheduled && !turn.readStrangers && settled.level !== 'cost') {
+      try { stopAsking = agent.skippedBy(turnContext, settled.input as never, facts()); }
+      catch { stopAsking = null; }
+    }
+    return { status: 'pending', level: settled.level, tool: settled.tool, input: settled.input, ...(stopAsking ? { stopAsking } : {}) };
   }
 
   /** The arguments with the person's spelling, or the app's own, in place of the model's. Null if something wasn't named. */

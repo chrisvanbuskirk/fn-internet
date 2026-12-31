@@ -23,6 +23,7 @@
     "ui:dev": "vite --config ui/vite.config.ts",
     "ui:build": "vite build --config ui/vite.config.ts",
     "ui:typecheck": "tsc -p ui/tsconfig.json --noEmit",
+    "guides:index": "node scripts/build-guide-index.mjs",
     "sidecar": "node scripts/build-sidecar.mjs",
     "demo": "npm run build && node scripts/demo-server.mjs",
     "api:check": "node scripts/check-api.mjs",
