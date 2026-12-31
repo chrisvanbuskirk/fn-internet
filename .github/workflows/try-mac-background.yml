@@ -37,31 +37,47 @@ jobs:
       - run: mkdir built && tar -xf built.tar -C built
       - name: How it goes wrong, and what puts it right
         shell: bash
+        timeout-minutes: 6
         run: |
           set +e
-          A="/Applications/fn internet.app"; S="$A/Contents/MacOS/fn-internet-server"; T="gui/$(id -u)/com.fninternet.desktop.server"; X="$A/Contents/MacOS/fn-internet"
-          LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-          ok() { sleep 2.5; launchctl print "$T" 2>&1 | grep -q "state = running" && echo "works: $1" || { echo "BROKEN: $1"; return 1; }; }
-          again() { "$X" --background-server off >/dev/null; sleep 1; "$X" --background-server on >/dev/null; }
-          items() { sudo sfltool dumpbtm 2>/dev/null | grep -B2 -A16 -i "fn internet\|fninternet\|fn-internet" | grep -i "uuid\|name:\|type:\|disposition\|identifier\|url:\|container\|parent" | cut -c1-200; }
-          end=$((SECONDS+170)); n=0
-          while [ $SECONDS -lt $end ]; do
-            n=$((n+1)); how=$((n%4))
-            [ -e "$X" ] && "$X" --background-server off >/dev/null; pkill -9 -f "fn-internet-server --service"; pkill -x fn-internet
-            sudo sfltool resetbtm >/dev/null 2>&1; $LS -u "$A" 2>/dev/null; rm -rf "$A"; sleep 2
-            case $how in
-              0) name="copy, sign, on" ; ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S" 2>/dev/null; codesign --force --sign - "$A" 2>/dev/null;;
-              1) name="copy, sign, status, on"; ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S" 2>/dev/null; codesign --force --sign - "$A" 2>/dev/null; "$X" --background-server status >/dev/null;;
-              2) name="copy, sign, status just before the signature, on"; ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S" 2>/dev/null; "$X" --background-server status >/dev/null; codesign --force --sign - "$A" 2>/dev/null;;
-              3) name="as 0, and the built copy registered"; $LS -f "$PWD/built/fn internet.app"; ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S" 2>/dev/null; codesign --force --sign - "$A" 2>/dev/null;;
+          U=$(id -u); LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          t() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          cat > on.swift <<'S'
+          import Foundation
+          import ServiceManagement
+          let s = SMAppService.agent(plistName: Bundle.main.bundleIdentifier! + ".server.plist")
+          let a = CommandLine.arguments.dropFirst().first ?? "status"
+          do { if a == "on" { try s.register() } else if a == "off" { try s.unregister() } } catch { print("error", error as NSError) }
+          if a == "status" { print("status", s.status.rawValue) }
+          S
+          swiftc on.swift -o on
+          make() { # one app of its own each time: macOS remembers the last one
+            W="made/$1"; mkdir -p "$W"; cp -Rc "built/fn internet.app" "$W/Try $1.app"; C="$W/Try $1.app/Contents"
+            cp on "$C/MacOS/fn-internet"; plutil -replace CFBundleIdentifier -string "org.example.try$1" "$C/Info.plist"; plutil -replace CFBundleName -string "Try $1" "$C/Info.plist"
+            mv "$C"/Library/LaunchAgents/*.plist "$C/Library/LaunchAgents/org.example.try$1.server.plist"; plutil -replace Label -string "org.example.try$1.server" "$C/Library/LaunchAgents/org.example.try$1.server.plist"
+            plutil -replace ProgramArguments -json '["fn-internet-server","--check-key-store","load"]' "$C/Library/LaunchAgents/org.example.try$1.server.plist"
+          }
+          state() { launchctl print "gui/$U/org.example.try$1.server" 2>&1 | grep -E "last exit code|job state" | tr -d '\t' | tr '\n' ' '; }
+          ok() { sleep 1.5; r=$(state $1); case "$r" in *"78"*|"") echo "$(date +%T) BROKEN $1 $2 [$r]"; return 1;; *) echo "$(date +%T) works $1 $2 [$r]";; esac; }
+          for n in $(seq 1 24); do make $n; done
+          end=$((SECONDS+200))
+          for n in $(seq 1 24); do
+            [ $SECONDS -lt $end ] || break
+            A="/Applications/Try $n.app"; X="$A/Contents/MacOS/fn-internet"; again() { "$X" off; sleep 1; "$X" on; }
+            ditto "made/$n/Try $n.app" "$A"; codesign --force --sign - "$A/Contents/MacOS/fn-internet-server" 2>/dev/null; codesign --force --sign - "$A" 2>/dev/null
+            case $((n%4)) in
+              0) w="on at once";;
+              1) w="status first"; "$X" status >/dev/null;;
+              2) w="registered with LaunchServices first"; $LS -f "$A";;
+              3) w="opened first"; open -g "$A"; sleep 2;;
             esac
-            "$X" --background-server on >/dev/null
-            if ! ok "$n $name"; then
-              [ -z "$shown" ] && { shown=1; items; }
-              again; ok "  off and on" && continue
-              $LS -f "$A"; again; ok "  registered with LaunchServices, off and on" && continue
-              open -g "$A"; sleep 5; again; ok "  opened, off and on" && continue
-              pkill -x fn-internet; mv "$A" "/Applications/x.app"; sleep 1; mv "/Applications/x.app" "$A"; $LS -f "$A"; again; ok "  moved away and back, off and on" && continue
-              items
-            fi
+            "$X" on
+            ok $n "$w" && { "$X" off; continue; }
+            s0=$(python3 -c 'import time;print(time.time())'); t 20 launchctl kickstart "gui/$U/org.example.try$n.server"; echo "  kickstart rc $? after $(python3 -c "import time;print(round(time.time()-$s0,1))") s"
+            "$X" on; ok $n "  on again"
+            again; ok $n "  off and on" && continue
+            $LS -f "$A"; again; ok $n "  registered with LaunchServices, off and on" && continue
+            open -g "$A"; sleep 3; again; ok $n "  opened, off and on" && continue
+            mv "$A" "/Applications/x$n.app"; sleep 1; mv "/Applications/x$n.app" "$A"; again; ok $n "  moved away and back, off and on"
           done
+          t 15 sudo -n sfltool dumpbtm < /dev/null | grep -i -A14 "org.example.try" | cut -c1-160 | head -60; echo "dump rc $?"
