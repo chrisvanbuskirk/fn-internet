@@ -94,6 +94,13 @@ fn make_main_window(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
         // The microphone, camera, and location are refused to the window and anything in it, with no prompt. Voice input
         // records in the shell, and the window only gets the words back.
         .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny)
+        // A page that reloads or goes elsewhere can't stop what it started, so a recording it left on stops here, and the
+        // microphone doesn't stay open with nothing to show it.
+        .on_page_load(|_window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                voice::cancel_all();
+            }
+        })
         .build()?;
     Ok(())
 }

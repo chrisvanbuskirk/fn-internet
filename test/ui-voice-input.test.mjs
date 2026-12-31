@@ -71,6 +71,11 @@ test('while it listens, the box shows the bars over what was typed, in the chat 
   assert.match(css, /\.ask-row\.is-voice input, \.ask-row\.is-voice textarea \{ color: transparent; caret-color: transparent \}/);
 });
 
+test('a window that reloads stops the recording it left on', async () => {
+  const shell = await readFile(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  assert.match(shell, /\.on_page_load\(\|_window, payload\| \{\s+if matches!\(payload\.event\(\), tauri::webview::PageLoadEvent::Started\) \{\s+voice::cancel_all\(\);/);
+});
+
 test('the timer reads minutes and seconds', () => {
   assert.equal(clock(0), '0:00');
   assert.equal(clock(7.9), '0:07');
