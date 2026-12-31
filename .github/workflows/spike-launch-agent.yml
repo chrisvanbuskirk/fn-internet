@@ -1,0 +1,81 @@
+name: Spike launch agent
+# Temporary, for one branch: how launchd treats an agent registered with SMAppService. Removed before review.
+on:
+  push:
+    branches: [claude/project-thread-m6ae5a]
+permissions:
+  contents: read
+jobs:
+  spike:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - name: Try it
+        shell: bash
+        run: |
+          set -u
+          W=$(mktemp -d); cd "$W"; L=/tmp/agent.log; M=/tmp/agent-mode; : > $L; echo run > $M
+          cat > app.swift <<'S'
+          import Foundation
+          import ServiceManagement
+          let s = SMAppService.agent(plistName: "org.example.spike.server.plist")
+          let a = CommandLine.arguments.dropFirst().first ?? "status"
+          do { if a == "on" { try s.register() } else if a == "off" { try s.unregister() } } catch { print("error", error as NSError) }
+          print(a, "status", s.status.rawValue)
+          S
+          cat > agent.c <<'S'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <signal.h>
+          #include <unistd.h>
+          #include <time.h>
+          #ifndef BUILD
+          #define BUILD "one"
+          #endif
+          static void say(const char *t) { FILE *f = fopen("/tmp/agent.log", "a"); struct timespec n; clock_gettime(CLOCK_REALTIME, &n); fprintf(f, "%.1f %d %s %s\n", (double)(n.tv_sec % 100000) + n.tv_nsec / 1e9, getpid(), BUILD, t); fclose(f); }
+          static volatile sig_atomic_t term = 0;
+          static void on(int s) { term = 1; }
+          int main(void) {
+            char m[32] = ""; FILE *f = fopen("/tmp/agent-mode", "r"); if (f) { fgets(m, 32, f); fclose(f); }
+            say("start"); signal(SIGTERM, on);
+            if (!strncmp(m, "fail", 4)) { say("exit 1"); return 1; }
+            for (;;) { usleep(100000); if (term) { say("term, exit 143"); return 143; } if (!access("/tmp/agent-stop", F_OK)) { unlink("/tmp/agent-stop"); say("asked, exit 0"); return 0; } }
+          }
+          S
+          build() {
+            A="$1/Spike.app/Contents"; mkdir -p "$A/MacOS" "$A/Library/LaunchAgents"
+            swiftc app.swift -o "$A/MacOS/Spike" ; cc -DBUILD="\"$2\"" agent.c -o "$A/MacOS/spike-server"
+            cat > "$A/Info.plist" <<'S'
+          <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.example.spike</string><key>CFBundleExecutable</key><string>Spike</string><key>CFBundleName</key><string>Spike</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string></dict></plist>
+          S
+            cat > "$A/Library/LaunchAgents/org.example.spike.server.plist" <<'S'
+          <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>org.example.spike.server</string><key>BundleProgram</key><string>Contents/MacOS/spike-server</string><key>ProgramArguments</key><array><string>spike-server</string><string>--service</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>30</integer><key>ProcessType</key><string>Interactive</string><key>ExitTimeOut</key><integer>15</integer></dict></plist>
+          S
+            codesign --force -s - "$A/MacOS/spike-server"; codesign --force -s - "$1/Spike.app"
+          }
+          build v1 one; build v2 two
+          T="gui/$(id -u)/org.example.spike.server"; now() { python3 -c 'import time;print("now %.1f" % (time.time()%100000))'; }
+          X="/Applications/Spike.app/Contents/MacOS/Spike"
+          part() { echo; echo "=== $*"; now; }
+          show() { launchctl print "$T" 2>&1 | grep -E "state =|pid =|last exit|runs =|path =|program =|job state|properties|spawn type|minimum runtime|exit timeout" ; tail -n "${1:-4}" $L; }
+          sw_vers -productVersion
+          part "unsigned bundle, not in Applications"; cp -R v1 unsigned; codesign --remove-signature unsigned/Spike.app; unsigned/Spike.app/Contents/MacOS/Spike status
+          cp -R v1/Spike.app /Applications/
+          part "status before"; "$X" status
+          part "on"; "$X" on; sleep 2; show
+          part "on again"; "$X" on
+          part "kill -9 right after start"; pkill -9 spike-server; sleep 3; show; sleep 30; show
+          part "kill -9 once it has run past the throttle"; sleep 32; now; pkill -9 spike-server; sleep 2; show
+          part "asked to stop: stays stopped?"; touch /tmp/agent-stop; sleep 35; show
+          part "kickstart"; launchctl kickstart "$T"; echo "rc $?"; sleep 1; show
+          part "asked to stop, then kickstart within the throttle"; touch /tmp/agent-stop; sleep 1; show; launchctl kickstart "$T"; echo "rc $?"; sleep 1; show
+          part "kickstart one that runs"; launchctl kickstart "$T"; echo "rc $?"; sleep 1; show 2
+          part "TERM"; sleep 31; pkill -TERM spike-server; sleep 2; show
+          part "fails at start, then kickstart between tries"; echo fail > $M; pkill -9 spike-server; sleep 5; show 6; now; launchctl kickstart "$T"; echo "rc $?"; sleep 2; show 6; echo run > $M; now; launchctl kickstart "$T"; echo "rc $?"; sleep 2; show 6
+          part "update: stop, replace the app, kickstart"; touch /tmp/agent-stop; sleep 1; rm -rf /Applications/Spike.app; cp -R v2/Spike.app /Applications/; "$X" status; launchctl kickstart "$T"; echo "rc $?"; sleep 3; show
+          part "register over it"; "$X" on; sleep 2; show
+          part "off and on"; "$X" off; sleep 1; show; "$X" on; sleep 2; show
+          part "off"; "$X" off; sleep 2; show; "$X" status
+          part "kickstart when off"; launchctl kickstart "$T"; echo "rc $?"
+          log show --last 6m --predicate 'process == "launchd" AND eventMessage CONTAINS "org.example.spike"' --style compact 2>/dev/null | cut -c1-260 | tail -60
