@@ -1083,7 +1083,7 @@ export const AskField = forwardRef<HTMLInputElement, {
           </button>
         </div>
       )}
-      <div className={`ask-row${voice.button ? ' has-mic' : ''}`}>
+      <div className={`ask-row${voice.button ? ' has-mic' : ''}${voice.surface ? ' is-voice' : ''}`}>
         <input ref={node => { input.current = node; if (typeof ref === 'function') ref(node); else if (ref) ref.current = node; }} aria-label="Ask" data-ask-field={threadKey} placeholder={attachedImage ? 'Ask about this image…' : placeholder} maxLength={2000} value={draft} {...mentions.aria}
           onChange={event => setDraft(event.currentTarget.value)} onSelect={mentions.onSelect} onBlur={mentions.onBlur} onKeyDown={event => {
           // While people are offered, the arrows, Enter, and Escape are the list's.
@@ -1093,6 +1093,7 @@ export const AskField = forwardRef<HTMLInputElement, {
           onEscape?.();
         }} />
         {mentions.list}
+        {voice.surface}
         {voice.button}
         {busy
           ? <button type="button" className="icon-btn send-btn is-stop" title="Stop" aria-label="Stop" onClick={stopAsking}><Square size={11} fill="currentColor" /></button>

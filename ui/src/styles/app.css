@@ -686,7 +686,16 @@ p.ask-bar.chat-composer { padding-block: 12px }
 .chat-composer .ask-row.has-mic textarea { padding-right: 82px }
 .ask-row .mic-btn { right: 32px; border-radius: 50% }
 .chat-composer .ask-row .mic-btn { top: auto; right: 41px; bottom: 9px }
-.mic-btn.is-live, .mic-btn.is-live:hover:not(:disabled) { background: var(--error); color: var(--bg); box-shadow: 0 0 0 calc(2px + var(--level, 0) * 7px) var(--error-soft); transition: box-shadow .1s linear }
+.mic-btn.is-live, .mic-btn.is-live:hover:not(:disabled) { background: var(--error); color: var(--bg); box-shadow: 0 0 0 calc(2px + var(--level, 0) * 7px) var(--error-soft); transition: box-shadow 60ms linear }
+/* While it listens, the box shows the bars and the time, and what was typed waits, unseen, under them. */
+.ask-row.is-voice input, .ask-row.is-voice textarea { color: transparent; caret-color: transparent }
+.ask-row.is-voice input::placeholder, .ask-row.is-voice textarea::placeholder { color: transparent }
+.voice-surface { position: absolute; top: 1px; bottom: 1px; left: 1px; right: 64px; display: flex; align-items: center; gap: 8px; padding-left: 10px; pointer-events: none; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums }
+.chat-composer .voice-surface { right: 80px; padding-left: 14px; font-size: 13px }
+.voice-surface .voice-time { flex: none; min-width: 2.4em }
+.voice-wave { flex: 1; min-width: 0; height: 20px; color: var(--text); -webkit-mask-image: linear-gradient(to right, transparent, #000 36px); mask-image: linear-gradient(to right, transparent, #000 36px) }
+.chat-composer .voice-wave { height: 28px }
+.voice-surface.is-starting .voice-dot { background: var(--text-3); animation: none }
 .voice-state { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; margin: 4px 2px 0; color: var(--text-2); font-size: 11.5px; font-variant-numeric: tabular-nums }
 .voice-state.is-problem { color: var(--error); line-height: 1.4 }
 /* While it listens, its line covers the footer's, which keeps its place, so the mic doesn't move under the pointer. */
@@ -696,7 +705,8 @@ p.ask-bar.chat-composer { padding-block: 12px }
 .chat-composer .ask-foot > .voice-state { padding: 0 6px }
 .voice-state .text-btn { font-size: inherit }
 .voice-hint { color: var(--text-3) }
-.voice-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--error); animation: chip-await 1.2s ease-in-out infinite }
+.voice-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--error); animation: chip-await 1.2s ease-in-out infinite }
+.voice-state.is-quiet { color: var(--warn) }
 .chat-composer .voice-state.is-problem { margin: 6px 6px 0 }
 @media (prefers-reduced-motion: reduce) { .voice-dot { animation: none } .mic-btn.is-live { transition: none } }
 .chat-composer .ask-state { margin: 6px 6px 0 }

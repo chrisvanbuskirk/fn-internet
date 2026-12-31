@@ -128,12 +128,13 @@ function Composer({ status, chat, onSend }: { status: AgentStatus; chat: AgentCh
   };
   return (
     <form className="ask-bar chat-composer" onSubmit={event => { event.preventDefault(); send(); }}>
-      <div className={`ask-row${voice.button ? ' has-mic' : ''}`}>
+      <div className={`ask-row${voice.button ? ' has-mic' : ''}${voice.surface ? ' is-voice' : ''}`}>
         <textarea ref={field} aria-label="Message" data-ask-field={chat ? `chat:${chat.id}` : 'agent'} rows={1} placeholder="Ask, or tell it what to change…" maxLength={MAX_COMPOSER_CHARS} value={draft} {...mentions.aria} onChange={event => setDraft(event.currentTarget.value)} onSelect={mentions.onSelect} onBlur={mentions.onBlur} onKeyDown={event => {
           if (mentions.onKeyDown(event)) return;
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
         }} />
         {mentions.list}
+        {voice.surface}
         {voice.button}
         {busy
           ? <button type="button" className="icon-btn send-btn is-stop" title="Stop" aria-label="Stop" onClick={stopAsking}><Square size={11} fill="currentColor" /></button>

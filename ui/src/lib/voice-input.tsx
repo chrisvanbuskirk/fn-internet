@@ -2,15 +2,19 @@
  * The mic beside a message box. The shell records and turns speech into text on this computer, with Whisper, and the
  * window only ever gets the words, which go where the caret is. Nothing is sent: the person reads it and presses Send.
  * A click starts and the next click stops; a press held down stops when it's let go. Escape throws the recording away.
+ * While it listens, the box shows a line of bars that moves with the voice, and the time; the words it had wait under it.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Loader2, Mic } from 'lucide-react';
 import { useApp } from './context.ts';
 import { inApp, native, type NativeVoiceEvent } from './native.ts';
 import type { VoiceStatus } from './types.ts';
-import { clock, HOLD_MS, insertSpoken, nothingHeard } from './voice-text.ts';
+import { clock, HEARD, HOLD_MS, insertSpoken, loudness, nothingHeard, QUIET_AFTER_MS, quietHint } from './voice-text.ts';
+import { VoiceWave, WAVE_KEEP, type Wave } from './voice-wave.tsx';
 
-const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+const PLATFORM_NAME = typeof navigator === 'undefined' ? '' : navigator.platform || navigator.userAgent;
+const IS_MAC = /Mac/i.test(PLATFORM_NAME);
+const PLATFORM = IS_MAC ? 'mac' : /Win/i.test(PLATFORM_NAME) ? 'windows' : 'other';
 
 type Phase = 'idle' | 'starting' | 'listening' | 'working';
 
@@ -52,6 +56,8 @@ export function useVoiceInput({ field, limit, onText, disabled = false }: {
   disabled?: boolean;
 }): {
   button: ReactNode;
+  /** Over the box while it listens and while Whisper works: the bars and the time. It goes in the box's row. */
+  surface: ReactNode;
   /** One line, while it listens or turns speech into text. It goes over the box's footer, so nothing moves under the pointer. */
   status: ReactNode;
   /** What went wrong, or why nothing was heard, under the footer. */
@@ -61,8 +67,13 @@ export function useVoiceInput({ field, limit, onText, disabled = false }: {
   const status = useVoiceStatus();
   const { openSettings } = useApp();
   const [phase, setPhase] = useState<Phase>('idle');
-  const [level, setLevel] = useState(0);
   const [seconds, setSeconds] = useState(0);
+  const [quiet, setQuiet] = useState(false);
+  const wave = useRef<Wave>({ levels: [], at: 0 });
+  const heard = useRef(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  // The ring follows the voice without the box rendering again twenty times a second.
+  const ring = (level: number) => buttonRef.current?.style.setProperty('--level', String(level));
   const [message, setMessage] = useState<string | null>(null);
   const id = useRef(0);
   const began = useRef(0);
@@ -77,8 +88,9 @@ export function useVoiceInput({ field, limit, onText, disabled = false }: {
 
   const reset = useCallback(() => {
     move('idle');
-    setLevel(0);
+    ring(0);
     setSeconds(0);
+    setQuiet(false);
     heldThenLet.current = false;
     pressed.current = null;
   }, []);
@@ -93,7 +105,8 @@ export function useVoiceInput({ field, limit, onText, disabled = false }: {
   const finish = useCallback(async () => {
     if (phaseRef.current !== 'listening') return;
     move('working');
-    setLevel(0);
+    ring(0);
+    setQuiet(false);
     const recording = id.current;
     try {
       const result = await native.voiceStop(recording);
@@ -132,6 +145,8 @@ export function useVoiceInput({ field, limit, onText, disabled = false }: {
     const recording = ++nextId;
     id.current = recording;
     current = { id: recording, reset };
+    wave.current = { levels: [], at: 0 };
+    heard.current = false;
     move('starting');
     try {
       await native.voiceStart(recording);
@@ -152,14 +167,26 @@ export function useVoiceInput({ field, limit, onText, disabled = false }: {
   // Level and the two-minute limit come from the shell, for this recording only.
   useEffect(() => native.onVoiceEvent((event: NativeVoiceEvent) => {
     if (event.id !== id.current) return;
-    if (event.kind === 'level') setLevel(Math.min(1, Math.max(0, event.level ?? 0)));
+    if (event.kind === 'level') {
+      if (phaseRef.current !== 'listening') return;
+      const level = loudness(event.level ?? 0);
+      const levels = wave.current.levels;
+      levels.push(level);
+      if (levels.length > WAVE_KEEP) levels.splice(0, levels.length - WAVE_KEEP);
+      wave.current.at = Date.now();
+      ring(level);
+      if (level >= HEARD) { heard.current = true; setQuiet(false); }
+    }
     else if (event.kind === 'limit') void finish();
     else if (event.kind === 'error') { cancel(); setMessage('The microphone stopped. Check that it’s still connected, then try again.'); }
   }), [cancel, finish]);
 
   useEffect(() => {
     if (phase !== 'listening') return;
-    const timer = window.setInterval(() => setSeconds((Date.now() - began.current) / 1000), 250);
+    const timer = window.setInterval(() => {
+      setSeconds((Date.now() - began.current) / 1000);
+      if (!heard.current && Date.now() - began.current >= QUIET_AFTER_MS) setQuiet(true);
+    }, 250);
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -196,21 +223,21 @@ export function useVoiceInput({ field, limit, onText, disabled = false }: {
     }
   };
 
-  if (!inApp) return { button: null, status: null, message: null, active: false };
+  if (!inApp) return { button: null, surface: null, status: null, message: null, active: false };
   const live = phase === 'starting' || phase === 'listening';
   const ready = Boolean(status?.available);
-  if (status && !status.processor) return { button: null, status: null, message: null, active: false };
+  if (status && !status.processor) return { button: null, surface: null, status: null, message: null, active: false };
   // One title whatever it's doing, because a tooltip left showing doesn't change when the title does.
   const title = ready ? 'Voice input: click to start and stop, or hold while you speak' : 'Voice input: download a Whisper model in Settings';
   const button = (
     <button
+      ref={buttonRef}
       type="button"
       className={`icon-btn mic-btn${live ? ' is-live' : ''}`}
       title={title}
       aria-label={live ? 'Stop voice input' : 'Voice input'}
       aria-pressed={live}
       disabled={disabled || phase === 'working'}
-      style={{ ['--level' as string]: String(level) }}
       onPointerDown={event => {
         if (event.button !== 0) return;
         if (phaseRef.current === 'idle') {
@@ -240,14 +267,25 @@ export function useVoiceInput({ field, limit, onText, disabled = false }: {
       {phase === 'working' ? <Loader2 size={14} className="spinning" aria-hidden="true" /> : <Mic size={14} />}
     </button>
   );
-  const hint = phase === 'listening' && (pressed.current ?? 0) > 0 && Date.now() - (pressed.current ?? 0) >= HOLD_MS ? ' · let go to stop' : ' · click the mic to stop · Esc cancels';
-  const line = live
-    ? <p className="voice-state" role="status"><span className="voice-dot" aria-hidden="true" />{phase === 'starting' ? 'Opening the microphone…' : <>Listening {clock(seconds)}</>}<span className="voice-hint">{hint}</span></p>
-    : phase === 'working'
-      ? <p className="voice-state" role="status"><Loader2 size={11} className="spinning" aria-hidden="true" />Turning speech into text…</p>
-      : null;
+  const held = phase === 'listening' && (pressed.current ?? 0) > 0 && Date.now() - (pressed.current ?? 0) >= HOLD_MS;
+  const surface = phase === 'idle' ? null : (
+    <div className={`voice-surface is-${phase}`} aria-hidden="true">
+      {phase !== 'working' && <span className="voice-dot" />}
+      <span className="voice-time">{clock(seconds)}</span>
+      <VoiceWave wave={wave} phase={phase} />
+    </div>
+  );
+  const line = phase === 'starting'
+    ? <p className="voice-state" role="status">Opening the microphone…</p>
+    : phase === 'listening'
+      ? quiet
+        ? <p className="voice-state is-quiet" role="status">{quietHint(PLATFORM)}</p>
+        : <p className="voice-state" role="status">Listening<span className="voice-hint">{held ? '· let go to stop' : '· click the mic to stop · Esc cancels'}</span></p>
+      : phase === 'working'
+        ? <p className="voice-state" role="status">Turning speech into text…</p>
+        : null;
   const problem = !line && message
     ? <p className="voice-state is-problem" role="status">{message}{/Settings/.test(message) && !/System Settings/.test(message) && <> <button type="button" className="text-btn" onClick={() => openSettings('general', 'settings-voice-input')}>Open voice input settings</button></>}</p>
     : null;
-  return { button, status: line, message: problem, active: live || phase === 'working' };
+  return { button, surface, status: line, message: problem, active: live || phase === 'working' };
 }

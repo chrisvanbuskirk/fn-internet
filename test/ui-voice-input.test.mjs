@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { clock, insertSpoken, nothingHeard } from '../ui/src/lib/voice-text.ts';
+import { clock, HEARD, insertSpoken, loudness, nothingHeard, quietHint } from '../ui/src/lib/voice-text.ts';
 
 test('spoken words go where the caret is, with a space only where words would run together', () => {
   assert.deepEqual(insertSpoken('', 0, 0, ' What changed today? ', 2000), { value: 'What changed today?', caret: 19 });
@@ -33,6 +33,42 @@ test('nothing heard says why, and points a Mac to its microphone setting', () =>
   assert.doesNotMatch(nothingHeard({ text: '', heard: 'silent' }, false), /System Settings/);
   assert.match(nothingHeard({ text: '', heard: 'quiet' }, false), /too quiet/);
   assert.match(nothingHeard({ text: '  ', heard: 'speech' }, false), /didn’t catch/);
+});
+
+test('the bars follow loudness in decibels, so ordinary speech fills them and a quiet room barely moves them', () => {
+  assert.equal(loudness(0), 0);
+  assert.equal(loudness(-1), 0);
+  assert.equal(loudness(Number.NaN), 0);
+  // A quiet room, around -55 dB, stays at the bottom; the shell's own "too quiet for speech" is barely off it.
+  assert.equal(loudness(0.0018), 0);
+  assert.ok(loudness(0.004) < 0.1);
+  assert.ok(loudness(0.004) < HEARD);
+  // Ordinary speech, around -30 to -20 dB, is half to three quarters of the way up, where a straight scale gave 3 to 10%.
+  assert.ok(Math.abs(loudness(0.0316) - 0.5) < 0.01);
+  assert.ok(Math.abs(loudness(0.1) - 0.75) < 0.01);
+  assert.ok(loudness(0.01) >= HEARD);
+  assert.equal(loudness(0.5), 1);
+  assert.equal(loudness(4), 1);
+});
+
+test('when nothing like a voice comes, each system is pointed to its own sound input', () => {
+  assert.match(quietHint('mac'), /System Settings, Sound/);
+  assert.match(quietHint('windows'), /Settings, System, Sound/);
+  assert.doesNotMatch(quietHint('other'), /System Settings/);
+  for (const platform of ['mac', 'windows', 'other']) assert.match(quietHint(platform), /^Can’t hear anything yet\./);
+});
+
+test('while it listens, the box shows the bars over what was typed, in the chat and every ask field', async () => {
+  const hook = await readFile(new URL('../ui/src/lib/voice-input.tsx', import.meta.url), 'utf8');
+  assert.match(hook, /<VoiceWave wave=\{wave\} phase=\{phase\} \/>/);
+  assert.match(hook, /className=\{`voice-surface is-\$\{phase\}`\} aria-hidden="true"/);
+  for (const file of ['../ui/src/views/Agent.tsx', '../ui/src/components/Ask.tsx']) {
+    const source = await readFile(new URL(file, import.meta.url), 'utf8');
+    assert.match(source, /\$\{voice\.surface \? ' is-voice' : ''\}/, file);
+    assert.match(source, /\{voice\.surface\}\n\s+\{voice\.button\}/, file);
+  }
+  const css = await readFile(new URL('../ui/src/styles/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.ask-row\.is-voice input, \.ask-row\.is-voice textarea \{ color: transparent; caret-color: transparent \}/);
 });
 
 test('the timer reads minutes and seconds', () => {
