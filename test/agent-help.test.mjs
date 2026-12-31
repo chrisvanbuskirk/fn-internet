@@ -69,7 +69,7 @@ test('the user guide index is the guides as they are now, and searching it finds
   execFileSync(process.execPath, ['scripts/build-guide-index.mjs', '--check'], { stdio: 'pipe' });
   assert.ok(GUIDE_SECTIONS.length > 50);
   // It's only the guides' words, one JSON object a line, so the code checks that leave it out miss nothing.
-  const lines = readFileSync(new URL('../src/core/guide-index.ts', import.meta.url), 'utf8').split('\n');
+  const lines = readFileSync(new URL('../src/core/guide-index.ts', import.meta.url), 'utf8').split(/\r?\n/);
   const start = lines.indexOf('export const GUIDE_SECTIONS: readonly GuideSection[] = [');
   assert.ok(start > 0);
   assert.deepEqual(lines.slice(start + 1, -2).map(line => JSON.parse(line.replace(/,$/, ''))), GUIDE_SECTIONS.map(section => ({ ...section })));
