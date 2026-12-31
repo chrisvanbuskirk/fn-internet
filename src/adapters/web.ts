@@ -2011,6 +2011,8 @@ let background: BackgroundServer | undefined;
 
 /** The same as `STOP_TIMEOUT` in the shell, and shorter than `SERVER_LOCK_WAIT_MS`, so the next server outwaits this one. */
 const APP_CLOSE_MS = 8_000;
+/** What a shell reports for a program that SIGTERM ended. */
+const ENDED_BY_SIGNAL = 143;
 /** Lets another server have this library. Set while this one has it. */
 let letGoOfLibrary: (() => void) | undefined;
 
@@ -2111,7 +2113,7 @@ async function main(args: string[]): Promise<void> {
   };
   // Before the library is opened, because opening it can upgrade it, and a server that's already running would be reading it.
   letGoOfLibrary = await holdServer(resolve(dataDir), { port, version: values['app-version'] });
-  let shutdown = (): void => { background?.stopped(); process.exit(); };
+  let shutdown = (_signal?: NodeJS.Signals): void => { background?.stopped(); process.exit(); };
   if (background) {
     background.starting({ port, version: values['app-version'], dataDir: resolve(dataDir) });
     // Before the library is opened, because upgrading one takes a while, and an app that finds nobody here starts its own.
@@ -2180,13 +2182,16 @@ async function main(args: string[]): Promise<void> {
     } catch { /* Another library process may briefly own the write lock. Try on the next tick. */ }
   }, 5000).unref() : null;
   let closing = false;
-  shutdown = () => {
+  shutdown = signal => {
     if (closing) return;
     closing = true;
+    // The system starts one that runs by itself again unless it ended well, and only the app can ask for that. Someone who
+    // stops the process gets another, and the system means it when it stops one itself.
+    const code = () => background ? (signal ? ENDED_BY_SIGNAL : 0) : process.exitCode;
     if (notices) clearInterval(notices);
     stopAnnouncing?.();
     // The shell stops waiting after this long too. Without it, a server whose app was force quit could keep the next one out.
-    if (forApp) setTimeout(() => process.exit(1), APP_CLOSE_MS).unref();
+    if (forApp) setTimeout(() => process.exit(background ? code() : 1), APP_CLOSE_MS).unref();
     // A credential prompt nobody has answered would otherwise keep this process open.
     void closeWebServer(server)
       .catch(() => { process.exitCode = 1; })
@@ -2195,7 +2200,7 @@ async function main(args: string[]): Promise<void> {
         // First, so the next server finds neither this one's word nor its socket once it has the library.
         background?.stopped();
         letGoOfLibrary?.();
-        if (forApp || service.credentialsWaiting) process.exit();
+        if (forApp || service.credentialsWaiting) process.exit(code());
       });
   };
   process.once('SIGINT', shutdown);
@@ -2215,11 +2220,13 @@ function startupFailure(error: unknown): void {
   writeStderr(`${failure.message ?? 'Could not start the local server. Check the arguments and data directory.'}\n`);
   // The sentence above is for a person. This is what a report of it needs.
   if (!inUse) writeStderr(`${new Date().toISOString()} ${failureLine('Starting', error)}\n`);
-  process.exitCode = 1;
+  // What it said needs a person, as it does when the app starts one. The system would only start this one again, so it's told
+  // that all is well, and the app starts it when it opens.
+  process.exitCode = background ? 0 : 1;
   // A credential prompt can keep this process open for a while after it has given up on serving.
   letGoOfLibrary?.();
   // An unanswered OS credential-store prompt keeps a libuv worker alive; exit cleanly after writing the startup error.
-  if (app || background) process.exit(1);
+  if (app || background) process.exit();
 }
 
 // A packaged single executable has no script path, so it is always the entry point.

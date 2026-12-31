@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AppWindow, BookOpenText, Clock, Moon, Power, RefreshCw, Sun } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppWindow, BookOpenText, Clock, Moon, Power, RefreshCw, ServerCog, Sun } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { money, moment } from '../lib/format.ts';
@@ -7,10 +7,10 @@ import { native } from '../lib/native.ts';
 import { X_POST_MOST_MICROS } from '../lib/x-refresh.ts';
 import { chooseReadingMode, onReadingModeChange, readingModeOn } from '../lib/reading-mode.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
-import type { HostSettings, Schedules, ServerInfo } from '../lib/types.ts';
+import type { BackgroundServer, HostSettings, Schedules, ServerInfo } from '../lib/types.ts';
 import { PaletteTiles } from './Appearance.tsx';
 import { ScheduleEditor } from './ScheduleEditor.tsx';
-import { Row, Section } from './form.tsx';
+import { ActionRow, Row, Section } from './form.tsx';
 import { Switch } from './ui.tsx';
 
 /**
@@ -24,6 +24,8 @@ export interface HostState {
   info: ServerInfo | null;
   autostart: boolean;
   setAutostart(next: boolean): void;
+  background: BackgroundServer | null;
+  setBackground(next: BackgroundServer): void;
   theme: Theme;
 }
 
@@ -32,8 +34,23 @@ export function useHostState(): HostState {
   const [settings, setSettings] = useState<HostSettings | null>(null);
   const [info, setInfo] = useState<ServerInfo | null>(null);
   const [autostart, setAutostart] = useState(false);
+  const [background, setBackground] = useState<BackgroundServer | null>(null);
+  const waiting = useRef(false);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   useEffect(() => onThemeChange(setTheme), []);
+  const readBackground = useCallback(() => {
+    void native.backgroundServer().then(next => {
+      setBackground(next);
+      // The person just allowed it in System Settings, so the server this app started makes way for it.
+      if (waiting.current && next.state === 'on' && !next.inUse) void native.restartServer().catch(fail);
+      waiting.current = next.state === 'needs_approval';
+    }).catch(() => {});
+  }, [fail]);
+  useEffect(readBackground, [readBackground, server.state]);
+  useEffect(() => {
+    window.addEventListener('focus', readBackground);
+    return () => window.removeEventListener('focus', readBackground);
+  }, [readBackground]);
   useEffect(() => {
     void native.getSettings().then(setSettings).catch(fail);
     void native.getAutostart().then(setAutostart).catch(() => {});
@@ -49,7 +66,7 @@ export function useHostState(): HostState {
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [offlineSince, server.state]);
-  return { settings, setSettings, info, autostart, setAutostart, theme };
+  return { settings, setSettings, info, autostart, setAutostart, background, setBackground, theme };
 }
 
 export function ReadingModeSwitch() {
@@ -70,11 +87,38 @@ export function StartupSwitches({ host }: { host: HostState }) {
   const [busy, run] = useTask();
   if (!host.settings) return null;
   const keepRunning = host.settings.keepRunning;
+  const alone = Boolean(host.background?.inUse);
   return <>
-    <Switch icon={Power} label="Open at login" hint="Starts in the background after you log in, so your other devices can reach the library." checked={host.autostart} disabled={busy}
+    <Switch icon={Power} label="Open at login" hint={alone ? 'Opens the app in the menu bar after you log in. The server runs in the background, so it starts either way.' : 'Starts in the background after you log in, so your other devices can reach the library.'} checked={host.autostart} disabled={busy}
       onChange={next => void run(async () => { host.setAutostart(await native.setAutostart(next)); })} />
-    <Switch icon={AppWindow} label="Keep running when the window closes" hint={keepRunning ? 'The server stays available. Quit from the menu bar or system tray. Turned off, closing the window quits the app, and your phones and other devices can\'t reach the library until it\'s opened again.' : 'Closing the window quits the app, so your phones and other devices can\'t reach the library until it\'s opened again.'} checked={keepRunning} disabled={busy}
+    <Switch icon={AppWindow} label="Keep running when the window closes" hint={alone ? 'Closing the window leaves the app in the menu bar. Turned off, it quits the app. The server runs in the background either way.' : keepRunning ? 'The server stays available. Quit from the menu bar or system tray. Turned off, closing the window quits the app, and your phones and other devices can\'t reach the library until it\'s opened again.' : 'Closing the window quits the app, so your phones and other devices can\'t reach the library until it\'s opened again.'} checked={keepRunning} disabled={busy}
       onChange={next => void run(async () => host.setSettings(await native.updateSettings({ keepRunning: next })))} />
+  </>;
+}
+
+const BACKGROUND_HINTS = {
+  off: 'Quitting fn internet stops the server. Turned on, your Mac keeps the server running while the app is closed, so it goes on collecting and your phones can still reach the library. It starts when you log in, and again if it stops.',
+  on: 'Quitting fn internet closes only the app. The server goes on collecting, and your phones can still reach the library. It starts when you log in, and again if it stops.',
+  waiting: 'Your Mac has to allow it first. In System Settings, under Login Items & Extensions, turn on fn internet. Until then, quitting the app stops the server.',
+  failed: "It's on, but it didn't start, so this app is running a server of its own until you quit. Restart the server to try again, or open the log to see why.",
+};
+
+/** Whether the server runs without the app. Only where the system can do that, which is macOS so far. */
+export function BackgroundSwitch({ host }: { host: HostState }) {
+  const { announce, server } = useApp();
+  const [busy, run] = useTask();
+  const background = host.background;
+  if (!background || background.state === 'unavailable') return null;
+  const { state, inUse } = background;
+  const hint = state === 'on' && !inUse && server.state === 'running' ? 'failed' : state === 'needs_approval' ? 'waiting' : state;
+  return <>
+    <Switch icon={ServerCog} label="Keep the server running in the background" hint={BACKGROUND_HINTS[hint]} checked={state !== 'off'} disabled={busy}
+      onChange={next => void run(async () => {
+        const changed = await native.setBackgroundServer(next);
+        host.setBackground(changed);
+        if (changed.state !== 'needs_approval') announce(next ? 'The server now runs in the background.' : 'The server now stops when you quit the app.');
+      })} />
+    {state === 'needs_approval' && <ActionRow icon={Power} onClick={() => void run(native.openLoginItems)}>Open Login Items in System Settings</ActionRow>}
   </>;
 }
 

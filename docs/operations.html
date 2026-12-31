@@ -91,7 +91,7 @@ tailscale serve status
 <h2 id="what-runs-on-which-schedule">What runs on which schedule</h2>
 <table>
 <thead><tr><th>Operation</th><th>Timing</th><th>Effect</th></tr></thead>
-<tbody><tr><td>Server</td><td>While the app runs, or at user login for the web job; restarted after an unexpected exit</td><td>Serves the stored library and API</td></tr>
+<tbody><tr><td>Server</td><td>While the app runs; or from user login, with the app's <a href="desktop.html#keep-the-server-running">background server</a> on or for the web job. Restarted after an unexpected exit</td><td>Serves the stored library and API</td></tr>
 <tr><td>Scheduled <code>refresh</code></td><td>At job load and every hour</td><td>Checks due provider accounts, then collects whatever is due. Hours are set in the library, 07:00, 12:00, and 19:00 local time by default</td></tr>
 <tr><td>Retention clean up</td><td>Once a day, as part of a scheduled <code>refresh</code></td><td>Removes what each rule says has aged out, and compacts the library if that frees a good share of it. A failure removes nothing, and tries again at the next refresh</td></tr>
 <tr><td>YouTube account check</td><td>Eligible 24 hours after the last successful check</td><td>Reads subscriptions and reconciles managed sources</td></tr>
@@ -313,7 +313,7 @@ PY
 </li>
 <li><p><strong>Back up.</strong> Take a <a href="#full-installation-with-credentials">full backup with credentials</a>, and stop all writers while you do. It holds plain keys, so keep it private.</p>
 </li>
-<li><p><strong>Move, with everything else still stopped.</strong> Name the library, and use the program that will normally read the keys, because the program that makes the key can read it without asking. With the app, that's the packaged server, inside the app. On a Mac, <strong>Settings → Server &amp; About → How to encrypt them</strong> shows the whole command, with this library's folder in it, to copy before you quit. On other systems, <code>fn-internet-server</code> is next to the app's own program. With LaunchAgents, it's the installed checkout's CLI, and any other checkout is refused.</p>
+<li><p><strong>Move, with everything else still stopped.</strong> Name the library, and use the program that will normally read the keys, because the program that makes the key can read it without asking. With the app, that's the packaged server, inside the app. On a Mac, <strong>Settings → Server &amp; About → How to encrypt them</strong> shows the whole command, with this library's folder in it, to copy before you quit. If the server <a href="desktop.html#keep-the-server-running">runs in the background</a>, stop it there first, because quitting the app leaves it running. On other systems, <code>fn-internet-server</code> is next to the app's own program. With LaunchAgents, it's the installed checkout's CLI, and any other checkout is refused.</p>
 <pre><code class="language-bash">'/Applications/fn internet.app/Contents/MacOS/fn-internet-server' --migrate-credentials --confirm --data-dir PATH
 </code></pre>
 <pre><code class="language-bash">node dist/adapters/cli.js --data-dir PATH credentials migrate --confirm

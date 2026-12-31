@@ -69,6 +69,12 @@ export interface ServerStatus {
   errorDetail?: string | null;
   version: string;
 }
+/** The server as a background service, which the system starts and keeps running without the app. */
+export interface BackgroundServer {
+  state: 'unavailable' | 'off' | 'on' | 'needs_approval';
+  /** Whether it's the server this window is using. It can be on without that, when it couldn't start. */
+  inUse: boolean;
+}
 export interface UpdateState {
   status: 'idle' | 'checking' | 'up_to_date' | 'available' | 'downloading' | 'installing' | 'error';
   currentVersion: string;

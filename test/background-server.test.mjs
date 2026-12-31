@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { appFiles, filesBeside, logWriter, readSettings, readStatus, settingsArguments } from '../dist/adapters/app-files.js';
+import { appFiles, crashesBefore, filesBeside, logWriter, MOST_CRASHES, readSettings, readStatus, settingsArguments, writeStatus } from '../dist/adapters/app-files.js';
 import { createPodcastConnector } from '../dist/connectors/podcast.js';
 import { InternetService } from '../dist/core/service.js';
 import { announce, announceToPhones, announcement } from '../dist/core/tailnet.js';
@@ -166,7 +166,7 @@ test('it runs by itself with the app\'s settings, and says how it\'s doing witho
   }
   if (windows) return;
   child.kill('SIGTERM');
-  assert.equal(await ended(child), 0);
+  assert.equal(await ended(child), 143, 'so the system starts another. Only the app asks for one to stay stopped');
   assert.equal(readStatus(files.status).state, 'stopped');
   assert.match(readFileSync(files.log, 'utf8'), new RegExp(`running by itself, on port ${port}\\.\\n.*asked to stop, and has\\.\\n$`));
   assert.equal(existsSync(files.socket), false);
@@ -177,7 +177,7 @@ test('one that can\'t start says why where the app can look, and never speaks fo
   const taken = createServer().listen(port, '127.0.0.1');
   await once(taken, 'listening');
   const blocked = start();
-  assert.equal(await ended(blocked), 1);
+  assert.equal(await ended(blocked), 0, 'so the system leaves it to a person');
   const { state, error } = readStatus(files.status);
   assert.deepEqual([state, error], ['failed', { code: 'port_in_use', message: 'That local port is already in use.' }]);
   taken.close();
@@ -187,7 +187,7 @@ test('one that can\'t start says why where the app can look, and never speaks fo
   const running = await until('running', child);
   assert.equal('error' in running, false, 'what stopped the last one is over');
   const second = start(['--port', String(await freePort())]);
-  assert.equal(await ended(second), 1);
+  assert.equal(await ended(second), 0);
   assert.deepEqual(readStatus(files.status), running);
   assert.match(readFileSync(files.log, 'utf8'), new RegExp(`fn internet 1\\.2\\.3 is already running with this library, on port ${port}\\.`));
 
@@ -253,6 +253,34 @@ test('the app joins it, hears what still holds, and can ask it to stop', { timeo
   assert.equal(readStatus(files.status).state, 'stopped');
 });
 
+test('one that keeps crashing right after it starts gives up, because the system never does', { timeout: 60_000 }, async t => {
+  const now = Date.now(), ago = ms => new Date(now - ms).toISOString();
+  const last = { state: 'running', pid: 1, since: ago(5_000), port: 1, dataDir: '' };
+  assert.equal(crashesBefore(null, now), 0);
+  assert.equal(crashesBefore(last, now), 1);
+  assert.equal(crashesBefore({ ...last, state: 'starting', crashes: 3 }, now), 4);
+  assert.equal(crashesBefore({ ...last, crashes: 3, since: ago(61_000) }, now), 0, 'one that ran for a while starts the count again');
+  for (const state of ['stopped', 'failed']) assert.equal(crashesBefore({ ...last, state, crashes: 3 }, now), 0, state);
+  assert.equal(crashesBefore({ ...last, since: 'whenever' }, now), 0);
+
+  const { files, start, until } = await place(t);
+  const first = start();
+  await until('running', first);
+  first.kill('SIGKILL');
+  await ended(first);
+  const second = start();
+  assert.equal((await until('running', second)).crashes, 1);
+  second.kill('SIGKILL');
+  await ended(second);
+  writeStatus(files.status, { ...readStatus(files.status), crashes: MOST_CRASHES - 1 });
+  assert.equal(await ended(start()), 0);
+  const { state, error } = readStatus(files.status);
+  assert.deepEqual([state, error.code], ['failed', 'startup_failed']);
+  assert.match(error.message, /stopped 5 times in a row/);
+  const later = start();
+  assert.equal('crashes' in await until('running', later), false, 'and the app opening is a new start');
+});
+
 test('a killed one leaves a socket nobody answers at, and the next one takes its place', { timeout: 60_000, skip: windows && 'Windows has no owner-only socket yet' }, async t => {
   const { files, start, until, join: joinIt } = await place(t);
   const first = start();
@@ -269,4 +297,16 @@ test('a killed one leaves a socket nobody answers at, and the next one takes its
   const second = start();
   await until('running', second);
   assert.equal((await (await joinIt()).next()).event, 'hello');
+});
+
+test('the window may do each thing its server settings ask the shell for', () => {
+  const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const allowed = JSON.parse(source('src-tauri/capabilities/default.json')).permissions;
+  for (const command of ['background_server', 'set_background_server', 'stop_server', 'open_login_items', 'restart_server']) {
+    assert.match(source('ui/src/lib/native.ts'), new RegExp(`invoke\\('${command}'`));
+    assert.match(source('src-tauri/build.rs'), new RegExp(`"${command}"`));
+    assert.match(source('src-tauri/src/lib.rs'), new RegExp(`^ {12}${command},$`, 'm'));
+    // Without this the window is refused, and the setting would just never show.
+    assert.ok(allowed.includes(`allow-${command.replaceAll('_', '-')}`), command);
+  }
 });

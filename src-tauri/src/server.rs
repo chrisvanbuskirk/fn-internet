@@ -1,5 +1,7 @@
-//! Owns the bundled API server process: start, supervision, and graceful shutdown. It joins one that already runs by itself.
-use crate::background::{self, Background, Events};
+//! Owns the bundled API server process: start, supervision, and graceful shutdown. It joins one that already runs by itself,
+//! and has the system start that one while the background service is on.
+use crate::background::{self, Background, Events, Found};
+use crate::service::{self, Service};
 use crate::settings::Settings;
 use tauri_plugin_notification::NotificationExt;
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,11 @@ const CRASH_WINDOW: Duration = Duration::from_secs(60);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longer than launchd leaves between two starts and a server waits for the last one to let go of the library, together.
+const SERVICE_TIMEOUT: Duration = Duration::from_secs(25);
+/// macOS was seen to fail to start any new service for a minute or two at a time.
+const MEND_EVERY: Duration = Duration::from_secs(30);
+const MENDS: usize = 20;
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 /// The longest sentence the window shows about why the server didn't start.
 const MAX_ERROR_DETAIL: usize = 300;
@@ -58,6 +65,8 @@ struct Inner {
     run: Option<Run>,
     generation: u64,
     crash_times: Vec<Instant>,
+    /// The person stopped it, so it isn't between two starts and nothing here starts it again but them.
+    resting: bool,
 }
 
 impl Inner {
@@ -104,7 +113,7 @@ fn is_server_status_target(target: &EventTarget) -> bool {
         )
 }
 
-fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if done() {
@@ -172,6 +181,8 @@ pub struct ServerPaths {
     pub no_automatic_backups: bool,
     /// Where a server that runs by itself would be. None for a launch told to run differently from what's saved.
     pub socket: Option<PathBuf>,
+    /// Whether the background service is this copy's to use, on or off. A launch that differs from what's saved leaves it alone.
+    pub service: bool,
 }
 
 #[derive(Clone)]
@@ -286,7 +297,7 @@ impl ServerManager {
         Self {
             app,
             paths: Arc::new(paths),
-            inner: Arc::new(Mutex::new(Inner { status, agent_token: None, sign_in: SignIn::default(), run: None, generation: 0, crash_times: Vec::new() })),
+            inner: Arc::new(Mutex::new(Inner { status, agent_token: None, sign_in: SignIn::default(), run: None, generation: 0, crash_times: Vec::new(), resting: false })),
             lifecycle: Arc::new(Mutex::new(())),
         }
     }
@@ -313,9 +324,7 @@ impl ServerManager {
     }
 
     fn publish(&self, status: ServerStatus) {
-        if status.state != "running" {
-            crate::sync_sign_in_menu(&self.app);
-        }
+        crate::sync_tray_menu(&self.app);
         let _ = self.app.emit_filter("server-status", status, is_server_status_target);
     }
 
@@ -324,6 +333,7 @@ impl ServerManager {
             let mut inner = self.inner.lock().unwrap();
             let previous = inner.run.take();
             inner.generation += 1;
+            inner.resting = false;
             inner.agent_token = None;
             inner.sign_in.update(None);
             inner.status.state = "starting".into();
@@ -338,14 +348,129 @@ impl ServerManager {
         }
         self.publish(status);
         let version = self.app.package_info().version.to_string();
-        if let Some(found) = self.paths.socket.as_deref().and_then(|socket| background::join(socket, &version, self.paths.data_dir.as_deref())) {
-            self.follow(found, settings, generation);
-            return;
+        let found = self.look(&version);
+        if let Found::Ours(server, events) = found {
+            self.follow((server, events), settings, generation);
+        } else if self.service() == Service::On {
+            self.start_service(found, settings, generation);
+        } else {
+            self.start_own(settings, generation);
         }
+    }
+
+    fn look(&self, version: &str) -> Found {
+        self.paths.socket.as_deref().map_or(Found::Nobody, |socket| background::find(socket, version, self.paths.data_dir.as_deref()))
+    }
+
+    fn start_own(&self, settings: &Settings, generation: u64) {
         if let Err(error) = self.spawn(settings, generation) {
             eprintln!("Could not start the fn internet server: {error}");
             self.fail(generation, "missing_binary");
         }
+    }
+
+    pub fn service(&self) -> Service {
+        if self.paths.service { service::state() } else { Service::Unavailable }
+    }
+
+    /// Has the system start the background server, and joins it. If it doesn't answer, this app starts its own as it does
+    /// with the service off, so a service that can't run never keeps anyone out of their library, and one that couldn't
+    /// start says why the same way. The library's lock keeps the two apart.
+    fn start_service(&self, found: Found, settings: &Settings, generation: u64) {
+        let (manager, settings) = (self.clone(), settings.clone());
+        // Off the main thread, which is about to show the window.
+        thread::spawn(move || {
+            // From before this app was replaced by hand. The updater stops it first.
+            if let Found::OtherVersion(older, events) = found {
+                older.end(events, STOP_TIMEOUT);
+            }
+            let version = manager.app.package_info().version.to_string();
+            let before = manager.last_word();
+            // Both of these register it, so never while the person may be turning it off.
+            let ask = |renew: bool| {
+                let _lifecycle = manager.lifecycle.lock().unwrap();
+                if manager.inner.lock().unwrap().generation != generation {
+                    return None;
+                }
+                if renew {
+                    service::renew();
+                }
+                service::start()
+            };
+            let mut asked = ask(false);
+            let mut found = Found::Nobody;
+            let mut renewed = false;
+            let mut looked = Instant::now();
+            wait_until(SERVICE_TIMEOUT, || {
+                if manager.inner.lock().unwrap().generation != generation {
+                    return true;
+                }
+                found = manager.look(&version);
+                let refused = asked.as_mut().is_none_or(|asked| asked.try_wait().is_ok_and(|ended| ended.is_some_and(|status| !status.success())));
+                let mut stuck = false;
+                if matches!(found, Found::Nobody) && looked.elapsed() >= Duration::from_secs(1) {
+                    looked = Instant::now();
+                    stuck = service::stuck();
+                    if stuck && !renewed {
+                        eprintln!("The system can't start the background server, so it's turned off and on again.");
+                        asked = ask(true);
+                        (renewed, stuck, looked) = (true, false, Instant::now());
+                    }
+                }
+                let word = manager.last_word();
+                !matches!(found, Found::Nobody) || refused || stuck || (word["state"] == "failed" && word != before)
+            });
+            let _lifecycle = manager.lifecycle.lock().unwrap();
+            if manager.inner.lock().unwrap().generation != generation {
+                return;
+            }
+            match found {
+                Found::Ours(server, events) => manager.follow((server, events), &settings, generation),
+                _ => {
+                    eprintln!("The background server didn't answer, so this app starts its own.");
+                    manager.start_own(&settings, generation);
+                    if service::stuck() {
+                        manager.mend_service(generation);
+                    }
+                }
+            }
+        });
+    }
+
+    /// While this app runs its own server, keeps at a service the system can't start, so it's there to take over when the
+    /// app quits. The system starts it then, and it finds the library in use, says so, and ends, which is how it's known to
+    /// be well.
+    fn mend_service(&self, generation: u64) {
+        let manager = self.clone();
+        thread::spawn(move || {
+            for _ in 0..MENDS {
+                thread::sleep(MEND_EVERY);
+                let _lifecycle = manager.lifecycle.lock().unwrap();
+                if manager.inner.lock().unwrap().generation != generation || manager.service() != Service::On || !service::stuck() {
+                    return;
+                }
+                service::renew();
+            }
+        });
+    }
+
+    /// What the last server that ran by itself said of how it's doing. Only for why nobody answers.
+    fn last_word(&self) -> serde_json::Value {
+        let status = self.paths.socket.as_deref().and_then(|socket| fs::read(socket.with_file_name("server-status.json")).ok());
+        status.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+    }
+
+    /// Turns the background service on or off. Either way, the server restarts as what it's now meant to be.
+    pub fn set_service(&self, settings: &Settings, on: bool) -> Result<Service, String> {
+        if !self.paths.service {
+            return Err("This copy of fn internet can't run its server in the background.".into());
+        }
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        // First, so the one the system starts finds the library free, and one it ends isn't in the middle of something.
+        self.stop_locked(true);
+        let answer = if on { service::turn_on() } else { service::turn_off() };
+        self.start_locked(settings);
+        answer
     }
 
     pub fn start(&self, settings: &Settings) {
@@ -483,7 +608,7 @@ impl ServerManager {
                     };
                     inner.sign_in.update(id);
                     drop(inner);
-                    crate::sync_sign_in_menu(&self.app);
+                    crate::sync_tray_menu(&self.app);
                     return;
                 }
                 _ => return,
@@ -556,7 +681,7 @@ impl ServerManager {
             inner.sign_in.update(None);
             inner.run.take()
         };
-        crate::sync_sign_in_menu(&self.app);
+        crate::sync_tray_menu(&self.app);
         if let Some(run) = run {
             end_run(run, stop);
         }
@@ -568,10 +693,31 @@ impl ServerManager {
         self.stop_locked(true);
     }
 
+    /// The person's own choice, with the app still open. Nothing starts the server again until they do, open the app, or log in.
+    pub fn stop_and_say(&self) {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.stop_locked(true);
+        self.inner.lock().unwrap().resting = true;
+        self.publish(self.status());
+    }
+
+    /// Whether the person stopped it, and it's still stopped.
+    pub fn rests(&self) -> bool {
+        self.inner.lock().unwrap().resting
+    }
+
     /// For when the app quits. It stops the server the app started, and leaves one that runs by itself running.
     pub fn quit(&self) {
         let _lifecycle = self.lifecycle.lock().unwrap();
+        let own = matches!(self.inner.lock().unwrap().run, Some(Run::Child { .. }));
         self.stop_locked(false);
+        // The background server couldn't have the library while this app had it. Quitting is what it's there for.
+        if own && self.service() == Service::On {
+            if service::stuck() {
+                service::renew();
+            }
+            let _ = service::start();
+        }
     }
 
     /// Whether the server was running by itself before this app joined it. Such a server announces itself to phones.
@@ -792,6 +938,7 @@ mod tests {
             run: None,
             generation,
             crash_times: Vec::new(),
+            resting: false,
         }
     }
 

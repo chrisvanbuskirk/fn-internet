@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The server as a background service on macOS. The bundle holds it as
+  Contents/Library/LaunchAgents/com.fninternet.desktop.server.plist, and src-tauri/src/service.rs registers it.
+
+  launchd keeps what this said when the person turned the service on, and an update to the app doesn't change that. So
+  anything that can change belongs in the app's settings file, which the server reads each time it starts. A change here
+  has to turn the service off and on again for everyone who has it on.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.fninternet.desktop.server</string>
+  <key>BundleProgram</key>
+  <string>Contents/MacOS/fn-internet-server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>fn-internet-server</string>
+    <string>--service</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- Started again after a crash or a kill. It ends well only when the app asks it to stop, or when a person has to put something right. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <!-- The least time between two starts. A restart after a change in Settings waits for it too, so it's shorter than launchd's own 10. -->
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <!-- Longer than the server gives itself to finish what it's doing. -->
+  <key>ExitTimeOut</key>
+  <integer>15</integer>
+  <!-- No slower than when the app starts it. Without this, launchd holds back its processor and disk. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+</dict>
+</plist>

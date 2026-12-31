@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import type { HostSettings, OwnBackup, PageState, ServerStatus, TailscaleStatus, UpdateState, VoiceStatus, VoiceText } from './types.ts';
+import type { BackgroundServer, HostSettings, OwnBackup, PageState, ServerStatus, TailscaleStatus, UpdateState, VoiceStatus, VoiceText } from './types.ts';
 import type { ReaderAction, ReaderLook, ReaderOutcome } from './reading-mode.ts';
 
 export interface NativeSpeechVoice {
@@ -42,6 +42,7 @@ const previewTailscale = (): TailscaleStatus => ({
   served: Boolean(previewSettings.tailscaleOrigin), conflict: false, funnel: false,
 });
 let previewAutostart = false;
+let previewBackground: BackgroundServer = { state: 'off', inUse: false };
 const NO_PREVIEW_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0, canGoBack: false, canGoForward: false, historyKnown: true };
 let previewPage: PageState = NO_PREVIEW_PAGE;
 const previewPageListeners = new Set<(page: PageState) => void>();
@@ -59,6 +60,16 @@ export const native = {
   // Required by the agent's routes. A preview runs against the synthetic demo server's fixed token.
   agentToken: (): Promise<string | null> => inApp ? invoke('agent_token') : Promise.resolve('demo-agent-token'),
   restartServer: (): Promise<void> => inApp ? invoke('restart_server') : Promise.resolve(),
+  /** Stays stopped until the person starts it, opens the app again, or logs in. */
+  stopServer: (): Promise<void> => inApp ? invoke('stop_server') : Promise.resolve(),
+  backgroundServer: (): Promise<BackgroundServer> => inApp ? invoke('background_server') : Promise.resolve(previewBackground),
+  setBackgroundServer: (enabled: boolean): Promise<BackgroundServer> => {
+    if (inApp) return invoke('set_background_server', { enabled });
+    previewBackground = { state: enabled ? 'on' : 'off', inUse: enabled };
+    return Promise.resolve(previewBackground);
+  },
+  /** Where the system asks the person to allow the background server. */
+  openLoginItems: (): Promise<void> => inApp ? invoke('open_login_items') : Promise.resolve(),
   getSettings: (): Promise<HostSettings> => inApp ? invoke('get_settings') : Promise.resolve(previewSettings),
   updateSettings: async (change: Partial<Pick<HostSettings, 'port' | 'tailscaleOnlySelf' | 'refreshEnabled' | 'refreshHours' | 'keepRunning' | 'agentCliPaths' | 'podcastTools' | 'voiceInput'>>): Promise<HostSettings> => {
     if (inApp) return invoke('update_settings', { change });

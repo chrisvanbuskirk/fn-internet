@@ -73,7 +73,7 @@ npm run desktop:dev
 <pre><code class="language-sh">npm run build
 npm start -- --port 4317 --refresh-hours 7,12,19 --tailscale-origin https://your-host.your-tailnet.ts.net:8444
 </code></pre>
-<p>It serves the API only. Configure Serve yourself with <code>tailscale serve --bg --https=8444 http://127.0.0.1:4317</code>. On macOS, <code>scripts/install-macos.mjs</code> installs equivalent login services; see the <a href="operations.html">operations runbook</a>. Only one server runs on a library at a time, so quit the app before starting these on its library.</p>
+<p>It serves the API only. Configure Serve yourself with <code>tailscale serve --bg --https=8444 http://127.0.0.1:4317</code>. On macOS, <code>scripts/install-macos.mjs</code> installs equivalent login services; see the <a href="operations.html">operations runbook</a>. Only one server runs on a library at a time, so quit the app before starting these on its library, and turn off <a href="desktop.html#keep-the-server-running">its background server</a> if that's on.</p>
 
 <h2 id="cli-and-data">CLI and data</h2>
 <p>The same library can also be managed from the CLI:</p>
