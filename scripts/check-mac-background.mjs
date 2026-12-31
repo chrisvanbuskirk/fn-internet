@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -41,7 +41,7 @@ function service(asked) {
 
 /** Every server there is, and what started it: launchd is 1. */
 const servers = () => run('/bin/ps', ['-axo', 'pid=,ppid=,comm=']).split('\n').map(line => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
-  .filter(found => found?.[3].endsWith('/fn-internet-server')).map(found => ({ pid: Number(found[1]), parent: Number(found[2]) }));
+  .filter(found => found && basename(found[3]) === 'fn-internet-server').map(found => ({ pid: Number(found[1]), parent: Number(found[2]) }));
 /** The feed reader is the same program, started by the server. */
 const top = () => { const all = servers(); return all.filter(one => !all.some(other => other.pid === one.parent)); };
 const apps = () => spawnSync('/usr/bin/pgrep', ['-x', 'fn-internet'], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).map(Number);

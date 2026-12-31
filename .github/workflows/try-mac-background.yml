@@ -47,16 +47,12 @@ jobs:
         shell: bash
         run: |
           set +e
-          A="/Applications/fn internet.app"; S="$A/Contents/MacOS/fn-internet-server"; T="gui/$(id -u)/com.fninternet.desktop.server"
-          ditto "built/fn internet.app" "$A"
-          codesign -dvvv "$S" 2>&1 | head -12
-          "$S" --check-key-store load; echo "as built rc $?"
-          codesign --force --sign - "$S"; codesign --force --sign - "$A"
-          "$S" --check-key-store load; echo "signed again rc $?"
-          codesign -dvvv "$S" 2>&1 | head -12; codesign --verify --deep --strict -v "$A"; ls -la@ "$A/Contents/MacOS" "$A/Contents/Library/LaunchAgents"
-          plutil -lint "$A/Contents/Library/LaunchAgents/com.fninternet.desktop.server.plist"
-          "$A/Contents/MacOS/fn-internet" --background-server on; sleep 8
-          launchctl print "$T"
-          log show --style compact --last 40s --predicate 'process == "launchd" OR process == "xpcproxy" OR process == "smd" OR process == "backgroundtaskmanagementd" OR process == "amfid" OR process == "taskgated-helper" OR process == "kernel"' 2>/dev/null | grep -i "fninternet\|fn-internet\|fn internet\|xpcproxy\|amfi" | cut -c1-500 | head -70
-          "$A/Contents/MacOS/fn-internet" --background-server off; sleep 1; rm -rf "$A" ~/Library/Application\ Support/com.fninternet.desktop ~/Library/Application\ Support/fn\ internet
+          A="/Applications/fn internet.app"; S="$A/Contents/MacOS/fn-internet-server"; T="gui/$(id -u)/com.fninternet.desktop.server"; X="$A/Contents/MacOS/fn-internet"
+          show() { launchctl print "$T" 2>&1 | grep -E "state =|pid =|last exit|runs =|error|reason"; }
+          logs() { log show --style compact --last "$1" --predicate 'eventMessage CONTAINS "fninternet" OR eventMessage CONTAINS "fn-internet" OR eventMessage CONTAINS "fn internet"' 2>/dev/null | grep -v "build_script\|mdworker\|codesign\[" | cut -c1-420 | head -"$2"; }
+          ditto "built/fn internet.app" "$A"; codesign --force --sign - "$S"; codesign --force --sign - "$A"
+          echo "=== cold: on without ever running the server"; "$X" --background-server on; sleep 9; show; logs 14s 60
+          echo "=== after running it by hand once"; "$S" --check-key-store load; sleep 11; show
+          echo "=== off, on"; "$X" --background-server off; sleep 1; "$X" --background-server on; sleep 7; show
+          "$X" --background-server off; sleep 1; rm -rf "$A" ~/Library/Application\ Support/com.fninternet.desktop ~/Library/Application\ Support/fn\ internet
       - run: node scripts/check-mac-background.mjs "built/fn internet.app"
