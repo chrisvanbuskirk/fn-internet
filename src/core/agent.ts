@@ -2465,7 +2465,7 @@ export class Agent {
     const storedInput = preboundInput !== undefined ? preboundInput : this.bindProposalInput(tool, input);
     // One reading of the clock, so a card lasts exactly its time.
     const now = this.now();
-    return this.chats.proposalAdd({ id: randomUUID(), chatId, messageId, digest: digestOf(tool, storedInput), level, ...described, windowChange: windowChangeFor(tool, storedInput), afterReading, ...(stopAsking && !afterReading ? { stopAsking } : {}), status: 'open', outcome: null, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + (LEVEL_RANK[level] === LEVEL_RANK.cost ? Math.min(this.confirmationMs, REACHING_CARD_MS) : this.confirmationMs)).toISOString(), decidedAt: null }, tool, storedInput);
+    return this.chats.proposalAdd({ id: randomUUID(), chatId, messageId, digest: digestOf(tool, storedInput), level, ...described, windowChange: windowChangeFor(tool, storedInput), afterReading, ...(stopAsking ? { stopAsking } : {}), status: 'open', outcome: null, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + (LEVEL_RANK[level] === LEVEL_RANK.cost ? Math.min(this.confirmationMs, REACHING_CARD_MS) : this.confirmationMs)).toISOString(), decidedAt: null }, tool, storedInput);
   }
 
   /** Check the item against today's sharing choices and the timestamp against its known runtime. */

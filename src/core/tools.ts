@@ -163,10 +163,15 @@ interface AgentOffer<Input> {
   atOnce?(context: ToolContext, input: Input, turn: TurnFacts): boolean | string;
   /**
    * The switch on this computer that, turned on, would have run this at once instead of making a card. The card then offers to
-   * turn it on. It's asked only for a person's own message on this computer, in a chat that hasn't read anything, and never
-   * for a card that can spend, so it can't talk anyone into turning off what guards them most.
+   * turn it on. It's asked only for a person's own message on this computer, in a chat that hasn't read anything unless
+   * stopAskingAfterReading says so, and never for a card that can spend, so it can't talk anyone into turning off what guards them most.
    */
   skippedBy?(context: ToolContext, input: Input, turn: TurnFacts): StopAsking | null;
+  /**
+   * The switch skips this card after reading too, so the card offers it there as well, and its line says so. The owner chose
+   * this for web search; a page a model chose to open after reading can carry what it read in its address, so browser cards don't.
+   */
+  stopAskingAfterReading?: true;
   /** Writes Home's page, so it counts against how many pages one turn can make. */
   writesPage?: true;
   /** Writing a page takes longer than an answer does, so using this gives the turn longer. The core sets how long, never a model. */
@@ -3216,8 +3221,10 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       skippedBy: ({ service, agent, runtime }, { provider, query }, { latest, said, cliSearchProviders }) => {
         if (!latest || service.webSearchSettings().skipConfirmation) return null;
+        // The switch runs a search the person asked for even when the agent worded it after reading, so that card offers it too.
         return webSearchDecision(latest, provider, query, said, webSearchPolicyOptions(service, agent, runtime, cliSearchProviders, true)).action === 'run' ? 'web-search-confirmations' : null;
       },
+      stopAskingAfterReading: true,
       card: ({ agent, runtime }, { provider, query }) => {
         const cliCard = (cli: CliSearchProvider) => {
           const info = CLI_SEARCH_INFO[cli];
@@ -4371,7 +4378,7 @@ export class AgentToolGate {
       if (answer) return this.execute(settled.tool, settled.input, turn.readStrangers, turn.chatId, turn.runtime, true, turn.onStart, turn.signal);
     }
     let stopAsking: StopAsking | null = null;
-    if (agent.skippedBy && here && !turn.program && !turn.scheduled && !turn.readStrangers && settled.level !== 'cost') {
+    if (agent.skippedBy && here && !turn.program && !turn.scheduled && (!turn.readStrangers || agent.stopAskingAfterReading) && settled.level !== 'cost') {
       try { stopAsking = agent.skippedBy(turnContext, settled.input as never, facts()); }
       catch { stopAsking = null; }
     }

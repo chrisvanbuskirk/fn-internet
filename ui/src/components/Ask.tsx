@@ -426,7 +426,7 @@ export function ProposalCard({ card, state: given, decision, message, notice, an
           {until && <p className="hint">{until}</p>}
         </>
       ) : state === 'failed' ? <p className="error-text" role="alert">{message}</p> : <p className="proposal-outcome">{message ?? SETTLED[state]}</p>}
-      {card.stopAsking && !card.afterReading && <StopAskingLine setting={card.stopAsking} open={state === 'open'} />}
+      {card.stopAsking && <StopAskingLine setting={card.stopAsking} open={state === 'open'} afterReading={card.afterReading} />}
       {state === 'applied' && audioNoteId && (
         audioRemoved
           ? <p className="hint">Audio briefing removed.</p>
