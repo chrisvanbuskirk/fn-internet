@@ -38,8 +38,8 @@ whisper-rs = "0.16"
 block2 = "0.6"
 libc = "0.2"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSObject", "NSString", "NSDictionary", "NSError", "NSThread", "NSURL"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKNavigationResponse", "WKDownload"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSObject", "NSString", "NSDictionary", "NSError", "NSThread", "NSURL", "NSArray"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKNavigationResponse", "WKDownload", "WKBackForwardList", "WKBackForwardListItem"] }
 
 # whisper.cpp on the GPU, on Apple silicon only: Intel Macs run it on the CPU, as Windows and Linux do.
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]

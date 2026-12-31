@@ -42,7 +42,7 @@ const previewTailscale = (): TailscaleStatus => ({
   served: Boolean(previewSettings.tailscaleOrigin), conflict: false, funnel: false,
 });
 let previewAutostart = false;
-const NO_PREVIEW_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0, canGoBack: false, canGoForward: false };
+const NO_PREVIEW_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0, canGoBack: false, canGoForward: false, historyKnown: true };
 let previewPage: PageState = NO_PREVIEW_PAGE;
 const previewPageListeners = new Set<(page: PageState) => void>();
 const setPreviewPage = (page: PageState): PageState => {
@@ -139,9 +139,11 @@ export const native = {
     window.open(url, '_blank', 'noopener,noreferrer');
     return Promise.resolve();
   },
-  browserOpen: (url: string): Promise<PageState> => inApp ? invoke('browser_open', { url }) : Promise.resolve(setPreviewPage({ ...NO_PREVIEW_PAGE, url, load: previewPage.load + 1 })),
+  /** A page from somewhere else in the app begins a visit, and one typed in the page's own bar `continues` it. */
+  browserOpen: (url: string, continues = false): Promise<PageState> => inApp ? invoke('browser_open', { url, continues }) : Promise.resolve(setPreviewPage({ ...NO_PREVIEW_PAGE, url, load: previewPage.load + 1 })),
   browserPlace: (bounds: { x: number; y: number; width: number; height: number } | null): Promise<void> => inApp ? invoke('browser_place', { bounds }) : Promise.resolve(),
-  browserGo: (action: 'back' | 'forward' | 'reload'): Promise<void> => inApp ? invoke('browser_go', { action }) : Promise.resolve(),
+  /** Whether the page moved. Back from the first page of a visit, or Forward with nothing ahead, leaves it where it is. */
+  browserGo: (action: 'back' | 'forward' | 'reload'): Promise<boolean> => inApp ? invoke('browser_go', { action }) : Promise.resolve(false),
   /** Reading mode, run by the shell inside the page. A preview has no page to run it in. */
   browserReader: (action: ReaderAction, look?: ReaderLook, auto = false): Promise<ReaderOutcome> => inApp
     ? invoke('browser_reader', { action, look: look ?? null, auto })
@@ -176,6 +178,8 @@ export const native = {
   installUpdate: (): Promise<void> => inApp ? invoke('install_update') : Promise.resolve(),
   onUpdateStatus: (handler: (state: UpdateState) => void): (() => void) => subscribe('update-status', handler),
   onCheckForUpdates: (handler: () => void): (() => void) => subscribe('check-for-updates', handler),
+  /** Back (-1) or Forward (1) from the Go menu, which has ⌘[ and ⌘] even while the page has the keyboard. */
+  onGo: (handler: (by: -1 | 1) => void): (() => void) => subscribe<number>('go', by => handler(by < 0 ? -1 : 1)),
   onServerStatus: (handler: (status: ServerStatus) => void): (() => void) => subscribe('server-status', handler),
   onTrayRefresh: (handler: () => void): (() => void) => subscribe('tray-refresh', handler),
   onSignInReview: (handler: () => void): (() => void) => {
