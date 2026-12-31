@@ -15,6 +15,7 @@ import { FAULT_WORDS, failureLine, failureLog, knownReason, libraryFault, Offlin
 import { CredentialDamaged, CredentialStore, CredentialsUnavailable, PlainFilesNotOffered, PrivateLockBusy } from '../core/credentials.js';
 import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError, StaleStateError, ThisComputerOnlyError } from '../core/service.js';
 import { MORE_LIMIT } from '../core/home.js';
+import { holdServer } from '../core/server-lock.js';
 import { holdLibrary, HomeConflict } from '../core/store.js';
 import { AgentRequestError, agentTokenMatches, createAgentToken, type Agent } from '../core/agent.js';
 import { LocalModelConfigError } from '../core/agent-local.js';
@@ -2005,6 +2006,11 @@ function desktopEvent(event: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(event)}\n`);
 }
 
+/** The same as `STOP_TIMEOUT` in the shell, and shorter than `SERVER_LOCK_WAIT_MS`, so the next server outwaits this one. */
+const DESKTOP_CLOSE_MS = 8_000;
+/** Lets another server have this library. Set while this one has it. */
+let letGoOfLibrary: (() => void) | undefined;
+
 async function main(args: string[]): Promise<void> {
   const { values } = parseArgs({ args, strict: true, allowPositionals: false, options: {
     'data-dir': { type: 'string' }, port: { type: 'string' }, 'tailscale-origin': { type: 'string' }, 'tailscale-user': { type: 'string' },
@@ -2086,6 +2092,8 @@ async function main(args: string[]): Promise<void> {
     ...(values['codex-path'] ? { codex: validateAgentCliPath(values['codex-path']) } : {}),
     ...(values['grok-path'] ? { grok: validateAgentCliPath(values['grok-path']) } : {}),
   };
+  // Before the library is opened, because opening it can upgrade it, and a server that's already running would be reading it.
+  letGoOfLibrary = await holdServer(resolve(dataDir), { port, version: values['app-version'] });
   const service = createService(dataDir);
   service.podcasts.tools = { ...service.podcasts.tools,
     ...(values['podcast-ffprobe'] ? { ffprobe: validateAgentCliPath(values['podcast-ffprobe']) } : {}),
@@ -2149,11 +2157,14 @@ async function main(args: string[]): Promise<void> {
     if (closing) return;
     closing = true;
     if (notices) clearInterval(notices);
+    // The shell stops waiting after this long too. Without it, a server whose app was force quit could keep the next one out.
+    if (values.desktop) setTimeout(() => process.exit(1), DESKTOP_CLOSE_MS).unref();
     // A credential prompt nobody has answered would otherwise keep this process open.
     void closeWebServer(server)
       .catch(() => { process.exitCode = 1; })
       .finally(() => {
         try { service.close(); } catch { process.exitCode = 1; }
+        letGoOfLibrary?.();
         if (values.desktop || service.credentialsWaiting) process.exit();
       });
   };
@@ -2172,6 +2183,8 @@ function startupFailure(error: unknown): void {
   // The sentence above is for a person. This is what a report of it needs.
   if (!inUse) writeStderr(`${new Date().toISOString()} ${failureLine('Starting', error)}\n`);
   process.exitCode = 1;
+  // A credential prompt can keep this process open for a while after it has given up on serving.
+  letGoOfLibrary?.();
   // An unanswered OS credential-store prompt keeps a libuv worker alive; exit cleanly after writing the startup error.
   if (desktop) process.exit(1);
 }
