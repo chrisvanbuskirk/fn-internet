@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { InternetService } from './service.js';
 import { AgentToolGate, MODEL_READABLE_CONNECTORS, NEVER_SHARED_AS_A_KIND, suggestedAddress, suggestedHandle, toolHasSideEffect, TOOLS, type AgentToolSpec } from './tools.js';
 import { addHelp, answerHelp } from './answer-help.js';
+import { CHAT_SAMPLE_COUNT, deviceSamples, sampleRequests, searchCostsNothing, SHOWN_KEPT } from './sample-requests.js';
 import { mayHaveGoneOut } from './channel-types.js';
 import { searchTerms, windowChangeFor, type ChatPlace } from './store.js';
 import { writeChatExport } from './backups.js';
@@ -256,6 +257,13 @@ const askInput = z.object({
   fresh: z.boolean().optional(),
 }).strict();
 const modelsInput = z.object({ runtime: z.string().min(1).max(40).optional() }).strict();
+/** A blank chat's requests on another device. The same seed and the same shown ids give the same few. */
+const samplesInput = z.object({
+  runtime: z.string().min(1).max(40).optional(),
+  seed: z.number().int().min(0).max(0xffff_ffff).optional(),
+  shown: z.array(z.string().regex(/^[a-z0-9-]{1,40}$/)).max(SHOWN_KEPT).optional(),
+  limit: z.number().int().min(1).max(6).optional(),
+}).strict();
 const MODELS_FRESH_MS = 60 * 60_000;
 const LOCAL_MODELS_FRESH_MS = 15_000;
 const MODELS_RETRY_MS = 30_000;
@@ -1077,6 +1085,23 @@ export class Agent {
     const settled = await list;
     if (!settled.available) entry.until = Date.now() + MODELS_RETRY_MS;
     return settled;
+  }
+
+  /**
+   * The requests a blank chat on another device offers to send with one click, picked from `deviceSamples` for this
+   * library, what's shared, and the agent that will answer: the ones in `shown` (newest first) last, then by `seed`.
+   * `person` is whether the caller's words count as the person's, so a device that can't approve gets none that need them.
+   */
+  async samples(input: unknown, person: boolean): Promise<{ items: { id: string; text: string }[] }> {
+    const { runtime: id, seed, shown, limit } = samplesInput.parse(input);
+    if (id && !this.runtimes.has(id)) throw new AgentRequestError(400, 'That agent is not available.');
+    const { runtimes } = await this.status();
+    const runtime = id ? runtimes.find(entry => entry.id === id) : runtimes.find(entry => entry.ready);
+    const kinds = new Set(Object.entries(this.service.status().sections).filter(([, section]) => section.sources > 0).map(([kind]) => kind));
+    const picked = sampleRequests(deviceSamples(person), { kinds, readable: this.readable, freeSearch: searchCostsNothing(runtime) }, {
+      count: limit ?? CHAT_SAMPLE_COUNT, seed: seed ?? randomBytes(4).readUInt32BE(0), recent: shown ?? [],
+    });
+    return { items: picked.map(sample => ({ id: sample.id, text: sample.text })) };
   }
 
   private async modelRuntime(id: string | undefined): Promise<AgentRuntime> {

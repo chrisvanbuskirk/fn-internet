@@ -41,6 +41,16 @@ export interface SampleRequest {
   uses: string;
   /** Whether it can work in this library with this agent. Missing means always. */
   when?: (context: SampleContext) => boolean;
+  /**
+   * Only the desktop window can do what it's for: show a setting's control or its row beneath the answer, or show Home,
+   * or make an automation, which only this computer can. Another device isn't offered it.
+   */
+  needsWindow?: true;
+  /**
+   * Its words have to be the person's: they go to a directory or a search, or save a note at once. A device that can't
+   * approve counts as a program, whose words can't, so it isn't offered it.
+   */
+  needsPerson?: true;
 }
 
 const PEOPLE = ['x', 'bluesky', 'mastodon'];
@@ -69,27 +79,27 @@ export const CHAT_SAMPLES: readonly SampleRequest[] = [
   { id: 'saved-topics', family: 'library', kind: 'tidy', about: 'saved', uses: 'items_list', when: sharesSaved, text: 'Review my Saved links and group them by topic' },
   { id: 'sources-quiet', family: 'library', kind: 'tidy', uses: 'sources_audit', when: sharesAny, text: 'Which of my sources have been quiet or noisy lately?' },
   // What the app can do. Settings questions show the setting itself under the answer.
-  { id: 'text-size', family: 'app', kind: 'setting', uses: 'settings_search', text: 'Can I make the text bigger?' },
-  { id: 'dark-mode', family: 'app', kind: 'setting', uses: 'settings_search', when: context => !context.dark, text: 'Can I switch to dark mode?' },
-  { id: 'font', family: 'app', kind: 'setting', uses: 'settings_search', text: 'Can I change the reading font?' },
-  { id: 'colors', family: 'app', kind: 'setting', uses: 'settings_search', text: 'Can I change the app’s colors?' },
-  { id: 'reading-mode', family: 'app', kind: 'setting', uses: 'settings_search', text: 'Where do I turn on reading mode?' },
-  { id: 'read-aloud-voice', family: 'app', kind: 'setting', uses: 'settings_search', text: 'Can I change the read-aloud voice?' },
-  { id: 'playback-speed', family: 'app', kind: 'setting', about: 'podcasts', uses: 'settings_search', when: hasPodcasts, text: 'How do I change podcast playback speed?' },
-  { id: 'podcast-downloads', family: 'app', kind: 'setting', about: 'podcasts', uses: 'settings_search', when: hasPodcasts, text: 'Can I have my podcasts download on their own?' },
+  { id: 'text-size', family: 'app', kind: 'setting', needsWindow: true, uses: 'settings_search', text: 'Can I make the text bigger?' },
+  { id: 'dark-mode', family: 'app', kind: 'setting', needsWindow: true, uses: 'settings_search', when: context => !context.dark, text: 'Can I switch to dark mode?' },
+  { id: 'font', family: 'app', kind: 'setting', needsWindow: true, uses: 'settings_search', text: 'Can I change the reading font?' },
+  { id: 'colors', family: 'app', kind: 'setting', needsWindow: true, uses: 'settings_search', text: 'Can I change the app’s colors?' },
+  { id: 'reading-mode', family: 'app', kind: 'setting', needsWindow: true, uses: 'settings_search', text: 'Where do I turn on reading mode?' },
+  { id: 'read-aloud-voice', family: 'app', kind: 'setting', needsWindow: true, uses: 'settings_search', text: 'Can I change the read-aloud voice?' },
+  { id: 'playback-speed', family: 'app', kind: 'setting', needsWindow: true, about: 'podcasts', uses: 'settings_search', when: hasPodcasts, text: 'How do I change podcast playback speed?' },
+  { id: 'podcast-downloads', family: 'app', kind: 'setting', needsWindow: true, about: 'podcasts', uses: 'settings_search', when: hasPodcasts, text: 'Can I have my podcasts download on their own?' },
   { id: 'refresh-times', family: 'app', kind: 'schedule', uses: 'schedule_read', when: hasSources, text: 'How often does my library refresh?' },
   { id: 'podcast-refresh', family: 'app', kind: 'schedule', about: 'podcasts', uses: 'schedule_read', when: hasPodcasts, text: 'How often do my podcasts refresh?' },
   { id: 'linked-sites', family: 'app', kind: 'discover', uses: 'blogroll_discover', when: context => follows('rss')(context) || followsPeople(context), text: 'Which sites do the sources I follow link to most?' },
   { id: 'directory-sites', family: 'app', kind: 'discover', uses: 'catalog_search', text: 'Suggest some websites to follow from the app’s directory' },
-  { id: 'podcast-suggest', family: 'app', kind: 'discover', about: 'podcasts', uses: 'podcast_search', text: 'Suggest a podcast about cooking' },
-  { id: 'podcast-top', family: 'app', kind: 'discover', about: 'podcasts', uses: 'podcast_top', text: 'Show me Apple’s top history podcasts' },
-  { id: 'note-today', family: 'app', kind: 'note', uses: 'note_save', when: sharesAny, text: 'Turn Today’s top stories into a note I can read later' },
-  { id: 'home-themes', family: 'app', kind: 'home', uses: 'home_designs', text: 'What themes can my Home page use?' },
+  { id: 'podcast-suggest', family: 'app', needsPerson: true, kind: 'discover', about: 'podcasts', uses: 'podcast_search', text: 'Suggest a podcast about cooking' },
+  { id: 'podcast-top', family: 'app', needsPerson: true, kind: 'discover', about: 'podcasts', uses: 'podcast_top', text: 'Show me Apple’s top history podcasts' },
+  { id: 'note-today', family: 'app', needsPerson: true, kind: 'note', uses: 'note_save', when: sharesAny, text: 'Turn Today’s top stories into a note I can read later' },
+  { id: 'home-themes', family: 'app', needsWindow: true, kind: 'home', uses: 'home_designs', text: 'What themes can my Home page use?' },
   { id: 'help', family: 'app', kind: 'help', uses: 'guide_search', text: 'What can you help me with in this app?' },
   { id: 'what-you-see', family: 'app', kind: 'help', uses: 'library_status', text: 'What can you see in my library?' },
-  { id: 'morning-brief', family: 'app', kind: 'automation', uses: 'automation_propose', when: sharesAny, text: 'Can you brief me every morning?' },
-  { id: 'web-top-story', family: 'app', kind: 'web', uses: 'web_search', when: context => context.freeSearch && sharesAny(context), text: 'Search the web for the latest on Today’s top story' },
-  { id: 'web-science', family: 'app', kind: 'web', uses: 'web_search', when: context => context.freeSearch, text: 'Search the web for this week’s biggest science news' },
+  { id: 'morning-brief', family: 'app', needsWindow: true, kind: 'automation', uses: 'automation_propose', when: sharesAny, text: 'Can you brief me every morning?' },
+  { id: 'web-top-story', family: 'app', needsPerson: true, kind: 'web', uses: 'web_search', when: context => context.freeSearch && sharesAny(context), text: 'Search the web for the latest on Today’s top story' },
+  { id: 'web-science', family: 'app', needsPerson: true, kind: 'web', uses: 'web_search', when: context => context.freeSearch, text: 'Search the web for this week’s biggest science news' },
 ];
 
 /** Offered when making an automation in a clean chat. Each ends in a card with the schedule and the instruction. */
@@ -104,6 +114,15 @@ export const AUTOMATION_SAMPLES: readonly SampleRequest[] = [
   { id: 'auto-videos', family: 'library', kind: 'picks', about: 'videos', uses: 'automation_propose', when: follows('youtube'), text: 'Create an automation: Every evening at 8pm, list new videos from my channels worth watching in a note' },
   { id: 'auto-saved', family: 'library', kind: 'tidy', about: 'saved', uses: 'automation_propose', when: sharesSaved, text: 'Create an automation: Every Sunday at 9am, triage my Saved links in a chat' },
 ];
+
+/**
+ * What a new chat on another device may offer, through `GET /agent/samples`: nothing that needs the desktop window, and
+ * for a device that can't approve, nothing whose words have to be the person's. Automations are made only on this
+ * computer, so none of theirs.
+ */
+export function deviceSamples(person: boolean): SampleRequest[] {
+  return CHAT_SAMPLES.filter(sample => !sample.needsWindow && (person || !sample.needsPerson));
+}
 
 /** How many a new chat shows, and a new automation, whose requests are longer. */
 export const CHAT_SAMPLE_COUNT = 4;
