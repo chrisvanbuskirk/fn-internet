@@ -1,12 +1,13 @@
 /**
  * Reading mode for the page pane: the person's setting to open pages in it, the window's look it follows, and what to
- * do with each answer the shell gives. The shell runs the reader inside the page itself, so nothing here ever sees a
- * page's words, only whether reading mode is showing. Nothing here touches the shell either, so this can be tested.
+ * do with each answer the shell gives. The shell reads the page and shows its article in a view of its own, so nothing
+ * here ever sees a page's words, only whether reading mode is showing. Nothing here touches the shell either, so this
+ * can be tested.
  */
 import type { FontId } from './palettes.ts';
 
 export type ReaderAction = 'show' | 'hide' | 'check';
-export type ReaderOutcome = 'shown' | 'hidden' | 'noArticle' | 'notReady';
+export type ReaderOutcome = 'shown' | 'hidden' | 'noArticle' | 'notReady' | 'asksFirst';
 
 /** What `browser_reader` in `src-tauri/src/browser.rs` takes: plain colors, one of the window's fonts, and its text size. */
 export interface ReaderLook {
@@ -27,6 +28,7 @@ export const READER_GIVE_UP_MS = 15_000;
 
 export const NO_ARTICLE = 'Reading mode found no article on this page.';
 export const STILL_LOADING = 'This page is still loading. Try reading mode again in a moment.';
+export const ASKS_FIRST = 'This page is asking you something before it shows its article, such as to allow ads or accept cookies, so reading mode left it as it is. Once you have answered it, press the book button.';
 
 const KEY = 'fn-reading-mode';
 let on = storedReadingMode();
@@ -89,7 +91,7 @@ export function readerLook(token: (name: string) => string, font: FontId, size: 
  * once more when the page has finished, because a page built by its scripts may only have its article by then.
  */
 export function afterAutoAnswer(outcome: ReaderOutcome, loading: boolean, elapsedMs: number): 'done' | 'again' | 'whenLoaded' {
-  if (outcome === 'shown' || outcome === 'hidden') return 'done';
+  if (outcome === 'shown' || outcome === 'hidden' || outcome === 'asksFirst') return 'done';
   if (outcome === 'noArticle') return loading ? 'whenLoaded' : 'done';
   return elapsedMs < READER_GIVE_UP_MS ? 'again' : 'done';
 }

@@ -11,7 +11,7 @@ const css = readFileSync(new URL('../ui/src/styles/app.css', import.meta.url), '
 const readerJs = readFileSync(`${READER_FOLDER}/reader.js`, 'utf8');
 const block = selector => css.slice(css.indexOf(`${selector} {`), css.indexOf('}', css.indexOf(`${selector} {`)));
 const token = (text, name) => new RegExp(`${name}:\\s*([^;]+);`).exec(text)?.[1].trim();
-const constants = () => vm.runInNewContext(`${readerJs};({ READER_FONTS, READER_MONO, READER_SANDBOX, READER_POLICY, READER_DROP, READER_KEEP, READER_AS_DIV })`);
+const constants = () => vm.runInNewContext(`${readerJs};({ READER_FONTS, READER_MONO, READER_POLICY, READER_DROP, READER_KEEP, READER_AS_DIV, wellFormed })`);
 
 test('pages open as they are unless the person turns reading mode on', () => {
   assert.equal(readingModeOn(), false);
@@ -57,9 +57,8 @@ test('the reader\'s fonts are the window\'s fonts', () => {
   assert.equal(READER_MONO, token(block(':root'), '--mono'));
 });
 
-test('the article is drawn in a frame that runs no scripts and loads only pictures', () => {
-  const { READER_SANDBOX, READER_POLICY, READER_DROP, READER_KEEP, READER_AS_DIV } = constants();
-  assert.equal(READER_SANDBOX, 'allow-top-navigation-by-user-activation');
+test('the article is drawn without anything that runs, and its document loads only pictures', () => {
+  const { READER_POLICY, READER_DROP, READER_KEEP, READER_AS_DIV } = constants();
   assert.equal(READER_POLICY, "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
   for (const name of ['script', 'style', 'iframe', 'frame', 'object', 'embed', 'form', 'input', 'button', 'svg', 'math', 'template', 'link', 'meta', 'base', 'video', 'audio', 'canvas', 'dialog']) {
     assert.ok(READER_DROP[name], `${name} goes`);
@@ -68,26 +67,52 @@ test('the article is drawn in a frame that runs no scripts and loads only pictur
   for (const name of Object.keys(READER_KEEP)) assert.ok(!READER_DROP[name], `${name} is kept and dropped`);
 });
 
-test('reading mode\'s script is one function that answers with a number and leaves nothing on the page', () => {
+test('reading mode\'s script is one function that only reads, answers with a number or a document, and leaves nothing on the page', () => {
   const run = (call, document, location = { href: 'https://example.com/story' }) => {
-    const context = vm.createContext({ document, location, Symbol, JSON, Object, URL });
+    const context = vm.createContext({ window: {}, document, location, Symbol, JSON, Object, URL });
     const answer = vm.runInContext(readerScript(call), context);
-    return { answer, leaked: Object.keys(context).filter(name => !['document', 'location', 'Symbol', 'JSON', 'Object', 'URL'].includes(name)) };
+    return { answer, leaked: Object.keys(context).filter(name => !['window', 'document', 'location', 'Symbol', 'JSON', 'Object', 'URL'].includes(name)) };
   };
-  assert.deepEqual(run({ action: 'check', expected: 'https://example.com/story' }, {}), { answer: 3, leaked: [] });
-  assert.deepEqual(run({ action: 'hide', expected: 'https://example.com/story' }, {}), { answer: 3, leaked: [] });
+  // Showing and hiding happen in the shell now, never in the page.
+  assert.deepEqual(run({ action: 'show', expected: 'https://example.com/story' }, {}), { answer: 0, leaked: [] });
+  assert.deepEqual(run({ action: 'hide', expected: 'https://example.com/story' }, {}), { answer: 0, leaked: [] });
   // Another page is still there while the next one starts, and a page still loading isn't read yet.
-  assert.deepEqual(run({ action: 'show', expected: 'https://example.com/next', look: {}, auto: true }, { readyState: 'complete' }), { answer: 2, leaked: [] });
-  assert.equal(run({ action: 'show', expected: 'https://example.com/story#part-2', look: {}, auto: true }, { readyState: 'loading' }).answer, 2);
+  assert.deepEqual(run({ action: 'read', expected: 'https://example.com/next', look: {}, auto: true }, { readyState: 'complete' }), { answer: 2, leaked: [] });
+  assert.equal(run({ action: 'read', expected: 'https://example.com/story#part-2', look: {}, auto: true }, { readyState: 'loading' }).answer, 2);
   // Anything the page breaks along the way is still a number.
-  assert.equal(run({ action: 'show', expected: 'https://example.com/story', look: {}, auto: false }, { readyState: 'complete' }).answer, 0);
+  assert.equal(run({ action: 'read', expected: 'https://example.com/story', look: {}, auto: false }, { readyState: 'complete' }).answer, 0);
   assert.equal(run({ action: 'unknown' }, {}).answer, 0);
   assert.equal(run(null, {}).answer, 0);
+});
+
+test('the document reading mode answers with can always be written as JSON', () => {
+  const { wellFormed } = constants();
+  assert.equal(wellFormed('plain words'), 'plain words');
+  assert.equal(wellFormed('a \u{1F600} face'), 'a \u{1F600} face', 'a whole pair stays');
+  assert.equal(wellFormed('half \uD83D of one'), 'half \uFFFD of one');
+  assert.equal(wellFormed('the other \uDE00 half'), 'the other \uFFFD half');
+  assert.equal(wellFormed('backwards \uDE00\uD83D'), 'backwards \uFFFD\uFFFD');
+  assert.equal(wellFormed('at the end \uD83D'), 'at the end \uFFFD');
+  for (const value of ['half \uD83D of one', 'x\uDFFF', '\uD800\uD800\uDC00']) {
+    const clean = wellFormed(value);
+    assert.equal(clean.isWellFormed(), true, JSON.stringify(value));
+  }
+});
+
+test('a page that asks for its ads first is left as it is', () => {
+  const asks = words => vm.runInNewContext(`${readerJs};asksForAds()`, { document: { body: { innerText: words } } });
+  for (const wall of ['Please allow ads on this site', 'Allow Ads to Continue', 'Please disable your ad blocker to continue reading.', 'Adblock detected', 'It looks like you are using an ad blocker.', 'Turn off your adblocker and refresh the page']) {
+    assert.equal(asks(wall), true, wall);
+  }
+  for (const words of ['The ferry left at seven.', 'He was allowed to adapt the play.', 'I admire your address.']) assert.equal(asks(words), false, words);
+  // A long article about ad blockers is an article.
+  assert.equal(asks(`How to turn off your ad blocker for one site. ${'Here is how it works. '.repeat(200)}`), false);
 });
 
 test('what to do with each answer while a page opens in reading mode', () => {
   assert.equal(afterAutoAnswer('shown', true, 0), 'done');
   assert.equal(afterAutoAnswer('hidden', false, 0), 'done');
+  assert.equal(afterAutoAnswer('asksFirst', true, 0), 'done', 'the person answers the page, then asks again');
   assert.equal(afterAutoAnswer('noArticle', true, 500), 'whenLoaded', 'a page built by its scripts may have its article once it has loaded');
   assert.equal(afterAutoAnswer('noArticle', false, 500), 'done');
   assert.equal(afterAutoAnswer('notReady', true, 500), 'again');

@@ -1,5 +1,6 @@
 //! The page pane: one child webview over the window's Browser view. It shows other people's pages, so
-//! it holds no permissions, gets no events, and its storage ends when it closes.
+//! it holds no permissions, gets no events, and its storage ends when it closes. Reading mode shows a page's article in
+//! a second child webview of the same kind, in the pane's place, and leaves the page itself as it was.
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -7,12 +8,16 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
-use tauri::http::StatusCode;
-use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewBuilder};
+use tauri::http::{header, Response, StatusCode};
+use tauri::webview::{Color, DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewBuilder};
 use tauri::{AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, WebviewUrl, Wry};
 use url::{Host, Url};
 
 pub const PANE: &str = "browser";
+/// Reading mode's own view, which takes the pane's place while it shows a page's article.
+const READER_VIEW: &str = "reader";
+/// Where reading mode's view gets its one document from. See `reader_respond`.
+pub const READER_SCHEME: &str = "fnreader";
 const APP_WEBVIEW: &str = "main";
 const STATE_EVENT: &str = "browser-state";
 const MAX_TITLE_CHARS: usize = 300;
@@ -21,6 +26,12 @@ const LOCAL_REFUSED: &str = "This page tried to open an address on your own comp
 const NOT_PUBLIC: &str = "Only public web addresses open here.";
 /// How long reading mode waits for a page to answer. A page that's busy longer counts as not ready yet.
 const READER_WAIT: Duration = Duration::from_secs(8);
+/// The longest answer reading mode reads, as JSON. The script keeps its document well under this.
+const READER_MAX_ANSWER: usize = 24 * 1024 * 1024;
+/// Reading mode's view loads pictures and nothing else. It runs no scripts, whatever its document holds, because
+/// that document came from a page, and the page's own scripts could have had a hand in it.
+const READER_POLICY: &str = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'none'; sandbox";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,7 +49,7 @@ pub struct PageState {
     loading: bool,
     notice: Option<String>,
     error: Option<PageError>,
-    /// Whether the pane shows reading mode now. Every page that starts loading starts without it.
+    /// Whether reading mode shows in the pane's place now. Every page that starts loading starts without it.
     reader: bool,
     /// Changes each time a page starts loading, so the window can tell a reload of the same address from the last load.
     load: u64,
@@ -174,12 +185,22 @@ pub struct Pane {
     opening: Mutex<()>,
     /// Counts every page that starts loading, and outlives closing the pane, so a load is never mistaken for an earlier one.
     loads: AtomicU64,
+    /// The article reading mode shows, as its view's one document.
+    reading: Mutex<Option<Reading>>,
+    /// Counts every article reading mode shows, so its view never shows one from before.
+    articles: AtomicU64,
 }
 
-/// A page starts loading: it has no reading mode yet, and a new number.
+struct Reading {
+    id: u64,
+    document: String,
+}
+
+/// A page starts loading: it has no reading mode yet, and a new number. `apply_bounds` then puts the page back.
 fn begin_load(app: &AppHandle, page: &mut PageState) {
     page.reader = false;
     page.load = app.state::<Pane>().loads.fetch_add(1, Ordering::SeqCst) + 1;
+    *app.state::<Pane>().reading.lock().unwrap() = None;
 }
 
 fn is_public_v4(ip: Ipv4Addr) -> bool {
@@ -585,18 +606,46 @@ fn pane_builder(app: &AppHandle) -> WebviewBuilder<Wry> {
         })
 }
 
+/// Shows the page, or reading mode in its place, where the window last asked, or hides both. Reading mode's view ends
+/// here once the page has none, so it never outlasts the article it was made for.
 fn apply_bounds(app: &AppHandle) -> Result<(), String> {
-    let Some(webview) = app.get_webview(PANE) else { return Ok(()) };
-    let has_error = app.state::<Pane>().page.lock().unwrap().error.is_some();
-    let bounds = *app.state::<Pane>().bounds.lock().unwrap();
-    let placed = match bounds {
-        Some(bounds) if !has_error => webview
-            .set_position(LogicalPosition::new(bounds.x, bounds.y))
-            .and_then(|()| webview.set_size(LogicalSize::new(bounds.width, bounds.height)))
-            .and_then(|()| webview.show()),
-        _ => webview.hide(),
+    let reader = app.get_webview(READER_VIEW);
+    let Some(webview) = app.get_webview(PANE) else {
+        if let Some(reader) = reader {
+            let _ = reader.close();
+        }
+        return Ok(());
+    };
+    let pane = app.state::<Pane>();
+    let (has_error, reading) = {
+        let page = pane.page.lock().unwrap();
+        (page.error.is_some(), page.reader)
+    };
+    let reader = match reader {
+        Some(reader) if !reading => {
+            let _ = reader.close();
+            None
+        }
+        reader => reader,
+    };
+    let bounds = *pane.bounds.lock().unwrap();
+    let placed = match (bounds, reader) {
+        (Some(bounds), Some(reader)) if !has_error => place_view(&reader, bounds).and_then(|()| webview.hide()),
+        (Some(bounds), None) if !has_error => place_view(&webview, bounds),
+        (_, reader) => {
+            if let Some(reader) = reader {
+                let _ = reader.hide();
+            }
+            webview.hide()
+        }
     };
     placed.map_err(|_| "Could not show the page.".to_string())
+}
+
+fn place_view(view: &tauri::Webview<Wry>, bounds: PaneBounds) -> tauri::Result<()> {
+    view.set_position(LogicalPosition::new(bounds.x, bounds.y))
+        .and_then(|()| view.set_size(LogicalSize::new(bounds.width, bounds.height)))
+        .and_then(|()| view.show())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -700,6 +749,10 @@ pub fn go(app: &AppHandle, action: PaneAction) -> Result<(), String> {
 
 /// Ends the page and everything it stored, including any sign-in.
 pub fn close(app: &AppHandle) {
+    if let Some(reader) = app.get_webview(READER_VIEW) {
+        let _ = reader.close();
+    }
+    *app.state::<Pane>().reading.lock().unwrap() = None;
     if let Some(webview) = app.get_webview(PANE) {
         let _ = webview.close();
     }
@@ -713,9 +766,10 @@ pub fn state(app: &AppHandle) -> PageState {
     app.state::<Pane>().page.lock().unwrap().clone()
 }
 
-// Reading mode: one fixed script, shipped in the app, that the shell runs in the page. It finds the article on the page
-// as the person sees it and shows it in a frame of the page's own that runs no scripts. The page gets no command and no
-// event, and nothing of it leaves the pane: all that comes back is a number, read below. See `reader/reader.js`.
+// Reading mode: one fixed script, shipped in the app, that the shell runs in the page. It finds the article in a copy of
+// the page as the person sees it, without changing the page, and answers with a document for it. That document goes to
+// reading mode's own view, which takes the pane's place and runs no scripts, and nowhere else: not the window, not the
+// core, not a model. See `reader/reader.js`.
 
 const READER_WRAP: &str = include_str!("../reader/wrap.js");
 const READABILITY: &str = include_str!("../reader/Readability.js");
@@ -766,6 +820,12 @@ impl ReaderLook {
         let hex = |value: &str| value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit());
         [&self.background, &self.text, &self.muted, &self.link, &self.sunk].iter().all(|value| hex(value)) && (50..=300).contains(&self.size)
     }
+
+    /// Reading mode's view starts in the article's own background, so it doesn't flash white in the dark.
+    fn background_color(&self) -> Option<Color> {
+        let channel = |at: usize| u8::from_str_radix(self.background.get(at..at + 2)?, 16).ok();
+        Some(Color(channel(1)?, channel(3)?, channel(5)?, 255))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -775,14 +835,15 @@ pub enum ReaderOutcome {
     Hidden,
     NoArticle,
     NotReady,
+    /// The page puts something in front of its article, such as a request to allow ads, so it stays as it is.
+    AsksFirst,
 }
 
 #[derive(Serialize)]
 struct ReaderCall<'a> {
-    action: ReaderAction,
+    action: &'static str,
     expected: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    look: Option<&'a ReaderLook>,
+    look: &'a ReaderLook,
     auto: bool,
 }
 
@@ -792,29 +853,175 @@ fn reader_script(call: &ReaderCall) -> Result<String, String> {
     Ok(format!("{before}{args}{after}"))
 }
 
-/// The page's answer is JSON it could have tampered with, so only these numbers mean anything.
-fn reader_outcome(answer: &str) -> ReaderOutcome {
-    match serde_json::from_str::<i64>(answer.trim()) {
-        Ok(1) => ReaderOutcome::Shown,
-        Ok(2) => ReaderOutcome::NotReady,
-        Ok(3) => ReaderOutcome::Hidden,
-        _ => ReaderOutcome::NoArticle,
+#[derive(Debug, PartialEq, Eq)]
+enum ReaderAnswer {
+    Article(String),
+    NotReady,
+    AsksFirst,
+    NoArticle,
+}
+
+/// The page's answer is JSON it could have tampered with. Only a document, or one of two numbers, means anything, and a
+/// document is only ever shown in reading mode's view, which runs no scripts.
+fn reader_answer(answer: &str) -> ReaderAnswer {
+    if answer.len() > READER_MAX_ANSWER {
+        return ReaderAnswer::NoArticle;
     }
+    match serde_json::from_str::<serde_json::Value>(answer.trim()) {
+        Ok(serde_json::Value::String(document)) if document.starts_with("<!DOCTYPE html>") => ReaderAnswer::Article(document),
+        Ok(serde_json::Value::Number(number)) if number.as_i64() == Some(2) => ReaderAnswer::NotReady,
+        Ok(serde_json::Value::Number(number)) if number.as_i64() == Some(4) => ReaderAnswer::AsksFirst,
+        _ => ReaderAnswer::NoArticle,
+    }
+}
+
+/// Reading mode's address for one article. Windows serves an app's own schemes over `http`.
+fn reader_address(id: u64) -> Url {
+    let address = if cfg!(windows) { format!("http://{READER_SCHEME}.localhost/{id}") } else { format!("{READER_SCHEME}://localhost/{id}") };
+    Url::parse(&address).expect("reading mode's address is valid")
+}
+
+fn is_reader_address(url: &Url) -> bool {
+    let (scheme, host) = if cfg!(windows) { ("http", format!("{READER_SCHEME}.localhost")) } else { (READER_SCHEME, "localhost".to_string()) };
+    url.scheme() == scheme && url.host_str() == Some(host.as_str()) && url.port().is_none() && url.username().is_empty() && url.password().is_none()
+}
+
+/// Serves the article reading mode shows now, to its own view alone, with the policy that keeps scripts out of it.
+pub fn reader_respond(app: &AppHandle, webview: &str, path: &str) -> Response<Cow<'static, [u8]>> {
+    let document = (webview == READER_VIEW)
+        .then(|| app.state::<Pane>().reading.lock().unwrap().as_ref().filter(|reading| path == format!("/{}", reading.id)).map(|reading| reading.document.clone()))
+        .flatten();
+    let response = Response::builder().header(header::CACHE_CONTROL, "no-store");
+    match document {
+        Some(document) => response
+            .status(StatusCode::OK)
+            // Without a charset, which WebKitGTK takes as part of the type and then won't show. The document says it.
+            .header(header::CONTENT_TYPE, "text/html")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::REFERRER_POLICY, "no-referrer")
+            .header(header::CONTENT_SECURITY_POLICY, READER_POLICY)
+            .body(Cow::Owned(document.into_bytes())),
+        None => response.status(StatusCode::NOT_FOUND).body(Cow::Borrowed(&[][..])),
+    }
+    .expect("these headers are all valid")
+}
+
+/// A link in reading mode takes the page itself there, as a click on the page would, and the page comes back.
+fn follow_link(app: &AppHandle, url: &Url) {
+    if is_public_page(url) {
+        if let Some(webview) = app.get_webview(PANE) {
+            let _ = webview.navigate(url.clone());
+        }
+    }
+}
+
+fn reader_builder(app: &AppHandle, address: Url, look: &ReaderLook) -> Result<WebviewBuilder<Wry>, String> {
+    let (on_navigation, on_new_window) = (app.clone(), app.clone());
+    let builder = WebviewBuilder::new(READER_VIEW, WebviewUrl::CustomProtocol(address));
+    // On Linux, Tauri gives an app's own schemes to each storage only once, and never to a private one, so there the
+    // view gets storage of its own, apart from the window's. It runs no scripts, so all that could land there is a
+    // picture's cookie.
+    let builder = if cfg!(target_os = "linux") {
+        let folder = app.path().app_cache_dir().map_err(|_| "Could not show reading mode.".to_string())?.join("reading-mode");
+        builder.data_directory(folder)
+    } else {
+        builder.incognito(true)
+    };
+    let builder = builder
+        .disable_drag_drop_handler()
+        .on_web_resource_request(|_request, response| {
+            *response.status_mut() = StatusCode::FORBIDDEN;
+            *response.body_mut() = Cow::Borrowed(&[]);
+        })
+        .on_navigation(move |url| {
+            if is_reader_address(url) {
+                return true;
+            }
+            follow_link(&on_navigation, url);
+            false
+        })
+        .on_new_window(move |url, _features| {
+            follow_link(&on_new_window, &url);
+            NewWindowResponse::Deny
+        })
+        .on_download(|_webview, _event| false)
+        .on_permission_request(|_webview, _kind| PermissionResponse::Deny);
+    Ok(match look.background_color() {
+        Some(color) => builder.background_color(color),
+        None => builder,
+    })
+}
+
+/// Puts an article in reading mode's view, made the first time, and the view in the page's place.
+fn show_reading(app: &AppHandle, document: String, look: &ReaderLook) -> Result<(), String> {
+    let pane = app.state::<Pane>();
+    let id = pane.articles.fetch_add(1, Ordering::SeqCst) + 1;
+    *pane.reading.lock().unwrap() = Some(Reading { id, document });
+    let address = reader_address(id);
+    let shown = (|| match app.get_webview(READER_VIEW) {
+        Some(reader) => {
+            let _ = reader.set_background_color(look.background_color());
+            reader.navigate(address).map(|()| reader).map_err(|_| "Could not show reading mode.".to_string())
+        }
+        None => {
+            let window = app.get_window(APP_WEBVIEW).ok_or("The app window is not open.")?;
+            window
+                .add_child(reader_builder(app, address, look)?, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0))
+                .map_err(|_| "Could not show reading mode.".to_string())
+        }
+    })();
+    let reader = match shown {
+        Ok(reader) => reader,
+        Err(error) => {
+            *pane.reading.lock().unwrap() = None;
+            return Err(error);
+        }
+    };
+    publish(app, |page| page.reader = true);
+    apply_bounds(app)?;
+    if pane.bounds.lock().unwrap().is_some() {
+        let _ = reader.set_focus();
+    }
+    Ok(())
+}
+
+/// Puts the page back, which was never changed, as it was and where it was.
+fn stop_reading(app: &AppHandle) -> Result<(), String> {
+    *app.state::<Pane>().reading.lock().unwrap() = None;
+    publish(app, |page| page.reader = false);
+    apply_bounds(app)?;
+    if app.state::<Pane>().bounds.lock().unwrap().is_some() {
+        if let Some(webview) = app.get_webview(PANE) {
+            let _ = webview.set_focus();
+        }
+    }
+    Ok(())
 }
 
 /// Shows the open page in reading mode, shows the page again, or says which is showing. `auto` is when the person's
 /// setting asked for it rather than the person, so a page that only looks a little like an article is left alone.
 pub async fn reader(app: &AppHandle, action: ReaderAction, look: Option<ReaderLook>, auto: bool) -> Result<ReaderOutcome, String> {
-    if action == ReaderAction::Show && !look.as_ref().is_some_and(ReaderLook::valid) {
-        return Err("Reading mode needs the window's look.".to_string());
+    match action {
+        ReaderAction::Check => {
+            let shown = state(app).reader && app.get_webview(READER_VIEW).is_some();
+            return Ok(if shown { ReaderOutcome::Shown } else { ReaderOutcome::Hidden });
+        }
+        ReaderAction::Hide => {
+            stop_reading(app)?;
+            return Ok(ReaderOutcome::Hidden);
+        }
+        ReaderAction::Show => {}
     }
+    let Some(look) = look.filter(ReaderLook::valid) else {
+        return Err("Reading mode needs the window's look.".to_string());
+    };
     let webview = app.get_webview(PANE).ok_or("No page is open.")?;
     let page = state(app);
     let expected = match (&page.url, &page.error) {
         (Some(url), None) => url.clone(),
         _ => return Err("No page is open.".to_string()),
     };
-    let script = reader_script(&ReaderCall { action, expected: &expected, look: look.as_ref(), auto })?;
+    let script = reader_script(&ReaderCall { action: "read", expected: &expected, look: &look, auto })?;
     let load = page.load;
     let (sender, answers) = std::sync::mpsc::channel::<String>();
     webview
@@ -827,17 +1034,21 @@ pub async fn reader(app: &AppHandle, action: ReaderAction, look: Option<ReaderLo
         .await
         .map_err(|_| "Could not reach the page.".to_string())?;
     let Ok(answer) = answer else { return Ok(ReaderOutcome::NotReady) };
-    let outcome = reader_outcome(&answer);
     // Another page may have started while this one answered, and the answer is about the one before.
     if state(app).load != load {
         return Ok(ReaderOutcome::NotReady);
     }
-    match outcome {
-        ReaderOutcome::Shown => publish(app, |page| page.reader = true),
-        ReaderOutcome::Hidden | ReaderOutcome::NoArticle => publish(app, |page| page.reader = false),
-        ReaderOutcome::NotReady => {}
+    match reader_answer(&answer) {
+        ReaderAnswer::Article(document) => {
+            show_reading(app, document, &look)?;
+            Ok(ReaderOutcome::Shown)
+        }
+        ReaderAnswer::NotReady => Ok(ReaderOutcome::NotReady),
+        // Drawing it again in a new look found nothing this time, so the article already showing stays.
+        ReaderAnswer::NoArticle | ReaderAnswer::AsksFirst if page.reader => Ok(ReaderOutcome::Shown),
+        ReaderAnswer::AsksFirst => Ok(ReaderOutcome::AsksFirst),
+        ReaderAnswer::NoArticle => Ok(ReaderOutcome::NoArticle),
     }
-    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -909,34 +1120,54 @@ mod tests {
 
     #[test]
     fn reading_mode_is_one_fixed_script_with_its_arguments_as_json() {
-        let script = reader_script(&ReaderCall { action: ReaderAction::Show, expected: "https://example.com/a?b=\"c\"", look: Some(&look()), auto: true }).unwrap();
+        let script = reader_script(&ReaderCall { action: "read", expected: "https://example.com/a?b=\"c\"", look: &look(), auto: true }).unwrap();
         assert!(script.starts_with("(function () {"));
         assert!(script.trim_end().ends_with("})()"));
         assert!(script.contains("function Readability(doc, options)"));
         assert!(script.contains("function isProbablyReaderable("));
         assert!(script.contains("function fnReader(args)"));
         assert!(!script.contains("/*READ"), "a place was left unfilled");
-        assert!(script.contains(r##"return fnReader({"action":"show","expected":"https://example.com/a?b=\"c\"","look":{"background":"#fbf8f1","text":"#0d0d0d","muted":"#5d5d5d","link":"#9a4a0c","sunk":"#ece6d8","font":"serif","size":125,"dark":false},"auto":true});"##));
-        let check = reader_script(&ReaderCall { action: ReaderAction::Check, expected: "https://example.com/", look: None, auto: false }).unwrap();
-        assert!(check.contains(r#"return fnReader({"action":"check","expected":"https://example.com/","auto":false});"#));
+        assert!(script.contains(r##"return fnReader({"action":"read","expected":"https://example.com/a?b=\"c\"","look":{"background":"#fbf8f1","text":"#0d0d0d","muted":"#5d5d5d","link":"#9a4a0c","sunk":"#ece6d8","font":"serif","size":125,"dark":false},"auto":true});"##));
     }
 
     #[test]
-    fn only_the_reader_s_own_numbers_mean_anything() {
-        assert_eq!(reader_outcome("1"), ReaderOutcome::Shown);
-        assert_eq!(reader_outcome(" 3\n"), ReaderOutcome::Hidden);
-        assert_eq!(reader_outcome("2"), ReaderOutcome::NotReady);
-        assert_eq!(reader_outcome("0"), ReaderOutcome::NoArticle);
-        for other in ["", "null", "true", "\"1\"", "1.5", "4", "-1", "{\"shown\":true}", "[1]", "1e0"] {
-            assert_eq!(reader_outcome(other), ReaderOutcome::NoArticle, "{other}");
+    fn only_a_document_or_not_yet_means_anything() {
+        assert_eq!(reader_answer(r#""<!DOCTYPE html><html><body>An article</body></html>""#), ReaderAnswer::Article("<!DOCTYPE html><html><body>An article</body></html>".to_string()));
+        assert_eq!(reader_answer("2"), ReaderAnswer::NotReady);
+        assert_eq!(reader_answer(" 2\n"), ReaderAnswer::NotReady);
+        assert_eq!(reader_answer("4"), ReaderAnswer::AsksFirst);
+        for other in ["", "0", "1", "3", "5", "null", "true", "\"2\"", "2.5", "-1", "{\"document\":\"<!DOCTYPE html>\"}", "[\"<!DOCTYPE html>\"]", "\"<html>no doctype</html>\"", "\"\""] {
+            assert_eq!(reader_answer(other), ReaderAnswer::NoArticle, "{other}");
+        }
+        let huge = format!("\"<!DOCTYPE html>{}\"", "a".repeat(READER_MAX_ANSWER));
+        assert_eq!(reader_answer(&huge), ReaderAnswer::NoArticle);
+    }
+
+    #[test]
+    fn reading_mode_s_view_runs_no_scripts() {
+        for directive in ["default-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"] {
+            assert!(READER_POLICY.contains(directive), "{directive}");
+        }
+        // A sandbox with nothing allowed: no scripts, forms, pop-ups, or plug-ins, whatever the document holds.
+        assert!(READER_POLICY.trim_end().ends_with("; sandbox"));
+        assert!(!READER_POLICY.contains("script-src") && !READER_POLICY.contains("allow-"));
+        assert!(READER.contains(r#"var READER_POLICY = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";"#));
+    }
+
+    #[test]
+    fn reading_mode_s_view_stays_on_its_own_address() {
+        let own = reader_address(7);
+        assert!(is_reader_address(&own));
+        assert!(is_reader_address(&Url::parse(&format!("{own}#note-1")).unwrap()));
+        for other in ["https://example.com/", "http://localhost/7", "fnstage://localhost/", "tauri://localhost/", "fnreader://example.com/7", "fnreader://user@localhost/7", "fnreader://localhost:8080/7", "about:blank", "data:text/html,hi", "javascript:alert(1)"] {
+            assert!(!is_reader_address(&Url::parse(other).unwrap()), "{other}");
         }
     }
 
     #[test]
-    fn reading_mode_s_frame_runs_no_scripts() {
-        assert!(READER.contains(r#"var READER_SANDBOX = "allow-top-navigation-by-user-activation";"#));
-        assert!(READER.contains(r#"var READER_POLICY = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";"#));
-        assert!(!READER.contains("allow-scripts") && !READER.contains("allow-same-origin"));
+    fn reading_mode_starts_in_its_own_background() {
+        assert_eq!(look().background_color(), Some(Color(0xfb, 0xf8, 0xf1, 255)));
+        assert_eq!(ReaderLook { background: "nope".into(), ..look() }.background_color(), None);
     }
 
     #[test]
