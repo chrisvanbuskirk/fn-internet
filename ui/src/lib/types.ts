@@ -179,8 +179,11 @@ export type AgentImageSlot = import('../../../src/core/types.ts').AgentImageSlot
 export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true; imageSlot?: AgentImageSlot } | { kind: 'section'; section: string; filter?: SectionFilter } | { kind: 'home' };
 
 export interface PageError { kind: 'certificate' | 'load'; title: string; detail: string }
-/** `reader` says whether the pane shows reading mode, and `load` changes each time a page starts loading. */
-export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null; reader: boolean; load: number }
+/**
+ * `reader` says whether the pane shows reading mode, and `load` changes each time a page starts loading. `canGoBack` and
+ * `canGoForward` are the page's own history, so Back and Forward can be off when it has nowhere to go.
+ */
+export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null; reader: boolean; load: number; canGoBack: boolean; canGoForward: boolean }
 export interface OpenPageChange { address: string }
 export interface DirectorySearchChange { query: string; kind: OnlineDirectory['kind'] }
 /** A podcast or channel the agent named, for an add button. Nothing is looked up until it's clicked. */

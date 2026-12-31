@@ -11,7 +11,7 @@ import { onTextSize, textSize } from '../lib/text-size.ts';
 import type { PageState } from '../lib/types.ts';
 import { Empty } from './ui.tsx';
 
-const NO_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0 };
+const NO_PAGE: PageState = { url: null, title: null, loading: false, notice: null, error: null, reader: false, load: 0, canGoBack: false, canGoForward: false };
 
 /** What the shell says about its one page: its address, title, whether it's loading, and anything it refused. */
 export function usePageState(): PageState {

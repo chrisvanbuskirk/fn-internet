@@ -7,7 +7,7 @@ use crate::speech;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tauri::http::{header, Response, StatusCode};
@@ -57,6 +57,9 @@ pub struct PageState {
     reader: bool,
     /// Changes each time a page starts loading, so the window can tell a reload of the same address from the last load.
     load: u64,
+    /// Whether the page has an earlier or a later page of its own to go to, so Back and Forward can say so.
+    can_go_back: bool,
+    can_go_forward: bool,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -193,6 +196,8 @@ pub struct Pane {
     reading: Mutex<Option<Reading>>,
     /// Counts every article reading mode shows, so its view never shows one from before.
     articles: AtomicU64,
+    /// A look at the page's history is waiting to run. See `check_history`.
+    history_check: AtomicBool,
     /// What the voice last started reading of reading mode's article, by the window's number for it.
     listening: Mutex<Option<u64>>,
 }
@@ -421,6 +426,8 @@ mod macos {
                 if inner.respondsToSelector(sel!(webView:didCommitNavigation:)) {
                     inner.webView_didCommitNavigation(webview, navigation);
                 }
+                // The page's history has its new place once a page commits, well before it finishes loading.
+                check_history(&self.ivars().app);
             }
 
             #[unsafe(method(webView:didFinishNavigation:))]
@@ -522,6 +529,18 @@ mod macos {
         record_load_failure(app, &domain, code, failing_url(error));
     }
 
+    /// Whether the page has an earlier and a later page. Never called on the main thread: see `check_history`.
+    pub(super) fn history(webview: &tauri::Webview<Wry>) -> Option<(bool, bool)> {
+        let (sent, answer) = std::sync::mpsc::channel();
+        webview
+            .with_webview(move |platform| {
+                let wk = unsafe { &*platform.inner().cast::<WKWebView>() };
+                let _ = sent.send(unsafe { (wk.canGoBack(), wk.canGoForward()) });
+            })
+            .ok()?;
+        answer.recv_timeout(HISTORY_WAIT).ok()
+    }
+
     /// Wrap wry's navigation delegate on this child webview so load and certificate errors surface instead of a blank pane.
     pub(super) fn attach_error_delegate(app: &AppHandle, webview: &tauri::Webview<Wry>) {
         let handle = app.clone();
@@ -557,6 +576,68 @@ mod macos {
     pub(super) fn attach_error_delegate(_app: &AppHandle, _webview: &tauri::Webview<Wry>) {}
 }
 
+/// How long a look at the page's history waits for the webview to answer.
+const HISTORY_WAIT: Duration = Duration::from_secs(1);
+/// How long after a page moves its history is looked at. A link to a place on the same page loads nothing, so this is
+/// how it gets seen, and the moves close together are looked at once.
+const HISTORY_SETTLE: Duration = Duration::from_millis(150);
+
+#[cfg(target_os = "macos")]
+fn page_history(webview: &tauri::Webview<Wry>) -> Option<(bool, bool)> {
+    macos::history(webview)
+}
+
+#[cfg(target_os = "linux")]
+fn page_history(webview: &tauri::Webview<Wry>) -> Option<(bool, bool)> {
+    use webkit2gtk::WebViewExt;
+    let (sent, answer) = std::sync::mpsc::channel();
+    webview
+        .with_webview(move |platform| {
+            let page = platform.inner();
+            let _ = sent.send((page.can_go_back(), page.can_go_forward()));
+        })
+        .ok()?;
+    answer.recv_timeout(HISTORY_WAIT).ok()
+}
+
+/// Where the shell can't ask, Back and Forward stay on while a page is open, and do nothing when there's nowhere to go.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn page_history(_webview: &tauri::Webview<Wry>) -> Option<(bool, bool)> {
+    Some((true, true))
+}
+
+/// Looks again at whether the page can go back or forward, a moment after it moved, and tells the window if that
+/// changed. It runs on a thread of its own, because asking the webview from one of its own callbacks could run inside
+/// the work that called it. `None` from the webview, as when it closed meanwhile, changes nothing. A page can also move
+/// its history without loading or changing its title, so the window asks again when a pointer reaches the page's bar.
+pub fn check_history(app: &AppHandle) {
+    if app.state::<Pane>().history_check.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(HISTORY_SETTLE);
+        app.state::<Pane>().history_check.store(false, Ordering::SeqCst);
+        let Some(webview) = app.get_webview(PANE) else { return };
+        let Some((back, forward)) = page_history(&webview) else { return };
+        // The pane may have closed while the webview answered, and a closed pane has nowhere to go.
+        if app.get_webview(PANE).is_none() {
+            return;
+        }
+        let pane = app.state::<Pane>();
+        let same = {
+            let page = pane.page.lock().unwrap();
+            page.can_go_back == back && page.can_go_forward == forward
+        };
+        if !same {
+            publish(&app, |page| {
+                page.can_go_back = back;
+                page.can_go_forward = forward;
+            });
+        }
+    });
+}
+
 fn pane_builder(app: &AppHandle) -> WebviewBuilder<Wry> {
     let (on_navigation, on_new_window, on_download, on_load, on_title) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
     WebviewBuilder::new(PANE, WebviewUrl::External(Url::parse("about:blank").expect("about:blank is valid")))
@@ -572,6 +653,9 @@ fn pane_builder(app: &AppHandle) -> WebviewBuilder<Wry> {
             let allowed = may_navigate(url);
             if !allowed && matches!(url.scheme(), "http" | "https") {
                 publish(&on_navigation, |page| page.notice = Some(LOCAL_REFUSED.to_string()));
+            }
+            if allowed {
+                check_history(&on_navigation);
             }
             allowed
         })
@@ -608,6 +692,7 @@ fn pane_builder(app: &AppHandle) -> WebviewBuilder<Wry> {
             if matches!(event, PageLoadEvent::Started) {
                 let _ = apply_bounds(&on_load);
             }
+            check_history(&on_load);
         })
         .on_document_title_changed(move |webview, title| {
             // A page that changes address without loading also changes its title, usually.
@@ -621,6 +706,7 @@ fn pane_builder(app: &AppHandle) -> WebviewBuilder<Wry> {
                     page.url = url;
                 }
             });
+            check_history(&on_title);
         })
 }
 
@@ -752,6 +838,7 @@ pub fn go(app: &AppHandle, action: PaneAction) -> Result<(), String> {
                     page.loading = false;
                     page.error = None;
                 });
+                check_history(app);
                 return apply_bounds(app);
             }
             ErrorNavAction::Delegate => {}
@@ -762,6 +849,8 @@ pub fn go(app: &AppHandle, action: PaneAction) -> Result<(), String> {
         PaneAction::Forward => webview.eval("history.forward()"),
         PaneAction::Reload => webview.reload(),
     };
+    // A step within the same page loads nothing, so nothing else would look.
+    check_history(app);
     done.map_err(|_| "Could not do that on this page.".to_string())
 }
 
@@ -1128,6 +1217,13 @@ fn part_to_read(parts: &[String], part: usize) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_page_has_nowhere_to_go_and_the_window_reads_the_names_it_expects() {
+        let state = serde_json::to_value(PageState::default()).unwrap();
+        assert_eq!(state["canGoBack"], serde_json::json!(false));
+        assert_eq!(state["canGoForward"], serde_json::json!(false));
+    }
 
     fn address(value: &str) -> Result<String, String> {
         page_address(value).map(|url| url.to_string())

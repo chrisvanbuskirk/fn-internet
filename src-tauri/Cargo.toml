@@ -38,6 +38,10 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSObject", "NSString", "NSDictionary", "NSError", "NSThread", "NSURL"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKNavigationResponse", "WKDownload"] }
 
+# To read whether the page pane has an earlier or a later page. Already comes with Tauri.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0"
+
 # Run by hand through scripts/check-home-frame.mjs. It never ships, and it's built so that `cargo test` notices when it breaks.
 [[example]]
 name = "home_frame_check"
