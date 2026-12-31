@@ -110,6 +110,19 @@
 <li><strong>App updates:</strong> The desktop app quietly checks GitHub Releases shortly after opening and every 6 hours while it stays running (including when your computer wakes from sleep). You can also check any time from <strong>fn internet → Check for Updates…</strong> in the macOS menu bar, from the tray menu, or from <strong>Settings → Server &amp; About</strong>. Every release is verified with an embedded signing key before anything touches disk, and only installs when you click <strong>Install and restart</strong>.</li>
 </ul>
 
+<h2 id="keep-the-server-running">Keep the server running after you quit</h2>
+<p>The app comes with a server, which collects your library and answers your phones. Closing the window leaves both running, with the app in the menu bar or tray. Quitting stops the server too, unless you let it run in the background.</p>
+<p>On a Mac with macOS 13 or later, turn on <strong>Settings → Server &amp; About → Keep the server running in the background</strong>. It's off until you do. Once it's on:</p>
+<ul>
+<li><strong>Quitting closes only the app.</strong> Refreshes, podcast downloads, automations, and backups still run when they're due, and your phones can still reach the library.</li>
+<li><strong>It starts without the app,</strong> when you log in, and again if it stops by itself. After five quick failures in a row it stays stopped, and the app says why when you open it.</li>
+<li><strong>To stop it,</strong> choose <strong>Stop the server</strong> in the same place, or <strong>Stop Server</strong> in the menu bar. It stays stopped until you start it there, open fn internet, or log in again.</li>
+<li><strong>Some things wait for the app.</strong> Notices about new episodes show when it's open, and so do requests from a new device to sign in.</li>
+<li><strong>Your Mac still has to be awake.</strong> Nothing runs while it sleeps. A refresh it slept through runs once when it wakes.</li>
+<li><strong>macOS lists it</strong> under fn internet in <strong>System Settings → General → Login Items &amp; Extensions</strong>. If it's turned off there, macOS won't start it, and the app's setting says so and opens that page.</li>
+</ul>
+<p>Turn it off before you delete the app, so your Mac doesn't go on looking for a server that's gone. Windows and Linux don't have this yet, so quitting stops the server there.</p>
+
 <h2 id="feed-subscriptions">Move subscriptions with OPML</h2>
 <p>Open <strong>Connections → Import / Export OPML</strong> on the computer that holds your library. Choose an OPML file from another reader or podcast app, then click <strong>Import feeds</strong>. The app checks new addresses one at a time over public HTTPS. The feed itself tells the app whether to add it to Websites or Podcasts. A new subscription keeps the name from your file, or uses the feed title if there is none. The next refresh collects its items. The results show what was added, already present, or skipped. You can stop after the current feed and import the file again later.</p>
 <p>Nested subscription folders are supported and saved as each new source’s folder on import, and OPML export groups filed subscriptions back into nested folders. Existing sources keep their names, priority, folder, and paused state. A previously removed feed stays removed until you add it individually. The file picker accepts OPML files up to 8 MiB. Only feed outlines are used.</p>
@@ -122,11 +135,11 @@
 <h2 id="what-the-shell-owns">What the shell owns</h2>
 <table>
 <thead><tr><th>Concern</th><th>Behavior</th></tr></thead>
-<tbody><tr><td>Server lifetime</td><td>Starts with the app. The server exits when the shell's pipe closes, on every platform and even after a shell crash. A crash restarts it up to five times with increasing delays; a busy port waits for a decision. If <a href="#a-server-that-runs-by-itself">a server is already running by itself</a>, the app joins that one instead of starting its own.</td></tr>
+<tbody><tr><td>Server lifetime</td><td>Starts with the app. The server exits when the shell's pipe closes, on every platform and even after a shell crash. A crash restarts it up to five times with increasing delays; a busy port waits for a decision. With the background server on, macOS starts it instead and the app joins it, so quitting the app leaves it running. See <a href="#a-server-that-runs-by-itself">a server that runs by itself</a>.</td></tr>
 <tr><td>One instance</td><td>A second launch focuses the existing window, since one library has one server.</td></tr>
 <tr><td>One server per library</td><td>A server holds a lock in the library folder for as long as it runs, whatever port it uses. Another one waits up to 10 seconds, in case the first is closing, and then says which version is running and on which port, and stops. The system drops the lock when the server ends, even after a crash, so nothing needs cleaning up. The CLI and MCP clients don't take it, and work beside the server as before. A server from before this doesn't take it either, so an old copy on another port isn't noticed.</td></tr>
 <tr><td>Closing the window</td><td>The server keeps running and the app stays in the menu bar or tray. Quit from there. With no tray available, or with <strong>Keep running when the window closes</strong> off, closing the window quits.</td></tr>
-<tr><td>Open at login</td><td>Optional, off by default. Starts in the background without a window. This is after login, not a pre-login service.</td></tr>
+<tr><td>Open at login</td><td>Optional, off by default. Starts in the background without a window. This is after login, not a pre-login service. It opens the app, and has nothing to do with the background server, which starts at login either way.</td></tr>
 <tr><td>Refresh schedule</td><td><strong>Settings → Refresh &amp; Storage</strong> sets the default, 7 a.m., noon, and 7 p.m. local time unless you change it. Each kind of source can have its own, or only when you ask. <strong>By group</strong>, on the same page, lists the hours and the keep rule each kind follows, says which are its own, counts the sources that go their own way, and opens where each is changed. One source can have its own too, in its settings. X has one schedule for everyone on it, because it's one shared request. It runs while the computer is awake, and a slot missed during sleep runs once on wake. If this computer looks offline, meaning nothing that answered last time can be reached, the refresh waits: no source is marked as failed, X's allowance isn't touched, and it tries again a minute later, then every five. Opening the app only collects when a slot was missed. <strong>Run scheduled work</strong> is the switch for everything that runs by itself on this computer: refreshes, account checks, podcast downloads, <a href="agent-workflows.html#automations">automations</a>, watched conversations, the daily cleanup, and the check for agent updates. Turning it off stops all of them, and automatic backups still run. Changing it restarts the server. The Automations page also <a href="agent-workflows.html#everything-on-a-schedule">lists everything else on a schedule</a>, and <a href="agent-workflows.html#recent-refreshes">recent refreshes</a> with what failed in each.</td></tr>
 <tr><td>What the library keeps</td><td>Everything, unless you choose otherwise. Settings sets the default, and each kind of source, or one source, can have its own in the same places as its schedule, as a number of days. Older items are removed for good, read or not and paused or not, once a day with the scheduled refresh, except saved items and today's selection. An item goes by the date it gives, or when it arrived if it gives none or one still to come. The first removal makes a backup first, and so does removing 100 items or more when the last copy is over a day old. What's removed doesn't come back on a refresh, even if the feed updates it. Unsaving an item leaves it to its connection's limit. With scheduled work off, removal only happens when you change a rule or run <code>retention sweep</code>.</td></tr>
 <tr><td>Tailnet sharing</td><td>See below.</td></tr>
@@ -141,7 +154,7 @@
 <p>If the server can't start, the window says why: the port is taken, the library's file is damaged, its disk is full, another program has it open, or its folder can't be read or written. <strong>Try again</strong> starts it again once that's put right, and <strong>Show log</strong> opens the log. When the library itself is the problem, it also lists the newest backups, so you can <a href="operations.html#restore-in-the-app">go back to one</a> from there.</p>
 
 <h3 id="a-server-that-runs-by-itself">A server that runs by itself</h3>
-<p>The packaged server can also run with no app to start it: <code>fn-internet-server --service</code>. <strong>Nothing starts it this way yet.</strong> The app has no setting for it and still starts its own server each time it opens. This is the part a background service needs first, so that collecting and phones can carry on after the app quits.</p>
+<p>The packaged server can also run with no app to start it: <code>fn-internet-server --service</code>. On a Mac, <a href="#keep-the-server-running">Keep the server running in the background</a> has the system start it that way. Nothing does on Windows or Linux yet.</p>
 <p>What the shell does for the server it starts, this one does for itself:</p>
 <table>
 <thead><tr><th>Concern</th><th>A server the app started</th><th>A server that runs by itself</th></tr></thead>
@@ -151,9 +164,19 @@
 <tr><td>Phones</td><td>The shell announces the shared address every 30 seconds</td><td>The server does, with the same checks</td></tr>
 <tr><td>New podcast episodes</td><td>The shell shows the notice</td><td>The notice waits in the library until the app is open to show it</td></tr>
 <tr><td>Stopping</td><td>When the pipe closes</td><td>When it gets <code>SIGTERM</code>, or the app asks it to on the socket. Closing the app doesn't stop it.</td></tr>
+<tr><td>After a crash</td><td>The shell starts it again</td><td>The system does. A server that finds five quick crashes before it, by what they left in <code>server-status.json</code>, says so and doesn't start.</td></tr>
 </tbody>
 </table>
-<p>When the app opens, it looks at the socket first. It joins a server of its own version on its own library, and starts its own otherwise, which then says that the library is in use and by which version. An app launched with <code>FN_INTERNET_PORT</code> or <code>FN_INTERNET_NO_REFRESH</code> never joins one. Quitting the app leaves that server running. Restarting the server, changing a setting that needs a restart, restoring a backup, and installing an update ask it to stop first, and the app then starts its own, because nothing would start the other one again.</p>
+<p>When the app opens, it looks at the socket first, and joins a server of its own version on its own library. Otherwise it has the system start the background server, if that's on, and joins it. With it off, the app starts its own. An app launched with <code>FN_INTERNET_PORT</code> or <code>FN_INTERNET_NO_REFRESH</code> does neither of the first two. Restarting the server, changing a setting that needs a restart, restoring a backup, and installing an update ask a joined server to stop first, and what comes after is found or started the same way.</p>
+<p>On a Mac the service is a launch agent inside the app, <code>src-tauri/LaunchAgent.plist</code>, which <code>src-tauri/src/service.rs</code> registers with <code>SMAppService</code>:</p>
+<ul>
+<li><strong>Whether it's on is only ever asked of macOS,</strong> because it can also be turned off in System Settings. The app keeps no copy of the answer. It's there from macOS 13, in the installed app, and not in a development copy, which has no bundle.</li>
+<li><strong>How the server ends says whether macOS starts another.</strong> 0 means no: the app asked it to stop, or it couldn't start for a reason a person has to put right, such as a port in use or a damaged library. Anything else means yes, after 5 seconds at the soonest: a crash, or a <code>SIGTERM</code> from somewhere else.</li>
+<li><strong>If it doesn't answer within 25 seconds,</strong> or says it couldn't start, the app starts a server of its own, as it does with the setting off. A service that can't run never keeps anyone out of their library, and the window says what's wrong. When such an app quits, it has macOS try the background server again.</li>
+<li><strong>macOS keeps the definition it was given</strong> when the setting was turned on. A change to the plist reaches nobody who has it on until they turn it off and on, so anything that may change belongs in the settings file, and a test pins the plist.</li>
+<li><strong>Without a window,</strong> <code>'/Applications/fn internet.app/Contents/MacOS/fn-internet' --background-server on</code> turns it on, and <code>off</code> and <code>status</code> do what they say.</li>
+</ul>
+<p><code>scripts/check-mac-background.mjs</code> tries all of this with the built app on GitHub's Macs, after every merge. It installs the app and makes a library, so it refuses to run anywhere else.</p>
 <p>To try one on a development library, with the app closed:</p>
 <pre><code class="language-sh">src-tauri/binaries/fn-internet-server-* --service --settings .data/dev/desktop-settings.json --data-dir .data/dev \
   --port 4327 --dev-origin http://localhost:1420 --dev-plain-credentials
@@ -315,7 +338,7 @@ npm run desktop:signed
 <li>Back up the library, as in the <a href="operations.html#consistent-private-backups">operations runbook</a>.</li>
 <li>Stop and disable both LaunchAgents, using <a href="operations.html#stop-and-resume-for-maintenance">Stop and resume for maintenance</a>.</li>
 <li>Open the app and choose <strong>Share on my tailnet</strong>. It adopts the existing route on port 8444.</li>
-<li>Turn on <strong>Open at login</strong>.</li>
+<li>Turn on <strong>Open at login</strong>, or <a href="#keep-the-server-running">keep the server running in the background</a>, which needs no app open.</li>
 </ol>
 <p>Promoting code to <code>main</code> does not do any of this, and until it is done the installed checkout's job keeps serving the API with no website.</p>
 <p>The rename from Little Internet also changed names that anything you set up by hand may use, and the old ones no longer work:</p>

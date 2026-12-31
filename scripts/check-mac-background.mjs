@@ -123,7 +123,7 @@ try {
   await until('the app runs a server of its own', 60, async () => { const all = top(); return all.length === 1 && all[0].parent === apps()[0] && (await fetch('http://127.0.0.1:4317/api/v1/server').catch(() => null))?.ok; });
   if (service('on') !== 'on') fail('macOS didn\'t turn it on again.');
   // It finds the library in use, says so, and ends. The app is told nothing, because nobody asked it.
-  await until('the second server gave up', 40, () => { const last = JSON.parse(readFileSync(join(files, 'server-status.json'), 'utf8')); return last.state === 'failed' && last.error === 'library_in_use'; });
+  await until('the second server gave up', 40, () => { const last = JSON.parse(readFileSync(join(files, 'server-status.json'), 'utf8')); return last.state === 'failed' && last.error?.code === 'library_in_use'; });
   await quitApp();
   const handed = await until('the background server took over', 60, byItself);
   say(`An app with a server of its own hands over when it quits (${handed.took} s)`);

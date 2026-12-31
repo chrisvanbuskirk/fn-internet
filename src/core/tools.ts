@@ -3796,7 +3796,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         const changes: string[] = [];
         if (refreshEnabled !== undefined) changes.push(refreshEnabled ? 'Run scheduled work: refreshes, podcast downloads, automations, and cleanup.' : 'Stop all scheduled work: refreshes, podcast downloads, automations, and cleanup. Automatic backups still run.');
         if (refreshEnabled === true) changes.push(...scheduleCost(service));
-        if (keepRunning !== undefined) changes.push(keepRunning ? 'Keep running with the window closed.' : 'Quit when the window closes. Unless the server is set to run in the background, other devices lose access until the app is opened again.');
+        if (keepRunning !== undefined) changes.push(keepRunning ? 'Keep running with the window closed.' : 'Quit when the window closes. Other devices lose access until it is opened again, unless the server runs in the background.');
         if (theme) changes.push(theme === 'system' ? 'It goes between light and dark when the system does.' : `It stays ${theme}, whatever the system does.`);
         if (textSize) changes.push(textSize === 100 ? 'Show everything at its usual size.' : `Show everything at ${textSize}% of its usual size.`);
         const several = [refreshEnabled, keepRunning, theme, textSize].filter(change => change !== undefined).length > 1;
