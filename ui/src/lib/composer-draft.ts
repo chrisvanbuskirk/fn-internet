@@ -27,12 +27,3 @@ export const consumeComposerIntent = (): ComposerIntent | null => {
   return next;
 };
 
-/** Tailored example prompts shown when creating an automation from a clean chat. */
-export function automationStarterPrompts(presentKinds: ReadonlySet<string>, readable: readonly string[], hasSources: boolean): string[] {
-  const prompts: string[] = [];
-  if (hasSources) prompts.push('Create an automation: Every morning at 7am, brief me on the last 24 hours across my library in a note');
-  if (presentKinds.has('rss') && readable.includes('rss')) prompts.push('Create an automation: Every weekday at 8am, summarize new articles from my websites into a note');
-  if (['x', 'bluesky', 'mastodon'].some(id => presentKinds.has(id) && readable.includes(id))) prompts.push('Create an automation: Every evening at 6pm, collect the best links from People into a note');
-  if (readable.includes('saved-page')) prompts.push('Create an automation: Every Sunday at 9am, triage my Saved links in a chat');
-  return prompts.slice(0, 4);
-}

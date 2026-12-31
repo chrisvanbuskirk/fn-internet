@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   CREATE_AUTOMATION,
-  automationStarterPrompts,
   composerDraft,
   composerIntent,
   consumeComposerIntent,
@@ -26,16 +25,4 @@ test('composer draft and intent slots stay independent across consumption', () =
   assert.equal(consumeComposerIntent(), 'automation');
   assert.equal(composerIntent(), null);
   assert.equal(consumeComposerIntent(), null);
-});
-
-test('automationStarterPrompts adapts suggestions to library sources and readable sections', () => {
-  assert.deepEqual(automationStarterPrompts(new Set(), [], false), []);
-
-  const savedOnly = automationStarterPrompts(new Set(), ['saved-page'], false);
-  assert.equal(savedOnly.length, 1);
-  assert.match(savedOnly[0], /^Create an automation:.*Saved links/);
-
-  const full = automationStarterPrompts(new Set(['rss', 'bluesky']), ['rss', 'bluesky', 'saved-page'], true);
-  assert.equal(full.length, 4);
-  assert.ok(full.every(prompt => prompt.startsWith(CREATE_AUTOMATION)));
 });

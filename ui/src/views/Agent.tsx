@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUp, Check, Copy, Ellipsis, FileDown, FileText, Headphones, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
 import { agentApi, agentFree, ask, claimRetry, clearExchanges, clearUnsent, composerDraft, composerIntent, consumeComposerIntent, markNoticeSeen, seedThread, setComposerDraft, stopAsking, useAgentBusy, useAgentStatus, useChosenRuntime, useNoticeSeen, useThread, type ComposerIntent } from '../lib/agent.ts';
-import { automationStarterPrompts } from '../lib/composer-draft.ts';
+import { sampleContext, useSampleRequests } from '../lib/sample-requests.ts';
 import { api, isNotFound, noteAudioUrl } from '../lib/api.ts';
 import { citationParts } from '../../../src/core/citations.ts';
 import { excerptTime } from '../../../src/core/podcast-excerpts.ts';
@@ -754,18 +754,10 @@ export function AgentView() {
   const under = (element: Element): MenuPlace => ({ x: 0, y: 0, under: element.getBoundingClientRect() });
   const onNotes = tab === 'notes';
   const presentKinds = new Set(sources.map(source => source.connectorId));
-  const starterPrompts = (() => {
-    const prompts: string[] = [];
-    if (sources.length > 0) prompts.push('Brief me on Today’s top stories');
-    if (presentKinds.has('rss') && status.readable.includes('rss')) prompts.push('What unread articles from my websites are worth reading?');
-    if (['x', 'bluesky', 'mastodon'].some(id => presentKinds.has(id) && status.readable.includes(id))) prompts.push('What are the people I follow talking about today?');
-    if (presentKinds.has('podcast') && status.readable.includes('podcast')) prompts.push('Summarize key ideas from my recent podcast transcripts');
-    if (status.readable.includes('saved-page')) prompts.push('Review my Saved links and group them by topic');
-    if (sources.length > 0) prompts.push('Which of my sources have been quiet or noisy lately?');
-    return prompts.slice(0, 6);
-  })();
-  const automationPrompts = automationStarterPrompts(presentKinds, status.readable, sources.length > 0);
-  const visiblePrompts = intent === 'automation' ? automationPrompts : starterPrompts;
+  // The requests a blank chat offers to send with one click: a different few each time one opens. Which can work is the core's.
+  const blank = !chatId && !note && !creatingNote;
+  const offering = blank && !unsent?.exchanges.length && Boolean(activeRuntime?.ready) && starterNoticeSeen;
+  const samplePrompts = useSampleRequests(intent === 'automation' ? 'automation' : 'chat', sampleContext(presentKinds, status.readable, activeRuntime), blank, offering);
   const sendStarter = (prompt: string) => {
     if (!activeRuntime?.ready || agentBusy) return;
     void agentFree().then(free => {
@@ -891,9 +883,9 @@ export function AgentView() {
                   title={intent === 'automation' ? 'Describe the automation you want' : 'Ask about your library, or ask it to change something'}
                   detail={intent === 'automation' ? 'Say what to run, which sources or folders to cover, and when. You can review and approve the card before anything is saved.' : 'Type @ for people or # for sources, folders, and notes. Changes wait for confirmation unless explicitly requested with Undo.'}
                 >
-                  {activeRuntime?.ready && starterNoticeSeen && visiblePrompts.length > 0 && (
+                  {offering && samplePrompts.length > 0 && (
                     <div className="starter-chips" role="group" aria-label="Suggested prompts">
-                      {visiblePrompts.map(prompt => (
+                      {samplePrompts.map(prompt => (
                         <button key={prompt} type="button" className="reply" disabled={agentBusy} onClick={() => sendStarter(prompt)}>{prompt}</button>
                       ))}
                     </div>
