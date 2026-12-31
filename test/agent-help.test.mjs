@@ -8,18 +8,18 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { Agent } from '../dist/core/agent.js';
 import { InternetService } from '../dist/core/service.js';
-import { SETTINGS_ENTRIES, findSettings, settingEntry } from '../dist/core/settings-map.js';
+import { SETTINGS_ENTRIES, SETTING_CONTROLS, findSettings, settingEntry } from '../dist/core/settings-map.js';
 import { GUIDE_IDS, searchGuides } from '../dist/core/guides.js';
 import { GUIDE_SECTIONS } from '../dist/core/guide-index.js';
-import { answerHelp, MAX_HELP_PER_ANSWER } from '../dist/core/answer-help.js';
+import { answerHelp, helpKey, MAX_HELP_PER_ANSWER } from '../dist/core/answer-help.js';
 import { selectLocalTools } from '../dist/core/agent-local.js';
 import { ScriptedRuntime } from './fixtures/scripted-runtime.mjs';
 import { plainLibrary } from './fixtures/plain-library.mjs';
 
 function library(t) {
   const dir = plainLibrary(realpathSync(mkdtempSync(join(tmpdir(), 'fn-agent-help-'))));
-  const connector = { id: 'rss', name: 'rss', description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [] }) };
-  const service = new InternetService(dir, [connector]);
+  const connector = id => ({ id, name: id, description: 'Synthetic', configSchema: z.looseObject({}), sync: async () => ({ items: [] }) });
+  const service = new InternetService(dir, [connector('rss'), connector('podcast')]);
   t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
   return service;
 }
@@ -47,8 +47,10 @@ test('the settings list has one stable id for each setting', () => {
   for (const id of all) assert.match(id, /^[a-z0-9-]{2,40}$/);
   // A chat may have stored any of these, so they never change.
   for (const id of ['appearance', 'font', 'text-size', 'podcast-playback', 'web-search-confirmations', 'browser-confirmations', 'key-brave', 'agent-sharing', 'devices']) assert.ok(settingEntry(id), id);
-  // Only these four are ever drawn as a control in the chat. Keys, sign-ins, sharing, and the confirmation switches are links.
-  assert.deepEqual(SETTINGS_ENTRIES.filter(entry => entry.control).map(entry => entry.id).sort(), ['appearance', 'font', 'podcast-playback', 'text-size']);
+  // Only these are ever drawn as a control in the chat. Keys, sign-ins, devices, sharing, and the confirmation switches are links.
+  assert.deepEqual(SETTINGS_ENTRIES.filter(entry => entry.control).map(entry => entry.id).sort(), ['appearance', 'color-theme', 'font', 'podcast-downloads', 'podcast-playback', 'podcast-storage', 'read-aloud', 'reading-mode', 'scheduled-work', 'startup', 'text-size']);
+  assert.deepEqual([...new Set(SETTINGS_ENTRIES.map(entry => entry.control).filter(Boolean))].sort(), [...SETTING_CONTROLS].sort(), 'each control is drawn for one setting');
+  for (const id of ['web-search-confirmations', 'browser-confirmations', 'key-brave', 'agent-sharing', 'devices', 'tailscale', 'backups']) assert.equal(settingEntry(id)?.control, undefined, id);
 });
 
 test('settings search finds a setting in the words a person asks with', () => {
@@ -143,6 +145,59 @@ test('suggest_settings takes only ids the app knows, and nothing it can\'t show'
   assert.deepEqual(shown, ['font', 'appearance', 'text-size', 'devices', 'backups', 'storage']);
 });
 
+test('the agent can show one source\'s or one section\'s settings, named from the library, and only for a source it could read', async t => {
+  const service = library(t);
+  const runtime = new ScriptedRuntime([]);
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const show = service.sourceAdd({ connectorId: 'podcast', name: 'Hard Fork', config: { url: 'https://example.com/hard-fork.xml' } });
+  const site = service.sourceAdd({ connectorId: 'rss', name: 'Desks', config: { url: 'https://desks.synthetic-host.org/feed.xml' } });
+  const schedules = JSON.stringify(service.scheduleStatus());
+  const { results, events } = await turn(agent, runtime, [
+    call('suggest_settings', { sources: [{ id: show.id, show: 'podcast' }, { id: show.id, show: 'refresh' }], groups: [{ section: 'podcast', show: 'refresh' }], settings: ['scheduled-work'] }),
+  ], { question: 'Can Hard Fork download by itself, and how often do my podcasts update?' });
+  assert.equal(results[0].status, 'ok');
+  const shown = events.filter(event => event.type === 'help').flatMap(event => event.help);
+  assert.deepEqual(shown.map(helpKey), [`source:${show.id}:podcast`, `source:${show.id}:refresh`, 'group:podcast:refresh', 'setting:scheduled-work']);
+  // The name and kind are the library's, read when shown, never words from the model.
+  assert.deepEqual(shown.slice(0, 2).map(entry => [entry.name, entry.connectorId]), [['Hard Fork', 'podcast'], ['Hard Fork', 'podcast']]);
+  assert.equal(shown[2].label, 'Podcasts');
+  assert.equal(shown[3].control, 'scheduled-work');
+  assert.equal(JSON.stringify(service.scheduleStatus()), schedules, 'showing a control changes nothing');
+
+  for (const args of [
+    { sources: [{ id: 'src_missing', show: 'refresh' }] },
+    { sources: [{ id: site.id, show: 'podcast' }] },
+    { sources: [{ id: show.id, show: 'refresh', name: 'Anything' }] },
+    { groups: [{ section: 'threads', show: 'refresh' }] },
+    { groups: [{ section: 'podcast', show: 'podcast' }] },
+    { sources: [show, show, show, show].map(({ id }) => ({ id, show: 'refresh' })) },
+  ]) {
+    const refused = await turn(agent, runtime, [call('suggest_settings', args)], { question: 'Show me its settings' });
+    assert.equal(refused.results[0].status, 'refused', JSON.stringify(args));
+    assert.equal(refused.events.some(event => event.type === 'help'), false);
+  }
+  // With podcasts not shared with the model, it can't name a show either.
+  agent.updateSharing({ readable: ['rss'] });
+  const unshared = await turn(agent, runtime, [call('suggest_settings', { sources: [{ id: show.id, show: 'refresh' }] })], { question: 'Show me its settings' });
+  assert.equal(unshared.results[0].status, 'refused');
+  assert.match(unshared.results[0].message ?? JSON.stringify(unshared.results[0]), /Source not found/);
+});
+
+test('a plain request to change one show\'s refresh is made, and a question about it is shown', async t => {
+  const service = library(t);
+  const runtime = new ScriptedRuntime([]);
+  const agent = new Agent(service, { runtimes: [runtime] });
+  const show = service.sourceAdd({ connectorId: 'podcast', name: 'Hard Fork', config: { url: 'https://example.com/hard-fork.xml' } });
+  const changed = await turn(agent, runtime, [call('schedule_set', { scope: 'source', sourceId: show.id, hours: [7] })], { question: 'Refresh Hard Fork at 7 every morning' });
+  assert.equal(changed.results[0].status, 'ok', 'a named show, set the way the person said, needs no card');
+  assert.deepEqual(service.sourceScheduleRead(show.id).effectiveHours, [7]);
+  assert.equal(changed.events.some(event => event.type === 'proposal'), false);
+  // Asked about rather than told, the agent shows the control, which changes nothing.
+  const asked = await turn(agent, runtime, [call('schedule_read', {}), call('suggest_settings', { sources: [{ id: show.id, show: 'refresh' }] })], { question: 'How often does Hard Fork refresh?' });
+  assert.deepEqual(asked.results.map(result => result.status), ['ok', 'ok']);
+  assert.deepEqual(service.sourceScheduleRead(show.id).effectiveHours, [7]);
+});
+
 test('a search card in a clean chat on this computer offers to stop asking, and nothing else does', async t => {
   const service = library(t);
   const runtime = searching();
@@ -220,4 +275,20 @@ test('a local model is offered the settings tools when someone asks what they ca
     for (const name of ['settings_search', 'guide_search', 'suggest_settings']) assert.ok(names.includes(name), `${asked}: ${name}`);
   }
   assert.equal(pick('Pull the best 5 technical articles from my library').includes('settings_search'), false);
+});
+
+test('a local model is offered the tool that makes a change asked for in plain words, and the settings tools for a question', () => {
+  const tools = ['library_research', 'items_list', 'item_read', 'today_read', 'edition', 'sources_list', 'sources_find', 'library_status', 'notes_list', 'notes_find', 'note_read', 'note_save', 'items_update', 'suggest_replies', 'browser_open', 'ui_open_item', 'ui_show_items', 'ui_open_note', 'ui_open_view',
+    'settings_search', 'guide_search', 'suggest_settings', 'schedule_read', 'schedule_set', 'podcast_status', 'podcast_configure', 'podcast_library', 'retention_read', 'retention_set', 'app_settings', 'home_publish', 'automation_propose', 'web_search', 'people_set'].map(name => ({ name }));
+  const pick = userText => selectLocalTools(tools, { scopeKind: null, userText }).map(tool => tool.name);
+  const offers = (asked, names) => { const picked = pick(asked); for (const name of names) assert.ok(picked.includes(name), `${asked}: ${name}`); };
+  offers('Refresh Hard Fork at 7 every morning', ['sources_find', 'schedule_set']);
+  offers('Check my podcasts at 6am', ['schedule_set']);
+  offers('Download new episodes of Hard Fork automatically', ['sources_find', 'podcast_configure']);
+  offers('Notify me when Hard Fork releases a new one', ['podcast_configure']);
+  offers('Only keep two weeks of articles', ['retention_set']);
+  offers('Switch to dark', ['app_settings']);
+  offers('How often do my podcasts update?', ['schedule_read', 'settings_search', 'suggest_settings']);
+  offers('Can this show download by itself?', ['podcast_status', 'suggest_settings']);
+  assert.equal(pick('Pull the best 5 technical articles from my library').includes('schedule_set'), false);
 });

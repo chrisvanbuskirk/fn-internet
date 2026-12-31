@@ -326,7 +326,7 @@ export interface RetentionStatus {
 export interface SourceRetention { sourceId: string; section: string; keep: Keep | null; effectiveKeep: Keep; inheritedKeep: Keep; from: 'source' | 'section' | 'default'; shared: boolean; stored: ItemTotals }
 export interface RetentionPreview { before: Keep; after: Keep; keepsLess: boolean; removes: number; backupFirst: boolean; paidPosts: boolean }
 export interface SectionSchedule { id: 'rss' | 'podcast' | 'youtube' | 'x' | 'bluesky' | 'mastodon'; hours: number[] | null; effectiveHours: number[]; from: 'section' | 'default'; nextAt: string | null; sourcesWithOwn?: number; xMostPerDayMicros?: number; postsPerCheck?: number }
-export interface Schedules { default: { hours: number[]; nextAt: string | null }; sections: SectionSchedule[] }
+export interface Schedules { default: { hours: number[]; nextAt: string | null }; sections: SectionSchedule[]; runningCost?: string[] }
 export type ScheduledJob =
   | { kind: 'refresh'; hours: number[]; nextAt: string | null }
   | { kind: 'section'; section: SectionSchedule['id']; hours: number[]; from: 'section' | 'default'; nextAt: string | null }

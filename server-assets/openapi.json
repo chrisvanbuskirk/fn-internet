@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.90.0",
+    "version": "1.91.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -30797,6 +30797,15 @@
             "items": {
               "$ref": "#/components/schemas/SectionSchedule"
             }
+          },
+          "runningCost": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 400
+            },
+            "maxItems": 4,
+            "description": "What running scheduled work can cost, in the words the agent's card uses, such as paid X reads. Empty when it costs nothing. `GET /schedules` has it, and the answers to a change don't."
           }
         }
       },
@@ -32041,11 +32050,18 @@
                 "type": "string",
                 "enum": [
                   "theme",
+                  "color-theme",
                   "font",
                   "text-size",
+                  "reading-mode",
+                  "read-aloud",
+                  "startup",
+                  "scheduled-work",
+                  "podcast-downloads",
+                  "podcast-storage",
                   "podcast-playback"
                 ],
-                "description": "Present when the desktop window draws this setting as its own control under the answer, showing its value when shown. A client that doesn't know the control shows the setting as a link."
+                "description": "Present when the desktop window draws this setting as its own control under the answer, showing its value when shown. One that can cost money, remove something, or cut off another device says so beside it before anything changes. A client that doesn't know the control shows the setting as a link."
               },
               "section": {
                 "type": "string",
@@ -32098,9 +32114,87 @@
                 "description": "That section on the fn internet site, always under https://fninter.net/docs/."
               }
             }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id",
+              "show",
+              "name",
+              "connectorId"
+            ],
+            "properties": {
+              "kind": {
+                "const": "source"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 200,
+                "description": "The source's id."
+              },
+              "show": {
+                "type": "string",
+                "enum": [
+                  "refresh",
+                  "keep",
+                  "podcast"
+                ],
+                "description": "What the desktop window draws for it: when it refreshes, how long its items stay, or a show's downloads, audio storage, transcripts, release alerts, and Up Next."
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 200,
+                "description": "The source's name in the library when the answer named it. The window shows today's name."
+              },
+              "connectorId": {
+                "type": "string",
+                "maxLength": 100
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id",
+              "show",
+              "label"
+            ],
+            "properties": {
+              "kind": {
+                "const": "group"
+              },
+              "id": {
+                "type": "string",
+                "enum": [
+                  "rss",
+                  "podcast",
+                  "youtube",
+                  "x",
+                  "bluesky",
+                  "mastodon"
+                ],
+                "description": "The section."
+              },
+              "show": {
+                "type": "string",
+                "enum": [
+                  "refresh",
+                  "keep"
+                ],
+                "description": "What the desktop window draws for it: when it refreshes, or how long its items stay."
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 40
+              }
+            }
           }
         ],
-        "description": "A setting or a user guide section beneath an answer. The agent only names it by id: every word and address here comes from the server's own lists."
+        "description": "A setting, a source, a section, or a user guide section beneath an answer. The agent only names it by id: every word and address here comes from the server's own lists, and a source is one the agent could read. A client that doesn't know a `kind` leaves it out."
       },
       "StopAsking": {
         "type": "string",

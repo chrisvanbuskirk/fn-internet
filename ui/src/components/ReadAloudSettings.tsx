@@ -250,8 +250,11 @@ function ElevenLabsVoiceControl() {
   );
 }
 
-/** Full Read aloud section shown inside Settings -> General. */
-export function ReadAloudSettings() {
+/**
+ * Full Read aloud section shown inside Settings -> General. Under an answer it keeps to the service, voice, and speed:
+ * skipping cost prompts and adding a key stay in Settings, where the person goes on purpose.
+ */
+export function ReadAloudSettings({ inChat = false }: { inChat?: boolean } = {}) {
   const { announce, openSettings } = useApp();
   const speech = useSpeech();
   const [saving, run] = useTask();
@@ -267,8 +270,10 @@ export function ReadAloudSettings() {
 
   return (
     <Section
-      title="Read aloud"
-      footer="System voices are free and run on this computer. OpenAI and ElevenLabs use your API key, and show the character count and the most a clip can cost before each one, unless you skip that for your own clicks. Their voices read notes’ audio briefings too."
+      title={inChat ? undefined : 'Read aloud'}
+      footer={inChat
+        ? 'System voices are free and run on this computer. OpenAI and ElevenLabs use your API key, and show the most a clip can cost before each one, unless you skipped that in Settings. Choosing one here spends nothing.'
+        : 'System voices are free and run on this computer. OpenAI and ElevenLabs use your API key, and show the character count and the most a clip can cost before each one, unless you skip that for your own clicks. Their voices read notes’ audio briefings too.'}
     >
       <Row
         label="Default service"
@@ -363,14 +368,14 @@ export function ReadAloudSettings() {
 
       {chosen === 'openai' && hasOpenAi && <OpenAiVoiceControl />}
       {chosen === 'elevenlabs' && hasElevenLabs && <ElevenLabsVoiceControl />}
-      {(hasOpenAi || hasElevenLabs) && <CloudSpeechConfirmControl />}
-      {others.length > 0 && (
+      {!inChat && (hasOpenAi || hasElevenLabs) && <CloudSpeechConfirmControl />}
+      {!inChat && others.length > 0 && (
         <DisclosureRow id="settings-cloud-voices" icon={Volume2} summary={<span className="form-link-text"><span className="form-link-title">{others.map(([, name]) => name).join(' and ')} voices</span><span className="hint">For one article, or a note’s audio, when you pick {others.length > 1 ? 'one of them' : 'it'} there.</span></span>}>
           {others.map(([id]) => id === 'openai' ? <OpenAiVoiceControl key={id} /> : <ElevenLabsVoiceControl key={id} />)}
         </DisclosureRow>
       )}
 
-      {(!hasOpenAi || !hasElevenLabs) && (
+      {!inChat && (!hasOpenAi || !hasElevenLabs) && (
         <ActionRow
           id={others.length === 0 ? 'settings-cloud-voices' : undefined}
           icon={KeyRound}

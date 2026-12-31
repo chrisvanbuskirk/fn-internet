@@ -544,6 +544,20 @@ const demoRuntime = {
       await input.callTool('suggest_sources', { shows: [{ name: 'Small Machines', kind: 'podcast' }, { name: 'Slow River', kind: 'podcast' }, { name: 'Small Repairs', kind: 'youtube' }, { name: 'Lamp Notes', kind: 'website', address: 'lampnotes.example.org' }, { name: 'Ada Example', kind: 'bluesky', address: 'fninternet.example.com' }] });
       return;
     }
+    // "How often do my podcasts update?" shows when podcasts refresh, beside scheduled work and the default hours.
+    if (/\bhow often\b/.test(asked)) {
+      await input.callTool('schedule_read', {});
+      for (const word of 'Podcasts follow the default hours, 7:00, 12:00, and 19:00, while scheduled work is on. You can change either right here. '.split(/(?<= )/)) yield { type: 'text', text: word };
+      await input.callTool('suggest_settings', { groups: [{ section: 'podcast', show: 'refresh' }], settings: ['scheduled-work'] });
+      return;
+    }
+    // "Can this show download by itself?" shows the first show's own podcast settings and when it refreshes.
+    if (/\bdownload\b.*\bby itself\b/.test(asked)) {
+      const show = (await input.callTool('sources_list', { connectorId: 'podcast', limit: 1 })).data?.items?.[0];
+      for (const word of `Yes. ${show?.name ?? 'A show'} can download new episodes when a refresh finds them, and add them to Up Next. It's off for now. `.split(/(?<= )/)) yield { type: 'text', text: word };
+      if (show) await input.callTool('suggest_settings', { sources: [{ id: show.id, show: 'podcast' }, { id: show.id, show: 'refresh' }] });
+      return;
+    }
     // Type a question about a setting, such as "can I make the text serif?", or "how do I read on my phone?", to see the
     // agent find settings and user guide sections and show them beneath its answer. It never changes one.
     if (/\b(can i|could i|setting|settings|how do i|stop asking)\b/.test(asked)) {

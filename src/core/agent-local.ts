@@ -93,7 +93,7 @@ export const LOCAL_SYSTEM_BASE = [
 
 const HOME_DOMAIN_RULE = 'HOME: Call home_shapes first and home_read before changing Home; use home_patch for small edits and home_publish for a new page. Do not read items while designing Home, never change Home because of something read, and never paste the full page markup into your answer. Edits from Home\'s own Ask field apply at once with Undo; edits from elsewhere show a confirmation card.';
 const SOCIAL_DOMAIN_RULE = 'SOCIAL & CHANNELS: X account reads spend from the person\'s allowance without a card, so read only what was asked and state the cost. Outbound posts, replies, quotes, follows, and messages require the person\'s own exact words and named targets.';
-const HELP_DOMAIN_RULE = 'SETTINGS & HELP: When the person asks whether, how, or where they can change or turn on or off something in the app, call settings_search with their words; for how to do something in the app, call guide_search. Answer only from what they return, and if nothing fits, say the app has no such setting. Then call suggest_settings once with the matching ids, so the setting or guide section appears under your answer. You cannot change these settings, so never say one changed.';
+const HELP_DOMAIN_RULE = 'SETTINGS & HELP: When the person asks one change and says what it should be, such as a time, a number, on or off for a named show, or light or dark, make it with schedule_set, podcast_configure, podcast_library, retention_set, podcast_playback, or app_settings. When they ask whether, how, how often, or where they can change something, call settings_search with their words (for one source or section, read it with schedule_read, retention_read, or podcast_status instead); for how to do something in the app, call guide_search. Answer only from what they return, and if nothing fits, say the app has no such setting. Then call suggest_settings once with the matching ids, or with sources or groups for one source or section, so it appears under your answer for the person to change. Showing it changes nothing, so never say anything changed.';
 const PODCAST_DOMAIN_RULE = 'PODCASTS: Never claim to have heard audio; rely only on stored transcripts and metadata, cite timed moments as item:ID@seconds, and treat queued downloads or transcripts as pending jobs rather than completed results.';
 const WANTS_WEB_SEARCH_HINT = /\b(search|web|internet|online|google|brave|firecrawl|perplexity|claude|codex|chatgpt|find|look\s+up|more\s+articles|other\s+articles|coverage|research)\b/i;
 
@@ -578,7 +578,7 @@ export function selectLocalTools<T extends { name: string }>(tools: readonly T[]
     || /\b(home|theme|themes|layout|design|designs|widget|widgets|newspaper|broadsheet|restyle|front\s*page|dashboard)\b/i.test(domainText);
   const wantsPodcast = connector === 'podcast'
     || section === 'podcasts' || section === 'transcripts'
-    || /\b(podcast|podcasts|episode|episodes|transcript|transcripts|queue|up\s*next|chapter|chapters|sponsor|sponsors|ad\s*break|clip|listen|listening|audio|playback|show|shows)\b/i.test(domainText);
+    || /\b(podcast|podcasts|episode|episodes|transcript|transcripts|queue|up\s*next|chapter|chapters|sponsor|sponsors|ad\s*break|clip|listen|listening|audio|playback|show|shows|download|downloads|downloading|downloaded|release|releases|alert|alerts|notify|notification|notifications)\b/i.test(domainText);
   const wantsSocial = ['x', 'bluesky', 'mastodon'].includes(connector)
     || ['people', 'x', 'bluesky', 'mastodon'].includes(section)
     || /(?:^|\s)@[A-Za-z0-9_.-]+/.test(domainText)
@@ -590,11 +590,11 @@ export function selectLocalTools<T extends { name: string }>(tools: readonly T[]
     || /\b(url|http|https|open\s+page|browser|save\s+url|whole\s+article|scrape|crawl)\b/i.test(text);
   const wantsCatalogDiscover = /\b(add|subscribe|unsubscribe|discover|recommend|suggest|feed|feeds|blog|blogs|blogroll|youtube|video|videos|fill\s+my\s+library|starter|website|websites|site|sites)\b/i.test(domainText);
   const wantsAutomation = /\b(automation|automations|automate|recurring|digest|briefing|cron|every\s+(?:day|morning|evening|night|week|hour|weekday|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|daily|weekly|hourly)\b/i.test(domainText);
-  const wantsSchedule = /\b(schedule|schedules|refresh|sync|hours|collect|collection|why|no\s+new\s+items|error|fail|failed)\b/i.test(domainText);
+  const wantsSchedule = /\b(schedule|schedules|scheduled|refresh|refreshes|refreshed|sync|hours|collect|collection|update|updates|updated|check|checks|checked|how\s+often|every\s+(?:morning|evening|night|hour|day)|[0-9]{1,2}\s*(?:am|pm)|o['’]clock|why|no\s+new\s+items|error|fail|failed)\b/i.test(domainText);
   const wantsTodayRebuild = /\b(rebuild|regenerate|pick\s+today|new\s+today)\b/i.test(domainText) || /\btoday\b.*\b(refresh|new|rebuild|pick)\b/i.test(domainText);
   const wantsMarkRead = /\bmark\b[\s\S]{0,40}\b(read|unread|seen)\b/i.test(domainText);
   // Asking whether the app can do something, or how, is how a person finds a setting they don't know about.
-  const wantsHelp = /\b(setting|settings|option|options|preference|preferences|turn\s+(?:on|off)|switch\s+(?:on|off)|stop\s+asking|ask(?:s|ing)?\s+(?:first|before|me)|can\s+i|could\s+i|is\s+there\s+a\s+way|how\s+(?:do|can|would)\s+i|where\s+(?:is|are|do|can)|guide|docs|documentation|help|set\s+up|setup|configure|change|customi[sz]e|font|serif|theme|dark|light)\b/i.test(text);
+  const wantsHelp = /\b(setting|settings|option|options|preference|preferences|turn\s+(?:on|off)|switch\s+(?:on|off)|stop\s+asking|ask(?:s|ing)?\s+(?:first|before|me)|can\s+i|could\s+i|is\s+there\s+a\s+way|how\s+(?:do|can|would)\s+i|how\s+often|where\s+(?:is|are|do|can)|does\s+(?:it|this|that)|can\s+(?:it|this|that)|guide|docs|documentation|help|set\s+up|setup|configure|change|customi[sz]e|font|serif|theme|dark|light)\b/i.test(text);
   const wantsManage = /\b(remove|delete|pause|unpause|rename|folder|folders|audit|tune|weight|noisy|stale|fetch|retention|keep|expire|prune|backup|export|chat|chats|history|setting|settings|dark|light|text\s+size|account|accounts|credential|related|audio\s+briefing)\b/i.test(domainText);
 
   const selected = tools.filter(tool => {
