@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { FileText, RotateCw } from 'lucide-react';
+import { FileText, Play, RotateCw } from 'lucide-react';
 import { Section } from '../components/form.tsx';
 import { RestoreList } from '../components/RestoreBackup.tsx';
 import { native } from '../lib/native.ts';
@@ -44,6 +44,16 @@ export function Boot({ server, onChange }: { server: ServerStatus | null; onChan
     finally { setBusy(false); }
   };
   const restored = useCallback(async () => { setProblem(null); onChange(await native.serverStatus()); }, [onChange]);
+  if (server?.state === 'stopped') return (
+    <div className="boot" data-tauri-drag-region>
+      <div className="boot-card">
+        <h1>The server is stopped</h1>
+        <p>Nothing is collected, and your other devices can’t reach the library, until it starts again.</p>
+        <div className="actions"><button type="button" className="btn btn-primary" disabled={busy} onClick={() => void act(() => native.restartServer())}><Play size={14} />Start the server</button></div>
+        {problem && <p className="error-text" role="alert">{problem}</p>}
+      </div>
+    </div>
+  );
   return (
     <div className="boot" data-tauri-drag-region>
       {!failure && <p className="boot-wait"><span className="spinner" aria-hidden="true" />{server?.state === 'restoring' ? 'Restoring backup…' : 'Starting…'}</p>}

@@ -78,7 +78,10 @@
     "macOS": {
       "minimumSystemVersion": "12.0",
       "entitlements": "Entitlements.plist",
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "files": {
+        "Library/LaunchAgents/com.fninternet.desktop.server.plist": "LaunchAgent.plist"
+      }
     },
     "linux": {
       "deb": {

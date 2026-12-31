@@ -126,6 +126,18 @@ export interface ServiceStatus {
   version?: string | undefined;
   dataDir: string;
   error?: { code: string; message?: string | undefined } | undefined;
+  /** How many servers in a row before this one ended without a word, right after they started. */
+  crashes?: number | undefined;
+}
+
+/** The shell's own two limits for a server it started, in `src-tauri/src/server.rs`. */
+export const MOST_CRASHES = 5;
+const CRASH_WINDOW_MS = 60_000;
+
+/** What the last server's word says of this one. One that was asked to stop, or said why it couldn't run, didn't crash. */
+export function crashesBefore(last: ServiceStatus | null, now = Date.now()): number {
+  if (!last || !['starting', 'running'].includes(last.state) || !(now - Date.parse(last.since) < CRASH_WINDOW_MS)) return 0;
+  return (Number.isInteger(last.crashes) ? last.crashes! : 0) + 1;
 }
 
 export function readStatus(path: string): ServiceStatus | null {

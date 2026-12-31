@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { failureLine } from '../core/failures.js';
-import { appFiles, filesBeside, heldByAnother, logWriter, readSettings, readStatus, settingsArguments, writeStatus, type AppFiles, type ServiceStatus } from './app-files.js';
+import { appFiles, crashesBefore, filesBeside, heldByAnother, logWriter, MOST_CRASHES, readSettings, readStatus, settingsArguments, writeStatus, type AppFiles, type ServiceStatus } from './app-files.js';
 import { openOwnerSocket, type OwnerSocket, type OwnerSocketOptions } from './owner-socket.js';
 
 declare const __SERVER_VERSION__: string | undefined;
@@ -41,7 +41,12 @@ export class BackgroundServer {
 
   note(text: string): void { this.log(`${new Date().toISOString()} ${text}\n`); }
 
-  starting(about: Pick<ServiceStatus, 'port' | 'version' | 'dataDir'>): void { this.became('starting', about); }
+  /** The system starts it again after every crash, so one that only crashes has to be the one to give up. */
+  starting(about: Pick<ServiceStatus, 'port' | 'version' | 'dataDir'>): void {
+    const crashes = crashesBefore(readStatus(this.files.status));
+    this.became('starting', { ...about, ...(crashes ? { crashes } : {}) });
+    if (crashes >= MOST_CRASHES) throw new Error(`The server stopped ${MOST_CRASHES} times in a row right after it started, so it isn't trying again by itself.`);
+  }
 
   running(): void {
     this.became('running');
@@ -67,7 +72,7 @@ export class BackgroundServer {
     this.socket?.close();
   }
 
-  private became(state: ServiceStatus['state'], details: Partial<Pick<ServiceStatus, 'port' | 'version' | 'dataDir' | 'error'>> = {}): void {
+  private became(state: ServiceStatus['state'], details: Partial<Pick<ServiceStatus, 'port' | 'version' | 'dataDir' | 'error' | 'crashes'>> = {}): void {
     this.status = { port: 0, dataDir: '', ...this.status, ...details, state, pid: process.pid, since: new Date().toISOString() };
     writeStatus(this.files.status, this.status);
   }

@@ -11,12 +11,12 @@ import type { SettingsSection } from '../lib/settings-nav.ts';
 import { tailnetConflict } from '../lib/tailnet.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
-import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
+import type { AgentSharing, AgentWebSearchSettings, BackgroundServer, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
 import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
 import { HomeThemes } from '../components/HomeThemes.tsx';
 import { FontTiles, ThemeTiles } from '../components/Appearance.tsx';
-import { ColorThemeRows, ReadingModeSwitch, ScheduledWork, StartupSwitches, type HostState } from '../components/SettingControls.tsx';
+import { BackgroundSwitch, ColorThemeRows, ReadingModeSwitch, ScheduledWork, StartupSwitches, type HostState } from '../components/SettingControls.tsx';
 export { useHostState, type HostState } from '../components/SettingControls.tsx';
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
@@ -349,7 +349,7 @@ function BackupSection() {
   return (
     <Section id="settings-backups" title="Backups" footer="Private snapshots of your whole library, chats and notes included, without keys or sign-ins. Automatic backups prune older automatic copies once the limit is reached; a chat you delete stays in older copies until they age out or you remove them.">
       <Row icon={History} label={latest ? `Last backup ${moment(latest.createdAt)}` : 'No backups yet'} hint={settings.lastAutoError ?? undefined} />
-      <Row icon={Clock} label="Automatic backups" hint="Made quietly while the app is open.">
+      <Row icon={Clock} label="Automatic backups" hint="Made quietly while the server is running.">
         <select aria-label="Automatic backups" disabled={busy} value={settings.schedule} onChange={event => updateSettings({ schedule: event.currentTarget.value as BackupSettings['schedule'] })}>
           <option value="off">Off</option>
           <option value="daily">Daily</option>
@@ -548,8 +548,9 @@ export function ProvidersPane() {
   );
 }
 
-function TailnetSection({ settings, info, onSettings, onPairQr }: {
+function TailnetSection({ settings, background, info, onSettings, onPairQr }: {
   settings: HostSettings;
+  background: BackgroundServer | null;
   info: ServerInfo | null;
   onSettings(next: HostSettings): void;
   onPairQr?: () => void;
@@ -573,7 +574,7 @@ function TailnetSection({ settings, info, onSettings, onPairQr }: {
         {state}
       </StatusRow>
       {sharing && settings.tailscaleOrigin && (
-        <Row label="Remote address" icon={Link2} stacked>
+        <Row label="Remote address" icon={Link2} stacked hint={background?.state === 'off' ? "Works while fn internet is open. To keep it working after you quit, turn on Keep the server running in the background, in Server & About." : undefined}>
           <div className="remote-address-bar">
             <CopyValue value={settings.tailscaleOrigin} label="remote address" />
             {status?.served && onPairQr && (
@@ -774,7 +775,7 @@ export function DevicesPane({ host, approvedDevice }: { host: HostState; approve
   const [qrTrigger, setQrTrigger] = useState(0);
   return (
     <div className="settings-embedded">
-      {host.settings && <TailnetSection settings={host.settings} info={host.info} onSettings={host.setSettings} onPairQr={() => setQrTrigger(n => n + 1)} />}
+      {host.settings && <TailnetSection settings={host.settings} background={host.background} info={host.info} onSettings={host.setSettings} onPairQr={() => setQrTrigger(n => n + 1)} />}
       <DevicesSection tailnetOrigin={host.settings?.tailscaleOrigin ?? null} approvedDevice={approvedDevice} qrTrigger={qrTrigger} />
     </div>
   );
@@ -782,7 +783,7 @@ export function DevicesPane({ host, approvedDevice }: { host: HostState; approve
 
 const STOPPED_KEYS = new Set(['no-store', 'locked', 'missing', 'going-back', 'unreadable']);
 
-function KeysSection() {
+function KeysSection({ host }: { host: HostState }) {
   const { keys, epoch, loadKeys, announce, server } = useApp();
   const [busy, run] = useTask();
   const [choosing, setChoosing] = useState(false);
@@ -817,7 +818,7 @@ function KeysSection() {
             <li>{command
               ? <>Copy this command now, because quitting closes these steps. Change its first part if the app isn't in Applications.<CopyValue value={command} label="command that moves the keys" /></>
               : <>Note the command, because quitting closes these steps: <code>fn-internet-server</code>, which is next to the app's own program, with <code>--migrate-credentials --confirm --data-dir</code> and this library's folder.</>}</li>
-            <li>Quit fn internet from its icon in the menu bar or tray, and stop anything else that opens this library. Update those first, because an older version can't read encrypted keys.</li>
+            <li>{host.background?.inUse && 'Stop the server, below, because it runs without the app. '}Quit fn internet from its icon in the menu bar or tray, and stop anything else that opens this library. Update those first, because an older version can't read encrypted keys.</li>
             <li>Copy the library folder somewhere private. That's your way back.</li>
             <li>Run the command in {command ? 'Terminal, and approve the prompt if macOS asks' : 'a terminal'}.</li>
             <li>Open fn internet again. Once this says Encrypted and your accounts work, delete the copy, because it still holds the plain keys.</li>
@@ -837,12 +838,14 @@ export function ServerPane({ host }: { host: HostState }) {
   const local = `${apiBase()}/api/v1`;
   return (
     <div className="settings-embedded">
-      <KeysSection />
+      <KeysSection host={host} />
       <Section id="settings-server" title="Server" footer={<p>Requests that change anything must send <code>X-Fn-Internet: 1</code>. It marks intent and is not a password.</p>}>
-        <StatusRow aligned state={server.state === 'running' ? 'on' : server.state === 'failed' ? 'problem' : 'off'} hint={server.state === 'running' ? uptimeLabel(host.info?.startedAt) ?? undefined : undefined}>{server.state === 'running' ? 'Running' : server.state === 'failed' ? 'Stopped' : 'Starting'}</StatusRow>
+        <StatusRow aligned state={server.state === 'running' ? 'on' : server.state === 'failed' ? 'problem' : 'off'} hint={server.state === 'running' ? uptimeLabel(host.info?.startedAt) ?? undefined : undefined}>{server.state === 'running' ? host.background?.inUse ? 'Running in the background' : 'Running' : server.state === 'failed' || server.state === 'stopped' ? 'Stopped' : 'Starting'}</StatusRow>
+        <BackgroundSwitch host={host} />
         <Row label="Port" icon={Hash}>{server.port}</Row>
         <Row label="Local API address" icon={Link2} stacked><CopyValue value={local} label="local API address" /></Row>
-        <ActionRow icon={RotateCw} disabled={busy} onClick={() => void run(async () => { await native.restartServer(); announce('Server restarted.'); })}>Restart</ActionRow>
+        <ActionRow icon={RotateCw} disabled={busy} onClick={() => void run(async () => { await native.restartServer(); announce(server.state === 'stopped' ? 'Server started.' : 'Server restarted.'); })}>{server.state === 'stopped' ? 'Start' : 'Restart'}</ActionRow>
+        {host.background?.inUse && server.state === 'running' && <ActionRow icon={CircleStop} disabled={busy} onClick={() => void run(async () => { await native.stopServer(); announce('Server stopped. It starts again when you open fn internet or log in.'); })}>Stop the server</ActionRow>}
         <ActionRow icon={ScrollText} onClick={() => void native.revealLogs().catch(fail)}>Show log</ActionRow>
         <LinkRow url={`${local}/openapi.json`} icon={FileCode2}>API contract</LinkRow>
         {host.settings && (

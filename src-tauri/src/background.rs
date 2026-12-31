@@ -29,6 +29,15 @@ fn connect(_socket: &Path) -> io::Result<Stream> {
 
 pub type Events = BufReader<Stream>;
 
+/// Who answers at the socket.
+pub enum Found {
+    Nobody,
+    /// One this app can use.
+    Ours(Background, Events),
+    /// One with this app's library and another version, from before the app was replaced.
+    OtherVersion(Background, Events),
+}
+
 pub struct Background {
     stream: Stream,
 }
@@ -44,36 +53,49 @@ impl Background {
     pub fn leave(&self) {
         let _ = self.stream.shutdown(Shutdown::Both);
     }
+
+    /// Asks it to finish, and waits until it has, for as long as it says nothing more than this.
+    pub fn end(self, mut events: Events, limit: Duration) {
+        self.stop();
+        let _ = self.stream.set_read_timeout(Some(limit));
+        let _ = io::copy(&mut events, &mut io::sink());
+    }
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The window and its server are always one version, and this window's library is the only one it may show. Without a
-/// folder of its own, that's the default one, which only the server knows the place of.
-fn ours(hello: &serde_json::Value, version: &str, data_dir: Option<&Path>) -> bool {
+/// This window's library is the only one it may show. Without a folder of its own, that's the default one, which only the
+/// server knows the place of.
+fn our_library(hello: &serde_json::Value, data_dir: Option<&Path>) -> bool {
     hello["event"] == "hello"
-        && hello["version"] == version
         && match data_dir {
             Some(folder) => hello["dataDir"].as_str().is_some_and(|theirs| same_folder(Path::new(theirs), folder)),
             None => hello["defaultLibrary"] == true,
         }
 }
 
-/// Finds the one running here, if there is one this app can use. With any other, the app starts its own server, which
-/// then says that the library is in use, and by which version.
-pub fn join(socket: &Path, version: &str, data_dir: Option<&Path>) -> Option<(Background, Events)> {
+fn greet(socket: &Path) -> Option<(serde_json::Value, Background, Events)> {
     let stream = connect(socket).ok()?;
     stream.set_read_timeout(Some(HELLO_TIMEOUT)).ok()?;
     let mut events = BufReader::new(stream.try_clone().ok()?);
     let mut first = String::new();
     events.by_ref().take(MAX_HELLO).read_line(&mut first).ok()?;
-    if !ours(&serde_json::from_str(&first).ok()?, version, data_dir) {
-        return None;
-    }
+    let hello = serde_json::from_str(&first).ok()?;
     stream.set_read_timeout(None).ok()?;
-    Some((Background { stream }, events))
+    Some((hello, Background { stream }, events))
+}
+
+/// Finds the one running here. The window and its server are always one version, so with any but ours the app starts its
+/// own server, which then says that the library is in use, and by which version.
+pub fn find(socket: &Path, version: &str, data_dir: Option<&Path>) -> Found {
+    match greet(socket) {
+        Some((hello, server, events)) if our_library(&hello, data_dir) => {
+            if hello["version"] == version { Found::Ours(server, events) } else { Found::OtherVersion(server, events) }
+        }
+        _ => Found::Nobody,
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -98,6 +120,13 @@ mod tests {
         (socket, asked)
     }
 
+    fn join(socket: &Path, version: &str, data_dir: Option<&Path>) -> Option<(Background, Events)> {
+        match find(socket, version, data_dir) {
+            Found::Ours(server, events) => Some((server, events)),
+            _ => None,
+        }
+    }
+
     #[test]
     fn it_joins_a_server_of_its_own_version_and_library_and_hears_what_comes_next() {
         let dir = tempfile::tempdir().unwrap();
@@ -117,6 +146,17 @@ mod tests {
         background.leave();
         assert_eq!(asked.join().unwrap(), "");
         assert_eq!(events.read_line(&mut String::new()).unwrap(), 0, "and what was listening to it hears the end");
+    }
+
+    #[test]
+    fn one_of_another_version_can_be_asked_to_make_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let (socket, asked) = server(dir.path(), "{\"event\":\"hello\",\"version\":\"1.2.2\",\"dataDir\":\"/elsewhere\",\"defaultLibrary\":true}\n{\"event\":\"listening\"}\n");
+        let Found::OtherVersion(older, events) = find(&socket, "1.2.3", None) else { panic!("it has this app's library") };
+        older.end(events, Duration::from_secs(10));
+        assert_eq!(asked.join().unwrap(), "{\"do\":\"stop\"}\n");
+        let (socket, _asked) = server(dir.path(), "{\"event\":\"hello\",\"version\":\"1.2.2\",\"dataDir\":\"/elsewhere\",\"defaultLibrary\":false}\n");
+        assert!(matches!(find(&socket, "1.2.3", None), Found::Nobody), "one on another library is left alone");
     }
 
     #[test]
