@@ -181,9 +181,11 @@ export type AgentScope = { kind: 'item'; itemId: string; wholeArticle?: true; im
 export interface PageError { kind: 'certificate' | 'load'; title: string; detail: string }
 /**
  * `reader` says whether the pane shows reading mode, and `load` changes each time a page starts loading. `canGoBack` and
- * `canGoForward` are the page's own history, so Back and Forward can be off when it has nowhere to go.
+ * `canGoForward` are the page's own history within this visit, which began when a page was opened from somewhere else
+ * in the app. `historyKnown` says the shell can tell, so the window's arrows can move the page first. Where it can't
+ * (Windows), the page keeps arrows of its own.
  */
-export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null; reader: boolean; load: number; canGoBack: boolean; canGoForward: boolean }
+export interface PageState { url: string | null; title: string | null; loading: boolean; notice: string | null; error: PageError | null; reader: boolean; load: number; canGoBack: boolean; canGoForward: boolean; historyKnown: boolean }
 export interface OpenPageChange { address: string }
 export interface DirectorySearchChange { query: string; kind: OnlineDirectory['kind'] }
 /** A podcast or channel the agent named, for an add button. Nothing is looked up until it's clicked. */

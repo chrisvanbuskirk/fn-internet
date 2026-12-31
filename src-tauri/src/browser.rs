@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::http::{header, Response, StatusCode};
 use tauri::webview::{Color, DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewBuilder};
 use tauri::{AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, WebviewUrl, Wry};
@@ -45,7 +45,7 @@ pub struct PageError {
     pub detail: &'static str,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageState {
     url: Option<String>,
@@ -57,9 +57,29 @@ pub struct PageState {
     reader: bool,
     /// Changes each time a page starts loading, so the window can tell a reload of the same address from the last load.
     load: u64,
-    /// Whether the page has an earlier or a later page of its own to go to, so Back and Forward can say so.
+    /// Whether the page has an earlier page in this visit, or a later page, to go to. See `back_in_visit`.
     can_go_back: bool,
     can_go_forward: bool,
+    /// Whether this system says where the page is in its history. Where it doesn't, the window's arrows move only
+    /// places, and the page keeps arrows of its own.
+    history_known: bool,
+}
+
+impl Default for PageState {
+    fn default() -> Self {
+        PageState {
+            url: None,
+            title: None,
+            loading: false,
+            notice: None,
+            error: None,
+            reader: false,
+            load: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            history_known: HISTORY_KNOWN,
+        }
+    }
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -198,6 +218,10 @@ pub struct Pane {
     articles: AtomicU64,
     /// A look at the page's history is waiting to run. See `check_history`.
     history_check: AtomicBool,
+    /// Where in the page's history this visit began. See `back_in_visit`.
+    visit: Mutex<Option<usize>>,
+    /// Where an arrow last sent the page, and when, until the page gets there. See `after_step`.
+    stepped: Mutex<Option<(usize, Instant)>>,
     /// What the voice last started reading of reading mode's article, by the window's number for it.
     listening: Mutex<Option<u64>>,
 }
@@ -529,13 +553,16 @@ mod macos {
         record_load_failure(app, &domain, code, failing_url(error));
     }
 
-    /// Whether the page has an earlier and a later page. Never called on the main thread: see `check_history`.
-    pub(super) fn history(webview: &tauri::Webview<Wry>) -> Option<(bool, bool)> {
+    /// Where the page is in its history. Never asked from one of the webview's own callbacks: see `check_history`.
+    pub(super) fn history(webview: &tauri::Webview<Wry>) -> Option<History> {
         let (sent, answer) = std::sync::mpsc::channel();
         webview
             .with_webview(move |platform| {
                 let wk = unsafe { &*platform.inner().cast::<WKWebView>() };
-                let _ = sent.send(unsafe { (wk.canGoBack(), wk.canGoForward()) });
+                let history = unsafe {
+                    History { back: wk.canGoBack(), forward: wk.canGoForward(), index: Some(wk.backForwardList().backList().count()) }
+                };
+                let _ = sent.send(history);
             })
             .ok()?;
         answer.recv_timeout(HISTORY_WAIT).ok()
@@ -582,28 +609,81 @@ const HISTORY_WAIT: Duration = Duration::from_secs(1);
 /// how it gets seen, and the moves close together are looked at once.
 const HISTORY_SETTLE: Duration = Duration::from_millis(150);
 
+/// What the page's webview says of its history. `index` is how many pages are behind the one showing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct History {
+    back: bool,
+    forward: bool,
+    index: Option<usize>,
+}
+
+/// The systems where the shell can ask. Elsewhere (Windows) the page keeps arrows of its own, which are always on.
+const HISTORY_KNOWN: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
 #[cfg(target_os = "macos")]
-fn page_history(webview: &tauri::Webview<Wry>) -> Option<(bool, bool)> {
+fn page_history(webview: &tauri::Webview<Wry>) -> Option<History> {
     macos::history(webview)
 }
 
 #[cfg(target_os = "linux")]
-fn page_history(webview: &tauri::Webview<Wry>) -> Option<(bool, bool)> {
-    use webkit2gtk::WebViewExt;
+fn page_history(webview: &tauri::Webview<Wry>) -> Option<History> {
+    use webkit2gtk::{BackForwardListExt, WebViewExt};
     let (sent, answer) = std::sync::mpsc::channel();
     webview
         .with_webview(move |platform| {
             let page = platform.inner();
-            let _ = sent.send((page.can_go_back(), page.can_go_forward()));
+            let index = page.back_forward_list().map(|list| list.back_list().len());
+            let _ = sent.send(History { back: page.can_go_back(), forward: page.can_go_forward(), index });
         })
         .ok()?;
     answer.recv_timeout(HISTORY_WAIT).ok()
 }
 
-/// Where the shell can't ask, Back and Forward stay on while a page is open, and do nothing when there's nowhere to go.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn page_history(_webview: &tauri::Webview<Wry>) -> Option<(bool, bool)> {
-    Some((true, true))
+fn page_history(_webview: &tauri::Webview<Wry>) -> Option<History> {
+    Some(History { back: true, forward: true, index: None })
+}
+
+/// How long a step the page hasn't taken yet still counts. A page that isn't kept goes back over the network.
+const STEP_WAIT: Duration = Duration::from_secs(5);
+
+/// The page's history as the next arrow should see it. The page only moves once it has the page it's going to, so a
+/// step it hasn't taken yet still counts, and two quick presses never both go from one page, or out of the visit.
+fn after_step(history: History, stepped: Option<usize>) -> History {
+    match (history.index, stepped) {
+        (Some(index), Some(target)) if index != target => {
+            History { back: target > 0, forward: history.forward || target < index, index: Some(target) }
+        }
+        _ => history,
+    }
+}
+
+/// Where an arrow sent the page, while it still counts.
+fn stepped(pane: &Pane) -> Option<usize> {
+    let mut stepped = pane.stepped.lock().unwrap();
+    if stepped.is_some_and(|(_, at)| at.elapsed() >= STEP_WAIT) {
+        *stepped = None;
+    }
+    stepped.map(|(target, _)| target)
+}
+
+/// Whether Back has a page of this visit to go to. A page opened from somewhere else in the app starts a visit, so Back
+/// from its first page goes back to where it was opened, and never to an older page the pane happened to hold.
+fn back_in_visit(history: History, visit: Option<usize>) -> bool {
+    history.back
+        && match (history.index, visit) {
+            (Some(index), Some(start)) => index > start,
+            _ => true,
+        }
+}
+
+/// Where the visit began, looked at again once a load is over. The page itself may have gone back past it, and an
+/// address that was already showing loads in its place instead of adding a page, so the visit begins where the page is.
+fn settle_visit(visit: Option<usize>, index: Option<usize>, loading: bool) -> Option<usize> {
+    match (visit, index) {
+        (Some(start), Some(index)) if !loading && index < start => Some(index),
+        _ => visit,
+    }
 }
 
 /// Looks again at whether the page can go back or forward, a moment after it moved, and tells the window if that
@@ -619,12 +699,23 @@ pub fn check_history(app: &AppHandle) {
         std::thread::sleep(HISTORY_SETTLE);
         app.state::<Pane>().history_check.store(false, Ordering::SeqCst);
         let Some(webview) = app.get_webview(PANE) else { return };
-        let Some((back, forward)) = page_history(&webview) else { return };
+        let Some(history) = page_history(&webview) else { return };
         // The pane may have closed while the webview answered, and a closed pane has nowhere to go.
         if app.get_webview(PANE).is_none() {
             return;
         }
         let pane = app.state::<Pane>();
+        let loading = pane.page.lock().unwrap().loading;
+        if history.index.is_some() && history.index == stepped(&pane) {
+            *pane.stepped.lock().unwrap() = None;
+        }
+        let history = after_step(history, stepped(&pane));
+        let visit = {
+            let mut visit = pane.visit.lock().unwrap();
+            *visit = settle_visit(*visit, history.index, loading);
+            *visit
+        };
+        let (back, forward) = (back_in_visit(history, visit), history.forward);
         let same = {
             let page = pane.page.lock().unwrap();
             page.can_go_back == back && page.can_go_forward == forward
@@ -776,10 +867,22 @@ fn plan_error_navigation(action: PaneAction, current_url: Option<&str>, webview_
     }
 }
 
-pub fn open(app: &AppHandle, value: &str) -> Result<PageState, String> {
+/// Opens a page in the pane. One opened from somewhere else in the app starts a visit, and an address typed in the
+/// page's own bar, or the page tried again, `continues` the one it's in.
+pub fn open(app: &AppHandle, value: &str, continues: bool) -> Result<PageState, String> {
     let url = page_address(value)?;
     let pane = app.state::<Pane>();
     let _opening = pane.opening.lock().unwrap();
+    let existing = app.get_webview(PANE);
+    *pane.stepped.lock().unwrap() = None;
+    if existing.is_none() || !continues {
+        // A new page goes after the one showing, and drops any ahead of it.
+        let start = match &existing {
+            Some(webview) => page_history(webview).and_then(|history| history.index).map(|index| index + 1),
+            None => HISTORY_KNOWN.then_some(0),
+        };
+        *pane.visit.lock().unwrap() = start;
+    }
     publish(app, |page| {
         page.url = Some(url.to_string());
         page.title = None;
@@ -789,7 +892,7 @@ pub fn open(app: &AppHandle, value: &str) -> Result<PageState, String> {
         begin_load(app, page);
     });
     let outcome: Result<(), String> = (|| {
-        if let Some(webview) = app.get_webview(PANE) {
+        if let Some(webview) = existing {
             webview.navigate(url).map_err(|_| "Could not open that page.".to_string())?;
         } else {
             let window = app.get_window(APP_WEBVIEW).ok_or("The app window is not open.")?;
@@ -825,13 +928,15 @@ pub fn place(app: &AppHandle, bounds: Option<PaneBounds>) -> Result<(), String> 
     Ok(())
 }
 
-pub fn go(app: &AppHandle, action: PaneAction) -> Result<(), String> {
-    let Some(webview) = app.get_webview(PANE) else { return Ok(()) };
+/// Moves the page, and says whether it did. Back from the first page of a visit, or Forward with nothing ahead, leaves
+/// the page where it is, for the window to go back to where the page was opened, or on to the next place.
+pub fn go(app: &AppHandle, action: PaneAction) -> Result<bool, String> {
+    let Some(webview) = app.get_webview(PANE) else { return Ok(false) };
     let current = state(app);
     if current.error.is_some() {
         let webview_url = webview.url().ok().filter(is_public_page).map(|u| u.to_string());
         match plan_error_navigation(action, current.url.as_deref(), webview_url) {
-            ErrorNavAction::Reopen(url) => return open(app, &url).map(|_| ()),
+            ErrorNavAction::Reopen(url) => return open(app, &url, true).map(|_| true),
             ErrorNavAction::RestorePrevious(previous) => {
                 publish(app, |page| {
                     page.url = Some(previous);
@@ -839,19 +944,37 @@ pub fn go(app: &AppHandle, action: PaneAction) -> Result<(), String> {
                     page.error = None;
                 });
                 check_history(app);
-                return apply_bounds(app);
+                return apply_bounds(app).map(|()| true);
             }
             ErrorNavAction::Delegate => {}
         }
     }
-    let done = match action {
-        PaneAction::Back => webview.eval("history.back()"),
-        PaneAction::Forward => webview.eval("history.forward()"),
-        PaneAction::Reload => webview.reload(),
-    };
+    if matches!(action, PaneAction::Reload) {
+        return webview.reload().map(|()| true).map_err(|_| "Could not do that on this page.".to_string());
+    }
+    let back = matches!(action, PaneAction::Back);
+    let pane = app.state::<Pane>();
+    let visit = *pane.visit.lock().unwrap();
+    let Some(now) = page_history(&webview) else { return Ok(false) };
+    let history = after_step(now, stepped(&pane));
+    if !(if back { back_in_visit(history, visit) } else { history.forward }) {
+        return Ok(false);
+    }
+    let target = history.index.map(|index| if back { index.saturating_sub(1) } else { index + 1 });
+    *pane.stepped.lock().unwrap() = target.map(|target| (target, Instant::now()));
     // A step within the same page loads nothing, so nothing else would look.
     check_history(app);
-    done.map_err(|_| "Could not do that on this page.".to_string())
+    webview.eval(step_script(back, now.index, target)).map(|()| true).map_err(|_| "Could not do that on this page.".to_string())
+}
+
+/// Goes from where the page is to where the arrows sent it, so a press before the last step landed adds to that step
+/// instead of starting it again from the same page.
+fn step_script(back: bool, index: Option<usize>, target: Option<usize>) -> String {
+    match (index, target) {
+        (Some(index), Some(target)) => format!("history.go({})", target as i64 - index as i64),
+        _ if back => "history.back()".to_string(),
+        _ => "history.forward()".to_string(),
+    }
 }
 
 /// Ends the page and everything it stored, including any sign-in.
@@ -860,6 +983,8 @@ pub fn close(app: &AppHandle) {
         let _ = reader.close();
     }
     end_reading(app);
+    *app.state::<Pane>().visit.lock().unwrap() = None;
+    *app.state::<Pane>().stepped.lock().unwrap() = None;
     if let Some(webview) = app.get_webview(PANE) {
         let _ = webview.close();
     }
@@ -1223,6 +1348,47 @@ mod tests {
         let state = serde_json::to_value(PageState::default()).unwrap();
         assert_eq!(state["canGoBack"], serde_json::json!(false));
         assert_eq!(state["canGoForward"], serde_json::json!(false));
+        assert_eq!(state["historyKnown"], serde_json::json!(HISTORY_KNOWN));
+    }
+
+    #[test]
+    fn back_stays_within_the_visit_that_a_link_from_the_app_began() {
+        let at = |index: usize| History { back: index > 0, forward: false, index: Some(index) };
+        // The pane held two pages before an answer's link opened a third.
+        assert!(!back_in_visit(at(2), Some(2)), "the visit's first page goes back to where it was opened");
+        assert!(back_in_visit(at(3), Some(2)), "a link followed from it can be undone");
+        assert!(!back_in_visit(at(0), Some(0)), "a new pane's first page has nowhere to go");
+        assert!(!back_in_visit(History { back: false, forward: true, index: Some(4) }, Some(2)), "the webview's own answer still counts");
+        // Where the system doesn't say where the page is, its own answer is all there is.
+        assert!(back_in_visit(History { back: true, forward: false, index: None }, Some(2)));
+        assert!(back_in_visit(at(1), None));
+    }
+
+    #[test]
+    fn a_quick_second_press_goes_on_from_where_the_first_one_sent_the_page() {
+        let at = |index: usize| History { back: index > 0, forward: false, index: Some(index) };
+        // Back from the third page of a visit that began at the first, pressed twice before the page moved.
+        let seen = after_step(at(2), Some(1));
+        assert_eq!(seen, History { back: true, forward: true, index: Some(1) });
+        assert!(back_in_visit(seen, Some(0)), "the second press still has a page of the visit to go to");
+        assert!(!back_in_visit(after_step(at(2), Some(0)), Some(0)), "a third press doesn't leave the visit early");
+        assert_eq!(step_script(true, Some(2), Some(0)), "history.go(-2)", "it adds to the step not yet taken");
+        assert_eq!(step_script(false, Some(1), Some(2)), "history.go(1)");
+        assert_eq!(step_script(true, None, None), "history.back()");
+        // Once the page is there, it's the page's own answer again.
+        assert_eq!(after_step(at(1), Some(1)), at(1));
+        assert_eq!(after_step(at(1), None), at(1));
+    }
+
+    #[test]
+    fn the_visit_begins_where_the_page_is_once_a_load_is_over() {
+        // The address already showing loaded in its place, so the page stayed where it was.
+        assert_eq!(settle_visit(Some(3), Some(2), false), Some(2));
+        // While the new page loads, the one before still shows.
+        assert_eq!(settle_visit(Some(3), Some(2), true), Some(3));
+        assert_eq!(settle_visit(Some(3), Some(5), false), Some(3));
+        assert_eq!(settle_visit(None, Some(2), false), None);
+        assert_eq!(settle_visit(Some(3), None, false), Some(3));
     }
 
     fn address(value: &str) -> Result<String, String> {

@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useState } from 'react';
 import type { KeysStatus, PublicSource, ServerStatus, Status } from './types.ts';
 import type { SettingsSection } from './settings-nav.ts';
 import type { ConnectionsSection } from './connections-nav.ts';
+import type { PageArrows } from './arrows.ts';
 
 export type View = 'home' | 'today' | 'source' | 'folder' | 'youtube' | 'podcasts' | 'everything' | 'saved' | 'agent' | 'automations' | 'browser' | 'connections' | 'connection' | 'settings' | 'people' | 'mentions';
 export interface Route { view: View; transcripts?: boolean; collectionHistory?: boolean; sourceId: string | null; folder?: string | null; searchQuery?: string | null; chatId?: string | null; noteId?: string | null; automationId?: string | null; refreshId?: string | null; connectionId?: string | null; from?: string | null; settingsSection?: SettingsSection | null; /** In People: the one network shown, or null for all of them. */ network?: 'x' | 'bluesky' | 'mastodon' | null; /** In People: everyone as a list, with one person's page beside it, where `sourceId` says whose. */ everyone?: boolean }
@@ -16,6 +17,13 @@ export interface AppContextValue {
   navigate(hash: string, options?: { replace?: boolean; item?: string }): void;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** The places before and after this one, by address, so the arrows can say where they go. */
+  backPlace: string | null;
+  forwardPlace: string | null;
+  /** What holds the page while one shows, if anything. The arrows move that page first. */
+  pageArrows: PageArrows | null;
+  /** Holds the page for the arrows, until the function it returns lets go. */
+  claimPageArrows(owner: PageArrows): () => void;
   goBack(): void;
   goForward(): void;
   /** The item last chosen in this place, for coming back to it. */
