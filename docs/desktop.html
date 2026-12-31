@@ -240,7 +240,7 @@ node scripts/check-home-frame.mjs</code></pre>
 
 <section data-where="repository">
 <h2 id="developing">Developing</h2>
-<p>Rust, Node 24 or newer, and the <a href="https://tauri.app/start/prerequisites/">Tauri prerequisites</a> for your platform are required.</p>
+<p>Rust, Node 24 or newer, the <a href="https://tauri.app/start/prerequisites/">Tauri prerequisites</a> for your platform, and CMake are required. CMake builds whisper.cpp into the shell, for <a href="audio.html#voice-input">voice input</a>: <code>brew install cmake</code> on a Mac, and <code>sudo apt-get install cmake libclang-dev libasound2-dev</code> on Debian or Ubuntu, where the last is the microphone's library. On Windows, the Visual Studio C++ build tools that Tauri asks for include it.</p>
 <pre><code class="language-sh">npm ci
 npm run desktop:dev
 </code></pre>

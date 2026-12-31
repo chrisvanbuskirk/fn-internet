@@ -121,7 +121,7 @@ Every release includes `SHA256SUMS.txt`, and every update is checked against the
 
 ### Build from source
 
-You need Node.js 24 or newer, Rust, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
+You need Node.js 24 or newer, Rust, the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system, and CMake, which builds whisper.cpp into the app for voice input (`brew install cmake` on a Mac; on Debian or Ubuntu also `libclang-dev` and `libasound2-dev`).
 
 ```bash
 git clone https://github.com/chrisvanbuskirk/fn-internet.git
