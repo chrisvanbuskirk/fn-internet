@@ -52,6 +52,7 @@ The interface is an application that opens to content, with plain labels. Home i
 | `src/core/service.ts` | Shared application operations, validation, sync, reconciliation, editions |
 | `src/core/schema.ts` | The library's schema in one place: what a new library is made with, its version, and one numbered step for each version after the oldest that upgrades |
 | `src/core/store.ts` | Opening a library, copying it before an upgrade, running the steps it's missing, and everything read from or written to SQLite: transactions, source ownership, leases, reading state |
+| `src/core/server-lock.ts` | One server at a time on a library, whatever port each asks for. The server takes the lock before it opens the library, because opening can upgrade it, and lets go last. The CLI, the hourly job, and MCP never take it, because they work beside a server. The lock is the system's, so a crash leaves nothing behind: never decide from a file existing, or remove `.server.lock` |
 | `src/core/accounts.ts` | Provider OAuth, identity, token refresh, bounded account-list reads |
 | `src/core/backups.ts` | Private library backups, chat export files, and restoring into a new folder |
 | `test/upgrade.test.mjs`, `test/fixtures/schema-*.sql` | Libraries at schemas a real one has been at, upgraded and compared with a new one. The fixtures hold definitions and no rows |
@@ -229,7 +230,7 @@ Requires Node 24 or newer. Install dependencies with `npm ci`; build with `npm r
 | --- | --- |
 | `npm run check` | Required implementation check: strict type checking of server and interface, build, fixture tests |
 | `cargo test --manifest-path src-tauri/Cargo.toml` | Desktop shell tests; run `npm run ui:build` and `npm run sidecar` first |
-| `npm run desktop:dev` | The app against its own `.data/dev` library, on port 4327, with scheduled refresh off |
+| `npm run desktop:dev` | The app against its own `.data/dev` library, on port 4327, with scheduled refresh off, and an app identifier of its own, so it opens beside the installed app |
 | `npm run desktop:signed` | The app signed and hardened for the owner's own Macs. The first signing on a Mac shows a password dialog, so say so before running it |
 | `npm run demo` and `npm run ui:dev` | The interface in a browser against a fully synthetic library and a scripted agent |
 | `node dist/adapters/cli.js --help` | Current command/option reference with clean JSON output |
