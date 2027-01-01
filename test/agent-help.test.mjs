@@ -48,9 +48,9 @@ test('the settings list has one stable id for each setting', () => {
   // A chat may have stored any of these, so they never change.
   for (const id of ['appearance', 'font', 'text-size', 'podcast-playback', 'web-search-confirmations', 'browser-confirmations', 'key-brave', 'agent-sharing', 'devices']) assert.ok(settingEntry(id), id);
   // Only these are ever drawn as a control in the chat. Keys, sign-ins, devices, sharing, and the confirmation switches are links.
-  assert.deepEqual(SETTINGS_ENTRIES.filter(entry => entry.control).map(entry => entry.id).sort(), ['appearance', 'color-theme', 'font', 'podcast-downloads', 'podcast-playback', 'podcast-storage', 'read-aloud', 'reading-mode', 'scheduled-work', 'startup', 'text-size']);
+  assert.deepEqual(SETTINGS_ENTRIES.filter(entry => entry.control).map(entry => entry.id).sort(), ['appearance', 'background-server', 'color-theme', 'font', 'podcast-downloads', 'podcast-playback', 'podcast-storage', 'read-aloud', 'reading-mode', 'scheduled-work', 'server', 'startup', 'text-size', 'version']);
   assert.deepEqual([...new Set(SETTINGS_ENTRIES.map(entry => entry.control).filter(Boolean))].sort(), [...SETTING_CONTROLS].sort(), 'each control is drawn for one setting');
-  for (const id of ['web-search-confirmations', 'browser-confirmations', 'key-brave', 'agent-sharing', 'devices', 'tailscale', 'backups']) assert.equal(settingEntry(id)?.control, undefined, id);
+  for (const id of ['web-search-confirmations', 'browser-confirmations', 'key-brave', 'agent-sharing', 'devices', 'tailscale', 'backups', 'saved-keys']) assert.equal(settingEntry(id)?.control, undefined, id);
 });
 
 test('settings search finds a setting in the words a person asks with', () => {
@@ -198,6 +198,36 @@ test('a plain request to change one show\'s refresh is made, and a question abou
   assert.deepEqual(service.sourceScheduleRead(show.id).effectiveHours, [7]);
 });
 
+test('the agent finds and shows the server\'s settings, can\'t change them itself, and a phone is told to say where they are', async t => {
+  const service = library(t);
+  const runtime = new ScriptedRuntime([]);
+  const agent = new Agent(service, { runtimes: [runtime] });
+  assert.equal(ids(findSettings('Can the server keep running after I quit?'))[0], 'background-server');
+  assert.equal(ids(findSettings('stop the server'))[0], 'background-server');
+  assert.ok(ids(findSettings('what port is the server on')).includes('server'));
+  assert.ok(ids(findSettings('check for updates')).includes('version'));
+  const asked = await turn(agent, runtime, [
+    call('settings_search', { query: 'keep the server running in the background' }),
+    call('app_settings', { backgroundServer: true }),
+    call('suggest_settings', { settings: ['background-server', 'server', 'version'] }),
+  ], { question: 'Turn on the background server' });
+  const [found, changed, shown] = asked.results;
+  assert.equal(found.data.settings[0].id, 'background-server');
+  assert.equal(found.data.settings[0].control, true);
+  assert.equal(changed.status, 'refused', 'no tool turns it on, stops, or restarts the server');
+  assert.equal(shown.status, 'ok');
+  assert.match(shown.data.shown, /beneath your written answer/);
+  assert.deepEqual(asked.events.filter(event => event.type === 'help').flatMap(event => event.help).map(entry => entry.control), ['background-server', 'server', 'version']);
+  assert.equal(asked.events.some(event => event.type === 'proposal'), false);
+
+  // A phone draws none of it, so the agent hears that and says where each one is instead.
+  const phone = await turn(agent, runtime, [call('suggest_settings', { settings: ['background-server'] })], { question: 'Can the server keep running after I quit?' }, 'person', { onThisComputer: false });
+  assert.equal(phone.results[0].status, 'ok');
+  assert.match(phone.results[0].data.shown, /paired device/);
+  assert.match(phone.results[0].data.note, /say where each setting is/);
+  assert.deepEqual(phone.events.filter(event => event.type === 'help').flatMap(event => event.help).map(entry => entry.id), ['background-server'], 'the chat still keeps it, for when it is opened on the computer');
+});
+
 test('a search card in a clean chat on this computer offers to stop asking, and nothing else does', async t => {
   const service = library(t);
   const runtime = searching();
@@ -304,5 +334,7 @@ test('a local model is offered the tool that makes a change asked for in plain w
   offers('Switch to dark', ['app_settings']);
   offers('How often do my podcasts update?', ['schedule_read', 'settings_search', 'suggest_settings']);
   offers('Can this show download by itself?', ['podcast_status', 'suggest_settings']);
+  offers('Is the server running in the background?', ['settings_search', 'suggest_settings']);
+  offers('What happens when I quit the app?', ['settings_search', 'suggest_settings']);
   assert.equal(pick('Pull the best 5 technical articles from my library').includes('schedule_set'), false);
 });

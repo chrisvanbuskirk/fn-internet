@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppWindow, BookOpenText, Clock, Moon, Power, RefreshCw, ServerCog, Sun } from 'lucide-react';
-import { api } from '../lib/api.ts';
+import { AppWindow, BookOpenText, CircleStop, Clock, Download, FileCode2, FileText, Hash, Info, Link2, Moon, Power, RefreshCw, ScrollText, ServerCog, Shield, Sun } from 'lucide-react';
+import { api, apiBase } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
 import { money, moment } from '../lib/format.ts';
-import { native } from '../lib/native.ts';
+import { inApp, native } from '../lib/native.ts';
 import { X_POST_MOST_MICROS } from '../lib/x-refresh.ts';
 import { chooseReadingMode, onReadingModeChange, readingModeOn } from '../lib/reading-mode.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
-import type { BackgroundServer, HostSettings, Schedules, ServerInfo } from '../lib/types.ts';
+import type { BackgroundServer, HostSettings, Schedules, ServerInfo, UpdateState } from '../lib/types.ts';
 import { PaletteTiles } from './Appearance.tsx';
 import { ScheduleEditor } from './ScheduleEditor.tsx';
-import { ActionRow, Row, Section } from './form.tsx';
-import { Switch } from './ui.tsx';
+import { ActionRow, LinkRow, Row, Section, StatusRow } from './form.tsx';
+import { CopyValue, Switch } from './ui.tsx';
 
 /**
  * Settings that Settings and an answer in a chat both draw, from the same stores, so both show the same value and say
@@ -157,6 +157,158 @@ export function ScheduledWork({ settings, info, onSettings, id, idPrefix = '' }:
           bumpEpoch();
           announce('Schedule saved.');
         }} />}
+    </Section>
+  );
+}
+
+/** How long the server has been up, in a few words. */
+export function uptimeLabel(startedAt?: string): string | null {
+  if (!startedAt) return null;
+  const elapsed = Math.max(0, Date.now() - Date.parse(startedAt));
+  if (!Number.isFinite(elapsed)) return null;
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 1) return 'just started';
+  if (minutes < 60) return `up ${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `up ${hours}h ${minutes % 60}m`;
+  const days = Math.floor(hours / 24);
+  return `up ${days}d ${hours % 24}h`;
+}
+
+const RESTARTS = 'Turning it on or off restarts the server, and stopping it stops it. Either ends an answer in progress, this one too, and your phones and other devices lose the library until the server is back.';
+
+/** Running, in the background, starting, or stopped, as Settings says it. */
+export function ServerState({ host }: { host: HostState }) {
+  const { server } = useApp();
+  return <StatusRow aligned state={server.state === 'running' ? 'on' : server.state === 'failed' ? 'problem' : 'off'} hint={server.state === 'running' ? uptimeLabel(host.info?.startedAt) ?? undefined : undefined}>{server.state === 'running' ? host.background?.inUse ? 'Running in the background' : 'Running' : server.state === 'failed' || server.state === 'stopped' ? 'Stopped' : 'Starting'}</StatusRow>;
+}
+
+/**
+ * The background server in a chat: whether it's running, the switch, and Stop the server. Both say first that they
+ * restart or stop the server, and stopping asks once more, because the chat it's in is one of the things it cuts off.
+ */
+export function BackgroundInChat({ host }: { host: HostState }) {
+  const { announce, server } = useApp();
+  const [busy, run] = useTask();
+  const [stopping, setStopping] = useState(false);
+  const background = host.background;
+  if (!background) return <p className="hint">Loading…</p>;
+  if (background.state === 'unavailable') return <Section><ServerState host={host} /><p className="hint">So far only the Mac app can keep its server running after it quits. Here, quitting fn internet stops the server.</p></Section>;
+  const stop = () => void run(async () => { await native.stopServer(); announce('Server stopped. It starts again when you open fn internet or log in.'); });
+  return (
+    <Section footer={<p>{RESTARTS}</p>}>
+      <ServerState host={host} />
+      <BackgroundSwitch host={host} />
+      {background.inUse && server.state === 'running' && (stopping
+        ? (
+          <div className="keep-warning" role="alert">
+            <p>Stopping the server ends this chat's answer, and your phones and other devices can't reach the library until you open fn internet again or log in.</p>
+            <div className="proposal-stop-actions">
+              <button type="button" className="btn btn-small" disabled={busy} onClick={stop}>Stop the server</button>
+              <button type="button" className="text-btn" disabled={busy} onClick={() => setStopping(false)}>Cancel</button>
+            </div>
+          </div>
+        )
+        : <ActionRow icon={CircleStop} disabled={busy} onClick={() => setStopping(true)}>Stop the server…</ActionRow>)}
+    </Section>
+  );
+}
+
+/** The server's state, port, address, log, and contract. Restarting and a new port stay in Settings, since both end this chat's answer. */
+export function ServerInChat({ host }: { host: HostState }) {
+  const { fail, server } = useApp();
+  const local = `${apiBase()}/api/v1`;
+  return (
+    <Section footer={<p>Restarting the server and changing its port are in Settings, because either ends this chat's answer and cuts off your phones for a moment.</p>}>
+      <ServerState host={host} />
+      <Row label="Port" icon={Hash}>{server.port}</Row>
+      <Row label="Local API address" icon={Link2} stacked><CopyValue value={local} label="local API address" /></Row>
+      {inApp && <ActionRow icon={ScrollText} onClick={() => void native.revealLogs().catch(fail)}>Show log</ActionRow>}
+      <LinkRow url={`${local}/openapi.json`} icon={FileCode2}>API contract</LinkRow>
+    </Section>
+  );
+}
+
+/**
+ * The version, signed updates, privacy and terms. In a chat, installing asks once more first, because it restarts
+ * fn internet, which ends the answer in progress and cuts off paired devices until it's back.
+ */
+export function AboutSection({ version, inChat = false }: { version: string; inChat?: boolean }) {
+  const { announce, fail } = useApp();
+  const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [installing, setInstalling] = useState(false);
+
+  useEffect(() => {
+    if (!inApp) return;
+    let active = true;
+    const stop = native.onUpdateStatus(next => { if (active) setUpdate(next); });
+    void native.updateStatus().then(next => { if (active) setUpdate(next); }).catch(() => {});
+    return () => { active = false; stop(); };
+  }, []);
+
+  const check = () => {
+    if (busy) return;
+    setBusy(true);
+    void native.checkForUpdate(false).then(next => {
+      setUpdate(next);
+      if (next.status === 'up_to_date') announce('fn internet is up to date.');
+    }).catch(fail).finally(() => setBusy(false));
+  };
+
+  const install = () => {
+    if (busy) return;
+    setBusy(true);
+    void native.installUpdate().catch(error => {
+      fail(error);
+      setBusy(false);
+    });
+  };
+
+  const pct = update?.total && update.total > 0 ? Math.min(100, Math.round((update.downloaded / update.total) * 100)) : null;
+  const working = busy || update?.status === 'checking' || update?.status === 'downloading' || update?.status === 'installing';
+  const summary = !update || update.status === 'idle'
+    ? 'Checks GitHub Releases for signed updates.'
+    : update.status === 'checking'
+      ? 'Checking for updates…'
+      : update.status === 'up_to_date'
+        ? 'You have the latest version.'
+        : update.status === 'available'
+          ? `Version ${update.version} is ready to install.`
+          : update.status === 'downloading'
+            ? `Downloading version ${update.version ?? ''}…${pct !== null ? ` ${pct}%` : ''}`
+            : update.status === 'installing'
+              ? `Installing version ${update.version ?? ''} and restarting…`
+              : update.error ?? 'Could not check for updates.';
+
+  const installButton = inChat && !installing
+    ? <button type="button" className="btn btn-small" disabled={working} onClick={() => setInstalling(true)}>Install and restart…</button>
+    : <button type="button" className="btn btn-small" disabled={working} onClick={install}>Install and restart</button>;
+  return (
+    <Section id={inChat ? undefined : 'settings-about'} title={inChat ? undefined : 'About & Updates'} footer={inApp ? 'Updates are verified with an embedded signing key before anything is installed.' : undefined}>
+      <Row label="Version" icon={Info}>{version}</Row>
+      {inApp && (
+        <>
+          <Row label="Updates" icon={RefreshCw} hint={summary}>
+            {update?.status === 'available'
+              ? installButton
+              : <button type="button" className="btn btn-small" disabled={working} onClick={check}>{update?.status === 'checking' ? 'Checking…' : 'Check for updates'}</button>}
+          </Row>
+          {inChat && installing && update?.status === 'available' && (
+            <div className="keep-warning" role="alert">
+              <p>Installing restarts fn internet, which ends this chat's answer, and your phones and other devices can't reach the library until it's back.</p>
+              <button type="button" className="text-btn" onClick={() => setInstalling(false)}>Cancel</button>
+            </div>
+          )}
+          {update?.status === 'available' && update.notes && (
+            <Row label={`What's new in ${update.version}`} icon={Download} stacked>
+              <p className="hint" style={{ whiteSpace: 'pre-wrap' }}>{update.notes}</p>
+            </Row>
+          )}
+        </>
+      )}
+      {!inChat && <LinkRow url={`${apiBase()}/privacy`} icon={Shield}>Privacy</LinkRow>}
+      {!inChat && <LinkRow url={`${apiBase()}/terms`} icon={FileText}>Terms</LinkRow>}
     </Section>
   );
 }

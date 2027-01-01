@@ -13,7 +13,7 @@ import { PlaybackSettings } from './PlaybackSettings.tsx';
 import { PodcastLibrarySettings } from './PodcastLibrary.tsx';
 import { PodcastSettings } from './PodcastSettings.tsx';
 import { ReadAloudSettings } from './ReadAloudSettings.tsx';
-import { ColorThemeRows, ReadingModeSwitch, ScheduledWork, StartupSwitches, useHostState } from './SettingControls.tsx';
+import { AboutSection, BackgroundInChat, ColorThemeRows, ReadingModeSwitch, ScheduledWork, ServerInChat, StartupSwitches, useHostState } from './SettingControls.tsx';
 import { Section } from './form.tsx';
 
 /** Where every user guide section lives. A stored link anywhere else isn't one the server wrote, so it isn't shown. */
@@ -80,7 +80,7 @@ function SettingHelp({ entry }: { entry: Extract<AnswerHelp, { kind: 'setting' }
 }
 
 /** Some controls are the app's own window: in a browser preview they're links, as they are on a phone. */
-const drawn = (control: SettingControl) => inApp || !['text-size', 'reading-mode', 'startup', 'scheduled-work'].includes(control);
+const drawn = (control: SettingControl) => inApp || !['text-size', 'reading-mode', 'startup', 'scheduled-work', 'background-server'].includes(control);
 
 function ControlItem({ label, place, children }: { label: string; place: ReactNode; children: ReactNode }) {
   return (
@@ -105,12 +105,21 @@ function SettingControlFor({ control }: { control: SettingControl }) {
     case 'podcast-downloads': return <PodcastLibrarySettings part="defaults" idPrefix={prefix} />;
     case 'podcast-storage': return <PodcastLibrarySettings part="storage" idPrefix={prefix} />;
     case 'podcast-playback': return <PlaybackSettings />;
+    case 'background-server': case 'server': return <HostControl control={control} prefix={prefix} />;
+    case 'version': return <VersionControl />;
   }
 }
 
-/** Startup and scheduled work are the shell's settings, so they're read from it when shown. */
-function HostControl({ control, prefix }: { control: 'startup' | 'scheduled-work'; prefix: string }) {
+function VersionControl() {
+  const { server } = useApp();
+  return <AboutSection version={server.version} inChat />;
+}
+
+/** Startup, scheduled work, and the server are the shell's settings, so they're read from it when shown. */
+function HostControl({ control, prefix }: { control: 'startup' | 'scheduled-work' | 'background-server' | 'server'; prefix: string }) {
   const host = useHostState();
+  if (control === 'background-server') return <BackgroundInChat host={host} />;
+  if (control === 'server') return <ServerInChat host={host} />;
   if (!host.settings) return <p className="hint">Loading…</p>;
   return control === 'startup'
     ? <Section><StartupSwitches host={host} /></Section>

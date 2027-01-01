@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AArrowUp, AppWindow, Archive, BookOpenText, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
+import { AArrowUp, AppWindow, Archive, BookOpenText, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, ShieldCheck, SunMoon } from 'lucide-react';
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { groupRules, type GroupRule } from '../lib/group-rules.ts';
@@ -11,12 +11,12 @@ import type { SettingsSection } from '../lib/settings-nav.ts';
 import { tailnetConflict } from '../lib/tailnet.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
-import type { AgentSharing, AgentWebSearchSettings, BackgroundServer, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
+import type { AgentSharing, AgentWebSearchSettings, BackgroundServer, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools } from '../lib/types.ts';
 import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
 import { HomeThemes } from '../components/HomeThemes.tsx';
 import { FontTiles, ThemeTiles } from '../components/Appearance.tsx';
-import { BackgroundSwitch, ColorThemeRows, ReadingModeSwitch, ScheduledWork, StartupSwitches, type HostState } from '../components/SettingControls.tsx';
+import { AboutSection, BackgroundSwitch, ColorThemeRows, ReadingModeSwitch, ScheduledWork, StartupSwitches, uptimeLabel, type HostState } from '../components/SettingControls.tsx';
 export { useHostState, type HostState } from '../components/SettingControls.tsx';
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
@@ -30,18 +30,6 @@ import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components
 import { CopyValue, ExternalLink, Field, Switch } from '../components/ui.tsx';
 import { ChildList, CollectNow, Latest, SectionKeep, SectionOverview, SectionRefresh } from './ConnectionDetail.tsx';
 
-function uptimeLabel(startedAt?: string): string | null {
-  if (!startedAt) return null;
-  const elapsed = Math.max(0, Date.now() - Date.parse(startedAt));
-  if (!Number.isFinite(elapsed)) return null;
-  const minutes = Math.floor(elapsed / 60_000);
-  if (minutes < 1) return 'just started';
-  if (minutes < 60) return `up ${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `up ${hours}h ${minutes % 60}m`;
-  const days = Math.floor(hours / 24);
-  return `up ${days}d ${hours % 24}h`;
-}
 
 
 export function GeneralPane({ host }: { host: HostState }) {
@@ -862,73 +850,4 @@ export function ServerPane({ host }: { host: HostState }) {
   );
 }
 
-function AboutSection({ version }: { version: string }) {
-  const { announce, fail } = useApp();
-  const [update, setUpdate] = useState<UpdateState | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!inApp) return;
-    let active = true;
-    const stop = native.onUpdateStatus(next => { if (active) setUpdate(next); });
-    void native.updateStatus().then(next => { if (active) setUpdate(next); }).catch(() => {});
-    return () => { active = false; stop(); };
-  }, []);
-
-  const check = () => {
-    if (busy) return;
-    setBusy(true);
-    void native.checkForUpdate(false).then(next => {
-      setUpdate(next);
-      if (next.status === 'up_to_date') announce('fn internet is up to date.');
-    }).catch(fail).finally(() => setBusy(false));
-  };
-
-  const install = () => {
-    if (busy) return;
-    setBusy(true);
-    void native.installUpdate().catch(error => {
-      fail(error);
-      setBusy(false);
-    });
-  };
-
-  const pct = update?.total && update.total > 0 ? Math.min(100, Math.round((update.downloaded / update.total) * 100)) : null;
-  const working = busy || update?.status === 'checking' || update?.status === 'downloading' || update?.status === 'installing';
-  const summary = !update || update.status === 'idle'
-    ? 'Checks GitHub Releases for signed updates.'
-    : update.status === 'checking'
-      ? 'Checking for updates…'
-      : update.status === 'up_to_date'
-        ? 'You have the latest version.'
-        : update.status === 'available'
-          ? `Version ${update.version} is ready to install.`
-          : update.status === 'downloading'
-            ? `Downloading version ${update.version ?? ''}…${pct !== null ? ` ${pct}%` : ''}`
-            : update.status === 'installing'
-              ? `Installing version ${update.version ?? ''} and restarting…`
-              : update.error ?? 'Could not check for updates.';
-
-  return (
-    <Section id="settings-about" title="About & Updates" footer={inApp ? 'Updates are verified with an embedded signing key before anything is installed.' : undefined}>
-      <Row label="Version" icon={Info}>{version}</Row>
-      {inApp && (
-        <>
-          <Row label="Updates" icon={RefreshCw} hint={summary}>
-            {update?.status === 'available'
-              ? <button type="button" className="btn btn-small" disabled={working} onClick={install}>Install and restart</button>
-              : <button type="button" className="btn btn-small" disabled={working} onClick={check}>{update?.status === 'checking' ? 'Checking…' : 'Check for updates'}</button>}
-          </Row>
-          {update?.status === 'available' && update.notes && (
-            <Row label={`What's new in ${update.version}`} icon={Download} stacked>
-              <p className="hint" style={{ whiteSpace: 'pre-wrap' }}>{update.notes}</p>
-            </Row>
-          )}
-        </>
-      )}
-      <LinkRow url={`${apiBase()}/privacy`} icon={Shield}>Privacy</LinkRow>
-      <LinkRow url={`${apiBase()}/terms`} icon={FileText}>Terms</LinkRow>
-    </Section>
-  );
-}
 
