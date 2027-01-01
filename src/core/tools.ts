@@ -590,6 +590,11 @@ export const HELP_SHOWN = {
   shown: 'Shown beneath your written answer.',
   note: 'Nothing has changed: the person changes a setting there if they want to. If your answer isn\'t written out yet, write it now. Don\'t repeat what you already wrote.',
 } as const;
+/** A phone or another paired device draws none of it, so the answer has to say where each one is. */
+export const HELP_ELSEWHERE = {
+  shown: 'Not shown here: this chat is on a phone or another paired device, which shows no settings beneath an answer. It shows on the computer running fn internet.',
+  note: 'Nothing has changed. In your answer, say where each setting is, such as Settings, Server & About, and that the person changes it in the desktop app on that computer.',
+} as const;
 /** How many settings, and how many user guide sections, one answer can show beneath it. */
 export const MAX_HELP_SETTINGS = 4;
 export const MAX_HELP_GUIDES = 2;
@@ -3580,7 +3585,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         return null;
       },
     },
-    run: () => HELP_SHOWN,
+    run: context => context.onThisComputer === false ? HELP_ELSEWHERE : HELP_SHOWN,
   }),
   tool({
     name: 'today_rebuild',
@@ -4332,7 +4337,8 @@ export class AgentToolGate {
         catch { return { status: 'refused', reason: NOT_AVAILABLE }; }
         if (refusal) return { status: 'refused', reason: refusal };
       }
-      return this.execute(settled.tool, settled.input, undefined, turn.chatId, turn.runtime, undefined, turn.onStart, turn.signal);
+      // A read that answers differently on a paired device, such as what shows beneath an answer, needs to know where this came from.
+      return this.execute(settled.tool, settled.input, undefined, turn.chatId, turn.runtime, undefined, turn.onStart, turn.signal, undefined, turn.onThisComputer === false ? { onThisComputer: false } : undefined);
     }
     let activeDecision = decision;
     if (agent.prepareTurn) {

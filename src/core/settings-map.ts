@@ -47,10 +47,11 @@ interface SearchText {
  */
 export type SettingControl =
   | 'theme' | 'color-theme' | 'font' | 'text-size' | 'reading-mode' | 'read-aloud' | 'startup'
-  | 'scheduled-work' | 'podcast-downloads' | 'podcast-storage' | 'podcast-playback';
+  | 'scheduled-work' | 'podcast-downloads' | 'podcast-storage' | 'podcast-playback'
+  | 'background-server' | 'server' | 'version';
 
 /** Every control, in the order the contract lists them. */
-export const SETTING_CONTROLS: readonly SettingControl[] = ['theme', 'color-theme', 'font', 'text-size', 'reading-mode', 'read-aloud', 'startup', 'scheduled-work', 'podcast-downloads', 'podcast-storage', 'podcast-playback'];
+export const SETTING_CONTROLS: readonly SettingControl[] = ['theme', 'color-theme', 'font', 'text-size', 'reading-mode', 'read-aloud', 'startup', 'scheduled-work', 'podcast-downloads', 'podcast-storage', 'podcast-playback', 'background-server', 'server', 'version'];
 
 /** A setting on a Settings page, or one that's elsewhere in the app: `place` says where, and `hash` opens it. */
 export type SettingsSearchEntry = SearchText & {
@@ -229,9 +230,9 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // Server & About
   { id: 'saved-keys', section: 'server', label: 'Saved keys & Keychain', description: 'Whether keys are encrypted, and how to encrypt them', keywords: ['keys', 'keychain', 'os store', 'credential store', 'credentials', 'encrypt', 'encrypted', 'not encrypted', 'encryption', 'plain files', 'private files', 'security', 'locked'], anchor: 'settings-keys' },
-  { id: 'background-server', section: 'server', label: 'Keep the server running in the background', description: 'On a Mac, keep collecting and serving phones after fn internet quits, and start the server at login. Also where to stop it', keywords: ['background', 'background server', 'run in the background', 'keep running', 'always on', 'after quitting', 'quit', 'when i quit', 'closed', 'app closed', 'login', 'login items', 'start at login', 'launch agent', 'daemon', 'service', 'stop the server', 'stop server', 'start server', 'phone', 'phones', 'collect'], anchor: 'settings-server' },
-  { id: 'server', section: 'server', label: 'Local server, port & logs', description: 'Whether it is running, its port and address, restart, log, and API contract', keywords: ['server', 'port', 'change port', 'uptime', 'restart', 'log', 'logs', 'show log', 'diagnostics', 'api', 'api address', 'api contract', 'openapi', 'http', 'localhost'], anchor: 'settings-server' },
-  { id: 'version', section: 'server', label: 'Version & signed updates', description: 'Check for updates, read release notes, and see privacy and terms', keywords: ['about', 'version', 'update', 'updates', 'auto update', 'automatic updates', 'check for updates', 'install', 'release', 'release notes', 'signing key', 'privacy', 'terms', 'legal', 'license'], anchor: 'settings-about' },
+  { id: 'background-server', section: 'server', label: 'Keep the server running in the background', description: 'On a Mac, keep collecting and serving phones after fn internet quits, and start the server at login. Also where to stop it', keywords: ['background', 'background server', 'run in the background', 'keep running', 'always on', 'after quitting', 'quit', 'when i quit', 'closed', 'app closed', 'login', 'login items', 'start at login', 'launch agent', 'daemon', 'service', 'stop the server', 'stop server', 'start server', 'phone', 'phones', 'collect'], anchor: 'settings-server', control: 'background-server' },
+  { id: 'server', section: 'server', label: 'Local server, port & logs', description: 'Whether it is running, its port and address, restart, log, and API contract', keywords: ['server', 'port', 'change port', 'uptime', 'restart', 'log', 'logs', 'show log', 'diagnostics', 'api', 'api address', 'api contract', 'openapi', 'http', 'localhost'], anchor: 'settings-server', control: 'server' },
+  { id: 'version', section: 'server', label: 'Version & signed updates', description: 'Check for updates, read release notes, and see privacy and terms', keywords: ['about', 'version', 'update', 'updates', 'auto update', 'automatic updates', 'check for updates', 'install', 'release', 'release notes', 'signing key', 'privacy', 'terms', 'legal', 'license'], anchor: 'settings-about', control: 'version' },
 
   // Elsewhere in the app
   { id: 'source-rules', place: 'On each source', hash: 'connections/connected', label: 'Refresh, keep, or pause one source', description: 'A source can have its own hours and keep rule. Type its name here, or pick it in Connections', keywords: ['pause', 'resume', 'stop', 'own schedule', 'own hours', 'refresh', 'schedule', 'keep', 'remove source', 'remove', 'unsubscribe', 'unfollow'] },
