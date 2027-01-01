@@ -1193,6 +1193,7 @@ export type OnboardingStepId =
   | 'youtube'
   | 'people'
   | 'helper'
+  | 'server'
   | 'finish'
   | 'agent'
   | 'social-pick'

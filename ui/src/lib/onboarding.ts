@@ -94,7 +94,7 @@ export class OnboardingSaver {
   }
 }
 
-export type WizardStepId = 'welcome' | 'choose' | 'websites' | 'podcasts' | 'youtube' | 'people' | 'helper' | 'finish';
+export type WizardStepId = 'welcome' | 'choose' | 'websites' | 'podcasts' | 'youtube' | 'people' | 'helper' | 'server' | 'finish';
 
 export interface OnboardingKindMeta {
   id: OnboardingKind;
@@ -157,6 +157,8 @@ export function onboardingSteps(context: OnboardingFlowContext): WizardStepId[] 
     'choose',
     ...ONBOARDING_KIND_ORDER.filter(kind => chosen.has(kind)),
     'helper',
+    // Before the first posts are collected, because turning the background server on or off restarts the server.
+    'server',
     'finish',
   ];
 }
@@ -170,6 +172,7 @@ function normalizeLegacyStep(saved: OnboardingStepId | null | undefined): Wizard
     case 'youtube':
     case 'people':
     case 'helper':
+    case 'server':
     case 'finish':
       return saved;
     case 'social-pick':
