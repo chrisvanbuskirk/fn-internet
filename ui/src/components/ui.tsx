@@ -47,14 +47,21 @@ export function CopyValue({ value, label }: { value: string; label: string }) {
   );
 }
 
-/** The label names the switch, and the hint under it describes it, so a screen reader says them apart. */
-export function Switch({ checked, disabled, onChange, label, hint, more, icon }: { checked: boolean; disabled?: boolean; onChange(next: boolean): void; label: string; hint?: string; more?: ReactNode; icon?: RowIcon }) {
+/** A change that takes a while: what the switch is on its way to, and what's happening until it's there. */
+export interface Working { to: boolean; says: string }
+
+/**
+ * The label names the switch, and the hint under it describes it, so a screen reader says them apart. While a change is
+ * `working`, the switch has already moved, and says what it's waiting for beside a spinner.
+ */
+export function Switch({ checked, disabled, working, onChange, label, hint, more, icon }: { checked: boolean; disabled?: boolean; working?: Working | null; onChange(next: boolean): void; label: string; hint?: string; more?: ReactNode; icon?: RowIcon }) {
   const id = useId();
   const { toggle, text } = useMore(more, label);
   return (
-    <label className={`switch-row${disabled ? ' is-disabled' : ''}${icon ? ' has-icon' : ''}`}>
-      <span className="switch-copy">{icon && <Glyph icon={icon} />}{withToggle(<span id={`${id}-label`}>{label}</span>, !hint && toggle)}{hint && withToggle(<span className="hint" id={`${id}-hint`}>{hint}</span>, toggle)}{text}</span>
-      <input type="checkbox" role="switch" aria-labelledby={`${id}-label`} aria-describedby={hint ? `${id}-hint` : undefined} checked={checked} disabled={disabled} onChange={event => onChange(event.currentTarget.checked)} />
+    <label className={`switch-row${working ? ' is-working' : disabled ? ' is-disabled' : ''}${icon ? ' has-icon' : ''}`} aria-busy={Boolean(working)}>
+      <span className="switch-copy">{icon && <Glyph icon={icon} />}{withToggle(<span id={`${id}-label`}>{label}</span>, !hint && toggle)}{working ? <span className="hint" id={`${id}-hint`} role="status">{working.says}</span> : hint && withToggle(<span className="hint" id={`${id}-hint`}>{hint}</span>, toggle)}{text}</span>
+      {working && <span className="spinner" aria-hidden="true" />}
+      <input type="checkbox" role="switch" aria-labelledby={`${id}-label`} aria-describedby={hint || working ? `${id}-hint` : undefined} checked={working ? working.to : checked} disabled={disabled || Boolean(working)} onChange={event => onChange(event.currentTarget.checked)} />
       <span className="switch" aria-hidden="true"><i /></span>
     </label>
   );

@@ -3,6 +3,7 @@ import { AudioMissing, AudioRangeError, PodcastClipBusy, PodcastError } from '..
 import { StringDecoder } from 'node:string_decoder';
 import { createHash, randomBytes } from 'node:crypto';
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { Socket } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import sea from 'node:sea';
 import { resolve } from 'node:path';
@@ -73,6 +74,8 @@ const assets = new Map([
   ['/api/openapi.json', { file: 'openapi.json', type: 'application/json; charset=utf-8' }],
 ]);
 const pendingRequests = new WeakMap<Server, Set<Promise<void>>>();
+/** How to let go of what would hold a closing server up and isn't work: see `loose`. */
+const looseEnds = new WeakMap<Server, ReadonlySet<() => void>>();
 const schedulers = new WeakMap<Server, RefreshScheduler>();
 /** Reads watched conversations again, where the app's own schedule runs. */
 const watchTimers = new WeakMap<Server, NodeJS.Timeout>();
@@ -607,7 +610,18 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       finally { syncing = false; activeRefresh = null; finish(); }
     },
   }) : undefined;
+  // A connection that hasn't asked anything, an episode that's playing, and a picture that hasn't come. None of them ends
+  // soon by itself, and the next server can answer them as well.
+  const loose = new Set<() => void>();
+  const asked = new WeakSet<Socket>();
+  const play = (req: IncomingMessage, res: ServerResponse, episode: Parameters<typeof sendAudio>[2]) => {
+    const letGo = () => { res.destroy(); };
+    loose.add(letGo);
+    res.once('close', () => loose.delete(letGo));
+    sendAudio(req, res, episode);
+  };
   const server = http.createServer((req, res) => {
+    asked.add(req.socket);
     securityHeaders(res);
     if (req.headers.origin !== undefined && appOrigins.has(req.headers.origin)) {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
@@ -615,6 +629,12 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       res.setHeader('Vary', 'Origin');
     }
     track(handle(req, res));
+  });
+  looseEnds.set(server, loose);
+  server.on('connection', socket => {
+    const letGo = () => { if (!asked.has(socket)) socket.destroy(); };
+    loose.add(letGo);
+    socket.once('close', () => loose.delete(letGo));
   });
   if (options.agent) {
     agents.set(server, options.agent.service);
@@ -813,7 +833,13 @@ export function createWebServer(service: InternetService, options: WebServerOpti
       ) => {
         method(req, ['GET', 'HEAD']); query(url, []);
         let image;
-        try { image = await fetchImage(); }
+        try {
+          image = await new Promise<Awaited<ReturnType<typeof fetchImage>>>((resolveImage, reject) => {
+            const letGo = () => { reject(new Error('The server is closing.')); };
+            loose.add(letGo);
+            void fetchImage().then(resolveImage, reject).finally(() => loose.delete(letGo));
+          });
+        }
         catch (error) {
           if (passthrough?.(error)) throw error;
           throw new HttpError(502, unavailableMessage);
@@ -1217,7 +1243,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           method(req, ['GET', 'HEAD', 'POST', 'DELETE']); query(url, []);
           const id = decodeURIComponent(path.split('/')[3]!);
           if (req.method === 'GET' || req.method === 'HEAD') {
-            sendAudio(req, res, service.noteAudioStream(id, req.headers.range));
+            play(req, res, service.noteAudioStream(id, req.headers.range));
           } else if (req.method === 'DELETE') {
             requireMarker();
             json(res, 200, service.noteAudioDelete(id));
@@ -1622,7 +1648,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           }
         } else if (MEDIA_LINK.test(path)) {
           method(req, ['GET', 'HEAD']); query(url, []);
-          sendAudio(req, res, service.linkedAudio(decodeURIComponent(path.slice('/api/media/'.length)), req.headers.range));
+          play(req, res, service.linkedAudio(decodeURIComponent(path.slice('/api/media/'.length)), req.headers.range));
         } else if (exportingClip) {
           method(req, ['POST']); query(url, []);
           const controller = new AbortController(), abort = () => controller.abort();
@@ -1643,7 +1669,7 @@ export function createWebServer(service: InternetService, options: WebServerOpti
           else if (action === 'audio') {
             method(req, ['GET', 'HEAD']);
             const revision = z.string().regex(/^[a-f0-9]{64}$/).optional().parse(url.searchParams.get('revision') ?? undefined);
-            sendAudio(req, res, service.podcasts.audio(id, req.headers.range, revision));
+            play(req, res, service.podcasts.audio(id, req.headers.range, revision));
           } else if (action === 'play') {
             // Where a phone plays it from. A link to the library is made for the device that asked, and ends if it goes.
             method(req, ['GET']); query(url, []);
@@ -1989,9 +2015,13 @@ export async function closeWebServer(server: Server): Promise<void> {
   await podcastWorkers.get(server)?.settled();
   // A hostile feed could otherwise outlast the time the shell gives this server to close.
   stopFeedReads();
-  // Drop idle HTTP keep-alive sockets immediately so graceful shutdown finishes well within the shell's stop timeout.
-  server.closeIdleConnections?.();
-  await new Promise<void>((resolveClosed, reject) => server.close(error => error ? reject(error) : resolveClosed()));
+  // Someone is waiting for this to end, often to have the next server. Node closes the connections that are idle now, and
+  // keeps one that's being answered for that client's next request, which would be seconds for nothing.
+  for (const letGo of [...looseEnds.get(server) ?? []]) letGo();
+  server.closeIdleConnections();
+  const sweep = setInterval(() => server.closeIdleConnections(), 50);
+  try { await new Promise<void>((resolveClosed, reject) => server.close(error => error ? reject(error) : resolveClosed())); }
+  finally { clearInterval(sweep); }
   const pending = pendingRequests.get(server);
   while (pending?.size) await Promise.allSettled([...pending]);
 }

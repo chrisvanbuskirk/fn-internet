@@ -87,10 +87,10 @@ export function Row({ label, hint, more, htmlFor, stacked, icon, children }: { l
 }
 
 /**
- * What something is doing, as the first row of its group: a dot, then a line of words.
+ * What something is doing, as the first row of its group: a dot, or a spinner while it's `working`, then a line of words.
  * `aligned` puts the dot where the other rows' icons are, for a group whose rows have them.
  */
-export function StatusRow({ state, children, hint, more, aligned }: { state: 'on' | 'off' | 'problem'; children: ReactNode; hint?: ReactNode; more?: ReactNode; aligned?: boolean }) {
+export function StatusRow({ state, children, hint, more, aligned }: { state: 'on' | 'off' | 'problem' | 'working'; children: ReactNode; hint?: ReactNode; more?: ReactNode; aligned?: boolean }) {
   const { toggle, text } = useMore(more, children);
   return (
     <div className={iconic(`form-status is-${state}`, aligned)}>

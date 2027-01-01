@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppWindow, BookOpenText, Package, CircleStop, Clock, Download, FileCode2, FileText, Hash, Info, Link2, Moon, Power, RefreshCw, ScrollText, ServerCog, Shield, Sun } from 'lucide-react';
 import { api, apiBase } from '../lib/api.ts';
-import { useApp, useTask } from '../lib/context.ts';
+import { useApp, useServerTask, useTask } from '../lib/context.ts';
 import { money, moment } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
 import { X_POST_MOST_MICROS } from '../lib/x-refresh.ts';
@@ -11,7 +11,7 @@ import type { BackgroundServer, HostSettings, Schedules, ServerInfo, UpdateState
 import { PaletteTiles } from './Appearance.tsx';
 import { ScheduleEditor } from './ScheduleEditor.tsx';
 import { ActionRow, LinkRow, Row, Section, StatusRow, useMore, withToggle } from './form.tsx';
-import { CopyValue, Switch } from './ui.tsx';
+import { CopyValue, Switch, type Working } from './ui.tsx';
 
 /**
  * Settings that Settings and an answer in a chat both draw, from the same stores, so both show the same value and say
@@ -133,22 +133,31 @@ const BACKGROUND_HINTS = {
   failed: "It's on but didn't start, so the app is running the server until you quit. Restart the server to try again, or show the log to see why.",
 };
 
+/** About as long as the hints it stands in for, so the row keeps its height. */
+const BACKGROUND_WORKING = {
+  on: "Restarting the server so it runs by itself. It takes a few seconds, and your phones can't reach it until then.",
+  off: "Restarting the server so it stops when you quit. It takes a few seconds, and your phones can't reach it until then.",
+};
+
 /** Whether the server runs without the app. Only where the system can do that, which is macOS so far. */
 export function BackgroundSwitch({ host }: { host: HostState }) {
   const { announce, server } = useApp();
-  const [busy, run] = useTask();
+  const [opening, open] = useTask();
+  const [working, run] = useServerTask<Working>();
   const background = host.background;
   if (!background || background.state === 'unavailable') return null;
   const { state, inUse } = background;
   const hint = state === 'on' && !inUse && server.state === 'running' ? 'failed' : state === 'needs_approval' ? 'waiting' : state;
   return <>
-    <Switch icon={ServerCog} label="Keep the server running after you quit" hint={BACKGROUND_HINTS[hint]} checked={state !== 'off'} disabled={busy}
-      onChange={next => void run(async () => {
-        const changed = await native.setBackgroundServer(next);
+    <Switch icon={ServerCog} label="Keep the server running after you quit" hint={BACKGROUND_HINTS[hint]} checked={state !== 'off'} working={working}
+      onChange={next => void run({ to: next, says: BACKGROUND_WORKING[next ? 'on' : 'off'] }, () => native.setBackgroundServer(next), async () => {
+        // Asked again, because only a server that's back can say whether it runs by itself.
+        const changed = await native.backgroundServer();
         host.setBackground(changed);
-        if (changed.state !== 'needs_approval') announce(next ? 'The server now runs in the background.' : 'The server now stops when you quit the app.');
+        if (changed.state === 'off') announce('The server now stops when you quit the app.');
+        else if (changed.inUse) announce('The server now runs in the background.');
       })} />
-    {state === 'needs_approval' && <ActionRow icon={Power} onClick={() => void run(native.openLoginItems)}>Open Login Items in System Settings</ActionRow>}
+    {state === 'needs_approval' && <ActionRow icon={Power} disabled={opening || Boolean(working)} onClick={() => void open(native.openLoginItems)}>Open Login Items in System Settings</ActionRow>}
   </>;
 }
 
@@ -160,7 +169,7 @@ export function ScheduledWork({ settings, info, onSettings, id, idPrefix = '' }:
   const { announce, bumpEpoch, epoch, fail, loadSources, server } = useApp();
   const [schedules, setSchedules] = useState<Schedules | null>(null);
   const [cost, setCost] = useState<readonly string[]>([]);
-  const [busy, run] = useTask();
+  const [working, run] = useServerTask<Working>();
   useEffect(() => {
     if (server.state !== 'running') return;
     let active = true;
@@ -176,8 +185,8 @@ export function ScheduledWork({ settings, info, onSettings, id, idPrefix = '' }:
       {info?.schedule?.lastRunAt && <p className={info.schedule.lastOk ? undefined : 'error-text'}>Last run {moment(info.schedule.lastRunAt)}{info.schedule.lastOk ? '' : '. Some sources did not finish.'}</p>}
     </>}>
       {!settings.refreshEnabled && cost.length > 0 && <div className="keep-warning" role="status">{cost.map(line => <p key={line}>{line}</p>)}</div>}
-      <Switch icon={RefreshCw} label="Run scheduled work" hint="Refreshes, podcast downloads, and automations run by themselves while this computer is awake." more="Also account checks, watched conversations, daily cleanup, and the check for agent updates. Off stops all of them, and automatic backups still run. Changing it restarts the server, which ends an answer or an account sign-in in progress." checked={settings.refreshEnabled} disabled={busy}
-        onChange={next => void run(async () => { onSettings(await native.updateSettings({ refreshEnabled: next })); announce(next ? 'Scheduled work is on.' : 'Scheduled work is off.'); })} />
+      <Switch icon={RefreshCw} label="Run scheduled work" hint="Refreshes, podcast downloads, and automations run by themselves while this computer is awake." more="Also account checks, watched conversations, daily cleanup, and the check for agent updates. Off stops all of them, and automatic backups still run. Changing it restarts the server, which ends an answer or an account sign-in in progress." checked={settings.refreshEnabled} working={working}
+        onChange={next => void run({ to: next, says: `Turning scheduled work ${next ? 'on' : 'off'} and restarting the server…` }, async () => { onSettings(await native.updateSettings({ refreshEnabled: next })); }, () => announce(next ? 'Scheduled work is on.' : 'Scheduled work is off.'))} />
       {schedules && <ScheduleEditor id={`${idPrefix}default-schedule`} label="Refresh" icon={Clock} hours={schedules.default.hours} inherited={schedules.default.hours} nextAt={settings.refreshEnabled ? info?.schedule?.nextRunAt ?? schedules.default.nextAt : null}
         extraHint={xPerCheck === undefined ? undefined : picked => picked.length ? `X follows these too: up to ${money((picked.length * xPerCheck * X_POST_MOST_MICROS) / 10_000)} a day for posts and their pictures` : null}
         onSave={async hours => {
@@ -214,7 +223,7 @@ export function runningFor(startedAt?: string): string | null {
 const RESTARTS = 'Turning it on or off restarts the server, and stopping it stops it. Either ends an answer in progress, this one too, and your phones and other devices lose the library until the server is back.';
 
 /** The server's state in a few words, for the Settings list, and in a sentence, for the top of its page. */
-export function serverWords(state: string, background: BackgroundServer | null, startedAt?: string): { dot: 'on' | 'off' | 'problem'; short: string; line: string } {
+export function serverWords(state: string, background: BackgroundServer | null, startedAt?: string): { dot: 'on' | 'off' | 'problem' | 'working'; short: string; line: string } {
   const alone = Boolean(background?.inUse);
   if (state === 'running') {
     const span = runningFor(startedAt);
@@ -223,8 +232,8 @@ export function serverWords(state: string, background: BackgroundServer | null, 
   }
   if (state === 'failed') return { dot: 'problem', short: 'Stopped', line: 'Stopped after a problem. Show the log to see why.' };
   if (state === 'stopped') return { dot: 'off', short: 'Stopped', line: 'Stopped' };
-  if (state === 'restoring') return { dot: 'off', short: 'Restoring', line: 'Restoring a backup…' };
-  return { dot: 'off', short: 'Starting', line: 'Starting…' };
+  if (state === 'restoring') return { dot: 'working', short: 'Restoring', line: 'Restoring a backup…' };
+  return { dot: 'working', short: 'Starting', line: 'Starting…' };
 }
 
 /** Running, in the background, starting, or stopped, as Settings says it. */
@@ -236,13 +245,14 @@ export function ServerState({ host }: { host: HostState }) {
 
 /**
  * The top of Server & About, as Rex opens its own: what the server is doing, with Restart and Stop the server beside it.
- * Stopping says first what it cuts off, and asks once more.
+ * Stopping says first what it cuts off, and asks once more. Either one shows that it's working until it's done.
  */
 export function ServerHead({ host }: { host: HostState }) {
   const { announce, server } = useApp();
-  const [busy, run] = useTask();
+  const [doing, run] = useServerTask<string>();
+  const busy = doing !== null;
   const [stopping, setStopping] = useState(false);
-  const words = serverWords(server.state, host.background, host.info?.startedAt);
+  const words = doing === null ? serverWords(server.state, host.background, host.info?.startedAt) : { dot: 'working', line: doing };
   const alone = Boolean(host.background?.inUse);
   const stopped = server.state === 'stopped' || server.state === 'failed';
   const { toggle, text } = useMore(<>
@@ -258,7 +268,7 @@ export function ServerHead({ host }: { host: HostState }) {
           {text}
         </div>
         <div className="btn-row">
-          <button type="button" className="btn btn-small" disabled={busy || server.state === 'starting' || server.state === 'restoring'} onClick={() => void run(async () => { await native.restartServer(); announce(stopped ? 'Server started.' : 'Server restarted.'); })}>{stopped ? 'Start' : 'Restart'}</button>
+          <button type="button" className="btn btn-small" disabled={busy || server.state === 'starting' || server.state === 'restoring'} onClick={() => void run(stopped ? 'Starting…' : 'Restarting…', native.restartServer, state => { if (state === 'running') announce(stopped ? 'Server started.' : 'Server restarted.'); })}>{stopped ? 'Start' : 'Restart'}</button>
           {alone && server.state === 'running' && <button type="button" className="btn btn-small btn-remove" disabled={busy} aria-expanded={stopping} onClick={() => setStopping(shown => !shown)}>Stop the server…</button>}
         </div>
       </div>
@@ -266,7 +276,7 @@ export function ServerHead({ host }: { host: HostState }) {
         <div className="keep-warning" role="alert">
           <p>Stopping the server stops collecting, and your phones can't reach the library until you open fn internet again or log in.</p>
           <div className="proposal-stop-actions">
-            <button type="button" className="btn btn-small btn-remove" disabled={busy} onClick={() => void run(async () => { await native.stopServer(); setStopping(false); announce('Server stopped. It starts again when you open fn internet or log in.'); })}>Stop the server</button>
+            <button type="button" className="btn btn-small btn-remove" disabled={busy} onClick={() => { setStopping(false); void run('Stopping…', native.stopServer, () => announce('Server stopped. It starts again when you open fn internet or log in.')); }}>Stop the server</button>
             <button type="button" className="text-btn" disabled={busy} onClick={() => setStopping(false)}>Cancel</button>
           </div>
         </div>
@@ -281,15 +291,16 @@ export function ServerHead({ host }: { host: HostState }) {
  */
 export function BackgroundInChat({ host }: { host: HostState }) {
   const { announce, server } = useApp();
-  const [busy, run] = useTask();
+  const [doing, run] = useServerTask<string>();
+  const busy = doing !== null;
   const [stopping, setStopping] = useState(false);
   const background = host.background;
   if (!background) return <p className="hint">Loading…</p>;
   if (background.state === 'unavailable') return <Section><ServerState host={host} /><p className="hint">So far only the Mac app can keep its server running after it quits. Here, quitting fn internet stops the server.</p></Section>;
-  const stop = () => void run(async () => { await native.stopServer(); announce('Server stopped. It starts again when you open fn internet or log in.'); });
+  const stop = () => { setStopping(false); void run('Stopping…', native.stopServer, () => announce('Server stopped. It starts again when you open fn internet or log in.')); };
   return (
     <Section footer={<p>{RESTARTS}</p>}>
-      <ServerState host={host} />
+      {doing === null ? <ServerState host={host} /> : <StatusRow aligned state="working">{doing}</StatusRow>}
       <BackgroundSwitch host={host} />
       {background.inUse && server.state === 'running' && (stopping
         ? (
