@@ -46,7 +46,7 @@ export function PodcastLibrarySettings({ part, idPrefix = '' }: { part?: 'defaul
   const limitGiB = Math.round(library.limitMiB / GiB * 10) / 10;
   const defaults = (
     <Section id={part ? undefined : 'settings-podcasts-defaults'} title={part ? undefined : 'Defaults for every show'} footer={<>
-      <p>{library.following} of {library.shows} {library.shows === 1 ? 'show follows' : 'shows follow'} these. A show with its own choices keeps them until you choose Use podcast defaults in its settings. How long audio stays is set on each show, because it removes things.</p>
+      <p>{library.following} of {library.shows} {library.shows === 1 ? 'show follows' : 'shows follow'} these. A show with its own choices keeps them until you choose Use podcast defaults in its settings. How long audio stays is set on each show.</p>
       {part === 'defaults' && <p>Podcast audio uses {sizeText(library.bytes)} of the {limitGiB} GiB limit for all shows. At the limit, automatic downloads wait, and nothing is removed to make room.</p>}
     </>}>
       <fieldset className="podcast-schedule form-sub" disabled={busy}><ScheduleEditor id={`${idPrefix}downloads-default`} label="Check for downloads" hours={d.hours} inherited={[7]} canTurnOff nextAt={null} onSave={hours => save({ defaults: { hours: hours ?? [] } })} /></fieldset>
@@ -54,7 +54,7 @@ export function PodcastLibrarySettings({ part, idPrefix = '' }: { part?: 'defaul
       <Row label="Episodes to download" htmlFor={`${idPrefix}latest-default`} hint="At each download, consider only this many newest episodes.">
         <SavedInput id={`${idPrefix}latest-default`} type="number" min={1} max={20} step={1} required value={String(d.latest)} onSave={next => apply({ defaults: { latest: Number(next) } })} />
       </Row>
-      <Row label="After downloading" htmlFor={`${idPrefix}transcripts-default`}>
+      <Row label="After downloading" htmlFor={`${idPrefix}transcripts-default`} hint="Where each episode's transcript comes from.">
         <select id={`${idPrefix}transcripts-default`} disabled={busy} value={d.transcripts} onChange={event => void save({ defaults: { transcripts: event.currentTarget.value as PodcastDefaults['transcripts'] } })}>
           <option value="prefer-local">Prefer local transcripts when set up</option>
           <option value="manual">Get transcripts only when I ask</option>
@@ -66,7 +66,8 @@ export function PodcastLibrarySettings({ part, idPrefix = '' }: { part?: 'defaul
       {!library.transcription.available && <p className="hint">Transcribing here needs FFmpeg, whisper-cli, and a Whisper model under <a href="#settings/podcasts" onClick={event => { event.preventDefault(); openSettings('podcasts', 'settings-podcasts-tools'); }}>{part ? 'Local transcription & audio tools in Settings' : 'Local transcription & audio tools below'}</a>. Publisher transcripts work without them.</p>}
       <Switch
         label="Create chapters with the agent after transcription"
-        hint="Runs only when an episode has no publisher or embedded chapters. Off by default because it uses your agent model (~$0.01–$0.03 per episode on an API key)."
+        hint="For episodes with no chapters of their own. About $0.01 to $0.03 an episode on an API key."
+        more="It uses your agent's model, so it's off until you turn it on. An episode with chapters from its publisher or in its file keeps those."
         disabled={busy}
         checked={Boolean(library.autoChapters)}
         onChange={next => void save({ autoChapters: next })}
@@ -74,10 +75,10 @@ export function PodcastLibrarySettings({ part, idPrefix = '' }: { part?: 'defaul
     </Section>
   );
   const storage = (
-    <Section id={part ? undefined : 'settings-podcasts-storage'} title={part ? undefined : 'Storage for all podcasts'} footer="At the limit, automatic downloads wait, and each waiting show says so. A download you ask for still runs, and nothing is removed to make room.">
+    <Section id={part ? undefined : 'settings-podcasts-storage'} title={part ? undefined : 'Storage for all podcasts'}>
       <Row label="Podcast audio">{sizeText(library.bytes)} of {limitGiB} GiB</Row>
       {library.full && <p className="keep-warning" role="status">Automatic downloads are waiting. Remove some downloads from a show, or raise the limit.</p>}
-      <Row label="Limit for all shows (GiB)" htmlFor={`${idPrefix}podcast-library-limit`}>
+      <Row label="Limit for all shows (GiB)" htmlFor={`${idPrefix}podcast-library-limit`} hint="At the limit, automatic downloads wait. Nothing is removed to make room." more="Each waiting show says so, and a download you ask for still runs.">
         <SavedInput id={`${idPrefix}podcast-library-limit`} type="number" min={1} max={1024} step={1} required value={String(Math.round(library.limitMiB / GiB))} onSave={next => apply({ limitMiB: Number(next) * GiB })} />
       </Row>
     </Section>
